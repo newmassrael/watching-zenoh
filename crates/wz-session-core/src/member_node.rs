@@ -312,6 +312,7 @@ mod tests {
             "a node not met yet has none"
         );
         let join = NodeEvent::Join(GroupMemberNodeJoinRef {
+            begins: false,
             life: MemberLife::Unknown.into(),
             was: MemberLife::Unknown.into(),
             far: false,

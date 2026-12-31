@@ -44,7 +44,7 @@
                     stand, too
     known.former  - the JOIN the life held is of came late: the node is in the one before it
     known.joined  - a JOIN was heard of the life held: what was said before it is of that life
-    known.gone    - the row is given up, or the node said it leaves
+    known.gone    - the row is given up, or the node said it leaves, or that the life held is over
   A known.hole behind a life that begins says that the node had said something in it which no row
   heard. A JOIN that states the first number there is says that it had not, of the address it came
   from alone: a node tells of no other it speaks from.
@@ -107,6 +107,14 @@
   one: an answer that makes the copy right does, another life, and the end of a lease since it began
   with no ask of it left. The ids of the asks are the session's and go on over rows given up, so an
   answer to an ask of another node's is never read as this one's.
+
+  A node of this design says once in a life, ahead of its first JOIN and in one datagram with it, that what
+  was heard before is over (`begins`). Such a JOIN ends the lines of the life held at once, and no lease is
+  waited for. Of a node that says no number of its life it is of another life than the one held where a
+  frame was heard of that, whatever number it states: a life states no number at its beginning that was
+  heard of it before. So one that comes late, behind a word of its own life, ends that one's lines too:
+  they are held to be doubted (`doubted`), and the next number of the node's has it asked. Behind a JOIN
+  alone it states the number that one did, and is of the life held.
 
   A node that says the number of its life in its JOINs (`named`) says with it how often what it
   declares changed. Its JOINs decide its life and its holes, and no lease ends the lines of a life of
@@ -342,6 +350,36 @@
         <!-- One of the life before that came late. -->
         <transition event="node.join"
                     cond="_event.data.life === Verdict.before"/>
+        <!-- It begins a life, and the one held is over. Each token of that is told gone, and is news where
+             this one says it. -->
+        <transition event="node.join"
+                    cond="_event.data.begins
+                          &amp;&amp; _event.data.life === Verdict.unknown_named"
+                    target="Here">
+          <assign location="named" expr="true"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="true"/>
+          <raise event="known.gone"/>
+          <raise event="known.unknown"/>
+        </transition>
+        <transition event="node.join"
+                    cond="_event.data.begins &amp;&amp; proved
+                          &amp;&amp; (_event.data.life === Verdict.unknown || !named)"
+                    target="Here">
+          <assign location="named" expr="false"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
+          <raise event="known.gone"/>
+          <raise event="known.unknown"/>
+        </transition>
+        <transition event="node.join"
+                    cond="_event.data.begins &amp;&amp; _event.data.life === Verdict.unknown"
+                    target="Here">
+          <raise event="known.gone"/>
+          <raise event="known.unproved"/>
+        </transition>
         <transition event="node.join"
                     cond="_event.data.life === Verdict.other
                           &amp;&amp; _event.data.first">
@@ -511,6 +549,34 @@
       <state id="Doubt">
         <transition event="node.join"
                     cond="_event.data.life === Verdict.before"/>
+        <transition event="node.join"
+                    cond="_event.data.begins
+                          &amp;&amp; _event.data.life === Verdict.unknown_named"
+                    target="Here">
+          <assign location="named" expr="true"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="true"/>
+          <raise event="known.gone"/>
+          <raise event="known.unknown"/>
+        </transition>
+        <transition event="node.join"
+                    cond="_event.data.begins &amp;&amp; proved
+                          &amp;&amp; (_event.data.life === Verdict.unknown || !named)"
+                    target="Here">
+          <assign location="named" expr="false"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
+          <raise event="known.gone"/>
+          <raise event="known.unknown"/>
+        </transition>
+        <transition event="node.join"
+                    cond="_event.data.begins &amp;&amp; _event.data.life === Verdict.unknown"
+                    target="Here">
+          <raise event="known.gone"/>
+          <raise event="known.unproved"/>
+        </transition>
         <transition event="node.join"
                     cond="_event.data.life === Verdict.other
                           &amp;&amp; _event.data.first"

@@ -528,6 +528,9 @@ pub struct HeardJoin {
     /// re-seeds it. Only a build whose domain of `group-join-rule` holds `zenoh` reads it
     /// ([`ZENOH_JOIN_RULE_BUILT`]); a caller that states it in another build is in error.
     pub judges_rejoin: bool,
+    /// Whether the JOIN came behind the Close a session begins with, in its datagram: what stood at its
+    /// address before is over, unless it is the life this JOIN is of.
+    pub begins: bool,
     /// The protocol PATCH level the JOIN's extension chain announced
     /// (`crate::multicast_join::join_patch`), [`crate::extpatch::NO_PATCH`] where it carries none.
     #[cfg(feature = "reassembly")]
@@ -814,6 +817,16 @@ pub const JOIN_AGAIN_MS: u64 = 5;
 /// between two beacons, which is how long a node that is answered nothing waits
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_JOIN_INTERVAL 2500`).
 pub const JOIN_APART_MS: u64 = 100;
+
+/// How long after the Close a session begins in its group with its next beacon is due, in milliseconds,
+/// each of the [`JOINS_BEGUN`] beacons from there on twice as long after the one before it, while that is
+/// less than the group's interval. A member of a build that reads any Close as its node's end, and that
+/// reads this one late, drops all the session sends until its next JOIN: for about as long as the Close
+/// was late, then, and not for an interval of 2,500 ms.
+pub const JOIN_BEGUN_MS: u64 = 50;
+
+/// How many beacons are due by [`JOIN_BEGUN_MS`]: the last of them is 1,550 ms behind the Close.
+pub const JOINS_BEGUN: u8 = 5;
 
 /// How many JOINs in a row answer members never met before at once. A node that starts anew with
 /// each open has another id, and mostly another port, each time, which nothing tells from a new
@@ -2924,6 +2937,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             src,
             terms,
             judges_rejoin,
+            begins,
             #[cfg(feature = "reassembly")]
             patch,
             life: _,
@@ -2973,8 +2987,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
                 _ => false,
             };
-            (changed && peer.stands())
-                .then_some((idx, MulticastPeerLostReason::CapabilitiesChanged))
+            // A session that begins at the address on other terms is another life of the node, and
+            // shares them or not as a node met there does.
+            let why = if begins {
+                MulticastPeerLostReason::Replaced
+            } else {
+                MulticastPeerLostReason::CapabilitiesChanged
+            };
+            (changed && peer.stands()).then_some((idx, why))
         });
         let mut left = Lapsed {
             lost: None,
@@ -2991,8 +3011,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             if !replaced {
                 self.note_incompatible_join();
             }
-            // Another node's id is terms the member is read by under zenoh's rule alone.
-            if (judges_rejoin || !replaced)
+            // Another node's id is terms the member is read by under zenoh's rule alone, and none where the
+            // member said that it is over.
+            if (judges_rejoin && !begins || !replaced)
                 && stands
                 && self.config.known_peer_mismatch.get()
                     == crate::policy::KnownPeerMismatch::EndTransport
@@ -3004,6 +3025,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 Departs::Leaves
             } else {
                 Departs::Falls
+            };
+            // One that a session begins over is told gone as by its own Close.
+            let reason = if begins {
+                MulticastPeerLostReason::Closed
+            } else {
+                reason
             };
             left = self.departs(idx, reason, how, now_ms, OnEvict::new(&mut on_evict));
             if !replaced {
@@ -3346,6 +3373,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 qos_next_sns: None,
             },
             judges_rejoin: false,
+            begins: false,
             #[cfg(feature = "reassembly")]
             patch: crate::extpatch::NO_PATCH,
             life: None,
@@ -4858,6 +4886,7 @@ mod tests {
                 qos_next_sns: None,
             },
             judges_rejoin: zenoh,
+            begins: false,
             #[cfg(feature = "reassembly")]
             patch: crate::extpatch::NO_PATCH,
             life: None,
@@ -7730,6 +7759,20 @@ mod tests {
                 );
                 assert!(!d.is_running());
                 assert_eq!(d.incompatible_joins(), 0);
+            }
+            // A session that begins at the address says that the member is over: it ended by its own word.
+            if let Some(mut d) = member_under(KnownPeerMismatch::EndTransport) {
+                let begins = HeardJoin {
+                    begins: true,
+                    ..heard(ZID_B, SRC_A, sn0(), true, 1)
+                };
+                let met = d.meet_join(begins, |_, _| {});
+                assert_eq!(
+                    met.left.map(|lost| lost.reason),
+                    Some(MulticastPeerLostReason::Closed)
+                );
+                assert_eq!(met.outcome, JoinOutcome::Admitted);
+                assert!(d.is_running());
             }
             if let Some(mut d) = member_under(KnownPeerMismatch::ForgetPeer) {
                 read += 1;

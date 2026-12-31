@@ -728,7 +728,10 @@ impl ArenaPart {
             Self::PeerRowDirectory => (c"peer row directory", c""),
             Self::KeptRecords => (c"kept records", c""),
             #[cfg(wz_replies_by_link)]
-            Self::UnsentReplies => (c"unsent replies", c"MAX_FACES + 1, MAX_REPLY_PAYLOAD_BYTES"),
+            Self::UnsentReplies => (
+                c"unsent replies",
+                c"MAX_FACES + 1 + groups, MAX_REPLY_PAYLOAD_BYTES",
+            ),
             #[cfg(wz_links_lent)]
             Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
@@ -2447,7 +2450,7 @@ impl TransportRows {
 
     /// The groups the plan counts, whose faces lie right past the dial role's place
     /// ([`places_of`]): none in a build that joins none.
-    #[cfg(any(wz_replies_by_link, feature = "connectivity"))]
+    #[cfg(feature = "connectivity")]
     pub(crate) const fn groups_counted(&self) -> usize {
         #[cfg(feature = "group")]
         return self.group_rows();
@@ -3317,14 +3320,11 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         self.face_sets() == 1
     }
 
-    /// The stores of unsent replies the arena lends, one for each set of face tables but its groups'
-    /// (`engine::owed::LinkStores`): a group drops the reply its socket refuses, and holds none.
+    /// The stores of unsent replies the arena lends, one for each set of face tables
+    /// (`engine::owed::LinkStores`).
     #[cfg(wz_replies_by_link)]
     pub(crate) const fn reply_stores(&self) -> usize {
-        self.session
-            .face_sets
-            .get()
-            .saturating_sub(self.transport.groups_counted())
+        self.session.face_sets.get()
     }
 
     /// Where the plan laid the seats of the faces' changes out: right past the stores of the unsent
@@ -3972,8 +3972,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.laid.session.keeps_requests = true;
             self.put(ArenaPart::KeptRecords, 1, self.laid.session.kept_bytes());
         }
-        // The replies a link has no room for, a store for each place a link may take: only their
-        // addresses, until a link takes nothing.
+        // The replies a link has no room for and the puts laid for it, a store for each place of the faces:
+        // only their addresses, until one is held.
         #[cfg(wz_replies_by_link)]
         self.put(
             ArenaPart::UnsentReplies,
