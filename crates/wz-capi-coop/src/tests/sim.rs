@@ -8538,6 +8538,18 @@ impl Sim {
                         wz_face_places
                     )
                 )
+            ),
+            // A put beside a group, in every form that keeps one for the groups
+            // (`tests::host_app::puts_beside_a_group`).
+            all(
+                unix,
+                feature = "app-transport",
+                feature = "group",
+                feature = "multicast-beside-unicast",
+                feature = "prepared-group-puts",
+                feature = "push",
+                feature = "threads",
+                wz_prepared_puts
             )
         )
     ))]
