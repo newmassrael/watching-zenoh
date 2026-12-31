@@ -12,24 +12,25 @@
 //!
 //! ## How the last call is found
 //!
-//! A call in flight is announced: a record of it lies on the caller's stack, linked into a list
-//! under the lock the closure is held behind ([`Calls`]). It is the announcement of a hazard
-//! pointer (Michael, "Hazard Pointers: Safe Memory Reclamation for Lock-Free Objects", 2004) with
-//! the list behind a lock. What differs is who reclaims: letting go of a closure that is being
-//! called leaves it to the calls, and the last of them to return runs the drop, from the copy of
-//! the closure its caller holds. So nothing is kept for a closure let go of, however many are at
-//! once, and a held closure costs what it is and a place one word for the head of the list.
+//! A call in flight is announced by a record on its caller's stack, linked to the records of the
+//! other calls of the same closure under the lock the closure is held behind. It is the
+//! announcement of a hazard pointer (Michael, "Hazard Pointers: Safe Memory Reclamation for
+//! Lock-Free Objects", 2004) with the list behind a lock. What differs is who reclaims: letting go
+//! of a closure that is being called leaves it to its calls, and the last of them to return runs the
+//! drop. So nothing is kept for a closure let go of, however many are at once.
+//!
+//! A [`Place`] is the three words of the closure it holds. While the closure is called they are in
+//! the records, and the place names the first of those instead, so the announcements take none of
+//! the place's memory.
 
 use core::ffi::c_void;
-use core::mem;
+use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::NonNull;
-
-use wz_host_sync::Mutex;
 
 /// The program's drop: the library calls the closure no more, and its context is the program's.
 pub type DropFn = unsafe extern "C" fn(context: *mut c_void);
 
-/// What a closure is made of, copied out for a call.
+/// What a closure is made of.
 #[derive(Clone, Copy)]
 struct Words<F> {
     call: F,
@@ -59,6 +60,24 @@ impl<F> Closure<F> {
     }
 }
 
+impl<F: Copy> Closure<Option<F>> {
+    /// The closure where it has a call; one without is let go of here.
+    pub fn with_its_call(self) -> Option<Closure<F>> {
+        let Words {
+            call,
+            drop,
+            context,
+        } = self.0;
+        let call = call?;
+        let _ = ManuallyDrop::new(self);
+        Some(Closure(Words {
+            call,
+            drop,
+            context,
+        }))
+    }
+}
+
 impl<F> Drop for Closure<F> {
     fn drop(&mut self) {
         if let Some(drop) = self.0.drop {
@@ -68,116 +87,223 @@ impl<F> Drop for Closure<F> {
     }
 }
 
-/// One call in flight, on its caller's stack while it runs.
-struct Call {
-    registration: u32,
-    next: Option<NonNull<Call>>,
+/// One call in flight, on its caller's stack while it runs, in the ring of the calls of its
+/// closure. Read and written under the lock of the closure's holder alone.
+struct Call<F> {
+    words: Words<F>,
+    before: NonNull<Call<F>>,
+    after: NonNull<Call<F>>,
+    /// Whether the closure's place let go of it: the last of the ring to return runs the drop.
+    let_go: bool,
 }
 
-/// The calls in flight of the closures held behind one lock.
-pub(crate) struct Calls {
-    first: Option<NonNull<Call>>,
+/// What a place holds.
+enum Held<F> {
+    Nothing,
+    /// A closure no call of which runs.
+    Idle(Words<F>),
+    /// A closure being called, whose words are in the records of its calls: one of them.
+    Called(NonNull<Call<F>>),
 }
 
-// SAFETY: the list is reached only under the lock it is held behind, and a record stays where it
-// is until its caller has taken it off the list.
-unsafe impl Send for Calls {}
+/// A place for one closure at a time, behind the lock of what holds it ([`Holds`]).
+pub struct Place<F: Copy> {
+    /// Written where the closure held is not being called, and nowhere else.
+    call: Option<F>,
+    drop: Option<DropFn>,
+    /// The closure's context beside `call`; without one, a record of the closure's calls, or null
+    /// in an empty place.
+    at: *mut c_void,
+}
 
-impl Calls {
-    pub(crate) const fn new() -> Self {
-        Self { first: None }
-    }
+// SAFETY: as [`Closure`]'s for the closure held; a record named is reached under the lock of the
+// place's holder alone, and stays where it is until its caller took it off the ring.
+unsafe impl<F: Copy + Send> Send for Place<F> {}
 
-    /// Whether a call of `registration` is in flight.
-    fn running(&self, registration: u32) -> bool {
-        let mut at = self.first;
-        while let Some(call) = at {
-            // SAFETY: a record on the list is live (`enter`).
-            let call = unsafe { call.as_ref() };
-            if call.registration == registration {
-                return true;
-            }
-            at = call.next;
-        }
-        false
-    }
-
-    /// Put `call` on the list.
-    ///
-    /// # Safety
-    /// The record stays live and unmoved, reached by nothing else, until `leave` took it off.
-    unsafe fn enter(&mut self, mut call: NonNull<Call>) {
-        // SAFETY: the caller's.
-        unsafe { call.as_mut() }.next = self.first;
-        self.first = Some(call);
-    }
-
-    /// Take `call` off the list.
-    fn leave(&mut self, call: NonNull<Call>) {
-        let mut link = &mut self.first;
-        while let Some(mut at) = *link {
-            // SAFETY: a record on the list is live (`enter`), and the list is this borrow's alone.
-            let record = unsafe { at.as_mut() };
-            if at == call {
-                *link = record.next;
-                return;
-            }
-            link = &mut record.next;
+impl<F: Copy> Place<F> {
+    /// An empty place.
+    pub const fn new() -> Self {
+        Self {
+            call: None,
+            drop: None,
+            at: core::ptr::null_mut(),
         }
     }
 
-    /// Let go of `closure`, which was `registration` and is held no more: handed back, for the
+    /// The place `closure` is held in.
+    pub fn holding(closure: Closure<F>) -> Self {
+        let mut place = Self::new();
+        // An empty place lets go of nothing.
+        drop(place.put(Some(closure)));
+        place
+    }
+
+    /// Hold `closure`, or none, in place of the one held, which is let go of: handed back, for the
     /// caller to drop once it holds no lock, or left to the last of its calls in flight.
     #[must_use = "its drop is the program's, run with no lock held"]
-    pub(crate) fn let_go<F>(&self, registration: u32, closure: Closure<F>) -> Option<Closure<F>> {
-        if self.running(registration) {
-            mem::forget(closure);
-            None
-        } else {
-            Some(closure)
+    pub fn put(&mut self, closure: Option<Closure<F>>) -> Option<Closure<F>> {
+        let ended = match self.held() {
+            Held::Idle(words) => Some(Closure(words)),
+            Held::Nothing | Held::Called(_) => {
+                self.leave_to_its_calls();
+                None
+            }
+        };
+        self.set(match closure {
+            Some(closure) => Held::Idle(ManuallyDrop::new(closure).0),
+            None => Held::Nothing,
+        });
+        ended
+    }
+
+    /// Let go of the closure held where it is being called, which leaves it to the last of its
+    /// calls and the place empty; one no call of which runs is held still.
+    pub fn leave_to_its_calls(&mut self) {
+        let Held::Called(first) = self.held() else {
+            return;
+        };
+        let mut at = first;
+        loop {
+            // SAFETY: a record on the ring is live, reached under the holder's lock (`enter`).
+            let call = unsafe { at.as_mut() };
+            call.let_go = true;
+            at = call.after;
+            if at == first {
+                break;
+            }
         }
+        self.set(Held::Nothing);
+    }
+
+    fn held(&self) -> Held<F> {
+        match self.call {
+            Some(call) => Held::Idle(Words {
+                call,
+                drop: self.drop,
+                context: self.at,
+            }),
+            None => NonNull::new(self.at.cast()).map_or(Held::Nothing, Held::Called),
+        }
+    }
+
+    fn set(&mut self, held: Held<F>) {
+        (self.call, self.drop, self.at) = match held {
+            Held::Nothing => (None, None, core::ptr::null_mut()),
+            Held::Idle(words) => (Some(words.call), words.drop, words.context),
+            Held::Called(call) => (None, None, call.as_ptr().cast()),
+        };
+    }
+
+    /// Announce a call of the closure held in a record written at `record`: what to call, or
+    /// `None`, nothing written, where the place is empty.
+    ///
+    /// # Safety
+    /// `record` is valid for a write of a record, which stays there, reached by nothing but this
+    /// module under the holder's lock, until [`leave`] took it off the ring.
+    unsafe fn enter(&mut self, record: NonNull<Call<F>>) -> Option<Words<F>> {
+        let (words, before, after) = match self.held() {
+            Held::Nothing => return None,
+            Held::Idle(words) => (words, record, record),
+            // SAFETY: a record on the ring is live, reached under the holder's lock.
+            Held::Called(first) => unsafe {
+                let Call { words, before, .. } = *first.as_ref();
+                (words, before, first)
+            },
+        };
+        // SAFETY: the caller's for `record`, which its own ring links to itself; the others are
+        // records on the ring.
+        unsafe {
+            record.as_ptr().write(Call {
+                words,
+                before,
+                after,
+                let_go: false,
+            });
+            (*before.as_ptr()).after = record;
+            (*after.as_ptr()).before = record;
+        }
+        if before == record {
+            self.set(Held::Called(record));
+        }
+        Some(words)
     }
 }
 
-/// What holds closures behind a lock, each under a registration no other it ever held has.
-pub(crate) trait Holds {
-    /// The function a closure is called through.
-    type Call: Copy;
-
-    /// The calls in flight of its closures.
-    fn calls(&mut self) -> &mut Calls;
-
-    /// Whether the closure of `registration` is held.
-    fn holds(&self, registration: u32) -> bool;
+impl<F: Copy> Default for Place<F> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-/// Call the closure `pick` names, with no lock held while `run` runs, and let go of it after if it
-/// was let go of meanwhile and no other call of it runs. `None` where `pick` names none.
-pub(crate) fn call<H: Holds, R>(
-    holder: &Mutex<H>,
-    pick: impl for<'h> FnOnce(&'h H) -> Option<(u32, &'h Closure<H::Call>)>,
+impl<F: Copy> Drop for Place<F> {
+    /// Its closure goes with it. No call of it runs: each borrows the lock the place is behind.
+    fn drop(&mut self) {
+        drop(self.put(None));
+    }
+}
+
+/// What holds closures behind a lock, each in a place of its own.
+///
+/// # Safety
+/// While the closure a name was given for is held, the name gives its place, wherever that moved.
+pub unsafe trait Holds {
+    /// The function a closure is called through.
+    type Call: Copy;
+    /// What names a closure held here.
+    type Name: Copy;
+
+    /// The place of the closure `name` names.
+    fn place(&mut self, name: Self::Name) -> Option<&mut Place<Self::Call>>;
+}
+
+// SAFETY: it is the one place there is.
+unsafe impl<F: Copy> Holds for Place<F> {
+    type Call = F;
+    type Name = ();
+
+    fn place(&mut self, (): ()) -> Option<&mut Place<F>> {
+        Some(self)
+    }
+}
+
+/// The lock a holder of closures is behind.
+///
+/// # Safety
+/// Every `with` of one lock lends the same holder, to one caller at a time, and nothing else
+/// reaches it while the lock is borrowed.
+pub unsafe trait Locked<H> {
+    /// Run `f` on the holder with the lock held.
+    fn with<R>(&self, f: impl FnOnce(&mut H) -> R) -> R;
+}
+
+// SAFETY: the host's lock lends what it guards to its holder alone.
+#[cfg(any(feature = "std", feature = "host-sync", test))]
+unsafe impl<H> Locked<H> for wz_host_sync::Mutex<H> {
+    fn with<R>(&self, f: impl FnOnce(&mut H) -> R) -> R {
+        f(&mut self.lock())
+    }
+}
+
+/// Call the closure `name` names, with no lock held while `run` runs, and let go of it after if it
+/// was let go of meanwhile and no other call of it runs. `None` where `name` names none.
+pub fn call<H: Holds, R>(
+    holder: &impl Locked<H>,
+    name: impl FnOnce(&mut H) -> Option<H::Name>,
     run: impl FnOnce(H::Call, *mut c_void) -> R,
 ) -> Option<R> {
-    let mut record = Call {
-        registration: 0,
-        next: None,
-    };
-    let words;
-    let record = {
-        let mut held = holder.lock();
-        let (registration, closure) = pick(&held)?;
-        words = closure.0;
-        record.registration = registration;
-        let record = NonNull::from(&mut record);
-        // SAFETY: the record lies in this frame, and `leaving` takes it off before the frame goes,
-        // on an unwinding call too.
-        unsafe { held.calls().enter(record) };
-        record
-    };
+    let mut record = MaybeUninit::<Call<H::Call>>::uninit();
+    let record = NonNull::from(&mut record).cast();
+    let (name, words) = holder.with(|held| {
+        let name = name(held)?;
+        // SAFETY: the record lies in this frame, and `leaving` takes it off the ring before the
+        // frame goes, on an unwinding call too.
+        let words = unsafe { held.place(name)?.enter(record) }?;
+        Some((name, words))
+    })?;
     let leaving = Leaving {
         holder,
+        name,
         record,
-        words,
     };
     let answer = run(words.call, words.context);
     drop(leaving);
@@ -185,70 +311,55 @@ pub(crate) fn call<H: Holds, R>(
 }
 
 /// A call that is returning, or unwinding.
-struct Leaving<'h, H: Holds> {
-    holder: &'h Mutex<H>,
-    record: NonNull<Call>,
-    words: Words<H::Call>,
+struct Leaving<'h, H: Holds, L: Locked<H>> {
+    holder: &'h L,
+    name: H::Name,
+    record: NonNull<Call<H::Call>>,
 }
 
-impl<H: Holds> Drop for Leaving<'_, H> {
+impl<H: Holds, L: Locked<H>> Drop for Leaving<'_, H, L> {
     fn drop(&mut self) {
-        let last = {
-            let mut held = self.holder.lock();
-            held.calls().leave(self.record);
-            // SAFETY: the record lies in the frame this lies in, off the list now.
-            let registration = unsafe { self.record.as_ref() }.registration;
-            !held.holds(registration) && !held.calls().running(registration)
-        };
-        if last {
-            // It was left to its calls (`Calls::let_go`), and this is the last.
-            drop(Closure(self.words));
-        }
+        // SAFETY: the record `call` announced under this name, taken off once.
+        let last = self
+            .holder
+            .with(|held| unsafe { leave(held, self.name, self.record) });
+        drop(last);
     }
 }
 
-/// A place for one closure at a time.
-#[cfg(any(feature = "resource-snapshot", test))]
-pub(crate) struct Place<F> {
-    held: Option<Closure<F>>,
-    /// Moves on with every closure put here.
-    registration: u32,
-    calls: Calls,
-}
-
-#[cfg(any(feature = "resource-snapshot", test))]
-impl<F> Place<F> {
-    pub(crate) const fn new() -> Self {
-        Self {
-            held: None,
-            registration: 0,
-            calls: Calls::new(),
-        }
+/// Take `record`, a call of the closure `name` named, off its ring: the closure, where its place
+/// let go of it and this was the last of its calls.
+///
+/// # Safety
+/// `record` was announced in the place `name` named in `held` (`Place::enter`) and is on the ring.
+unsafe fn leave<H: Holds>(
+    held: &mut H,
+    name: H::Name,
+    record: NonNull<Call<H::Call>>,
+) -> Option<Closure<H::Call>> {
+    // SAFETY: the caller's; the records beside it are on the ring, so live.
+    let Call {
+        words,
+        before,
+        after,
+        let_go,
+    } = unsafe { record.as_ptr().read() };
+    let alone = after == record;
+    // SAFETY: as above.
+    unsafe {
+        (*before.as_ptr()).after = after;
+        (*after.as_ptr()).before = before;
     }
-
-    /// Hold `closure`, or none, in place of the one held, which is let go of ([`Calls::let_go`]).
-    #[must_use = "its drop is the program's, run with no lock held"]
-    pub(crate) fn put(&mut self, closure: Option<Closure<F>>) -> Option<Closure<F>> {
-        let ended = self.registration;
-        self.registration = ended.wrapping_add(1);
-        let ended_closure = mem::replace(&mut self.held, closure)?;
-        self.calls.let_go(ended, ended_closure)
+    if let_go {
+        return alone.then_some(Closure(words));
     }
-
-    /// The closure held, as [`call`] picks it.
-    pub(crate) fn held(&self) -> Option<(u32, &Closure<F>)> {
-        self.held.as_ref().map(|held| (self.registration, held))
-    }
-
-    /// [`Holds::calls`] of the holder this place is in.
-    pub(crate) fn calls(&mut self) -> &mut Calls {
-        &mut self.calls
-    }
-
-    /// [`Holds::holds`] of the holder this place is in.
-    pub(crate) fn holds(&self, registration: u32) -> bool {
-        self.held.is_some() && self.registration == registration
-    }
+    let place = held.place(name)?;
+    place.set(if alone {
+        Held::Idle(words)
+    } else {
+        Held::Called(after)
+    });
+    None
 }
 
 #[cfg(test)]
@@ -258,20 +369,9 @@ mod tests {
     use alloc::sync::Arc;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_host_sync::model::{check, scope, switch_point};
+    use wz_host_sync::Mutex;
 
     type CallFn = fn(&'static Program);
-
-    impl Holds for Place<CallFn> {
-        type Call = CallFn;
-
-        fn calls(&mut self) -> &mut Calls {
-            Place::calls(self)
-        }
-
-        fn holds(&self, registration: u32) -> bool {
-            Place::holds(self, registration)
-        }
-    }
 
     /// What a test's closure saw of itself.
     struct Program {
@@ -323,7 +423,7 @@ mod tests {
             .fetch_max(program.running.load(Ordering::SeqCst), Ordering::SeqCst);
         program.drops.fetch_add(1, Ordering::SeqCst);
         // A drop holds no lock of the library's: the place is reached from inside it.
-        let _ = program.place.lock().held().is_some();
+        drop(program.place.lock());
     }
 
     fn runs(program: &'static Program) {
@@ -352,11 +452,48 @@ mod tests {
     }
 
     fn call_it(place: &Mutex<Place<CallFn>>) -> bool {
-        call(place, Place::held, |call, context| {
-            // SAFETY: a leaked `Program`.
-            call(unsafe { &*context.cast::<Program>() });
-        })
+        call(
+            place,
+            |_| Some(()),
+            |call, context| {
+                // SAFETY: a leaked `Program`.
+                call(unsafe { &*context.cast::<Program>() });
+            },
+        )
         .is_some()
+    }
+
+    /// A place takes the memory of the closure it holds and no more. Turned red by a word kept beside
+    /// it for its calls.
+    #[test]
+    fn a_place_is_the_words_of_its_closure() {
+        assert_eq!(
+            core::mem::size_of::<Place<DropFn>>(),
+            3 * core::mem::size_of::<usize>()
+        );
+    }
+
+    /// Calls that overlap, under every schedule of three, leave the closure held as it was: called
+    /// again after them, and dropped once as it is cleared. Turned red by a ring that loses a record,
+    /// or by words the last call does not put back.
+    #[test]
+    fn a_closure_called_by_many_at_once_is_held_after_them() {
+        check(|| {
+            let place = place();
+            let program = Program::over(place, None);
+            put(place, Some(program.closure(runs)));
+            scope(|scope| {
+                let one = scope.spawn(|| call_it(place));
+                let two = scope.spawn(|| call_it(place));
+                assert!(call_it(place));
+                assert!(one.join() && two.join());
+            });
+            assert_eq!(program.dropped(), 0);
+            assert!(call_it(place));
+            assert_eq!(program.calls.load(Ordering::SeqCst), 4);
+            put(place, None);
+            program.is_let_go_of();
+        });
     }
 
     /// A closure no call of which runs is dropped as it leaves its place, by a replacement and by a

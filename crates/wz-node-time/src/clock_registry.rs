@@ -38,7 +38,7 @@ use wz_host_sync::{Mutex, OnceLock};
 
 use wz_session_core::epoch::{EpochSource, EpochUnavailable, SinceEpoch};
 
-use crate::program_closure::{call, Calls, Closure, Holds};
+use crate::program_closure::{call, Closure, Holds, Place};
 use crate::standing_cell::StandingCell;
 use crate::timestamp_source::SystemEpoch;
 
@@ -131,7 +131,7 @@ wz_session_core::thin_fn! {
 
 struct Entry {
     id: SourceId,
-    source: ReadCallback,
+    source: Place<ClockCall>,
 }
 
 /// One place of a registry: what a registry is lent to hold its sources in ([`ClockRegistry::lend`]).
@@ -155,8 +155,8 @@ impl Default for ClockSlot {
 }
 
 /// The slots a registry gave back, and in them the sources it held, let go of: the drop of each
-/// runs as this goes, and the slots are used by nothing after. A source being read as the slots
-/// were taken back is not among them: its last read runs its drop.
+/// runs as this goes, and the slots are used by nothing after. The place of a source that was being
+/// read as the slots were taken back is empty: its last read runs its drop.
 #[must_use = "the drops are the program's, run with no lock held"]
 pub struct TakenBack<'s> {
     slots: &'s mut [ClockSlot],
@@ -192,8 +192,6 @@ struct Table<'s> {
     next_id: u32,
     len: usize,
     entries: Option<&'s mut [ClockSlot]>,
-    /// The reads in flight of the sources held, and of those let go of while they were read.
-    calls: Calls,
 }
 
 impl<'s> Table<'s> {
@@ -209,41 +207,40 @@ impl<'s> Table<'s> {
         unsafe { &*(held as *const [ClockSlot] as *const [Entry]) }
     }
 
+    /// [`Self::registered`], to change.
+    fn registered_mut(&mut self) -> &mut [Entry] {
+        let len = self.len;
+        let held = self
+            .entries
+            .as_deref_mut()
+            .and_then(|entries| entries.get_mut(..len))
+            .unwrap_or(&mut []);
+        // SAFETY: as in `registered`.
+        unsafe { &mut *(held as *mut [ClockSlot] as *mut [Entry]) }
+    }
+
     /// Hold `slots`, every one empty, in place of those held.
     fn exchange(&mut self, slots: Option<&'s mut [ClockSlot]>) -> Option<TakenBack<'s>> {
+        for entry in self.registered_mut() {
+            entry.source.leave_to_its_calls();
+        }
         let len = core::mem::take(&mut self.len);
         let slots = core::mem::replace(&mut self.entries, slots)?;
-        let mut kept = 0;
-        for at in 0..len {
-            let Some(slot) = slots.get(at) else {
-                break;
-            };
-            // SAFETY: the first `len` places held an entry each, read out once each, in order: the
-            // places written below are among those read already.
-            let Entry { id, source } = unsafe { slot.0.assume_init_read() };
-            let Some(source) = self.calls.let_go(id.0, source) else {
-                continue;
-            };
-            if let Some(place) = slots.get_mut(kept) {
-                place.0.write(Entry { id, source });
-                kept += 1;
-            }
-        }
-        Some(TakenBack { slots, len: kept })
+        Some(TakenBack { slots, len })
     }
 }
 
-impl Holds for Table<'_> {
+// SAFETY: a source keeps the identity it was registered under, wherever a removal moves its entry,
+// and no other source of the registry has it.
+unsafe impl Holds for Table<'_> {
     type Call = ClockCall;
+    type Name = SourceId;
 
-    fn calls(&mut self) -> &mut Calls {
-        &mut self.calls
-    }
-
-    fn holds(&self, registration: u32) -> bool {
-        self.registered()
-            .iter()
-            .any(|entry| entry.id.0 == registration)
+    fn place(&mut self, id: SourceId) -> Option<&mut Place<ClockCall>> {
+        self.registered_mut()
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .map(|entry| &mut entry.source)
     }
 }
 
@@ -274,7 +271,6 @@ impl<'s> ClockRegistry<'s> {
                 next_id: 0,
                 len: 0,
                 entries: None,
-                calls: Calls::new(),
             }),
             standing: OnceLock::new(),
         }
@@ -332,7 +328,10 @@ impl<'s> ClockRegistry<'s> {
             return Err(RegistryFull(source));
         };
         let id = SourceId(table.next_id);
-        place.0.write(Entry { id, source });
+        place.0.write(Entry {
+            id,
+            source: Place::holding(source),
+        });
         table.next_id = table.next_id.wrapping_add(1);
         table.len = at + 1;
         self.count.store(table.len, Ordering::Release);
@@ -360,10 +359,10 @@ impl<'s> ClockRegistry<'s> {
         after.rotate_left(1);
         let removed = after.last().ok_or(NotRegistered)?;
         // SAFETY: the place holds the entry found, and the table counts it no more.
-        let Entry { source, .. } = unsafe { removed.0.assume_init_read() };
+        let Entry { mut source, .. } = unsafe { removed.0.assume_init_read() };
         table.len = len.saturating_sub(1);
         self.count.store(table.len, Ordering::Release);
-        Ok(table.calls.let_go(id.0, source))
+        Ok(source.put(None))
     }
 
     /// How many sources are registered.
@@ -400,7 +399,7 @@ impl<'s> ClockRegistry<'s> {
                         return None;
                     }
                     asked = Some(next.id);
-                    Some((next.id.0, &next.source))
+                    asked
                 },
                 read_clock,
             );

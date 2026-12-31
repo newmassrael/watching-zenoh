@@ -11,8 +11,8 @@
 //!   a node has one, and the forward-path stamp.
 //! * `clock_registry` (with `clock-source`): the clock sources an application registers, which the
 //!   node clock reads instead of the system clock.
-//! * `program_closure` (with `clock-source` or `resource-snapshot`): the closures a program
-//!   registers and the library calls again and again, each let go of once.
+//! * `program_closure`: the closures a program registers and the library calls again and again,
+//!   each let go of once.
 //! * `time_base` (with `time-base`): the time base a program supplies, which the timers of a
 //!   session run on in place of the system's monotonic clock.
 //!
@@ -73,7 +73,6 @@ pub mod node_clock;
     feature = "resource-snapshot"
 ))]
 pub mod observation;
-#[cfg(any(feature = "clock-source", feature = "resource-snapshot"))]
 pub mod program_closure;
 #[cfg(feature = "time-hlc")]
 pub mod standing_cell;
