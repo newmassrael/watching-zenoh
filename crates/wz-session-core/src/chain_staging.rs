@@ -532,7 +532,7 @@ pub struct LentStaging<const SLOTS: usize, const CAP: usize, F: CellFlag = Cell<
     /// The most chains open at once: at most `SLOTS`, or what the peers that share the staging hold
     /// together ([`Self::shared`]).
     chains: usize,
-    /// The longest chain: a buffer's length, at most `CAP` and [`ChainLen::MOST`].
+    /// The longest chain: a buffer's length, at most `CAP` and what a [`ChainLen`] holds.
     capacity: usize,
     /// The chains refused a buffer ([`Self::refused`]).
     refused: u64,
@@ -548,7 +548,12 @@ const _: () = assert!(usize::BITS >= u32::BITS, "a chain's length is a length");
 
 impl ChainLen {
     const NONE: Self = Self(0);
-    const MOST: usize = u32::MAX as usize;
+    const MOST: Self = Self(u32::MAX);
+
+    /// `len`, or the longest chain where that is longer.
+    fn up_to(len: usize) -> Self {
+        Self::of(len).unwrap_or(Self::MOST)
+    }
 
     fn of(len: usize) -> Result<Self, StagingError> {
         u32::try_from(len)
@@ -612,7 +617,7 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, 
             cells: Some(*cells),
             held: 0,
             chains,
-            capacity: cells.size().min(CAP).min(ChainLen::MOST),
+            capacity: ChainLen::up_to(cells.size().min(CAP)).get(),
             refused: 0,
         }
     }
@@ -1128,14 +1133,17 @@ mod tests {
     use super::*;
 
     /// A chain's length is read back as it was made, up to the longest, and one past that is
-    /// refused rather than cut. Turned red by a length made with a cast (`ChainLen::of`).
+    /// refused rather than cut, and bounds a buffer to the longest. Turned red by a length made with a
+    /// cast (`ChainLen::of`, `ChainLen::up_to`).
     #[test]
     fn a_length_a_chain_cannot_hold_is_refused() {
-        for len in [0, 1, 0x1_0000, ChainLen::MOST] {
+        for len in [0, 1, 0x1_0000, ChainLen::MOST.get()] {
             assert_eq!(ChainLen::of(len).map(ChainLen::get), Ok(len));
+            assert_eq!(ChainLen::up_to(len).get(), len);
         }
         #[cfg(target_pointer_width = "64")]
-        for past in [ChainLen::MOST + 1, usize::MAX] {
+        for past in [ChainLen::MOST.get() + 1, usize::MAX] {
+            assert_eq!(ChainLen::up_to(past).get(), ChainLen::MOST.get());
             assert_eq!(
                 ChainLen::of(past).map(ChainLen::get),
                 Err(StagingError::ChainCapExceeded)

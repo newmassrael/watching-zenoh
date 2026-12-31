@@ -375,6 +375,14 @@ config WZ_CAP_SESSION_COUNTS
 	  What a session lost and let go of since it opened, over every link it held (zext_session_get_counts, wz-own door).
 	  Exported by: pico.
 
+config WZ_CAP_SEND_WAIT
+	bool "send-wait"
+	default n
+	select WZ_CAP_SESSION_COUNTS
+	help
+	  A wait until what a session was given to send was written, or lost (zext_session_send_wait, wz-own door).
+	  Exported by: pico.
+
 config WZ_CAP_SESSION_STATE
 	bool "session-state"
 	default n

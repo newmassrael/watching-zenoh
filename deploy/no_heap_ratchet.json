@@ -1298,6 +1298,11 @@
         "segment-sender"
       ]
     },
+    "send-wait": {
+      "families": [
+        "link-facts"
+      ]
+    },
     "serialize-quota": {
       "families": [
         "serialize-quota"

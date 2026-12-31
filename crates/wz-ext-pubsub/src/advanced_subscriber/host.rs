@@ -2059,7 +2059,9 @@ fn is_of_own<E: SubscriberHost>(shared: &Shared<E>, on: GetOn<'_>) -> bool {
     E::upgrade(&shared.engine).is_some_and(|engine| {
         let own = engine.session_zid();
         match on {
-            GetOn::Of { source, .. } => source.node() == own.as_slice(),
+            GetOn::Of { source, .. } => {
+                wz_session_core::peer_target::names_node(source.node(), own.as_slice())
+            }
             // A token whose node its key does not say.
             GetOn::History | GetOn::Token(_) | GetOn::Peer(_) => false,
         }
@@ -3223,7 +3225,7 @@ unsafe fn count_silent<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, no
                 linked |= names_node(source.node(), peer.zid.as_slice());
             });
         }
-        let behind = routes && !linked && source.node() != own.as_slice();
+        let behind = routes && !linked && !names_node(source.node(), own.as_slice());
         behind || names_node(source.node(), node.as_slice())
     };
     // SAFETY: the caller's.
@@ -3272,7 +3274,7 @@ unsafe fn count_gone<E: SubscriberHost>(shared: &Shared<E>) {
     };
     let own = engine.session_zid();
     let went = |source: &SourceKey| {
-        let mut reached = source.node() == own.as_slice();
+        let mut reached = names_node(source.node(), own.as_slice());
         each_known_node(&*engine, |node| {
             let (KnownNode::Peer(PeerIdentity { zid, .. }) | KnownNode::GroupMember(zid)) = node;
             reached |= names_node(source.node(), zid.as_slice());

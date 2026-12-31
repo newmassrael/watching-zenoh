@@ -3786,6 +3786,33 @@
 "wz-capi-coop:tests::group_congested::owed:::6a6e6738 push" = ""
 "wz-capi-coop:tests::group_congested::owed:::6a6e6738 std" = ""
 
+# What a session owes its group while the socket is full, beside a link and without the send
+# socket's hold (`tests::group_congested::own_sends::`): the form whose read, lease thread and puts
+# each send on the group's row, so each could offer the full socket again what it refused.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218" = "wz-capi-coop|hook|tests::group_congested::own_sends::|"
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 -default" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 app-transport" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 connectivity" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 engine-rows" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 face-send-places" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 group" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 interest-answer" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 keep-alive-after-send" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 lease-beside-read" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 link-facts" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 listen" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 liveliness" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 push" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 query" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 queryable" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 reader-never-waits" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 std" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 threads" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 tx-held-wait" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 udp-listen" = ""
+
 # What another thread than the one that steps a session sends on its group past a batch
 # (`tests::group_congested::program_wait::held::`), over a transport the program supplies, in a build
 # of one thread and in one of threads: 7 s of tests on one thread.
@@ -3828,6 +3855,13 @@
 "wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 listen" = ""
 "wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 query" = ""
 "wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 queryable" = ""
+
+# The wait for what a session sent on a group whose socket is full (`send-wait`).
+"wz-capi-coop:tests::group_congested::send_wait:::0ee7e077" = "wz-capi-coop|hook|tests::group_congested::send_wait::|"
+"wz-capi-coop:tests::group_congested::send_wait:::0ee7e077 group" = ""
+"wz-capi-coop:tests::group_congested::send_wait:::0ee7e077 liveliness" = ""
+"wz-capi-coop:tests::group_congested::send_wait:::0ee7e077 query" = ""
+"wz-capi-coop:tests::group_congested::send_wait:::0ee7e077 send-wait" = ""
 
 # A droppable put behind one that waits in the line of a full group for its room, where the line
 # moves on under it on two threads, searched (`model`).
@@ -5986,6 +6020,12 @@
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 queryable" = ""
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 std" = ""
 "wz-capi-coop:tests::send_lock::runs:::50e0aac3 threads" = ""
+
+# A wait until what a program had its session send was written (`send-wait`), whose link that keeps
+# what its stack did not take needs `listen`.
+"wz-capi-coop:tests::send_wait:::31d71e15" = "wz-capi-coop|hook|tests::send_wait::|"
+"wz-capi-coop:tests::send_wait:::31d71e15 listen" = ""
+"wz-capi-coop:tests::send_wait:::31d71e15 send-wait" = ""
 
 # The counts of the next leg in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), where a link is read
 # under the session's lock (`Session::under_places`). One build with the lifecycle queries' leg in
@@ -9778,6 +9818,17 @@
 "wz-capi-pico:send_failure_world::stated_waits:::71499a0f session-step" = ""
 "wz-capi-pico:send_failure_world::stated_waits:::71499a0f time-base" = ""
 "wz-capi-pico:send_failure_world::stated_waits:::71499a0f transfer-sender" = ""
+
+# The door of that wait (`send-wait`): its refusals and its answers in unit tests, and what it says of
+# a link that took a put, holds it or ended over the program's transport (`world_tests`).
+"wz-capi-pico:send_wait:::8329719d" = "wz-capi-pico|hook|send_wait::|"
+"wz-capi-pico:send_wait:::8329719d app-transport" = ""
+"wz-capi-pico:send_wait:::8329719d call-cause" = ""
+"wz-capi-pico:send_wait:::8329719d config-drive" = ""
+"wz-capi-pico:send_wait:::8329719d config-policy" = ""
+"wz-capi-pico:send_wait:::8329719d send-wait" = ""
+"wz-capi-pico:send_wait:::8329719d session-step" = ""
+"wz-capi-pico:send_wait:::8329719d time-base" = ""
 
 # `serialize-quota`: a serializer of the pico ABI held to the quota its process states, a write
 # past it refused whole; the module's tests read the quota form, and the default leg the form

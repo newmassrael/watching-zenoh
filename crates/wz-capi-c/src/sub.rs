@@ -40,6 +40,7 @@ use crate::abi::{
     z_loaned_subscriber_t, z_moved_closure_sample_t, z_moved_subscriber_t,
     z_owned_closure_sample_t, z_owned_subscriber_t, Handle,
 };
+use crate::declared::{leave, Background, Declared};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
@@ -134,14 +135,14 @@ pub(crate) unsafe fn let_go_placed<F>(context: *mut c_void) {
 /// Dropping it retracts the subscription — removed from the SSOT so no future
 /// face replays it, and every live face's wz subscriber dropped, which emits
 /// each wire undeclare and lets the closure go (→ the C `drop(context)`).
-struct SubscriberState {
-    holder: SubscriberHolder,
+pub(crate) struct SubscriberState {
+    holder: Declared<EntityRow>,
     /// The key this subscription was declared under, lent where the engine's record of it keeps
     /// it ([`crate::keyexpr::lent_key`]), so [`z_subscriber_keyexpr`] can answer.
     keyexpr: z_loaned_keyexpr_t,
     /// The lane the callback runs behind, for a subscription declared offloaded. A field after the
-    /// holder, so it is dropped after `Drop` has retracted the subscription: no face feeds a lane
-    /// that is stopping.
+    /// holder, so it is dropped after the holder has retracted the subscription: no face feeds a
+    /// lane that is stopping.
     #[cfg(feature = "rx-callback-offload")]
     offload: Option<crate::offload::SubscriberLane>,
 }
@@ -179,14 +180,11 @@ pub(crate) unsafe fn offload_of<'a>(
         .as_ref()
 }
 
-/// What a subscription is declared on, and so what retracts it: a row of the session's engine,
-/// the registry's or a node's, declared through the port as every preset declares a subscriber, a
-/// data subscription and a liveliness one alike. Retracted by the port, which waits for the
-/// callback to be let go of, as zenoh-c's undeclare waits for its callbacks. It holds the engine
-/// counted, so that the subscription can be retracted after the session handle has been let go of.
-pub(crate) struct SubscriberHolder {
-    pub(crate) engine: crate::session::EngineHold,
-    pub(crate) row: EntityRow,
+impl Background for SubscriberState {
+    fn background(self) {
+        // A door that declares in the background delivers inline, so no lane goes with the state.
+        self.holder.background();
+    }
 }
 
 /// The place a `SubscriberState` is kept in, taken before the subscription is declared, so a heap
@@ -207,7 +205,7 @@ impl StatePlace {
 
     /// Leak the state of the subscription `holder` retracts, whose key the engine's record of it
     /// lends, and hand back the handle a `z_owned_subscriber_t` carries.
-    pub(crate) fn handle(self, holder: SubscriberHolder) -> Handle {
+    pub(crate) fn handle(self, holder: Declared<EntityRow>) -> Handle {
         // SAFETY: the record stands while the subscription does, which the state retracts as it
         // goes.
         let keyexpr = unsafe {
@@ -223,12 +221,6 @@ impl StatePlace {
             offload: None,
         };
         Box::into_raw(Box::write(self.0, state)) as Handle
-    }
-}
-
-impl Drop for SubscriberState {
-    fn drop(&mut self) {
-        self.holder.engine.undeclare_entity(self.holder.row);
     }
 }
 
@@ -493,7 +485,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
             Err(_) => return Z_EUNAVAILABLE,
         };
-        let handle = place.handle(SubscriberHolder { engine, row });
+        let handle = place.handle(Declared { engine, row });
         #[cfg(feature = "rx-callback-offload")]
         if let Some(lane) = offload {
             // SAFETY: `handle` is the `Box<SubscriberState>` leaked just above, not yet handed out.
@@ -512,18 +504,9 @@ pub(crate) unsafe fn declare_subscriber_delivered(
 /// the registry's SSOT entry (and with it the C closure) is released
 /// when the session drops, which is exactly upstream's "background" contract.
 ///
-/// Implemented by declaring into a LOCAL owned handle and discarding it, rather
-/// than by a second registry path: a background subscription is an ordinary one
-/// whose handle was thrown away, and giving it its own path is how the two would
-/// drift.
-///
-/// Discarding the local is a genuine leak and that is the intent, not an
-/// oversight to be papered over with `mem::forget`. `z_owned_subscriber_t` is a
-/// plain `#[repr(C)]` struct with NO `Drop` — the retraction lives in the boxed
-/// `SubscriberState` behind its handle, and only [`z_undeclare_subscriber`]
-/// reclaims that. With no handle in the C side's hands, nobody can call it, so
-/// the subscription lives until the session's registry is torn down. `mem::forget`
-/// here would be a no-op that merely LOOKED load-bearing.
+/// Implemented by declaring into a LOCAL owned handle and leaving what it holds to the session
+/// (`crate::declared::leave`), rather than by a second registry path: a background subscription is
+/// an ordinary one with no handle, and giving it its own path is how the two would drift.
 ///
 /// # Safety
 /// `session` must be a valid loaned session; `key_expr` must be a valid loaned
@@ -536,11 +519,13 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut z_subscriber_options_t,
 ) -> ZResult {
-    let mut sink = z_owned_subscriber_t::null_value();
-    // SAFETY: the caller's contract, delegated — the local sink absorbs the
-    // handle the owned form would have written out, and then goes out of scope
-    // without reclaiming it. See the doc note.
-    unsafe { z_declare_subscriber(session, &mut sink, key_expr, callback, options) }
+    let mut owned = z_owned_subscriber_t::null_value();
+    // SAFETY: the caller's contract, delegated; the local is what the owned door wrote, handed on.
+    unsafe {
+        let code = z_declare_subscriber(session, &mut owned, key_expr, callback, options);
+        leave::<SubscriberState>(owned.handle);
+        code
+    }
 }
 
 /// This subscriber's GLOBAL ENTITY ID (zenoh-c `z_subscriber_id`).
