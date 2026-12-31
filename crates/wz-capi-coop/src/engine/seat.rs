@@ -210,13 +210,13 @@ impl<T> ReaderSeat<T> {
     }
 
     /// The calling thread sits in the seat it took (`Self::take`).
-    fn sat<'s, M: SeatMonitor>(&'s self, monitor: &'s M, rank: RankHeld) -> Seated<'s, T, M> {
+    fn sat<'s, M: SeatMonitor>(&'s self, monitor: &'s M) -> Seated<'s, T, M> {
         #[cfg(test)]
         self.sits_made.fetch_add(1, Ordering::SeqCst);
         Seated {
             seat: self,
             monitor,
-            _rank: rank.naming(self),
+            _rank: crate::form::rank_tried(HoldRank::Seat, self),
         }
     }
 
@@ -238,14 +238,13 @@ impl<T> ReaderSeat<T> {
         me: usize,
         monitor: &'s M,
     ) -> Option<Seated<'s, T, M>> {
-        let rank = crate::form::rank_tried(HoldRank::Seat);
-        self.take(me).then(|| self.sat(monitor, rank))
+        self.take(me).then(|| self.sat(monitor))
     }
 
     /// Sit in the seat, waiting for it as long as a reader sits in it and `keep` holds; `None`
     /// where `keep` stopped holding first. A free seat is sat in with no lock taken. `keep` is read under the session's lock, and whatever
     /// ends it tells the waiting readers ([`tell_waiting`]) after it changed.
-    // Marked as a wait: a wait for the seat under a face's slot, a send place or the session's
+    // Checked as a wait: a wait for the seat under a face's slot, a send place or the session's
     // lock would close a cycle with the sitter, and fails a debug build here.
     #[cfg(feature = "threads")]
     pub(super) fn sit_while<'s, M: SeatMonitor>(
@@ -253,7 +252,7 @@ impl<T> ReaderSeat<T> {
         monitor: &'s M,
         mut keep: impl FnMut() -> bool,
     ) -> Option<Seated<'s, T, M>> {
-        let rank = crate::form::rank_waited(HoldRank::Seat);
+        crate::form::check_wait(HoldRank::Seat);
         let me = this_thread();
         let mut taken = self.take(me);
         if !taken {
@@ -269,7 +268,7 @@ impl<T> ReaderSeat<T> {
             }
             self.waiting.fetch_sub(1, Ordering::Relaxed);
         }
-        taken.then(|| self.sat(monitor, rank))
+        taken.then(|| self.sat(monitor))
     }
 
     /// Sit in the seat as the session's first reader: what the open takes, which no other read

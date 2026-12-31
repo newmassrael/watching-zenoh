@@ -132,7 +132,7 @@ step lands only when its rows fall (M0) and the Linux receive's Ir does not grow
 
 | step | what | where | expected | state |
 |---|---|---|---|---|
-| S1 | A socket made non-blocking is read with no poll before the read: `WSAEWOULDBLOCK` is nothing queued, as the stream seam already reads (`stream.rs:395`). A socket that blocks is still asked first, so a read that must not wait does not | `crates/wz-runtime-posix/src/windows/net.rs` (`try_recv`, `make_nonblocking`), Windows only | one call less for each datagram a group reads, its own included: the multicast subscriber -1.0 to -1.6 us of its +3.0 to +4.8, the publisher the same for its own datagram, pong -2 to -3 us a round trip; multicast `cpu_ns_per_msg` from 1.075 to 1.084 to about 1.06 to 1.07; no tcp row moves | on main |
+| S1 | A non-blocking socket is read with no poll before the read: `WSAEWOULDBLOCK` is nothing queued, as the stream seam already reads (`stream.rs:395`). Every datagram socket is opened so | `crates/wz-runtime-posix/src/windows/net.rs` (`try_recv`, `WindowsUdpSocket::open`), Windows only | one call less for each datagram a group reads, its own included: the multicast subscriber -1.0 to -1.6 us of its +3.0 to +4.8, the publisher the same for its own datagram, pong -2 to -3 us a round trip; multicast `cpu_ns_per_msg` from 1.075 to 1.084 to about 1.06 to 1.07; no tcp row moves | on main |
 | S2 | A group's receive waits in its `recvfrom` on Windows too: `make_receive_wait` arms `SO_RCVTIMEO` at the socket's wait and marks the socket as one whose receive waits; `set_receive_timeout` arms the option on such a socket as well; `recv_waiting` of it turns the socket back to blocking at its first call (the mark S1 keeps is cleared then) and is the one `recvfrom` (`WSAETIMEDOUT` is already nothing, `receive`); a read that must not wait polls a socket that blocks first, as before S1. The turn waits for the first receive that waits, so a group read beside other links, which waits in `WSAPoll` and never in its receive, keeps S1's one call. Every socket is opened with `WSA_FLAG_OVERLAPPED` (`open_socket`), which the option needs on a `WSASocketW` socket | `windows/net.rs`, `windows/group.rs` (`MulticastSocket for WindowsUdpSocket`), Windows only | the lone group's read is taken (S2b): per datagram the wait's `WSAPoll` and the read that finds the queue empty go, the subscriber from 3 calls to 1, the publisher's own datagram the same, pong from 5 to 7 to 3; the subscriber's +3.0 to +4.8 us to about 0, the publisher's +9 to +12 us to about +4 to +7, pong to about P's; no tcp row moves | on main |
 | S2b | After a datagram a waiting receive took, the lone group's read goes back to that receive and makes no read that does not wait: the read that finds the queue empty goes | `read_awaited`, `crates/wz-capi-coop/src/engine/group.rs:2291`, every host: it steps the datagram the wait kept alone (a step of one, `NonZeroUsize::MIN`) and waits in the receive again | with S2, as there | on main (D10 of `docs/size/win-budget/ir-multicast.md`); no code: on Windows it is reached once S2 makes the receive half wait |
 | S2c | The receive's timeout armed again only when the time left of the read's deadline is shorter than the armed one by more than the host's timer can tell apart, in place of whenever its whole milliseconds change | `HostGroupReceive::await_member` (`crates/wz-runtime-posix/src/multicast.rs`), every host | about one `setsockopt` in five datagrams less at 5,000 a second (section 3.2) | on main (section 8.1) |
@@ -157,13 +157,13 @@ call more by the code (section 6c): what they are is M1's, M1b's and M2's to say
   `#[cfg(windows)] pub mod windows;` (`crates/wz-runtime-posix/src/lib.rs:203`): a Linux build, its
   receive's Ir and its size are what they were. The POSIX `PosixUdpSocket::try_recv` already reads
   with `MSG_DONTWAIT`, one call (`crates/wz-runtime-posix/src/net.rs`).
-- **What it changes.** `WindowsUdpSocket` keeps whether `make_nonblocking` made it so; `try_recv`
-  polls only a socket that blocks. The sockets `make_nonblocking` is asked of are a group's
-  receiver and sender and a scouting socket (`multicast.rs`); a unicast `udp/` link's socket blocks
-  and is read as before.
-- **Tests** (`windows/net.rs`, run on a Windows host): `a_socket_made_non_blocking_is_read_with_no_poll_before_it`
+- **What it changes.** `WindowsUdpSocket::open` makes every socket non-blocking, a unicast `udp/`
+  link's as a group's and a scouting socket's, and `try_recv` reads it with no poll. A send that finds
+  no room answers `WSAEWOULDBLOCK` at once, and its link waits for the room as long as its sender may:
+  Winsock bounds no send of a socket that blocks.
+- **Tests** (`windows/net.rs`, run on a Windows host): `every_socket_is_read_with_no_poll_before_it`
   (counts the polls of the thread, as the stream seam's `a_read_asks_the_stream_with_no_poll_before_it`
-  does) and `a_blocking_socket_is_asked_before_a_read_that_must_not_wait`.
+  does).
 
 ## 6b. S2, and why Linux does not see it
 

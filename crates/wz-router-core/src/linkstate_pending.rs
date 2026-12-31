@@ -469,6 +469,25 @@ impl PendingQueries {
             .collect()
     }
 
+    /// End the branches of the query the asker on `asker` named `rid` that went out by the faces
+    /// `unsent` names: what is owed to that asker where they were the last holders of the query.
+    pub fn take_unsent(
+        &mut self,
+        asker: FaceId,
+        rid: RequestId,
+        unsent: impl Fn(FaceId) -> bool,
+    ) -> Option<QueryReturn> {
+        let mut over = None;
+        for place in self.branches_where(|branch| {
+            let to = &self.queries[branch.query].to;
+            to.face == asker && to.rid == rid && unsent(branch.out_face)
+        }) {
+            let (_, to, last) = self.end_branch(place);
+            over = last.then_some(to).or(over);
+        }
+        over
+    }
+
     /// Drop ALL pending branches on a departed `face`, returning the queries this
     /// DRAINED — the [`QueryReturn`] of each whose LAST live
     /// branch died with this face, so the forwarder's `deregister` can synthesize
@@ -841,6 +860,28 @@ mod tests {
             "the last branch's face-down drains the query"
         );
         assert!(pq.is_empty());
+    }
+
+    /// The branches of one asker's query that went out by the faces named end, and the query with the
+    /// last of them alone. Turned red by a branch of another query on those faces, under the same id
+    /// of another asker's too, ended with them.
+    #[test]
+    fn take_unsent_ends_the_named_branches_of_one_query_alone() {
+        let mut pq = PendingQueries::new();
+        let t = never(Tick(0));
+        sent(&mut pq, to(face(3), 99), t, &[face(10), face(11), face(12)]);
+        sent_one(&mut pq, to(face(3), 98), t, face(10));
+        sent_one(&mut pq, to(face(4), 99), t, face(10));
+        let refused = |out: FaceId| out == face(10) || out == face(11);
+        assert_eq!(pq.take_unsent(face(3), 99, refused), None, "12 answers yet");
+        assert_eq!(pq.len(), 3, "12's, and the two other queries'");
+        assert_eq!(pq.take_unsent(face(3), 99, refused), None, "ended already");
+        assert_eq!(
+            pq.take_unsent(face(3), 99, |out| out == face(12)),
+            Some(to(face(3), 99)),
+            "the last to go ends the query"
+        );
+        assert_eq!(pq.len(), 2);
     }
 
     #[test]

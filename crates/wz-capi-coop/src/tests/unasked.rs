@@ -171,7 +171,7 @@ impl World {
                     wait_before_drop_us: WAIT_US,
                     no_progress_us: None,
                     expiry_keeps_session: true,
-                    ..config.tx_queue
+                    ..super::one_batch_a_lane(config.tx_queue)
                 }),
                 ..config
             })
@@ -660,10 +660,11 @@ fn a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full() {
 }
 
 /// A droppable put is one loss of each full link, of the transport's drops and of the link's lost
-/// messages, whether it waited for room or, made in a callback, waited for none. The CONTROL is the
-/// put of a session its program drives, which drops nothing for room: refused, its caller's still,
-/// it is lost on no link. Turned red by a send that waits for no room and counts its drop once for
-/// the put, on no link, or both ways.
+/// messages, whether it waited for room or, made in a callback, waited for none. One of a session its
+/// program drives is a loss of each full link too, and one drop of the session's, as no link was sent
+/// it: answered as sent where the other link took it, and refused where none did. Turned red by a
+/// send that waits for no room and counts its drop once for the put, on no link, or both ways, or by
+/// a refused put its session counts as no drop (`Session::count_unsent_drop`).
 #[cfg(all(
     feature = "app-transport",
     feature = "link-facts",
@@ -710,9 +711,16 @@ fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
 
             world.engine.driven_by_program();
             let before = counts(&world.engine);
-            let refused = put(&world.engine);
-            assert!(refused.is_err(), "CONTROL: {case}: refused to its caller");
-            assert_eq!(counts(&world.engine).0, before.0, "CONTROL: {case}: driven");
+            let driven = put(&world.engine);
+            let after = counts(&world.engine);
+            let by_program = (after.0 - before.0, after.1 - before.1);
+            let answer = if stalled.len() < world.peers.len() {
+                Ok(0)
+            } else {
+                Err(FanoutError::HeldConduit)
+            };
+            assert_eq!(driven, answer, "{case}: driven");
+            assert_eq!(by_program, (full.0, 1), "{case}: driven");
         }
     });
 }
@@ -1083,16 +1091,12 @@ std::thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Ask, tagged `tag` and over in `timeout_ms`, a get a subscriber's column owns, as a machine that
-/// asks again does ([`GetsOwner::of_column`]).
+/// The column of a new subscriber of `engine`'s, which its gets are asked for ([`of_a_column`]).
+/// Taken before a scene fills a link: a declaration such a link has no room for ends the link in a
+/// build that excludes a peer it could not tell (`declaration-refusal-excludes`).
 #[cfg(wz_asks_again)]
-fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Refusal> {
+pub(super) fn a_column(engine: &IpEngine) -> wz_capi_port::column::Column {
     use wz_capi_port::{ListenerAsk, SubscriberSink};
-
-    unsafe fn ends(_: *mut core::ffi::c_void, tag: u64, end: wz_capi_port::GetOutcome) {
-        ENDED.with(|ended| ended.borrow_mut().push((tag, end)));
-    }
-    unsafe fn replies(_: *mut core::ffi::c_void, _: &ReplyRef<'_>) {}
 
     let row = engine
         .declare_entity_on_wire(
@@ -1110,6 +1114,23 @@ fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Re
     // SAFETY: the machine and the let-go are leaked.
     unsafe { engine.attach_column(row, column, life) }
         .expect("a subscriber of the session holds a column");
+    column
+}
+
+/// Ask, tagged `tag` and over in `timeout_ms`, a get `column` owns, as a machine that asks again
+/// does ([`GetsOwner::of_column`]).
+#[cfg(wz_asks_again)]
+pub(super) fn of_a_column(
+    engine: &IpEngine,
+    column: &wz_capi_port::column::Column,
+    tag: u64,
+    timeout_ms: u32,
+) -> Result<usize, Refusal> {
+    unsafe fn ends(_: *mut core::ffi::c_void, tag: u64, end: wz_capi_port::GetOutcome) {
+        ENDED.with(|ended| ended.borrow_mut().push((tag, end)));
+    }
+    unsafe fn replies(_: *mut core::ffi::c_void, _: &ReplyRef<'_>) {}
+
     // SAFETY: neither function reads the owner, the column's place, which is leaked.
     let callback = unsafe { ReplyCallback::of_owner(replies, column.at().cast_mut(), tag, ends) };
     let options = remote_get();
@@ -1125,7 +1146,7 @@ fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Re
 
 /// How the get tagged `tag` ended, if it did.
 #[cfg(wz_asks_again)]
-fn ended(tag: u64) -> Option<wz_capi_port::GetOutcome> {
+pub(super) fn ended(tag: u64) -> Option<wz_capi_port::GetOutcome> {
     ENDED.with(|ended| {
         let ended = ended.borrow();
         let mut of_it = ended.iter().filter(|(of, _)| *of == tag);
@@ -1156,6 +1177,8 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 let case = format!("seed {seed:#x}, driven {driven}, full {stalled:?}");
                 ENDED.with(|ended| ended.borrow_mut().clear());
                 let world = World::new(seed, true);
+                let column = a_column(&world.engine);
+                world.stands_for(100);
                 if !stalled.is_empty() {
                     world.stall(stalled);
                 }
@@ -1166,8 +1189,17 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 let since = world.engine.nodes_came();
                 // The peers asked, and one leg for those that were not.
                 let legs = 2 - stalled.len() + usize::from(!stalled.is_empty());
-                assert_eq!(of_a_column(&world.engine, 1, 600_000), Ok(legs), "{case}");
+                assert_eq!(
+                    of_a_column(&world.engine, &column, 1, 600_000),
+                    Ok(legs),
+                    "{case}"
+                );
                 world.stands_for(1_000);
+                assert_eq!(
+                    world.engine.faces_up(),
+                    2,
+                    "CONTROL: {case}: the links stand"
+                );
                 if stalled.is_empty() {
                     assert_eq!(ended(1), Some(GetOutcome::Answered), "CONTROL: {case}");
                     let next = world.engine.node_after(since, Comers::Roomed);
@@ -1226,8 +1258,9 @@ fn a_columns_get_is_asked_of_clients_that_told_of_no_queryable() {
         };
         let (issued, _told) = Asks::Get.ask(&world.engine);
         assert_eq!(issued, Ok(own), "CONTROL: seed {seed:#x}");
+        let column = a_column(&world.engine);
         assert_eq!(
-            of_a_column(&world.engine, 1, 600_000),
+            of_a_column(&world.engine, &column, 1, 600_000),
             Ok(2),
             "seed {seed:#x}"
         );
@@ -1250,10 +1283,21 @@ fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
             let case = format!("seed {seed:#x}, lost {lost}");
             ENDED.with(|ended| ended.borrow_mut().clear());
             let world = World::new(seed, true);
+            let column = a_column(&world.engine);
+            world.stands_for(100);
             world.stall(&[0]);
             let since = world.engine.nodes_came();
-            assert_eq!(of_a_column(&world.engine, 1, 1_000), Ok(2), "{case}");
+            assert_eq!(
+                of_a_column(&world.engine, &column, 1, 1_000),
+                Ok(2),
+                "{case}"
+            );
             world.stands_for(100);
+            assert_eq!(
+                world.engine.faces_up(),
+                2,
+                "CONTROL: {case}: the links stand"
+            );
             assert_eq!(ended(1), None, "CONTROL: {case}: it stands");
             if lost {
                 leave_stream_beside(world.peers[0].1, Leaves::Reset);

@@ -632,12 +632,13 @@ pub(in crate::engine) unsafe fn lend_session<
         feature = "connectivity"
     ))]
     let region_places = unsafe { StateLayout::places_at(state) };
-    // The rows of the queries held lie with those of the engine's own tables where they lie apart,
-    // so a limit a host states high costs no page before a query is kept.
+    // The rows of the queries held lie in the arena where those of the engine's own tables do, so a
+    // limit a host states high costs no page before a query is kept.
     #[cfg(all(feature = "queryable", wz_rows_apart))]
     let tables = table_rows::EngineTableRows::held_finals(
         &laid,
-        plan.places().engine_rows_at(),
+        plan.places()
+            .held_rows_at(table_rows::EngineTableRows::BYTES),
         counts.held_queries,
     );
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
@@ -774,10 +775,10 @@ pub(in crate::engine) unsafe fn lend_session<
             // take.
             admitted_lookup(config, room)
         });
-        // The place of the Requests the reader keeps, none for a session of datagram links alone.
+        // The place of the records the reader keeps, none for a session of datagram links alone.
         #[cfg(wz_owes_answers)]
-        parked::KeptRequests::init_at(
-            NonNull::new_unchecked(addr_of_mut!((*engine_at.as_ptr()).requests_kept)),
+        parked::KeptRecords::init_at(
+            NonNull::new_unchecked(addr_of_mut!((*engine_at.as_ptr()).records_kept)),
             crate::arena::HandlePlace::laid(
                 &laid,
                 plan.session().kept_at(),

@@ -39,6 +39,21 @@ A sample has everything its message carried, the attachment of a delete as that 
   `case _Z_MSG_EXT_ENC_ZBUF | 0x03: {  // Attachment`
 - cells: `z_declare_subscriber 0 scene-delete-attachment`
 
+## subscribe.hears-a-key-its-peer-numbered
+
+A peer that names a key by a number saves the wire its text and changes nothing of what a subscriber
+hears. Where the link lost the message that said the key, the values after it are heard again on that
+link, once the peer says the key anew.
+
+- protocol: `commons/zenoh-protocol/src/core/wire_expr.rs` @
+  `zenoh will automatically map key expressions to small integers. The mapping is automatic,`,
+  `commons/zenoh-protocol/src/network/interest.rs` @
+  `The INTEREST message is sent to request the transmission of current and optionally future`
+- documents: silent
+- source: `vendor/zenoh-pico/src/session/subscription.c` @
+  `_Z_RETURN_IF_ERR(_z_get_keyexpr_from_wireexpr(zn, &out->ke, wireexpr, peer, true));`
+- cells: `z_declare_subscriber 0 scene-a-key-number-never-said`
+
 ## subscribe.joins-the-fragments-of-a-message
 
 A message cut into fragments is handed on where all of them came in order. One that is lost costs

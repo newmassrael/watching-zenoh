@@ -1329,10 +1329,8 @@ fn a_read_of_one_unit_ends_no_link_whose_input_it_passed_over() {
 /// Links that lost a frame of their peer's reliable channel under `until-declarations-synced`.
 #[cfg(feature = "udp-listen")]
 mod after_a_loss {
-    #[cfg(feature = "liveliness")]
+    #[cfg(all(feature = "lost-declarations-asked", feature = "liveliness"))]
     mod asked_again;
-    #[cfg(all(feature = "liveliness", feature = "interest-answer"))]
-    mod last_word;
     #[cfg(all(
         feature = "shared-key-ids",
         feature = "push",
@@ -1343,7 +1341,37 @@ mod after_a_loss {
         feature = "liveliness-get",
         feature = "connectivity"
     ))]
+    mod by_a_number;
+    #[cfg(all(
+        feature = "lost-declarations-asked",
+        feature = "liveliness",
+        feature = "interest-answer"
+    ))]
+    mod last_word;
+    #[cfg(all(
+        feature = "lost-declarations-asked",
+        feature = "shared-key-ids",
+        feature = "push",
+        feature = "declare",
+        feature = "query",
+        feature = "queryable",
+        feature = "liveliness",
+        feature = "liveliness-get",
+        feature = "connectivity"
+    ))]
     mod lost_number;
+    #[cfg(all(
+        not(feature = "lost-declarations-asked"),
+        feature = "shared-key-ids",
+        feature = "push",
+        feature = "declare",
+        feature = "query",
+        feature = "queryable",
+        feature = "liveliness",
+        feature = "liveliness-get",
+        feature = "connectivity"
+    ))]
+    mod unasked;
 
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};

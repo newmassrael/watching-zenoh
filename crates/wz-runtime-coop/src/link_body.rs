@@ -447,10 +447,15 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.keeps_paced())
     }
 
-    // A flow's ring never refuses a frame handed back, so no sender keeps one for it.
+    // A stream's ring never refuses a frame handed back, so no sender keeps one for it; a datagram
+    // socket with no room does.
     fn tx_kept_none(&self) {
-        if let LinkBody::Added(link) = self {
-            link.tx_kept_none();
+        match self {
+            #[cfg(feature = "keeps-rest")]
+            LinkBody::Flow(flow) => flow.kept_none(),
+            #[cfg(not(feature = "keeps-rest"))]
+            LinkBody::Flow(_) => {}
+            LinkBody::Added(link) => link.tx_kept_none(),
         }
     }
 

@@ -1547,22 +1547,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:LentRequest"
-count = 2
-bytes = 525
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-folds = ["query"]
-allow = "two concepts named alike: the types share no member"
-sites = [
-  "crates/wz-capi-coop/src/engine/parked.rs:154",
-  "crates/wz-session-core/src/query/in_place.rs:259",
-]
-source = "crates/wz-session-core/src/query/in_place.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:LentRows"
 count = 3
 bytes = 471

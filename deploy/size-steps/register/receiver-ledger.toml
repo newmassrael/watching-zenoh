@@ -1,0 +1,14 @@
+title = "one account of a sender's receivers, of a link and of a group"
+design = "docs/formal/receiver-ledger/README.md"
+section = "1"
+status = "branch"
+branch = "credit-ledger-1-1231"
+change = "Ifd53422c7e24b2bb3fb1af680d2e8605f27c3132"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "send-lane-1231"
+# Replacement receiver-ledger, before its first step on a link: the account, its share and its wire form,
+# behind a feature no build turns on. The bodies named here go as the account takes their place on a
+# link, once the lane of each peer stands (LANE-2). Bytes, instructions a put, stack and RAM: not
+# measured yet.
+deletes = ["PeerProgress", "Direct::drop_rest_left_us", "Direct::progress_left_us", "Direct::falls_behind"]

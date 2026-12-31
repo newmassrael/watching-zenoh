@@ -3,8 +3,8 @@
 
 //! What the session's reader owes a link it found no room on (docs/design/reader-stops-for-room.md):
 //! each reply a callback made there, held whole as the network message the link is handed. A
-//! reader waits for no room, so what it cannot write now is held here, the Requests that link
-//! sends meanwhile are kept undispatched (`parked`), and the link is waited on for its room as
+//! reader waits for no room, so what it cannot write now is held here, what that link
+//! sends meanwhile from its first Request on is kept in its line (`parked`), and the link is waited on for its room as
 //! well as its input until all of it left (`Session::send_answers_owed`). The Finals of the
 //! Requests refused wait in their face's mark, a few a face, kept there by the read with no lock
 //! and no wait. Whether a face owes either is its own mark ([`OwesMark`]), the one owner of that fact:
@@ -292,7 +292,7 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// declarations its link had no room for, set and cleared by their one writer
 /// (`Session::note_owing`); the fourth (`ROW`) marks a Final left in its query's row, set by
 /// whoever left it there and taken by the sender of the place's answers, which sets it again for
-/// one it leaves; the fifth (`KEPT`) marks Requests the read keeps undispatched (`parked`), set
+/// one it leaves; the fifth (`KEPT`) marks records the read keeps in the link's line (`parked`), set
 /// and cleared by the face's read. Two more tell the end of the session of the face's link, which
 /// a turn owes its life a look for: `ENDED`, set by the read whose step ended it, and `ASKED`, set
 /// by whoever asks it to end, on any thread, both cleared as the row lets the link go and as its
@@ -307,7 +307,7 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// that found the link no room, and comes again once it was looked at (`Session::run_answered`), or
 /// a column's get that did (`Session::look_unasked`): apart from the debts, as neither is an answer.
 /// `INPUT` marks input of the link the store keeps for its
-/// next steps (`parked::KeptRequests::keep_input`). `TURN` marks an answer to a group that waits for the
+/// next steps (`parked::KeptRecords::keep_input`). `TURN` marks an answer to a group that waits for the
 /// next turn of the session's pace (`Session::waits_its_turn`), taken by the step that finds it came. The bits above them say where the Finals kept beside the word
 /// begin and end, and which of them are written.
 ///
@@ -351,8 +351,8 @@ const TOLD: usize = 4;
 /// row (`FinalHolds::owed_at`).
 #[cfg(wz_owes_answers)]
 const ROW: usize = 8;
-/// The bit of a face's mark set while the read may keep Requests of the face's link undispatched
-/// (`parked::KeptRequests`). Apart from `OWES`: a Request kept is no answer owed.
+/// The bit of a face's mark set while the line of the face's link may hold a record, a Request or one
+/// behind it (`parked::KeptRecords`). Apart from `OWES`: a record kept is no answer owed.
 #[cfg(wz_owes_answers)]
 const KEPT: usize = 16;
 /// The bit of a face's mark set while the session of its link stands ended by a step of the read.
@@ -369,8 +369,8 @@ const ANSWER: MarkWord = 128;
 /// (`DirectFace::mark_owed`).
 #[cfg(wz_owes_answers)]
 const WAITS: MarkWord = 256;
-/// The bit of a face's mark set while the read of its link left a Request where the link holds it,
-/// there being no room for it among those kept (`parked::KeptRequests::room_for`).
+/// The bit of a face's mark set while the read of its link left a record where the link holds it,
+/// there being no room for it among those kept (`parked::KeptRecords::room_for`).
 #[cfg(wz_owes_answers)]
 const LEFT: MarkWord = 512;
 /// The bit of a face's mark set while a Final owed to the face's place, the Err before it or a reply
@@ -410,7 +410,7 @@ const AMID_SHIFT: u32 = 9;
 #[cfg(wz_holds_chains)]
 const AMID: MarkWord = 1 << AMID_SHIFT;
 /// The read left an answer where its link holds it, there being no room for the answer to wait for
-/// the running call of its get ([`OwesMark::leave_answer`]). Apart from [`LEFT`], whose Request
+/// the running call of its get ([`OwesMark::leave_answer`]). Apart from [`LEFT`], whose record
 /// waits for the peer to read what it is owed: this one waits for the program alone, so what the
 /// link holds unread is heard from its peer.
 #[cfg(all(wz_leaves_answers, wz_owes_answers))]
@@ -448,7 +448,7 @@ const AHEAD: MarkWord = BEHIND_OLDER << 1;
 #[cfg(all(feature = "listen", not(wz_owes_answers)))]
 const AHEAD: MarkWord = 16;
 /// The bit of a face's mark set while the store keeps input of its link, read on by a reply that
-/// waited in a callback and not taken back yet (`parked::KeptRequests::keep_input`). Apart from
+/// waited in a callback and not taken back yet (`parked::KeptRecords::keep_input`). Apart from
 /// `OWES`: it is no answer, and waits for the read alone.
 #[cfg(wz_reads_on)]
 const INPUT: usize = 1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32);
@@ -456,7 +456,7 @@ const INPUT: usize = 1 << (LINKS_SHIFT + 2 * cfg!(feature = "listen") as u32);
 #[cfg(wz_owes_answers)]
 const LOOKED: usize = OWES | LATE | PUTS;
 /// What a link's own bits are, which go as the row lets the link go: its session's end, the answer
-/// its read owes, the Request it left in the link's stream, the end of the declarations it
+/// its read owes, the record it left in the link's stream, the end of the declarations it
 /// owes its peer, and the write of its read a send kept out.
 const LINKS_OWN: MarkWord = {
     let own = OVER;
@@ -762,28 +762,28 @@ impl Debts {
         self.0 & (OWES | LATE) == FINAL | LATE
     }
 
-    /// Whether a step of the read ended the session of the face's link with Requests of it kept.
+    /// Whether a step of the read ended the session of the face's link with records of it kept.
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn ends_keeping(self) -> bool {
-        self.link_ended() && self.keeps_requests()
+        self.link_ended() && self.keeps_records()
     }
 
-    /// Whether the read may have kept Requests of the face's link ([`OwesMark::keep_requests`]).
+    /// Whether the read may have kept records of the face's link ([`OwesMark::keep_record`]).
     #[cfg(wz_owes_answers)]
     #[inline(always)]
-    pub(super) fn keeps_requests(self) -> bool {
+    pub(super) fn keeps_records(self) -> bool {
         self.0 & KEPT != 0
     }
 
-    /// Whether the read left a Request where the link holds it ([`OwesMark::tell_left`]).
+    /// Whether the read left a record where the link holds it ([`OwesMark::tell_left`]).
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn leaves_one(self) -> bool {
         self.0 & LEFT != 0
     }
 
-    /// Whether a step of the read takes one unit of the link's input and no more: it left a Request
+    /// Whether a step of the read takes one unit of the link's input and no more: it left a record
     /// ([`Self::leaves_one`]), or the store keeps input that goes before what the link's socket holds
     /// ([`Self::keeps_input`]).
     #[cfg(wz_owes_answers)]
@@ -985,10 +985,10 @@ impl OwesMark {
         self.take(WAITS);
     }
 
-    /// Say the read may keep Requests of the face's link undispatched: by the read, after the
+    /// Say the read may keep records of the face's link: by the read, after the
     /// store took one.
     #[cfg(wz_owes_answers)]
-    pub(super) fn keep_requests(&self) {
+    pub(super) fn keep_record(&self) {
         self.note(KEPT);
     }
 
@@ -1006,8 +1006,8 @@ impl OwesMark {
         self.take(INPUT);
     }
 
-    /// Say whether the read left a Request where its link holds it: by the read, at each Request it
-    /// may leave there.
+    /// Say whether the read left a record where its link holds it: by the read, at each it may leave
+    /// there, and taken back by who has the link read on (`Session::read_left`).
     #[cfg(wz_owes_answers)]
     pub(super) fn tell_left(&self, leaves: bool) {
         if self.word().leaves_one() == leaves {
@@ -1020,15 +1020,15 @@ impl OwesMark {
         }
     }
 
-    /// Say the read keeps no Request of the face's link, `holds` asked after the bit is cleared
-    /// whether the store holds one still: a Request another read of the face kept meanwhile sets
+    /// Say the read keeps no record of the face's link, `holds` asked after the bit is cleared
+    /// whether the store holds one still: a record another read of the face kept meanwhile sets
     /// it again, so none is left with the bit clear. Whether one is held.
     #[cfg(wz_owes_answers)]
     pub(super) fn kept_none(&self, holds: impl FnOnce() -> bool) -> bool {
         self.take(KEPT);
         let held = holds();
         if held {
-            self.keep_requests();
+            self.keep_record();
         }
         held
     }
@@ -2253,21 +2253,21 @@ mod tests {
     fn a_request_kept_is_no_answer_owed_and_is_cleared_once_none_is_held() {
         let owed = store();
         let mark = OwesMark::new();
-        assert!(!mark.word().keeps_requests(), "CONTROL");
-        mark.keep_requests();
-        mark.keep_requests();
-        assert!(mark.word().keeps_requests());
+        assert!(!mark.word().keeps_records(), "CONTROL");
+        mark.keep_record();
+        mark.keep_record();
+        assert!(mark.word().keeps_records());
         assert!(!mark.owes() && !mark.word().owes() && !owed.owing_any());
         owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT));
         owed.pop_refused(&mark);
-        assert!(mark.word().keeps_requests(), "the Final's marks keep it");
+        assert!(mark.word().keeps_records(), "the Final's marks keep it");
         assert!(
             mark.kept_none(|| true),
             "a Request kept since the clear is held"
         );
-        assert!(mark.word().keeps_requests(), "and its bit set again");
+        assert!(mark.word().keeps_records(), "and its bit set again");
         assert!(!mark.kept_none(|| false));
-        assert!(!mark.word().keeps_requests(), "cleared with none held");
+        assert!(!mark.word().keeps_records(), "cleared with none held");
     }
 
     /// A Request left where its link holds it is no answer owed, moves none of the Finals kept beside
@@ -2281,7 +2281,7 @@ mod tests {
         assert!(!mark.word().leaves_one(), "CONTROL");
         mark.tell_left(true);
         assert!(mark.word().leaves_one());
-        assert!(!mark.word().owes() && !mark.word().keeps_requests());
+        assert!(!mark.word().owes() && !mark.word().keeps_records());
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         owed.keep_refused(&mark, to);
         assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
@@ -2314,7 +2314,7 @@ mod tests {
         owed.pop_refused(&mark);
         let word = mark.word();
         assert!(word.keeps_input() && word.reads_one() && word.serves());
-        assert!(!word.owes() && !word.keeps_requests() && !word.leaves_one());
+        assert!(!word.owes() && !word.keeps_records() && !word.leaves_one());
         #[cfg(feature = "listen")]
         assert!(!word.ahead() && !word.behind_older());
         mark.took_input();
@@ -2435,7 +2435,7 @@ mod tests {
         ) {
             check(move || {
                 let (mark, made) = (OwesMark::new(), AtomicUsize::new(1));
-                mark.keep_requests();
+                mark.keep_record();
                 let done = scope(|threads| {
                     threads.spawn(|| {
                         made.store(2, Ordering::Relaxed);
@@ -2444,7 +2444,7 @@ mod tests {
                     turn(&mark, &made)
                 });
                 assert!(
-                    done == 2 || mark.word().keeps_requests(),
+                    done == 2 || mark.word().keeps_records(),
                     "a debt neither done nor marked"
                 );
             });
@@ -2465,14 +2465,14 @@ mod tests {
         fn an_ask_beside_a_clear_is_not_lost(ask: fn(&OwesMark)) {
             check(move || {
                 let mark = OwesMark::new();
-                mark.keep_requests();
+                mark.keep_record();
                 scope(|threads| {
                     threads.spawn(|| ask(&mark));
                     mark.kept_none(|| false);
                 });
                 let debts = mark.word();
                 assert!(debts.end_asked(), "a request to end the link was lost");
-                assert!(!debts.keeps_requests(), "a debt done came back");
+                assert!(!debts.keeps_records(), "a debt done came back");
             });
         }
 
@@ -2499,7 +2499,7 @@ mod tests {
         /// marked for the next, a mark found set among the orders searched.
         #[test]
         fn a_debt_marked_beside_its_doer_is_done_by_it_or_the_next_turn() {
-            a_debt_beside_its_doer_is_not_lost(OwesMark::keep_requests, clears_then_reads);
+            a_debt_beside_its_doer_is_not_lost(OwesMark::keep_record, clears_then_reads);
         }
 
         /// CONTROL of the test above: a doer that reads the work and then clears the mark clears
@@ -2507,7 +2507,7 @@ mod tests {
         #[test]
         #[should_panic(expected = "a debt neither done nor marked")]
         fn a_doer_that_reads_before_it_clears_loses_a_debt() {
-            a_debt_beside_its_doer_is_not_lost(OwesMark::keep_requests, |mark, made| {
+            a_debt_beside_its_doer_is_not_lost(OwesMark::keep_record, |mark, made| {
                 let done = made.load(Ordering::Relaxed);
                 mark.kept_none(|| false);
                 done
@@ -2521,8 +2521,8 @@ mod tests {
         fn a_maker_that_leaves_a_set_mark_alone_loses_its_debt() {
             a_debt_beside_its_doer_is_not_lost(
                 |mark| {
-                    if !mark.word().keeps_requests() {
-                        mark.keep_requests();
+                    if !mark.word().keeps_records() {
+                        mark.keep_record();
                     }
                 },
                 clears_then_reads,
@@ -2581,7 +2581,7 @@ mod tests {
                 let found = scope(|threads| {
                     threads.spawn(|| make(&mark, &wake));
                     let turn = mark.word();
-                    if turn.keeps_requests() {
+                    if turn.keeps_records() {
                         return true;
                     }
                     wake.park();
@@ -2597,10 +2597,10 @@ mod tests {
         fn a_debt_made_beside_a_turn_is_found_by_it_or_the_next_door() {
             a_debt_beside_a_turn_is_found_at_the_door(
                 |mark, wake| {
-                    mark.keep_requests();
+                    mark.keep_record();
                     wake.unpark();
                 },
-                |mark, _| mark.word().keeps_requests(),
+                |mark, _| mark.word().keeps_records(),
             );
         }
 
@@ -2610,10 +2610,10 @@ mod tests {
         fn a_door_that_keeps_the_turns_reading_misses_a_debt() {
             a_debt_beside_a_turn_is_found_at_the_door(
                 |mark, wake| {
-                    mark.keep_requests();
+                    mark.keep_record();
                     wake.unpark();
                 },
-                |_, turn| turn.keeps_requests(),
+                |_, turn| turn.keeps_records(),
             );
         }
 
@@ -2625,9 +2625,9 @@ mod tests {
             a_debt_beside_a_turn_is_found_at_the_door(
                 |mark, wake| {
                     wake.unpark();
-                    mark.keep_requests();
+                    mark.keep_record();
                 },
-                |mark, _| mark.word().keeps_requests(),
+                |mark, _| mark.word().keeps_records(),
             );
         }
 
@@ -2680,7 +2680,7 @@ mod tests {
                 scope(|threads| {
                     threads.spawn(|| {
                         *holds.lock() = false;
-                        if mark.word().keeps_requests() {
+                        if mark.word().keeps_records() {
                             mark.take(KEPT);
                         }
                     });
@@ -2692,7 +2692,7 @@ mod tests {
                         mark.take(KEPT);
                     }
                 });
-                assert!(!mark.word().keeps_requests(), "a row let go and not read");
+                assert!(!mark.word().keeps_records(), "a row let go and not read");
             });
         }
 
@@ -2762,14 +2762,14 @@ mod link_end_tests {
         assert!(!asked.link_ended(), "asked, and no step ended it yet");
         mark.end_link();
         #[cfg(wz_owes_answers)]
-        mark.keep_requests();
+        mark.keep_record();
         #[cfg(not(wz_told_at_once))]
         let _ = mark.tell_told(true);
         mark.ready_link();
         let ready = mark.word();
         assert!(!ready.link_over(), "both go as the next link is placed");
         #[cfg(wz_owes_answers)]
-        assert!(ready.keeps_requests(), "a debt outlives the link's end");
+        assert!(ready.keeps_records(), "a debt outlives the link's end");
         #[cfg(not(wz_told_at_once))]
         assert!(ready.told(), "a debt outlives the link's end");
     }
@@ -2800,7 +2800,7 @@ mod link_end_tests {
         assert!(!mark.word().serves(), "an end is a look's to serve");
         #[cfg(wz_owes_answers)]
         {
-            mark.keep_requests();
+            mark.keep_record();
             assert!(mark.word().serves(), "a Request kept");
             assert!(!mark.kept_none(|| false));
             assert!(!mark.word().serves());
