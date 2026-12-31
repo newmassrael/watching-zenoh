@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The end of an answer a node gives, to group_member.scxml.
+
+    ours   it is of an answer to the last ask this session made, by that ask's id
+    again  of the second part of the ask, that the node say its tokens again, which only a node that
+           knows it answers
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       name="member_answer_schema"
+       sce:kind="event-schema"
+       sce:event-name="answer.end">
+  <datamodel>
+    <data id="ours" sce:type="bool" sce:direction="in"/>
+    <data id="again" sce:type="bool" sce:direction="in"/>
+  </datamodel>
+</scxml>
