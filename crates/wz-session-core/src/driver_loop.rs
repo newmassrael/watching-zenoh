@@ -1202,6 +1202,23 @@ pub(crate) enum RecordView<'a, 'f> {
     /// A Response: its view, and the extensions its delivery reads, picked out as they were
     /// decoded.
     Response(&'a crate::network_message::ResponseRead<'f>),
+    /// A Push, or the publication of a Request, under the key its reader holds for it
+    /// (`InPlaceRecord::under_key`): no walk lends one.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-push",
+        feature = "rx-push",
+        any(feature = "pubsub-put", feature = "pubsub-delete")
+    ))]
+    NamedPush(&'a NamedPush<'a, 'f>),
+    /// A Response, by its view, under the key its reader holds for it (`InPlaceRecord::under_key`): no
+    /// walk lends one.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-response",
+        feature = "rx-response"
+    ))]
+    NamedReply(&'a NamedReply<'a, 'f>),
     #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
     /// A Declare, where control records are lent.
     Declare(&'a wz_codecs::declare::DeclareView<'f>),
@@ -1218,6 +1235,31 @@ pub(crate) enum RecordView<'a, 'f> {
     #[cfg(all(feature = "codec-frame", feature = "rx-control"))]
     /// An Interest, where control records are lent.
     Interest(&'a wz_codecs::interest::InterestView<'f>),
+}
+
+/// A publication as its reader read it, and the whole key that stands for the one it was sent with.
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "codec-push",
+    feature = "rx-push",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NamedPush<'a, 'f> {
+    push: crate::network_message::Publication<'a, 'f>,
+    key: &'f str,
+}
+
+/// A Response as its reader read it, and the whole key that stands for the one it was sent with.
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "codec-response",
+    feature = "rx-response"
+))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NamedReply<'a, 'f> {
+    response: &'a crate::network_message::ResponseRead<'f>,
+    key: &'f str,
 }
 
 impl<'a, 'f> InPlaceRecord<'a, 'f> {
@@ -1483,6 +1525,8 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             RecordView::Publication(request) => {
                 Some(crate::network_message::Publication::Request(request))
             }
+            #[cfg(feature = "rx-push")]
+            RecordView::NamedPush(named) => Some(named.push),
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -1496,6 +1540,10 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         any(feature = "pubsub-put", feature = "pubsub-delete")
     ))]
     pub fn push_key(&self) -> Option<crate::wireexpr_resolve::ViewedParts<'f>> {
+        #[cfg(feature = "rx-push")]
+        if let RecordView::NamedPush(named) = self.record {
+            return Some(crate::wireexpr_resolve::ViewedParts::whole(named.key));
+        }
         let push = self.push_read()?;
         Some(crate::wireexpr_resolve::ViewedParts::of(
             &push.keyexpr().body,
@@ -1512,7 +1560,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     ))]
     pub fn way_number(&self) -> Option<u32> {
         #[cfg(feature = "rx-push")]
-        if let RecordView::Push(push) = self.record {
+        if let Some(crate::network_message::Publication::Push(push)) = self.push_read() {
             let entries = crate::ext_view::walked(push.view.extensions.as_option());
             let number =
                 crate::ext_nodeid::read_z64_of(entries, crate::way_number::WAY_NUMBER_EXT_HEADER)?;
@@ -1659,10 +1707,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     }
 
     /// Lend this record to `hand` with its key said whole as `key`, the one it resolves to, for a reader
-    /// that composes no key so long and holds it elsewhere for the call: a Push, a Request, the
-    /// publication a Request carries, and a Response. Whether it was lent: a record of any other kind
-    /// is not.
-    // Cold and out of line: the copy the key is written in is in this frame, which no shorter key
+    /// that composes no key so long and holds it elsewhere for the call: a Push, the publication a
+    /// Request carries, a Request handed as what it asks, and a Response. Its key is what
+    /// [`Self::push_key`], [`Self::request_key`], [`Self::response_key`] and the lends of it say; the
+    /// view it was read by, which is lent on and copied nowhere, still names it as it was sent. Whether
+    /// it was lent: a record of any other kind, and a Request handed by its view alone, is not.
+    // Cold and out of line: what an ask is written anew in is in this frame, which no shorter key
     // enters.
     #[cold]
     #[inline(never)]
@@ -1676,49 +1726,29 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             });
             true
         };
-        #[cfg(any(
-            all(feature = "codec-push", feature = "rx-push"),
-            all(feature = "codec-request", feature = "rx-request"),
-            all(feature = "codec-response", feature = "rx-response")
+        #[cfg(all(
+            feature = "storage-profile",
+            feature = "codec-push",
+            feature = "rx-push",
+            any(feature = "pubsub-put", feature = "pubsub-delete")
         ))]
-        use crate::network_message::name_key;
+        if let Some(push) = self.push_read() {
+            return named(RecordView::NamedPush(&NamedPush { push, key }));
+        }
         match self.record {
-            #[cfg(all(feature = "codec-push", feature = "rx-push"))]
-            RecordView::Push(push) => {
-                let mut push = push.clone();
-                name_key(&mut push.view.keyexpr.body, 0, Some(key))
-                    && named(RecordView::Push(&push))
-            }
-            #[cfg(all(feature = "codec-request", feature = "rx-request"))]
-            RecordView::Request(request) => {
-                let mut request = request.clone();
-                name_key(&mut request.view.keyexpr.body, 0, Some(key))
-                    && named(RecordView::Request(&request))
-            }
-            #[cfg(wz_request_publication)]
-            RecordView::Publication(request) => {
-                let mut request = request.clone();
-                name_key(&mut request.view.keyexpr.body, 0, Some(key))
-                    && named(RecordView::Publication(&request))
-            }
             #[cfg(wz_asked_requests)]
             RecordView::Asked(ask, _) => named(RecordView::Asked(&ask.under(key), None)),
             #[cfg(wz_asked_replies)]
             RecordView::Replied(Ok(ask)) => named(RecordView::Replied(Ok(&ask.under(key)))),
-            #[cfg(wz_asked_replies)]
-            RecordView::Replied(Err(response)) => {
-                let mut response = response.clone();
-                name_key(&mut response.view.keyexpr.body, 0, Some(key))
-                    && named(RecordView::Replied(Err(&response)))
-            }
-            #[cfg(all(feature = "codec-response", feature = "rx-response"))]
-            RecordView::Response(response) => {
-                let mut response = response.clone();
-                name_key(&mut response.view.keyexpr.body, 0, Some(key))
-                    && named(RecordView::Response(&response))
-            }
-            #[allow(unreachable_patterns)]
             _ => {
+                #[cfg(all(
+                    feature = "storage-profile",
+                    feature = "codec-response",
+                    feature = "rx-response"
+                ))]
+                if let Some(response) = self.response_read() {
+                    return named(RecordView::NamedReply(&NamedReply { response, key }));
+                }
                 let _ = (key, &mut named);
                 false
             }
@@ -1747,6 +1777,8 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             RecordView::Response(response) => Some(response),
             #[cfg(wz_asked_replies)]
             RecordView::Replied(said) => said.err(),
+            #[cfg(all(feature = "storage-profile", feature = "rx-response"))]
+            RecordView::NamedReply(named) => Some(named.response),
             #[allow(unreachable_patterns)]
             _ => None,
         }
@@ -1783,8 +1815,23 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         if let Some(ask) = self.reply_ask() {
             return Some(ask.key());
         }
+        #[cfg(all(feature = "storage-profile", feature = "rx-response"))]
+        if let Some(key) = self.reply_name() {
+            return Some(crate::wireexpr_resolve::ViewedParts::whole(key));
+        }
         self.response()
             .map(|response| crate::wireexpr_resolve::ViewedParts::of(&response.keyexpr.body))
+    }
+
+    /// The whole key a Response lent by its view is named by in place of the one it was sent with
+    /// ([`Self::under_key`]).
+    #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
+    pub(crate) fn reply_name(&self) -> Option<&'f str> {
+        match self.record {
+            #[cfg(feature = "rx-response")]
+            RecordView::NamedReply(named) => Some(named.key),
+            _ => None,
+        }
     }
 
     /// Whether this record is a Response whose body is an error, as a node's telling of a query's
@@ -1892,6 +1939,19 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             // Lent as the Push of its body.
             #[cfg(wz_request_publication)]
             RecordView::Publication(_) => RecordKind::Push,
+            #[cfg(all(
+                feature = "storage-profile",
+                feature = "codec-push",
+                feature = "rx-push",
+                any(feature = "pubsub-put", feature = "pubsub-delete")
+            ))]
+            RecordView::NamedPush(_) => RecordKind::Push,
+            #[cfg(all(
+                feature = "storage-profile",
+                feature = "codec-response",
+                feature = "rx-response"
+            ))]
+            RecordView::NamedReply(_) => RecordKind::Response,
             #[cfg(all(feature = "codec-request", feature = "rx-request"))]
             RecordView::Request(_) => RecordKind::Request,
             #[cfg(wz_asked_requests)]
