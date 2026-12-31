@@ -111,6 +111,14 @@ pub const TIME_RANGE_PARAM: &str = "_time";
 /// implementation reads nothing of it.
 pub const SINCE_PARAM: &str = "_since";
 
+/// The sample a history is asked for again from, its time an NTP64 word and the id it was stamped by,
+/// both in hexadecimal with `/` between: a wz advanced cache that holds that very sample answers it and
+/// what it kept after it, whatever else the get bounds, and one that does not answers as though it were
+/// not named. No other implementation reads it: zenoh's cache reads `_sn`, `_max` and `_time`
+/// (`zenoh-ext/src/advanced_cache.rs` @ `.get("_sn")`), and zenoh-pico's the same three
+/// (`vendor/zenoh-pico/src/collections/advanced_cache.c` @ `_Z_QUERY_PARAMS_KEY_RANGE_LEN`).
+pub const FROM_PARAM: &str = "_from";
+
 /// Trim the trailing separators zenoh strips when a receiver builds its
 /// `Parameters` from an owned string (`trim_end_matches` over
 /// `;` / `=` / `|`, `parameters.rs:359-366`; the queryable side goes through that

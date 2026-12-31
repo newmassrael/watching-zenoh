@@ -4329,6 +4329,14 @@ impl State {
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
         if !live {
             let (after, stays) = after_loss;
+            // An answer begins with the oldest its cache keeps, or with the one it was asked from: one that
+            // begins past what came before tells of nothing between, which the cache let go of since.
+            let let_go = !state.links.has(speaks)
+                && matches!(source, SourceKey::Timestamped(_))
+                && (out.held.as_ref())
+                    .and_then(|held| held.first_answered(&state.held))
+                    .is_some_and(|first| first < key);
+            let after = after || let_go;
             state.links.set(SourceState::AFTER_LOSS, after);
             if !own {
                 state.links.set(SourceState::LOST, stays);
@@ -6667,6 +6675,46 @@ impl State {
             told = Some(whole && told.unwrap_or(true));
         }
         (told, mended)
+    }
+
+    /// The sample a history asked for again is asked for from, its time and the id it was stamped by: the
+    /// last up to which the answers left nothing out, of the source `of` names or of the first they left
+    /// some out of, in the answer of a node one `link` reaches or of every one. What an answer lost it
+    /// loses again where a socket is full, as that is at the same place of each answer: one that begins
+    /// where the last was whole to has its loss further on (as a sender goes back to the first not
+    /// acknowledged, RFC 6582). `None` asks for all of it: the first time, where the first sample is not
+    /// known for the first, and once more before the history is given up.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn asks_from(&mut self, of: Option<SourceTag>, link: bool) -> Option<(u64, u128)> {
+        let again = match of {
+            Some(tag) => self.sources.tagged_mut(tag)?.1.attempt.step() != 0,
+            None if link => !self.unheard.has(Self::BRINGS),
+            None => self.every_attempt.step() != 0,
+        };
+        if !again || self.losses.has(Self::BARREN_LAST) {
+            return None;
+        }
+        let held = self.held?;
+        let mut slot = 0;
+        while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
+            let SourceKey::Timestamped(id) = source else {
+                continue;
+            };
+            let whole = state.links.has(SourceState::ENDS)
+                && held.all_answered(&state.held, Order::Time)
+                    == crate::advanced_cache::records::Answered::Linked;
+            // As [`Self::history_told`] reads what went on.
+            let went =
+                state.delivers() || state.untold != 0 || state.went.has(SourceState::LEFT_ANSWER);
+            if whole || went || of.is_some_and(|of| of != tag) {
+                continue;
+            }
+            if let Some(time) = held.joined_to(&state.held) {
+                let id = wz_session_core::credential_identity::zid_from_wire(id.as_slice())?;
+                return Some((time, u128::from_le_bytes(id)));
+            }
+        }
+        None
     }
 
     /// Whether a history asked for again that brought nothing new is asked for once more, as it is a few

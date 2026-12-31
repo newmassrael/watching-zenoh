@@ -2131,7 +2131,22 @@ unsafe fn ask_history<E: SubscriberHost>(
     let (most, age) = shared.late;
     let parameters = match since {
         Some(since) => GetParameters::rest(shared.contract, most, since),
-        None => GetParameters::history(shared.contract, most, age),
+        None => {
+            let mut parameters = GetParameters::history(shared.contract, most, age);
+            #[cfg(feature = "link-history-gate")]
+            let link = matches!(finish, Finish::Link(_));
+            #[cfg(not(feature = "link-history-gate"))]
+            let link = false;
+            // One more get of a node's is asked of that, whatever others said.
+            if !matches!(finish, Finish::Again(_)) {
+                // SAFETY: the caller's.
+                let from = unsafe { decide(shared, |state| state.asks_from(finish.of(), link)) };
+                if let Some((time, id)) = from {
+                    parameters.go_on_from(time, id);
+                }
+            }
+            parameters
+        }
     };
     let mut timeout_ms = match on {
         GetOn::Of { within, .. } => within,

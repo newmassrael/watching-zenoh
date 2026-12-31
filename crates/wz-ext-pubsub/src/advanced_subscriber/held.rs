@@ -724,6 +724,21 @@ impl Held {
         all
     }
 
+    /// The time of the last record of `tree` up to which the answers said of each that nothing is missing
+    /// before it, or `None` where they did not of the first.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    pub(crate) fn joined_to(&self, tree: &Tree) -> Option<u64> {
+        let (mut last, mut joined) = (None, true);
+        self.each_held(tree, Order::Time, &mut |record| {
+            joined &= answered(record) == Answered::Linked;
+            if joined {
+                // SAFETY: a record of the hold-back's, kept while its tree names it.
+                last = Some(unsafe { Record::keys(record) }.1);
+            }
+        });
+        last
+    }
+
     /// The time of the first record of `tree`, where an answer brought it and nothing is missing before it
     /// ([`Self::answered`]).
     #[cfg(feature = "advanced-history")]
