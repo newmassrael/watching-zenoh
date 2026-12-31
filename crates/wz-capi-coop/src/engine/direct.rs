@@ -3189,6 +3189,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
             place.row.peer.remote_mut().mark_member_unheard(member);
             group.notes.wants_ask();
+            // What the program says from a callback of this step goes behind the JOIN it is owed.
+            let _ = group.notes.awaits_join();
             #[cfg(feature = "interest-answer")]
             group.notes.owe_newcomer(addr);
         }
@@ -3887,9 +3889,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return false;
         }
         // Whatever the Interest but its end asks, answered or not, it is of a member
-        // that takes nothing of this session before a JOIN of it. One owed goes ahead of the answer;
-        // one whose time is yet to come has the Interest kept for behind it, and one with no room to
-        // be kept in is told what this session declares then.
+        // that takes nothing of this session before a JOIN of it. One owed goes ahead of the answer,
+        // its time come or not. One an ask alone waits for has the Interest kept for behind it, and one
+        // with no room to be kept in is told what this session declares then.
         let asks = record
             .interest()
             .is_some_and(|asked| asked.c() || asked.f());
@@ -3907,6 +3909,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
             joins = group.notes.take_owed_join();
             awaits = !joins && group.notes.awaits_join();
+            joins |= awaits && group.notes.joins_ahead();
         }
         // One of a member that heard a JOIN waits for those the others make meanwhile.
         #[cfg(feature = "interest-answer")]
