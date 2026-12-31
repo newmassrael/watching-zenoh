@@ -193,6 +193,10 @@
           "promise": "broken"
         },
         {
+          "config": "GroupMemberKnowledge_named_alike.cfg",
+          "expect": "holds"
+        },
+        {
           "config": "GroupMemberKnowledge_asks_all_lost.cfg",
           "expect": "violates",
           "property": "Returns",

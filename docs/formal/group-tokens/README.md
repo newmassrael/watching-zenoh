@@ -32,6 +32,7 @@ others of `docs/formal` are.
 | `GroupMemberKnowledge.cfg`, `_cut`, `_hidden` | What is never to happen, under a loss, a cut, a life that ends, and a token no ask covers. |
 | `GroupMemberKnowledge_live*.cfg` | What is to happen in the end, one bound opened at a time; one without the fairness, which violates. |
 | `GroupMemberKnowledge_alike.cfg`, `_far.cfg`, `_asks_all_lost.cfg`, `_unmarked.cfg`, `_first_elsewhere.cfg` | Violate: the bounds of what is kept (section 3). |
+| `GroupMemberKnowledge_named_alike.cfg` | The first of those, of a member that says the number of its life: kept. The second has no such run: a JOIN that says a life is not judged by how far its numbers are, and a word whose numbers are too far to read is one lost, which the count of the next JOIN tells. |
 | `GroupMemberKnowledge_at_once.cfg`, `_live_at_once.cfg` | The other value of the setting `token-end-on-link-loss`: what it gives up, and that all else holds. |
 | `GroupAskBeat.tla` | When the asks of one member are made, in ticks, and how soon its copy is right. |
 | `GroupAskBeat_last_*.cfg`, `_sooner.cfg`, `_short_beat.cfg` | Violate: the times are the least that do. |
