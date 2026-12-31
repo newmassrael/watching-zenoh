@@ -893,6 +893,130 @@ fn a_member_is_read_by_the_list_its_last_join_said() {
     });
 }
 
+/// What member 9, whose JOIN says no list, did before it named keys by the numbers of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Before {
+    /// Nothing: its first message is heard.
+    Nothing,
+    /// It sent five messages before the session met it.
+    Stood,
+    /// It did, and one it sent since was lost.
+    StoodThenLost,
+    /// Its first message was lost.
+    Lost,
+    /// It named a key by a number, and the next message was lost.
+    NumberedThenLost,
+    /// It declared a key of its own.
+    Declared,
+}
+
+/// What a session that holds the list and states no form of its keys heard of [`KEY`] from member 9,
+/// which put on it, declared a token on it and asked on it by its number, having done `before`.
+fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
+    use wz_session_core::frame_encode as frames;
+    use wz_session_core::request_build::build_request_query;
+    use wz_session_core_test_support as fx;
+    const NODE: u8 = 9;
+    let world = World::new(seed);
+    let told = GroupDeclarations::Entities;
+    let session = world
+        .try_open(1, GroupKeyForm::Whole, Holds::Same.ids(), Vec::new(), told)
+        .expect("the member joins");
+    let puts = hear(&session, "lab/**");
+    let tokens = hear_tokens(&session, "lab/**");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let into = Arc::clone(&asked);
+    let answers = crate::tests::answering(&session, move |query, _| {
+        into.lock().unwrap().push(query.keyexpr.to_owned());
+    });
+    let ask = ListenerAsk::queryable(Locality::Remote, false, false, answers);
+    declare(&session, "lab/**", ask);
+    world.turns.for_ms(20);
+
+    let says = |datagram: &[u8]| {
+        hand_in(&world.network, 1, NODE, datagram);
+        world.turns.for_ms(20);
+    };
+    let put = |sn| {
+        let push = build_push_aliased(NUMBER, None, b"number").expect("a put");
+        frames::encode_frame_with_push(sn, push, true)
+    };
+    let stood = matches!(before, Before::Stood | Before::StoodThenLost);
+    let mut sn = if stood { 5 } else { 0 };
+    says(&super::group_wire::beacon_at(
+        NODE,
+        if stood { 5 } else { 0 },
+    ));
+    match before {
+        Before::Nothing | Before::Stood => {}
+        Before::Lost | Before::StoodThenLost => sn += 1,
+        Before::NumberedThenLost => {
+            says(&put(sn));
+            sn += 2;
+        }
+        Before::Declared => {
+            let own = fx::declare_envelope_decl_kexpr(fx::decl_kexpr(2, ELSE));
+            says(&frames::encode_frame_with_declare(
+                sn,
+                fx::stamped(own),
+                true,
+            ));
+            sn += 1;
+        }
+    }
+    puts.lock().unwrap().clear();
+    says(&put(sn));
+    let token = fx::declare_envelope_decl_token(fx::decl_token(1, NUMBER, None));
+    says(&frames::encode_frame_with_declare(
+        sn + 1,
+        fx::stamped(token),
+        true,
+    ));
+    let key = wz_session_core::wire_key::WireKey::from_parts(NUMBER, None).expect("a key");
+    let query = build_request_query(5, key).expect("a query");
+    says(&frames::encode_frame_with_request(sn + 2, query, true));
+
+    let mut heard = Vec::new();
+    let puts = puts.lock().unwrap();
+    heard.extend(puts.iter().map(|(key, _)| ("put", key.clone())));
+    let tokens = tokens.lock().unwrap();
+    heard.extend(tokens.iter().map(|(_, key)| ("token", key.clone())));
+    let asked = asked.lock().unwrap();
+    heard.extend(asked.iter().map(|key| ("query", key.clone())));
+    close(&[&session]);
+    heard
+}
+
+/// A session that was handed the list and states no form of its keys hears a member that says no list by
+/// the numbers of it, a put, a token and a query, whether it stood before the session joined or not: how
+/// a node names what it sends says nothing of how it reads. A number the member may have declared as a
+/// key of its own names nothing: of one that declared a key, and of one whose first message was lost
+/// before it named any, while a loss after that takes nothing back. Turned red by a reading that asks
+/// for the form (`MulticastDispatcher::member_sender`), or by one that goes on past the declaration or
+/// the loss (`PeerList::is_read`).
+#[test]
+fn a_session_that_states_no_form_reads_a_member_by_the_list_it_holds() {
+    each_seed(|seed| {
+        for (before, reads) in [
+            (Before::Nothing, true),
+            (Before::Stood, true),
+            (Before::StoodThenLost, true),
+            (Before::NumberedThenLost, true),
+            (Before::Lost, false),
+            (Before::Declared, false),
+        ] {
+            let expected = match reads {
+                true => ["put", "token", "query"]
+                    .map(|kind| (kind, KEY.to_owned()))
+                    .to_vec(),
+                false => Vec::new(),
+            };
+            let heard = heard_unstated(seed, before);
+            assert_eq!(heard, expected, "{before:?} (seed {seed:#x})");
+        }
+    });
+}
+
 /// What a member of another list says by its numbers is counted at the member that cannot read it, one a
 /// message, a put, a delete, a query, a reply and a declaration each, in no other count of what it let
 /// go of, and none of it as lost on its way out. The member is written by hand, as one of this build
