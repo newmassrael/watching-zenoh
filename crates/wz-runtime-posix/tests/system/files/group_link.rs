@@ -3,7 +3,7 @@
 
 //! A group's links beside the other sockets of a Linux host, each datagram the kernel's to hand out.
 
-use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_host_test_support::stall::until;
 use wz_runtime_coop::udp_link::DatagramSocket;
@@ -123,6 +123,8 @@ wz_runtime_coop::with_heap_link_seams! {
 #[cfg(feature = "host-multicast")]
 #[test]
 fn a_listener_beside_a_link_of_several_groups_hears_every_datagram_sent_to_it() {
+    use core::net::Ipv6Addr;
+
     use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
     use wz_runtime_coop::group_transport::{GroupHalves, GroupReceive, GroupRx};
     use wz_runtime_posix::multicast::{bind_link, HostGroupTransport, LinkSockets};

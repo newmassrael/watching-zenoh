@@ -1030,7 +1030,12 @@ type Beside<S> = OneSocket<S>;
 struct OneSocket<S>(PhantomData<fn() -> S>);
 
 #[cfg(feature = "host-multicast")]
-#[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
+// A host whose link is not laid again beneath its session compares none, and one whose link of
+// several groups has the rows names none of these.
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android", windows),
+    allow(dead_code)
+)]
 impl<S> OneSocket<S> {
     const NONE: Self = Self(PhantomData);
     const MOST: usize = 0;
