@@ -193,12 +193,7 @@ enum SendsTo {
 type BehindGate = LookGate<u8, 7>;
 
 /// What becomes of a datagram the socket has no room for.
-#[cfg(any(
-    wz_sends_wait,
-    wz_batches_wait,
-    feature = "keeps-rest",
-    feature = "fragment-pacing"
-))]
+#[cfg(any(wz_sends_wait, wz_batches_wait, wz_datagram_close_waits))]
 pub(super) const NO_ROOM: LinkSendOutcome = LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
 
 /// The tick a datagram link waits for a datagram ([`SERVICE_WAIT_MS`]), as its idle wait. A
@@ -1099,7 +1094,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         let sent = self.send_lent(peer, slot, start, len);
         let tx = self.tx.hold();
-        if sent == NO_ROOM && !peer.close.gave_up() {
+        // A link that keeps nothing for its close to write waits for no room past its senders.
+        #[cfg(feature = "keeps-rest")]
+        let gave_up = peer.close.gave_up();
+        #[cfg(not(feature = "keeps-rest"))]
+        let gave_up = false;
+        if sent == NO_ROOM && !gave_up {
             #[cfg(feature = "keeps-rest")]
             if peer.owes_room() {
                 tx.note_for_room(true);

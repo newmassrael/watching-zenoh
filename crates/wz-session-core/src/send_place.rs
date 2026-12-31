@@ -2717,7 +2717,9 @@ impl PlaceState {
             if !sent.is_done() {
                 self.lost = false;
                 #[cfg(feature = "transport-batching")]
-                self.tell_ahead(io, sent == Batched::GivenUp);
+                if sent == Batched::GivenUp {
+                    self.tell_ahead(io);
+                }
                 return Ok(PushOutcome::Congested);
             }
             // The message goes no further than the batch its link failed, whose loss is its answer:
@@ -2873,7 +2875,7 @@ impl PlaceState {
             WholeFrame::NoRoom(_) => Break(Ok(PushOutcome::Congested)),
             WholeFrame::Refused(error) => Break(Ok(PushOutcome::Refused(error))),
             WholeFrame::Handed { offered, len } => {
-                let sent = self.handed_whole(io, head, rides, offered, len);
+                let sent = self.handed_whole(io, lane, rides, offered, len);
                 Break(Ok(self.pushed(io, sent)))
             }
         }

@@ -5586,10 +5586,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         at: usize,
         steps: &super::BatchSteps,
     ) {
-        // A group's put is told of its drop whoever makes it (`Session::past_its_drop`).
-        super::batch_link(&self.actions, step, (at, true), steps);
+        // A group's put is told of its drop whoever makes it (`Session::past_its_drop`). A start opens
+        // the window of a group joined again since the program's window opened.
+        if super::batch_link(&self.actions, step, (at, true), steps) {
+            steps.opened.set(true);
+        }
         self.arm_if_lost();
-        opened
     }
 
     /// Whether the group's link has no room yet for what a batch window left on it
