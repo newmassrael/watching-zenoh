@@ -4792,7 +4792,13 @@ mod tests {
     /// alone: it is news to those alone that came since the doubt, and is of the life before no more. The
     /// CONTROL is another node's on the key, which is news to every one. Turned red by one said under a `0` read as another
     /// (`RemoteTokens::told_declared`).
-    #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn a_token_a_node_says_again_past_a_doubt_is_no_news_by_its_key_either() {
         use crate::multicast_member_scope::MemberRows;
@@ -4852,7 +4858,13 @@ mod tests {
     /// the node says by the id the former token came by, and its end by it. Turned red by such a
     /// token held as one of the life the node is in (`RemoteTokens::told_declared`) and by one that
     /// changes a line that stands (`RemoteTokens::held_former`).
-    #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn a_token_the_life_before_may_have_said_ends_with_it_and_makes_none_unsure() {
         use crate::multicast_member_scope::MemberRows;
