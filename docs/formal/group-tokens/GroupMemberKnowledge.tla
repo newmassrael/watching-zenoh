@@ -54,7 +54,8 @@
 (*     says its first word.                                                *)
 (*   The first number of a new life does not follow the last one heard     *)
 (*     (Alike), and a life that stands is not read as another (Fars).      *)
-(*   Fewer asks are lost one after another than a beat has.                *)
+(*   Fewer asks come to nothing one after another than a beat has: one is  *)
+(*     lost, or its answer is, or a number missing before it spoils it.    *)
 (*   A node answers each ask of one form alike, as long as it lives.       *)
 (*   An answer comes whole by one address of its node.                     *)
 (*   What the lease measures comes after what is on its way: the end of an *)
@@ -82,6 +83,7 @@ CONSTANTS
     Lates,          \* the JOINs that come behind what was said after them (bounds it)
     Fars,           \* the times a life that stands is read as another (bounds it)
     Alike,          \* a new life's first number follows the last one heard
+    AtLeaseEnd,     \* the setting token-end-on-link-loss: a cut link tells no token gone
 
     FrameReturns,   \* a frame of a member in doubt brings it back, as a JOIN does
     AskNamed,       \* a Final counts for the ask whose id it says
@@ -98,7 +100,7 @@ CONSTANTS
     HoleKeepsBeat,  \* a hole does not set the beat back
     LeaseRestarts,  \* the end of the lease a beat began in does
     LifeBeats,      \* and another life has a beat of its own
-    LastOutlasts,   \* the last ask of a beat comes a lease or more after the first
+    LastOutlasts,   \* no cut shorter than the lease swallows a whole beat (GroupAskBeat)
     AddressHoles,   \* an address that ends while another stands is a hole
     NumberKept      \* the ids of asks go on as a row is given away
 
@@ -118,14 +120,15 @@ VARIABLES
     ever,           \* history: the tokens declared, by whichever life
     heard,          \* history: the tokens of this life the row was told of
     cut,            \* history: a token was told gone that stands, and was heard to
+    rash,           \* history: one was, by a cut, ahead of its member's lease
     spent           \* what is used up of the bounds
 
 vars == <<alive, class, fresh, up, answer, link, chan, gap, other, asks, row, same, unheard, ever,
-          heard, cut, spent>>
+          heard, cut, rash, spent>>
 
 Life == <<alive, class, fresh, up, ever>>
 Path == <<link, chan, gap, other, unheard>>
-Known == <<row, same, heard, cut>>
+Known == <<row, same, heard, cut, rash>>
 
 NoAnswer == [part |-> "none", id |-> 0, left |-> {}]
 
@@ -154,6 +157,7 @@ Init == /\ alive = TRUE
         /\ ever = {}
         /\ heard = {}
         /\ cut = FALSE
+        /\ rash = FALSE
         /\ spent = [losses |-> 0, early |-> 0, others |-> 0, cuts |-> 0, deaths |-> 0, lates |-> 0,
                     fars |-> 0]
 
@@ -220,6 +224,7 @@ Over(r) == [r EXCEPT !.last = FALSE,
                                THEN "to ask" ELSE "no way"]
 
 Takes(r) == /\ row' = r
+            /\ UNCHANGED rash
             /\ cut' = (cut \/ (row.told \ r.told) \cap up \cap heard # {})
 
 -----------------------------------------------------------------------------
@@ -297,7 +302,7 @@ Restart ==
     /\ same' = FALSE
     /\ unheard' = 0
     /\ heard' = {}
-    /\ UNCHANGED <<up, ever, answer, chan, other, asks, row, cut, spent>>
+    /\ UNCHANGED <<up, ever, answer, chan, other, asks, row, cut, rash, spent>>
 
 -----------------------------------------------------------------------------
 \* The group.
@@ -343,7 +348,7 @@ Read ==
     /\ IF row.at = "none" \/ (~same /\ ~Alike)
        THEN UNCHANGED Known  \* of a node it has not met, or whose number is not near the one held
        ELSE IF row.at = "doubt" /\ ~FrameReturns
-       THEN same' = TRUE /\ UNCHANGED <<row, heard, cut>>
+       THEN same' = TRUE /\ UNCHANGED <<row, heard, cut, rash>>
        ELSE /\ Takes(Made(Follows(row, Front.hole)))
             /\ same' = TRUE
             /\ heard' = IF Front.kind \in {"token", "answer"} THEN heard \cup {Front.what}
@@ -430,6 +435,13 @@ FormerEnd ==
 Suspect ==
     /\ row.at = "in" /\ chan = <<>> /\ (~alive \/ ~link)
     /\ row' = [row EXCEPT !.at = "doubt", !.told = {}]
+    /\ UNCHANGED <<Life, answer, Path, asks, same, heard, cut, rash, spent>>
+
+\* Under the other value of the setting the asker's own link, lost, does so at once.
+LinkEnds ==
+    /\ ~AtLeaseEnd /\ row.at = "in" /\ alive /\ ~link
+    /\ row' = [row EXCEPT !.at = "doubt", !.told = {}]
+    /\ rash' = (rash \/ row.told \cap up \cap heard # {})
     /\ UNCHANGED <<Life, answer, Path, asks, same, heard, cut, spent>>
 
 \* The store gives the row to another node.
@@ -438,14 +450,15 @@ GiveAway ==
     /\ row' = [NoRow EXCEPT !.id = IF NumberKept THEN row.id ELSE 0]
     /\ same' = FALSE
     /\ heard' = {}
-    /\ UNCHANGED <<Life, answer, Path, asks, cut, spent>>
+    /\ UNCHANGED <<Life, answer, Path, asks, cut, rash, spent>>
 
 -----------------------------------------------------------------------------
 Next == \/ \E i \in Tokens : Declare(i) \/ End(i)
         \/ Hear \/ Answer \/ Die \/ Restart
         \/ Cut \/ Heal \/ OtherAsks
         \/ Read \/ ReadJoin \/ LateJoin \/ AddressEnd
-        \/ Ask \/ WindowOver \/ WindowOverEarly \/ BeatOver \/ FormerEnd \/ Suspect \/ GiveAway
+        \/ Ask \/ WindowOver \/ WindowOverEarly \/ BeatOver \/ FormerEnd \/ Suspect
+        \/ LinkEnds \/ GiveAway
 
 Spec == Init /\ [][Next]_vars
 
@@ -455,10 +468,14 @@ LiveSpec == /\ Spec
             /\ WF_vars(Hear) /\ WF_vars(Answer) /\ WF_vars(Read) /\ WF_vars(ReadJoin)
             /\ WF_vars(Heal) /\ WF_vars(AddressEnd) /\ WF_vars(Ask) /\ WF_vars(WindowOver)
             /\ WF_vars(BeatOver) /\ WF_vars(FormerEnd) /\ WF_vars(Suspect)
+            /\ WF_vars(LinkEnds)
 
 -----------------------------------------------------------------------------
 \* No token is told gone while its member stands and declares it, once it was heard to.
 NoneCut == ~cut
+
+\* None is told gone for a cut that its member's lease outlasts.
+NoneRash == ~rash
 
 \* A member heard again has every token the row holds of its life told, with no answer waited for.
 BackAtOnce == row.at = "in" => (row.lines \ row.former) \subseteq row.told

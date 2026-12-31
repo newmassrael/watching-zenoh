@@ -67,6 +67,22 @@
           "expect": "holds"
         },
         {
+          "config": "GroupMemberKnowledge_live_beat.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberKnowledge_live_at_once.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberKnowledge_at_once.cfg",
+          "expect": "violates",
+          "invariant": "NoneRash",
+          "against": "AtLeaseEnd, the default of token-end-on-link-loss: the loss of the asker's own link says nothing of another node",
+          "promise": "kept",
+          "why": "the promise lets a node be doubted at any time, since no node can tell a death from a silence: how soon is the setting's"
+        },
+        {
           "config": "GroupMemberKnowledge_alike.cfg",
           "expect": "violates",
           "property": "Buried",
@@ -85,7 +101,7 @@
           "config": "GroupMemberKnowledge_asks_all_lost.cfg",
           "expect": "violates",
           "property": "Returns",
-          "against": "fewer asks are lost one after another than a beat has: the asks of a member that never answered end, as they must beside one that says nothing",
+          "against": "fewer asks come to nothing one after another than a beat has: the asks of a member that never answered end, as they must beside one that says nothing",
           "promise": "kept",
           "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
         },
@@ -305,6 +321,49 @@
           "expect": "violates",
           "property": "Rests",
           "without": "OwnTime"
+        }
+      ]
+    },
+    {
+      "module": "GroupAskBeat",
+      "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
+      "no_progress": "each step is a tick of time, and what is to happen is stated with the time it may take: InTime",
+      "runs": [
+        {
+          "config": "GroupAskBeat.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupAskBeat_losses.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupAskBeat_mute.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupAskBeat_last_within_lease.cfg",
+          "expect": "violates",
+          "invariant": "NoneSwallowed",
+          "against": "the last ask of a beat comes a lease and a window after the first: here all of them come within the lease"
+        },
+        {
+          "config": "GroupAskBeat_last_at_lease.cfg",
+          "expect": "violates",
+          "invariant": "NoneSwallowed",
+          "against": "the last ask of a beat comes a lease and a window after the first: here the window is left out"
+        },
+        {
+          "config": "GroupAskBeat_sooner.cfg",
+          "expect": "violates",
+          "invariant": "InTime",
+          "against": "five windows with nothing lost are enough: with four they are not"
+        },
+        {
+          "config": "GroupAskBeat_short_beat.cfg",
+          "expect": "violates",
+          "invariant": "FewAsks",
+          "against": "a beat is no shorter than the lease"
         }
       ]
     },

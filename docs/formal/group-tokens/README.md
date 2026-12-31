@@ -1,13 +1,14 @@
 # TLA+ models of what a node of a group knows of the others' tokens
 
-Status: design, 2026-12-31. No build holds the whole of it, and TLC has not run these modules yet:
+Status: design, 2026-12-31, the day the owner approved the structure. No build holds the whole of it
+yet, and each step of the code waits for its part here. TLC has not run these modules yet:
 what a run is to find is written in its configuration, and no state count is recorded.
 
 A node of a group hears what the others say and is told by nobody that it missed a word. It has to
 answer three questions of each other node, and the design keeps one table for each: does it stand, is
-it the life known before, and does what it said still hold. The three models here are the three places
-where those tables meet something they do not decide: the member itself, the nodes that hear an ask
-meant for another, and a store with fewer rows than nodes. One member can be modelled alone because no
+it the life known before, and does what it said still hold. The models here are of the places where those
+tables meet something they do not decide: the member itself, the time its asks take, the nodes that
+hear an ask meant for another, and a store with fewer rows than nodes. One member can be modelled alone because no
 cell of its table reads another member; what the others do to it is that its row may be given away
 while it is in doubt, and that their asks are answered too.
 
@@ -23,6 +24,9 @@ others of `docs/formal` are.
 | `GroupMemberKnowledge.cfg`, `_cut`, `_hidden` | What is never to happen, under a loss, a cut, a life that ends, and a token no ask covers. |
 | `GroupMemberKnowledge_live*.cfg` | What is to happen in the end, one bound opened at a time; one without the fairness, which violates. |
 | `GroupMemberKnowledge_alike.cfg`, `_far.cfg`, `_asks_all_lost.cfg` | Violate: the bounds of what is kept (section 3). |
+| `GroupMemberKnowledge_at_once.cfg`, `_live_at_once.cfg` | The other value of the setting `token-end-on-link-loss`: what it gives up, and that all else holds. |
+| `GroupAskBeat.tla` | When the asks of one member are made, in ticks, and how soon its copy is right. |
+| `GroupAskBeat_last_*.cfg`, `_sooner.cfg`, `_short_beat.cfg` | Violate: the times are the least that do. |
 | `GroupAskHarm.tla` | The asks, beside a node of zenoh-pico and two that share a list of key numbers, one of which answers nothing. |
 | `GroupAskHarm_number_in_a_list.cfg` | Violates: the promise of the deployment the form of the ask stands on. |
 | `GroupRowService.tla` | The promise of the store: an ample table that may forget a node in doubt. |
@@ -55,6 +59,17 @@ Of one member (`GroupMemberKnowledge`):
 | `AddressHoles` | an address that ends while another stands is a hole | the token said by it missing for good (`Returns`) |
 | `NumberKept` | the ids of asks are the session's, not the row's | the Final of an old answer taken for that of a new ask (`NoneCut`) |
 
+The classes of member are what the nodes met in the field do: `both` is one of this design; `pico` one
+of zenoh-pico, and one of an earlier wz, which answers alike; `final` a node that shares a list of key
+numbers and ends an ask with a Final alone, whatever tokens it holds; `mute` one that shares such a list
+and says nothing to an ask.
+
+Of the time (`GroupAskBeat`): the four asks of a beat come 0, 1, 3 and 9 eighths of the lease after the
+first. An answer that was swallowed by a cut may have been followed by a word of the member within the
+window of the first ask, an eighth of the lease; so a last ask at 7 or at 8 eighths can be lost to the
+same cut before the member is doubted, and at 9 cannot. After five eighths of a lease with nothing
+lost the copy is right.
+
 Of the asks (`GroupAskHarm`):
 
 | Part | What it keeps | Without it TLC is to find |
@@ -80,9 +95,13 @@ Of the store (`GroupRowStore`):
   old one (`Alike`), and one that stands and is heard after very many numbers for a new one
   (`Fars`). Each has a run that shows the harm. A number of the life in the JOIN, as the
   `instance_id` of NORM (RFC 5740, section 4.2.1), would take both away.
+- **A death told from a silence.** A cut longer than the lease tells the tokens of a node that stands
+  gone, and they are told again as it is heard. No shorter one does, unless the setting says that the
+  loss of the link is told at once (`NoneRash`).
 - **Every ask lost.** A member that says nothing to an ask looks like one whose answers are all lost,
-  and the asks of the first must end. So a member that never answered with tokens and lost each ask of
-  a beat stays as it is until a number of it is missing again (`_asks_all_lost`).
+  and the asks of the first must end. So a member that never answered with tokens, and of which each
+  ask of a beat came to nothing, stays as it is until a number of it is missing again
+  (`_asks_all_lost`). One loss may spoil two asks: the answer it took, and the next, which shows it.
 - **A lost end of a member that never said a token in an answer.** Its Final is the one a node that
   hides its tokens gives. A member that knows the second part is told apart by it; of any other the
   token stands until that life ends, and `Buried` says no more than that of it.
@@ -92,6 +111,7 @@ Of the store (`GroupRowStore`):
 
 A step of loss, of a cut, of a death and the like is used up after the count its configuration gives.
 Numbers are only compared, so a word says whether one is missing before it and no more. A datagram is
-lost as it is said, since the asker sees no difference. The windows, the lease and the beat are not
-timed: a step that waits for one may come at any moment the times allow, and what the times allow is
-stated in the head of each module.
+lost as it is said, since the asker sees no difference. Only `GroupAskBeat` has a clock. In the others a
+step that waits for a window, a lease or a beat may come at any moment the times allow, and what the
+times allow is stated in the head of each module. What holds here holds at the sizes the configurations
+give; the walks of the code and its recorded runs are for the rest.
