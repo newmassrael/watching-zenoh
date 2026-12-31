@@ -13847,7 +13847,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 );
             }
         }
-        #[cfg(not(any(feature = "transport-stats", feature = "link-loss-count")))]
+        #[cfg(not(feature = "link-loss-count"))]
         let _ = (message, route, priority);
         Err(SendWireError::TransportUnavailable)
     }
