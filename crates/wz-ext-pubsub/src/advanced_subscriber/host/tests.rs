@@ -3269,7 +3269,8 @@ fn shared_on_key(
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
 ) -> &'static super::Shared<Arc<wz_capi_port::PortEngine>> {
-    shared_holding_back_in(script, delivered, base, super::HoldBack::heap())
+    let hold_back = super::HoldBack::heap().expect("the heap has room for a span");
+    shared_holding_back_in(script, delivered, base, hold_back)
 }
 
 /// [`shared_on_key`] holding samples back in `hold_back`.

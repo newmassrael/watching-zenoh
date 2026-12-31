@@ -382,6 +382,7 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
 fn zero_span() -> crate::advanced_subscriber::held::Leaked<PendingSpan> {
     // SAFETY: zeroes are a span.
     unsafe { crate::advanced_subscriber::held::Leaked::zeroed(|_| ()) }
+        .expect("the heap has room for a span")
 }
 
 /// The periodic requests `state` hands, in the order it hands them.

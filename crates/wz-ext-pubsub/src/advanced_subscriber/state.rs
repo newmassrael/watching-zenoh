@@ -2130,9 +2130,9 @@ pub struct HoldBack {
 pub(crate) enum HoldFrom {
     /// Bytes its host lent, shared whole, and where the host keeps how far they are committed.
     Lent(NonNull<[u8]>, LateAt),
-    /// A span of [`PendingSpan`]'s size its part keeps, shared whole.
+    /// A span its part keeps, shared whole.
     #[cfg(any(test, feature = "cache-heap"))]
-    Heap,
+    Heap(super::held::Leaked<PendingSpan>),
 }
 
 #[cfg(feature = "engine-host")]
@@ -2154,13 +2154,23 @@ impl HoldBack {
         }
     }
 
-    /// A span its part keeps, which gives up the wait once it has no room.
+    /// A span its part keeps, which gives up the wait once it has no room: `None` where the heap has
+    /// none for the span.
     #[cfg(any(test, feature = "cache-heap"))]
-    pub(crate) fn heap() -> Self {
-        Self {
-            from: HoldFrom::Heap,
+    pub(crate) fn heap() -> Option<Self> {
+        // SAFETY: zeroes are a span, as any bytes are. A test's span is none of them, as an arena's
+        // holder promises nothing of what it held.
+        let span = unsafe {
+            super::held::Leaked::<PendingSpan>::zeroed(|span| {
+                if cfg!(test) {
+                    span.write_bytes(0xA5, 1);
+                }
+            })
+        }?;
+        Some(Self {
+            from: HoldFrom::Heap(span),
             overflow: Overflow::EvictOldest,
-        }
+        })
     }
 
     /// The span a host lends a subscriber, which does what `overflow` says once it has no
@@ -3227,7 +3237,9 @@ impl State {
                 }
             };
             // SAFETY: `made` writes the share, and zeroes are a span.
-            unsafe { super::held::Leaked::<OwnHold>::zeroed(made) }
+            unsafe { super::held::Leaked::<OwnHold>::zeroed(made) }.unwrap_or_else(|| {
+                alloc::alloc::handle_alloc_error(core::alloc::Layout::new::<OwnHold>())
+            })
         };
         // SAFETY: the share stays where it is; `own` is this frame's alone until the state keeps it.
         #[cfg(feature = "advanced-recovery")]

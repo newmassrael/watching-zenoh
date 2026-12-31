@@ -362,14 +362,7 @@ impl<E: SubscriberHost> Shared<E> {
                     (late_table(span, late.read()), HoldOwner::Lent(late))
                 }
                 #[cfg(any(test, feature = "cache-heap"))]
-                HoldFrom::Heap => {
-                    // SAFETY: zeroes are a span, as any bytes are. A test's span is none of them, as
-                    // an arena's holder promises nothing of what it held.
-                    let span = Leaked::<PendingSpan>::zeroed(|span| {
-                        if cfg!(test) {
-                            span.write_bytes(0xA5, 1);
-                        }
-                    });
+                HoldFrom::Heap(span) => {
                     let share = lent_table(PendingSpan::at(span.at()));
                     (share, HoldOwner::Heap { _span: span })
                 }
@@ -747,7 +740,7 @@ unsafe fn let_go_part<E: SubscriberHost>(at: *mut c_void) {
 /// where the build keeps samples on the heap.
 fn own_hold_back() -> Result<HoldBack, HostError> {
     #[cfg(any(test, feature = "cache-heap"))]
-    return Ok(HoldBack::heap());
+    return HoldBack::heap().ok_or(HostError::NoRoom);
     #[cfg(not(any(test, feature = "cache-heap")))]
     Err(HostError::Refused(
         "the host lends no memory to hold an advanced subscriber's samples back in",

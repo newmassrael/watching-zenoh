@@ -188,25 +188,36 @@ pub(crate) struct Leaked<T>(NonNull<T>);
 ))]
 impl<T> Leaked<T> {
     /// The value `make` makes in zeroed memory of the heap, where it stays: a long value passes
-    /// through no stack, and what `make` leaves as it lies takes no page of the host's.
+    /// through no stack, and what `make` leaves as it lies takes no page of the host's. `None`,
+    /// with nothing made, where the heap has no room for it.
     ///
     /// # Safety
     /// Once `make` returned, the place it was handed holds a `T`.
-    pub(crate) unsafe fn zeroed(make: impl FnOnce(NonNull<T>)) -> Self {
+    pub(crate) unsafe fn zeroed(make: impl FnOnce(NonNull<T>)) -> Option<Self> {
         const { assert!(core::mem::size_of::<T>() != 0, "a value of some bytes") };
         let laid = core::alloc::Layout::new::<T>();
         // SAFETY: the layout is not of no bytes.
-        let at = unsafe { alloc::alloc::alloc_zeroed(laid) }.cast::<T>();
-        let Some(at) = NonNull::new(at) else {
-            alloc::alloc::handle_alloc_error(laid)
-        };
+        let at = NonNull::new(unsafe { alloc::alloc::alloc_zeroed(laid) }.cast::<T>())?;
         make(at);
-        Self(at)
+        Some(Self(at))
     }
 
     /// Where the value lies, for as long as this lives.
     pub(crate) fn at(&self) -> NonNull<T> {
         self.0
+    }
+}
+
+/// Where the value lies, which it says of any.
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+impl<T> core::fmt::Debug for Leaked<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("Leaked").field(&self.0).finish()
     }
 }
 
