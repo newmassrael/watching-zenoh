@@ -9336,13 +9336,15 @@ mod tests {
                 let _ = d.ingest_join(ZID_B, SRC_B, at(9, LONG), end_ms);
                 let beside = !third_leaves && beside;
                 assert_eq!(d.owes_tokens(), beside, "met again, {case}");
+                // The third, not met again, is gone by now where the lease it was heard in is over.
+                let third_left = third.is_some_and(|(third_ms, _)| third_ms + LONG < end_ms);
                 let end_ms = end_ms + LONG + 1;
                 let _ = d.sweep(end_ms);
                 assert_eq!(d.active_peers(), 0, "CONTROL: {case}");
                 let _ = d.ingest_join(ZID_A, SRC_A, at(20, its_lease), end_ms);
                 let row = d.row_of(SRC_A).expect("it stands");
                 assert!(d.returned_at(row) && d.gapped_at(row), "CONTROL: {case}");
-                let asks = !numbers && !third_leaves;
+                let asks = !numbers && (third_left || !third_leaves);
                 assert_eq!(d.owes_tokens(), asks, "lost with the member, {case}");
             }
         }
@@ -9370,8 +9372,8 @@ mod tests {
     }
 
     /// The end of this session's own link is the end of a member its lease let go of before it too: the
-    /// member goes on in no life of before, so one that sent nothing since is owed for as one that did,
-    /// and beside a node that is not known the group is asked for no token of it. So too of one no row
+    /// member goes on in no life of before, wherever it numbers on from, so one that sent nothing since
+    /// is owed for as one that did, and beside a node that is not known the group is asked for no token of it. So too of one no row
     /// remembers, forgotten before that end or after it. The CONTROLs are the same with the link up
     /// throughout. Turned red by that end marked on the members that stand alone
     /// (`MulticastDispatcher::session_duties`, `FORGOTTEN_BY_LINK`).
@@ -9392,7 +9394,7 @@ mod tests {
                 }
                 let _ = d.ingest_join(ZID_A, SRC_A, at(next), 6_000);
                 assert!(d.returned_at(0), "CONTROL: {case}");
-                assert_eq!(d.goes_on(), !ends && next == 5, "{case}");
+                assert_eq!(d.goes_on(), !ends, "{case}");
                 assert_eq!(d.gapped_at(0), ends || next != 5, "{case}");
                 assert_eq!(d.owes_tokens(), !ends && next != 5, "{case}");
             }
