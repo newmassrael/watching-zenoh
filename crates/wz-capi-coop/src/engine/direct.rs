@@ -88,6 +88,8 @@ use crate::form::{lock_ranked, RankedGuard, StateGuard};
 
 #[cfg(wz_plans)]
 use super::plan::{self, Draft, PlanSlot};
+#[cfg(feature = "group")]
+use wz_session_core::multicast_dispatch::TokensTold;
 #[cfg(any(
     wz_plans,
     wz_owes_answers,
@@ -1697,7 +1699,7 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     #[cfg(feature = "liveliness")]
     id_held: core::cell::Cell<bool>,
     /// The tag of the member that ended, in the frame being read, an answer that said again all it
-    /// declares (`DirectSink::let_go_unsaid`), with [`Self::TOLD_TOKENS`] beside it where its tokens are
+    /// declares (`DirectSink::let_go_unsaid`), with [`Self::TOLD_TOKENS`] beside it where tokens are
     /// of that: 0 for none.
     // Of its 32 bits, the high half of the ids of the member's rows: a link's sink, which lies in the
     // frame every record is handed under, has room for this too.
@@ -1726,6 +1728,29 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> GroupHold<L, C, Abi> {
     /// Beside the tag of [`Self::answered`], past every one.
     const TOLD_TOKENS: u32 = 1 << (u32::BITS - 1);
+    /// Beside it, where every token of the member is of that, whatever key it is on.
+    const TOLD_EVERY: u32 = 1 << (u32::BITS - 2);
+
+    /// The marks of an answer that is the end of `tokens`.
+    const fn told(tokens: TokensTold) -> u32 {
+        match tokens {
+            TokensTold::Unknown => 0,
+            TokensTold::Asked => Self::TOLD_TOKENS,
+            TokensTold::Every => Self::TOLD_TOKENS | Self::TOLD_EVERY,
+        }
+    }
+
+    /// The tag in `answered`, and what its marks say ([`Self::told`]).
+    const fn answered_by(answered: u32) -> (u32, TokensTold) {
+        let tokens = if answered & Self::TOLD_EVERY != 0 {
+            TokensTold::Every
+        } else if answered & Self::TOLD_TOKENS != 0 {
+            TokensTold::Asked
+        } else {
+            TokensTold::Unknown
+        };
+        (answered & !(Self::TOLD_TOKENS | Self::TOLD_EVERY), tokens)
+    }
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -3133,11 +3158,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Tell again the tokens a loss told gone of each member that goes on in the life it said them in
-    /// past what this node did not hear, where no ask brings them back (`GroupNotes::next_held_back`):
-    /// a token stands until its life takes it back or ends. One taken back unheard so stands on until
-    /// that life ends, or until the member answers the ask that no node leaves the group for, which is
-    /// made next: said in the log, as the count of what was lost says it (`SessionCounts::frames_missed`).
-    /// Ahead of that ask, whose whole answer lets go of what was said before it and not again.
+    /// past what this node did not hear, where it is not known to say them as it is asked
+    /// (`GroupNotes::next_held_back`): a token stands until its life takes it back or ends. One taken back
+    /// unheard so stands on until that life ends, or until the member shows that it says them, by its
+    /// answer to the ask made next: said in the log, as the count of what was lost says it
+    /// (`SessionCounts::frames_missed`). Ahead of that ask, whose whole answer lets go of what was said
+    /// before it and not again.
     #[cfg(all(feature = "group", feature = "liveliness"))]
     #[cold]
     #[inline(never)]
@@ -3148,12 +3174,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let mut after = 0;
         loop {
             let held = self.engine.live();
-            let next = self.group.as_ref().zip(held.as_ref());
-            let next = next.and_then(|(group, held)| {
-                let faces = &held.0.faces;
-                let holds = |member, said| super::registry::holds_token(faces, at, member, said);
-                group.notes.next_held_back(after, holds)
-            });
+            let group = self.group.as_ref().filter(|_| held.is_some());
+            let next = group.and_then(|group| group.notes.next_held_back(after));
             drop(held);
             let Some(member) = next else {
                 return;
@@ -3230,11 +3252,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             };
             let held = super::group::lock_held(core);
             if notes.note_answered(held, sender, id, left) {
-                let told = if tokens {
-                    GroupHold::<L, C, Abi>::TOLD_TOKENS
-                } else {
-                    0
-                };
+                let told = GroupHold::<L, C, Abi>::told(tokens);
                 let member = u32::try_from(wz_session_core::wire_id::sender_tag(sender));
                 group.answered = member.map_or(0, |member| member | told);
             }
@@ -3242,10 +3260,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Hand out the retraction of what a member that said again all it declares, in the frame just
-    /// read, did not say: it undeclared it where this node did not hear. Where it said no tokens
-    /// (`MulticastDispatcher::told_tokens`), of those the ones of a life or an address that is over alone:
-    /// any other is held as it was last heard, and one its loss told gone stays gone: whether it was
-    /// taken back since, nothing says.
+    /// read, did not say: it undeclared it where this node did not hear. Where nothing says that it says
+    /// its tokens as it is asked (`MulticastDispatcher::told_tokens`), of those the ones of a life or an
+    /// address that is over alone: any other is held as it was last heard, as whether it was taken back
+    /// since, its answer does not say.
     #[cfg(feature = "group")]
     #[inline(always)]
     fn let_go_unsaid(&mut self) {
@@ -3257,8 +3275,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             use wz_session_core::multicast_member_scope::MemberRows;
             #[cfg(feature = "threads")]
             self.let_go();
-            let tokens = answered & GroupHold::<L, C, Abi>::TOLD_TOKENS != 0;
-            let answered = answered & !GroupHold::<L, C, Abi>::TOLD_TOKENS;
+            let (answered, tokens) = GroupHold::<L, C, Abi>::answered_by(answered);
             // What its node said at another address it stands at and did not say again is no more either.
             let mut next = Some(answered.into());
             let mut after = 0;
@@ -3268,7 +3285,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 #[cfg(feature = "threads")]
                 self.let_go();
                 #[cfg(feature = "liveliness")]
-                if !tokens {
+                if tokens == TokensTold::Unknown {
                     self.end_former_tokens(member);
                 }
                 let mut held = self.engine.live();
@@ -4930,6 +4947,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         room.news.heard(tables.hears_tokens());
         #[cfg(feature = "group")]
         {
+            let named = declare.view().interest_id.as_option().copied();
+            let said = declare.declared_parts().and(named);
+            if let Some((id, group)) = said.zip(self.group.as_ref()) {
+                let held = super::group::lock_held(&core.0);
+                let sender = declare.sender();
+                group.notes.note_said_in_answer(held, sender, id);
+            }
             (room.owed, room.returned) = self.answers_a_return(declare);
             room.news
                 .keeps(self.group.as_ref().is_some_and(|group| group.keeps));

@@ -715,23 +715,6 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.0.least_let_go(keys, ids_of(sender)).is_some()
     }
 
-    /// Whether a token of the group's member tagged `sender` is held that was not told gone, and with
-    /// `said` one the member said since it was asked last for all it declares.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-declare",
-        feature = "storage-profile"
-    ))]
-    #[cold]
-    pub fn holds_any_of(self, sender: u64, said: bool) -> bool {
-        let (table, keys) = self.parts();
-        let ids = ids_of(sender);
-        let mut held = table.tokens(keys).into_entries();
-        held.any(|(id, row)| {
-            ids.contains(&id) && !row.said.is_gone() && !(said && row.said.unheard())
-        })
-    }
-
     /// Whether the peer holds the token `id`, on `key`, bound after no entity id past `given`, and
     /// did not take it back over another link (`take_back`).
     #[cfg(feature = "storage-profile")]

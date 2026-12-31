@@ -899,11 +899,12 @@ impl NodeDebt {
     /// It ended an answer to one such ask at least, so it reads them: one it ends no answer to is lost.
     #[cfg(feature = "liveliness-subscriber")]
     const KNOWS: u8 = 1 << 5;
-    /// It says the tokens it holds as it is asked for them, as it showed by one said in answer to an ask
-    /// ([`MulticastDispatcher::note_said_in_answer`]) or by the end of an answer only such a node gives
-    /// ([`Self::tokens_told`]). A node that names its keys by a list says a token by its own word alone
-    /// and ends its answer to the ask with none, as one does that took all of its own back: of a node
-    /// that showed nothing, no end of an answer says what it holds.
+    /// It says the tokens it holds as it is asked for them on a key named by a number the asker declared,
+    /// as it showed by one said in answer to such an ask ([`MulticastDispatcher::note_said_in_answer`]) or
+    /// by the end of an answer only such a node gives ([`Self::tokens_told`]). A node that names its keys
+    /// by a list ends its answer to that ask with none, as one does that took all of its own back, though
+    /// it says them to an ask that names no key: of a node that showed nothing, no end of an answer says
+    /// what it holds.
     #[cfg(feature = "liveliness-subscriber")]
     const SAYS: u8 = 1 << 6;
     /// What the node showed of what it reads, in the life it is in: kept past a loss it goes on after.
@@ -5312,9 +5313,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
-    /// The member at row `row` said a token in answer to an ask, whosever: it says those it holds as it
-    /// is asked for them, for as long as the life it is in goes on ([`Self::told_tokens`]). One said
-    /// unasked, or under the id of the declarations a node begins with, shows nothing.
+    /// The member at row `row` said a token in answer to an ask in the form this session's own have, on a
+    /// key named by a number declared ahead of it: it says those it holds as it is asked so, for as long
+    /// as the life it is in goes on ([`Self::told_tokens`]). One said unasked, or in answer to an ask of
+    /// any other form, shows nothing: a node that names its keys by a list says its own to one that names
+    /// no key, and ends its answer to this one with none.
     pub fn note_said_in_answer(&self, row: usize) {
         #[cfg(feature = "liveliness-subscriber")]
         if let Some(debt) = self.debt_at(row) {
