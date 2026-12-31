@@ -41,18 +41,11 @@ impl<T> Block<T> {
         })
     }
 
-    /// The value `write` leaves in a block of its own, where it stays: how one too long for the frame
-    /// of its maker is made. `None`, `write` not run, where no block is given; a `write` that
-    /// panics leaves the block taken.
-    ///
-    /// # Safety
-    /// `write` leaves a whole `T` in the place it is handed.
-    pub unsafe fn try_written(write: impl FnOnce(&mut MaybeUninit<T>)) -> Option<Self> {
-        let at = Self::take(false)?;
-        // SAFETY: the place is a `T`'s, aligned, reached by nothing else, and promises no value.
-        write(unsafe { &mut *at.as_ptr().cast::<MaybeUninit<T>>() });
-        Some(Self {
-            at,
+    /// A block for a `T` yet to be written there: how a value too long for the frame of its maker is
+    /// made. `None` where no block is given.
+    pub fn try_uninit() -> Option<Block<MaybeUninit<T>>> {
+        Some(Block {
+            at: Block::<MaybeUninit<T>>::take(false)?,
             _owns: PhantomData,
         })
     }
@@ -76,6 +69,19 @@ impl<T> Block<T> {
             return Some(NonNull::dangling());
         }
         take_block(layout, zeroed).map(NonNull::cast)
+    }
+}
+
+impl<T> Block<MaybeUninit<T>> {
+    /// The block of the value written in it since.
+    ///
+    /// # Safety
+    /// A whole `T` was written in the block.
+    pub unsafe fn assume_init(self) -> Block<T> {
+        Block {
+            at: Self::into_raw(self).cast(),
+            _owns: PhantomData,
+        }
     }
 }
 
@@ -198,18 +204,17 @@ mod tests {
         }
     }
 
-    /// A value written in its block is reached there and dropped once with it. Turned red by a block of another place than the one written.
+    /// A value written in its block stays there and is dropped once with it, and a block nothing was
+    /// written in is given back with no value dropped. Turned red by a block of another place than
+    /// the one written.
     #[test]
     fn a_value_written_in_its_block_is_the_blocks() {
         let drops = Rc::new(Cell::new(0));
-        let mut at = core::ptr::null();
-        // SAFETY: the value is written whole.
-        let made = unsafe {
-            Block::try_written(|place| {
-                at = core::ptr::from_ref(place.write(Counted(drops.clone())))
-            })
-        };
-        let made = made.expect("CONTROL: the heap has room");
+        drop(Block::<Counted>::try_uninit());
+        let mut room = Block::try_uninit().expect("CONTROL: the heap has room");
+        let at = core::ptr::from_ref(room.write(Counted(drops.clone())));
+        // SAFETY: written whole just above.
+        let made = unsafe { room.assume_init() };
         assert!(core::ptr::eq(at, &*made));
         assert_eq!(drops.get(), 0, "CONTROL: it lives");
         drop(made);

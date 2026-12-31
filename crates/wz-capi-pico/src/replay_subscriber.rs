@@ -66,7 +66,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
-use core::mem::{ManuallyDrop, MaybeUninit};
+use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -101,10 +101,10 @@ use crate::decl_watch::{
 };
 use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::e2e::{
-    bytes_arg, keyexpr_text, locked, session_facts, share_of, share_out, utf8_arg, ReplayPolicies,
-    ThreadsMutex,
+    bytes_arg, keyexpr_text, locked, session_facts, share_of, share_out, unlocked, utf8_arg,
+    ReplayPolicies, ThreadsMutex,
 };
-use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
+use crate::e2e_receiver::{take_boxed_receiver, zext_moved_e2e_receiver_t};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ext_interface::{
     zext_interface_bytes_view, zext_interface_run_in_callback, zext_interface_tell_subscriber_first,
@@ -1215,7 +1215,7 @@ unsafe fn undeclared(
     view: &mut z_view_keyexpr_t,
 ) -> Result<Box<Handle>, ZResult> {
     // Both are the subscriber's from here: a refusal below drops them as it returns.
-    let receiver = take_receiver(receiver);
+    let receiver = take_boxed_receiver(receiver);
     let callback = SampleClosure::take(callback);
     if this_.is_null() {
         return Err(Z_ERR_NULL);
@@ -1316,38 +1316,38 @@ unsafe fn undeclared(
     let Some(released) = zeroed_bytes(options.held_cell) else {
         return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
-    let state = |at: *mut State| {
-        write_fields!(at, State {
-        round: Some(round),
-        receiver: receiver,
-        stream: options.stream,
-        depth: options.depth,
-        clock: clock,
-        callback: Some(callback),
-        released: released,
-        dropped: Dropped::default(),
-        joiner: joiner,
-        next_request: 0,
-    } in_place {})
-    };
-    let write = |at: &mut MaybeUninit<Shared>| {
-        write_fields!(at.as_mut_ptr(), Shared {
-            // The loan's words, copied as a C program copies the struct its header declares.
-            session: core::ptr::read(session),
-            replay_key: replay_key,
-            get_timeout_ms: u64::from(options.round_ms),
-            told_first: ThreadsMutex::for_threads(None),
-            watch: ThreadsMutex::for_threads(Watch {
-                listener: no_listener(),
-                knows: 0,
-                over: false,
-            }),
-            losses: AtomicU32::new(0),
-        } in_place {
-            state => |at| state(ThreadsMutex::init_lock_at(NonNull::new_unchecked(at)).as_ptr()),
-        })
-    };
-    let shared = Counted::try_boxed_with(write).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    let mut room = Counted::<Shared>::try_room().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    write_fields!(room.place().as_mut_ptr(), Shared {
+        // The loan's words, copied as a C program copies the struct its header declares.
+        session: core::ptr::read(session),
+        replay_key: replay_key,
+        get_timeout_ms: u64::from(options.round_ms),
+        told_first: ThreadsMutex::for_threads(None),
+        watch: ThreadsMutex::for_threads(Watch {
+            listener: no_listener(),
+            knows: 0,
+            over: false,
+        }),
+        losses: AtomicU32::new(0),
+    } in_place {
+        state => |at: *mut ThreadsMutex<State>| {
+            let state = ThreadsMutex::init_lock_at(NonNull::new_unchecked(at)).as_ptr();
+            write_fields!(state, State {
+                round: Some(round),
+                receiver: unlocked(*receiver),
+                stream: options.stream,
+                depth: options.depth,
+                clock: clock,
+                callback: Some(callback),
+                released: released,
+                dropped: Dropped::default(),
+                joiner: joiner,
+                next_request: 0,
+            } in_place {});
+        },
+    });
+    // SAFETY: written whole just above.
+    let shared = room.filled();
     heap_box(|| Handle {
         shared,
         subscriber: core::mem::zeroed(),

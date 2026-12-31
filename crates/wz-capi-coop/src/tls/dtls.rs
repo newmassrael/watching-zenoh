@@ -179,11 +179,10 @@ where
     ) -> Result<Self::Port, LinkOpenError> {
         let psk = channel_key(&self.listens, endpoint, row)?;
         let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
-        let clock = self.clock.clone();
-        // SAFETY: the port's memory is written whole.
-        let memory =
-            unsafe { Block::try_written(|at| PortMemory::write_at(at, socket, psk, clock)) }
-                .ok_or(LinkOpenError::NoMemory)?;
+        let mut memory = Block::try_uninit().ok_or(LinkOpenError::NoMemory)?;
+        PortMemory::write_at(&mut memory, socket, psk, self.clock.clone());
+        // SAFETY: written whole just above.
+        let memory = unsafe { memory.assume_init() };
         // A key store with no room for the port's cookie key is worth a later try.
         DtlsPort::new(memory).map_err(|_| LinkOpenError::Exhausted)
     }

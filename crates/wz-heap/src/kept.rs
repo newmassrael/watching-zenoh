@@ -217,47 +217,23 @@ impl<T> Shared<T> {
     /// `value` in memory of the heap, freed with it, or `value` handed back when the heap
     /// refuses its memory.
     pub fn try_boxed(value: T) -> Result<Self, T> {
-        let Some(place) = Self::boxed_place() else {
+        let Some(mut room) = Self::try_room() else {
             return Err(value);
         };
-        // SAFETY: the value's place is written once, here.
-        unsafe { place.as_ptr().write(value) };
-        // SAFETY: the place `boxed_place` answered, written just above.
-        Ok(unsafe { Self::boxed_at(place) })
+        room.place().write(value);
+        // SAFETY: written whole just above.
+        Ok(unsafe { room.filled() })
     }
 
-    /// The value `write` leaves in memory of the heap, freed with it, where it stays: how one too
-    /// long for the frame of its maker is made. `None`, `write` not run, when the heap refuses its
-    /// memory; a `write` that panics leaves the memory taken.
-    ///
-    /// # Safety
-    /// `write` leaves a whole `T` in the place it is handed.
-    pub unsafe fn try_boxed_with(write: impl FnOnce(&mut MaybeUninit<T>)) -> Option<Self> {
-        let place = Self::boxed_place()?;
-        // SAFETY: the value's place, aligned, reached by nothing else, and promising no value.
-        write(unsafe { &mut *place.as_ptr().cast::<MaybeUninit<T>>() });
-        // SAFETY: the place `boxed_place` answered, written whole by the caller's contract.
-        Some(unsafe { Self::boxed_at(place) })
-    }
-
-    /// The place of a value in memory of the heap taken for it, its head written; `None` when the
-    /// heap refuses it.
-    fn boxed_place() -> Option<NonNull<T>> {
+    /// Memory of the heap for a value yet to be written there: how a held value too long for the
+    /// frame of its maker is made. `None` when the heap refuses it.
+    pub fn try_room() -> Option<Room<T>> {
         let at = box_head(Self::layout(), Self::last_boxed)?.cast::<Held<T>>();
         // SAFETY: the memory holds a `Held<T>` whose head was written; the place of its value lies
         // inside it, which is not null.
-        Some(unsafe { NonNull::new_unchecked(ptr::addr_of_mut!((*at.as_ptr()).value)) })
-    }
-
-    /// The first holder of the value at `place`.
-    ///
-    /// # Safety
-    /// `place` is what [`Self::boxed_place`] answered, a whole `T` written there since, and is
-    /// handed here once.
-    unsafe fn boxed_at(place: NonNull<T>) -> Self {
-        // SAFETY: the head's count of one holder, written by `box_head`, is handed over once; the
-        // value's last holder may run on any thread, which `Owed` allows only where `T` is sent.
-        Self(unsafe { Owed::from_raw(place) })
+        Some(Room(unsafe {
+            NonNull::new_unchecked(ptr::addr_of_mut!((*at.as_ptr()).value))
+        }))
     }
 
     /// The bytes and alignment [`Self::placed`] writes.
@@ -383,6 +359,38 @@ impl<T> Shared<T> {
     unsafe fn last_placed(kept: NonNull<Kept>) {
         // SAFETY: the caller's: the value lies `VALUE_AT` bytes in, a `T`.
         unsafe { end_placed(kept, Self::VALUE_AT, Self::DROP) }
+    }
+}
+
+/// Memory of the heap taken for a held value yet to be written there ([`Shared::try_room`]), given
+/// back where none is.
+pub struct Room<T>(NonNull<T>);
+
+impl<T> Room<T> {
+    /// Where the value is to lie.
+    pub fn place(&mut self) -> &mut MaybeUninit<T> {
+        // SAFETY: the place of a `T`, reached by this alone, and promising no value.
+        unsafe { self.0.cast().as_mut() }
+    }
+
+    /// The first holder of the value written there since.
+    ///
+    /// # Safety
+    /// A whole `T` was written at [`Self::place`].
+    pub unsafe fn filled(self) -> Shared<T> {
+        let place = self.0;
+        core::mem::forget(self);
+        // SAFETY: the head's count of one holder, written by `box_head`, is handed over once; the
+        // value's last holder may run on any thread, which `Owed` allows only where `T` is sent.
+        Shared(unsafe { Owed::from_raw(place) })
+    }
+}
+
+impl<T> Drop for Room<T> {
+    fn drop(&mut self) {
+        // SAFETY: `box_head` took the memory for this layout, whose head it wrote; no value and no
+        // holder was made of it.
+        unsafe { free_boxed(Shared::<T>::held_of(self.0).cast(), Shared::<T>::layout()) };
     }
 }
 
@@ -835,17 +843,17 @@ mod tests {
         assert_eq!(drops.get(), 1, "dropped once, by the last");
     }
 
-    /// A value written where it stays is reached there, held by one holder, and dropped by its last.
-    /// Turned red by a holder of another place than the one written, or a count that starts past one.
+    /// A value written where it stays is reached there, held by one holder, and dropped by its last,
+    /// and memory nothing was written in is given back with no value dropped. Turned red by a holder
+    /// of another place than the one written, or a count that starts past one.
     #[test]
     fn a_value_written_in_its_memory_is_dropped_by_its_last_holder() {
         let drops = Cell::new(0);
-        let mut at = core::ptr::null();
-        // SAFETY: the value is written whole.
-        let held = unsafe {
-            Shared::try_boxed_with(|place| at = core::ptr::from_ref(place.write(Counted(&drops))))
-        };
-        let held = held.expect("CONTROL: the heap has room");
+        drop(Shared::<Counted<'_>>::try_room());
+        let mut room = Shared::try_room().expect("CONTROL: the heap has room");
+        let at = core::ptr::from_ref(room.place().write(Counted(&drops)));
+        // SAFETY: written whole just above.
+        let held = unsafe { room.filled() };
         assert!(core::ptr::eq(at, &*held));
         assert_eq!((Shared::holders(&held), drops.get()), (1, 0));
         drop(held);
