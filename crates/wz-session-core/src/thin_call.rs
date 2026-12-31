@@ -301,6 +301,11 @@ crate::thin_fn! {
     pub struct Consult<K>: Fn(item: &K) -> bool where [K: ?Sized];
 }
 
+crate::thin_fn_mut! {
+    /// Whether a borrowed item is taken: what a walk that looks for one asks of each it comes to.
+    pub struct Accept<K>: FnMut(item: &K) -> bool where [K: ?Sized];
+}
+
 #[cfg(test)]
 mod tests {
     crate::thin_fn_mut! {

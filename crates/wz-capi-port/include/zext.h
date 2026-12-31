@@ -54,6 +54,12 @@
  * length says how many of them name the node and the array may be copied to or
  * from a z_id_t whole.
  *
+ * THREADS THAT END. Two things are not supported: ending a thread from outside
+ * while it is in a call of this library (pthread_cancel, TerminateThread), and
+ * ending, in a callback or in a closure's drop, the thread it runs on
+ * (pthread_exit, ExitThread). After either, the last drop of a closure may never
+ * be called.
+ *
  * An options struct's *_default writes the library's defaults no further than
  * struct_size, leaving struct_size and the program's bytes past the library's
  * struct as they were, and writes nothing for a struct_size short of the

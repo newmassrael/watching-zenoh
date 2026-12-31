@@ -1086,7 +1086,7 @@ fn a_put_that_waits_for_its_group_has_the_interface_asked_for_once() {
             let _steps = sim.beside_stepping(
                 &member,
                 std::rc::Rc::new(move || {
-                    #[cfg(all(feature = "lease-beside-read", wz_group_beside))]
+                    #[cfg(wz_own_lease_tests)]
                     let _ = beside.own_lease_turn();
                     let _ = beside.read_as_its_own(0);
                 }),

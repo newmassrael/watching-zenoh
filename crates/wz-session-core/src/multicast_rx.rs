@@ -619,11 +619,14 @@ where
                     .then(|| table.row_of(src).map_or(0, |row| table.sender_at(row)));
                     #[cfg(wz_group_counts_loss)]
                     let missed = table.frames_missed_by(&heard);
-                    let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
-                        heard,
-                        &mut *on_evict,
-                        || on_event.room_for_member(),
-                    );
+                    let hold = on_event.hold();
+                    // Asked only where a row is grown, and of one type for every sink, so the table's
+                    // body is one too.
+                    let room: &mut dyn FnMut() -> bool = &mut || on_event.room_for_member();
+                    let met =
+                        dispatcher
+                            .exclusive(hold)
+                            .meet_join_seated(heard, &mut *on_evict, room);
                     // Every JOIN says the list, so no frame of a member is read before its own did.
                     #[cfg(feature = "group-key-form")]
                     if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
@@ -1370,7 +1373,7 @@ fn walk_multicast_batch_reassembling<
             #[cfg(feature = "alloc")]
             msg_unit.as_ref(),
             Held::of(on_event),
-            &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
+            &mut chains_let_go(reasm),
             stats,
         );
         match read.next {
@@ -1464,6 +1467,14 @@ fn reassembling_tail<
     }
 }
 
+/// What the member table is handed to let go of the chains of a member that leaves. A closure is of
+/// its function's types, so one written in a walk would make the table's bodies anew for each sink a
+/// walk is made for; this one is of the chains alone.
+#[cfg(feature = "reassembly")]
+fn chains_let_go<X, M: MemberChains<X>>(chains: &mut M) -> impl FnMut(usize, &mut X) + '_ {
+    |member, row| chains.let_go(member, row)
+}
+
 /// The member at `src` announced its departure (a `Close`): its chains in progress die with it
 /// before its row can be issued again (pico's per-entry dbufs), it is let go of, its departure is
 /// handed out. R311y784 — an announced departure is told apart from the sweep's inferred one at
@@ -1488,7 +1499,7 @@ fn member_closed<
     dispatcher.exclusive(on_event.hold()).drop_by_src_evicting(
         src,
         MulticastPeerLostReason::Closed,
-        |idx, chains| reasm.let_go(idx, chains),
+        chains_let_go(reasm),
         |lost| closed = Some(lost),
     );
     if let Some(lost) = closed {
@@ -1803,7 +1814,7 @@ where
                     params,
                     message,
                     &mut held,
-                    &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
+                    &mut chains_let_go(reasm),
                     stats,
                 );
                 match read.next {

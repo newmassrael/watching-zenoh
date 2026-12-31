@@ -2681,7 +2681,7 @@ mod tests {
     }
 
     /// A datagram socket bound to the loopback, its standing side, and a port that holds it.
-    fn held_datagram_socket() -> (HeldPort, Posted, ws::SOCKET) {
+    pub(super) fn held_datagram_socket() -> (HeldPort, Posted, ws::SOCKET) {
         let (socket, _) = bound_datagram_socket();
         let posted = Posted::datagram(socket);
         let port = port_keeping(4);
@@ -3244,47 +3244,6 @@ mod tests {
         assert_eq!(left, 0, "nothing is queued behind it");
     }
 
-    /// A notice the system tells of its addresses ends the wait of the session that holds the
-    /// socket, is read once, and leaves the socket's slot owing nothing once it was let go of: the
-    /// system is asked to tell one at once, so no address of the host is touched. CONTROL: the wait
-    /// before it finds nothing. Turned red by a notice that marks no socket, by one kept once it was
-    /// read, and by notices the system refuses.
-    #[cfg(feature = "host-multicast")]
-    #[test]
-    fn a_notice_of_the_systems_addresses_ends_the_wait_and_is_read_once() {
-        let (port, posted, socket) = held_datagram_socket();
-        let slot = posted.slot().expect("held");
-        let mut buf = [0u8; 16];
-        // SAFETY: `buf` outlives the receive, which `end` ends below.
-        let read = unsafe { posted.read(own(), &mut buf) };
-        assert!(matches!(read, Some(Ok(None))), "CONTROL: a receive stands");
-        // What a wait's dequeue takes, taken by a look: whether the wait over the socket ends.
-        let ends = || {
-            let mut entries = [MaybeUninit::uninit(); DEQUEUED];
-            let taken = port.port.dequeue(&mut entries, 0);
-            port.with_state(|state| {
-                port.mark_taken(state, taken);
-                port.held_key(socket)
-                    .is_some_and(|key| port.ready(state, key))
-            })
-        };
-        assert!(!ends(), "CONTROL: nothing is ready");
-        let notices = AddressNotices::asked(slot, true).expect("the system gives its notices");
-        wz_host_test_support::stall::until("the system's notice", ends);
-        // SAFETY: as above, the same buffer.
-        let read = unsafe { posted.read(own(), &mut buf) };
-        let (came, again) = (notices.came(), notices.came());
-        drop(notices);
-        let quiet = !ends();
-        let life = slot.owed.load(Ordering::SeqCst);
-        assert!(posted.end(), "the receive is ended in time");
-        close(socket);
-        assert!(matches!(read, Some(Ok(None))), "the notice is no datagram");
-        assert!(came && !again, "it is read once");
-        assert!(quiet, "none is told after they were let go of");
-        assert_eq!(life, 1, "the receive standing alone is owed its packet");
-    }
-
     /// A datagram socket bound to the loopback, held by a session's port: the port, the socket's
     /// standing side, the socket and the address it is bound to, and an owner's set.
     #[cfg(feature = "owner-ports")]
@@ -3515,10 +3474,13 @@ mod tests {
 
 /// What the system's completion port does with a socket's completions, on the host's own sockets:
 /// whether a receive done in the call queues its packet, on a socket given the skip of a
-/// completion in place, and on one moved to another port. The host's port and sockets are the
-/// subject, which no simulated transport stands in for.
+/// completion in place, and on one moved to another port; and what the system tells a socket's port of
+/// the host's addresses. The host's port, sockets and notices are the subject, which no simulated
+/// transport stands in for.
 #[cfg(test)]
 mod host_completion_tests {
+    #[cfg(feature = "host-multicast")]
+    use super::tests::held_datagram_socket;
     use super::tests::{bound_datagram_socket, own, port_keeping, send_from};
     #[cfg(feature = "owner-ports")]
     use super::tests::{send_to, session_with_a_set};
@@ -3650,6 +3612,47 @@ mod host_completion_tests {
         set.let_go(WaitOn::Socket(socket));
         assert!(posted.end(), "nothing is left standing");
         close(socket);
+    }
+
+    /// A notice the system tells of its addresses ends the wait of the session that holds the
+    /// socket, is read once, and leaves the socket's slot owing nothing once it was let go of: the
+    /// system is asked to tell one at once, so no address of the host is touched. CONTROL: the wait
+    /// before it finds nothing. Turned red by a notice that marks no socket, by one kept once it was
+    /// read, and by notices the system refuses.
+    #[cfg(feature = "host-multicast")]
+    #[test]
+    fn a_notice_of_the_systems_addresses_ends_the_wait_and_is_read_once() {
+        let (port, posted, socket) = held_datagram_socket();
+        let slot = posted.slot().expect("held");
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which `end` ends below.
+        let read = unsafe { posted.read(own(), &mut buf) };
+        assert!(matches!(read, Some(Ok(None))), "CONTROL: a receive stands");
+        // What a wait's dequeue takes, taken by a look: whether the wait over the socket ends.
+        let ends = || {
+            let mut entries = [MaybeUninit::uninit(); DEQUEUED];
+            let taken = port.port.dequeue(&mut entries, 0);
+            port.with_state(|state| {
+                port.mark_taken(state, taken);
+                port.held_key(socket)
+                    .is_some_and(|key| port.ready(state, key))
+            })
+        };
+        assert!(!ends(), "CONTROL: nothing is ready");
+        let notices = AddressNotices::asked(slot, true).expect("the system gives its notices");
+        wz_host_test_support::stall::until("the system's notice", ends);
+        // SAFETY: as above, the same buffer.
+        let read = unsafe { posted.read(own(), &mut buf) };
+        let (came, again) = (notices.came(), notices.came());
+        drop(notices);
+        let quiet = !ends();
+        let life = slot.owed.load(Ordering::SeqCst);
+        assert!(posted.end(), "the receive is ended in time");
+        close(socket);
+        assert!(matches!(read, Some(Ok(None))), "the notice is no datagram");
+        assert!(came && !again, "it is read once");
+        assert!(quiet, "none is told after they were let go of");
+        assert_eq!(life, 1, "the receive standing alone is owed its packet");
     }
 
     /// The system refuses to move a stream to another port while a send of it stands, and moves

@@ -120,8 +120,11 @@
 // timeout), with what the program was doing and how many operations it had begun.
 //
 // The wait of a get and the counters use POSIX threads and C11 atomics, not the library's own mutex and
-// condition variable, so the library under test pays for neither. It needs a library of more than one
-// thread (Z_FEATURE_MULTI_THREAD 1): a single-threaded one has no task that would read the reply.
+// condition variable, so the library under test pays for neither. Of a library of one thread
+// (Z_FEATURE_MULTI_THREAD 0), which has no task that reads its link, it does none, put and put-batched alone:
+// every other OP waits for what such a task would read. The program then reads the link itself: it steps its
+// session once a second of its waits and of the count (STEP_NS), at the slots of the operations, so that a run
+// of more operations takes as many steps as one of fewer and their difference holds none.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -146,8 +149,7 @@
 #include "bench_api.h"
 #include "bench_window.h"
 
-#if Z_FEATURE_MULTI_THREAD == 1 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1 && \
-    Z_FEATURE_QUERY == 1 && Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_MATCHING == 1
+#if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1 && Z_FEATURE_QUERY == 1 && Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_MATCHING == 1
 
 static const char *mode = "peer";
 static const char *connect_to = NULL;
@@ -580,6 +582,34 @@ static int usage(void) {
     return 2;
 }
 
+// How often a library of one thread is stepped (see the header): well inside the lease, and rarely, since a step
+// may wait on a quiet link for input.
+#define STEP_NS 1000000000ULL
+
+// Whether the library reads its links on a task of its own; one of one thread reads them in the program's steps.
+#if Z_FEATURE_MULTI_THREAD == 1
+#define PROGRAM_STEPS 0
+#else
+#define PROGRAM_STEPS 1
+#endif
+
+static void step_session(void) {
+#if PROGRAM_STEPS
+    (void)zp_spin_once(z_loan(session));
+#endif
+}
+
+// Waits until an instant while the session works: a sleep, and on a library of one thread a step a second.
+static void work_until_ns(uint64_t until_ns) {
+#if PROGRAM_STEPS
+    for (uint64_t next = bench_now_ns() + STEP_NS; next < until_ns; next += STEP_NS) {
+        bench_sleep_until_ns(next);
+        step_session();
+    }
+#endif
+    bench_sleep_until_ns(until_ns);
+}
+
 static uint64_t ms_since(uint64_t then_ns) { return (bench_now_ns() - then_ns) / 1000000ULL; }
 
 // The queryable's declaration known to the session, as a querier on KEY tells it (see the header): 0 once
@@ -928,6 +958,10 @@ int main(int argc, char **argv) {
     const int serves = strcmp(op, "queryable") == 0;
     const int receives = strcmp(op, "declare-recv") == 0;
     if (run == NULL && !serves && !receives) return usage();
+    if (PROGRAM_STEPS && run != op_none && run != op_put) {
+        printf("op_probe: %s waits for what a task of the library reads, and this library is of one thread\n", op);
+        return 1;
+    }
     if (receives && start_ns == 0 && !start_on_input) return usage();
     const int on_group = bench_endpoint_is_group(connect_to) || bench_endpoint_is_group(listen_on);
     if (relay > 65535 || (relay != 0) != (receives && !on_group)) return usage();
@@ -986,7 +1020,9 @@ int main(int argc, char **argv) {
                        begin_ns);
     }
     // Without an instant the peer's declarations get -w SECONDS; with one, the time until START.
-    if (!opens && start_ns == 0 && !start_on_input) sleep(settle);
+    if (!opens && start_ns == 0 && !start_on_input) {
+        work_until_ns(bench_now_ns() + (uint64_t)settle * 1000000000ULL);
+    }
     phase = PHASE_DECLARING;
     if (run == op_put) {
         z_publisher_options_t options;
@@ -1036,7 +1072,11 @@ int main(int argc, char **argv) {
                    (unsigned long long)((ready - start_ns) / 1000000ULL), (unsigned long long)ms_since(begin_ns));
             return 1;
         }
-        bench_sleep_until_ns(start_ns);
+        if (opens) {
+            bench_sleep_until_ns(start_ns);
+        } else {
+            work_until_ns(start_ns);
+        }
         t0 = start_ns;
     } else {
         t0 = bench_now_ns();
@@ -1051,8 +1091,13 @@ int main(int argc, char **argv) {
     const uint64_t late_after = batched ? slot * window : slot;
     // The opens' window: with no session but theirs, what the program did before the first is not theirs.
     if (opens) bench_window_open();
+    uint64_t step_ns = t0 + STEP_NS;
     for (unsigned long i = 0; i < count; i++) {
         const uint64_t target = t0 + span * (batched ? i - i % window : i) / count;
+        if (PROGRAM_STEPS && target >= step_ns) {
+            step_session();
+            step_ns += STEP_NS;
+        }
         late += bench_now_ns() >= target + late_after;
         // Asked for whatever the time is, a past instant's sleep returning at once: skipped by an operation
         // that starts late, it would make the instructions counted a matter of how loaded the machine was.
@@ -1084,7 +1129,12 @@ int main(int argc, char **argv) {
     }
     printf("\n");
     fflush(stdout);
-    bench_sleep_until_ns(t0 + span + (uint64_t)margin_ms * 1000000ULL);
+    const uint64_t leave_ns = t0 + span + (uint64_t)margin_ms * 1000000ULL;
+    if (opens) {
+        bench_sleep_until_ns(leave_ns);
+    } else {
+        work_until_ns(leave_ns);
+    }
 
     if (run == op_put) z_drop(z_move(publisher));
 #ifdef HAS_ADVANCED
@@ -1097,8 +1147,8 @@ int main(int argc, char **argv) {
 
 #else
 int main(void) {
-    printf("op_probe: this library is built without one of multi-threading, publication, subscription, query, "
-           "queryable and matching\n");
+    printf("op_probe: this library is built without one of publication, subscription, query, queryable and "
+           "matching\n");
     return 1;
 }
 #endif
