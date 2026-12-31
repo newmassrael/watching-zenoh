@@ -155,7 +155,7 @@ use wz_runtime_coop::transport::{
 };
 #[cfg(all(wz_atomic_tx, feature = "group"))]
 use wz_session_core::atomic_tx::LegRoom;
-#[cfg(feature = "liveliness")]
+#[cfg(any(feature = "liveliness", feature = "group"))]
 use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(feature = "declare")]
@@ -1360,6 +1360,8 @@ fn answer_awaited<
     tx: &super::group::GroupTx<SinkOf<L>, C>,
     reads: bool,
 ) {
+    #[cfg(not(feature = "interest-answer"))]
+    let _ = reads;
     let awaited = notes.take_awaited(tx);
     if awaited & super::group::AWAITS_OWN_ASK != 0 {
         session.ask_returned(notes.at(), tx);
@@ -1405,6 +1407,9 @@ fn answer_awaited<
             notes.owe_newcomers();
         }
     }
+    // Such a build keeps no rest of an answer.
+    #[cfg(not(feature = "interest-answer"))]
+    let _ = reads;
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
@@ -3410,10 +3415,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 moved
             } else {
+                #[cfg(feature = "group")]
+                self.names_none(&mut held.0, declare);
                 self.declare(&mut held.0, declare, None)
             }
             #[cfg(not(feature = "liveliness"))]
-            self.declare(&mut held.0, declare)
+            {
+                #[cfg(feature = "group")]
+                self.names_none(&mut held.0, declare);
+                self.declare(&mut held.0, declare)
+            }
         };
         if let Some(held) = taken {
             self.end_declare(held, quiet && !moved);
@@ -4600,24 +4611,29 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         DeclareCame::moving(moved)
     }
 
-    /// Have the token `declare` names held under the name its member gives it
-    /// (`registry::name_token`), before it is read. Whether that member took back one by an id that
-    /// names none it was heard to say: no word of it says which, so none ends. One that gives another
-    /// token the id of one held is asked for what it declares.
-    #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
-    #[inline(always)]
+    /// Have the entity `declare` names held under the name its member gives it
+    /// (`registry::name_entity`), before it is read. Whether that member takes back by it what no word of
+    /// it says it holds, so nothing ends: a token by an id that names none it was heard to say, or what
+    /// its node said at an address it was met at since. Where nothing says what the node holds, it is
+    /// asked for what it declares.
+    #[cfg(feature = "group")]
+    #[inline]
     fn names_none(
         &self,
         core: &mut EngineState<L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
     ) -> bool {
-        // One no member said names the very row it takes away.
-        let Some(group) = self.group.as_ref().filter(|group| !group.left) else {
+        let Some(group) = self.group.as_ref() else {
             return false;
         };
+        // One no member said names the very row it takes away.
+        #[cfg(feature = "liveliness")]
+        if group.left {
+            return false;
+        }
         let (at, sender) = (self.records.face.at(), declare.sender());
-        let named = wz_session_core::declare::remote::named_token(declare.view());
-        let Some((id, taken_back)) = named else {
+        let named = wz_session_core::declare::remote::named_entity(declare.view());
+        let Some((kind, id, taken_back)) = named else {
             return false;
         };
         let Some(place) = core.faces.get(at) else {
@@ -4625,22 +4641,35 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let names = |id| {
             let id = wz_session_core::wire_id::sender_entity_id(sender, id);
-            place.row.peer.tokens().names(id)
+            place.row.peer.remote().key_of(kind, id).is_some()
         };
-        let nameless = || names(wz_session_core::declare::remote::nameless(id));
-        // One named by its key is held at one address of its node, which may take it back at another.
-        let another = (taken_back && id != 0)
-            || group.notes.stands_beside(sender)
-            || (!taken_back && nameless());
-        if !another || names(id) {
+        let by_key = wz_session_core::declare::remote::said_by_key(kind, id);
+        if !by_key && names(id) {
             return false;
         }
+        // One said by its key is found by it among those of its own address, and a token taken back by
+        // an id of none may be one no word of it said.
+        let numbered = !by_key
+            && (names(wz_session_core::declare::remote::nameless(id))
+                || (taken_back && kind == DeclKind::Token));
+        if !numbered && !group.notes.stands_beside(sender) {
+            return false;
+        }
+        #[cfg(feature = "liveliness")]
         let again = group.notes.says_tokens_again(sender);
-        let asks = super::registry::name_token(&mut core.app, &mut core.faces, at, declare, again);
-        if asks && !taken_back {
+        let named = super::registry::name_entity(
+            &mut core.app,
+            &mut core.faces,
+            at,
+            declare,
+            group.notes.is_met_last(sender),
+            #[cfg(feature = "liveliness")]
+            again,
+        );
+        if named.asks {
             group.notes.note_owed(sender);
         }
-        asks && taken_back
+        named.spent
     }
 
     /// Whether the token handed last waits for its id ([`DeclareCame::id_held`]), told once.
@@ -4725,7 +4754,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .takes
             .token_rooms
             .fetch_add(1, Ordering::Relaxed);
-        #[cfg(all(feature = "group", wz_counts_others))]
+        #[cfg(feature = "group")]
         if self.names_none(&mut core.0, declare) {
             return false;
         }
