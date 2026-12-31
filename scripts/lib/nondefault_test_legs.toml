@@ -5211,6 +5211,32 @@
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 std" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 threads" = ""
 
+# A put beside another thread's change of its entity's settings, every schedule of the two: where the
+# session's lock is the one lock, judged by the take that decides the put too.
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7" = "wz-capi-coop|hook|tests::plain_put::searches::|"
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 admission-retry" = ""
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 atomic-tx" = ""
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 listen" = ""
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 model" = ""
+"wz-capi-coop:tests::plain_put::searches:::0ccc67f7 publish-targets" = ""
+
+# The same where each face has a send place of its own, whose legs judge the put for themselves, with
+# the module's puts beside a kept one, 69 s of the leg.
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a" = "wz-capi-coop|lane|tests::plain_put::searches::|"
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a app-transport" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a concurrent-reads" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a declare" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a face-send-places" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a group" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a group-link-once" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a link-sets" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a listen" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a model" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a push" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a query" = ""
+"wz-capi-coop:tests::plain_put::searches:::a9b3f59a queryable" = ""
+
 # Sessions of a key over a network that shows, repeats, loses and disorders what it carries, and a
 # dial of another key or another name (`link-dtls`).
 "wz-capi-coop:tests::psk_sessions:::0cdc68d1" = "wz-capi-coop|hook|tests::psk_sessions::|"
@@ -13794,7 +13820,10 @@
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-batching" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-stats" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 tx-lend-only" = ""
-"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it|"
+
+# The puts of a session whose link has no room for them, or whose stream takes nothing of them, in a
+# build whose put states whether it may be dropped (`pubsub-qos`).
+"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::a_put_|"
 "wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 link-loss-count" = ""
 "wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 link-settings" = ""
