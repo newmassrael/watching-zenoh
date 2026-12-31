@@ -1920,70 +1920,82 @@ mod at_addresses {
     }
 }
 
-/// Each JOIN of a session says the life its join of the group is, and how many of its declarations
-/// the group was told in it: those that made one or took it back, as whoever hears its frames counts
-/// them, and none it said to answer an ask. A join after the group was lost is another life, whose
-/// numbers may begin again and which says all it holds over, so its count begins again too. Turned
-/// red by a count that takes in the answers or leaves out what is taken back, by one a join leaves to
-/// the next, or by one number for both joins.
+/// What a member that hears all of a session's datagrams knows of it by them: each JOIN says one life,
+/// numbers that go on from the last frame's, and how often the session declared something or took it
+/// back but to answer an ask, whether that was said or found no link.
+#[derive(Default)]
+struct HeardOf {
+    read: usize,
+    life: Option<u32>,
+    /// How many declarations and retractions that named no Interest were heard.
+    changes: u32,
+    /// How many more the last JOIN counted.
+    unsaid: u32,
+    /// How many declarations answered an ask.
+    answers: usize,
+    /// The number of the last frame of the best-effort channel and the reliable one.
+    last: [Option<u64>; 2],
+    joins: usize,
+}
+
+impl HeardOf {
+    fn hears(&mut self, network: &Network) {
+        use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
+        let said = network.datagrams.lock().unwrap();
+        for (_, datagram) in &said[self.read..] {
+            let mut rest = &datagram[..];
+            if let Some((join, len)) = wz_session_core::join_decode::read_join(rest) {
+                let says = wz_session_core::multicast_join::join_life(&join);
+                let says = says.expect("a JOIN that says its life");
+                assert_eq!(*self.life.get_or_insert(says.life), says.life, "one life");
+                self.unsaid = (says.changes.checked_sub(self.changes)).expect("no count goes back");
+                let next = [join.body.next_sn_best_effort, join.body.next_sn_reliable];
+                for (last, next) in self.last.into_iter().zip(next) {
+                    assert_eq!(next, last.map_or(0, |last| last + 1), "the numbers go on");
+                }
+                self.joins += 1;
+                rest = &rest[len..];
+            }
+            if let Ok((InboundFrame::Frame { reliable, sn, .. }, _)) = parse_inbound_consuming(rest)
+            {
+                let last = &mut self.last[usize::from(reliable)];
+                assert_eq!(sn, last.map_or(0, |last| last + 1), "each number once");
+                *last = Some(sn);
+            }
+            walk_datagram(rest, |message| match message {
+                Some(NetworkMessage::Declare(declare)) if declare.interest_id.is_some() => {
+                    self.answers += 1;
+                }
+                Some(NetworkMessage::Declare(_)) => self.changes += 1,
+                _ => {}
+            });
+        }
+        self.read = said.len();
+    }
+}
+
+/// A session is one life in its group from its open to its close, whichever joins of the group it is
+/// told in: a join after its link was lost says the life, the numbers and the count of the one before,
+/// so no member that kept its row drops what it says. What it declared or took back while it had no link
+/// is counted though it was said to none, and an answer to an ask is not. A session opened after it is
+/// another life, which counts from the start. Turned red by a life drawn for each join, by numbers or a
+/// count a join begins again, by an answer counted, or by a declaration made without a link left out.
 #[test]
-fn each_join_of_a_session_says_its_life_and_what_it_declared_in_it() {
+fn a_session_is_one_life_whichever_of_its_joins_says_it() {
     use wz_session_core::frame_encode::encode_frame_with_interest;
     use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
-    use wz_session_core::join_decode::read_join;
-    use wz_session_core::multicast_join::join_life;
-    use wz_session_core::wire_const::T_MID_JOIN;
     const ASKED: u64 = 77;
-
-    /// What a member that hears all of the session's datagrams knows of its lives.
-    #[derive(Default)]
-    struct Heard {
-        read: usize,
-        /// The number of each life, and what it was heard to declare in it.
-        lives: Vec<(u32, u32)>,
-        /// How many declarations answered an ask.
-        answers: usize,
-        /// How many JOINs told of a life that declared something.
-        told: usize,
-    }
-    impl Heard {
-        fn hears(&mut self, network: &Network) {
-            let said = network.datagrams.lock().unwrap();
-            for (_, datagram) in &said[self.read..] {
-                if datagram
-                    .first()
-                    .is_some_and(|head| head & 0x1f == T_MID_JOIN)
-                {
-                    let (join, _) = read_join(datagram).expect("a JOIN");
-                    let says = join_life(&join).expect("a JOIN that says its life");
-                    if self.lives.last().is_none_or(|(life, _)| *life != says.life) {
-                        self.lives.push((says.life, 0));
-                    }
-                    let (_, heard) = self.lives.last().expect("one");
-                    assert_eq!(says.changes, *heard, "life {:#x}", says.life);
-                    self.told += usize::from(says.changes != 0);
-                }
-                walk_datagram(datagram, |message| {
-                    let Some(NetworkMessage::Declare(declare)) = message else {
-                        return;
-                    };
-                    if declare.interest_id.is_some() {
-                        self.answers += 1;
-                    } else {
-                        self.lives.last_mut().expect("behind its JOIN").1 += 1;
-                    }
-                });
-            }
-            self.read = said.len();
-        }
-    }
+    const MADE_DOWN: [&str; 2] = ["demo/alive/down", "demo/alive/later"];
 
     let turns = Turns::new(1);
     let network = Arc::new(Network::default());
-    let mut config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
-    config.groups[0].profile.join_interval_ms = 50;
-    let session = turns.open(&network, 1, config).expect("the member joins");
-    let mut heard = Heard::default();
+    let config = || {
+        let mut config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+        config.groups[0].profile.join_interval_ms = 50;
+        config
+    };
+    let session = turns.open(&network, 1, config()).expect("the member joins");
+    let mut heard = HeardOf::default();
     let declares = |key: &str| {
         let ask = ListenerAsk::token(());
         let declared = session.declare_entity_on_wire(key, WireKey::literal(), None, ask);
@@ -1996,33 +2008,88 @@ fn each_join_of_a_session_says_its_life_and_what_it_declared_in_it() {
     let _ = session.undeclare_entity(old);
     turns.for_ms(120);
     heard.hears(&network);
-    assert!(
-        matches!(heard.lives[..], [(life, 3..)] if life != 0),
-        "CONTROL: two declared and one taken back: {:x?}",
-        heard.lives
-    );
-    let before = heard.lives[0].1;
+    assert_eq!(heard.unsaid, 0, "all of it was heard");
+    assert!(heard.changes >= 3, "CONTROL: {}", heard.changes);
+    assert!(heard.life.is_some_and(|life| life != 0), "0 says no life");
 
     // A member asks for the tokens that stand.
     hand_in_from(&network, 1, OLD_AT, &join(PICO_LEASE_MS, 0));
     let asks = build_interest_exact(ASKED, InterestKinds::TOKENS, true, false, None);
     let asks = encode_frame_with_interest(0, asks.expect("an Interest"), true);
+    let before = heard.changes;
     hand_in_from(&network, 1, OLD_AT, &asks);
     turns.for_ms(120);
     heard.hears(&network);
     assert!(heard.answers >= 2, "CONTROL: a token and the end");
-    assert_eq!(heard.lives[0].1, before, "CONTROL: nothing else was said");
+    assert_eq!((heard.changes, heard.unsaid), (before, 0));
 
+    // The first ahead of the step that reads the link lost, the rest behind it.
     network.cut(1);
+    let joins = heard.joins;
+    let made = declares(MADE_DOWN[0]);
+    turns.for_ms(5);
+    declares(MADE_DOWN[1]);
+    let _ = session.undeclare_entity(made);
+    heard.hears(&network);
+    assert_eq!(heard.joins, joins, "CONTROL: it is not back yet");
+    let before = heard.changes;
     turns.until("the group to be joined again", || network.joins_of(1) > 1);
     turns.for_ms(200);
     heard.hears(&network);
-    let [(first, _), (second, declared)] = heard.lives[..] else {
-        panic!("a life for each join: {:x?}", heard.lives);
+    assert!(heard.joins > joins, "CONTROL: it is back");
+    assert_eq!(heard.unsaid, 3, "two made and one taken back with no link");
+    assert!(heard.changes > before, "CONTROL: it says its tokens again");
+    SessionDrive::close(&*session);
+
+    let lived = heard.life;
+    let session = turns.open(&network, 1, config()).expect("it joins again");
+    let read = network.datagrams.lock().unwrap().len();
+    let mut heard = HeardOf {
+        read,
+        ..HeardOf::default()
     };
-    assert_ne!(first, second);
-    assert_ne!(second, 0, "0 says none");
-    assert!((1..before).contains(&declared), "CONTROL: {declared}");
-    assert!(heard.told >= 4, "CONTROL: {}", heard.told);
+    turns.for_ms(120);
+    heard.hears(&network);
+    assert!(heard.joins > 0, "CONTROL: it said a JOIN");
+    assert_ne!(heard.life, lived, "a session opened again is another life");
+    assert_eq!(heard.unsaid, 0, "it counts from the start");
+    SessionDrive::close(&*session);
+}
+
+/// The bytes a join after the link was lost is told by: the JOIN's next numbers and the number of the
+/// frame behind it are the ones the join before would have sent next. Turned red by either numbered from
+/// the group's origin again.
+#[test]
+fn the_frames_of_a_join_after_the_link_was_lost_are_numbered_on() {
+    /// A Frame of the reliable channel, with no extension.
+    const RELIABLE: u8 = 0x25;
+    let turns = Turns::new(1);
+    let network = Arc::new(Network::default());
+    let mut config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+    config.groups[0].profile.join_interval_ms = 50;
+    let session = turns.open(&network, 1, config).expect("the member joins");
+    let ask = ListenerAsk::token(());
+    let declared = session.declare_entity_on_wire(OLD, WireKey::literal(), None, ask);
+    declared.expect("a token");
+    turns.for_ms(120);
+    let said = |from: usize| {
+        let said = network.datagrams.lock().unwrap();
+        let said = said[from..].iter().map(|(_, datagram)| datagram.clone());
+        said.collect::<Vec<_>>()
+    };
+    let numbers = |said: &[Vec<u8>]| {
+        let frames = said.iter().filter(|datagram| datagram[0] == RELIABLE);
+        frames.map(|datagram| datagram[1]).collect::<Vec<_>>()
+    };
+    let before = said(0);
+    let last = *numbers(&before).last().expect("CONTROL: the token's frame");
+    network.cut(1);
+    turns.until("the group to be joined again", || network.joins_of(1) > 1);
+    turns.for_ms(60);
+    let after = said(before.len());
+    let join = after.first().expect("a datagram of the join");
+    assert_eq!(numbers(&after).first(), Some(&(last + 1)), "{after:x?}");
+    let (read, _) = wz_session_core::join_decode::read_join(join).expect("a JOIN first");
+    assert_eq!(read.body.next_sn_reliable, u64::from(last) + 1);
     SessionDrive::close(&*session);
 }

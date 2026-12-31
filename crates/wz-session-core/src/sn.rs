@@ -488,6 +488,16 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
         }
     }
 
+    /// The next counts of `priority`'s two channels, best effort and reliable, `counts` from now on.
+    #[cfg(feature = "session-multicast")]
+    pub(crate) fn go_on_from(&mut self, priority: crate::qos::Priority, counts: [Sn; 2]) {
+        let rows = self.counts.as_mut();
+        let row = Self::row(rows.len(), priority);
+        if let Some(row) = rows.get_mut(row) {
+            *row = counts;
+        }
+    }
+
     /// The bit of `(priority, reliable)`'s channel in a set of a place's channels: one of two for
     /// a place that sends on one conduit, and two a conduit, at most eight, for one that sends on
     /// each.

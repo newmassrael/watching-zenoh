@@ -14208,6 +14208,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             })
     }
 
+    /// The numbers the next frames of the group's link take, for the group's next join to go on from.
+    #[cfg(feature = "session-multicast")]
+    pub fn next_numbers(&self) -> crate::transport_tx::NextNumbers {
+        self.tx.conduits.next_numbers()
+    }
+
+    /// Number the frames of the group's link on from `numbers`: called before its first send, whose
+    /// JOIN states them.
+    #[cfg(feature = "session-multicast")]
+    pub fn go_on_from(&self, numbers: &crate::transport_tx::NextNumbers) {
+        self.tx.conduits.go_on_from(numbers);
+    }
+
     /// End the link this binding sends to a group by: `last`, the Close its holder wrote for the
     /// group, goes behind what the batch windows hold, and nothing is sent on the link after it. A
     /// link whose gate is closed already carried its end, or was lost, or never carried anything:

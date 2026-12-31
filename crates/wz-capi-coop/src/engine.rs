@@ -18681,19 +18681,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drawn.map_err(|_| TransportRefusal::EntropyUnavailable)
     }
 
-    /// The number of the life a join of a group begins, which no other life of this node has
-    /// (`wz_session_core::multicast_join::JoinLife`): drawn, so a node that starts again and
-    /// remembers nothing says another, and never 0, which says none.
-    /// [`TransportRefusal::EntropyUnavailable`] as [`Self::link_key`] answers it.
-    #[cfg(feature = "group")]
-    fn life_number(&mut self) -> Result<u32, TransportRefusal> {
-        let mut number = [0; 4];
-        self.entropy
-            .try_fill_bytes(&mut number)
-            .map_err(|_| TransportRefusal::EntropyUnavailable)?;
-        Ok(u32::from_le_bytes(number).max(1))
-    }
-
     /// The parameters a link's session is opened with, `cookie_signing_key` its own
     /// ([`Self::link_key`]), written at `place`, the kernel's of the row the link is made in
     /// (`kernel_params`), so they are never a value of the making's frames.
@@ -19910,6 +19897,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
         let member_keys = wz_session_core::table_growth::NoKeys;
+        // The life the session's groups are told of, where it joins one.
+        #[cfg(feature = "group")]
+        let (groups_drawn, entropy) = {
+            let mut entropy = entropy;
+            let life = if endpoints.groups.is_empty() {
+                0
+            } else {
+                group::draw_life(&mut entropy).map_err(|_| OpenError::EntropyUnavailable)?
+            };
+            let drawn = group::GroupsDrawn { member_keys, life };
+            (drawn, entropy)
+        };
         // The namespace's keys, drawn once of the session's one source where the config states a
         // namespace: a session that states none draws nothing for it.
         #[cfg(feature = "routing-namespace")]
@@ -19991,7 +19990,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(not(feature = "grow-with-peers"), feature = "reassembly-router"))]
                 policy,
                 #[cfg(feature = "group")]
-                member_keys,
+                groups_drawn,
                 #[cfg(all(feature = "group", feature = "link-settings"))]
                 statements: &statements,
             },

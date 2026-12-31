@@ -20832,7 +20832,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             if group.has_ended() {
-                let _ = super::replay::tell_group_ends(tables, at, &mut |_| true);
+                let _ = super::replay::tell_group_ends(tables, at, &mut |end| {
+                    group.count_unsaid(end);
+                    true
+                });
                 continue;
             }
             let mut told = false;

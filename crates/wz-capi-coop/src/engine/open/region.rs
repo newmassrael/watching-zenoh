@@ -166,7 +166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(not(feature = "grow-with-peers"), feature = "reassembly-router"))]
             policy,
             #[cfg(feature = "group")]
-            member_keys,
+            groups_drawn,
             #[cfg(all(feature = "group", feature = "link-settings"))]
             statements,
         } = asks;
@@ -205,8 +205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             endpoints.write(plan.transport().endpoints_from(&laid));
             let Ok(()) = texts.write_into(&mut *endpoints);
             // The table of the session's groups over the rows the plan laid out, each made where it
-            // lies with its group's endpoint read into it, their member tables hashing under the
-            // keys drawn for them.
+            // lies with its group's endpoint read into it and what the open drew for them.
             #[cfg(feature = "group")]
             addr_of_mut!((*core).engine.groups).write(group::GroupRows::over(
                 group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::laid_rows(
@@ -220,7 +219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     statements,
                 ),
                 &*addr_of_mut!((*core).engine.face_chains),
-                member_keys,
+                groups_drawn,
             ));
             addr_of_mut!((*core).keys).write(keys);
             addr_of_mut!((*core).holds._state).write(state);

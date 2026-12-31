@@ -2392,6 +2392,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 held = true;
                 continue;
             }
+            // Its next join tells its members that there is more to ask for, and no more.
+            if group.has_ended() {
+                group.count_unsaid(change);
+                continue;
+            }
             legs.tell_group(group, change, &mut entry);
         }
         held
