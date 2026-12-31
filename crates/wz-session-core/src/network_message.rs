@@ -2373,11 +2373,11 @@ pub fn declares(head: &[u8]) -> bool {
 #[cfg(feature = "codec-declare")]
 #[cold]
 #[inline(never)]
-pub(crate) fn declared_body(wire: &[u8]) -> Option<SceCursor<'_>> {
+pub(crate) fn declared_body(wire: &[u8]) -> Option<sce_forge_runtime::codec::SceCursor<'_>> {
     use crate::ext_header::{EXT_ENC_MASK, EXT_ENC_Z64, EXT_ENC_ZBUF, EXT_FLAG_Z};
     use wz_codecs::wire_const::{FLAG_N_DECLARE_I, FLAG_N_Z};
     let (header, behind) = wire.split_first()?;
-    let mut cursor = SceCursor::new(behind);
+    let mut cursor = sce_forge_runtime::codec::SceCursor::new(behind);
     if header & FLAG_N_DECLARE_I != 0 {
         cursor.read_vle_u64().ok()?;
     }
