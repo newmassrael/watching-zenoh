@@ -493,6 +493,74 @@ fn a_closed_session_starts_no_job() {
     );
 }
 
+/// A value the program puts in the run of a periodic job of the session's, as a callback that run hands a
+/// sample may, is a value as any other: it goes on a link that has room, though a heartbeat of another job
+/// is owed that link and its turn there comes first. The CONTROLS are that the heartbeat was passed over
+/// while the link held a value still to write, and that it is told once the link has room. Turned red by
+/// a link passed over by every put of a run, which a heartbeat alone gives way to: a value is not made
+/// again.
+#[cfg(all(wz_beats_wait, feature = "push"))]
+#[test]
+fn a_value_put_in_a_jobs_run_waits_for_no_heartbeats_turn() {
+    use super::sim::STAND_IN_AT;
+
+    const BEAT_MS: u64 = 60;
+    const VALUE_MS: u64 = 100;
+    let sim = Sim::new(SEED);
+    let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
+    let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+    sim.rest(&engine);
+    let values = PublishOptions::put();
+    let put = |engine: &super::sim::IpEngine, value: &[u8], options: &PublishOptions<'_>| {
+        engine
+            .publish_on_wire_all("demo/value", &WireKey::literal(), value, options)
+            .map(|_| ())
+    };
+    let job = |period_ms: u64, value: &'static [u8], options: PublishOptions<'static>| {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (session, slot) = (EngineHold::downgrade(&engine), told.clone());
+        engine
+            .start_ticker(
+                period_ms,
+                Tick::shared(move || {
+                    let engine = session.upgrade().expect("the session of its job");
+                    slot.lock().unwrap().push(put(&engine, value, &options));
+                    true
+                }),
+            )
+            .expect("the engine runs periodic jobs");
+        told
+    };
+    let beats = values.clone();
+    let beaten = job(BEAT_MS, b"beat", beats);
+    let told = job(VALUE_MS, b"value", values.clone());
+
+    sim.withhold_room(STAND_IN_AT);
+    assert_eq!(
+        put(&engine, b"held", &values),
+        Ok(()),
+        "CONTROL: the link keeps one"
+    );
+    sim.advance_ms(BEAT_MS + 1);
+    SessionDrive::read(&*engine, false).expect("the session is open");
+    assert_eq!(
+        *beaten.lock().unwrap(),
+        [Err(wz_capi_port::FanoutError::NoRoom)],
+        "CONTROL: owed"
+    );
+    // The value's job is due before the link has room, which has the one owed run at once.
+    sim.advance_ms(VALUE_MS - BEAT_MS + 5);
+    sim.give_room(STAND_IN_AT);
+    sim.rest(&engine);
+    assert_eq!(*told.lock().unwrap(), [Ok(())], "the value");
+    assert_eq!(
+        beaten.lock().unwrap().last(),
+        Some(&Ok(())),
+        "CONTROL: told once there was room"
+    );
+    assert_eq!(router.seen(|s| s.pushes), 3, "the one held and both");
+}
+
 /// A close lets go of each job waiting for its run, once, with the session's lock free, before it
 /// returns: a job's drop, which a C program's `drop` is, may take the lock. The CONTROL is the
 /// open session, which let go of none. Turned red by a close that lets a job go under the lock, or
