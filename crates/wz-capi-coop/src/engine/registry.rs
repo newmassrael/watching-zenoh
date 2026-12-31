@@ -4465,6 +4465,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         get: PendingGetHandle,
         token: (usize, u64),
     ) -> Option<(SessionZid, u64, bool)> {
+        #[cfg(any(feature = "group", wz_issue_waits))]
         use wz_session_core::get_legs::LegColumn;
         use wz_session_core::wire_id::{entity_sender, sender_entity_id};
         let faces = &self.state.faces;
