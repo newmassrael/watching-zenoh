@@ -1004,6 +1004,17 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
         }
         turns();
         assert_eq!(asked(), [1, 0, 0], "CONTROL: {leaves:?}: while one answers");
+        let up = 3 - usize::from(leaves == Leaves::Goes);
+        let ms = world.now_ms() - from_ms;
+        assert_eq!(
+            faces_up(&own),
+            up,
+            "CONTROL: {leaves:?}: links after {ms} ms"
+        );
+        assert!(
+            ms < LIMIT_MS,
+            "CONTROL: {leaves:?}: in the time of the get, {ms} ms"
+        );
     } else {
         answered(1);
         if leaves == Leaves::Answers {
