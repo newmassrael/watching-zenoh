@@ -2231,26 +2231,62 @@ mod tests {
     fn a_sessions_stage_and_its_calls_keep_apart() {
         let (_, transport) = transport();
         let (session, word) = counting(&transport);
-        session.calls_at.begin();
-        word.raise(2);
-        word.raise(1);
+        let begun = || transport.with(|table| session.calls_at.begin(&table.calls_still()));
+        let ended = || transport.with(|table| session.calls_at.end(&table.calls_still()));
+        let raised = |stage| transport.with(|table| word.raise(stage, &table.calls_still()));
+        begun();
+        raised(2);
+        raised(1);
         let seen = word.load(Ordering::Acquire);
         assert!(LinkCallsWord::calls(seen) && LinkCallsWord::stage(seen) == 2);
-        session.calls_at.end();
+        ended();
         let seen = word.load(Ordering::Acquire);
         assert!(!LinkCallsWord::calls(seen) && LinkCallsWord::stage(seen) == 2);
         assert!(!LinkCallsWord::left(seen), "CONTROL: nothing was left");
-        word.leave();
-        word.leave();
-        session.calls_at.begin();
-        word.raise(3);
-        session.calls_at.end();
+        transport.with(|table| word.leave(&table.calls_still()));
+        transport.with(|table| word.leave(&table.calls_still()));
+        begun();
+        raised(3);
+        ended();
         let seen = word.load(Ordering::Acquire);
         assert!(LinkCallsWord::left(seen) && LinkCallsWord::stage(seen) == 3);
         assert!(!LinkCallsWord::calls(seen), "what is left is no call");
-        word.take_left();
+        transport.with(|table| word.take_left(&table.calls_still()));
         let seen = word.load(Ordering::Acquire);
         assert!(!LinkCallsWord::left(seen) && LinkCallsWord::stage(seen) == 3);
+    }
+
+    /// A call counted beside a stage raised at once loses neither, and a reader that finds the stage
+    /// finds what was written before it, though a call was counted since, in every schedule the model
+    /// checker searches. Turned red by a count stored with no release (`COUNTED`), or by a stage
+    /// raised with no hold of the table.
+    #[cfg(feature = "model")]
+    #[test]
+    fn a_stage_raised_beside_a_call_is_read_with_what_came_before_it() {
+        use wz_host_sync::atomic::AtomicU32;
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let (_, transport) = transport();
+            let word = LinkCallsWord::new();
+            // SAFETY: the word stands past the scope, and no link was opened with it.
+            let at = unsafe { CallsAt::of(core::ptr::NonNull::from(&word)) };
+            let before = AtomicU32::new(0);
+            scope(|threads| {
+                let closes = threads.spawn(|| {
+                    before.store(42, Ordering::Relaxed);
+                    transport.with(|table| word.raise(2, &table.calls_still()));
+                });
+                let calls =
+                    threads.spawn(|| transport.with(|table| at.begin(&table.calls_still())));
+                if LinkCallsWord::stage(word.load(Ordering::Acquire)) == 2 {
+                    assert_eq!(before.load(Ordering::Relaxed), 42, "what came before it");
+                }
+                closes.join();
+                calls.join();
+            });
+            let seen = word.load(Ordering::Acquire);
+            assert_eq!(seen, LinkCallsWord::CALL + 2, "the call and the stage");
+        });
     }
 
     /// What was left is taken once, whole and in the order it was left. Turned red by a take that

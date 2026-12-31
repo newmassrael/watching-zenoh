@@ -4371,9 +4371,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// higher before.
     #[inline(always)]
     fn raise(&self, stage: u8) {
-        // The calls beside the stage stand as they are (`StandingWord::raise`).
         #[cfg(feature = "app-transport")]
-        self.standing.0.raise(stage);
+        {
+            use wz_runtime_coop::session_drive::LinkWaits;
+            self.rooms
+                .waits()
+                .between_calls(&mut |still| self.standing.0.raise(stage, still));
+        }
         #[cfg(all(not(feature = "app-transport"), feature = "threads"))]
         if stage >= Standing::RELEASED {
             self.standing.0.store(stage, Ordering::Release);
