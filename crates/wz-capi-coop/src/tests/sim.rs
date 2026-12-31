@@ -793,6 +793,7 @@ struct NetState {
     /// How often the sockets that send to a group were asked for room by a wait that waits for none.
     #[cfg(all(
         feature = "app-transport",
+        feature = "group",
         feature = "multicast-beside-unicast",
         feature = "listen",
         feature = "push",
@@ -3438,6 +3439,7 @@ impl LinkWaits for SimWaits {
         }
         #[cfg(all(
             feature = "app-transport",
+            feature = "group",
             feature = "multicast-beside-unicast",
             feature = "listen",
             feature = "push",
@@ -8061,6 +8063,7 @@ impl Sim {
     /// since the simulation began.
     #[cfg(all(
         feature = "app-transport",
+        feature = "group",
         feature = "multicast-beside-unicast",
         feature = "listen",
         feature = "push",
