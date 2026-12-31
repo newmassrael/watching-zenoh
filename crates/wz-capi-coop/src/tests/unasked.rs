@@ -178,7 +178,6 @@ impl World {
             .with(|config| {
                 states(CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     max_faces: 2,
                     tx_queue: TxQueueConf {
                         wait_before_close_us: WAIT_US,
@@ -189,6 +188,10 @@ impl World {
                     },
                     ..config
                 })
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{to}")]);
         let policy = policy(&config);

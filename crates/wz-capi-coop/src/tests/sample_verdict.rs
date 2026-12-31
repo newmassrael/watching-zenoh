@@ -15,7 +15,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::{SampleJudge, SampleRef};
 
 use super::listen::{world_client, world_listening};
-use super::sim::{each_seed, Sim};
+use super::sim::{each_seed, Sim, STAND_IN_AT};
 use crate::SessionSampleJudge;
 
 /// A judge of the keys under `demo/e2e/` that numbers the samples it judged, from 0, as their
@@ -112,7 +112,7 @@ fn every_subscriber_of_a_sample_reads_the_one_verdict() {
         let held = judge.clone();
         let (listener, at) = world_listening(&sim, move |config| {
             let judge = SessionSampleJudge::of(held).expect("room for the session's share of it");
-            config.sample_judge = Some(judge);
+            config.asks.sample_judge = Some(judge);
         });
         let client = world_client(&sim, &at, 3, 0xc1);
         sim.turns_until("the node to hold the face", || listener.faces_up() == 1);
@@ -180,5 +180,84 @@ fn a_session_with_no_judge_hands_no_verdict() {
             .expect("a put the link carries");
         sim.turns_until("the sample to arrive", || !heard.lock().unwrap().is_empty());
         assert_eq!(*heard.lock().unwrap(), vec![None]);
+    });
+}
+
+/// A judge of no key, which counts in what it holds that it was let go of.
+struct LetGo(Arc<AtomicU64>);
+
+impl SampleJudge for LetGo {
+    fn judge(&self, _sample: &SampleRef<'_>) -> Option<Verdict> {
+        None
+    }
+
+    fn protect(
+        &self,
+        _keyexpr: &str,
+        payload: &[u8],
+        send: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), ProtectRefused> {
+        send(payload);
+        Ok(())
+    }
+}
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// What an open asks is let go of once, whichever way the open ends: an open refused by a text it
+/// cannot read, before anything is prepared, and one whose peer never answers, refused with its
+/// engine made, both let go of the judge they were handed; an open that stands holds it as long as
+/// its session does. Turned red by an open that moves the judge to its engine and drops the input
+/// that held it too, by one that ends the input without its asks, and by an engine that keeps none.
+#[test]
+fn what_an_open_asks_is_let_go_of_once_however_it_ends() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        // The open that no peer answers waits its time out.
+        sim.spend_idle_waits();
+        let let_go = Arc::new(AtomicU64::new(0));
+        let config = || {
+            let judge = SessionSampleJudge::of(LetGo(let_go.clone())).expect("room for the judge");
+            sim.config().asking(|asks| crate::OpenAsks {
+                sample_judge: Some(judge),
+                ..asks
+            })
+        };
+        let refused = |config: super::Stated| {
+            sim.try_open_made_in(
+                sim.entropy(),
+                config,
+                wz_session_core::policy::SessionPolicy::defaults(),
+                crate::arena::OpenStorage {
+                    memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
+                    plan: crate::arena::PlanFrom::config(),
+                },
+            )
+            .err()
+        };
+        let let_go = || let_go.load(Ordering::Relaxed);
+
+        let unread = refused(config().dial(["no-scheme"]));
+        assert!(
+            matches!(unread, Some(crate::OpenError::Unreachable(_))),
+            "CONTROL: refused by the text it names: {unread:?}"
+        );
+        assert_eq!(sim.addressed_to(STAND_IN_AT), 0, "CONTROL: nothing dialled");
+        assert_eq!(let_go(), 1, "by the open that read no endpoint");
+
+        let unanswered = refused(config());
+        assert!(unanswered.is_some(), "CONTROL: no peer answers");
+        assert!(sim.addressed_to(STAND_IN_AT) > 0, "CONTROL: it dialled");
+        assert_eq!(let_go(), 2, "by the open that was not answered");
+
+        let _router = sim.stand_in(super::CatchAll::None);
+        let engine = sim.open(config());
+        assert_eq!(let_go(), 2, "the session holds its judge");
+        drop(engine);
+        assert_eq!(let_go(), 3, "with the session");
     });
 }

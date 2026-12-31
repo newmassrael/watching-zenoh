@@ -76,13 +76,17 @@ fn coming_up(at: &'static str) -> World {
     let sim = Sim::new(SEED);
     let net = Arc::new(Net::default());
     let peer_config = |zid| {
-        client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(zid),
-            max_faces: 2,
-            initial_final: InitialFinal::EVERY_PEER_LINK,
-            ..config
-        })
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                max_faces: 2,
+                initial_final: InitialFinal::EVERY_PEER_LINK,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(zid),
+                ..asks
+            })
     };
     let open = |config| Driven::open(&net, &sim, config, SessionPolicy::defaults(), true);
     let subject = open(peer_config(0xa0).listen([at]));

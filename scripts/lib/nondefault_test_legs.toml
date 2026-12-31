@@ -3792,8 +3792,8 @@
 "wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 query" = ""
 "wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 queryable" = ""
 
-# A droppable put behind one that waits for a full group's room with the group's place held, on two
-# threads, searched (`model`): 8 s.
+# A droppable put behind one that waits in the line of a full group for its room, where the line
+# moves on under it on two threads, searched (`model`).
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a" = "wz-capi-coop|hook|tests::group_congested::turns::|"
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a app-transport" = ""
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a group" = ""

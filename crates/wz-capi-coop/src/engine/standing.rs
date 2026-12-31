@@ -227,11 +227,7 @@ impl HeldFacts {
 
     /// The facts to write what a read of the link adds to them, while the link is up. Whether
     /// they stand is not among them.
-    #[cfg(any(
-        feature = "connectivity",
-        feature = "gossip",
-        feature = "link-accessors"
-    ))]
+    #[cfg(any(feature = "connectivity", feature = "link-accessors"))]
     pub(super) fn get_mut(&mut self) -> Option<&mut UpFacts> {
         self.facts.as_mut()
     }

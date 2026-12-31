@@ -32,6 +32,10 @@ Only what compiles enters main (owner, 2026-12-26). Of a candidate `BASE`..`TIP`
   leaves off what stands under `cfg(test)`: on 2026-12-28 two items, each compiling by itself, had between them deleted the callers of a
   function only its tests used, and no test of the package was built until a third took it out. What another package's change breaks
   in those tests is read after the landing;
+- the DLL of the library that ships, linked for Windows in each width (`WINDOWS_LINK`, `links_of`), where a file of the table
+  `WINDOWS_FILES` moved. A build here is `cargo check`, which links nothing, and compiles nothing that stands for Windows alone. The
+  packager links it as a package's (`--dll-check-shipped`), on this host; the other profiles, and the arms of a switch, are Layer C1pd's
+  after the landing;
 - the package that reads each case of what another says (`READER`), where that other changed: a case more is no error in the
   package that has it, and one in the package that must answer it, which did not change and is asked for by nothing above.
 
@@ -115,6 +119,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import fnmatch
 import hashlib
 import io
 import json
@@ -132,6 +137,7 @@ import lane_graph  # noqa: E402
 import leg_forms  # noqa: E402
 import row_table  # noqa: E402
 import tool_memory  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, GitTree, git  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -180,6 +186,11 @@ ENGINE = ("wz-capi-coop", (("tests", ("link-pipeline",), ("--lib", "--profile", 
 #: The package of the engine asked for after the landing with its default features, the features its library is also asked for with
 #: alone, and what that build is called: one thread, which declares nothing and counts its transports.
 LEAN = ("wz-capi-coop", "lean", ("std", "transport-stats"))
+#: The table of the files that can break the link of the library's DLL for Windows, and the option of the packager that links it here
+#: for a width, with those widths. The links of one machine build in one target directory, whose name keeps two of them apart.
+WINDOWS_FILES = "scripts/lib/windows_link.toml"
+WINDOWS_LINK, WIDTHS = "--dll-check-shipped", ("x64", "x86")
+LINK_TARGET = "target-of-pico-dll-check"
 #: The directory below which a package's generated sources are, in one of its name.
 GENERATED = "out"
 #: The files every package of the workspace is built by.
@@ -322,27 +333,33 @@ class Asked(NamedTuple):
     engine: list[leg_forms.Form]
     #: the plain build of the package of `LEAN` and that of its few features, which no range asks for either
     first: list[leg_forms.Form]
+    #: the links of the DLL for Windows (`links_of`), and whether the range asks for them
+    links: list[leg_forms.Form]
+    linked: bool
 
     def asked(self) -> list[leg_forms.Form]:
         """The builds asked for."""
         ships = self.library[1:]
         return [*(form for key in self.builds for form in (ships if self.forms[key] in ships else [self.forms[key]])), *([self.full, self.less] if self.filled else []),
-                *([self.tested] if self.tested.key in self.changed else [])]
+                *([self.tested] if self.tested.key in self.changed else []), *(self.links if self.linked else [])]
 
     def names(self) -> list[str]:
         return [form.unit_id() for form in self.asked()]
 
     def every(self) -> dict[str, leg_forms.Form]:
         """The builds of the tree the set can ask for, by unit."""
-        return {form.unit_id(): form for form in (*self.forms.values(), *self.library, self.wide, self.bare, self.full, self.less, self.tested, *self.engine, *self.first)}
+        return {form.unit_id(): form for form in (*self.forms.values(), *self.library, self.wide, self.bare, self.full, self.less, self.tested, *self.engine, *self.first, *self.links)}
 
     def stamp(self, form: leg_forms.Form) -> str:
         """What the build is made of."""
+        if form.run:
+            return digest([self.made.whole[form.key], *windows_files(self.tree)])
         return (self.made.tested if form.ask().dev else self.made.whole)[form.key]
 
     def line(self, form: leg_forms.Form) -> dict:
         """The line of a bx plan that asks for a build. Its pass is kept: it is of what the unit names."""
-        return {**leg_forms.unit(form, self.tree), "cache": True, "stamp": self.stamp(form), "parallelism": CORES}
+        return {**leg_forms.unit(form, self.tree), "cache": True, "stamp": self.stamp(form), "parallelism": CORES,
+                **({"exclusive": [LINK_TARGET]} if form.run else {})}
 
 
 def wide_of(tree, forms: dict[str, leg_forms.Form]) -> leg_forms.Form:
@@ -385,6 +402,35 @@ def ships_of(tree, forms: dict[str, leg_forms.Form]) -> list[leg_forms.Form]:
     unbuilt = [word for links in UNBUILT for word in ("--config", f"target.{HOST}.{links}.rustc-link-lib=[]")]
     return [dataclasses.replace(form, tokens=("-default", *names), label=profile,
                                 words=("--no-default-features", f"--features={','.join(names)}", *unbuilt)) for profile, names in held.items()]
+
+
+def windows_files(tree, *others) -> list[list[tuple[str, str]]]:
+    """Of `tree` and each of `others`, the files the table of `tree` says can break the DLL's link for Windows (`WINDOWS_FILES`), each with
+    its digest. ValueError for a table that is not read, or a pattern of no file of `tree`: a file renamed away from it would be asked
+    for no more, and nobody told."""
+    doc = read_decl_toml(tree.text(WINDOWS_FILES) or "")
+    groups = doc.get("files")
+    if set(doc) != {"files"} or not isinstance(groups, dict) or not groups or not all(
+            isinstance(held, list) and held and all(isinstance(p, str) for p in held) for held in groups.values()):
+        raise ValueError(f"{WINDOWS_FILES} is not a table of files by their groups")
+    patterns = [p for held in groups.values() for p in held]
+
+    def held_by(of, pattern: str) -> set[tuple[str, str]]:
+        return {(path, entry.oid) for path, entry in of.entries.items()
+                if fnmatch.fnmatchcase(path, pattern) and not ASIDE.intersection(path.split("/"))}
+
+    for pattern in patterns:
+        if not held_by(tree, pattern):
+            raise ValueError(f"{WINDOWS_FILES}: no file is `{pattern}`")
+    return [sorted(set().union(*(held_by(of, pattern) for pattern in patterns))) for of in (tree, *others)]
+
+
+def links_of(tree, forms: dict[str, leg_forms.Form]) -> list[leg_forms.Form]:
+    """The links of the DLL for Windows, one a width; none in a tree whose packager makes none so."""
+    if WINDOWS_LINK not in (tree.text(leg_forms.SHIPPED_PROGRAM) or ""):
+        return []
+    return [dataclasses.replace(of_package(forms, LIBRARY), label=f"windows-{width}",
+                                run=("python3", leg_forms.SHIPPED_PROGRAM, WINDOWS_LINK, width)) for width in WIDTHS]
 
 
 def bare_of(forms: dict[str, leg_forms.Form]) -> leg_forms.Form:
@@ -470,6 +516,7 @@ def asked_of(root: Path, base: str, tip: str) -> Asked:
     of_library = [forms[library], *ships]
     forms[library] = ships[0]
     full, filled = full_of(tree, ws, forms), False
+    links, linked = links_of(tree, forms), False
     told, reader = (of_package(forms, package).key for package in READER)
     changed: set[str] = set()
     builds: dict[str, frozenset[str]] = {}
@@ -484,6 +531,9 @@ def asked_of(root: Path, base: str, tip: str) -> Asked:
         if every or moved & shipped or shipped_features(old) != shipped_features(tree):
             builds[library] = frozenset(changed & shipped)
         filled = every or bool(moved & compiled(tree, ws, full))
+        if links:
+            here, there = windows_files(tree, old)
+            linked = here != there
         left = {key for key in changed if key not in builds
                 and (library not in builds or key not in shipped or has_programs(tree, ws.packages[key]))}
         if told in changed:
@@ -494,7 +544,7 @@ def asked_of(root: Path, base: str, tip: str) -> Asked:
         if beside in changed and not filled:
             builds.setdefault(beside, frozenset({beside}))
     return Asked(changed, builds, forms, now, tree, of_library, wide_of(tree, forms), bare_of(forms), full, less_of(tree, ws, forms), filled, tested_of(forms),
-                 engine_of(tree, ws, forms), lean_of(tree, ws, forms))
+                 engine_of(tree, ws, forms), lean_of(tree, ws, forms), links, linked)
 
 
 def ahead(root: Path, base: str, tip: str, find: Callable[[], object] = preflight.find_bx,
@@ -860,6 +910,40 @@ def selftest() -> int:
         except ValueError as err:
             lost = str(err)
         expect("a tree with no such package is an error, and no smaller question", BARE[0] in lost, lost)
+        # Red if a landing that can break the DLL's link for Windows does not wait for it, or one that cannot does.
+        table = '[files]\nc = ["csrc/*", "vendor/c"]\nsystem = ["*windows*.rs"]\n'
+        linking = {**fixture_tree(), leg_forms.SHIPPED_PROGRAM: f"# {WINDOWS_LINK}\n", WINDOWS_FILES: table, "csrc/a/b.c": "int a;\n",
+                   "vendor/c": "c\n", "app/src/windows.rs": "//! w\n"}
+        links = [f"compile:{LIBRARY}.windows-{width}" for width in WIDTHS]
+        for what, change in (("a file below a directory of the table", "csrc/a/b.c"), ("a file it names", "vendor/c")):
+            expect(f"{what} asks for the link of each width and no other build", named_by({change: "new\n"}, linking) == links, named_by({change: "new\n"}, linking))
+        expect("a source for Windows asks for them beside its package", named_by({"app/src/windows.rs": "//! new\n"}, linking) == ["compile:app", *links])
+        for what, change in (("a source for every host", "app/src/lib.rs"), ("a test for Windows", "app/tests/windows.rs"), ("the table alone", WINDOWS_FILES)):
+            expect(f"{what} asks for no link", not set(links) & set(named_by({change: table + "# new\n"}, linking)), change)
+        # Red if a file that is taken away moves nothing.
+        base = made(linking)
+        away = asked_of(root, base, made({path: text for path, text in {**linking, "csrc/c.c": "int c;\n"}.items() if path != "csrc/a/b.c"}, base))
+        expect("one taken away asks for them, and one that joins", away.names() == links, away.names())
+        still = asked_of(root, base, made({**{path: text for path, text in linking.items() if path != "app/src/windows.rs"}, "app/src/of_windows.rs": "//! w\n",
+                                           "csrc/a/b.c": "int a;\n"}, base))
+        expect("so does one renamed", set(links) <= set(still.names()), still.names())
+        x64 = away.links[0]
+        line = away.line(x64)
+        expect("a link is made by the packager for its width, no two of them on a machine at once",
+               (line["argv"], line["exclusive"]) == (["python3", leg_forms.SHIPPED_PROGRAM, WINDOWS_LINK, "x64"], [LINK_TARGET]), line)
+        expect("no other build is held apart so", not any("exclusive" in away.line(form) for form in away.every().values() if not form.run))
+        whole = asked_of(root, "", base)
+        expect("its stamp says the files of the table", whole.stamp(whole.links[0]) != away.stamp(x64)
+               and set(links) <= set(whole.every()) and whole.names() == [])
+        expect("a tree whose packager makes no such link is asked for none", both.links == [] and not both.linked)
+        for what, text, word in (("a pattern of no file", table.replace("csrc/*", "gone/*"), "gone/*"), ("no table", None, "not a table"),
+                                 ("a group that holds nothing", table.replace('["vendor/c"]', "[]").replace('"csrc/*", "vendor/c"', ""), "not a table")):
+            try:
+                named_by({"app/src/lib.rs": "//! new\n"}, {path: held for path, held in {**linking, WINDOWS_FILES: text}.items() if held is not None})
+                lost = ""
+            except ValueError as err:
+                lost = str(err)
+            expect(f"{what} is an error, and no smaller question", WINDOWS_FILES in lost and word in lost, lost)
         image = {**fixture_tree(), leg_forms.LAYERS: '[[form]]\nmanifest = "app/Cargo.toml"\ntarget = "thumbv7m-none-eabi"\n',
                  "app/Cargo.toml": fixture_tree()["app/Cargo.toml"] + '\n[lib]\ncrate-type = ["staticlib"]\n'}
         expect("an image of a board is not built for the host", asks(app, image) == {}, asks(app, image))
@@ -1039,6 +1123,13 @@ def selftest() -> int:
     linked = {lane_graph.read_toml(text).get("package", {}).get("links") for path in tree.entries if path.endswith("/Cargo.toml")
               for text in (tree.text(path) or "",) if "links" in text}
     expect("each library of C it leaves unbuilt is a package's of the tree", set(UNBUILT) <= linked, linked)
+    # Red if the table loses the C the library links or what defines the names it calls, as on 2026-12-30.
+    (held,) = windows_files(tree)
+    expect("the files that can break the DLL's link hold its C, the runtime's names and the system's calls",
+           {"crates/wz-tls-mbedtls/csrc/wz_tls.c", "vendor/mbedtls", "crates/wz-msvc-runtime/src/symbols.rs", "crates/wz-host-sync/src/windows.rs"}
+           <= {path for path, _ in held})
+    expect("and this tree's packager makes the link of each width", [form.run[-1] for form in links_of(tree, forms_of(tree, ws))] == list(WIDTHS)
+           and f"\nRELEASE_DLL_CHECK_ARCHES = ({', '.join(map(json.dumps, WIDTHS))})\n" in (tree.text(leg_forms.SHIPPED_PROGRAM) or ""))
     expect("and a commit of it asks for nothing against itself", asked_of(ROOT, "HEAD", "HEAD").builds == {})
     print(f"land_compiles selftest: {cases} case(s) passed")
     return EXIT_OK

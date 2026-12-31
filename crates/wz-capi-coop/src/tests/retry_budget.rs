@@ -94,9 +94,12 @@ fn listening(
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0x6e),
             persistence,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0x6e),
+            ..asks
         })
         .listen(vec![PORT.to_owned()]);
     let mut policy = crate::engine::resolve_policy(&config);

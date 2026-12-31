@@ -179,7 +179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 held = left;
             }
-            LongKeyRead::NoRoom(len) => why = Dropped::KeyLength(len),
+            LongKeyRead::NoRoom { len } => why = Dropped::KeyLength(len),
             LongKeyRead::Short | LongKeyRead::Unnamed => {}
         }
         let counted =

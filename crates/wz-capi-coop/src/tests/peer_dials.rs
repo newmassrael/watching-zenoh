@@ -70,10 +70,10 @@ fn node_dialling(
         sim,
         host(last),
         |config: &mut crate::tests::Stated| {
-            config.zid = config_zid(id);
+            config.asks.zid = config_zid(id);
             config.set_listen(vec![format!("tcp/{}", port_of(last))]);
             config.set_dial(dials.iter().map(|other| format!("tcp/{}", port_of(*other))));
-            config.dial_set = DialSet::Every;
+            config.asks.dial_set = DialSet::Every;
             config.persistence = OpenPersistence {
                 connect,
                 ..OpenPersistence::default()

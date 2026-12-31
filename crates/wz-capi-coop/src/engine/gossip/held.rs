@@ -33,7 +33,7 @@ type Nodes = BoundedVec<NodeRowOf, NODE_ROWS, crate::StatePolicy>;
 /// The face rows: the dial role's face and each one `MAX_FACES` admits beside it.
 type Faces = BoundedVec<FaceRowOf, { caps::MAX_FACES + 1 }, crate::StatePolicy>;
 type OwedBytes = BoundedVec<u8, OWED_BYTES, crate::StatePolicy>;
-/// The dials under way, whose rows the open leaves as they are lent.
+/// The nodes dialled, whose rows the open leaves as they are lent.
 pub(crate) type DialRows = BoundedVec<Dialling, { caps::MAX_FACES + 1 }, crate::StatePolicy>;
 /// The bytes of a dial's row.
 pub(crate) const DIAL_BYTES: usize = core::mem::size_of::<Dialling>();

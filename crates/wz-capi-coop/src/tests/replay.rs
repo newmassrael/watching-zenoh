@@ -1085,10 +1085,13 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
                     client_config()
                         .with(|config| CoopConfig {
                             whatami: WhatAmI::Peer,
-                            zid: config_zid(0xa4),
                             initial_final: rule,
                             reply_keys: Default::default(),
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xa4),
+                            ..asks
                         })
                         .listen(vec![format!("tcp/{LISTENER_AT}")])
                         .spoken_in(dialect),
@@ -1205,9 +1208,12 @@ fn finals_over_a_dialled_link(
     let mut config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa6),
             initial_final: rule,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa6),
+            ..asks
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")])
         .spoken_in(dialect);

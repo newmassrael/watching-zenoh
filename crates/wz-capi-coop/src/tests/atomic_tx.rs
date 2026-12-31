@@ -124,8 +124,11 @@ fn writing_each_put_under(
     let mut config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(endpoints);
     config.batch_size = u16::try_from(SHORT_BATCH).expect("a batch a wire length holds");
@@ -199,9 +202,9 @@ fn client_on<L: CoopLinks + 'static>(
         sim.open_ip_on(
             IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xc0 + host),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint.to_owned()]),
         ),
@@ -751,9 +754,12 @@ mod through_the_gate {
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa1),
                         traffic_policy: policy,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xa1),
+                        ..asks
                     })
                     .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
                 atomic_policy(),
@@ -779,9 +785,9 @@ mod through_the_gate {
             sim.open_ip_on(
                 IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
                 client_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(byte),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![endpoint.to_owned()]),
             ),

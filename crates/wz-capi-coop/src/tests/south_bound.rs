@@ -28,20 +28,24 @@ fn one_subregion() -> SouthPartition {
 
 /// The config of a router node that keeps its south as `south`.
 fn router(south: SouthPartition) -> crate::tests::Stated {
-    client_config().with(|config| CoopConfig {
-        whatami: WhatAmI::Router,
-        zid: config_zid(0xa1),
-        lease_ms: 60_000,
-        node: Some(crate::NodeAsk {
-            south,
-            timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-            runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-            drop_future_timestamp: false,
-            interest_timeout: None,
-            link_weights: Default::default(),
-        }),
-        ..config
-    })
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Router,
+            lease_ms: 60_000,
+            node: Some(crate::NodeAsk {
+                south,
+                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+                drop_future_timestamp: false,
+                interest_timeout: None,
+                link_weights: Default::default(),
+            }),
+            ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
+        })
 }
 
 /// The bound a client that dials a router node keeping its south as `south` was told on the
@@ -59,9 +63,12 @@ fn told(seed: u64, south: SouthPartition) -> Option<Bound> {
         IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xb2),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xb2),
+                ..asks
             })
             .dial(vec![bound]),
     );
@@ -84,9 +91,12 @@ fn told_by_its_dialler(seed: u64, south: SouthPartition) -> Option<Bound> {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xb2),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xb2),
+                ..asks
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
     );
