@@ -2291,12 +2291,27 @@ impl<W: MemberRow> PeerSlot<W> {
     /// the address it stood at, and past the number heard last by no more than
     /// [`Self::FRAMES_UNHEARD`]. Its gates say so, as of one that stands.
     fn resumes(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> Option<bool> {
+        let ahead = self.away(src, sn_res, sent)?;
+        (ahead > 0).then(|| self.rx.gates().lost_before(sent))
+    }
+
+    /// How far past the number heard last of the member let go of in the row a JOIN from `src` that
+    /// states `sent` next on the ring of `sn_res` is, 0 or less behind it: `None` from any address but
+    /// the one it stood at, or further off either way than [`Self::FRAMES_UNHEARD`]. One that is near is
+    /// of the node the row remembers, in that life or in another that counts as it did: one that begins
+    /// at any number is so near once in 2048.
+    fn away(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> Option<i32> {
         let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
         let near = (ring >> 1).min(Self::FRAMES_UNHEARD);
         let heard = sn::to_wire(self.rx.gates().last_reliable()?) as u32;
         let ahead = (sn::to_wire(sent) as u32).wrapping_sub(heard) & ring;
-        (self.rx.remembered_at() == source_hash(src) && (1..=near).contains(&ahead))
-            .then(|| self.rx.gates().lost_before(sent))
+        let behind = ahead.wrapping_neg() & ring;
+        let away = match (ahead <= near, behind <= near) {
+            (true, _) => ahead as i32,
+            (_, true) => -(behind as i32),
+            _ => return None,
+        };
+        (self.rx.remembered_at() == source_hash(src)).then_some(away)
     }
 
     /// Whether a JOIN of the member that stands, which states `sent` next past what was heard of it, is
@@ -4412,12 +4427,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     });
                 let beside = stands.is_some();
                 let back = if has_room && !beside {
-                    self.takes_back(&zid, |peer| peer.resumes(src, baseline.sn_res, sent))
+                    self.takes_back(&zid, (src, baseline.sn_res, sent))
                 } else {
                     None
                 };
                 let returned = back.is_some();
-                let (own, lost) = back.flatten().unzip();
+                let (own, shown) = back.unwrap_or_default();
+                let (own, lost) = own.unzip();
                 let stood = self.stood_before(now_ms);
                 let asks = self.owes_join.next.asked.load(Ordering::Relaxed) != 0;
                 let opening = self.ask_step() == ASK_OPENING;
@@ -4465,7 +4481,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     Some((_, debt, _)) => debt,
                     None => self.free_debt(idx),
                 };
-                let mut shown = 0;
                 if let Some(peer) = self.peers.get_mut(idx) {
                     if remembers {
                         peer.rx.clear();
@@ -4473,7 +4488,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     peer.admit(src, zid, baseline, qos_next_sns, now_ms);
                     #[cfg(feature = "group-key-form")]
                     peer.list.begins(!missed, bands);
-                    shown = peer.standing.shown();
                     peer.standing = match stands {
                         Some((ends_ms, ..)) => Standing::beside(debt, now_ms, ends_ms),
                         None => Standing::first(debt),
@@ -4489,8 +4503,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                         }
                     } else {
                         row.debt = NodeDebt::new(owes);
-                        match own {
-                            Some(_) => row.debt.shows_as(shown),
+                        // One that sent nothing yet counts from 0, whatever it did before.
+                        match shown.filter(|_| missed) {
+                            Some(shown) => row.debt.shows_as(shown),
                             None => row.debt.shows(missed),
                         }
                         // They asked it as this session did, before it was met.
@@ -4716,25 +4731,30 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// row it was let go of in, of one that `resumes` the life it had there, where that row is free,
     /// and whether something it said is not held there: a number of it was not heard
     /// ([`PeerSlot::resumes`]), or it stood at more addresses than that as this session left them all.
+    /// Beside it, what the member showed there of what it reads, where the JOIN from `src` that states
+    /// `sent` next on the ring of `sn_res` is of one that counts as it did ([`PeerSlot::away`]).
     fn takes_back(
         &mut self,
         zid: &SessionZid,
-        resumes: impl Fn(&PeerSlot<W>) -> Option<bool>,
-    ) -> Option<Option<(usize, bool)>> {
-        let mut back = None;
+        (src, sn_res, sent): (SocketAddr, u8, sn::Sn),
+    ) -> Option<(Option<(usize, bool)>, Option<u8>)> {
+        let mut back: Option<(Option<(usize, bool)>, Option<u8>)> = None;
         for (at, row) in self.peers.iter_mut().enumerate() {
             if row.stands() || row.rx.zid() != Some(zid) {
                 continue;
             }
             let beside = back.is_some();
-            let own = resumes(row).filter(|_| row.is_free());
-            let own = back.flatten().or(own.map(|lost| (at, lost)));
-            back = Some(own.map(|(at, lost)| (at, lost || beside)));
+            let (own, shown) = back.unwrap_or_default();
+            let here = row.resumes(src, sn_res, sent).filter(|_| row.is_free());
+            let own = own.or(here.map(|lost| (at, lost)));
+            let near = row.away(src, sn_res, sent).is_some();
+            let shown = shown.or(near.then(|| row.standing.shown()));
+            back = Some((own.map(|(at, lost)| (at, lost || beside)), shown));
             row.rx.clear();
         }
         if back.is_none() && self.forgotten != 0 {
             self.forgotten = self.forgotten.saturating_sub(1);
-            back = Some(None);
+            back = Some((None, None));
         }
         back
     }
@@ -9889,6 +9909,38 @@ mod tests {
         let _ = d.ingest_join(ZID_A, SRC_A, at(3), 101_000);
         assert!(d.began_anew(), "CONTROL: another life");
         assert_eq!(shy(&d), [first], "met at 3");
+    }
+
+    /// A member met again at the address it stood at, by a number near the last heard of it on either
+    /// side, may leave the group for an ask of the tokens that stand only where it might before, though
+    /// nothing says that it is in the life it was let go of in: a JOIN come late states a number behind.
+    /// The CONTROLs are one met far from there, and one met at another address, each of which may begin
+    /// at any number. Turned red by the number of the JOIN read alone (`PeerSlot::away`).
+    #[cfg(feature = "liveliness-subscriber")]
+    #[test]
+    fn a_member_met_again_is_read_as_it_showed() {
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        for (first, src, states, shy) in [
+            (0, SRC_A, 2, false),
+            (0, SRC_A, 3, false),
+            (0, SRC_A, 4, false),
+            (0, SRC_A, 1 << 20, true),
+            (0, SRC_B, 2, true),
+            (3, SRC_A, 2, true),
+        ] {
+            let case = alloc::format!("met at {first}, again at {states} from {src}");
+            let mut d = running_dispatcher::<2>(5_000);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(first), 0);
+            let heard = d.admit_member_head(SRC_A, frame_head(true, 3), 1);
+            assert_eq!(heard.verdict(), Some(RxAdmit::Accept));
+            assert_eq!(d.next_shy(0).is_some(), first != 0, "CONTROL: {case}");
+            assert_eq!(d.sweep(100_000), 1, "its lease ran out");
+            let _ = d.ingest_join(ZID_A, src, at(states), 100_000);
+            assert_eq!(d.next_shy(0).is_some(), shy, "{case}");
+        }
     }
 
     /// A member met again in the life it was let go of in is held back from what its loss told gone where
