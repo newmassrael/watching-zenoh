@@ -24965,8 +24965,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let owed_first = || direct::DirectRow::owes_answers(face);
                 #[cfg(not(feature = "queryable"))]
                 let owed_first = || false;
+                #[cfg(feature = "push")]
+                let droppable = fan.droppable;
+                // What a build without a put sends is never dropped for want of room.
+                #[cfg(not(feature = "push"))]
+                let droppable = false;
                 if asks_room
-                    && self.passes_over_owing(at, again, fan.droppable, owed_first, || {
+                    && self.passes_over_owing(at, again, droppable, owed_first, || {
                         actions.keeps_chain_for(sender)
                     })
                 {
