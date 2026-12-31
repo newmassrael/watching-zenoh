@@ -1365,7 +1365,9 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         Rec::tag_beside(self, at, sender, after)
     }
 
+    // Out of line: the node of a group's member lies behind its table, and three walks begin with it.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
+    #[inline(never)]
     fn said_token(&self, token: (usize, u64)) -> SaidToken {
         let (at, id) = token;
         let sender = wz_session_core::wire_id::entity_sender(id);
@@ -4465,27 +4467,30 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let (at, id) = token;
         // A link's one peer stands there once.
         let once = entity_sender(id) == 0;
-        let owes_from = |from: usize| {
-            let other = row.owed().next_owed(from)?;
+        // Its node is read as the first place that asks for it is met: most answers meet none.
+        let mut said = None;
+        let read = || faces.said_token(token);
+        let mut beside =
+            asking && next_beside(faces, said.get_or_insert_with(read), (0, None)).is_some();
+        let mut next = if asking { None } else { Some(0) };
+        while let Some(other) = next.and_then(|from| row.owed().next_owed(from)) {
+            next = Some(other.saturating_add(1));
             if once && other == at {
-                return row.owed().next_owed(other.saturating_add(1));
+                continue;
             }
-            Some(other)
-        };
-        let mut other = if asking { None } else { owes_from(0) };
-        if other.is_none() && !asking && !row.keeps() {
-            return None;
-        }
-        let said = faces.said_token(token);
-        let mut beside = asking && next_beside(faces, &said, (0, None)).is_some();
-        while let Some(owing) = other.filter(|_| !beside) {
-            beside = faces.token_beside(&said, (owing, None)).is_some();
-            other = owes_from(owing.saturating_add(1));
+            if faces
+                .token_beside(said.get_or_insert_with(read), (other, None))
+                .is_some()
+            {
+                beside = true;
+                break;
+            }
         }
         if !beside && !row.keeps() {
             return None;
         }
-        Some((said.node?, sender_entity_id(0, id), beside))
+        let node = said.get_or_insert_with(read).node?;
+        Some((node, sender_entity_id(0, id), beside))
     }
 
     /// Admit `reply`, the token a walk of what the session knows read at `at`
