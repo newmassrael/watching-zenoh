@@ -1341,9 +1341,9 @@ fn a_held_session_asks_the_group_socket_for_room() {
 /// session as a link's does. The droppable put is made inside the blocking put's wait, which then
 /// waits its whole `wait_before_close`.
 // The session is held by a put of another thread, which only a session of several threads has,
-// waiting behind a held frame, which only the hold makes. A build whose droppable put waits for its
-// turn (`wz_place_turns`) would wait here for the thread it runs on: `turns` runs the two on threads
-// of their own.
+// waiting behind a held frame, which only the hold makes. In a build whose droppable put waits for its
+// turn (`wz_place_turns`) the blocking put holds nothing as it waits, and the droppable one waits
+// behind it: `turns`.
 #[cfg(all(
     feature = "threads",
     feature = "multicast-send-hold",

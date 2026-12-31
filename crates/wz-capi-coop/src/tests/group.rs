@@ -2835,9 +2835,9 @@ fn a_turn_beside_the_read_that_finds_a_group_held_is_rung_as_it_is_let_go_of() {
 
 /// A droppable put that finds the group's row's send place held by a hold of the session's own (a
 /// read's look or step, which waits on no room and lets go once its work is done) waits for the
-/// place and is sent once it is let go of: no such hold drops a put. So it is behind another put,
-/// for the put's own wait at most (`tests::group_congested::turns`); in a build whose sends to a
-/// link wait there (`wz_put_marks`) the pico profile drops it at once and tells its caller, as
+/// place and is sent once it is let go of: no such hold drops a put. So it is behind another put's
+/// send, whose wait for the group's room holds no place (`tests::group_congested::turns`); in a
+/// build whose sends to a link wait there (`wz_put_marks`) the pico profile drops it at once and tells its caller, as
 /// pico's try of its held transmit lock fails. Each put is made on a thread of its own while this
 /// thread holds the place; its finding the place held is the witness that the hold is let go of
 /// only after. CONTROL: a put with the place free is sent. Turned red by a droppable put dropped at a held place
