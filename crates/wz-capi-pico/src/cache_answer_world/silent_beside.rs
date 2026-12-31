@@ -932,8 +932,9 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
         for node in [&second, &last] {
             world.stop_reading(node, 0);
         }
-        // To the last byte a request would find room in, the first node reading what it is sent.
-        for bytes in [4_000, 1_000, 250, 64, 16, 8] {
+        // Till no request finds room, the first node reading what it is sent: a put to the last byte of
+        // it, each of which waits, would take longer than a lease.
+        for bytes in [4_000, 1_000, 64] {
             turns();
             let since_ms = world.now_ms();
             let filled = (0..FILL_AT_MOST).position(|_| {
