@@ -4067,6 +4067,49 @@ fn a_publisher_on_a_new_link_is_not_a_restarted_one() {
     assert!(misses.lock().unwrap().is_empty());
 }
 
+/// What is live of a publisher whose token came again waits for the history the token asks for, though
+/// the subscriber recovers no holes and its history is no deeper than what is live meanwhile: the numbers
+/// of a link that came again go on past the last, and so may those of one that started again. Turned red
+/// by the live ones handed on past the hole, some of which no miss tells where the numbers began again
+/// (`SourceState::waits`), or by a hold-back as deep as the history (`State::admit`).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn live_samples_of_a_publisher_that_came_again_wait_for_its_history_with_no_recovery() {
+    const HEARD: u8 = 5;
+    const KEPT: u8 = 14;
+    const LIVE: u8 = 20;
+    for first in [u32::from(HEARD), 0] {
+        let (state, delivered, misses) = telling();
+        let mut state = state.with_retransmission(false).with_history(0, 4);
+        for v in 0..HEARD {
+            live(
+                &mut state,
+                &put_at(v.into(), 100_000 + u64::from(v) * 50, v),
+            );
+        }
+        let tag = state
+            .handle_late_publisher(&[0x02], 7, NOW)
+            .expect("the token asks the history");
+        let put = |v: u8| {
+            let nth = u32::from(v - HEARD);
+            put_at(first + nth, 160_000 + u64::from(nth) * 50, v)
+        };
+        let went = HEARD + KEPT;
+        for v in went..went + LIVE {
+            live(&mut state, &put(v));
+        }
+        assert_eq!(delivered.lock().unwrap().len(), usize::from(HEARD));
+        for v in HEARD..went {
+            let _ = state.ingest(put(v), false, NOW);
+        }
+        state.finish_recovery(tag);
+        live(&mut state, &put(went + LIVE));
+        let all: Vec<u8> = (0..=went + LIVE).collect();
+        assert_eq!(*delivered.lock().unwrap(), all, "from {first} on");
+        assert!(misses.lock().unwrap().is_empty(), "from {first} on");
+    }
+}
+
 /// A publisher that stamps nothing is known to have started again by its token come anew and a live
 /// number behind the last, which goes on at once: what its history answers cannot be told from what
 /// was heard, so none of it goes on after. Without the token, the CONTROL, and for a number equal
