@@ -183,6 +183,7 @@ fn sent(document: &CStr, door: Door) -> Vec<Vec<u8>> {
                     zext_open_from(
                         session,
                         table.as_ptr().cast::<zext_open_table_t>(),
+                        std::mem::size_of_val(&*table),
                         &device,
                         std::ptr::null(),
                         std::ptr::null(),
