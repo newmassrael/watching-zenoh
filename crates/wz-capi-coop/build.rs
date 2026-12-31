@@ -299,6 +299,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_peer_puts_go_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_waits_find_lost)");
+    println!("cargo:rustc-check-cfg=cfg(wz_legs_said)");
     println!("cargo:rustc-check-cfg=cfg(wz_counts_refused)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_unsent)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
@@ -942,6 +943,17 @@ fn main() {
         pushes && !one_link && (send_waits || (send_legs && !dial_alone && many_legs));
     if waits_find_lost {
         println!("cargo:rustc-cfg=wz_waits_find_lost");
+    }
+    // Whether a wait keeps what its passes say of their legs (`SendWait::says`): read where some wait's
+    // say nothing, its links' own sends saying it, and where what no link took is counted for the wait's
+    // message (`Session::count_refused`).
+    let some_unsaid = plans || replies_wait || ((one_lock || send_lock) && behind_waiters);
+    if set("CARGO_FEATURE_LINK_FACTS")
+        && waits_find_lost
+        && !dial_alone
+        && (some_unsaid || send_waits)
+    {
+        println!("cargo:rustc-cfg=wz_legs_said");
     }
     // What the session's policy answers of a write no link took is read with no take of its lock.
     if window_waits

@@ -251,7 +251,7 @@ pub(super) struct SendWait {
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
     unmet: core::cell::Cell<usize>,
     /// What the passes say of their legs.
-    #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+    #[cfg(wz_legs_said)]
     says: LegsSaid,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(
@@ -462,7 +462,7 @@ pub(super) fn note_leg<C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// What the passes of a message's wait say of its legs.
-#[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+#[cfg(wz_legs_said)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LegsSaid {
     /// What became of each, of a put.
@@ -530,7 +530,7 @@ impl SendWait {
             noted: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             unmet: core::cell::Cell::new(0),
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+            #[cfg(wz_legs_said)]
             says: LegsSaid::OfAPut,
             #[cfg(all(
                 any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
@@ -587,7 +587,7 @@ impl SendWait {
     ))]
     pub(super) fn of_an_ask(self) -> Self {
         Self {
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+            #[cfg(wz_legs_said)]
             says: LegsSaid::OfAnAsk,
             ..self
         }
@@ -638,7 +638,7 @@ impl SendWait {
     ))]
     pub(super) fn says_no_leg(self) -> Self {
         Self {
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+            #[cfg(wz_legs_said)]
             says: LegsSaid::Nothing,
             ..self
         }
