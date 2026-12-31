@@ -7206,22 +7206,13 @@ mod tests {
             );
 
             // A told row and an untold one go, and two rows come into whatever slots are free.
-            assert!(tables
-                .undeclare(
-                    DeclaredRow::of(rows[0].handle),
-                    None,
-                    wz_session_core::session_tables::Going::Told,
-                    false
-                )
-                .is_some());
-            assert!(tables
-                .undeclare(
-                    DeclaredRow::of(rows[3].handle),
-                    None,
-                    wz_session_core::session_tables::Going::Told,
-                    false
-                )
-                .is_some());
+            for row in [rows[0], rows[3]].map(|row| DeclaredRow::of(row.handle)) {
+                let mut gone = wz_session_core::session_tables::RowGone::of(row);
+                let told = wz_session_core::session_tables::Going::Told;
+                assert!(tables
+                    .undeclare(row, None, told, false, &mut gone)
+                    .is_some());
+            }
             let _later = ["demo/e", "demo/f"].map(|key| subscribe(&mut *tables, key));
 
             link.room.set(usize::MAX);
@@ -7438,13 +7429,11 @@ mod tests {
             );
             let stopped = stopped.expect("CONTROL: it waits for room ahead of its declaration");
             for row in rows {
+                let row = DeclaredRow::of(row.handle);
+                let mut gone = wz_session_core::session_tables::RowGone::of(row);
+                let told = wz_session_core::session_tables::Going::Told;
                 assert!(tables
-                    .undeclare(
-                        DeclaredRow::of(row.handle),
-                        None,
-                        wz_session_core::session_tables::Going::Told,
-                        false
-                    )
+                    .undeclare(row, None, told, false, &mut gone)
                     .is_some());
             }
             link.room.set(usize::MAX);
@@ -7979,14 +7968,11 @@ mod tests {
                     .is_none(),
                 "a handle named as another table's row reads that table, which holds none"
             );
-            let undeclared = tables.undeclare(
-                row,
-                None,
-                wz_session_core::session_tables::Going::Told,
-                false,
-            );
+            let mut gone = wz_session_core::session_tables::RowGone::of(row);
+            let told = wz_session_core::session_tables::Going::Told;
+            let undeclared = tables.undeclare(row, None, told, false, &mut gone);
             assert!(undeclared.is_some(), "the subscriber stood");
-            drop(undeclared);
+            drop(gone);
             assert!(
                 tables
                     .declared_as::<Delta<'_>>(row, Telling::AsMade)
