@@ -288,7 +288,9 @@ mod held {
     /// and in their order, where the group has room again within the close's own wait for it: the close
     /// waits for that room as for a link's. Where none comes, it waits its whole wait and no longer, and
     /// they are lost. The CONTROL is that none was sent before. Turned red by a close that writes what
-    /// a group has room for and waits for no more (`Session::write_rows_left`), or that waits with no end.
+    /// a group has room for and waits for no more (`Session::write_rows_left`), or that waits with no end,
+    /// and, where the session's read stepped between, by one that leaves what waits for the room to that
+    /// read, which steps no more (`GroupNotes::waits_for_room`).
     #[test]
     fn a_close_waits_for_the_room_of_a_full_group_owed_declarations() {
         use super::super::FULL_FOR;
@@ -304,7 +306,11 @@ mod held {
         ];
         /// The close's one bound (`Session::close_wait_us`).
         const LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
-        for (full_us, left) in [(FULL_FOR, TOLD.len()), (2 * LINGER_US, 0)] {
+        let cases = [(FULL_FOR, TOLD.len()), (2 * LINGER_US, 0)];
+        for (stepped, (full_us, left)) in [false, true]
+            .into_iter()
+            .flat_map(|s| cases.map(|c| (s, c)))
+        {
             each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let member = hold_member_of(&sim);
@@ -318,6 +324,9 @@ mod held {
                 sim.fill_group_for(GROUP_AT, full_us);
                 let sent = sim.sent_to_group(GROUP_AT);
                 TOLD.iter().for_each(|key| token(&member, key));
+                for _ in 0..usize::from(stepped) * 8 {
+                    SessionDrive::step_once(&*member, 0).expect("the session steps");
+                }
                 assert_eq!(sim.sent_to_group(GROUP_AT), sent, "CONTROL");
 
                 let began_us = sim.clock().now_us();
@@ -334,7 +343,7 @@ mod held {
                 assert_eq!(
                     named,
                     (0..left).collect::<Vec<_>>(),
-                    "full for {full_us} us, closed in {took_us} us"
+                    "full for {full_us} us, closed in {took_us} us, stepped: {stepped}"
                 );
                 if left == 0 {
                     assert!(
@@ -492,7 +501,7 @@ fn a_close_says_what_its_group_was_never_told() {
 
 /// A token a session that no step of the program's drives declared while the program's stack was full
 /// leaves once, as the session closes, where the program makes room while the close waits; where it
-/// makes none the close ends all the same. The CONTROLs are the token told with room, and nothing taken
+/// makes none the close ends all the same, and so of one whose session stepped between. The CONTROLs are the token told with room, and nothing taken
 /// while the stack is full. Turned red by a close that waits for the room of its links and not of
 /// its groups (`Session::write_rows_left`).
 #[cfg(feature = "app-transport")]
@@ -507,7 +516,7 @@ fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
     use super::{each_seed, Sim};
 
     const KEYS: [&str; 2] = ["demo/untold/standing", "demo/untold/refused"];
-    for makes_room in [true, false] {
+    for (makes_room, stepped) in [(true, false), (false, false), (true, true), (false, true)] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let (socket, transport, member) = super::open_on_program_socket(&sim, false);
@@ -536,6 +545,9 @@ fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
             assert_eq!(told(), [1, 0], "CONTROL: told as it was declared");
             socket.full.store(true, SeqCst);
             declare(KEYS[1]);
+            if stepped {
+                step();
+            }
             assert_eq!(told(), [1, 0], "CONTROL: the full stack takes nothing");
             sim.spend_idle_waits();
             if makes_room {
@@ -551,7 +563,11 @@ fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
             }
             let began_us = sim.clock().now_us();
             SessionDrive::close(&*member);
-            assert_eq!(told(), [1, usize::from(makes_room)], "room: {makes_room}");
+            assert_eq!(
+                told(),
+                [1, usize::from(makes_room)],
+                "room: {makes_room}, stepped: {stepped}"
+            );
             assert!(sim.clock().now_us() > began_us, "CONTROL: the close waited");
         });
     }

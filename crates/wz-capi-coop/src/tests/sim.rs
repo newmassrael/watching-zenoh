@@ -778,6 +778,19 @@ struct NetState {
     room_waits_at_once: bool,
     /// How many waits for room were asked while they ended at once.
     room_asked_at_once: usize,
+    /// How often the sockets that send to a group were asked for room by a wait that waits for none.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "multicast-beside-unicast",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_face_places,
+        wz_peer_progress
+    ))]
+    group_room_looks: usize,
     /// The bytes the next datagram that carries them is to carry others in the place of, beside
     /// those (`Sim::rewrite_next`).
     #[cfg(feature = "query")]
@@ -3294,6 +3307,23 @@ impl LinkWaits for SimWaits {
                     state.room_asked_at_once
                 );
                 return true;
+            }
+        }
+        #[cfg(all(
+            feature = "app-transport",
+            feature = "multicast-beside-unicast",
+            feature = "listen",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            wz_face_places,
+            wz_peer_progress
+        ))]
+        if let WaitOn::Socket(id) = on {
+            let mut state = self.net.state();
+            if timeout_us == 0 && state.senders.contains_key(&id) {
+                state.group_room_looks += 1;
             }
         }
         let room = {
@@ -7891,6 +7921,23 @@ impl Sim {
     #[cfg(feature = "group")]
     pub(super) fn drain_group(&self, group: SocketAddr) {
         self.net.state().full_groups.remove(&group);
+    }
+
+    /// How often the sockets that send to a group were asked for room by a wait that waits for none,
+    /// since the simulation began.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "multicast-beside-unicast",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_face_places,
+        wz_peer_progress
+    ))]
+    pub(super) fn group_room_looks(&self) -> usize {
+        self.net.state().group_room_looks
     }
 
     /// The datagrams the sockets that send to `group` took since the simulation began.

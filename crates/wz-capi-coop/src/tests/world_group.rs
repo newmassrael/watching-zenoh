@@ -1054,6 +1054,8 @@ fn a_put_that_waits_for_its_group_has_the_interface_asked_for_once() {
 
     /// How long the put waits for room, several JOINs' interval.
     const WAIT_US: u64 = 5_000_000;
+    /// The most the socket is looked at meanwhile: a few times for each second of the wait.
+    const LOOKS: usize = 20;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let lan: &'static Lan = Box::leak(Box::default());
@@ -1070,6 +1072,7 @@ fn a_put_that_waits_for_its_group_has_the_interface_asked_for_once() {
         assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
         sim.fill_group_refusing(GROUP_AT, 0, u64::MAX);
         let (asked, sent) = (lan.asked.lock().unwrap().len(), sim.sent_to_group(GROUP_AT));
+        let looks = sim.group_room_looks();
         {
             let beside = member.clone();
             let _steps = sim.beside_stepping(
@@ -1090,6 +1093,12 @@ fn a_put_that_waits_for_its_group_has_the_interface_asked_for_once() {
         assert_eq!(sim.sent_to_group(GROUP_AT), sent, "CONTROL ({seed:#x})");
         let asked = lan.asked.lock().unwrap().len() - asked;
         assert_eq!(asked, 1, "the one JOIN's ({seed:#x})");
+        // The put's as its wait begins and ends, and the lease thread's at each due of its JOINs.
+        let looks = sim.group_room_looks() - looks;
+        assert!(
+            looks <= LOOKS,
+            "{looks} looks at the full socket ({seed:#x})"
+        );
         SessionDrive::close(&*member);
     });
 }
