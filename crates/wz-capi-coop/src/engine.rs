@@ -16140,25 +16140,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             return false;
         }
         let app = &mut self.app;
+        // What the group is asked for beside the rest: the keys its members number, and their tokens.
+        let keys = group.asks_keys();
         #[cfg(feature = "liveliness")]
-        let tokens = {
+        let hears = {
             let nth = group.nth();
             let missing = due == Some(true) && hears_tokens(tables(app), nth, false);
-            let stand = joins && hears_tokens(tables(app), nth, true);
-            (missing || stand) && group.may_ask_tokens(push)
+            missing || joins && hears_tokens(tables(app), nth, true)
         };
+        #[cfg(feature = "liveliness")]
+        let tokens = (hears || group.asks_keys_of_all()) && group.may_ask_tokens(push);
         #[cfg(not(feature = "liveliness"))]
         let tokens = false;
+        let beside = group::Beside { keys, tokens };
         let (asked, left) = push.together(|| {
             let first = tables_mut(app).take_entity_id()?;
             let mut nth = first;
-            // The asks for tokens have the two ids before the ask's own, and the one for keys the one ahead
-            // of those, taken here too, and all are of one four: the count of a session's asks goes from its last on to its first behind the last
-            // of one (`multicast_dispatch::group_ask_id`).
-            while !group::counts_ask(nth, tokens) || tokens && nth.wrapping_sub(first) < 2 {
+            // The asks ahead of it have the ids before its own, taken here too, and all are of one four: the
+            // count of a session's asks goes from its last on to its first behind the last of one
+            // (`multicast_dispatch::group_ask_id`).
+            while !beside.counts_ask(nth) || nth.wrapping_sub(first) < beside.ahead() {
                 nth = tables_mut(app).take_entity_id()?;
             }
-            let id = group.ask_id(push, nth);
+            let id = group.ask_id(push, nth, keys);
             // Whether every key of its own was asked for: one the session's rules refuse, or that no
             // datagram holds, is not.
             #[cfg(feature = "liveliness")]
@@ -16180,14 +16184,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             #[cfg(feature = "liveliness")]
             if tokens {
                 // The id says that they were asked for: with no ask for them none goes.
-                let says_again = group.ask_every_token(push, id)?;
+                let says_again = group.ask_every_token(push, id, keys)?;
                 let mut from = 0;
                 while let Some((past, _)) = next_verbatim(tables(app), group.nth(), from) {
                     let id = tables_mut(app).take_entity_id()?;
                     if let Some((_, key)) = next_verbatim(tables(app), group.nth(), from) {
                         // Whether it left is the whole's to say (`GroupTx::together`).
-                        let beside = group::Beside::default();
-                        verbatim &= group.ask_tokens_held(push, (id, key), beside);
+                        verbatim &= group.ask_tokens_held(push, (id, key), (None, None));
                     }
                     from = past;
                 }
@@ -16205,12 +16208,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 };
                 told = Some(own);
             }
-            #[cfg(feature = "liveliness")]
-            if ahead {
-                let keys = own(push.keys_ask(id), true, false, None);
-                group.answer_own(push, tables(app), &keys);
-            }
-            let keyexprs = group.declarations().declares_keyexprs() || (doubts && !ahead);
+            // Each key they number is said by the end of an answer to the rest, where nothing is asked ahead.
+            let keyexprs = group.declarations().declares_keyexprs() || keys && !tokens;
             if !group.ask_returned(push, id, keyexprs) {
                 return None;
             }
@@ -16218,6 +16217,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             // end of an answer that comes before as one to no ask of its own.
             #[cfg(feature = "liveliness")]
             if let Some(told) = &told {
+                if keys {
+                    let keys = own(push.keys_ask(id), true, false, None);
+                    group.answer_own(push, tables(app), &keys);
+                }
                 group.answer_own(push, tables(app), told);
             }
             group.answer_own(push, tables(app), &own(id, true, false, None));
@@ -16228,14 +16231,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             return false;
         };
         #[cfg(feature = "liveliness")]
-        if tokens && joins {
+        if tokens && hears && joins {
             push.note_heeds(true);
         }
         #[cfg(not(feature = "declare"))]
         let _ = verbatim;
+        if let Some(group) = group_at(&self.faces, at) {
+            group.asked(id);
+        }
         let mut from = 0;
         while let Some((next, node)) =
-            group_at(&self.faces, at).and_then(|group| group.asks_node(id, (from, now_ms)))
+            group_at(&self.faces, at).and_then(|group| group.asks_node(from, now_ms))
         {
             #[cfg(feature = "declare")]
             if node.duties.has(wz_session_core::member_duty::Duty::SayAsk) {

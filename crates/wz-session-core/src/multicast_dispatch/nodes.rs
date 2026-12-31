@@ -623,8 +623,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let missed = found
             .and_then(|row| self.peers.get(row))
             .is_some_and(|slot| slot.rx.gates().lost_before(sent));
-        #[cfg(wz_group_counts_loss)]
-        let mut forgets = false;
         let row = if let Some(row) = found {
             row
         } else {
@@ -651,12 +649,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 if let Some(here) = here {
                     self.empties(here);
                 }
-                let taken = self.takes_row(row, known, now_ms);
-                #[cfg(wz_group_counts_loss)]
-                {
-                    forgets = taken.is_some();
-                }
-                met.taken = taken.unwrap_or_default();
+                met.taken = self.takes_row(row, known, now_ms).unwrap_or_default();
             }
             met.outcome = JoinOutcome::Admitted;
             row
@@ -729,11 +722,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.naming.moved();
         }
         if met.outcome == JoinOutcome::Admitted {
-            #[cfg(wz_group_counts_loss)]
-            {
-                // The frames of one no row knows of any more are read by nothing before its next JOIN.
-                self.turned_away = forgets || (self.turned_away && !self.has_room());
-            }
             if !self.owes_join.answered_by(next, now_ms) {
                 // One that comes back past its lease is no such: a lease lies between two.
                 let again = self.stands_beside(home, row) || met.left.is_some();
@@ -1028,27 +1016,100 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn word_unread(&self, sender: u64, now_ms: u64) -> NodeDuties {
         #[cfg(feature = "group-key-form")]
         if let Some(slot) = (self.row_tagged(sender)).and_then(|row| self.peers.get(row)) {
-            slot.list.missed();
+            // Of one whose numbers go unread it says nothing of what was missed.
+            if !self.doubts(slot) {
+                slot.list.missed();
+            }
         }
         self.given(sender, now_ms, |node| {
             node.process_event(GroupMemberEvent::WordUnread);
         })
     }
 
+    /// Whether the numbers `slot`'s member names keys by go unread for want of what shows whose they are.
+    #[cfg(feature = "group-key-form")]
+    fn doubts(&self, slot: &PeerSlot<W>) -> bool {
+        cfg!(wz_hears_lists) && self.key_list.is_some() && slot.list.is_doubted()
+    }
+
+    /// Whether those of the member of the tag `sender` do.
+    #[cfg(feature = "group-key-form")]
+    pub fn doubts_numbers(&self, sender: u64) -> bool {
+        let slot = (self.row_tagged(sender)).and_then(|row| self.peers.get(row));
+        slot.is_some_and(|slot| self.doubts(slot))
+    }
+
+    /// What the node of the tag `sender` said by the number of a key it is not known to have said was
+    /// dropped, at `now_ms`: it is to be asked where nothing shows whose its numbers are. The log is told,
+    /// once in the member's life, of one that says no list, as nothing it is sent tells its deployment why
+    /// it goes unheard.
+    #[cfg(feature = "group-key-form")]
+    #[cold]
+    pub fn number_unread(&self, sender: u64, now_ms: u64) {
+        let Some(slot) = (self.row_tagged(sender)).and_then(|row| self.peers.get(row)) else {
+            return;
+        };
+        let first = slot.list.drops_number();
+        // Where nothing shows whose its numbers are the machine is to be told (row 12), by an event the
+        // chart does not have yet.
+        let _ = (now_ms, self.doubts(slot));
+        if let Some(src) = slot.src.filter(|_| first) {
+            crate::diag_warn!(
+                "group member {src}: node {} sends by a number it names a key by in this node's list \
+                 or in its own, and nothing it said shows which: what it sends so is dropped and \
+                 counted until it answers with the keys it numbers. A node that holds this node's list \
+                 is read all along where zext/key-ids/holders states it (told once)",
+                crate::diag::PeerId(slot.rx.zid().map(SessionZid::as_slice))
+            );
+        }
+    }
+
+    /// Whether the next ask of the group is for the keys its members number too: nothing shows of one of
+    /// them whose its numbers are.
+    pub fn asks_keys(&self) -> bool {
+        #[cfg(feature = "group-key-form")]
+        let asks = (self.peers.iter()).any(|slot| slot.stands() && self.doubts(slot));
+        #[cfg(not(feature = "group-key-form"))]
+        let asks = false;
+        asks
+    }
+
+    /// Whether that ask is to have the one for tokens with it, which every node ends an answer to
+    /// (`crate::group_ask::TokenAsk`), though no subscriber hears them: something one of them said so was
+    /// dropped since it was asked, or since something of it was missed. Not of one met late that was asked
+    /// nothing yet: two nodes of zenoh-pico that answer with a token by one id have a third open its
+    /// transport anew.
+    pub fn asks_keys_of_all(&self) -> bool {
+        #[cfg(feature = "group-key-form")]
+        let asks = (self.peers.iter())
+            .any(|slot| slot.stands() && self.doubts(slot) && slot.list.is_mute());
+        #[cfg(not(feature = "group-key-form"))]
+        let asks = false;
+        asks
+    }
+
+    /// The group was asked for the keys its members number. Said as the ask is sure to leave, and before a
+    /// word of its answers is read.
+    pub fn keys_asked(&self) {
+        #[cfg(feature = "group-key-form")]
+        for slot in self.peers.iter() {
+            slot.list.asked();
+        }
+    }
+
+    /// The node of the tag `sender` ended an answer to the last ask that was for them, and so said each it
+    /// numbers, at whichever of its addresses.
+    #[cfg(feature = "group-key-form")]
+    pub fn keys_told(&self, sender: u64) {
+        if let Some(home) = self.home_tagged(sender) {
+            self.rows_of(home)
+                .for_each(|(_, slot)| slot.list.heard_whole());
+        }
+    }
+
     /// The node of the tag `sender` ended an answer.
     pub fn answer_end(&self, sender: u64, end: AnswerEnd, now_ms: u64) -> NodeDuties {
-        let duties = self.given(sender, now_ms, |node| node.process_answer_end_with(end));
-        #[cfg(feature = "group-key-form")]
-        {
-            let whole = duties.duties.has(Duty::SweepAsked) || duties.duties.has(Duty::SweepRest);
-            let asks = (self.key_list.as_ref()).is_some_and(|list| list.forms().asks_keys);
-            let row = self.row_tagged(sender).filter(|_| whole && asks);
-            if let Some(slot) = row.and_then(|row| self.peers.get(row)) {
-                slot.list.heard_whole();
-                self.naming.moved();
-            }
-        }
-        duties
+        self.given(sender, now_ms, |node| node.process_answer_end_with(end))
     }
 
     fn given(

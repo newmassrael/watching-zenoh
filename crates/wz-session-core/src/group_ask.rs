@@ -128,10 +128,9 @@ mod written {
         /// ([`TOKENS_AGAIN`]) beside it, where one is made.
         pub again: Option<u64>,
         /// The id of the ask ahead of it for each key its members number, and the subscribers and
-        /// queryables with them, where they are asked for those (`crate::peer_list`): it then asks for
-        /// the keys on its own key too. A node that numbers its keys has said each of them, those no
-        /// wildcard matches among them, by the end of either answer, and one that names them by a list
-        /// ends one of the two alone.
+        /// queryables with them, where they are asked for those (`crate::peer_list`). A node that numbers
+        /// its keys has said each of them by the end of either answer, as it answers in the order it is
+        /// asked and hears both or neither, and one that names them by a list ends one of the two alone.
         pub keys: Option<u64>,
         /// The form the session writes its declarations in.
         pub form: crate::policy::DeclareQosExt,
@@ -146,18 +145,26 @@ mod written {
         interest_exact(id, ask.kinds, ask.current, ask.future, None)
     }
 
+    /// What a member declares but tokens: its subscribers and queryables, and its key expressions with
+    /// `keyexprs`.
+    fn entities(keyexprs: bool) -> InterestKinds {
+        let entities = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+        if keyexprs {
+            entities | InterestKinds::KEYEXPRS
+        } else {
+            entities
+        }
+    }
+
     impl TokenAsk<'_> {
         /// Write it whole.
         fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
-            let number = self.number.get();
-            let mut kinds = InterestKinds::TOKENS;
+            let (number, tokens) = (self.number.get(), InterestKinds::TOKENS);
             if let Some(id) = self.keys {
-                kinds = kinds | InterestKinds::KEYEXPRS;
-                let every = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
-                let every = every | InterestKinds::KEYEXPRS;
-                InterestOf(&interest_exact(id, every, true, false, None)?).write_wire(out)?;
+                let ask = interest_exact(id, entities(true), true, false, None)?;
+                InterestOf(&ask).write_wire(out)?;
             }
-            let ask = interest_exact(self.id, kinds, true, false, Some((number, None)))?;
+            let ask = interest_exact(self.id, tokens, true, false, Some((number, None)))?;
             let again = self.again.map(tokens_again).transpose()?;
             let named = LentDeclaration::Keyexpr {
                 mapping_id: self.number,
@@ -185,15 +192,7 @@ mod written {
             let (id, kinds, key) = match *self {
                 Self::Tokens(ask) => return ask.write_wire(out),
                 Self::End { id } => return InterestOf(&interest_final(id)).write_wire(out),
-                Self::Entities { id, keyexprs } => {
-                    let entities = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
-                    let kinds = if keyexprs {
-                        entities | InterestKinds::KEYEXPRS
-                    } else {
-                        entities
-                    };
-                    (id, kinds, None)
-                }
+                Self::Entities { id, keyexprs } => (id, entities(keyexprs), None),
                 Self::Keyexprs { id } => (id, InterestKinds::KEYEXPRS, None),
                 Self::Filter {
                     id,
@@ -390,15 +389,15 @@ mod tests {
             );
         }
 
-        /// An ask for the keys the members number is laid ahead of the one on the key, which then asks for
-        /// them too, in the frame that one rides: a zenoh-pico says every key it numbers in answer to the
-        /// first, and a node that names keys by a list ends one of the two alone. Turned red by either
-        /// left out, or by the two the other way round (`TokenAsk::write_wire`).
+        /// An ask for the keys the members number is laid ahead of the one on the key, in the frame that
+        /// one rides and with that one's form as it is without it: a zenoh-pico says every key it numbers in
+        /// answer to the first, and a node that names keys by a list ends one of the two alone. Turned red
+        /// by either left out, or by the two the other way round (`TokenAsk::write_wire`).
         #[test]
         fn the_keys_members_number_are_asked_for_ahead_of_the_tokens() {
             let keys = [0x39, 0x05, 0x07];
             let named = [0x1e, 0x20, 0xff, 0xff, 0x03, 0x00, 0x02, 0x2a, 0x2a];
-            let stand = [0x39, 0x06, 0x59, 0xff, 0xff, 0x03];
+            let stand = [0x39, 0x06, 0x58, 0xff, 0xff, 0x03];
             let again = [0x59, 0x07, 0x08];
             let over = [0x1e, 0x01, 0xff, 0xff, 0x03];
             let ask = |again| TokenAsk {

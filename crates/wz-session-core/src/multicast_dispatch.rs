@@ -2410,19 +2410,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.join_refusals = self.join_refusals.saturating_add(1);
     }
 
-    /// Whether the table turns nodes away: one's JOIN found no room, and no member was admitted since
-    /// that left room for another. Such a node goes on sending and is told nothing, so a frame from
-    /// an address no member holds is one of its frames.
-    #[cfg(wz_group_counts_loss)]
-    pub(crate) const fn turns_away(&self) -> bool {
-        self.turned_away
-    }
-
-    /// Whether `judged` is of the head `head` of a frame lost to this node because its table turned the
-    /// sender at `src` away ([`Self::turns_away`]) or let go of the member there with no Close said, and
-    /// not one of a member or of a session that does not run. Of an address whose numbers the table holds
-    /// yet the reliable ones are counted as its next JOIN passes over them
-    /// ([`Self::frames_missed_by`]), and the others here, which that JOIN is then past.
+    /// Whether `judged` is of the head `head` of a frame that came from the address `src`, which no member
+    /// holds, and not one of a member or of a session that does not run: of a node whose first JOIN is
+    /// still to come, as a member met it in the middle of what it says or its first JOIN was lost, one the
+    /// table had no room for, or one let go of. Nothing tells the sender that it goes unheard. Of an
+    /// address whose numbers the table holds yet the reliable ones are counted as its next JOIN passes over
+    /// them ([`Self::frames_missed_by`]), and the others here, which that JOIN is then past.
     #[cfg(wz_group_counts_loss)]
     #[cold]
     pub(crate) fn turned_away_head(
@@ -2436,7 +2429,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         match self.ear_at(src).and_then(|row| self.peers.get(row)) {
             Some(slot) => !head.reliable && slot.rx.admit_head(head) != sn::RxAdmit::Stale,
-            None => self.turns_away(),
+            None => true,
         }
     }
 
