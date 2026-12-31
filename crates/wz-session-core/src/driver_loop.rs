@@ -2467,6 +2467,39 @@ impl EventSink for Unread {
     fn takes_units(&mut self, _begun: bool) {}
 }
 
+/// What a walk shows each record it reads to in place of a host ([`LentWalk::shown_to`]): whether it
+/// reads the next.
+#[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+pub(crate) type Look<'f> = dyn Fn(&InPlaceRecord<'_, '_>) -> bool + 'f;
+
+/// What the records of a walk are read for. A key and a look are borrowed where they lie, so every walk
+/// carries no more for them than it did for the key alone.
+#[cfg(all(
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames)
+))]
+#[derive(Clone, Copy)]
+pub(crate) enum ReadTo<'f> {
+    /// To be handed as they were sent, or stepped over and nothing more.
+    Sent(core::marker::PhantomData<&'f ()>),
+    /// To be handed under this key in place of the one it was sent with: a Request its reader kept,
+    /// its key resolved as it was first read ([`LentWalk::kept`]).
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    ))]
+    Kept(&'f &'f str),
+    /// To be stepped over, the sink told the keys they declare ([`EventSink::late_key`]).
+    #[cfg(all(feature = "session-unicast", feature = "storage-profile"))]
+    LateKeys,
+    /// To be stepped over, each shown to this.
+    #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+    Look(&'f &'f Look<'f>),
+}
+
 /// Where a lent record lies and whose it is: what a walk hands each record with besides the
 /// record and the sink ([`report_lent_record`]). The carrying frame's reliability, SN and priority,
 /// and by build the frame its bytes lie in, the column of the group member that sent it and that
@@ -2501,16 +2534,8 @@ pub(crate) struct RecordPlace<'c, 'f> {
     ))]
     pub(crate) aliases:
         Option<&'c core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>>,
-    /// The key a Request its reader kept is named by in place of the one it was sent with,
-    /// resolved as it was first read ([`LentWalk::kept`]); `None` for a record named as sent.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-request",
-        feature = "rx-request",
-        feature = "session-unicast",
-        feature = "storage-profile"
-    ))]
-    pub(crate) kept: Option<&'f str>,
+    /// What it is read for.
+    pub(crate) to: ReadTo<'f>,
     /// Whether a Request is handed again where its host leaves it.
     #[cfg(wz_requests_stay)]
     pub(crate) comes_again: bool,
@@ -2564,14 +2589,7 @@ impl<'f> RecordPlace<'_, 'f> {
                 feature = "storage-profile"
             ))]
             aliases: None,
-            #[cfg(all(
-                feature = "codec-frame",
-                feature = "codec-request",
-                feature = "rx-request",
-                feature = "session-unicast",
-                feature = "storage-profile"
-            ))]
-            kept: None,
+            to: ReadTo::Sent(core::marker::PhantomData),
             #[cfg(wz_requests_stay)]
             comes_again: false,
             _lent: core::marker::PhantomData,
@@ -3085,7 +3103,7 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
             feature = "session-unicast",
             feature = "storage-profile"
         ))]
-        kept,
+        to,
         #[cfg(wz_requests_stay)]
         comes_again,
         ..
@@ -3102,7 +3120,7 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
         feature = "session-unicast",
         feature = "storage-profile"
     ))]
-    if sink.keeps_requests() && kept.is_some() {
+    if sink.keeps_requests() && matches!(to, ReadTo::Kept(_)) {
         if let Some(record) = lent_in_place(one, reliable, sn, priority)
             .filter(|record| record.request_read().is_some())
         {
@@ -3551,8 +3569,9 @@ pub(crate) fn lent_in_place<'r, 'f>(
     }
 }
 
-/// Tell `sink` the key `one` declares under a number, of a frame the walk passes over
-/// ([`EventSink::late_key`]); nothing for any other record.
+/// Say of `one`, a record the walk passes over, what `place` has it read for: the key it declares under
+/// a number is told `sink` ([`EventSink::late_key`]), or it is shown to the look the walk was made for
+/// ([`LentWalk::shown_to`]). Whether the walk ends behind it.
 #[cfg(any(
     all(
         feature = "codec-frame",
@@ -3572,20 +3591,34 @@ pub(crate) fn lent_in_place<'r, 'f>(
     )
 ))]
 #[inline(always)]
-fn tell_late_key<'f, F: EventSink + ?Sized>(
+fn pass_over<'f, F: EventSink + ?Sized>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
     place: &RecordPlace<'f, 'f>,
     sink: &mut F,
-) {
-    #[cfg(feature = "codec-declare")]
-    if let Some(record) = lent_in_place(one, place.reliable, place.sn, place.priority) {
-        let named = record.lent_declare().and_then(LentDeclare::numbered_key);
-        if matches!(named, Some((_, true))) {
-            sink.late_key(record);
+) -> bool {
+    match place.to {
+        #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+        ReadTo::Look(look) => lent_in_place(one, place.reliable, place.sn, place.priority)
+            .is_some_and(|record| !look(&record)),
+        #[cfg(all(
+            feature = "session-unicast",
+            feature = "storage-profile",
+            feature = "codec-declare"
+        ))]
+        ReadTo::LateKeys => {
+            if let Some(record) = lent_in_place(one, place.reliable, place.sn, place.priority) {
+                let named = record.lent_declare().and_then(LentDeclare::numbered_key);
+                if matches!(named, Some((_, true))) {
+                    sink.late_key(record);
+                }
+            }
+            false
+        }
+        _ => {
+            let _ = (one, sink);
+            false
         }
     }
-    #[cfg(not(feature = "codec-declare"))]
-    let _ = (one, place, sink);
 }
 
 /// The consumer of a walk of a payload lent where it lies ([`walk_lent_into`]): each record
@@ -3615,8 +3648,6 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
     may_stop: bool,
     /// Whether the walk lends its records ([`LentWalk::lends`]).
     lends: bool,
-    /// Whether a walk that lends none tells the keys they declare ([`LentWalk::late`]).
-    late: bool,
     /// Whether the link ends with a record that does not decode ([`LentWalk::ends_link`]).
     #[cfg(wz_tells_undecoded)]
     ends_link: bool,
@@ -3665,12 +3696,15 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     fn kept_key(&self) -> Option<&'f str> {
         if !self.on_event.keeps_requests() {
             debug_assert!(
-                self.place.kept.is_none(),
+                !matches!(self.place.to, ReadTo::Kept(_)),
                 "a host that keeps no Request is lent a kept one"
             );
             return None;
         }
-        self.place.kept
+        match self.place.to {
+            ReadTo::Kept(key) => Some(key),
+            _ => None,
+        }
     }
 
     #[inline(always)]
@@ -3680,9 +3714,7 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     ) -> Result<(), crate::parse_error::InboundParseError> {
         // A walk that lends nothing has read the record to step over it.
         if !self.lends {
-            if self.late {
-                tell_late_key(one, self.place, &mut *self.on_event);
-            }
+            self.may_stop |= pass_over(one, self.place, &mut *self.on_event);
             return Ok(());
         }
         // One place makes the record and hands it on, whichever column it goes on with. A record
@@ -3734,8 +3766,11 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     // (`takes_next`), and a frame's last record asks it nothing. What is left of the
     // frame is the most a Request's bytes can be.
     fn takes(&mut self, ahead: &[u8], follows: bool, request: bool) -> bool {
-        if self.lends
-            && self.may_stop
+        // One that lends none stops behind the last a look asked for (`pass_over`).
+        if !self.lends {
+            return !(follows && self.may_stop);
+        }
+        if self.may_stop
             && (!takes_next(&mut *self.on_event, || {
                 crate::network_message::ends_an_ask(ahead)
             }) || (request && self.on_event.leaves_request(ahead.len())))
@@ -3743,7 +3778,7 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
             self.dispatched = true;
             return false;
         }
-        if follows && self.lends {
+        if follows {
             self.on_event.goes_on(None);
         }
         self.ended = false;
@@ -4127,7 +4162,6 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
         place: &walk.place,
         may_stop: walk.may_stop,
         lends: walk.lends,
-        late: walk.late,
         #[cfg(wz_tells_undecoded)]
         ends_link: walk.ends_link,
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4328,9 +4362,6 @@ pub struct LentWalk<'a> {
     /// Whether the walk lends its records: one that does not reads each only to step over it,
     /// tells nothing and answers how far the records went ([`Self::unlent`]).
     pub(crate) lends: bool,
-    /// Whether a walk that lends none tells the sink the keys its records declare
-    /// ([`EventSink::late_key`]).
-    pub(crate) late: bool,
     /// Whether the link ends with a record that does not decode ([`Self::ending_link`]).
     #[cfg(wz_tells_undecoded)]
     pub(crate) ends_link: bool,
@@ -4385,7 +4416,6 @@ impl<'a> LentWalk<'a> {
             place: RecordPlace::of_frame(reliable, sn, priority),
             may_stop,
             lends: true,
-            late: false,
             #[cfg(wz_tells_undecoded)]
             ends_link: false,
             #[cfg(feature = "alloc")]
@@ -4415,19 +4445,18 @@ impl<'a> LentWalk<'a> {
     ))]
     pub fn kept(
         wire: &'a [u8],
-        key: &'a str,
+        key: &'a &'a str,
         reliable: bool,
         priority: crate::qos::Priority,
     ) -> Self {
         let mut place = RecordPlace::of_frame(reliable, 0, priority);
-        place.kept = Some(key);
+        place.to = ReadTo::Kept(key);
         Self {
             rules: crate::ext_admit::ChainRules::PICO,
             payload: wire,
             place,
             may_stop: false,
             lends: true,
-            late: false,
             #[cfg(wz_tells_undecoded)]
             ends_link: false,
             #[cfg(feature = "alloc")]
@@ -4458,7 +4487,6 @@ impl<'a> LentWalk<'a> {
             place: RecordPlace::of_frame(record.reliable, record.sn, record.priority),
             may_stop,
             lends: true,
-            late: false,
             // A record that does not decode ends its link as it is read, and is never kept.
             #[cfg(wz_tells_undecoded)]
             ends_link: false,
@@ -4616,7 +4644,20 @@ impl<'a> LentWalk<'a> {
     #[cfg(all(feature = "session-unicast", feature = "storage-profile"))]
     pub(crate) fn unlent(mut self, late: bool) -> Self {
         self.lends = false;
-        self.late = late;
+        if late {
+            self.place.to = ReadTo::LateKeys;
+        }
+        self.may_stop = false;
+        self
+    }
+
+    /// The same walk showing each record to `look` where it lies, and to no host ([`Self::unlent`]),
+    /// until `look` answers `false`: the walk ends behind that record. What a receive asks of records
+    /// it hands to nobody, or before it hands them, is asked by the one record reader too.
+    #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+    pub(crate) fn shown_to(mut self, look: &'a &'a Look<'a>) -> Self {
+        self.lends = false;
+        self.place.to = ReadTo::Look(look);
         self.may_stop = false;
         self
     }
@@ -6879,6 +6920,54 @@ mod lending_walk_tests {
         }
     }
 
+    /// Of a walk shown to a look each record is shown it, in order and by the number of its frame, up to
+    /// the one it asks no more behind, where the walk ends as one that left the rest; the host is handed
+    /// and told nothing. Turned red by a look asked again, or by a record handed beside it.
+    #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+    #[test]
+    fn a_walk_shown_to_a_look_ends_behind_the_record_it_asked_for() {
+        let query = crate::request_build::laid_out::literal(5, "demo/query");
+        let payload = [push(), query.clone(), push()].concat();
+        let kinds = [RecordKind::Push, RecordKind::Request, RecordKind::Push];
+        let to_first = push().len();
+        for (asks, answer) in [
+            (1, (to_first, true)),
+            (2, (to_first + query.len(), true)),
+            (3, (payload.len(), false)),
+            (usize::MAX, (payload.len(), false)),
+        ] {
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+            let seen = core::cell::RefCell::new(Vec::new());
+            let look = |record: &InPlaceRecord<'_, '_>| {
+                seen.borrow_mut().push((record.kind(), record.sn()));
+                seen.borrow().len() < asks
+            };
+            let look: &super::Look<'_> = &look;
+            let mut walk = LentWalk::new(
+                crate::ext_admit::ChainRules::PICO,
+                &payload,
+                true,
+                9,
+                crate::qos::Priority::Data,
+                true,
+                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+                &mut uncounted,
+            )
+            .shown_to(&look);
+            let mut host = Host::new(usize::MAX, false);
+            let read = host.walk_lent(&mut walk).expect("the payload walks");
+            assert_eq!(read, answer, "asks {asks}");
+            let shown = &kinds[..asks.min(3)];
+            assert!(seen
+                .borrow()
+                .iter()
+                .copied()
+                .eq(shown.iter().map(|kind| (*kind, 9))));
+            assert_eq!((host.handed.len(), host.events, host.ended), (0, 0, 0));
+        }
+    }
+
     /// A payload of one Interest its host passes is read to its end with nothing handed, and is no
     /// empty frame: its records end once, as they do where the Interest is handed, the CONTROL.
     /// Turned red by a host asked nothing before it is handed one, or by a frame of an Interest
@@ -7212,7 +7301,7 @@ mod kept_request_tests {
                 ));
             }
         };
-        let mut walk = LentWalk::kept(wire, key, false, Priority::DataHigh);
+        let mut walk = LentWalk::kept(wire, &key, false, Priority::DataHigh);
         let read = host.walk_lent(&mut walk).ok().map(|(read, left)| {
             assert!(!left, "a kept Request waits for no take");
             read
@@ -7271,7 +7360,7 @@ mod kept_request_tests {
         let mut host = Telling::default();
         host.walk_lent(&mut LentWalk::kept(
             &query,
-            "demo/resolved",
+            &"demo/resolved",
             true,
             Priority::Data,
         ))
@@ -7418,7 +7507,7 @@ mod kept_request_tests {
         let mut host = Asking::new(true, Some("demo/resolved"), &mut room);
         host.walk_lent(&mut LentWalk::kept(
             &query,
-            "demo/resolved",
+            &"demo/resolved",
             true,
             Priority::Data,
         ))
@@ -7635,7 +7724,7 @@ mod kept_request_tests {
         let query = crate::request_build::laid_out::literal(5, "demo/sent");
         let _ = KeepsNone::default().walk_lent(&mut LentWalk::kept(
             &query,
-            "demo/resolved",
+            &"demo/resolved",
             true,
             Priority::Data,
         ));

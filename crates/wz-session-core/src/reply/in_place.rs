@@ -758,6 +758,7 @@ mod tests {
     /// says that key as its own. Turned red by a lend that reads the key off the view.
     #[test]
     fn a_reply_lent_by_its_view_is_lent_under_the_key_its_reader_holds() {
+        let wholes = [8, crate::caps::MAX_KEYEXPR_BYTES + 1, 5_000].map(|len| "k".repeat(len));
         let sent = ResponseReplyBuilder::new(
             RID,
             crate::wire_key::WireKey::from_parts(77, Some("/end")).expect("a key"),
@@ -771,10 +772,9 @@ mod tests {
             .encode_to_vec();
         let decoded = read_of(&wire);
         let peer = peer();
-        for len in [8, crate::caps::MAX_KEYEXPR_BYTES + 1, 5_000] {
-            let whole = "k".repeat(len);
+        for whole in &wholes {
             let mut hands = 0;
-            let named = lent_record(&decoded).under_key(&whole, &mut |record| {
+            let named = lent_record(&decoded).under_key(whole, &mut |record| {
                 hands += 1;
                 let parts = record.response_key().expect("a Response has a key");
                 assert_eq!((parts.id, parts.suffix), (0, Some(whole.as_str())));
@@ -787,7 +787,7 @@ mod tests {
                 let (mut registry, log) = recording();
                 assert_eq!(registry.dispatch_borrowed(&reply.record()), 1);
                 let seen = log.lock().expect("not poisoned");
-                assert_eq!(seen[0].keyexpr, whole);
+                assert_eq!(seen[0].keyexpr, *whole);
                 assert_eq!(seen[0].payload, b"said");
             });
             assert!(named);
