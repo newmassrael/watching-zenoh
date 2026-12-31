@@ -5,7 +5,8 @@
 //! `closed` the keys of the set its session holds, over none until it is handed one.
 //!
 //! The rule is a session's (`wz_session_core::key_gate`), asked where a message of a face or a
-//! group reaches the routes, so the node neither hands its own session nor passes on to another
+//! group reaches the routes, by the one lookup both ask
+//! (`wz_session_core::key_catalogue::KeyCatalogue::key_of_message`), so the node neither hands its own session nor passes on to another
 //! node a sample or a reply on a key outside the set. What a face asks with, a query or an
 //! interest, names a pattern and is not judged, and neither is what the node's own session sends,
 //! whose declarations its own gate admits.
@@ -56,7 +57,7 @@ impl TakenKeys {
         let taken = self
             .set
             .as_ref()
-            .is_none_or(|set| set.find_exact(key).is_some());
+            .is_none_or(|set| set.key_of_message(key).is_some());
         if !taken {
             self.dropped.bump();
         }

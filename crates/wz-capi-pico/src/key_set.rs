@@ -13,7 +13,11 @@
 //! `zext_config_set_link_sets` are: no heap and no limit, which a build with no heap needs. A
 //! session whose `key-set` policy resolves `closed` takes a peer's message, a key a peer
 //! declares, a reply and a local declaration only as the table admits them; `z_open` refuses a
-//! config that states a table its session would not ask (`key-set` open). Each entity row names
+//! config that states a table its session would not ask (`key-set` open). An advanced publisher or
+//! subscriber is admitted by the row of its own key alone, and the parts the library declares on a
+//! key made of that one are not asked of the table (`crate::door::PartsOf::derived`), nor is a
+//! peer's heartbeat on such a key refused where the table holds the key it is made of
+//! (`KeyCatalogue::key_of_message`). Each entity row names
 //! the set of links the entity is declared on by its number in the config's table of sets
 //! (`crate::link_table`), a number a build without that table refuses.
 
@@ -517,10 +521,11 @@ mod tests {
 
         /// An advanced entity is made of plain ones, and its declaration answers the code of the
         /// one the closed session refused: the publisher's and the subscriber's own key outside the
-        /// set or in a role it does not declare, and the publisher's detection token on its
-        /// `@adv` key, which the set does not hold. The CONTROL is the publisher the set declares,
-        /// with no token. Turned red by a declaration that answers one code for every refusal
-        /// (`Block::begin`, `Block::declare_rest`, `declare_subscriber_state`).
+        /// set or in a role it does not declare. The publisher the set declares is declared, with its
+        /// detection token on the `@adv` key made of its own or without, and a plain publisher of the
+        /// program's on such a key is refused. Turned red by a declaration that answers one code for
+        /// every refusal (`Block::begin`, `declare_subscriber_state`), by a token put to the set on
+        /// its own key, or by a set that admits a program's declaration by the key its text is made of.
         #[cfg(feature = "advanced")]
         #[test]
         fn an_advanced_entity_the_set_refuses_answers_the_sets_code() {
@@ -538,8 +543,13 @@ mod tests {
                 assert_eq!(publisher("lab/ks/out", false), ZEXT_ERR_KEY_ROLE_UNDECLARED);
                 assert_eq!(
                     publisher("lab/ks/pub", true),
+                    Z_OK,
+                    "the token's key is made of the publisher's, which the set declares"
+                );
+                assert_eq!(
+                    publisher_on(&session, "lab/ks/pub/@adv/pub/2e/7/_"),
                     ZEXT_ERR_KEY_OUTSIDE_SET,
-                    "the token's key is no key of the set"
+                    "a key the program itself declares is looked up by its whole text"
                 );
                 assert_eq!(
                     advanced_subscriber_on(&session, "lab/ks/elsewhere"),

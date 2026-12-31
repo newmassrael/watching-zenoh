@@ -1436,7 +1436,8 @@ enum PortRetry {
     /// A refusal of the network is listened on again behind, at `now_us` on the session's clock
     /// and the pace of the open's persistence, under the session's `listen-in-background` policy:
     /// a port refused after the open, and one the open tries once. Of a port that listened
-    /// (`listened`) any refusal is: its stack lost the socket, and the endpoint stands.
+    /// (`listened`) any refusal is: its stack lost the socket, and the endpoint stands. One that
+    /// broke is so without the policy too, and without end.
     #[cfg(feature = "listen-in-background")]
     Behind { now_us: u64, listened: bool },
     /// The open retried the port in the call (`LinkPlan::listen_retrying`) and the retry is
@@ -11216,6 +11217,16 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
             (member.zid == *node && Some(tag) > after).then_some(tag)
         })
     }
+
+    #[cfg(feature = "query")]
+    fn tag_beside(
+        faces: &FaceTable<Self>,
+        at: usize,
+        sender: u64,
+        after: Option<u64>,
+    ) -> Option<u64> {
+        group_at(faces, at)?.tag_beside(sender, after)
+    }
 }
 
 /// See the form that joins groups: a build that joins none has a groups' store of no place.
@@ -15247,13 +15258,13 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(feature = "listen")]
     fn settle_ports_alone(&mut self);
 
-    /// How a port refused after the open returned is retried: listened on again behind at the
-    /// pace of the open's persistence under the session's `listen-in-background` policy
-    /// (`PortRetry::Behind`); otherwise let go of and the session judged with nothing ahead,
-    /// as zenoh-pico's accept task ends with its socket (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// How the port `refused` names, refused after the open returned, is retried: listened on again
+    /// behind at the pace of the open's persistence under the session's `listen-in-background` policy,
+    /// and whatever the policy one that listened and broke (`PortRetry::Behind`); otherwise let go of
+    /// and the session judged with nothing ahead, as zenoh-pico's accept task ends with its socket (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `_z_fut_fn_result_t _zp_unicast_accept_task_fn(void *ctx, _z_executor_t *executor) {`).
     #[cfg(feature = "listen")]
-    fn after_open(&self) -> PortRetry;
+    fn after_open(&self, refused: &TransportRefusal) -> PortRetry;
 
     /// Judge a port refused with `refused`, at the open, its open under way after it, or a listen
     /// again's, retried as `retry` says: under `PortRetry::Behind` a refusal of the network of
@@ -15514,7 +15525,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Err(refused) = listened {
                 let retry = PortRetry::Behind {
                     now_us,
-                    listened: false,
+                    listened: self.engine.transport.links.port_stood(row),
                 };
                 self.port_refused(refused, retry)?;
                 self.settle_ports_alone();
@@ -15533,14 +15544,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "listen")]
-    fn after_open(&self) -> PortRetry {
+    fn after_open(&self, refused: &TransportRefusal) -> PortRetry {
+        // Without the policy only a port that broke is retried, so one retried already is one.
         #[cfg(feature = "listen-in-background")]
-        if self.engine.policy.listen_in_background() {
+        if self.engine.policy.listen_in_background()
+            || matches!(
+                refused,
+                TransportRefusal::Listen(EndpointRefusal {
+                    endpoint: EndpointAt::Listen(row),
+                    why,
+                    ..
+                }) if *why == Refusal::PortBroke || self.engine.transport.links.port_retried(*row)
+            )
+        {
             return PortRetry::Behind {
                 now_us: self.now_us(),
                 listened: true,
             };
         }
+        #[cfg(not(feature = "listen-in-background"))]
+        let _ = refused;
         PortRetry::Spent { ahead: false }
     }
 
@@ -15568,7 +15591,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ahead = match retry {
             #[cfg(feature = "listen-in-background")]
             PortRetry::Behind { now_us, listened } if listened || why.listened_again() => {
-                let persistence = self.engine.config.persistence;
+                let mut persistence = self.engine.config.persistence;
+                // The open's retry is the time a port has to listen at all, which this one did.
+                if why == Refusal::PortBroke {
+                    persistence.listen = OpenRetry::Endless;
+                }
                 #[cfg(not(feature = "link-times"))]
                 let listen_pace = persistence.listen_pace;
                 if links.port_refused(row, |mut kept| {
@@ -15599,6 +15626,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if Doublings::TELLS {
             let port = self.engine.transport.endpoints.listen_locator(row);
             tell_not_listening(port, why, None);
+        }
+        // The open had this port, and what it requires was met: the links taken on it stand.
+        if why == Refusal::PortBroke {
+            return Ok(());
         }
         self.judge_ports(refused, ahead)
     }
@@ -24105,7 +24136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[inline(never)]
     fn tell_decl_watches(&self) {
-        self.deliveries.within(|| {
+        self.deliveries.within_apart(|| {
             while self.decl_watches.owes() {
                 let handed_back = match self.decl_watches.next_call() {
                     Some(call) => call.hand(),
@@ -25526,7 +25557,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if ended_walk {
                 self.call_get(hand);
             } else {
-                self.deliveries.within(|| self.call_get(hand));
+                self.deliveries.within_apart(|| self.call_get(hand));
             }
             // What it held is given back where it lies, with no lock taken for it: the next hold
             // that holds a reply fills its rows.
@@ -25686,7 +25717,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // The program's drop runs with no lock held and as a delivery, as every callback does: a
         // cancel it makes of its own get, or an undeclaration after the close, waits for nothing.
-        self.deliveries.within(|| drop(row));
+        self.deliveries.within_apart(|| drop(row));
         #[cfg(feature = "threads")]
         self.deliveries.tell_let_go();
     }
@@ -26795,7 +26826,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         match by {
             LetGoBy::Undeclaration => self.deliveries.dropping(|| drop(gone)),
-            LetGoBy::Close => self.deliveries.within(|| drop(gone)),
+            LetGoBy::Close => self.deliveries.within_apart(|| drop(gone)),
         }
         // With one thread nothing waits for a call.
         #[cfg(not(feature = "threads"))]
@@ -28070,10 +28101,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 let rows = tables_mut(&mut core.app);
                                 // Refused of a get cancelled, or past its deadline, since its first hold, which
                                 // the settle below tells.
-                                let owed = rows.owe_leg(
+                                let members = group.iter().flat_map(|group| group.members());
+                                let owed = rows.owe_members(
                                     get,
                                     at,
-                                    wz_session_core::get_legs::LegOwes::Members(finals),
+                                    finals,
+                                    members.filter_map(|(row, _)| group::member_tag(row)),
                                 );
                                 if !owed {
                                     // A group the get's row has no count for: asked nothing, told why when no

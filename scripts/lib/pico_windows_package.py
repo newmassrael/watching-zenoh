@@ -529,6 +529,7 @@ import hashlib
 import io
 import itertools
 import json
+import mmap
 import os
 import pathlib
 import posixpath
@@ -540,6 +541,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator, Mapping
@@ -6191,7 +6193,7 @@ def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[
     for path in (linked.dll, linked.implib):
         out += shipped_names.path_findings(path, rule, path.parent)
         out += shipped_names.core_name_findings(path.read_bytes(), path.name, own)
-    return out + shipped_names.symbol_findings(linked.pdb.read_bytes(), rule, linked.pdb.name)
+    return out + shipped_names.symbol_findings(linked.pdb, rule)
 
 
 # The widths `--dll-check-release` links the host profiles for: every width a package is made for.
@@ -6623,14 +6625,12 @@ def zip_field_at(data: bytes, offset: int) -> str:
 def first_difference(a: bytes, b: bytes) -> int | None:
     """The offset of the first byte `a` and `b` differ at, the shorter one's length where it is the
     start of the other; None for the same bytes."""
-    if a == b:
-        return None
     common, step = min(len(a), len(b)), 1 << 16
     for start in range(0, common, step):
         end = min(start + step, common)
         if a[start:end] != b[start:end]:
             return start + next(i for i, (x, y) in enumerate(zip(a[start:end], b[start:end])) if x != y)
-    return common
+    return None if len(a) == len(b) else common
 
 
 # The start of a PDB, the MSF container (`llvm/DebugInfo/MSF/MSFCommon.h`, `Magic`).
@@ -6644,10 +6644,10 @@ def field_at(data: bytes, offset: int) -> str:
         return pe_field_at(data, offset)
     if data[:4] == b"PK\x03\x04":
         return zip_field_at(data, offset)
-    if data.startswith(MSF_MAGIC) and len(data) >= 36:
+    if data[:len(MSF_MAGIC)] == MSF_MAGIC and len(data) >= 36:
         block = int.from_bytes(data[32:36], "little") or 1
         return f"MSF block {offset // block} +{offset % block:#x} of a PDB"
-    if data.startswith(b"!<arch>\n"):
+    if data[:8] == b"!<arch>\n":
         return "an archive's bytes"
     return "bytes of no known layout"
 
@@ -6675,12 +6675,29 @@ def difference_findings(name: str, a: bytes, b: bytes) -> list[str]:
     return out
 
 
+@contextlib.contextmanager
+def file_bytes(path: pathlib.Path) -> Iterator[bytes | mmap.mmap]:
+    """The bytes of a file, mapped and not held: the symbols of two builds are hundreds of megabytes."""
+    with path.open("rb") as file:
+        if not os.fstat(file.fileno()).st_size:
+            yield b""  # which no map is made of
+            return
+        with mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as held:
+            yield held
+
+
+def file_difference_findings(name: str, a: pathlib.Path, b: pathlib.Path) -> list[str]:
+    """`difference_findings` of the files `a` and `b`, which are `name` in their builds."""
+    with file_bytes(a) as one, file_bytes(b) as other:
+        return difference_findings(name, one, other)
+
+
 def compare_builds(a: pathlib.Path, b: pathlib.Path) -> list[str]:
     """`--compare-builds A B`: what two builds' files hold apart, `difference_findings` of each file
     of both: two files, or each file under two directories by its path there, a file under one of
     them only being a finding too. Anything else is refused."""
     if a.is_file() and b.is_file():
-        return difference_findings(a.name, a.read_bytes(), b.read_bytes())
+        return file_difference_findings(a.name, a, b)
     if not (a.is_dir() and b.is_dir()):
         raise Refusal(f"{a} and {b} are not two files or two directories")
     files = [{path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()} for root in (a, b)]
@@ -6689,7 +6706,7 @@ def compare_builds(a: pathlib.Path, b: pathlib.Path) -> list[str]:
         if rel not in files[0] or rel not in files[1]:
             out.append(f"{rel}: under {a if rel in files[0] else b} only")
             continue
-        out += difference_findings(rel, (a / rel).read_bytes(), (b / rel).read_bytes())
+        out += file_difference_findings(rel, a / rel, b / rel)
     return out
 
 
@@ -6749,9 +6766,9 @@ def dll_repro(profiles: list[str], arches: list[str]) -> int:
                 for root, ship_config, stable in places:
                     shutil.rmtree(root / DLL_CHECK_DIR, ignore_errors=True)
                     linked, _, _ = dll_check_link(plan, features, target, root, ship_config, stable, at, where)
-                    builds.append({path.name: path.read_bytes() for path in (linked.dll, linked.implib, linked.pdb)})
-                found = [line for file in builds[0]
-                         for line in difference_findings(file, builds[0][file], builds[1].get(file, b""))]
+                    builds.append((linked.dll, linked.implib, linked.pdb))
+                found = [line for one, other in zip(*builds)
+                         for line in file_difference_findings(one.name, one, other)]
                 for finding in found:
                     print(f"  pico-dll-repro: {finding}", file=sys.stderr)
                 failed += bool(found)
@@ -6921,7 +6938,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         if told:
             raise Refusal(f"the {where} build's {file} tells how it is made: " + "; ".join(told))
         found = [finding for path in shipped for finding in shipped_names.path_findings(path, ship_check, stage)]
-        found += shipped_names.symbol_findings(linked.pdb.read_bytes(), ship_check, linked.pdb.name)
+        found += shipped_names.symbol_findings(linked.pdb, ship_check)
         if found:
             raise Refusal(f"the {where} build's {library} holds what a packaged file must not: " + "; ".join(found))
         if where == "release":
@@ -9448,6 +9465,8 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
                len(moved) == 2 and "(local header of pkg/bin/wz.dll: CRC-32)" in moved[0]
                and moved[1].startswith("p.zip!pkg/bin/wz.dll: the bytes differ first at offset 0x88 "
                                        "(COFF header: TimeDateStamp)"))
+        expect("two zips' files differ as their bytes do", compare_builds(zips / "1.zip", zips / "4.zip")
+               == [finding.replace("p.zip", "1.zip") for finding in moved])
         (stage / "extra.txt").write_text("x", encoding="utf-8")
         with_extra = zipped("5.zip")
         expect("the same tree zipped twice holds nothing apart",
@@ -9468,6 +9487,26 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
                and found[1] == f"z.txt: under {builds[1]} only")
         expect("a directory held to itself, and a file to itself, are no finding",
                compare_builds(builds[0], builds[0]) == [] and compare_builds(builds[0] / "x.dll", builds[0] / "x.dll") == [])
+        # Red where the two builds' symbols are held to compare them. The files have holes and take no disk.
+        size, pdbs = 64 << 20, [side / "w.pdb" for side in builds]
+        for last, pdb in enumerate(pdbs):
+            with pdb.open("wb") as file:
+                file.write(MSF_MAGIC + (4096).to_bytes(4, "little"))
+                file.seek(size - 1)
+                file.write(bytes([last]))
+        tracemalloc.start()
+        large = file_difference_findings("w.pdb", *pdbs)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        expect(f"symbols of {size >> 20} MiB that differ in their last byte are named by its block, with "
+               f"{peak >> 10} KiB held at the most ({large})",
+               large == [f"w.pdb: the bytes differ first at offset {size - 1:#x} (MSF block {size // 4096 - 1} +0xfff "
+                         f"of a PDB), {size} and {size} bytes"] and peak < size // 16)
+        (builds[0] / "none").write_bytes(b"")
+        expect("a file of no bytes is compared, with itself and with another",
+               compare_builds(builds[0] / "none", builds[0] / "none") == []
+               and compare_builds(builds[0] / "none", builds[1] / "z.txt")
+               == ["none: the bytes differ first at offset 0x0 (bytes of no known layout), 0 and 1 bytes"])
         try:
             compare_builds(builds[0], builds[0] / "x.dll")
             expect("a directory and a file are refused", False)

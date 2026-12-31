@@ -1034,7 +1034,7 @@ impl Block {
         // SAFETY: the caller's: `declared` holds the program's options and the encoding taken from
         // them.
         let publisher =
-            unsafe { declare_publisher_part(session, keyexpr, declared, options.links) }?;
+            unsafe { declare_publisher_part(session, keyexpr, declared, false, options.links) }?;
         let eid = publisher.entity_id(session.engine());
         write_own_key(adv_keyexpr, session.engine(), keyexpr, options, eid);
         Ok(publisher)
@@ -1062,6 +1062,8 @@ impl Block {
     /// # Safety
     /// `place` is the object of the live advanced publisher's place this block lies in, whose
     /// owner holds it.
+    // The parts stand on the `@adv` key made of the publisher's own, which a closed key set
+    // admitted as the publisher was declared, so none asks the set again.
     pub(crate) unsafe fn declare_rest(
         &mut self,
         session: PicoSession<'_>,
@@ -1147,7 +1149,7 @@ impl Block {
         let declared = beacon_declared(sporadic);
         // SAFETY: the options were written whole and hold no moved encoding.
         let beacon = unsafe {
-            declare_publisher_part(session, adv_keyexpr, (&declared, None), options.links)
+            declare_publisher_part(session, adv_keyexpr, (&declared, None), true, options.links)
         }?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
@@ -1787,6 +1789,7 @@ mod tests {
                     pico,
                     "demo/beacon/@adv/pub/1/2/_",
                     (&options, None),
+                    true,
                     EntityLinks::ANY,
                 )
             }
