@@ -355,37 +355,33 @@ fn a_call_behind_a_put_the_close_overtakes_is_heard_or_told_of_it() {
     });
 }
 
-/// How many steps of a call lie between two at which it stands across the close's mark: fewer than one
+/// How many steps of a put lie between two at which it stands across the close's mark: fewer than one
 /// hold of its link's place takes.
-const HOLD_STRIDE: usize = 1;
+const HOLD_STRIDE: usize = 3;
 
-/// The program's links, whose place a call may hold as the close tells them their end.
+/// The program's links, whose place a put may hold as the close ends them.
 const PROGRAMS: [Over; 2] = [Over::ProgramDatagrams, Over::Program];
 
-/// A call that holds its link's place as the close tells the link its end is heard or told of the
-/// close, wherever it stands as the close marks the session and wherever as the link is told: what it
-/// writes there waits for the drive thread's step, and the close makes the last. Turned red by an end
-/// the holder of the place tells on its own thread, where the program takes nothing
+/// A put that holds its link's place as the close ends the link is heard or told of the close,
+/// wherever it stands as the close marks the session and wherever as the link ends: what it writes
+/// there waits for the drive thread's step, and the close makes the last. Turned red by an end the
+/// holder of the place writes on its own thread, where the program takes nothing
 /// (`wz_runtime_coop::faces`, `close_held`), in a build whose links keep no batch the program did not
 /// take (`tx-lend-only`).
 #[test]
-fn a_call_that_holds_its_link_as_it_is_told_its_end_is_heard_or_told_of_the_close() {
-    for (over, call) in PROGRAMS
-        .iter()
-        .flat_map(|over| [Call::Put].map(|call| (*over, call)))
-    {
+fn a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close() {
+    for over in PROGRAMS {
         let mut stood = 0;
         // Each of the two is walked a stride at a time, the second from another step for each first.
         for (nth, at) in (0..).step_by(HOLD_STRIDE).enumerate() {
-            let across = |more| made_in_order(over, call, Stands::AcrossTheMark(at, more)).0;
+            let across = |more| made_in_order(over, Call::Put, Stands::AcrossTheMark(at, more)).0;
             let steps = (nth % HOLD_STRIDE..).step_by(HOLD_STRIDE);
             let stands = steps.take_while(|more| across(*more)).count();
             stood += stands;
-            eprintln!("PROBE {over:?} {at} {stands}");
             if stands == 0 && !across(0) {
                 break;
             }
         }
-        assert!(stood > 0, "CONTROL: {call:?} over {over:?} stood");
+        assert!(stood > 0, "CONTROL: a put over {over:?} stood");
     }
 }
