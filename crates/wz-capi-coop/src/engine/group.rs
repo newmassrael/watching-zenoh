@@ -4139,7 +4139,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock) as u32;
         let since_ms = now_ms.wrapping_sub(self.steps.turn_ms.get());
         let interval_ms = self.row.params().join_interval_ms;
-        u64::from(since_ms) < interval_ms - interval_ms / 4
+        u64::from(since_ms) < interval_ms.saturating_sub(interval_ms / 4)
     }
 
     /// The row due at once and the session's reader woken, once the part was placed.

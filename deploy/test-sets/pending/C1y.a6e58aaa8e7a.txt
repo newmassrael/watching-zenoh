@@ -1,0 +1,8 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1y linkstate :: wz-router-core|src/lib.rs|linkstate_pending::tests::a_face_is_sent_no_request_id_past_the_size_its_link_agreed_on" = ""
+"C1y linkstate bare :: wz-router-core|src/lib.rs|linkstate_pending::tests::a_face_is_sent_no_request_id_past_the_size_its_link_agreed_on" = ""
+"C1y linkstate+access :: wz-router-core|src/lib.rs|linkstate_pending::tests::a_face_is_sent_no_request_id_past_the_size_its_link_agreed_on" = ""

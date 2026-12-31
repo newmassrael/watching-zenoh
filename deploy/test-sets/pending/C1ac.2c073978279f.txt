@@ -1,0 +1,8 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1ac locator :: wz-session-core|src/lib.rs|group_locator::tests::a_chosen_interface_is_named_where_the_endpoint_left_it_open" = ""
+"C1ac locator :: wz-session-core|src/lib.rs|group_locator::tests::a_chosen_interface_past_the_bound_of_the_text_is_not_named" = ""
+"C1ac locator :: wz-session-core|src/lib.rs|locator_grammar::tests::the_text_of_an_endpoint_shows_the_value_of_each_key_known_to_hold_no_secret" = ""
