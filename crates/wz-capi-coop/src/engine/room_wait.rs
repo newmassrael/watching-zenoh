@@ -1103,6 +1103,12 @@ impl SendWait {
         }
     }
 
+    /// Whether the message may not be dropped, as its sender said of it.
+    #[cfg(all(feature = "push", wz_send_lock, wz_peer_puts_go_on))]
+    pub(super) fn may_not_drop(&self) -> bool {
+        self.owes
+    }
+
     /// Whether every link the message is sent on is owed it: one that may not be dropped, nor is
     /// dropped behind another of its priority.
     #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
