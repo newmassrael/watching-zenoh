@@ -1095,9 +1095,9 @@ typedef uint8_t zext_session_phase_t;
 #define ZEXT_SESSION_CLOSED ((zext_session_phase_t)5)
 
 /* Where a session is in its life, sized by the program, struct_size first:
- * 16 bytes on every target. busy is 1 while the session owes its program a
+ * 16 bytes on every target. busy says that the session owes its program a
  * get's end or a query's Final (what ZEXT_CLOSE_PENDING_REFUSE waits for),
- * 0 otherwise and for a closed session. open_failure, since revision
+ * false for a closed session. open_failure, since revision
  * @abi-revision(open-failure-code), is why the links of a session whose open
  * returned before them did not come up, which closed it: the code z_open would
  * have answered, 0 for none failed and for a session whose open or start
@@ -1108,7 +1108,7 @@ typedef struct zext_session_state_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_session_phase_t phase; /* ZEXT_SESSION_* */
-  uint8_t busy;
+  bool busy;
   z_result_t open_failure;
   uint8_t reserved[5]; /* zero */
 } zext_session_state_t;
@@ -1124,7 +1124,7 @@ typedef struct zext_session_state_t {
  * returned. ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
  * short of the struct. out is written only with Z_OK.
  * Since revision @abi-revision(session-state).
- * Requires: session-state. Experimental. */
+ * Requires: session-state. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_get_state(const z_loaned_session_t *session,
                        zext_session_state_t *out);

@@ -45,10 +45,10 @@ pub struct zext_session_state_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// `ZEXT_SESSION_*`.
     pub phase: zext_session_phase_t,
-    /// 1 while the session owes its program a get's end or a query's Final (a query a callback is
+    /// Whether the session owes its program a get's end or a query's Final (a query a callback is
     /// answering, one the program keeps, a Final not sent yet), which `zext_close` under
-    /// `ZEXT_CLOSE_PENDING_REFUSE` waits for; 0 otherwise, and for a closed session.
-    pub busy: u8,
+    /// `ZEXT_CLOSE_PENDING_REFUSE` waits for; false for a closed session.
+    pub busy: bool,
     /// Why the opening of the links ended the session, where the open returned before them
     /// (`link-activation` `at-first-run`): the code `z_open` would have answered. 0 for none
     /// failed, and for a session whose open, or whose start, answered itself.
@@ -72,7 +72,7 @@ impl zext_session_state_t {
             struct_size: core::mem::size_of::<Self>(),
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             phase,
-            busy: u8::from(!settled),
+            busy: !settled,
             open_failure,
             reserved: [0; 5],
         }
@@ -156,11 +156,10 @@ mod tests {
         ];
         for (phase, code) in phases {
             let written = zext_session_state_t::of(phase, true, Z_OK);
-            assert_eq!((written.phase, written.busy), (code, 0), "{phase:?}");
+            assert_eq!((written.phase, written.busy), (code, false), "{phase:?}");
             assert_eq!(written.open_failure, 0, "{phase:?}");
-            assert_eq!(
+            assert!(
                 zext_session_state_t::of(phase, false, Z_OK).busy,
-                1,
                 "{phase:?}"
             );
         }
