@@ -133,8 +133,9 @@ const EXTENSION_DOORS: [&str; 13] = [
 /// The versioned C interface the core exports for the doors.
 const EXTENSION_INTERFACE: &str = "ext_interface";
 
-/// Helpers of a core module that hold no state of the core: a panic guard and a pointer marked
-/// `Send`, the writer of a struct the program sized (`sized`, with its test of a short struct), the
+/// Helpers of a core module that hold no state of the core: a panic guard, a call of an export as a
+/// step of another call or aside from it, and a pointer marked `Send`, which every library of the
+/// ABI compiles for itself (`ffi/boundary.rs`), the writer of a struct the program sized (`sized`, with its test of a short struct), the
 /// reader of one (`sized_in`, with its test of the size rule), the one writer of an options
 /// struct's defaults with the row a door hands it, the macro that names a row's field and the one
 /// that lays a row's bytes when the library is compiled (`option_defaults`), the test that a sized struct's defaults stop at its size (`sized_options`,
@@ -146,7 +147,10 @@ const EXTENSION_INTERFACE: &str = "ext_interface";
 /// (`lent`), and the puts of a message cut into pieces, each through the C door of the program's own
 /// publisher (`piece_put`).
 const BOUNDARY_TOOLKIT: [(&str, &[&str]); 11] = [
-    ("ffi", &["catch", "guarded", "guard_val", "SendPtr"]),
+    (
+        "ffi",
+        &["catch", "guarded", "step", "aside", "guard_val", "SendPtr"],
+    ),
     (
         "sized",
         &["Out", "SizedOut", "a_short_struct_is_refused_untouched"],
