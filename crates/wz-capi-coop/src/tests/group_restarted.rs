@@ -2065,6 +2065,61 @@ mod at_addresses {
         assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
     }
 
+    /// A node of two links to the group, as one of zenoh's has them, says each word at each of its addresses
+    /// and counts apart at each, from any number: its JOINs come by turns, and what it says stands. It is
+    /// asked for what it may have said before it was met, and for nothing once an answer of its came whole.
+    /// The CONTROL is what it declared, told once. Turned red by a JOIN of one address read by the numbers of
+    /// the other.
+    #[test]
+    fn a_node_that_counts_apart_at_each_of_two_addresses_stands() {
+        let mut wrong = Vec::new();
+        for kind in KINDS {
+            for answers in [true, false] {
+                for starts in [[7_000_000, 900_000_000], [900_000_000, 7_000_000], [0, 0]] {
+                    let case = format!("{kind:?}, answers {answers}, from {starts:?}");
+                    let mut world = opens(kind);
+                    let mut nodes =
+                        [(OLD_AT, starts[0]), (NEW_AT, starts[1])].map(|(at, next)| Node {
+                            at,
+                            next,
+                            holds: Some((3, OLD)),
+                        });
+                    for node in &mut nodes {
+                        world.hears(node, &join(LEASE_MS, node.next));
+                        sends(&world, node, |sn| says(sn, kind, (3, OLD), None));
+                    }
+                    let mut asked = Vec::new();
+                    for ms in 0..4 * LEASE_MS {
+                        for (nth, node) in (0..).zip(&nodes) {
+                            if ms % JOIN_MS == nth * JOIN_MS / 2 {
+                                world.hears(node, &join(LEASE_MS, node.next));
+                            }
+                        }
+                        world.passes_heard(1);
+                        for ask in world.takes_asked() {
+                            asked.push(ms);
+                            let of_kind = ask.tokens == (kind == Kind::Token);
+                            for node in nodes.iter_mut().filter(|_| answers) {
+                                if of_kind {
+                                    let held = (3, OLD);
+                                    sends(&world, node, |sn| says(sn, kind, held, ask.named()));
+                                }
+                                sends(&world, node, |sn| ends(sn, ask.id));
+                            }
+                        }
+                    }
+                    let told = world.takes_told();
+                    let late = asked.iter().filter(|&&ms| ms > 2 * LEASE_MS).count();
+                    if !matches!(&told[..], [(_, Put, key)] if key == OLD) || answers && late > 0 {
+                        wrong.push(format!("{case}: asked at {asked:?}: {told:?}"));
+                    }
+                    SessionDrive::close(&*world.session);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    }
+
     /// Of a node that goes from address to address within a lease, and answers no ask, what it said at each
     /// that it says at none since is gone a lease after the last it was met at, which may each be of a life
     /// that goes on, and what it says at the last stands on. The CONTROL is each told as it is said. Turned
