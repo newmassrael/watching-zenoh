@@ -9665,7 +9665,10 @@ mod tests {
 
     /// Two nodes that open anew, at their address or at another, speak, beacon, and lose or overtake
     /// each other's words in every way of five such steps say no JOIN without end to each other: each
-    /// JOIN on its way is answered by one, and that one by one, at the most, and then there is none.
+    /// JOIN on its way, or a member waits for, has three at the most come of it, as a life of a node
+    /// meets one of the other's once. The longest is of a JOIN of a life that is over, whose answer the
+    /// life since hears of a node it knows nothing of, and answers, which the other hears of a life it
+    /// knows nothing of, and answers.
     /// The CONTROL is that some way has them answer. Turned red by a JOIN owed to a member known
     /// already (`MulticastDispatcher::meet_join_seated`).
     #[test]
@@ -9728,8 +9731,10 @@ mod tests {
             let before = said(&nodes);
             let waits = nodes.iter().filter(|node| node.waits).count();
             let on_their_way = words.iter().filter(|(_, said)| said.joins).count();
+            let mut last_ms = now_ms;
             // Twice the time the widest of the debts waits.
             for _ in 0..2 * JOIN_APART_MS {
+                let before = said(&nodes);
                 let mut turns = 0;
                 while !words.is_empty() {
                     comes(&mut nodes, &mut words, now_ms);
@@ -9740,17 +9745,20 @@ mod tests {
                 for (at, node) in nodes.iter_mut().enumerate() {
                     words.extend(node.due(now_ms).map(|said| (1 - at, said)));
                 }
+                if said(&nodes) != before {
+                    last_ms = now_ms;
+                }
             }
             let answers = said(&nodes) - before;
-            // One that waits leaves, and then each on its way has two behind it at the most.
             assert!(
-                answers <= 2 * on_their_way + 3 * waits,
+                answers <= 3 * (on_their_way + waits),
                 "way {way}: {answers}"
             );
             assert!(
-                words.is_empty() && !nodes.iter().any(|node| node.waits),
-                "way {way}"
+                now_ms - last_ms > JOIN_APART_MS / 2 && words.is_empty(),
+                "way {way}: the last a while before the end"
             );
+            assert!(!nodes.iter().any(|node| node.waits), "way {way}");
             answered += answers;
         }
         assert!(answered > 0, "CONTROL");
