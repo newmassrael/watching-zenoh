@@ -13870,7 +13870,6 @@ datagram link and a group are closed the same.
 
 [policy.basis]
 query = "use: A program whose peer keeps its socket open returns from its close as soon as that peer has read everything it was sent."
-wait = "use: A program whose peer must be sent nothing it did not ask for closes its links without a query of its own."
 
 [policy.original_default]
 # zenoh-pico's close writes nothing, so it asks its peer nothing
