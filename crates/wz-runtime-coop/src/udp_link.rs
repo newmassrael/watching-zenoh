@@ -447,7 +447,7 @@ pub trait DatagramSocket: Sized {
     /// took, measured on the socket's platform, as a stream's wait for its room does
     /// (`StreamSocket::wait_writable`). Asked by a link after a send that found none, by a
     /// link that keeps a datagram the socket refused, before its sender's next
-    /// (`multicast-send-hold`), where [`Self::ROOM_IS_ASKED`], and, with no wait, before a link
+    /// (`fragment-pacing`), where [`Self::ROOM_IS_ASKED`], and, with no wait, before a link
     /// promises a sender room (`room-promises`). The provided answer is room at once.
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         let _ = timeout_us;
@@ -5551,9 +5551,9 @@ mod tests {
         holds: core::cell::RefCell<Vec<u64>>,
         /// How many microseconds into a wait for its room (`wait_to_send`) the socket has some
         /// again, `None` for never, and each wait it was asked for.
-        #[cfg(any(wz_sends_wait, feature = "multicast-send-hold"))]
+        #[cfg(any(wz_sends_wait, feature = "fragment-pacing"))]
         drains_after_us: Cell<Option<u64>>,
-        #[cfg(any(wz_sends_wait, feature = "multicast-send-hold"))]
+        #[cfg(any(wz_sends_wait, feature = "fragment-pacing"))]
         room_waits: core::cell::RefCell<Vec<u64>>,
         /// Whether the room a wait answers is none the send after it finds.
         #[cfg(wz_sends_wait)]
@@ -5771,7 +5771,7 @@ mod tests {
         }
 
         // As a hold's: a wait takes what the test said it would.
-        #[cfg(any(wz_sends_wait, feature = "multicast-send-hold"))]
+        #[cfg(any(wz_sends_wait, feature = "fragment-pacing"))]
         fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
             self.room_waits.borrow_mut().push(timeout_us);
             #[cfg(wz_sends_wait)]

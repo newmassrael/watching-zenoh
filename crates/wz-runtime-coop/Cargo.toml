@@ -365,13 +365,14 @@ link-expiry = ["session-unicast", "secure-stream"]
 # The fragments of a datagram link paced as the `datagram-fragment-pacing` policy says
 # (`DATAGRAM_FRAGMENT_BURST`, `DATAGRAM_FRAGMENT_GAP_US`): the link keeps a fragment that is
 # not due yet in its ring, behind which every later frame waits, and writes it once its session
-# tells it a time at or past its due (`wz-session-core`'s `fragment-pacing`); a sender waits
+# tells it a time at or past its due (`wz-session-core`'s `fragment-pacing`), again at each tick
+# while its socket has no room for it; a sender waits
 # only while that ring is full, in place by the socket's own measured hold
 # (`udp_link::DatagramSocket::hold_for`). Off by default: a build without it paces nothing and
 # its links carry none of it.
 fragment-pacing = ["session-unicast", "wz-session-core/fragment-pacing"]
 
-# A datagram link keeps the datagram its socket had no room for in its ring, behind which every
+# A datagram link keeps a datagram its socket had no room for as it was handed in its ring, behind which every
 # later frame waits, and offers it again once its session tells it a time (`stream_link::paced`):
 # the queue is the one a link that paces its fragments keeps them in, so the feature brings
 # `fragment-pacing`. A group's link keeps one where its session asks it, and a unicast link over
