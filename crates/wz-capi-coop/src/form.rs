@@ -133,7 +133,20 @@ impl LockForm for Threads {
     ))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a Mutex<T>) -> MutexGuard<'a, T> {
-        lock.lock()
+        #[cfg(not(wz_owners))]
+        {
+            lock.lock()
+        }
+        // A slot handed over keeps the tell an owner left meanwhile (`engine::direct`'s `SlotHold`),
+        // which this take is handed: left again to its own hold, whose let go carries it out.
+        #[cfg(wz_owners)]
+        {
+            let (held, notes) = lock.lock_noted();
+            if notes != 0 {
+                let _held = lock.leave_held(notes);
+            }
+            held
+        }
     }
 
     #[cfg(any(wz_leaders, test, debug_assertions))]
@@ -268,7 +281,17 @@ pub(crate) struct RankedGuard<G> {
     _rank: RankHeld,
 }
 
-#[cfg(feature = "group")]
+#[cfg(wz_owners)]
+impl<G> RankedGuard<G> {
+    /// The mark of the hold, whose guard is forgotten: the lock stays held, its holder's to let go of.
+    #[inline(always)]
+    pub(crate) fn keep(self) -> RankHeld {
+        core::mem::forget(self.guard);
+        self._rank
+    }
+}
+
+#[cfg(all(feature = "group", not(wz_owners)))]
 impl<G> RankedGuard<G> {
     /// End the hold here: the lock is let go of, or, where the value is lent under the caller's own
     /// guard, the lend is over, which takes nothing.
