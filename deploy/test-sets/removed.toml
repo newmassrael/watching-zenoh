@@ -1178,6 +1178,7 @@
 "C1bo :: wz-capi-dissect|src/lib.rs|tests::the_limited_door_subsumes_the_three_named_census_doors" = "one census function takes every argument: an_argument_left_out_asks_what_an_empty_one_asks"
 "C1bo :: wz-capi-dissect|src/lib.rs|tests::the_limited_field_door_subsumes_both_doors_it_joins" = "one field function: the_field_door_refuses_a_preset_and_a_declaration_it_does_not_read"
 "C1bo :: wz-capi-dissect|src/lib.rs|tests::the_selector_field_door_asked_nothing_is_the_limited_field_door" = "one field function: an_argument_left_out_asks_what_an_empty_one_asks"
+"C1bo :: wz-capi-dissect|src/lib.rs|tests::this_crates_rustdoc_names_every_payload_decode_state" = "the header alone lists the states: the_header_names_every_payload_decode_state"
 "C1bo :: wz-capi-dissect|src/lib.rs|tests::value_limit::questions_with_no_key_and_no_limit_are_the_path_door" = "a_question_reads_its_own_key_and_a_limit_cuts_its_value"
 "C1bo :: wz-capi-dissect|src/lib.rs|tests::value_limit::row_facts_with_no_limit_are_the_flagged_door_and_one_cuts_the_values" = "row_facts_with_no_limit_are_whole_and_one_cuts_the_values"
 "C1bo :: wz-capi-dissect|src/lib.rs|tests::what_leaving_out_the_unchanged_heads_saves" = "a measurement, now tests::benches of the same crate"
