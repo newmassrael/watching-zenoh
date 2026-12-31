@@ -90,16 +90,16 @@ impl CloseQuestion {
     pub fn answer(&self) -> [u8; 8] {
         use wz_codecs::wire_const::{FLAG_T_FRAME_R, N_MID_RESPONSE_FINAL, T_MID_FRAME};
         // The id has its high bit (`Self::of`), so it takes five bytes.
-        let part = |nth: u32| ((self.id >> (7 * nth)) & 0x7f) as u8;
+        let part = |from: u32| (self.id.wrapping_shr(from) & 0x7f) as u8;
         [
             T_MID_FRAME | FLAG_T_FRAME_R,
             1,
             N_MID_RESPONSE_FINAL,
             part(0) | 0x80,
-            part(1) | 0x80,
-            part(2) | 0x80,
-            part(3) | 0x80,
-            part(4),
+            part(7) | 0x80,
+            part(14) | 0x80,
+            part(21) | 0x80,
+            part(28),
         ]
     }
 }

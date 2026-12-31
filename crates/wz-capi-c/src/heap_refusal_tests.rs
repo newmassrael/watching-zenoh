@@ -8,15 +8,14 @@
 //! where the heap has no room for it, which ends the test executable.
 
 use std::ffi::{c_char, c_void};
-use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 use wz_host_test_support::heap_count::refused_at;
 
 use crate::abi::{
     z_loaned_bytes_t, z_moved_bytes_t, z_moved_bytes_writer_t, z_moved_slice_t, z_moved_string_t,
-    z_owned_bytes_t, z_owned_bytes_writer_t, z_owned_slice_t, z_owned_string_t,
-    ze_moved_serializer_t, ze_owned_serializer_t,
+    z_owned_bytes_t, z_owned_bytes_writer_t, z_owned_slice_t, ze_moved_serializer_t,
+    ze_owned_serializer_t,
 };
 use crate::bytes::{
     z_bytes_clone, z_bytes_copy_from_buf, z_bytes_copy_from_slice, z_bytes_copy_from_str,
@@ -665,7 +664,7 @@ mod declared {
                         &mut *made,
                         key,
                         closure,
-                        null_mut(),
+                        std::ptr::null_mut(),
                     );
                     (code, z_internal_subscriber_check(&*made))
                 },
@@ -677,7 +676,7 @@ mod declared {
             let asked = each_refused(|given| {
                 let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
                 let (code, reached) = refused_at(given, || {
-                    z_liveliness_declare_token(session, &mut token, key, null())
+                    z_liveliness_declare_token(session, &mut token, key, std::ptr::null())
                 });
                 assert_eq!(
                     (code, z_internal_liveliness_token_check(&token)),
@@ -744,7 +743,12 @@ mod declared {
             let of_tokens = |given: usize, dropped: &AtomicUsize| {
                 let mut closure = closure_in(dropped);
                 refused_at(given, || {
-                    crate::liveliness::z_liveliness_get(session, key, &mut closure, null_mut())
+                    crate::liveliness::z_liveliness_get(
+                        session,
+                        key,
+                        &mut closure,
+                        std::ptr::null_mut(),
+                    )
                 })
             };
             type Get<'a> = &'a dyn Fn(usize, &AtomicUsize) -> (ZResult, bool);
@@ -830,7 +834,7 @@ mod declared {
                 &mut subscriber,
                 key,
                 &mut closure,
-                null_mut(),
+                std::ptr::null_mut(),
             );
             assert_eq!(declared, Z_OK);
             let on = ze_advanced_subscriber_loan(&subscriber);
@@ -890,7 +894,7 @@ mod declared {
                         on,
                         &mut *made,
                         closure,
-                        null_mut(),
+                        std::ptr::null_mut(),
                     );
                     (code, z_internal_subscriber_check(&*made))
                 },
@@ -931,8 +935,8 @@ mod declared {
                         &mut *made,
                         key,
                         closure,
-                        null_mut(),
-                        null(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
                     );
                     (code, z_internal_subscriber_check(&*made))
                 },

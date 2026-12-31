@@ -110,7 +110,6 @@ use std::sync::Arc;
 use wz_host_sync::{Condvar, Mutex, ThreadRole};
 
 use crate::abi::{z_loaned_bytes_t, z_owned_bytes_t, Handle};
-use crate::bytes::BytesState;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use wz_session_core::bounded::heap_copy;
@@ -5485,7 +5484,7 @@ mod received_chunk_tests {
     fn payload_over(storage: Arc<dyn RxStorage>) -> z_owned_bytes_t {
         let len = storage.as_slice().len();
         let bytes = RxBytes::shared(storage, 0..len).expect("the range is the whole storage");
-        let state = BytesState::of(Payload::Shared(bytes));
+        let state = crate::bytes::BytesState::of(Payload::Shared(bytes));
         z_owned_bytes_t::from_handle(Box::into_raw(Box::new(state)) as Handle)
     }
 
