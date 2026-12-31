@@ -6,7 +6,10 @@
 //! that only came late. A peer that answers no such ask keeps its link, and what it sends on the key is
 //! dropped and told of.
 
-use wz_capi_port::{GetOf, GetOrder, KeyHold, ListenerAsk, LivelinessSink, ReplyCallback};
+use wz_capi_port::{GetOf, GetOrder, KeyHold, ReplyCallback};
+#[cfg(feature = "interest-answer")]
+use wz_capi_port::{ListenerAsk, LivelinessSink};
+#[cfg(feature = "interest-answer")]
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::reask::key_ask;

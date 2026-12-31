@@ -271,6 +271,14 @@ as a group's datagram is) and `a_datagram_is_read_with_its_destination_and_a_cut
 - It keeps a datagram whose destination is its group or one of its `#join=` groups, and, for a link
   that names an interface (`#iface=`), that arrived on that interface (the control message's
   interface index); it drops any other, counted as the link's foreign datagrams.
+- On Linux and Android a link has a socket for each group it joins, bound to that group, so a unicast
+  socket on the port takes nothing of the link's and the link nothing of it; the receive reads them in
+  turn. Where the host's interfaces give one of the groups no zone to be bound in (an IPv6 group of a
+  link's own scope, on no interface named), all of them are joined on one socket bound to every address.
+  On Windows, macOS and QNX they always are, so a unicast socket on the port may lose datagrams to the
+  link there.
+- A node that answers Scouts in an IPv6 group of a link's own scope hears those of the first of its
+  interfaces alone: its one socket is bound in one zone.
 - On Linux the receiver also sets `IP_MULTICAST_ALL` to 0 (`IPV6_MULTICAST_ALL` for IPv6), so the
   kernel does not copy other groups' datagrams to it at all. A second guard, never the basis: the
   destination check is what makes the link correct on every host.
@@ -283,15 +291,16 @@ as a group's datagram is) and `a_datagram_is_read_with_its_destination_and_a_cut
   library imports no function from `ws2_32` it did not import before.
 - Unicast and stream links are outside the rule: only a group link's receive judges a destination.
 
-**Why one socket per link, each filtering, and not one socket per port.** Both need the
+**Why a link's own sockets, each filtering, and not one socket per port.** Both need the
 destination read. One socket per port, demultiplexed across that port's groups, adds a table of
 shared port sockets with counted memberships that every join, leave, loss and join again of a
 group must keep in step, across links that today have no state in common; and it still needs each
 datagram's destination checked against the port's groups, since other sessions and processes of the
-host join groups on the same port. One socket per link keeps every link as it is, adds one check to
-its receive and a socket option to its bind, and is the same on every host. Its cost is a copy of a
-datagram to each link on the port, which `IP_MULTICAST_ALL` = 0 removes on Linux and which is
-bounded by the session's groups. So: one socket per link.
+host join groups on the same port. Sockets of the link's own keep every link as it is, add one check
+to its receive and a socket option to its bind, and are the same on every host but for their number.
+Their cost is a copy of a datagram to each link on the port, which `IP_MULTICAST_ALL` = 0 removes on
+Linux and which is bounded by the session's groups, and a descriptor for each group `#join=` adds.
+So: the sockets are the link's.
 
 **The rule, over a program's transport.** The program may hand each group datagram's destination
 (and the interface it arrived on) with a new door, and says so in its transport's table (section 5).

@@ -2255,8 +2255,10 @@ impl Told {
 /// undeclaration answers nothing, as zenoh-pico's reads no answer of its send. The CONTROL is each
 /// declared and undeclared on a link that takes its messages. Turned red by a message whose sender
 /// is not told its link failed it (`OutboundMessage::told`), by a refused ask of a liveliness
-/// subscriber that fails nothing (`Declarations::ask_liveliness_subscriber`), or by a refused
-/// retraction the undeclaration is not told of (`Legs::retraction_unsent`, `MadeRows::whole`).
+/// subscriber that fails nothing (`Declarations::ask_liveliness_subscriber`), by a refused
+/// retraction the undeclaration is not told of (`Legs::retraction_unsent`, `MadeRows::whole`), or by
+/// a link that ended told for what a stack said of another send
+/// (`SessionLinkActions::note_send_failed`).
 #[test]
 fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
     use super::sim::STAND_IN_AT;
@@ -2279,6 +2281,8 @@ fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
                 if lost == Lost::Declaration {
                     sim.lose_writes_to(STAND_IN_AT);
                 }
+                #[cfg(feature = "call-cause")]
+                another_send_refused();
                 let made = match told.declare(&engine) {
                     Ok(made) => made,
                     Err(why) => {
@@ -2301,6 +2305,8 @@ fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
                 if lost == Lost::Undeclaration {
                     sim.lose_writes_to(STAND_IN_AT);
                 }
+                #[cfg(feature = "call-cause")]
+                another_send_refused();
                 let unsent = match made {
                     Made::Key(hold) => hold.release(&*engine),
                     Made::Entity(row) => engine.undeclare_entity(row),
@@ -2319,6 +2325,14 @@ fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
             }
         }
     });
+}
+
+/// The stack under some other link refused a send of the calling thread's that nothing answered, a
+/// keep-alive's say: what it said is that send's alone.
+#[cfg(feature = "call-cause")]
+fn another_send_refused() {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+    wz_session_core::write_failure::send_refused(LinkCause::new(LinkCauseKind::Unreachable, 101));
 }
 
 /// How many links are noted for the calling thread's refused call, and why the first took nothing.

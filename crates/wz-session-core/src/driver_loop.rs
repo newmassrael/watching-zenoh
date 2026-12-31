@@ -6737,6 +6737,7 @@ mod lending_walk_tests {
         handed: Vec<RecordKind>,
         events: usize,
         ended: usize,
+        #[cfg(feature = "codec-declare")]
         late: Vec<(u64, crate::wire_id::ExprId)>,
     }
 
@@ -6751,6 +6752,7 @@ mod lending_walk_tests {
                 handed: Vec::new(),
                 events: 0,
                 ended: 0,
+                #[cfg(feature = "codec-declare")]
                 late: Vec::new(),
             }
         }

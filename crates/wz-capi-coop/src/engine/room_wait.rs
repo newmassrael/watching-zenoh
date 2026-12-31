@@ -251,7 +251,7 @@ pub(super) struct SendWait {
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
     unmet: core::cell::Cell<usize>,
     /// What the passes say of their legs.
-    #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+    #[cfg(wz_legs_said)]
     says: LegsSaid,
     /// The faces whose links refused the message while it goes on to others past this wait, which
     /// are judged once it is over ([`Session::judged_at_its_end`]): `None` where each is judged as
@@ -480,7 +480,7 @@ enum Missed {
 }
 
 /// What the passes of a message's wait say of its legs.
-#[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+#[cfg(wz_legs_said)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LegsSaid {
     /// What became of each, of a put.
@@ -548,7 +548,7 @@ impl SendWait {
             noted: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             unmet: core::cell::Cell::new(0),
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+            #[cfg(wz_legs_said)]
             says: LegsSaid::OfAPut,
             #[cfg(wz_judges_later)]
             refused: core::cell::Cell::new(None),
@@ -608,7 +608,7 @@ impl SendWait {
     ))]
     pub(super) fn of_an_ask(self) -> Self {
         Self {
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+            #[cfg(wz_legs_said)]
             says: LegsSaid::OfAnAsk,
             ..self
         }
@@ -659,7 +659,7 @@ impl SendWait {
     ))]
     pub(super) fn says_no_leg(self) -> Self {
         Self {
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+            #[cfg(wz_legs_said)]
             says: LegsSaid::Nothing,
             ..self
         }
@@ -2153,8 +2153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
     /// gone, or says that it takes no more, where others of them took the message or refused it; and
     /// one unknown where none does. The sends of the pass noted `told` of them as they failed: those
-    /// are counted already, whichever they were. What the stack said of the thread's own send is of
-    /// the one place, where it is one.
+    /// are counted already, whichever they were.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
@@ -2170,8 +2169,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let alone = next(from).is_none();
-        // Read whichever is told, so a later write does not meet this one's.
-        let said = wz_session_core::write_failure::refusal().filter(|_| alone);
         let mut unsaid = told == 0;
         let unknown = cause_of_unsent(FanoutError::LinkLost);
         loop {
@@ -2182,9 +2179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let lost = self.lost_at(at);
             if went || lost.is_some() {
                 if told == 0 {
-                    let ended = lost.unwrap_or(unknown);
-                    let met = said.map_or(ended, |said| ended.met_by_a_send(said));
-                    self.note_link_at(at, met);
+                    self.note_link_at(at, lost.unwrap_or(unknown));
                     unsaid = false;
                 } else {
                     told = told.saturating_sub(1);
@@ -2569,8 +2564,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// Whether a message that may be dropped is dropped behind another's wait for room with no link
+    /// asked, as the session's queue profile says or as a build that asks none does.
+    #[cfg(wz_behind_waiters)]
+    #[inline]
+    pub(super) fn drops_at_once(&self) -> bool {
+        !cfg!(wz_held_waits) || !self.held_drop.waits()
+    }
+
     /// [`Self::drops_behind`], the drop counted on the face's link.
-    #[cfg(all(wz_behind_waiters, not(wz_one_lock)))]
+    #[cfg(all(wz_behind_waiters, wz_send_legs, wz_send_lock, not(wz_in_place)))]
     pub(super) fn dropped_behind(&self, behind: &mut BehindWaiters<'_>, at: usize) -> bool {
         let dropped = self.drops_behind(behind, at);
         #[cfg(feature = "link-facts")]
@@ -2764,7 +2767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let faces = again.map_or(&waited, |again| &again.faces);
             for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| faces.contains(at)) {
-                if self.passes_over(at, again, || false) {
+                if self.passes_over(at, again, false, || false) {
                     no_room.insert(at);
                 }
             }
@@ -2989,27 +2992,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
         again: Option<&Again>,
+        droppable: bool,
         keeps_chain: impl FnOnce() -> bool,
     ) -> bool {
-        self.passes_over_owing(at, again, || self.owed_first(at), keeps_chain)
+        self.passes_over_owing(at, again, droppable, || self.owed_first(at), keeps_chain)
     }
 
     /// [`Self::passes_over`], `owed_first` answering whether the session's reader owes the link
     /// what goes first (`Self::owed_first`): what a send that holds the face reads off it rather
-    /// than finds by its place again.
+    /// than finds by its place again, and `droppable` whether the message may be dropped.
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     #[inline(always)]
     pub(super) fn passes_over_owing(
         &self,
         at: usize,
         again: Option<&Again>,
+        droppable: bool,
         owed_first: impl FnOnce() -> bool,
         keeps_chain: impl FnOnce() -> bool,
     ) -> bool {
         #[cfg(wz_behind_waiters)]
         {
+            // The first pass of one that is dropped at once behind a wait read the line already, and
+            // found none there: a send that came to stand since stands behind it.
+            let judged = || droppable && again.is_none() && self.drops_at_once();
             let behind = !again.is_some_and(|again| again.last)
-                && (self.rooms.behind(at, again.map(|again| &again.line))
+                && ((self.rooms.behind(at, again.map(|again| &again.line)) && !judged())
                     || (owed_first() && !self.rooms.line_goes_first(at)))
                 && !self.reads_past_the_lines(again)
                 && !keeps_chain();
@@ -3026,7 +3034,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_behind_waiters))]
         {
-            let _ = (at, again, owed_first, keeps_chain);
+            let _ = (at, again, droppable, owed_first, keeps_chain);
             false
         }
     }
@@ -3162,7 +3170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`tests::congestion::stalled_link`, built with `tx-held-wait`).
     #[cfg(all(test, feature = "std", wz_behind_waiters, wz_held_waits))]
     pub(crate) fn passes_over_as(&self, at: usize, again: &Again, keeps_chain: bool) -> bool {
-        self.passes_over(at, Some(again), || keeps_chain)
+        self.passes_over(at, Some(again), false, || keeps_chain)
     }
 
     /// A blocking send (`Self::until_room`) whose passes find no room on the face at place `at`

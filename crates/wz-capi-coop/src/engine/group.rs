@@ -4460,12 +4460,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Whether what the group owes waits for its room (`RowCells::for_room`).
+    #[cfg(all(wz_face_places, wz_send_waits))]
     #[inline(always)]
     pub(super) fn waits_for_room(&self) -> bool {
         self.cells().waits_for_room()
     }
 
     /// The link of the program's transport the group runs over ([`JoinFacts::program_link`]).
+    #[cfg(all(wz_face_places, wz_send_waits))]
     pub(super) fn program_link(&self) -> Option<WaitOn> {
         self.facts().program_link()
     }
@@ -8042,7 +8044,8 @@ impl<
     }
 
     /// Whether the link was laid again since this was last asked: a set that waits on the group's
-    /// socket forgot the one closed, whose number the new one has.
+    /// socket holds the one closed no more, whose number the new one has, and one that waits on the
+    /// host's notices beside it holds them still.
     #[cfg(wz_owners)]
     pub(super) fn take_laid_again(&mut self) -> bool {
         core::mem::take(&mut self.laid_again)
