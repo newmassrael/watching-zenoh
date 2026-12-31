@@ -9,7 +9,8 @@
   (member_life.scxml).
 
     life    the number the JOIN gives the node's life, 0 of a node that says none
-    count   how many of its declarations it made or took back in it, as the JOIN says
+    count   how many of its declarations it made or took back in it by a word that names no
+            Interest, sent or not, as the JOIN says
     held    the number of the life the row holds, 0 of a node whose JOINs said none
     counted how many of its changes were heard, and stated by the JOINs before this one
     last    the number of the life held before that one, 0 of none

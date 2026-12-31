@@ -983,6 +983,10 @@
                     target="ToAsk">
           <assign location="asks" expr="0"/>
         </transition>
+        <!-- What an answer to a subscriber's ask left out no JOIN tells of, so the ask is for tokens. -->
+        <transition event="known.skipped"
+                    cond="owed"
+                    target="ToAsk"/>
       </state>
 
       <!-- An ask is out. -->
@@ -1145,7 +1149,7 @@
           <assign location="due" expr="Due.none"/>
         </transition>
         <transition event="tokens.heard"
-                    cond="said &amp;&amp; missing &amp;&amp; due !== Due.ask"
+                    cond="said &amp;&amp; missing"
                     target="ToAsk"/>
         <transition event="tokens.heard"
                     cond="_event.data.stand &amp;&amp; !owed &amp;&amp; due !== Due.ask"
