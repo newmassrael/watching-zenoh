@@ -54,8 +54,8 @@ use crate::sized::{sized_out, Out};
 use wz_session_core::limit_binding::Quota;
 
 pub use crate::interface_version::{
-    ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
-    ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR,
+    zext_interface_call_role_t, ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM,
+    ZEXT_INTERFACE_CALL_STEP, ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR,
 };
 
 /// What `replay_reply_shape` of the session facts says.
@@ -997,7 +997,7 @@ pub unsafe extern "C" fn zext_interface_run_in_callback(
 #[cfg(feature = "call-cause")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_interface_call(
-    role: u8,
+    role: zext_interface_call_role_t,
     body: Option<unsafe extern "C" fn(context: *mut c_void) -> ZResult>,
     context: *mut c_void,
 ) -> ZResult {

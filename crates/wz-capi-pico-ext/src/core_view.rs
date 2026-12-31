@@ -207,8 +207,8 @@ pub mod ext_interface {
     // The version these doors are built against and the roles they have the core run a call in,
     // which the core's file states for both libraries.
     pub use crate::interface_version::{
-        ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
-        ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR,
+        zext_interface_call_role_t, ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM,
+        ZEXT_INTERFACE_CALL_STEP, ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR,
     };
 
     /// What `replay_reply_shape` of the session facts says.
@@ -362,7 +362,7 @@ pub mod ext_interface {
             ) -> crate::result::ZResult;
             #[cfg(feature = "call-cause")]
             pub fn zext_interface_call(
-                role: u8,
+                role: zext_interface_call_role_t,
                 body: Option<
                     unsafe extern "C" fn(context: *mut core::ffi::c_void) -> crate::result::ZResult,
                 >,

@@ -11,9 +11,11 @@ pub const ZEXT_INTERFACE_MAJOR: u16 = 3;
 /// The minor version of this interface.
 pub const ZEXT_INTERFACE_MINOR: u16 = 0;
 
-/// Role of `zext_interface_call`: the body is a call the program made.
-pub const ZEXT_INTERFACE_CALL_PROGRAM: u8 = 0;
-/// Role of `zext_interface_call`: the body is a step of the program's call.
-pub const ZEXT_INTERFACE_CALL_STEP: u8 = 1;
-/// Role of `zext_interface_call`: the body is a call whose answer is not the program's.
-pub const ZEXT_INTERFACE_CALL_ASIDE: u8 = 2;
+/// The role of a call `zext_interface_call` runs.
+pub type zext_interface_call_role_t = u8;
+/// The body is a call the program made.
+pub const ZEXT_INTERFACE_CALL_PROGRAM: zext_interface_call_role_t = 0;
+/// The body is a step of the program's call.
+pub const ZEXT_INTERFACE_CALL_STEP: zext_interface_call_role_t = 1;
+/// The body is a call whose answer is not the program's.
+pub const ZEXT_INTERFACE_CALL_ASIDE: zext_interface_call_role_t = 2;

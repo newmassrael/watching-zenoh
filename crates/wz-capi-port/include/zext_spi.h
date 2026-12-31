@@ -74,14 +74,15 @@ extern "C" {
 #define ZEXT_INTERFACE_MAJOR 3
 #define ZEXT_INTERFACE_MINOR 0
 
-/* role of zext_interface_call, since revision
+/* The role of a call zext_interface_call runs, since revision
  * @abi-revision(apart-doors-tell-their-cause). */
+typedef uint8_t zext_interface_call_role_t;
 /* the body is a call the program made */
-#define ZEXT_INTERFACE_CALL_PROGRAM 0u
+#define ZEXT_INTERFACE_CALL_PROGRAM ((zext_interface_call_role_t)0)
 /* the body is a step of the program's call */
-#define ZEXT_INTERFACE_CALL_STEP 1u
+#define ZEXT_INTERFACE_CALL_STEP ((zext_interface_call_role_t)1)
 /* the body is a call whose answer is not the program's */
-#define ZEXT_INTERFACE_CALL_ASIDE 2u
+#define ZEXT_INTERFACE_CALL_ASIDE ((zext_interface_call_role_t)2)
 
 /* awaits of zext_after_answer_t, what zext_interface_after_answer waits for
  * of a query. The values are plain literals, which an #if reads; their type
@@ -298,8 +299,8 @@ zext_interface_run_in_callback(void (ZEXT_CALL *body)(void *context),
  * @abi-revision(apart-doors-tell-their-cause). */
 #if defined(ZEXT_FEATURE_CALL_CAUSE) && ZEXT_FEATURE_CALL_CAUSE == 1
 ZEXT_API z_result_t ZEXT_CALL
-zext_interface_call(uint8_t role, z_result_t (ZEXT_CALL *body)(void *context),
-                    void *context);
+zext_interface_call(zext_interface_call_role_t role,
+                    z_result_t (ZEXT_CALL *body)(void *context), void *context);
 #endif
 
 /* The major version, as the name of a function that answers it: a library of
@@ -561,7 +562,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_bytes_view_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_run_in_callback_t)(
     void (ZEXT_CALL *body)(void *context), void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_call_t)(
-    uint8_t role, z_result_t (ZEXT_CALL *body)(void *context), void *context);
+    zext_interface_call_role_t role,
+    z_result_t (ZEXT_CALL *body)(void *context), void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
