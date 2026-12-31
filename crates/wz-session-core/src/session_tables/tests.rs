@@ -6,16 +6,30 @@ use crate::bounded::{BoundedVec, Static};
 use crate::built_tables::{of_build, rows, Built};
 use crate::key_arena::KeySpace;
 use crate::limits::SessionLimits;
+use crate::placed::{ValuePlace, ValueWritten};
 use crate::query_mode::ConsolidationMode;
 use crate::reply_acceptance::ReplyAcceptance;
 use crate::row_callback::{CClosure, RowCall};
 use crate::session_tables::GetsOwner;
 use crate::sink::RowAccess;
 use core::cell::Cell;
+use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 use std::vec::Vec;
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// [`Self::take_get`], its get moved out of the place it was written at: for a test that keeps it.
+    fn taken_get(
+        &mut self,
+        picked: GetsPicked,
+        cursor: &mut usize,
+        ender: &mut impl EndsGets<F>,
+    ) -> Option<TakenGet<F, P>> {
+        let mut place = MaybeUninit::uninit();
+        self.take_get(picked, cursor, ender, ValuePlace::new(&mut place))
+            .map(ValueWritten::into_value)
+    }
+
     /// The next write filter at or after `cursor` whose status moved for its listeners, with the
     /// status it moved to: the filters asked one after another, as a hold that judges them does.
     fn next_matching_change(
@@ -191,7 +205,7 @@ impl RowCallbacks for Latched {
     type FilterPresence = Present;
     type GetPresence = Present;
     type Told = crate::session_tables::told::Untold;
-    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+    type GetLegs = crate::get_legs::OwedLegs<1, 4>;
     type Published<Row> = Told<Row>;
 }
 
@@ -323,6 +337,14 @@ type LatchedRow = Subscriber<Latched, Region>;
 /// The tables of the region policy, whose rows lie beside them in the region, with latched
 /// callbacks.
 type LatchedTables = SessionTables<Latched, Region>;
+
+/// The rows of a group's members a get of [`Latched`] tells apart, by the tags from 1 on, where it is
+/// asked of one group: 32 in each word its column has past the group's debt. Of two groups it tells 32
+/// each.
+#[cfg(feature = "session-multicast")]
+const ROWS_TOLD: u64 = 96;
+#[cfg(feature = "session-multicast")]
+const ROWS_TOLD_OF_TWO: u64 = 32;
 
 /// Latched tables placed every table at the build's bound.
 fn latched_tables() -> LatchedTables {
@@ -5041,7 +5063,8 @@ fn a_get_cut_short_is_handed_the_reply_that_says_why_and_no_other_is() {
             ..Ender::default()
         };
         let (mut cursor, mut said) = (0, Vec::new());
-        while let Some(taken) = tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
+        while let Some(taken) = tables.taken_get(GetsPicked::Claim(claim), &mut cursor, &mut ender)
+        {
             let rid = request_of(taken.handle);
             let reply = taken.cut_reply(rid).map(|reply| {
                 assert_eq!((reply.rid, reply.encoding), (rid, Some((2, None))));
@@ -5111,7 +5134,7 @@ fn a_get_not_every_peer_was_asked_is_handed_the_word_of_the_full_link_alone() {
             ..Ender::default()
         };
         if let Some(running) = running {
-            let beside = tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
+            let beside = tables.taken_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
             assert!(beside.is_none(), "left to the call that runs");
             // SAFETY: the row stands where the call was begun on it, and the call is ended once.
             let end = unsafe { running.finish() };
@@ -5119,7 +5142,7 @@ fn a_get_not_every_peer_was_asked_is_handed_the_word_of_the_full_link_alone() {
             claim = tables.take_left_gets().expect("the get was left");
         }
         let taken = tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut ender)
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut ender)
             .expect("the get is handed out");
         taken
             .cut_reply(request_of(get))
@@ -5388,6 +5411,21 @@ fn a_gets_gate_admits_its_key_and_every_err() {
     assert!(gated.admits(&reply("c/d", ReplyKind::Err)));
     let any = tables.pending_get(any.request()).unwrap().1;
     assert!(any.admits(&reply("c/d", ReplyKind::Put)));
+}
+
+/// The first walk of a peer's message is told from the session's own, from a token's and from the walk
+/// of a second copy. Turned red by a walk of another kind taken for one, whose key would be looked at.
+#[test]
+fn a_walk_says_whether_it_is_a_peers_first_copy() {
+    assert!(PinnedFanOut::new("a", None).is_a_peers_first_copy());
+    assert!(!PinnedFanOut::local("a").is_a_peers_first_copy());
+    assert!(!PinnedFanOut::token("a", false).is_a_peers_first_copy());
+    #[cfg(feature = "group-link-once")]
+    {
+        let mut second = PinnedFanOut::new("a", None);
+        second.told_through(Some(crate::link_restriction::FaceLink::default()));
+        assert!(!second.is_a_peers_first_copy());
+    }
 }
 
 /// A get's request id is its handle's: one look finds it, and a row held again is named by another
@@ -6103,7 +6141,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     let mut ender = Ender::default();
     let mut retired = Vec::new();
     let mut cursor = 0;
-    while let Some(get) = tables.take_get(
+    while let Some(get) = tables.taken_get(
         GetsPicked::Owner(GetsOwner::of_filter(7)),
         &mut cursor,
         &mut ender,
@@ -6135,13 +6173,13 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     );
     let mut cursor = 0;
     let one = tables
-        .take_get(GetsPicked::One(other), &mut cursor, &mut Ender::default())
+        .taken_get(GetsPicked::One(other), &mut cursor, &mut Ender::default())
         .expect("a cancel of one get takes it with no walk");
     assert_eq!(one.handle, other);
     assert!(!one.more, "and finds no other");
     assert!(
         tables
-            .take_get(GetsPicked::One(other), &mut cursor, &mut Ender::default())
+            .taken_get(GetsPicked::One(other), &mut cursor, &mut Ender::default())
             .is_none(),
         "nor takes it again"
     );
@@ -6160,7 +6198,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
         .unwrap();
     let call = held.begin_reply(get.handle).unwrap();
     let retired = held
-        .take_get(GetsPicked::Each, &mut 0, &mut Ender::default())
+        .taken_get(GetsPicked::Each, &mut 0, &mut Ender::default())
         .expect("a get a call of which runs is retired, not refused");
     assert_eq!(retired.handle, get.handle);
     assert!(retired.callback.is_none(), "a call runs");
@@ -6470,7 +6508,7 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
     let mut ender = Ender::default();
     let mut cursor = 0;
     let mut taken = Vec::new();
-    while let Some(get) = tables.take_get(picked, &mut cursor, &mut ender) {
+    while let Some(get) = tables.taken_get(picked, &mut cursor, &mut ender) {
         assert!(
             get.callback.is_some(),
             "no call of it runs, so its callback is in hand"
@@ -6919,7 +6957,7 @@ fn a_loss_is_told_by_the_gets_left_out_of_that_link_alone() {
     tables.links_have_room(&[FIRST]);
     let claim = tables.take_ended_gets().expect("each ended");
     let (mut ender, mut cursor, mut ended) = (Ender::default(), 0, Vec::new());
-    while let Some(get) = tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
+    while let Some(get) = tables.taken_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
         ended.push(get.handle);
     }
     let short = |get| {
@@ -7000,7 +7038,7 @@ fn a_loss_is_told_by_the_legs_a_get_ends_with() {
 
         let claim = tables.take_ended_gets().expect("it ended");
         let mut ender = Ender::default();
-        let taken = (tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender))
+        let taken = (tables.taken_get(GetsPicked::Claim(claim), &mut 0, &mut ender))
             .expect("the one that ended");
         assert_eq!(taken.handle, get);
         let (asked, unasked, short) = match goes {
@@ -7021,6 +7059,28 @@ fn a_loss_is_told_by_the_legs_a_get_ends_with() {
     }
 }
 
+/// A get is taken where its taker lent the place, and nothing is written there where none is left to
+/// take. Turned red by a take that makes the get elsewhere and moves it (`SessionTables::take_get`).
+#[test]
+fn a_get_is_taken_at_the_place_its_taker_lent() {
+    let mut tables = keys_open(of_build::<Calls>());
+    let get = begin_owned(&mut tables, 7);
+    let mut ender = Ender::default();
+    let (mut cursor, mut place) = (0, MaybeUninit::uninit());
+    let lent = NonNull::from(&mut place).cast();
+    let into = ValuePlace::new(&mut place);
+    let mut taken = (tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into))
+        .expect("the one that stands");
+    assert_eq!((taken.lies_at(), taken.handle), (lent, get));
+    assert_eq!(taken.end, GetFate::Closed);
+    assert!(!taken.more, "no other stands");
+    assert!(taken.callback.take().is_some(), "no call of it runs");
+    drop(taken);
+    let into = ValuePlace::new(&mut place);
+    let none = tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into);
+    assert!(none.is_none(), "taken once");
+}
+
 /// A link that had no room for a get's request keeps no narrow id back at the end of that get, as no
 /// Final of it is to come, and one that took it before it filled up keeps it as any other does. Turned red
 /// by the leg of a link never asked counted (`SessionTables::retire_entry`), or by one that was asked
@@ -7039,7 +7099,7 @@ fn a_loss_is_told_by_no_narrow_id_of_a_link_never_asked() {
         assert!(tables.time_out_get(get.handle));
         let claim = tables.take_ended_gets().expect("it ended");
         let mut ender = Ender::default();
-        let taken = tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
+        let taken = tables.taken_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
         assert!(taken.is_some());
         let short = ShortOf::TIMED_OUT.with(ShortOf::UNASKED);
         assert_eq!(ender.short, [short], "a link it was not asked of");
@@ -7134,7 +7194,7 @@ fn a_reply_beside_a_running_call_waits_for_its_end() {
     let claim = tables.take_ended_gets().expect("the get ended");
     assert!(
         tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
             .is_none(),
         "its replies are handed before its end"
     );
@@ -7158,7 +7218,7 @@ fn a_reply_beside_a_running_call_waits_for_its_end() {
     assert_eq!(keys, ["k/1", "k/2", "k/3"]);
     let left = tables.take_left_gets().expect("its end was left");
     let taken = tables
-        .take_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
+        .taken_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
         .expect("nothing is before its end now");
     assert!(taken.callback.is_some());
     assert_eq!(taken.end, GetFate::TimedOut);
@@ -7272,7 +7332,7 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
         assert_eq!(waited, crate::reply_hold::HELD_ROWS, "those that had room");
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
             .expect("no call of it runs");
         taken
             .cut_reply(request_of(get))
@@ -7414,7 +7474,7 @@ fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
         tables.lose_reply(named, GetKind::Query, ASKED_AT, None);
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
             .expect("no call of it runs");
         taken
             .cut_reply(request_of(get))
@@ -7464,7 +7524,7 @@ fn each_get_a_face_owes_is_told_of_messages_it_lost() {
         tables.miss_replies(at, None, 0);
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
             .expect("no call of it runs");
         taken
             .cut_reply(request_of(get))
@@ -7480,7 +7540,7 @@ fn each_get_a_face_owes_is_told_of_messages_it_lost() {
 /// told apart is taken to owe while its group does, and the members of a group asked in another get's
 /// row owe that one. Turned red by a member's Final or its coming that marks no row
 /// (`SessionTables::end_member`, `SessionTables::owe_members`), by a mark of one member read as
-/// another's, or by one past the row's bits read as one of them (`MembersOver::at`).
+/// another's, or by one past the bits read as one of them (`get_legs::member_bit`).
 #[cfg(all(feature = "storage-profile", feature = "session-multicast"))]
 #[test]
 fn a_members_loss_cuts_the_gets_it_owes_alone() {
@@ -7488,7 +7548,7 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
     const ENDS: u64 = 1;
     const OWES: u64 = 2;
     const COMES: u64 = 3;
-    const FAR: u64 = 8 * crate::session_tables::get_row::MEMBERS_OVER_BYTES as u64 + 1;
+    const FAR: u64 = ROWS_TOLD + 1;
     let mut told = Vec::new();
     for loses in [ENDS, COMES, OWES, FAR] {
         let mut tables = keys_open(latched_tables());
@@ -7523,16 +7583,16 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
 }
 
 /// What a member of a group answered a column is told apart from what the others owe it: whole at its own
-/// Final, while its group owes for one that says nothing. A member past those a row tells apart, and one
-/// of a second group, is heard as its whole group is. Turned red by a group read as one answerer
-/// (`GetRow::owes_from`).
+/// Final, while its group owes for one that says nothing, in a second group a get asks as in the first.
+/// A member past those the get tells apart is heard as its whole group is. Turned red by a group read as
+/// one answerer (`GetRow::owes_from`), or by the members of the first group alone told apart.
 #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
 #[test]
 fn a_groups_member_is_heard_apart_from_the_others() {
     /// The rows of the group's members are counted from one.
     const HEARD: u64 = 1;
     const SILENT: u64 = 2;
-    const FAR: u64 = 8 * crate::session_tables::get_row::MEMBERS_OVER_BYTES as u64 + 1;
+    const FAR: u64 = ROWS_TOLD_OF_TWO + 1;
     const SECOND_GROUP: usize = ASKED_AT + 1;
     let place = 7u32;
     let column = GetsOwner::of_column(&place, 100);
@@ -7563,7 +7623,10 @@ fn a_groups_member_is_heard_apart_from_the_others() {
         heard(&mut tables, ASKED_AT),
         [FaceHeard::Whole, FaceHeard::InPart, FaceHeard::InPart]
     );
-    assert_eq!(heard(&mut tables, SECOND_GROUP), [FaceHeard::InPart; 3]);
+    assert_eq!(
+        heard(&mut tables, SECOND_GROUP),
+        [FaceHeard::Whole, FaceHeard::InPart, FaceHeard::InPart]
+    );
     assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
     assert_eq!(
         heard(&mut tables, ASKED_AT),
@@ -7678,14 +7741,14 @@ fn a_node_that_goes_on_at_another_address_owes_its_final_there() {
     assert_eq!(ended, Some(GetFate::Lost), "and nowhere now");
 }
 
-/// A member of a second group a get asks, or of a row past those the get tells apart, may owe it while
-/// it stands, and no longer: once none of its group stands the get ends. A link that owes the get is no
-/// group's, and is waited for. Turned red by a member untold apart taken as one that said its Final.
+/// A member of a row past those the get tells apart may owe it while it stands, and no longer: once none
+/// of its group stands the get ends. A link that owes the get is no group's, and is waited for. Turned
+/// red by a member untold apart taken as one that said its Final.
 #[cfg(feature = "session-multicast")]
 #[test]
 fn a_member_told_apart_from_none_owes_while_it_stands() {
     const NEAR: u64 = 1;
-    const FAR: u64 = 8 * crate::session_tables::get_row::MEMBERS_OVER_BYTES as u64 + 1;
+    const FAR: u64 = ROWS_TOLD_OF_TWO + 1;
     const SECOND_GROUP: usize = ASKED_AT + 1;
     const LINK: usize = ASKED_AT + 2;
     let mut tables = keys_open(latched_tables());
@@ -7710,19 +7773,82 @@ fn a_member_told_apart_from_none_owes_while_it_stands() {
     assert_eq!(tables.answer_leg(get, LINK), Some(LegEnded::Over));
 }
 
+/// The one member that said no Final leaves its group, and the one that said its own stays: the get ends,
+/// cut short, at whichever rows of those told apart they stood, and whichever of the groups the get asked
+/// they are of. The CONTROL is the get before it leaves: owed still. Turned red by a member of a later
+/// row, or of a second group, that said its Final and is taken as one that may owe while it stands.
+#[cfg(feature = "session-multicast")]
+#[test]
+fn a_member_that_leaves_ends_a_get_from_any_row_and_any_group() {
+    const SECOND_GROUP: usize = ASKED_AT + 1;
+    for (groups, stays, leaves) in [
+        (&[ASKED_AT][..], 2, 1),
+        (&[ASKED_AT], 25, 26),
+        (&[ASKED_AT], 33, 32),
+        (&[ASKED_AT], ROWS_TOLD, 65),
+        (&[ASKED_AT, SECOND_GROUP], 2, 1),
+        (&[ASKED_AT, SECOND_GROUP], ROWS_TOLD_OF_TWO, 25),
+    ] {
+        let mut tables = keys_open(latched_tables());
+        let get = asked_of_members(&mut tables, GetKind::Query, ASKED_AT, &[stays, leaves]);
+        for at in &groups[1..] {
+            assert!(tables.owe_members(get, *at, 2, [stays, leaves].into_iter()));
+        }
+        let fate = |tables: &LatchedTables| {
+            let row = tables.kept_pending_get(get);
+            row.expect("ended or not, not taken yet").fate()
+        };
+        for at in groups {
+            tables.end_member(get, *at, stays);
+            assert_eq!(tables.answer_leg(get, *at), Some(LegEnded::Owed));
+        }
+        for at in groups {
+            tables.end_left(*at, |over| owing(&[(1, &[stays]), (2, &[leaves])], over));
+            let said = "CONTROL: it stands and owes";
+            assert_eq!(fate(&tables), GetFate::Standing, "{said}: {leaves}");
+            tables.member_left(*at, leaves);
+            tables.end_left(*at, |over| owing(&[(1, &[stays])], over));
+        }
+        assert_eq!(fate(&tables), GetFate::Lost, "{groups:?}: {leaves} left");
+    }
+}
+
+/// A Final of a member that owes the get none, one it said before or of a member that came after the get
+/// was asked, is told apart from one that ends a leg; one of a member told apart from no other, and one
+/// of a get the tables do not hold, is not. Turned red by a second Final of one member that ends the leg
+/// of another (`SessionTables::end_member`).
+#[cfg(feature = "session-multicast")]
+#[test]
+fn a_final_of_a_member_that_owes_none_is_told_apart() {
+    const SAYS: u64 = 1;
+    const SILENT: u64 = 2;
+    const COMES: u64 = 3;
+    const FAR: u64 = ROWS_TOLD + 1;
+    let mut tables = keys_open(latched_tables());
+    let asked = [SAYS, SILENT, FAR];
+    let get = asked_of_members(&mut tables, GetKind::Query, ASKED_AT, &asked);
+    let owed = [SAYS, SAYS, COMES, FAR, FAR].map(|said| tables.end_member(get, ASKED_AT, said));
+    assert_eq!(owed, [true, false, false, true, true]);
+    let mut without = keys_open(latched_tables());
+    assert!(without.end_member(get, ASKED_AT, SAYS));
+}
+
 /// A member of a list of its own, beside whose tag a mark stands, is noted by its row as any is: what
 /// is lost of it once it said its Final is none of the get's. Turned red by the mark read as part of
-/// the row (`MembersOver::at`).
+/// the row (`get_legs::member_bit`).
 #[cfg(all(feature = "session-multicast", feature = "group-key-form"))]
 #[test]
 fn a_member_of_another_list_owes_no_more_past_its_final() {
-    use crate::session_tables::get_row::MembersOver;
+    use crate::get_legs::LegColumn;
     use crate::wire_id::HOLDS_NO_LIST;
     for said in [2, 2 | HOLDS_NO_LIST] {
-        let mut over = MembersOver::NONE;
-        over.note(said);
-        let noted = [1, 2, 3, 2 | HOLDS_NO_LIST].map(|member| over.has(member));
-        assert_eq!(noted, [false, true, false, true], "{said:#x}");
+        let mut tables = keys_open(latched_tables());
+        let get = asked_of_members(&mut tables, GetKind::Query, ASKED_AT, &[1, 2, 3]);
+        tables.end_member(get, ASKED_AT, said);
+        let row = tables.kept_pending_get(get).expect("the get stands");
+        let owes =
+            [1, 2, 3, 2 | HOLDS_NO_LIST].map(|member| row.owed().member_owes(ASKED_AT, member));
+        assert_eq!(owes, [true, false, true, false].map(Some), "{said:#x}");
     }
 }
 
@@ -7775,7 +7901,7 @@ fn a_claims_take_leaves_a_get_to_the_call_of_it_that_runs() {
         .expect("a call begun on the get's row");
     assert!(
         tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
             .is_none(),
         "a call runs, so the get is left to it"
     );
@@ -7783,7 +7909,7 @@ fn a_claims_take_leaves_a_get_to_the_call_of_it_that_runs() {
     let beside = tables.take_left_gets().expect("the get was left");
     assert!(
         tables
-            .take_get(GetsPicked::Claim(beside), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(beside), &mut 0, &mut Ender::default())
             .is_none(),
         "and left again to a taker that comes while the call runs"
     );
@@ -7792,7 +7918,7 @@ fn a_claims_take_leaves_a_get_to_the_call_of_it_that_runs() {
     assert_eq!(end, crate::row_callback::Finish::Again, "owed its end");
     let left = tables.take_left_gets().expect("the get was left");
     let taken = tables
-        .take_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
+        .taken_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
         .expect("no call of it runs");
     assert!(taken.callback.is_some(), "its callback in hand");
     assert!(
@@ -7876,9 +8002,9 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
                 ASKED_AT,
                 &reply("c/d", ReplyKind::Put)
             ),
-            ReplyAdmitted::Dropped
+            ReplyAdmitted::Refused
         ),
-        "a reply off the gate's key is not the get's"
+        "a reply off the gate's key is the get's to refuse"
     );
     match tables.admit_reply(
         latest.handle,
@@ -16510,7 +16636,7 @@ fn a_claim_of_one_get_is_taken_by_its_name() {
         .collect();
     let take = |tables: &mut Tables, claim, cursor: &mut usize| {
         tables
-            .take_get(GetsPicked::Claim(claim), cursor, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), cursor, &mut Ender::default())
             .map(|taken| (taken.handle, taken.end, taken.more))
     };
     assert!(tables.time_out_get(gets[2]));

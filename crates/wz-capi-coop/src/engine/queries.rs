@@ -317,6 +317,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             },
             |held, query, calls| self.pin_query(held, query, calls),
+            |_| {},
         );
     }
 

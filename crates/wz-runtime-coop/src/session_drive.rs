@@ -1376,6 +1376,15 @@ pub trait LinkWaits: Send + Sync {
         true
     }
 
+    /// Whether a sleep that names the room of `on` among what it waits for, beside this stack's bell
+    /// ([`Self::bell`]) where threads send, lasts until that room comes, so its caller bounds it at its
+    /// own due and not at a look: `false` for a stack whose wait ends before it whatever the link
+    /// takes, and where the sleep would take from another wait what that one is woken by. The
+    /// provided form is that of a stack whose every wait for room does ([`Self::waits_for_room`]).
+    fn parks_for_room(&self, on: WaitOn) -> bool {
+        self.waits_for_room(on)
+    }
+
     /// A wake of this stack's, made once for a session at its open: a handle a wait over the
     /// session's links names beside them ([`WaitOn::Wake`]), and the waker any thread makes it
     /// ready with. `None` for a stack that has none, whose waits a wake beside them bounds at a

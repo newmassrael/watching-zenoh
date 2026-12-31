@@ -129,6 +129,7 @@ use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};
 use crate::slot_map::{ChainCounts, ChainLinks, ChainSlots, Side};
+use crate::thin_call::Accept;
 use crate::wire_id::{entity_member, entity_sender, sender_entity_id};
 
 /// The most rows past its run a keyed table walks, in a build that hangs the rows of a larger one in a
@@ -508,12 +509,14 @@ impl RawRows {
         id: u64,
         change: impl FnOnce(u16) -> (u16, u16),
     ) -> u16 {
-        let Some(member) = entity_member(id) else {
-            return change(0).0;
-        };
+        let member = entity_member(id);
         // SAFETY: the caller's.
-        let held = unsafe { Self::hung_of(links, first, member) };
+        let held = member.map_or(0, |member| unsafe { Self::hung_of(links, first, member) });
+        // Called in one place, so its body is written where it is called.
         let (first, held) = change(held);
+        let Some(member) = member else {
+            return first;
+        };
         // SAFETY: the caller's.
         if let [Some(least), Some(next)] = unsafe { Self::two_least(links, first, member) } {
             let [low, high] = held.to_le_bytes();
@@ -684,11 +687,11 @@ impl RawRows {
     fn find(
         &self,
         space: RawSpace,
-        which: &mut dyn FnMut(NonNull<u8>) -> bool,
+        mut which: Accept<'_, NonNull<u8>>,
     ) -> Option<(Place, NonNull<u8>)> {
         let mut walk = RawWalk::over(self, space);
         while let Some((place, row)) = walk.step() {
-            if which(row) {
+            if which.call(&row) {
                 return Some((place, row));
             }
         }
@@ -898,7 +901,7 @@ impl RawRows {
         space: RawSpace,
         shape: &RowShape,
         (mut from, end): (u64, u64),
-        which: &mut dyn FnMut(NonNull<u8>) -> bool,
+        mut which: Accept<'_, NonNull<u8>>,
     ) -> Option<NonNull<u8>> {
         debug_assert!(shape.keyed, "an id is read off a keyed row alone");
         let (links, first) = (space.0?.links(), self.first_row()?);
@@ -931,7 +934,7 @@ impl RawRows {
                 return None;
             }
             let row = links.row(at);
-            if which(row) {
+            if which.call(&row) {
                 return Some(row);
             }
             from = id.checked_add(1)?;
@@ -974,7 +977,7 @@ impl RawRows {
         slot: PeerSlot,
         shape: &RowShape,
         ids: (u64, u64),
-        which: &mut dyn FnMut(NonNull<u8>) -> bool,
+        which: Accept<'_, NonNull<u8>>,
     ) -> Option<NonNull<u8>> {
         if self.is_empty() {
             return None;
@@ -1353,11 +1356,11 @@ impl RawRows {
         space: RawSpace,
         shape: &RowShape,
         drop: Option<DropRow>,
-        keep: &mut dyn FnMut(NonNull<u8>) -> bool,
+        mut keep: Accept<'_, NonNull<u8>>,
     ) {
         let mut walk = RawWalk::over(self, space);
         while let Some((place, row)) = walk.step() {
-            if !keep(row) {
+            if !keep.call(&row) {
                 // SAFETY: the place is one of this walk, its row holding an item.
                 unsafe { self.detach(space, place, None, drop) };
                 // The row after it follows the one before it now, or is the first.
@@ -1891,7 +1894,7 @@ impl<V, const N: usize> PooledRows<Keyed<V>, N> {
         keys: &crate::key_arena::LentKeys,
         slot: PeerSlot,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        mut which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &'a V)> {
         // SAFETY: the caller's contract; the shape is a keyed kind's.
         let row = unsafe {
@@ -1900,7 +1903,7 @@ impl<V, const N: usize> PooledRows<Keyed<V>, N> {
                 slot,
                 <Keyed<V> as RowKind>::SHAPE,
                 ids.into_inner(),
-                &mut |row| which(<Keyed<V> as RowKind>::get(row).1),
+                Accept::new(&mut |row: &NonNull<u8>| which(<Keyed<V> as RowKind>::get(*row).1)),
             )
         }?;
         // SAFETY: as `get_lent_id`'s.
@@ -2097,10 +2100,10 @@ impl<T, const N: usize> LentRows<'_, Seq<T>, N> {
     pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut keep: F) {
         // Made outside the block below, whose unsafe context a closure would inherit: the read of
         // a row states its own contract.
-        let mut keep_row = |row: NonNull<u8>| {
+        let mut keep_row = |row: &NonNull<u8>| {
             // SAFETY: the core hands each row the table holds once, holding its value, which
             // nothing else reaches during the call.
-            keep(unsafe { <Seq<T> as RowKind>::get(row) })
+            keep(unsafe { <Seq<T> as RowKind>::get(*row) })
         };
         // SAFETY: the space is the table's (`PooledRows::lend`'s contract).
         unsafe {
@@ -2108,7 +2111,7 @@ impl<T, const N: usize> LentRows<'_, Seq<T>, N> {
                 self.space,
                 <Seq<T> as RowKind>::SHAPE,
                 <Seq<T> as RowKind>::DROP,
-                &mut keep_row,
+                Accept::new(&mut keep_row),
             );
         }
     }
@@ -2116,10 +2119,11 @@ impl<T, const N: usize> LentRows<'_, Seq<T>, N> {
     /// Take the first value `which` accepts out of the table, its row given back.
     #[inline]
     pub fn remove_first<F: FnMut(&T) -> bool>(&mut self, mut which: F) -> Option<T> {
-        let (place, row) = self.raw.find(self.space, &mut |row: NonNull<u8>| {
+        let mut takes = |row: &NonNull<u8>| {
             // SAFETY: as `retain`'s.
-            which(unsafe { <Seq<T> as RowKind>::get(row) })
-        })?;
+            which(unsafe { <Seq<T> as RowKind>::get(*row) })
+        };
+        let (place, row) = self.raw.find(self.space, Accept::new(&mut takes))?;
         // SAFETY: the place and its row were found by a walk over this table.
         Some(unsafe { self.take_at(place, row) })
     }
@@ -2145,7 +2149,7 @@ impl<V, const N: usize> LentRows<'_, Keyed<V>, N> {
     pub fn least_id(
         &self,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &V)> {
         let read = LentRowsRef::<'_, Keyed<V>, N> {
             raw: self.raw,
@@ -2274,7 +2278,7 @@ impl<'a, V, const N: usize> LentRowsRef<'a, Keyed<V>, N> {
     pub fn least_id(
         &self,
         ids: RangeInclusive<u64>,
-        which: &mut dyn FnMut(&V) -> bool,
+        mut which: impl FnMut(&V) -> bool,
     ) -> Option<(u64, &'a V)> {
         // SAFETY: the space is the table's (`PooledRows::lend_ref`'s contract), the shape a keyed
         // kind's, and each row handed is one the table holds, holding an item.
@@ -2283,7 +2287,7 @@ impl<'a, V, const N: usize> LentRowsRef<'a, Keyed<V>, N> {
                 self.space,
                 <Keyed<V> as RowKind>::SHAPE,
                 ids.into_inner(),
-                &mut |row| which(<Keyed<V> as RowKind>::get(row).1),
+                Accept::new(&mut |row: &NonNull<u8>| which(<Keyed<V> as RowKind>::get(*row).1)),
             )
         }?;
         // SAFETY: as `get_id`'s.
@@ -3711,9 +3715,8 @@ mod tests {
                 let shape = <Keyed<u32> as RowKind>::SHAPE;
                 // SAFETY: the space is the table's, whose rows start with their id and need no drop.
                 unsafe {
-                    table.raw.retain(table.space, shape, None, &mut |row| {
-                        row.cast::<u64>().read() != 12
-                    });
+                    let mut keep = |row: &NonNull<u8>| row.cast::<u64>().read() != 12;
+                    (table.raw).retain(table.space, shape, None, Accept::new(&mut keep));
                 }
             }
             assert_eq!(runs_of(&table), [0, 1, 1]);
@@ -3784,14 +3787,18 @@ mod tests {
             }
             assert_eq!(run_of(&table), 3, "CONTROL: a run and two rows past it");
             let mut handed = Vec::new();
-            let mut keep = |row: NonNull<u8>| {
+            let mut keep = |row: &NonNull<u8>| {
                 // SAFETY: a row handed to a retain holds an item, which starts with its id.
                 handed.push(unsafe { row.cast::<u64>().read() });
                 (kept >> (handed.len() - 1)) & 1 != 0
             };
             let shape = <Keyed<u32> as RowKind>::SHAPE;
             // SAFETY: the space is the table's, whose items need no drop.
-            unsafe { table.raw.retain(table.space, shape, None, &mut keep) };
+            unsafe {
+                table
+                    .raw
+                    .retain(table.space, shape, None, Accept::new(&mut keep))
+            };
             assert_eq!(handed, IDS, "{kept:#b}");
             let model: Vec<u64> = (0..IDS.len())
                 .filter(|at| (kept >> at) & 1 != 0)
@@ -4041,11 +4048,11 @@ mod tests {
                             table.space,
                             <Keyed<u32> as RowKind>::SHAPE,
                             <Keyed<u32> as RowKind>::DROP,
-                            &mut |row| {
+                            Accept::new(&mut |row: &NonNull<u8>| {
                                 let id = row.cast::<u64>().read();
                                 seen.push(id);
-                                id % u64::from(by) != 0
-                            },
+                                !id.is_multiple_of(u64::from(by))
+                            }),
                         );
                     }
                     seen.sort_unstable();
@@ -4079,9 +4086,8 @@ mod tests {
                 let from = u64::from(draw(40)) << (4 * draw(3));
                 let end = from.saturating_add(u64::from(draw(600)));
                 for takes in [1, 3] {
-                    let mut which = |value: &u32| value.is_multiple_of(takes);
                     assert_eq!(
-                        table.least_id(from..=end, &mut which),
+                        table.least_id(from..=end, |value| value.is_multiple_of(takes)),
                         model
                             .range(from..=end)
                             .find(|(_, value)| value.is_multiple_of(takes))
@@ -4195,7 +4201,7 @@ mod tests {
                     table.space,
                     <Keyed<(u64, Rc<()>)> as RowKind>::SHAPE,
                     <Keyed<(u64, Rc<()>)> as RowKind>::DROP,
-                    &mut |row| row.cast::<u64>().read() % 8 != keep,
+                    Accept::new(&mut |row: &NonNull<u8>| row.cast::<u64>().read() % 8 != keep),
                 );
             }
             assert_eq!(Rc::strong_count(&item), 1 + table.len());
@@ -4352,7 +4358,7 @@ mod tests {
         let (steps, taken) = crate::slot_map::finds::of(|| {
             let mut taken = Vec::new();
             let mut from = id(2, 0);
-            while let Some((at, _)) = table.least_id(from..=id(3, 0) - 1, &mut |_| true) {
+            while let Some((at, _)) = table.least_id(from..=id(3, 0) - 1, |_| true) {
                 taken.push(at);
                 assert!(table.remove_id(at).is_some());
                 from = at + 1;
@@ -4389,14 +4395,14 @@ mod tests {
                 let (way, _) =
                     crate::slot_map::finds::of(|| RawRows::way(links, first, last, EVERY_BIT));
                 let (reads, found) = crate::slot_map::finds::of(|| {
-                    let found = table.least_id(last + 1..=u64::MAX, &mut |_| true);
+                    let found = table.least_id(last + 1..=u64::MAX, |_| true);
                     found.map(|(id, _)| id)
                 });
                 assert_eq!(found, Some(nth * apart));
                 assert_eq!(reads, way + 1, "the row {nth}, {apart} apart");
                 last = nth * apart;
             }
-            assert_eq!(table.least_id(last + 1..=u64::MAX, &mut |_| true), None);
+            assert_eq!(table.least_id(last + 1..=u64::MAX, |_| true), None);
             table.clear();
         }
     }
@@ -4420,7 +4426,7 @@ mod tests {
             assert_eq!(RawRows::hung(pool.pool.links(), first), hung, "CONTROL");
             let asked = |from: u64, end: u64, takes: u64| {
                 let mut asked = Vec::new();
-                let found = table.least_id(from..=end, &mut |value| {
+                let found = table.least_id(from..=end, |value| {
                     asked.push(*value);
                     *value == takes
                 });
@@ -4476,9 +4482,9 @@ mod tests {
                     let by = u64::from(2 + draw(3));
                     // SAFETY: the space is the table's, and its kind's items need no drop.
                     unsafe {
-                        table.raw.retain(table.space, shape, None, &mut |row| {
-                            row.cast::<u64>().read() % by != 0
-                        });
+                        let mut keep =
+                            |row: &NonNull<u8>| !row.cast::<u64>().read().is_multiple_of(by);
+                        (table.raw).retain(table.space, shape, None, Accept::new(&mut keep));
                     }
                     model.retain(|id| id % by != 0);
                 }

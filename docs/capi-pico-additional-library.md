@@ -61,7 +61,9 @@ again, by path, with the same cfgs, and gives them what they name:
 
 - `crate::result`: the core's `result.rs`, constants only;
 - `crate::ffi`: the core's `ffi/boundary.rs`, the panic guard and the thread-crossing pointer,
-  which hold no state and which each library compiles for itself;
+  which hold no state and which each library compiles for itself; with `call-cause`, the guard of an
+  export and the calls a door makes of the core go through `zext_interface_call`, since the record
+  of why a call failed is the core's (`crates/wz-capi-pico-ext/src/ffi/told.rs`; section 3, 5);
 - `crate::door_reads` and `crate::e2e_verdict`: the runtime's rows and the program's time base
   held as a clock, each read through the extension interface, and a judge's verdict as C reads it
   with its writer, which hold no state either and which each library compiles for itself;
@@ -69,7 +71,7 @@ again, by path, with the same cfgs, and gives them what they name:
   name it, declared as a C program declares it from the headers and imported from the core library.
 
 The features of the doors' library are the doors' own and the arm of the C types they read
-(`unstable-api`, `local-queryable`, `query`, `event-ring`, `multi-thread`), each the core's
+(`unstable-api`, `local-queryable`, `query`, `event-ring`, `multi-thread`, `call-cause`), each the core's
 feature of that name; both libraries are built from one list. On Windows the imports name the core's
 DLL (`raw-dylib`); elsewhere `WZ_CAPI_PICO_CORE_DIR` names the directory of the core the doors'
 library is linked to, which it then records as a library it needs.
@@ -114,6 +116,11 @@ state, allocator and runtime.
    version, and a function added in a later minor version is an import the loader resolves by name
    too. At run time `zext_additional_interface` answers the version the doors were built against
    and whether the core answers one they run on.
+5. **A call is counted once, by the core.** The record of why a thread's last call failed
+   (`zext_call_get_cause`, with `call-cause`) is the core's. A door built apart has the core run its
+   body as the program's call, and each core function it calls as a step of that call or aside from
+   it (`zext_interface_call`), so a refusal inside a door is told as in the one library: of the
+   door's call where the door answers its code, and of no call otherwise.
 
 ## 4. How the two forms are held to one behaviour
 
@@ -121,12 +128,15 @@ state, allocator and runtime.
   `core_view.rs` into the core's tests and holds each declaration to the core's own: the size,
   alignment and field offsets of each type, the value of each constant, and the signature of each
   imported function, type for type. A declaration that drifts fails the core's build.
+- **A door's calls are counted alike.** The same tests run the doors' boundary helpers
+  (`wz-capi-pico-ext/src/ffi/told.rs`) over the core and hold them to the one rule the core's own are
+  held to.
 - **The doors keep to the interface.** `layer_direction_gate.py`, as above; a door that named a
   core item the view does not declare would not compile in the doors' library.
 - **The wire is the same.** `crates/wz-integration-tests/tests/it/files/pico_additional_split_wire.rs`
   compiles one scenario (`crates/wz-capi-pico/tests/c/additional_split_scenario.c`: the interface
-  version, an end-to-end sender and receiver, a replay cache served to a subscriber that comes
-  later, a refusal string dropped across the boundary) against each form, runs it through a
+  version, why a refused call failed, an end-to-end sender and receiver, a replay cache served to
+  a subscriber that comes later, a refusal string dropped across the boundary) against each form, runs it through a
   recording relay between its two sessions, and compares the network messages each side sent. The
   scenario's zenoh ids are fixed, so the ids and the sequence numbers derived from them are the same
   in every run; the messages are compared as a multiset per side and channel, since which of two
@@ -163,7 +173,7 @@ No door called either. Both left with `std`.
 
 ### What `std` gave the doors: nothing they name
 
-The files the crate root compiles (the doors, `result.rs`, `ffi/boundary.rs`, `sized*.rs`,
+The files the crate root compiles (the doors, `result.rs`, `ffi.rs`, `ffi/told.rs`, `ffi/boundary.rs`, `sized*.rs`,
 `option_defaults.rs`, `core_view.rs`) name no `std` path outside their tests: the doors are
 written over `alloc`, `wz-host-sync` and the stateless libraries, as the core is. The crates of
 the library's graph have no `std` feature on either. So `wz-capi-pico-ext` has no `std` feature,

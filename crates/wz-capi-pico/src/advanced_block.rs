@@ -36,8 +36,8 @@ use wz_ext_pubsub::advanced_cache::{Answer, Owes};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheIn, Overflow};
 use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
-    heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SamplePayload,
-    SampleStamps, Sequencing,
+    heartbeat_due, publish_sample, AdvancedPutOptions, BeaconTold, NumberOrder, OnePut,
+    SamplePayload, SampleStamps, Sequencing,
 };
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
@@ -237,9 +237,8 @@ struct Beacon {
     /// The session's engine, reached as everything in the place reaches it: uncounted.
     engine: crate::session::EngineUnder,
     publisher: WriteFilter,
-    sporadic: bool,
-    /// The counter's value when the last beacon was sent; 0 before any.
-    sent: AtomicU32,
+    /// What its links were told, and which of the two heartbeats it is.
+    told: BeaconTold,
 }
 
 impl Drop for Beacon {
@@ -255,12 +254,7 @@ impl AdvPubKept {
             return false;
         };
         let next = self.next.load(Ordering::Relaxed);
-        let Some(payload) = heartbeat_due(
-            AdvancedContract::ZenohPico,
-            beacon.sporadic,
-            next,
-            beacon.sent.load(Ordering::Relaxed),
-        ) else {
+        let Some(payload) = heartbeat_due(AdvancedContract::ZenohPico, &beacon.told, next) else {
             return false;
         };
         // Sent under a hold of the session taken for the send, as every send of a closure is:
@@ -270,9 +264,10 @@ impl AdvPubKept {
             return false;
         };
         let mut options = beacon_options();
-        // A failed send is not the job's end: the next run sends again.
-        let _ = beacon.publisher.publish(&engine, &payload, &mut options);
-        beacon.sent.store(next, Ordering::Relaxed);
+        // A failed send is not the job's end: the next run sends again, a sporadic beacon too, which a
+        // link that had no room was not told.
+        let sent = beacon.publisher.publish(&engine, &payload, &mut options);
+        beacon.told.told(next, sent == Z_OK);
         true
     }
 }
@@ -1160,8 +1155,7 @@ impl Block {
             (*kept).beacon = Some(Beacon {
                 engine: crate::session::under(session.engine()),
                 publisher: beacon,
-                sporadic,
-                sent: AtomicU32::new(0),
+                told: BeaconTold::new(sporadic),
             });
             let _parted =
                 crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
@@ -1799,8 +1793,7 @@ mod tests {
                     // SAFETY: the beacon goes at the end of this turn, before the session does.
                     engine: unsafe { crate::session::under(pico.engine()) },
                     publisher,
-                    sporadic,
-                    sent: AtomicU32::new(0),
+                    told: BeaconTold::new(sporadic),
                 }),
                 ..AdvPubKept::default()
             };

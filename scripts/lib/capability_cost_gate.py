@@ -652,7 +652,9 @@ TURN_BODIES = v0_body("wz_capi_coop::engine", "replay_turn|end_initial_interest"
 ANNOUNCE_ON = v0_body("wz_capi_coop::engine", "announce_on")
 RETRACT_AT = v0_body("wz_capi_coop::engine", "retract_at")
 # The lap that told a link the tables row by row and the read of a declaration by its place, which
-# the one scan of the tables replaced (D4.2, 740b4fb735).
+# the one scan of the tables replaced (D4.2, 740b4fb735). The session core's key arena reads the row
+# declared on a key by a `declared_at` of its own, so the definition is read in the engine's crate
+# alone.
 TELL_LAP = v0_body("wz_capi_coop::engine", "tell_lap|tell_in_one_lap|declared_at")
 # The group's arms that told a member a key expression and asked it by filter or for its tokens,
 # each a body of its own, which telling a group each change in its own words replaced (D4.3a,
@@ -718,8 +720,11 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     RETRACT_AT: Removed("pico-client-coop-nostd", r"\bfn\s+retract_at\b"),
     FAN_OUT: Removed("pico-api-coop-nostd", r"\bfn\s+fan_out\b",
                      within="crates/wz-capi-coop/src/engine/replay.rs"),
+    # The session core's key arena names a row by the key its entity declared under the last of the
+    # three names, so the definition is read in the engine's crate alone.
     TELL_LAP: Removed("pico-client-coop-nostd",
-                      r"\bfn\s+(?:tell_lap|tell_in_one_lap|declared_at)\b"),
+                      r"\bfn\s+(?:tell_lap|tell_in_one_lap|declared_at)\b",
+                      within="crates/wz-capi-coop/src"),
     PACED_TRANSFER: Removed("pico-client-coop-nostd", r"\bReplayCursor\b",
                             within="crates/wz-capi-coop/src"),
     GROUP_DECLARATION_ARMS: Removed("pico-api-coop-nostd",

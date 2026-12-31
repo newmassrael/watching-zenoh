@@ -660,6 +660,56 @@ mod of_a_group {
         });
     }
 
+    /// A member's put on a text that is no key expression is heard by nobody and counted once, as a link's
+    /// is (`tests::dropped`). The CONTROLs are the put on a key a subscriber hears and the one on a key
+    /// nobody asks for. Turned red by a put handed to nobody with no look at its key
+    /// (`Session::met_none`).
+    #[test]
+    fn a_members_put_on_a_text_that_is_no_key_is_counted() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        each_seed(|seed| {
+            for (pattern, key, handed, dropped) in [
+                ("**", "demo/counted", 1, 0),
+                ("**", "demo//counted", 0, 1),
+                ("demo/other", "demo/counted", 0, 0),
+                ("demo/other", "demo/counted/", 0, 1),
+            ] {
+                let what = format!("{key} beside {pattern} (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = open_member_under(&sim, SESSION_HOST, 0xa1, |_| {}, |_| {});
+                let heard = Arc::new(AtomicU64::new(0));
+                let into = heard.clone();
+                member
+                    .declare_entity_on_wire(
+                        pattern,
+                        wz_capi_port::WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            wz_session_core::locality::Locality::Any,
+                            wz_capi_port::SubscriberSink::shared(
+                                move |_: &wz_session_core::sink::SampleRef<'_>| {
+                                    into.fetch_add(1, Ordering::SeqCst);
+                                },
+                            ),
+                        ),
+                    )
+                    .expect("the member declares the subscriber");
+                let mut node = Node::new(7);
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                for sn in 0..2 {
+                    let push = build_push_literal(key, b"v").expect("a put");
+                    node.sends(&sim, &member, &encode_frame_with_push(sn, push, true));
+                }
+                assert_eq!(heard.load(Ordering::SeqCst), 2 * handed, "{what}");
+                let counts = SessionApi::session_counts(&*member).expect("an open session");
+                assert_eq!(counts.messages_dropped, 2 * dropped, "{what}");
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
     /// A put and a query a member names by a number and the rest of a key longer than the session's own are
     /// handed under the whole of it, as a link's are (`tests::long_keys`), and what they took of the key
     /// arena goes back. Turned red by a group's record handed by another body than a link's.

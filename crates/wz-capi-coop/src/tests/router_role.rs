@@ -13,11 +13,12 @@ mod becomes;
 mod counts;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_capi_port::{
     EntityRow, FilterId, FilterPlane, FilteredPut, FilteredWrite, SubscriberSink, WireKey,
 };
+use wz_host_sync::Mutex;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -187,7 +188,7 @@ fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, Enti
             wz_capi_port::ListenerAsk::subscriber(
                 origin,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().push(sample.payload.to_vec());
+                    into.lock().push(sample.payload.to_vec());
                 }),
             ),
         )
@@ -517,7 +518,7 @@ fn the_routing_sessions_matching_listener_follows_what_the_router_holds() {
             hub.declare_matching_listener_in(
                 FilterPlane::Subscribers,
                 MATCHED,
-                MatchingSink::shared(move |matching: bool| into.lock().unwrap().push(matching)),
+                MatchingSink::shared(move |matching: bool| into.lock().push(matching)),
                 locality,
             )
             .expect("the session declares the listener");
@@ -528,13 +529,13 @@ fn the_routing_sessions_matching_listener_follows_what_the_router_holds() {
         let status =
             |locality: Locality| hub.matching_status(FilterPlane::Subscribers, MATCHED, locality);
         sim.turns_to_rest();
-        assert!(remote.lock().unwrap().is_empty(), "nothing matches yet");
+        assert!(remote.lock().is_empty(), "nothing matches yet");
         assert_eq!(status(Locality::Remote), Some(false));
         let (_, row) = hearing_from(&c, "demo/matched/x", Locality::Any);
         sim.turns_until("the listener to be told C's subscriber", || {
-            !remote.lock().unwrap().is_empty()
+            !remote.lock().is_empty()
         });
-        assert_eq!(*remote.lock().unwrap(), [true]);
+        assert_eq!(*remote.lock(), [true]);
         assert_eq!(status(Locality::Remote), Some(true));
         assert_eq!(status(Locality::Any), Some(true));
         assert_eq!(
@@ -544,13 +545,13 @@ fn the_routing_sessions_matching_listener_follows_what_the_router_holds() {
         );
         assert_eq!(c.undeclare_entity(row), wz_capi_port::Retraction::Retracted);
         sim.turns_until("the listener to be told it went", || {
-            remote.lock().unwrap().len() == 2
+            remote.lock().len() == 2
         });
-        assert_eq!(*remote.lock().unwrap(), [true, false]);
+        assert_eq!(*remote.lock(), [true, false]);
         assert_eq!(status(Locality::Remote), Some(false));
         sim.turns_to_rest();
         assert!(
-            own.lock().unwrap().is_empty(),
+            own.lock().is_empty(),
             "a listener of the session's own entities is told none of C's"
         );
     });
@@ -558,7 +559,7 @@ fn the_routing_sessions_matching_listener_follows_what_the_router_holds() {
 
 /// What `heard` holds now.
 fn heard(heard: &Heard) -> Vec<Vec<u8>> {
-    heard.lock().unwrap().clone()
+    heard.lock().clone()
 }
 
 /// `from` puts `payload` on `key` to its links.
@@ -596,7 +597,7 @@ fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
         put(&b, KEY_BEFORE, b"unrouted");
         sim.turns_to_rest();
         assert!(
-            unrouted.lock().unwrap().is_empty(),
+            unrouted.lock().is_empty(),
             "CONTROL: a hub that routes nothing forwards nothing"
         );
         assert_eq!(hub.route_faces(), 2, "the router holds both faces");
@@ -604,11 +605,11 @@ fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
         sim.turns_to_rest();
         put(&b, KEY, b"routed");
         sim.turns_until("C to hear the put the router sent it", || {
-            heard.lock().unwrap().iter().any(|got| got == b"routed")
+            heard.lock().iter().any(|got| got == b"routed")
         });
         sim.turns_to_rest();
         assert_eq!(
-            heard.lock().unwrap().as_slice(),
+            heard.lock().as_slice(),
             [b"routed".to_vec()],
             "C hears the routed put once"
         );
@@ -642,7 +643,7 @@ fn a_put_named_by_the_key_tables_id_is_read_by_the_router_and_routed() {
         sim.turns_to_rest();
         put(&b, LISTED, b"by id");
         sim.turns_until("C to hear the put the router read", || {
-            heard.lock().unwrap().iter().any(|got| got == b"by id")
+            heard.lock().iter().any(|got| got == b"by id")
         });
     });
 }
@@ -705,7 +706,7 @@ fn a_session_that_states_a_node_routes_from_its_open() {
         sim.turns_to_rest();
         put(&b, KEY, b"routed");
         sim.turns_until("C to hear the put the router sent it", || {
-            heard.lock().unwrap().iter().any(|got| got == b"routed")
+            heard.lock().iter().any(|got| got == b"routed")
         });
         assert_eq!(
             hub.route_faces(),
@@ -1555,26 +1556,18 @@ fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
         for n in 0..PUTS {
             put_blocking(&b, KEY, &payload(n));
         }
-        sim.turns_until("D to hear every put", || at_d.lock().unwrap().len() == PUTS);
+        sim.turns_until("D to hear every put", || at_d.lock().len() == PUTS);
         assert!(
-            at_c.lock().unwrap().len() < PUTS,
+            at_c.lock().len() < PUTS,
             "CONTROL: the face to C had no room for every put"
         );
         sim.give_room(to_c);
         sim.turns_until("C to hear every put once its face has room", || {
-            at_c.lock().unwrap().len() == PUTS
+            at_c.lock().len() == PUTS
         });
         let sent: Vec<Vec<u8>> = (0..PUTS).map(payload).collect();
-        assert_eq!(
-            *at_c.lock().unwrap(),
-            sent,
-            "C hears each put once, in order"
-        );
-        assert_eq!(
-            *at_d.lock().unwrap(),
-            sent,
-            "D hears each put once, in order"
-        );
+        assert_eq!(*at_c.lock(), sent, "C hears each put once, in order");
+        assert_eq!(*at_d.lock(), sent, "D hears each put once, in order");
     });
 }
 
@@ -1634,15 +1627,15 @@ fn a_chain_to_a_face_with_no_room_goes_on_once_it_has_some() {
             put_blocking(&b, KEY, &long_payload(n));
         }
         sim.turns_until("CONTROL: D to hear every long put", || {
-            at_d.lock().unwrap().len() == LONG_PUTS
+            at_d.lock().len() == LONG_PUTS
         });
         assert!(heard(&at_c).is_empty(), "CONTROL: C's link had no room");
         sim.give_room(to_c);
         sim.turns_until("C to hear every long put once its face has room", || {
-            at_c.lock().unwrap().len() == LONG_PUTS
+            at_c.lock().len() == LONG_PUTS
         });
         assert!(
-            (0..LONG_PUTS).all(|n| at_c.lock().unwrap()[n] == long_payload(n)),
+            (0..LONG_PUTS).all(|n| at_c.lock()[n] == long_payload(n)),
             "C hears each put whole, in order"
         );
     });
@@ -1686,10 +1679,10 @@ fn the_nodes_own_blocking_puts_wait_for_a_face_with_no_room() {
             "CONTROL: a put waited for C's room"
         );
         sim.turns_until("C to hear every long put", || {
-            at_c.lock().unwrap().len() == LONG_PUTS
+            at_c.lock().len() == LONG_PUTS
         });
         assert!(
-            (0..LONG_PUTS).all(|n| at_c.lock().unwrap()[n] == long_payload(n)),
+            (0..LONG_PUTS).all(|n| at_c.lock()[n] == long_payload(n)),
             "C hears each put whole, in order"
         );
     });
@@ -1739,9 +1732,7 @@ fn the_nodes_own_put_a_face_never_takes_is_answered_as_it_rides() {
                 .map(|n| put_riding(&hub, KEY, &long_payload(n), congestion))
                 .collect();
             assert_eq!(answers.last(), Some(&told), "{congestion:?}: {answers:?}");
-            sim.turns_until("D to hear every put", || {
-                at_d.lock().unwrap().len() == LONG_PUTS
-            });
+            sim.turns_until("D to hear every put", || at_d.lock().len() == LONG_PUTS);
             assert!(heard(&at_c).is_empty(), "CONTROL: C's link had no room");
             assert_eq!(hub.faces_up(), 2, "{congestion:?}: C's link stands");
         });
@@ -1834,9 +1825,7 @@ fn the_nodes_own_puts_report_names_each_face_its_router_picked() {
                 Some(&(told, named(LinkOutcome::Dropped))),
                 "{case}: {puts:?}"
             );
-            sim.turns_until("D to hear every put", || {
-                at_d.lock().unwrap().len() == LONG_PUTS + 1
-            });
+            sim.turns_until("D to hear every put", || at_d.lock().len() == LONG_PUTS + 1);
         });
     }
 }
@@ -2095,11 +2084,8 @@ fn a_leg_that_finds_a_faces_place_held_waits_for_it_and_is_sent() {
                 sender.join().expect("the sender ends");
             });
         }
-        sim.turns_until("C to hear both legs", || at_c.lock().unwrap().len() == 2);
-        assert_eq!(
-            *at_c.lock().unwrap(),
-            [b"held-0".to_vec(), b"held-1".to_vec()]
-        );
+        sim.turns_until("C to hear both legs", || at_c.lock().len() == 2);
+        assert_eq!(*at_c.lock(), [b"held-0".to_vec(), b"held-1".to_vec()]);
     });
 }
 
@@ -2129,7 +2115,7 @@ fn a_face_whose_link_went_keeps_its_count_in_the_routers_reading() {
             put(&b, KEY, &n.to_be_bytes());
         }
         sim.turns_until("C to hear B's puts", || {
-            heard.lock().unwrap().len() == usize::try_from(SENT).expect("a count")
+            heard.lock().len() == usize::try_from(SENT).expect("a count")
         });
         let before = counted();
         assert!(
@@ -2229,7 +2215,7 @@ impl Gated {
     /// B puts [`HELD_PUTS`] more, and the world turns [`HELD_TURNS`] times, the clock moved
     /// on [`HELD_STEP_MS`] after each: D hears none of them while B is held back.
     fn put_held(&mut self, sim: &Sim) {
-        let heard = self.at_d.lock().unwrap().len();
+        let heard = self.at_d.lock().len();
         for _ in 0..HELD_PUTS {
             put_blocking(&self.b, KEY, &payload(self.sent));
             self.sent += 1;
@@ -2239,7 +2225,7 @@ impl Gated {
             sim.advance_ms(HELD_STEP_MS);
         }
         assert_eq!(
-            self.at_d.lock().unwrap().len(),
+            self.at_d.lock().len(),
             heard,
             "B is not read while the router holds it back"
         );
@@ -2268,20 +2254,11 @@ fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
         gated.put_held(&sim);
         sim.give_room(gated.to_c);
         sim.turns_until("C and D to hear every put", || {
-            gated.at_c.lock().unwrap().len() == gated.sent
-                && gated.at_d.lock().unwrap().len() == gated.sent
+            gated.at_c.lock().len() == gated.sent && gated.at_d.lock().len() == gated.sent
         });
         let puts = gated.puts();
-        assert_eq!(
-            *gated.at_c.lock().unwrap(),
-            puts,
-            "C hears each put once, in order"
-        );
-        assert_eq!(
-            *gated.at_d.lock().unwrap(),
-            puts,
-            "D hears each put once, in order"
-        );
+        assert_eq!(*gated.at_c.lock(), puts, "C hears each put once, in order");
+        assert_eq!(*gated.at_d.lock(), puts, "D hears each put once, in order");
         assert_eq!(
             gated.hub.router_gated_faces(),
             Some(0),
@@ -2317,15 +2294,15 @@ fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_c
             "the tick that closed C let B go"
         );
         sim.turns_with_time(STEP_MS, "D to hear every put once C is closed", || {
-            gated.at_d.lock().unwrap().len() == gated.sent
+            gated.at_d.lock().len() == gated.sent
         });
         assert_eq!(
-            *gated.at_d.lock().unwrap(),
+            *gated.at_d.lock(),
             gated.puts(),
             "D hears each put once, in order"
         );
         assert!(
-            gated.at_c.lock().unwrap().len() < gated.sent,
+            gated.at_c.lock().len() < gated.sent,
             "C, closed with no room, heard less than every put"
         );
         assert_eq!(
@@ -2422,10 +2399,10 @@ fn a_face_that_takes_a_little_at_a_time_is_not_closed_for_the_age_of_what_waits(
         let mut gated = Gated::new(&sim);
         gated.put_held(&sim);
         for write in 0..3 {
-            let heard = gated.at_c.lock().unwrap().len();
+            let heard = gated.at_c.lock().len();
             for _ in 0..HELD_TURNS {
                 // A write may carry the link's keep-alive alone, or the rest of a batch.
-                if gated.at_c.lock().unwrap().len() == heard {
+                if gated.at_c.lock().len() == heard {
                     super::sim::room_for_one_write(gated.to_c);
                 }
                 sim.turn();
@@ -2436,7 +2413,7 @@ fn a_face_that_takes_a_little_at_a_time_is_not_closed_for_the_age_of_what_waits(
                 Some(0),
                 "write {write}, seed {seed:#x}"
             );
-            let hears = gated.at_c.lock().unwrap().len();
+            let hears = gated.at_c.lock().len();
             assert!(
                 heard < hears && hears < gated.sent,
                 "CONTROL: C heard {heard} then {hears} of {}",
@@ -2445,10 +2422,10 @@ fn a_face_that_takes_a_little_at_a_time_is_not_closed_for_the_age_of_what_waits(
         }
         sim.give_room(gated.to_c);
         sim.turns_until("C to hear every put", || {
-            gated.at_c.lock().unwrap().len() == gated.sent
+            gated.at_c.lock().len() == gated.sent
         });
         assert_eq!(
-            *gated.at_c.lock().unwrap(),
+            *gated.at_c.lock(),
             gated.puts(),
             "C hears each put once, in order"
         );
@@ -2599,7 +2576,7 @@ mod routed_queries {
         struct End(Arc<Mutex<bool>>);
         impl Drop for End {
             fn drop(&mut self) {
-                *self.0.lock().unwrap() = true;
+                *self.0.lock() = true;
             }
         }
         let replies = Heard::default();
@@ -2617,7 +2594,7 @@ mod routed_queries {
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     let _held = &end;
                     if reply.kind == ReplyKind::Put {
-                        into.lock().unwrap().push(reply.payload.to_vec());
+                        into.lock().push(reply.payload.to_vec());
                     }
                 }),
             )
@@ -2628,8 +2605,8 @@ mod routed_queries {
     /// The payloads of the replies a get of `session` on `key` was handed once it ended, sorted.
     fn asked(sim: &Sim, session: &IpEngine, key: &str) -> Vec<Vec<u8>> {
         let (replies, ended) = asking(session, key);
-        sim.turns_until("the get to end", || *ended.lock().unwrap());
-        let mut replies = replies.lock().unwrap().clone();
+        sim.turns_until("the get to end", || *ended.lock());
+        let mut replies = replies.lock().clone();
         replies.sort();
         replies
     }
@@ -2710,16 +2687,16 @@ mod routed_queries {
             sim.turns_to_rest();
             let (replies, ended) = asking(&b, ASKED);
             sim.turns_until("C's reply and the hub's keep", || {
-                !replies.lock().unwrap().is_empty() && !kept.lock().unwrap().is_empty()
+                !replies.lock().is_empty() && !kept.lock().is_empty()
             });
             sim.turns_to_rest();
             assert_eq!(
-                *replies.lock().unwrap(),
+                *replies.lock(),
                 [b"c".to_vec()],
                 "CONTROL: C's reply is routed"
             );
-            assert!(!*ended.lock().unwrap(), "the kept query holds the get open");
-            let row = kept.lock().unwrap().pop().expect("the kept query");
+            assert!(!*ended.lock(), "the kept query holds the get open");
+            let row = kept.lock().pop().expect("the kept query");
             let answered = hub.reply_query(
                 row,
                 "demo/asked/kept",
@@ -2727,14 +2704,12 @@ mod routed_queries {
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
             assert_eq!(answered, Ok(()), "a kept query is answered");
-            sim.turns_until("the kept query's reply", || {
-                replies.lock().unwrap().len() == 2
-            });
+            sim.turns_until("the kept query's reply", || replies.lock().len() == 2);
             sim.turns_to_rest();
-            assert!(!*ended.lock().unwrap(), "a reply lets go of no keep");
+            assert!(!*ended.lock(), "a reply lets go of no keep");
             hub.release_query(row);
-            sim.turns_until("the get to end", || *ended.lock().unwrap());
-            assert_eq!(*replies.lock().unwrap(), [b"c".to_vec(), b"kept".to_vec()]);
+            sim.turns_until("the get to end", || *ended.lock());
+            assert_eq!(*replies.lock(), [b"c".to_vec(), b"kept".to_vec()]);
         });
     }
 
@@ -2752,7 +2727,7 @@ mod routed_queries {
         use wz_session_core::policy::{EntityTimestampOptIn, ReplyAutoTimestamp};
         use wz_session_core::query_sink::{ErrParts, ReplyMeta};
         use wz_session_core::sample::TimestampHint;
-        type Stamps = Arc<wz_host_sync::Mutex<Vec<(String, Option<Vec<u8>>)>>>;
+        type Stamps = Arc<Mutex<Vec<(String, Option<Vec<u8>>)>>>;
         let all = TimestampingEnabled::all(true);
         let (on, off) = (ReplyAutoTimestamp::On, ReplyAutoTimestamp::Off);
         let (opts_in, takes_part) = (EntityTimestampOptIn::On, EntityTimestampOptIn::Off);
@@ -2877,7 +2852,7 @@ mod routed_queries {
             let kept = keeping(&hub);
             sim.turns_to_rest();
             let (_replies, _ended) = asking(&b, ASKED);
-            sim.turns_until("the hub's keep", || !kept.lock().unwrap().is_empty());
+            sim.turns_until("the hub's keep", || !kept.lock().is_empty());
             drop(hub);
             assert!(
                 session.upgrade().is_none(),
@@ -2915,21 +2890,20 @@ mod routed_queries {
                     QueryableSink::shared(move |_query, row, _queryable| {
                         let engine = session.upgrade().expect("the session answering its query");
                         assert!(after(&engine, row, &told), "the query is being answered");
-                        *slot.lock().unwrap() =
-                            engine.keep_query(row).expect("room to keep the query");
+                        *slot.lock() = engine.keep_query(row).expect("room to keep the query");
                     }),
                 ),
             )
             .expect("the engine has queryables in this build");
             sim.turns_to_rest();
             let (_replies, ended) = asking(&b, ASKED);
-            sim.turns_until("the hub's keep", || kept.lock().unwrap().is_some());
+            sim.turns_until("the hub's keep", || kept.lock().is_some());
             sim.turns_to_rest();
             assert!(ran.lock().unwrap().is_empty(), "kept");
-            let row = kept.lock().unwrap().take().expect("the kept query");
+            let row = kept.lock().take().expect("the kept query");
             hub.release_query(row);
             assert_eq!(ran.lock().unwrap().len(), 1, "the release ran it");
-            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            sim.turns_until("the get to end", || *ended.lock());
             assert!(!after(hub.holder(), row, &ran), "answered already");
         });
     }
@@ -2988,12 +2962,12 @@ mod routed_queries {
                     ),
                     None,
                     ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
-                        into.lock().unwrap().push(reply.kind);
+                        into.lock().push(reply.kind);
                     }),
                 )
                 .expect("the engine asks a get");
-                sim.turns_until("the hub's keep", || !kept.lock().unwrap().is_empty());
-                let row = kept.lock().unwrap().pop().expect("the kept query");
+                sim.turns_until("the hub's keep", || !kept.lock().is_empty());
+                let row = kept.lock().pop().expect("the kept query");
                 // SAFETY: the node outlives the session, which runs it as the answer ends below.
                 let waits = unsafe { hub.after_answer(row, core::ptr::NonNull::from(&node)) };
                 assert_eq!(waits, Ok(()));
@@ -3035,7 +3009,7 @@ mod routed_queries {
                     Cut::GivenUp => &[put, err],
                     Cut::BySize | Cut::Unwritable => &[put, put, err],
                 };
-                assert_eq!(*told.lock().unwrap(), expected, "{how:?}: the asker");
+                assert_eq!(*told.lock(), expected, "{how:?}: the asker");
             }
         });
     }
@@ -3075,34 +3049,32 @@ mod routed_queries {
                     ),
                     None,
                     ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
-                        into.lock()
-                            .unwrap()
-                            .push((reply.kind, reply.payload.to_vec()));
+                        into.lock().push((reply.kind, reply.payload.to_vec()));
                     }),
                 )
                 .expect("the engine asks a get");
                 told
             };
             let held = ask();
-            sim.turns_until("the hub's keep", || kept.lock().unwrap().len() == 1);
+            sim.turns_until("the hub's keep", || kept.lock().len() == 1);
             let refused = ask();
             sim.turns_until("the refused get to end", || {
                 Arc::strong_count(&refused) == 1
             });
             assert_eq!(
-                *refused.lock().unwrap(),
+                *refused.lock(),
                 [(ReplyKind::Err, b"query past the limits".to_vec())],
                 "why nothing answers it"
             );
-            assert_eq!(kept.lock().unwrap().len(), 1, "its callback never ran");
+            assert_eq!(kept.lock().len(), 1, "its callback never ran");
             assert_eq!(Arc::strong_count(&held), 2, "CONTROL: the kept one waits");
-            let row = kept.lock().unwrap().pop().expect("the kept query");
+            let row = kept.lock().pop().expect("the kept query");
             hub.release_query(row);
             sim.turns_until("the kept query's get to end", || {
                 Arc::strong_count(&held) == 1
             });
             let next = ask();
-            sim.turns_until("the next keep", || kept.lock().unwrap().len() == 1);
+            sim.turns_until("the next keep", || kept.lock().len() == 1);
             assert_eq!(Arc::strong_count(&next), 2, "the row was given back");
         });
     }
@@ -3123,10 +3095,10 @@ mod routed_queries {
             let kept = keeping(&hub);
             sim.turns_to_rest();
             let (_replies, _ended) = asking(&b, ASKED);
-            sim.turns_until("the hub's keep", || !kept.lock().unwrap().is_empty());
+            sim.turns_until("the hub's keep", || !kept.lock().is_empty());
             let close = || hub.hold_close(CloseRefusing::KeptQueries, CloseWithin::Ms(50));
             assert_eq!(close().err(), Some(HoldCloseRefused::Unsettled));
-            let row = kept.lock().unwrap().pop().expect("the kept query");
+            let row = kept.lock().pop().expect("the kept query");
             hub.release_query(row);
             assert!(close().is_ok(), "CONTROL: nothing kept");
         });
@@ -3201,7 +3173,7 @@ mod routed_queries {
             struct End(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Option<usize>>>);
             impl Drop for End {
                 fn drop(&mut self) {
-                    *self.1.lock().unwrap() = Some(self.0.lock().unwrap().len());
+                    *self.1.lock() = Some(self.0.lock().len());
                 }
             }
             let heard = Arc::new(Mutex::new(Vec::new()));
@@ -3233,7 +3205,7 @@ mod routed_queries {
                             std::thread::sleep(Duration::from_millis(1));
                         }
                     }
-                    into.lock().unwrap().extend(reply.payload.to_vec());
+                    into.lock().extend(reply.payload.to_vec());
                 }),
             )
             .expect("the engine asks a get");
@@ -3246,19 +3218,19 @@ mod routed_queries {
                     hub.hand_routed_now();
                     beside.store(true, Ordering::Release);
                 });
-                sim.turns_until("the get to end", || ended.lock().unwrap().is_some());
+                sim.turns_until("the get to end", || ended.lock().is_some());
             });
             assert!(
                 inside.load(Ordering::Acquire) && beside.load(Ordering::Acquire),
                 "CONTROL: the second thread handed out inside the first reply's callback"
             );
             assert_eq!(
-                *heard.lock().unwrap(),
+                *heard.lock(),
                 (0..REPLIES).collect::<Vec<u8>>(),
                 "each reply is handed in the order B sent it"
             );
             assert_eq!(
-                *ended.lock().unwrap(),
+                *ended.lock(),
                 Some(usize::from(REPLIES)),
                 "the get ends after its last reply"
             );
@@ -3304,7 +3276,7 @@ mod routed_queries {
             struct End(Arc<Mutex<bool>>);
             impl Drop for End {
                 fn drop(&mut self) {
-                    *self.0.lock().unwrap() = true;
+                    *self.0.lock() = true;
                 }
             }
             let replies = Arc::new(Mutex::new(Vec::<(ReplyKind, Vec<u8>)>::new()));
@@ -3322,9 +3294,7 @@ mod routed_queries {
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     let _held = &end;
-                    into.lock()
-                        .unwrap()
-                        .push((reply.kind, reply.payload.to_vec()));
+                    into.lock().push((reply.kind, reply.payload.to_vec()));
                 }),
             )
             .expect("the engine asks a get");
@@ -3338,7 +3308,7 @@ mod routed_queries {
             sim.advance_us(deadline - 1 - sim.clock().now_us());
             sim.turns_to_rest();
             assert!(
-                !*ended.lock().unwrap() && replies.lock().unwrap().is_empty(),
+                !*ended.lock() && replies.lock().is_empty(),
                 "CONTROL: open and handed nothing a microsecond before its deadline"
             );
             sim.advance_us(1);
@@ -3346,8 +3316,8 @@ mod routed_queries {
             sim.turns_to_rest();
             sim.advance_ms(10);
             sim.turns_to_rest();
-            assert!(*ended.lock().unwrap(), "the get outlived its deadline");
-            let replies = replies.lock().unwrap().clone();
+            assert!(*ended.lock(), "the get outlived its deadline");
+            let replies = replies.lock().clone();
             assert_eq!(
                 replies,
                 [(ReplyKind::Err, b"Timeout".to_vec())],
@@ -3366,7 +3336,7 @@ mod routed_queries {
         struct End(Arc<Mutex<bool>>);
         impl Drop for End {
             fn drop(&mut self) {
-                *self.0.lock().unwrap() = true;
+                *self.0.lock() = true;
             }
         }
         let end = End(ended.clone());
@@ -3380,7 +3350,7 @@ mod routed_queries {
                 None,
                 ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     let _held = &end;
-                    into.lock().unwrap().push(
+                    into.lock().push(
                         reply
                             .ts_stack
                             .map(|stack| stack.stack.iter().map(|record| record.flags).collect()),
@@ -3388,8 +3358,8 @@ mod routed_queries {
                 }),
             )
             .expect("the engine asks a get");
-        sim.turns_until("the get to end", || *ended.lock().unwrap());
-        let handed = stacks.lock().unwrap();
+        sim.turns_until("the get to end", || *ended.lock());
+        let handed = stacks.lock();
         handed.clone()
     }
 
@@ -3489,9 +3459,9 @@ mod routed_queries {
                     .with_consolidation(ConsolidationMode::None)
                     .with_allowed_destination(Locality::SessionLocal),
             );
-            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            sim.turns_until("the get to end", || *ended.lock());
             assert!(
-                replies.lock().unwrap().is_empty(),
+                replies.lock().is_empty(),
                 "no face is asked for the session's own queryables"
             );
             // The control: the same get open to every node is answered by both.
@@ -3527,8 +3497,8 @@ mod routed_queries {
                         .with_consolidation(ConsolidationMode::None)
                         .with_target_peer([node; 4]),
                 );
-                sim.turns_until("the addressed get to end", || *ended.lock().unwrap());
-                let mut replies = replies.lock().unwrap().clone();
+                sim.turns_until("the addressed get to end", || *ended.lock());
+                let mut replies = replies.lock().clone();
                 replies.sort();
                 replies
             };
@@ -3639,7 +3609,7 @@ mod routed_queries {
             opts: QueryOptions,
         ) -> (
             Result<usize, wz_capi_port::Refusal>,
-            Arc<Mutex<crate::tests::get::Leg>>,
+            crate::tests::get::AskedLeg,
         ) {
             let opts = opts
                 .with_allowed_destination(Locality::Remote)
@@ -3649,7 +3619,7 @@ mod routed_queries {
 
         /// Who answered the get of `leg`, by name, and each error it was told after them, once it
         /// ended.
-        fn end(&self, leg: &Mutex<crate::tests::get::Leg>) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        fn end(&self, leg: &crate::tests::get::AskedLeg) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
             self.sim
                 .turns_until("the get to end", || leg.lock().unwrap().ended);
             let leg = leg.lock().unwrap();
@@ -3957,7 +3927,7 @@ mod routed_queries {
                     QueryableSink::shared(move |_query, row, _queryable| {
                         let engine = reach.upgrade().expect("the session answering its query");
                         if let Some(row) = engine.keep_query(row).expect("room to keep the query") {
-                            slot.lock().unwrap().push(row);
+                            slot.lock().push(row);
                         }
                     }),
                 ),
@@ -4025,7 +3995,7 @@ mod routed_queries {
     /// and the cancel ends nothing), or one whose cancel lets the fan go before the callback.
     #[test]
     fn the_routing_sessions_get_under_a_token_is_ended_by_its_cancel() {
-        use super::super::get::{ask, under, Leg};
+        use super::super::get::{ask, under, AskedLeg};
         use wz_capi_port::cancellation::CancellationToken;
         use wz_capi_port::lodge::Strong;
         use wz_capi_port::Refusal;
@@ -4035,7 +4005,7 @@ mod routed_queries {
             session: &IpEngine,
             key: &str,
             token: &Strong<CancellationToken>,
-        ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+        ) -> (Result<usize, Refusal>, AskedLeg) {
             ask(session, key, &unconsolidated(), under(token))
         }
 
@@ -4050,7 +4020,7 @@ mod routed_queries {
             let token = CancellationToken::new().expect("a token place is free");
             let (issued, leg) = asked_under(&hub, "demo/asked/t", &token);
             assert!(issued.is_ok(), "{issued:?}");
-            sim.turns_until("C to keep the query", || !kept.lock().unwrap().is_empty());
+            sim.turns_until("C to keep the query", || !kept.lock().is_empty());
             assert!(
                 !leg.lock().unwrap().ended,
                 "CONTROL: the get is open while its query is kept"
@@ -4067,7 +4037,7 @@ mod routed_queries {
             );
             assert!(leg.lock().unwrap().replies.is_empty());
             assert_eq!(token.active(), 0, "the get's fan was let go of");
-            assert!(!kept.lock().unwrap().is_empty(), "C still keeps the query");
+            assert!(!kept.lock().is_empty(), "C still keeps the query");
 
             let (issued, refused) = asked_under(&hub, "demo/asked/u", &token);
             assert_eq!(issued, Err(Refusal::Cancelled));
@@ -4075,7 +4045,7 @@ mod routed_queries {
                 refused.lock().unwrap().ended,
                 "a refused get's callback is let go of in the call"
             );
-            let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+            let rows: Vec<QueryRow> = kept.lock().drain(..).collect();
             for row in rows {
                 c.release_query(row);
             }
@@ -4107,8 +4077,8 @@ mod routed_queries {
                     .with_timeout_ms(60_000)
                     .with_consolidation(consolidation),
             );
-            sim.turns_until("C to keep the query", || !kept.lock().unwrap().is_empty());
-            let row = kept.lock().unwrap()[0];
+            sim.turns_until("C to keep the query", || !kept.lock().is_empty());
+            let row = kept.lock()[0];
             let answered = c.reply_query(
                 row,
                 "demo/asked/kept",
@@ -4119,21 +4089,21 @@ mod routed_queries {
             sim.turns_to_rest();
             if consolidation == ConsolidationMode::Latest {
                 assert!(
-                    replies.lock().unwrap().is_empty(),
+                    replies.lock().is_empty(),
                     "a Latest get hands no reply over before its end"
                 );
             } else {
                 assert_eq!(
-                    *replies.lock().unwrap(),
+                    *replies.lock(),
                     [b"kept".to_vec()],
                     "the reply made under the keep reaches the get"
                 );
             }
-            assert!(!*ended.lock().unwrap(), "the kept query holds the get open");
+            assert!(!*ended.lock(), "the kept query holds the get open");
             c.release_query(row);
-            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            sim.turns_until("the get to end", || *ended.lock());
             assert_eq!(
-                *replies.lock().unwrap(),
+                *replies.lock(),
                 [b"kept".to_vec()],
                 "the get is handed the kept query's reply once"
             );
@@ -4209,9 +4179,7 @@ mod routed_tokens {
                             LivelinessSampleKind::Put => "Put",
                             LivelinessSampleKind::Delete => "Delete",
                         };
-                        into.lock()
-                            .unwrap()
-                            .push(format!("{kind} {}", sample.keyexpr));
+                        into.lock().push(format!("{kind} {}", sample.keyexpr));
                     }),
                 ),
             )
@@ -4221,7 +4189,7 @@ mod routed_tokens {
 
     /// What `told` holds now.
     pub(super) fn told(told: &Told) -> Vec<String> {
-        told.lock().unwrap().clone()
+        told.lock().clone()
     }
 
     /// The session's own token and another node's on one key, each counted and handed on a thread
@@ -4250,7 +4218,7 @@ mod routed_tokens {
             let told = Mutex::new(Vec::new());
             let hand = || {
                 face.hand_token_samples(|(_, kind, _, _)| {
-                    told.lock().unwrap().push(kind == LivelinessSampleKind::Put);
+                    told.lock().push(kind == LivelinessSampleKind::Put);
                 });
             };
             wz_host_sync::model::scope(|scope| {
@@ -4265,7 +4233,7 @@ mod routed_tokens {
                 face.tokens().down(40, None);
                 hand();
             });
-            let told = told.into_inner().unwrap();
+            let told = told.into_inner();
             assert!(!told.is_empty() && told.len() % 2 == 0, "told {told:?}");
             assert!(
                 told.iter()
@@ -4359,7 +4327,7 @@ mod routed_tokens {
                 struct End(Arc<Mutex<bool>>);
                 impl Drop for End {
                     fn drop(&mut self) {
-                        *self.0.lock().unwrap() = true;
+                        *self.0.lock() = true;
                     }
                 }
                 let keys = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -4375,12 +4343,12 @@ mod routed_tokens {
                     None,
                     ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                         let _held = &end;
-                        into.lock().unwrap().push(reply.keyexpr.to_owned());
+                        into.lock().push(reply.keyexpr.to_owned());
                     }),
                 )
                 .expect("the engine asks a liveliness get");
-                sim.turns_until("the liveliness get to end", || *ended.lock().unwrap());
-                let mut keys = keys.lock().unwrap().clone();
+                sim.turns_until("the liveliness get to end", || *ended.lock());
+                let mut keys = keys.lock().clone();
                 keys.sort();
                 keys
             };
@@ -4655,7 +4623,7 @@ mod routed_entities {
 
         impl Drop for Probe {
             fn drop(&mut self) {
-                *self.seen.lock().unwrap() = Some(self.returned.load(Ordering::SeqCst));
+                *self.seen.lock() = Some(self.returned.load(Ordering::SeqCst));
             }
         }
 
@@ -4684,12 +4652,12 @@ mod routed_entities {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _held = &probe;
                     calls.fetch_add(1, Ordering::SeqCst);
-                    let row = own_row.lock().unwrap().take();
+                    let row = own_row.lock().take();
                     if let Some(row) = row {
                         let engine = reach.upgrade().expect("the session whose delivery this is");
                         let answer = engine.undeclare_entity(row);
-                        let held = seen.lock().unwrap().is_none();
-                        *inner.lock().unwrap() = Some((answer, held));
+                        let held = seen.lock().is_none();
+                        *inner.lock() = Some((answer, held));
                     }
                     returned.store(true, Ordering::SeqCst);
                 })
@@ -4703,7 +4671,7 @@ mod routed_entities {
                 )
                 .expect("the session declares the subscriber")
                 .id;
-            *own_row.lock().unwrap() = Some(row);
+            *own_row.lock() = Some(row);
             let at_c = hearing(&c, KEY);
             assert_eq!(
                 hub.router_hosted_subscribers(),
@@ -4713,20 +4681,18 @@ mod routed_entities {
             sim.turns_to_rest();
             put(&b, KEY, b"first");
             sim.turns_until("the subscriber's call to undeclare it", || {
-                inner.lock().unwrap().is_some()
+                inner.lock().is_some()
             });
-            let (answer, held) = inner.lock().unwrap().take().expect("the call undeclared");
+            let (answer, held) = inner.lock().take().expect("the call undeclared");
             assert_eq!(
                 answer,
                 Retraction::Retracted,
                 "the undeclaration inside the routed delivery ended the row"
             );
             assert!(held, "it returned while the running call held its callback");
-            sim.turns_until("the callback to be let go of", || {
-                seen.lock().unwrap().is_some()
-            });
+            sim.turns_until("the callback to be let go of", || seen.lock().is_some());
             assert_eq!(
-                *seen.lock().unwrap(),
+                *seen.lock(),
                 Some(true),
                 "let go of only after its running call returned"
             );
@@ -4786,18 +4752,16 @@ mod routed_faces {
             let watch = hub
                 .watch_faces(FaceEventSink::of_arc(Arc::new(
                     move |kind: FaceEventKind, face: &FaceSnapshot| {
-                        into.lock().unwrap().push((kind, face.zid, face.whatami));
+                        into.lock().push((kind, face.zid, face.whatami));
                     },
                 )))
                 .expect("an open session watches its faces");
             let c = client(&sim, 4, 0xc3, &hub_at);
             sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
             assert_eq!(hub.route_faces(), 1, "the router holds the face");
-            sim.turns_until("the watch to be told C came", || {
-                !told.lock().unwrap().is_empty()
-            });
+            sim.turns_until("the watch to be told C came", || !told.lock().is_empty());
             assert_eq!(
-                *told.lock().unwrap(),
+                *told.lock(),
                 [(FaceEventKind::Up, face_zid(0xc3), 2)],
                 "C's face, a client's"
             );
@@ -4813,13 +4777,8 @@ mod routed_faces {
             assert!(!hub.has_router_peer(), "a client is no router");
 
             drop(c);
-            sim.turns_until("the watch to be told C went", || {
-                told.lock().unwrap().len() == 2
-            });
-            assert_eq!(
-                told.lock().unwrap()[1],
-                (FaceEventKind::Down, face_zid(0xc3), 2)
-            );
+            sim.turns_until("the watch to be told C went", || told.lock().len() == 2);
+            assert_eq!(told.lock()[1], (FaceEventKind::Down, face_zid(0xc3), 2));
             sim.turns_until("the hub to let go of C's face", || {
                 hub.face_snapshots().is_empty()
             });
@@ -4830,7 +4789,7 @@ mod routed_faces {
             sim.turns_until("the hub to hold D", || hub.faces_up() == 1);
             sim.turns_to_rest();
             assert_eq!(
-                told.lock().unwrap().len(),
+                told.lock().len(),
                 2,
                 "a watch that was removed is told nothing"
             );
@@ -4857,7 +4816,7 @@ mod routed_faces {
             hub.watch_faces(FaceEventSink::of_arc(Arc::new(
                 move |kind: FaceEventKind, _: &FaceSnapshot| {
                     let handed = heard(&heard_by_then).len();
-                    into.lock().unwrap().push((kind, handed));
+                    into.lock().push((kind, handed));
                 },
             )))
             .expect("an open session watches its faces");
@@ -4868,10 +4827,10 @@ mod routed_faces {
                 sim.turns_until("the hub to let B's face go", || hub.faces_up() == 0);
                 sim.turns_to_rest();
                 assert!(heard(&at_hub).is_empty(), "CONTROL: the put waits");
-                assert!(told.lock().unwrap().is_empty(), "the end waits behind it");
+                assert!(told.lock().is_empty(), "the end waits behind it");
             });
             assert_eq!(heard(&at_hub), [b"last".to_vec()]);
-            assert_eq!(*told.lock().unwrap(), [(FaceEventKind::Down, 1)]);
+            assert_eq!(*told.lock(), [(FaceEventKind::Down, 1)]);
         });
     }
 
@@ -4966,7 +4925,6 @@ mod routed_namespace {
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock()
-                            .unwrap()
                             .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
                     }),
                 ),
@@ -4977,7 +4935,7 @@ mod routed_namespace {
 
     /// What `keyed` holds now, sorted.
     fn sorted(keyed: &Keyed) -> Vec<(String, Vec<u8>)> {
-        let mut heard = keyed.lock().unwrap().clone();
+        let mut heard = keyed.lock().clone();
         heard.sort();
         heard
     }
@@ -5025,8 +4983,7 @@ mod routed_namespace {
         put(&c, KEY, b"c");
         put(&c, UNDER, b"c-under");
         sim.turns_until("B to be handed three samples and the hub one", || {
-            b_under.lock().unwrap().len() + b_bare.lock().unwrap().len() == 3
-                && at_hub.lock().unwrap().len() == 1
+            b_under.lock().len() + b_bare.lock().len() == 3 && at_hub.lock().len() == 1
         });
         sim.turns_to_rest();
         Heard3 {
@@ -5109,7 +5066,7 @@ mod routed_namespace {
             struct End(Arc<Mutex<bool>>);
             impl Drop for End {
                 fn drop(&mut self) {
-                    *self.0.lock().unwrap() = true;
+                    *self.0.lock() = true;
                 }
             }
             let replies = Keyed::default();
@@ -5134,13 +5091,12 @@ mod routed_namespace {
                         let _held = &end;
                         if reply.kind == ReplyKind::Put {
                             into.lock()
-                                .unwrap()
                                 .push((reply.keyexpr.to_owned(), reply.payload.to_vec()));
                         }
                     }),
                 )
                 .expect("the session asks a get");
-            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            sim.turns_until("the get to end", || *ended.lock());
             sorted(&replies)
         }
 
@@ -5277,7 +5233,6 @@ mod routed_shared_memory {
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()
-                        .unwrap()
                         .push((sample.payload.to_vec(), sample.payload_shared_owned()));
                 }),
             )
@@ -5294,7 +5249,7 @@ mod routed_shared_memory {
                     move |query: &wz_session_core::query_sink::QueryRef<'_>,
                           _,
                           _queryable: wz_capi_port::QblId| {
-                        into.lock().unwrap().push((
+                        into.lock().push((
                             query.payload.unwrap_or_default().to_vec(),
                             query.payload_shared.cloned(),
                         ));
@@ -5426,10 +5381,10 @@ mod routed_shared_memory {
                 "CONTROL: a put waited for C's room"
             );
             sim.turns_until("C to hear every long put", || {
-                at_c.lock().unwrap().len() == LONG_PUTS
+                at_c.lock().len() == LONG_PUTS
             });
             assert!(
-                (0..LONG_PUTS).all(|n| at_c.lock().unwrap()[n] == long_payload(n)),
+                (0..LONG_PUTS).all(|n| at_c.lock()[n] == long_payload(n)),
                 "C hears each put whole, in order"
             );
         });
@@ -5441,18 +5396,14 @@ mod routed_shared_memory {
     fn read_routed(sim: &Sim, kept: &[Kept; 2], issued: &IssuedBuffer) -> Routed {
         sim.turns_to_rest();
         let heard = |kept: &Kept| -> Vec<Vec<u8>> {
-            kept.lock()
-                .unwrap()
-                .iter()
-                .map(|(bytes, _)| bytes.clone())
-                .collect()
+            kept.lock().iter().map(|(bytes, _)| bytes.clone()).collect()
         };
         let routed = Routed {
             heard: [heard(&kept[0]), heard(&kept[1])],
             alone: issued.is_unique(),
         };
         for kept in kept {
-            kept.lock().unwrap().clear();
+            kept.lock().clear();
         }
         routed
     }
@@ -5470,9 +5421,7 @@ mod routed_shared_memory {
         // The router holds what each client declared before the buffer is sent.
         sim.turns_to_rest();
         sends.send(&hub, issued.send_handle());
-        sim.turns_until("B to be handed the buffer", || {
-            !kept[0].lock().unwrap().is_empty()
-        });
+        sim.turns_until("B to be handed the buffer", || !kept[0].lock().is_empty());
         read_routed(&sim, &kept, &issued)
     }
 
@@ -5523,7 +5472,6 @@ mod routed_shared_memory {
                 wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                     if reply.kind == ReplyKind::Put {
                         into.lock()
-                            .unwrap()
                             .push((reply.payload.to_vec(), reply.payload_shared.cloned()));
                     }
                 }),
@@ -5547,7 +5495,7 @@ mod routed_shared_memory {
         asking_into(&b, &kept[0]);
         asking_into(&c, &kept[1]);
         sim.turns_until("B and C to be handed the reply", || {
-            kept.iter().all(|kept| !kept.lock().unwrap().is_empty())
+            kept.iter().all(|kept| !kept.lock().is_empty())
         });
         read_routed(&sim, &kept, &issued)
     }
@@ -5670,7 +5618,7 @@ mod routed_shared_memory {
         sim.turns_to_rest();
         sends.send(&b, issued.send_handle());
         sim.turns_until("the hub to be handed the buffer", || {
-            !kept[0].lock().unwrap().is_empty()
+            !kept[0].lock().is_empty()
         });
         let Routed {
             heard: [at_hub, _],
@@ -5701,7 +5649,7 @@ mod routed_shared_memory {
             sends.send(&b, issued.send_handle());
             assert_eq!(b.links_owed_shm(), [1], "CONTROL: counted as it is sent");
             sim.turns_until("the hub to be handed the buffer", || {
-                !kept[0].lock().unwrap().is_empty()
+                !kept[0].lock().is_empty()
             });
             sim.turns_to_rest();
             assert_eq!(b.links_owed_shm(), [0], "acknowledged by the hub's router");
@@ -5727,9 +5675,7 @@ mod routed_shared_memory {
             sim.turns_to_rest();
             let kept: Kept = Arc::default();
             asking_into(&hub, &kept);
-            sim.turns_until("the hub to be handed the reply", || {
-                !kept.lock().unwrap().is_empty()
-            });
+            sim.turns_until("the hub to be handed the reply", || !kept.lock().is_empty());
             sim.turns_to_rest();
             assert!(
                 !issued.is_unique(),
@@ -5830,7 +5776,7 @@ mod routed_shared_memory {
             let kept: [Kept; 2] = Default::default();
             asking_into(&hub, &kept[0]);
             sim.turns_until("the hub's get to be handed the reply", || {
-                !kept[0].lock().unwrap().is_empty()
+                !kept[0].lock().is_empty()
             });
             let Routed {
                 heard: [at_hub, _],
@@ -5887,15 +5833,15 @@ mod routed_shared_memory {
                     wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
                         if reply.kind == ReplyKind::Put {
                             let alone = reply.payload_shared.is_some_and(RxBytes::is_sole);
-                            into.lock().unwrap().push((reply.last_call, alone));
+                            into.lock().push((reply.last_call, alone));
                         }
                     }),
                 )
                 .expect("the hub asks");
                 sim.turns_until("the hub's get to be handed the reply", || {
-                    !told.lock().unwrap().is_empty()
+                    !told.lock().is_empty()
                 });
-                assert_eq!(*told.lock().unwrap(), [(true, true)], "{mode:?}");
+                assert_eq!(*told.lock(), [(true, true)], "{mode:?}");
             });
         }
     }
@@ -5922,9 +5868,7 @@ mod routed_shared_memory {
                         Locality::Any,
                         SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             let alone = sample.payload_shared.is_some_and(RxBytes::is_sole);
-                            into.lock()
-                                .unwrap()
-                                .push((sample.last_call == LastCall::Now, alone));
+                            into.lock().push((sample.last_call == LastCall::Now, alone));
                         }),
                     ),
                 )
@@ -5933,10 +5877,10 @@ mod routed_shared_memory {
             sim.turns_to_rest();
             Sends::Put.send(&b, in_buffer().send_handle());
             sim.turns_until("both subscribers to be handed the buffer", || {
-                told.lock().unwrap().len() == 2
+                told.lock().len() == 2
             });
             assert_eq!(
-                *told.lock().unwrap(),
+                *told.lock(),
                 [(true, false), (true, true)],
                 "the second holds it alone; CONTROL: the first does not"
             );
@@ -5990,7 +5934,7 @@ mod routed_shared_memory {
                             if let Some(row) =
                                 engine.keep_query(row).expect("room to keep the query")
                             {
-                                slot.lock().unwrap().push(row);
+                                slot.lock().push(row);
                             }
                         }),
                     ),
@@ -6035,7 +5979,7 @@ mod routed_shared_memory {
                         ),
                     )
                     .unwrap_or_else(|refused| panic!("{who} asks with the buffer: {refused:?}"));
-                sim.turns_until("the query to be kept", || !kept.lock().unwrap().is_empty());
+                sim.turns_until("the query to be kept", || !kept.lock().is_empty());
                 assert_eq!(
                     live.load(Ordering::SeqCst),
                     1,
@@ -6047,11 +5991,8 @@ mod routed_shared_memory {
                     0,
                     "{who}: the cancel returns once the get's callback was let go of"
                 );
-                assert!(
-                    !kept.lock().unwrap().is_empty(),
-                    "{who}: the query is still kept"
-                );
-                let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+                assert!(!kept.lock().is_empty(), "{who}: the query is still kept");
+                let rows: Vec<QueryRow> = kept.lock().drain(..).collect();
                 for row in rows {
                     keeper.release_query(row);
                 }
@@ -6606,7 +6547,7 @@ mod node_shared_key_ids {
         struct End(Arc<Mutex<bool>>);
         impl Drop for End {
             fn drop(&mut self) {
-                *self.0.lock().unwrap() = true;
+                *self.0.lock() = true;
             }
         }
         let sim = Sim::new(seed);
@@ -6635,14 +6576,13 @@ mod node_shared_key_ids {
                 let _held = &end;
                 if reply.kind == ReplyKind::Put {
                     into.lock()
-                        .unwrap()
                         .push((reply.keyexpr.to_owned(), reply.payload.to_vec()));
                 }
             }),
         )
         .expect("C asks a get");
-        sim.turns_until("C's get to end", || *ended.lock().unwrap());
-        let mut replies = replies.lock().unwrap().clone();
+        sim.turns_until("C's get to end", || *ended.lock());
+        let mut replies = replies.lock().clone();
         replies.sort();
         replies
     }
@@ -7192,7 +7132,7 @@ mod node_interest_timeout {
         struct End(Arc<Mutex<bool>>);
         impl Drop for End {
             fn drop(&mut self) {
-                *self.0.lock().unwrap() = true;
+                *self.0.lock() = true;
             }
         }
         let ended = Arc::new(Mutex::new(false));
@@ -7253,7 +7193,7 @@ mod node_interest_timeout {
             "CONTROL: the node sent the client's Interest on to its gateway"
         );
         let mut stood_ms = 0;
-        while !*ended.lock().unwrap() {
+        while !*ended.lock() {
             assert!(
                 stood_ms < 2 * UNSTATED_MS,
                 "STALL: the node never ended the client's Interest"
@@ -7976,7 +7916,7 @@ mod spans {
         fn new_span(&self, span: &Attributes<'_>) -> Id {
             let mut fields = Fields::default();
             span.record(&mut fields);
-            let mut record = self.0.lock().unwrap();
+            let mut record = self.0.lock();
             record
                 .spans
                 .push((span.metadata().name().to_owned(), fields.0));
@@ -7988,7 +7928,7 @@ mod spans {
         fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
 
         fn event(&self, _event: &Event<'_>) {
-            let mut record = self.0.lock().unwrap();
+            let mut record = self.0.lock();
             let within = ENTERED.with_borrow(|entered| {
                 entered
                     .iter()
@@ -8023,7 +7963,6 @@ mod spans {
             };
             self.0
                 .lock()
-                .unwrap()
                 .events
                 .iter()
                 .filter(|within| {
@@ -8077,7 +8016,7 @@ mod spans {
         tracing::subscriber::set_global_default(recorded.clone())
             .expect("the child's one subscriber");
         each_seed(|seed| {
-            recorded.0.lock().unwrap().events.clear();
+            recorded.0.lock().events.clear();
             let sim = Sim::new(seed);
             let (hub, hub_at) = hub(&sim);
             let client = client(&sim, 5, 0xc5, &hub_at);

@@ -5,7 +5,7 @@
 //! export and the pointer a program asserts may move across threads.
 //!
 //! They hold no state of the core, so the additional library (`wz-capi-pico-ext`, the doors of the
-//! additional features built apart from the core) compiles this file as its own `ffi` module, and
+//! additional features built apart from the core) compiles this file in its own `ffi` module, and
 //! a door names `crate::ffi::guarded` in either library. What else `ffi` holds (the in-callback
 //! mark, the closures' release latches) is the core's state, which the additional library reaches
 //! through the extension interface instead.

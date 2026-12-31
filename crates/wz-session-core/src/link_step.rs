@@ -187,7 +187,7 @@ pub const fn repeats_answered_step(awaited: Message, got: Message) -> bool {
 /// holds one link's handshake at an address tells by it whether an InitSyn from there is that link's
 /// again or begins another.
 pub fn init_mark(init: &[u8]) -> u32 {
-    crate::text_hash::hash(0, init) as u32
+    crate::text_hash::hash_apart(0, init) as u32
 }
 
 /// The table: what a link in `step` does with `got`, under `policy`.
