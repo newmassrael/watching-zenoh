@@ -303,9 +303,9 @@ impl RequestNames {
         Self::on_group(zid).0.wrapping_add(drawn) >> Self::START_SHIFT
     }
 
-    const START_SHIFT: u32 = 3;
+    const START_SHIFT: u32 = 4;
 
-    /// The last id [`Self::entities_from`] starts a session at: in the lowest eighth of the ids, so as many
+    /// The last id [`Self::entities_from`] starts a session at: in the lowest sixteenth of the ids, so as many
     /// follow it below the last a peer's token's row keeps whole (`RowSaid::token`).
     pub const LAST_START: EntityId = EntityId::MAX >> Self::START_SHIFT;
 
