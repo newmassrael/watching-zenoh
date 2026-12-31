@@ -14,11 +14,14 @@ use std::sync::Arc;
 
 use wz_capi_port::{
     EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, ListenerAsk, QueryRow,
-    QueryableSink, SessionDrive, SubscriberSink, WireKey,
+    QueryableSink, Retraction, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_host_sync::model::scope;
 use wz_host_sync::Mutex;
+#[cfg(all(wz_face_places, wz_close_waits_place, debug_assertions))]
+use wz_host_sync::Parker;
 use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
@@ -42,6 +45,8 @@ mod orders;
 #[cfg(feature = "app-transport")]
 mod program;
 
+/// The key a call declares alone, and the one of the subscriber a call retracts.
+const KEY_ALONE: &str = "demo/close/alone";
 /// The key the calls name.
 const KEY: &str = "demo/close/call";
 
@@ -52,10 +57,18 @@ const STEPS: usize = 16;
 struct Scene<L: CoopLinks + 'static> {
     router: StandIn,
     engine: EngineHold<Session<L, SetClock>>,
+    names: Names,
+}
+
+/// What the calls name of a session.
+#[derive(Clone, Copy)]
+struct Names {
     /// A publisher's filter, on the key its peer subscribes to, whose puts went before.
     publisher: FilterId,
     /// A query of the peer's its queryable keeps.
     query: QueryRow,
+    /// A subscriber its peer was told of, on a key of its own.
+    subscriber: EntityRow,
 }
 
 /// What a call came to, as its door tells it.
@@ -75,19 +88,18 @@ enum Call {
     Reply,
     Subscriber,
     Token,
+    /// The declaration of a key.
+    Key,
+    /// The retraction of the scene's subscriber.
+    Retraction,
 }
 
 impl Call {
-    fn make<L: CoopLinks + 'static>(
-        self,
-        engine: &Session<L, SetClock>,
-        publisher: FilterId,
-        query: QueryRow,
-    ) -> Told {
+    fn make<L: CoopLinks + 'static>(self, engine: &Session<L, SetClock>, names: Names) -> Told {
         match self {
             Self::Put => write(engine, PublishOptions::put()),
             Self::Delete => write(engine, PublishOptions::del()),
-            Self::PublishersPut => publishers_put(engine, publisher),
+            Self::PublishersPut => publishers_put(engine, names.publisher),
             Self::Get => match ask(engine, KEY, &remote_get(), None).0 {
                 Ok(_) => Told::Taken,
                 Err(wz_capi_port::Refusal::Closed) => Told::Closed,
@@ -95,7 +107,7 @@ impl Call {
             },
             Self::Reply => {
                 let parts = AnswerParts::keyed(KEY, b"beside");
-                match engine.reply_query(query, KEY, &(&parts).into(), ReplyFrom::default()) {
+                match engine.reply_query(names.query, KEY, &(&parts).into(), ReplyFrom::default()) {
                     Ok(()) => Told::Taken,
                     Err(ReplyError::SessionClosed) => Told::Closed,
                     Err(other) => panic!("a reply beside a close came to {other:?}"),
@@ -106,6 +118,17 @@ impl Call {
                 ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(|_| ())),
             ),
             Self::Token => declared(engine, ListenerAsk::token(())),
+            Self::Key => match engine.acquire_keyexpr_on_links(KEY_ALONE, EntityLinks::ANY) {
+                // The close lets go of the declaration, whoever holds it.
+                Ok(_hold) => Told::Taken,
+                Err(wz_capi_port::Refusal::Closed) => Told::Closed,
+                Err(other) => panic!("a key's declaration beside a close came to {other:?}"),
+            },
+            Self::Retraction => match engine.undeclare_entity(names.subscriber) {
+                Retraction::Retracted => Told::Taken,
+                Retraction::Closed => Told::Closed,
+                other => panic!("a retraction beside a close came to {other:?}"),
+            },
         }
     }
 
@@ -118,6 +141,8 @@ impl Call {
             Self::Subscriber => seen.declares,
             // A retraction the close sends takes the token out of what the peer holds.
             Self::Token => seen.token_changes.iter().filter(|(told, _)| *told).count(),
+            Self::Key => seen.keyexprs.len(),
+            Self::Retraction => seen.undeclared_subscribers.len(),
         }
     }
 }
@@ -243,6 +268,15 @@ fn scene<L: CoopLinks + 'static>(
         )
         .expect("the session declares its publisher's filter")
         .id;
+    let subscriber = engine
+        .declare_entity_on_wire(
+            KEY_ALONE,
+            WireKey::literal(),
+            None,
+            ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(|_| ())),
+        )
+        .expect("the session declares its subscriber")
+        .id;
     router.send(Command::DeclareSubscriber(9, KEY));
     router.send(Command::Query(1, KEY));
     rests(&engine);
@@ -252,8 +286,11 @@ fn scene<L: CoopLinks + 'static>(
     Scene {
         router,
         engine,
-        publisher,
-        query: query.expect("CONTROL: the queryable keeps the peer's query"),
+        names: Names {
+            publisher,
+            query: query.expect("CONTROL: the queryable keeps the peer's query"),
+            subscriber,
+        },
     }
 }
 
@@ -278,8 +315,7 @@ fn made_beside_its_close<L: CoopLinks + 'static>(
     let Scene {
         router,
         engine,
-        publisher,
-        query,
+        names,
     } = scene;
     let before = router.seen(|seen| (call.heard(seen), seen.pushes));
     let told = scope(|threads| {
@@ -287,7 +323,7 @@ fn made_beside_its_close<L: CoopLinks + 'static>(
             if engine.life().is_closed() {
                 Told::Closed
             } else {
-                call.make(&engine, publisher, query)
+                call.make(&engine, names)
             }
         });
         let other = threads.spawn(|| {
@@ -430,4 +466,92 @@ fn a_declaration_beside_a_close() {
 #[test]
 fn a_token_beside_a_close() {
     told_what_became_of_it(Call::Token);
+}
+
+#[test]
+fn a_keys_declaration_beside_a_close() {
+    told_what_became_of_it(Call::Key);
+}
+
+#[test]
+fn a_retraction_beside_a_close() {
+    told_what_became_of_it(Call::Retraction);
+}
+
+/// The call made while another thread holds its link's send place for longer than the close's last
+/// writes wait, until the close marked the session: how many runs told it taken, and how many closed.
+#[cfg(all(wz_face_places, wz_close_waits_place, debug_assertions))]
+#[derive(Clone)]
+struct BehindAHolder {
+    call: Call,
+    told: Arc<[std::sync::atomic::AtomicUsize; 2]>,
+}
+
+#[cfg(all(wz_face_places, wz_close_waits_place, debug_assertions))]
+impl Act for BehindAHolder {
+    type Out = ();
+
+    fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) {
+        let Scene {
+            router,
+            engine,
+            names,
+        } = scene;
+        let call = self.call;
+        let before = router.seen(|seen| call.heard(seen));
+        let (held, marked) = (Parker::new(), Arc::new(Parker::new()));
+        let marks = Arc::clone(&marked);
+        engine
+            .takes
+            .close_marked
+            .set(Box::new(move |_| marks.unpark()));
+        let told = scope(|threads| {
+            let holder = threads.spawn(|| {
+                let ran = engine.holding_the_send_place_of(0, || {
+                    held.unpark();
+                    marked.park();
+                });
+                assert!(ran.is_some(), "CONTROL: the row has a link to hold");
+            });
+            held.park();
+            let beside = threads.spawn(|| {
+                if engine.life().is_closed() {
+                    Told::Closed
+                } else {
+                    call.make(&engine, names)
+                }
+            });
+            SessionDrive::close(&*engine);
+            holder.join();
+            beside.join()
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            router.seen(|seen| call.heard(seen)) - before,
+            usize::from(told == Told::Taken),
+            "{call:?} over {over:?}, told {told:?}"
+        );
+        let [taken, closed] = &*self.told;
+        let count = if told == Told::Taken { taken } else { closed };
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A declaration, a key's, or a retraction that waits for its link's place as the close marks the
+/// session is told the close, as its peer hears none of it from then on. Turned red, within the
+/// search's bound and not by its samples, by one answered taken there (`AtWrite::Closed` in
+/// `Session::finish_plan`, and in each of its three readers).
+#[cfg(all(wz_face_places, wz_close_waits_place, debug_assertions))]
+#[test]
+fn a_declaration_behind_a_holder_the_close_outwaits_is_told_the_close() {
+    for call in [Call::Subscriber, Call::Token, Call::Key, Call::Retraction] {
+        let act = BehindAHolder {
+            call,
+            told: Arc::default(),
+        };
+        let told = Arc::clone(&act.told);
+        every_schedule(move |sim| on_scene(sim, Over::Tcp, act.clone()));
+        let closed = told[1].load(std::sync::atomic::Ordering::Relaxed);
+        assert!(closed > 0, "CONTROL: {call:?}: a close that came first");
+    }
 }

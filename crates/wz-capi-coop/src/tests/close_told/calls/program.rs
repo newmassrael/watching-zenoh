@@ -188,3 +188,13 @@ fn a_declaration_beside_a_close() {
 fn a_token_beside_a_close() {
     told_what_became_of_it(Call::Token);
 }
+
+#[test]
+fn a_keys_declaration_beside_a_close() {
+    told_what_became_of_it(Call::Key);
+}
+
+#[test]
+fn a_retraction_beside_a_close() {
+    told_what_became_of_it(Call::Retraction);
+}

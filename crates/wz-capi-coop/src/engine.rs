@@ -8581,6 +8581,38 @@ pub(super) struct OwedOn {
     pub(super) whole_refused: bool,
 }
 
+/// What the write of an operation's declarations came to once it was decided (`Session::planned_in`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AtWrite {
+    /// Each face was told them, or is left owing them to a session that stands.
+    Told,
+    /// A link refused the one whose refusal is the operation's answer (`replay::Made::whole`).
+    Refused,
+    /// The session's close came first, and a face is owed them still, which nothing tells it after.
+    #[cfg(wz_plans)]
+    Closed,
+}
+
+impl AtWrite {
+    /// Of a write that ends in the hold that decided it, before which no close comes: whether a link
+    /// `refused` the declaration.
+    #[cfg(not(wz_plans))]
+    fn under_the_hold(refused: bool) -> Self {
+        match refused {
+            true => Self::Refused,
+            false => Self::Told,
+        }
+    }
+
+    /// Whether the close came before a declaration was told.
+    fn is_closed(self) -> bool {
+        #[cfg(wz_plans)]
+        return self == Self::Closed;
+        #[cfg(not(wz_plans))]
+        false
+    }
+}
+
 /// A subscriber's row of the session's tables, as they tell it to the engine's lists (`published`).
 #[cfg(wz_pushes_apart)]
 type CoopSubscriber<Abi> = wz_session_core::session_tables::Subscriber<CoopRows<Abi>, RowPolicy>;
@@ -23096,7 +23128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::planned_with`] of an operation on `key` whose declaration fails whole where a link
-    /// refuses it (`Replays::announce`), and whether the write of what it decided was refused it.
+    /// refuses it (`Replays::announce`), and what the write of what it decided came to.
     #[cfg(not(wz_plans))]
     #[inline(always)]
     fn planned_in<U>(
@@ -23104,7 +23136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         key: &str,
         #[cfg(not(wz_told_at_once))] made: &mut replay::Made,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
-    ) -> Option<(U, bool)> {
+    ) -> Option<(U, AtWrite)> {
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
         self.behind_waiting_sends();
         self.planned_told(
@@ -23114,6 +23146,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(made),
             decide,
         )
+        .map(|(decided, refused)| (decided, AtWrite::under_the_hold(refused)))
     }
 
     /// [`Self::planned_in`] of an operation that reads the rows it declared no more.
@@ -23122,7 +23155,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         key: &str,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
-    ) -> Option<(U, bool)> {
+    ) -> Option<(U, AtWrite)> {
         #[cfg(not(wz_told_at_once))]
         let mut made = replay::Made::NONE;
         self.planned_in(
@@ -25378,8 +25411,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )
         };
         // The row it was made in and its id, and the word the port names it by.
-        let ((entity, key_first, word), refused_at_write) = match declared {
-            Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
+        let ((entity, key_first, word), at_write) = match declared {
+            Some((Ok(declared), at_write)) => (declared, at_write),
             Some((Err(why), _)) => {
                 cold_path();
                 return Err(match why {
@@ -25399,11 +25432,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // refused under the lock does, taken back as an undeclaration, which tells each destination
         // the decision told it, a group among them, its retraction, and lets its callback go. The
         // key the declaration declared, or told again, went first, and goes with the row that holds
-        // it where no other does.
+        // it where no other does. One the session's close came before a face was told of is taken back
+        // so, and answered as any call the close came before.
         let row = entity.row;
-        if refused_at_write {
+        if at_write != AtWrite::Told {
             cold_path();
             self.undeclare_row(row);
+            if at_write.is_closed() {
+                return Err(not_taken(Declined::Closed));
+            }
             let why = self.refused_by_links(Declined::ExceedsCapacity);
             return Err(if key_first {
                 DeclareRefusal::Key(why)
@@ -25700,6 +25737,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Whether the row's retraction was taken by no link of a client's session
         // (`Legs::retraction_unsent`).
         let mut unsent = false;
+        // Whether the session's close came before the retraction was told.
+        let mut closed = false;
         // The row the tables took out, let go of past the lock.
         let mut taken = None;
         // Counted from the hold that retires the row until its callback's drop ended: a close on
@@ -25744,8 +25783,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 removed
             });
             let found = match undone {
-                Some((undeclared, refused_at_write)) => {
-                    unsent |= refused_at_write;
+                Some((undeclared, at_write)) => {
+                    unsent |= at_write == AtWrite::Refused;
+                    closed |= at_write.is_closed();
                     Some(undeclared)
                 }
                 #[cfg(feature = "app-transport")]
@@ -25791,7 +25831,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for aggregate in retired {
             self.unhost_in_router(aggregate);
         }
-        let ended = if unsent {
+        let ended = if closed {
+            wz_capi_port::Retraction::Closed
+        } else if unsent {
             wz_capi_port::Retraction::Unsent
         } else {
             wz_capi_port::Retraction::Retracted
@@ -30141,11 +30183,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match self.planned_whole(key, |core, legs| {
             core.ask_liveliness_subscriber(handle, held_back, says, legs)
         }) {
-            Some((false, false)) => Ok(()),
-            // A client's one link refused the ask: the declaration fails whole, as one that hands
-            // no history does.
-            Some(_) => {
+            Some((false, AtWrite::Told)) => Ok(()),
+            // A client's one link refused the ask, or the close came before it: the declaration fails
+            // whole, as one that hands no history does.
+            Some((_, at_write)) => {
                 self.undeclare_row(DeclaredRow::of(handle));
+                if at_write.is_closed() {
+                    return Err(DeclareRefusal::Entity(Declined::Closed));
+                }
                 let why = self.refused_by_links(Declined::ExceedsCapacity);
                 Err(DeclareRefusal::Entity(why))
             }
@@ -31933,7 +31978,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // (`RowPolicy`), none of which moves while the session's state stands.
             Ok(unsafe { KeyHold::taken(declared.handle, declared.at) })
         });
-        let Some((held, refused_at_write)) = held else {
+        let Some((held, at_write)) = held else {
             return Err(Declined::Closed);
         };
         // A client's one link refused the new key at the plan's write, after the lock: it fails
@@ -31946,7 +31991,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             held => held?,
         };
-        if refused_at_write || refused_again {
+        if at_write.is_closed() {
+            hold.release(self);
+            return Err(Declined::Closed);
+        }
+        if at_write == AtWrite::Refused || refused_again {
             hold.release(self);
             return Err(self.refused_by_links(Declined::ExceedsCapacity));
         }
