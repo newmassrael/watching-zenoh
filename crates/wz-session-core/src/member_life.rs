@@ -186,6 +186,9 @@ pub(crate) fn judge_frame(sent: Sn, ring: Sn, held: Held) -> Judged {
 }
 
 #[cfg(test)]
+mod count_tests;
+
+#[cfg(test)]
 mod tests {
     use super::generated::member_life::member_life as judged;
     use super::{
