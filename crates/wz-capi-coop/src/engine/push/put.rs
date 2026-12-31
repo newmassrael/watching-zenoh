@@ -5211,7 +5211,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`TargetNodes::reached`) goes on to the faces that had no room past a face that failed,
     /// whose failure answers the put once the retry ends. Each face's last offer settles its entry
     /// in the put's report.
+    // Out of line, as the two below are: what one form of a put is sent by lies under no other put.
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+    #[inline(never)]
     pub(in crate::engine) fn retry_on_faces(
         &self,
         leg: &LinkLeg<'_>,
@@ -5364,6 +5366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`atomic::Verdicts`). `Some` of what the sends came to, `None` for a put sent to no face;
     /// a Push no face could carry, or a send a face refuses, ends the put with the error.
     #[cfg(all(wz_atomic_tx, wz_face_places))]
+    #[inline(never)]
     pub(in crate::engine) fn atomic_on_faces(
         &self,
         leg: &LinkLeg<'_>,
@@ -5696,6 +5699,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// refuses the Push, leaves every face unsent. A face lost after every promise was made is
     /// lost after the send, as it is for any put (`Self::lost_first`).
     #[cfg(all(feature = "publish-targets", wz_promises, wz_face_places))]
+    #[inline(never)]
     pub(in crate::engine) fn nodes_on_faces(
         &self,
         leg: &LinkLeg<'_>,
@@ -5823,6 +5827,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of the set lost before it waited is unreached, which is what the next put to the set is
     /// answered: its caller cannot tell which came first (`Self::lost_first`).
     #[cfg(all(feature = "publish-targets", wz_promises))]
+    #[cfg_attr(wz_face_places, inline(never))]
     pub(in crate::engine) fn nodes_answer<'p>(
         &self,
         pass: atomic::NodesPass,
