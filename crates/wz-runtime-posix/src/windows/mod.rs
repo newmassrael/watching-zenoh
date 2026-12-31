@@ -754,6 +754,8 @@ impl RawAddr {
     /// The address Winsock wrote, or `None` for a family other than the two. The flow label is
     /// left out, as the POSIX half leaves it: a link compares its peer by address, port and
     /// scope.
+    // Out of line: every call that reads an address ends here, one body for all of them.
+    #[inline(never)]
     pub(crate) fn to_socket_addr(&self) -> Option<SocketAddr> {
         let len = usize::try_from(self.len).unwrap_or(0);
         match self.storage.ss_family {
