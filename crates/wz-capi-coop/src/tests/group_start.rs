@@ -447,6 +447,8 @@ struct Carried {
     asks: usize,
     /// The Interests in them.
     asked: usize,
+    /// The asks made once the members stood for a while, all they declare declared.
+    asks_late: usize,
     ends: usize,
     /// The declarations, and the ends of answers.
     declares: usize,
@@ -539,6 +541,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
     members.extend((first + 1..=count).map(opens));
     let value_of = |member: u8| format!("demo/value/{member}");
     turns.for_ms(crowd.stands_ms);
+    let stood = network.datagrams.lock().unwrap().len();
     for (session, member) in members.iter().zip(1..) {
         session
             .publish_on_wire_all(
@@ -554,7 +557,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
         dropped: network.dropped.load(Ordering::SeqCst),
         ..Carried::default()
     };
-    for (_, datagram) in &network.datagrams.lock().unwrap()[since..] {
+    for (nth, (_, datagram)) in (network.datagrams.lock().unwrap().iter().enumerate()).skip(since) {
         carried.datagrams += 1;
         let mut asks = 0;
         walk_datagram(datagram, |message| {
@@ -572,6 +575,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
         });
         carried.asks += usize::from(asks != 0);
         carried.asked += asks;
+        carried.asks_late += usize::from(asks != 0 && nth >= stood);
     }
     let wrong = miscounts(&network.datagrams.lock().unwrap());
     assert!(wrong.is_empty(), "{crowd:?}: {wrong:#?}");
@@ -641,9 +645,8 @@ fn miscounts(datagrams: &[(u8, Vec<u8>)]) -> Vec<String> {
 /// ask of a member's is for all it misses, and each answers all that ask meanwhile together.
 /// Every token and value is heard; where datagrams are lost, every token still, and the asks for what
 /// they bore go with the number of the members, each of which asks for itself, as an answer to another's
-/// ask is nothing to it (`docs/group-token-knowledge.md`, row 9): which are lost is drawn, so the seeds
-/// are held to it by their mean ([`hold_on_the_mean`]) and one alone to all the asks of row 10. The CONTROL is the members'
-/// own values. Turned red by a word of an answer counted as a change (`WrittenDeclaration::is_change`),
+/// ask is nothing to it (`docs/group-token-knowledge.md`, row 9), and end with the last of row 10. The
+/// CONTROL is the members' own values. Turned red by a word of an answer counted as a change (`WrittenDeclaration::is_change`),
 /// as each one lost is asked for again, by the key of an ask counted as one
 /// (`MulticastDispatcher::ask_heard`), which hides a token lost, by an answer to each ask
 /// (`GroupNotes::keep_asked`), or by an asker that answers ahead of its last ask
@@ -652,7 +655,6 @@ fn miscounts(datagrams: &[(u8, Vec<u8>)]) -> Vec<String> {
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 #[test]
 fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
-    let lossy = std::cell::RefCell::new(Vec::new());
     each_seed(|seed| {
         for count in [2, 10, 20] {
             for comes in [Comes::Together, Comes::Apart, Comes::Late, Comes::Returned] {
@@ -663,36 +665,11 @@ fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
                         stands_ms: if loses == 0 { 3_000 } else { 8_500 },
                         ..Crowd::of(count, comes)
                     };
-                    let carried = carried(seed, crowd);
-                    holds(crowd, &carried);
-                    if loses != 0 {
-                        lossy.borrow_mut().push((crowd, carried));
-                    }
+                    holds(crowd, &carried(seed, crowd));
                 }
             }
         }
     });
-    hold_on_the_mean(&lossy.into_inner());
-}
-
-/// Assert that the seeds of each scene of `lossy`, every scene once under each seed in one order,
-/// carried by their mean no more than six asks a member: the one of each of its two subscribers, and two
-/// of the four of row 10 of `docs/group-token-knowledge.md` each time a loss may show, as it meets the
-/// others and at the JOIN each says next. What those have the group carry is held by [`holds`].
-#[cfg(all(feature = "interest-answer", feature = "push"))]
-fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
-    let seeds = wz_host_test_support::seeds::run_seeds().len();
-    let scenes = lossy.len() / seeds;
-    assert_eq!((scenes, lossy.len() % seeds), (12, 0), "CONTROL: a scene");
-    for (nth, (crowd, _)) in lossy[..scenes].iter().enumerate() {
-        let mean = |of: fn(&Carried) -> usize| {
-            let each = lossy[nth..].iter().step_by(scenes);
-            each.map(|(_, carried)| of(carried)).sum::<usize>() / seeds
-        };
-        let members = usize::from(crowd.count);
-        let asks = mean(|of| of.asks);
-        assert!(asks <= 6 * members, "{crowd:?}: a mean of {asks} asks");
-    }
 }
 
 /// [`what_a_group_carries_as_its_members_come_goes_with_their_number`] of as many members as the
@@ -753,12 +730,15 @@ fn holds(crowd: Crowd, carried: &Carried) {
     };
     assert!(carried.datagrams <= most, "{crowd:?}: {carried:?}");
     // One that loses the answers asks on by the lease, whichever the number of the members: beside those
-    // of its two subscribers the four of row 10, each of the two times a loss may show; where datagrams
-    // are lost, one seed is held here and their mean by `hold_on_the_mean`.
+    // of its two subscribers the four of row 10, each of the two times a loss may show.
     // What a full socket drops is lost as what the network loses is.
     let whole = lossless && carried.dropped == 0;
     let asks = if whole { 3 * members } else { 10 * members };
     assert!(carried.asks <= asks, "{crowd:?}: {carried:?}");
+    // Nothing is declared once they stand, so no ask may be of a new hole: what is left is the last of
+    // row 10, nine eighths of a lease past the first, and none where nothing was lost.
+    let late = if whole { 0 } else { members };
+    assert!(carried.asks_late <= late, "{crowd:?}: {carried:?}");
     // A value lost is told by nothing.
     let unheard = if lossless { carried.unheard.1 } else { 0 };
     let unheard = (carried.unheard.0, unheard);
