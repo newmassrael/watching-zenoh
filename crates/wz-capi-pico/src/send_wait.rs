@@ -50,7 +50,7 @@ pub struct zext_send_wait_options_t {
     pub reserved_size: [u8; 8 - size_of::<usize>()],
     /// `messages_lost` of the program's last report: what it holds is not told again.
     pub messages_lost_seen: u64,
-    /// `messages_not_taken` of the program's last report.
+    /// `messages_not_taken` of the program's last report, for [`ZEXT_SEND_WAIT_TAKEN`].
     pub messages_not_taken_seen: u64,
     /// How long, on the session's clock; 0 looks once.
     pub timeout_ms: u32,

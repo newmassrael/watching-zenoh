@@ -194,13 +194,15 @@ static int comes_to_one(const int *count) {
 /* A subscriber let go of ends the query it asked: its hold of the program's time base, which the query
  * keeps as long as it stands, goes with it, and not a minute later at the query's deadline. */
 static void check_a_query_ends_with_its_subscriber(const z_loaned_session_t *session) {
-    static zext_time_base_storage_t place;
-    static zext_replay_publisher_slot_t rows[PUBLISHER_ROWS];
+    size_t place_len = 0;
+    CHECK(zext_time_base_storage_size(&place_len) == Z_OK, "zext_time_base_storage_size");
+    void *place = malloc(place_len);
+    CHECK(place != NULL, "no memory for %zu bytes of the time base's", place_len);
     zext_time_base_t calls = {.struct_size = sizeof(zext_time_base_t)};
     calls.now_ns = still_time;
     calls.drop = on_time_dropped;
     zext_owned_time_base_t time_base;
-    CHECK(zext_time_base_new(&time_base, &place, &calls) == Z_OK, "the program's time base was refused");
+    CHECK(zext_time_base_new_in(&time_base, place, place_len, &calls) == Z_OK, "the program's time base was refused");
 
     z_owned_string_t refusal;
     zext_owned_e2e_receiver_t receiver;
@@ -209,20 +211,23 @@ static void check_a_query_ends_with_its_subscriber(const z_loaned_session_t *ses
     CHECK(rc == Z_OK, "the second receiver was refused (rc %d)", (int)rc);
     zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
     zext_replay_subscriber_options_default(&options);
-    options.slots = rows;
     options.slot_count = PUBLISHER_ROWS;
     options.depth = DEPTH;
     options.progress_ms = 60000;
     options.round_ms = 60000;
     options.time_base = zext_time_base_loan(&time_base);
+    size_t rows_len = 0;
+    CHECK(zext_replay_subscriber_storage_size(&options, &rows_len) == Z_OK, "zext_replay_subscriber_storage_size");
+    void *rows = malloc(rows_len);
+    CHECK(rows != NULL, "no memory for %zu bytes of the subscriber's", rows_len);
     zext_owned_closure_replay_sample_t no_frames;
     CHECK(zext_closure_replay_sample(&no_frames, on_frame, NULL, NULL) == Z_OK, "zext_closure_replay_sample");
     z_view_keyexpr_t ke;
     z_view_keyexpr_from_str(&ke, KEPT_KEY);
     zext_owned_replay_subscriber_t subscriber;
-    rc = zext_replay_subscriber_new(&subscriber, session, z_view_keyexpr_loan(&ke), SUFFIX,
-                                      zext_e2e_receiver_move(&receiver), zext_closure_replay_sample_move(&no_frames),
-                                      &options);
+    rc = zext_replay_subscriber_new_in(&subscriber, rows, rows_len, session, z_view_keyexpr_loan(&ke), SUFFIX,
+                                       zext_e2e_receiver_move(&receiver), zext_closure_replay_sample_move(&no_frames),
+                                       &options);
     CHECK(rc == Z_OK, "the second replay subscriber was refused (rc %d)", (int)rc);
     zext_time_base_drop(zext_time_base_move(&time_base));
     CHECK(comes_to_one(&kept.asked), "the publishing session was not asked once");
@@ -230,6 +235,9 @@ static void check_a_query_ends_with_its_subscriber(const z_loaned_session_t *ses
     zext_replay_subscriber_drop(zext_replay_subscriber_move(&subscriber));
     CHECK(comes_to_one(&kept.time_dropped), "the query stands on past the subscriber that asked it");
     z_query_drop(z_query_move(&kept.query));
+    free(rows);
+    /* The time base went, as its drop told. */
+    free(place);
 }
 
 static void close_session(z_owned_session_t *session) {

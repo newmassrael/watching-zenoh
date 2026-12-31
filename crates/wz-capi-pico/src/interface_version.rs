@@ -9,7 +9,7 @@
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 3;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 1;
+pub const ZEXT_INTERFACE_MINOR: u16 = 0;
 
 /// Role of `zext_interface_call`: the body is a call the program made.
 pub const ZEXT_INTERFACE_CALL_PROGRAM: u8 = 0;
