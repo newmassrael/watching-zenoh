@@ -14,10 +14,10 @@ use wz_session_wire_fixtures::{craft_initack_wire_with_caps, craft_openack_wire_
 
 /// The resolutions of a session's numbers and request ids (2 and 2, as an InitAck packs them) and
 /// the batch size the peer states: no more than either library asks for, which both refuse.
-const SN_RES: u8 = 2 | (2 << 2);
-const BATCH: u16 = 1024;
+pub const SN_RES: u8 = 2 | (2 << 2);
+pub const BATCH: u16 = 1024;
 /// The lease the peer states: longer than any run here is, so no session ends for its silence.
-const LEASE_MS: u32 = 600_000;
+pub const LEASE_MS: u32 = 600_000;
 
 /// Write `message` to a stream link behind its two bytes of length.
 pub fn send(link: &mut TcpStream, message: &[u8]) {

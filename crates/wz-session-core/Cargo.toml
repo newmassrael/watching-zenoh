@@ -123,6 +123,7 @@ default = [
     "scouting-ext-read-past",
     "unheld-token-retraction",
     "declaration-repeats-once",
+    "lost-declarations-asked",
     "sourced-tokens",
     "unknown-retraction-count",
     "key-matching-listener",
@@ -321,6 +322,15 @@ unheld-token-retraction = []
 # (`vendor/zenoh-pico/src/session/interest.c` @ `prev_decl->_complete = msg.is_complete;`). On
 # by default; the pico ABI's capability of the same name turns it on there.
 declaration-repeats-once = ["alloc"]
+
+# `lost-declarations-asked`: a session whose link lost a declaration mends the loss. A key a peer's
+# record names by a number this session was never told the key of is asked by that number, and, where
+# the `reliable-gap-reconnect` policy reads gaps, a peer's declarations are asked anew after one.
+# Without it a lost declaration stays lost while the link stands: the records that name its key are
+# dropped, as zenoh-pico's session drops them (`vendor/zenoh-pico/src/session/subscription.c` @
+# `_Z_RETURN_IF_ERR(_z_get_keyexpr_from_wireexpr(zn, &out->ke, wireexpr, peer, true));`). On by
+# default; the pico ABI's capability of the same name turns it on there. Gate-only.
+lost-declarations-asked = []
 
 # `sourced-tokens`: a token a peer declares by its keyexpr (id `0`, as a node that brokers tokens
 # sends them) is held under an id of the table's own for each keyexpr, and a retraction by keyexpr
@@ -1207,6 +1217,10 @@ datagram-close-tag = [
     "codec-open-body",
     "session-unicast",
 ]
+# How far each receiver of a link or a group lets its sender write (`receiver_ledger`, extension 0x0d
+# of wz's own): the account a sender keeps of its receivers, the share a receiver gives each sender, and
+# the bytes the two say them by. A build without it holds and says none.
+receiver-credit = []
 # The keys of a group named by the list its members share (`group-key-form`): the list a node says it
 # holds in its JOIN, what a member's row keeps of the one that member said, and the reading of a
 # number no declaration names by it. A build without it says and keeps none.
@@ -2568,6 +2582,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+lost-declarations-asked = "use: A subscriber whose link lost the one message that said the key of a number goes on hearing that key, in place of nothing until the link ends."
 carries-lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 call-cause = "use: A program told that a link ended learns whether its peer left between two frames or inside one, and whether the end was its own transport's or the library's fault, without reading a log."
@@ -2588,6 +2603,7 @@ group-key-form = "use: Nodes that hold one list of keys name each key of a messa
 carries-group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
 carries-datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
+receiver-credit = "use: A node that receives from several senders says how much each may write, so what it holds for them stays within the memory it was given and a sender knows what was taken."
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 received-loss-count = "use: A program that misses values reads whether their frames never arrived or came from a node its group had no room for."

@@ -1948,6 +1948,7 @@
 "wz-capi-coop:tests:::41155a71 liveliness-get" = ""
 "wz-capi-coop:tests:::41155a71 liveliness-to-self" = ""
 "wz-capi-coop:tests:::41155a71 lookup-walk" = ""
+"wz-capi-coop:tests:::41155a71 lost-declarations-asked" = ""
 "wz-capi-coop:tests:::41155a71 memory-rows" = ""
 "wz-capi-coop:tests:::41155a71 multicast-beside-unicast" = ""
 "wz-capi-coop:tests:::41155a71 multicast-locator-keys" = ""
@@ -2054,6 +2055,7 @@
 "wz-capi-coop:tests:::4982b8b4 liveliness-get" = ""
 "wz-capi-coop:tests:::4982b8b4 liveliness-to-self" = ""
 "wz-capi-coop:tests:::4982b8b4 lookup-walk" = ""
+"wz-capi-coop:tests:::4982b8b4 lost-declarations-asked" = ""
 "wz-capi-coop:tests:::4982b8b4 memory-rows" = ""
 "wz-capi-coop:tests:::4982b8b4 multicast-beside-unicast" = ""
 "wz-capi-coop:tests:::4982b8b4 multicast-locator-keys" = ""
@@ -3955,6 +3957,41 @@
 "wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 transport-multilink" = ""
 "wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 udp-listen" = ""
 
+# A key whose number a link of datagrams lost the only word of, in the build that asks for nothing it
+# lost, as zenoh-pico's does not: its values are dropped and counted, and the link stands.
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d" = "wz-capi-coop|hook|tests::heard_to_end::after_a_loss::|"
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d -default" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d connectivity" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d key-matching-listener" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d liveliness" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d liveliness-get" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d push" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d query" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d queryable" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d shared-key-ids" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d std" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d threads" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d udp-listen" = ""
+
+# The same losses in the build that asks again for what they took: the keys of the numbers, the tokens
+# and the last word of a link that falls quiet.
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb" = "wz-capi-coop|hook|tests::heard_to_end::after_a_loss::|"
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb -default" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb connectivity" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb interest-answer" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb keep-alive-after-send" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb key-matching-listener" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb liveliness" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb liveliness-get" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb lost-declarations-asked" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb push" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb query" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb queryable" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb shared-key-ids" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb std" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb threads" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb udp-listen" = ""
+
 # Two closes that wait for the session's threads asked at once on two threads (`held-close`): one
 # closes it, and the session is marked closing after both, under each schedule the model checker
 # searches (`model`).
@@ -3991,6 +4028,12 @@
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb replay-cache" = ""
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb std" = ""
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb threads" = ""
+
+# What a node puts for its link, and a run for each link that had no room, where a router sends the
+# session's puts (`router`), from the open and from a peer's first client.
+"wz-capi-coop:tests::held_puts::links::node:::13c16bd8" = "wz-capi-coop|hook|tests::held_puts::links::node::|"
+"wz-capi-coop:tests::held_puts::links::node:::13c16bd8 replay-cache" = ""
+"wz-capi-coop:tests::held_puts::links::node:::13c16bd8 router" = ""
 
 # Those held for the answer to the session's own get (`local-queryable`), over while its thread keeps
 # the hold of every link's transmit (`transmit-hold`).
@@ -5603,9 +5646,10 @@
 # session's own queryables), its tokens and liveliness, its matching and its faces, a put
 # addressed to one node (`publish-target`), and a node under a namespace (`routing-namespace`).
 # With `query` and `queryable` the routing session's gets and queryables go through the router
-# (`tests::router_role::routed_queries::`), and with `pubsub-ts-stack` the router records its
-# routing on the stack of what it routes.
+# (`tests::router_role::routed_queries::`), with `advanced` the get a column owns among them, and
+# with `pubsub-ts-stack` the router records its routing on the stack of what it routes.
 "wz-capi-coop:tests::router_role:::240be29a" = "wz-capi-coop|hook|tests::router_role::|"
+"wz-capi-coop:tests::router_role:::240be29a advanced" = ""
 "wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
 "wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
 "wz-capi-coop:tests::router_role:::240be29a liveliness" = ""
@@ -5648,10 +5692,12 @@
 "wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 query" = ""
 "wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 router" = ""
 
-# A routing session's get refuses a report of its links by name (`link-report` with `router`).
-"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links|"
+# A routing session's get names each face its router asked in the report of its links
+# (`link-report` with `router`).
+"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::routed_queries::the_routing_sessions_gets_report_names_each_face_its_router_asked|"
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 link-report" = ""
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 query" = ""
+"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 queryable" = ""
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 router" = ""
 
 # A peer's Interest kept under the session's `interest-answer` policy is answered by the router
@@ -10520,6 +10566,7 @@
 "wz-router-core:*:b9786d2c codec-close" = ""
 "wz-router-core:*:b9786d2c codec-response-final" = ""
 "wz-router-core:*:b9786d2c interceptor-rules" = ""
+"wz-router-core:*:b9786d2c own-put-faces" = ""
 "wz-router-core:*:b9786d2c pubsub-delete" = ""
 "wz-router-core:*:b9786d2c pubsub-put" = ""
 "wz-router-core:*:b9786d2c pubsub-timestamp" = ""
@@ -12608,6 +12655,10 @@
 "wz-session-core:lent_response:::eba6f4e1 query-reply-err" = ""
 "wz-session-core:lent_response:::eba6f4e1 shared-key-ids" = ""
 
+# How several divide a store, which the account and the send lanes share.
+"wz-session-core:lent_share:::5999bc73" = "wz-session-core|hook|lent_share::|"
+"wz-session-core:lent_share:::5999bc73 receiver-credit" = ""
+
 # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
 # through a link that proved only a router no grant names (the heap queries and the fixed
 # node's verbs), and the verifier's echo after a start.
@@ -13103,6 +13154,11 @@
 "wz-session-core:query_rows::tests:::302a0d70 query-reply-err" = ""
 "wz-session-core:query_rows::tests:::302a0d70 storage-profile" = ""
 
+# The account a sender keeps of its receivers, the share a receiver gives each sender, and the bytes
+# the two say them by (`receiver-credit`).
+"wz-session-core:receiver_ledger:::5999bc73" = "wz-session-core|hook|receiver_ledger::|"
+"wz-session-core:receiver_ledger:::5999bc73 receiver-credit" = ""
+
 # The constant that form is chosen by, in the same environment: no snapshot of it selects
 # `on`, and `ReplayPacing::REACHABLE` says so (`replay_pacing::`).
 "wz-session-core:replay_pacing:::d49e6bfe" = "wz-session-core|lane|replay_pacing::|"
@@ -13164,6 +13220,12 @@
 "wz-session-core:sealed_command:::fb23acb7 secure-channel" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-close-ingress" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-unicast" = ""
+
+# The send lanes of a session, and the two threads that lay and write in one, searched by the model
+# checker (`model`).
+"wz-session-core:send_lane:::c19f0629" = "wz-session-core|hook|send_lane::|"
+"wz-session-core:send_lane:::c19f0629 model" = ""
+"wz-session-core:send_lane:::c19f0629 storage-profile" = ""
 
 # The messages a batch its send place gave up held, and the one message a chain of fragments
 # carried, counted lost once (`link-loss-count`, `transport-fragmentation` for the chain), with

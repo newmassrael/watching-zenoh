@@ -557,7 +557,8 @@ enum Command {
     PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// Push `.2` naming id `.0` of the router's space with `.1` after it, where there is one. Sent
     /// only by the tests of keys named by number (`tests::shared_key_ids`, `tests::vouched_peer`,
-    /// `tests::long_keys` and `tests::heard_to_end`), and compiled where they are.
+    /// `tests::long_keys`, `tests::queryable::line_in_order` and `tests::heard_to_end`), and compiled
+    /// where they are.
     #[cfg(all(
         feature = "push",
         feature = "listen",
@@ -575,7 +576,8 @@ enum Command {
                 feature = "connectivity",
                 feature = "liveliness",
                 feature = "udp-listen"
-            )
+            ),
+            all(feature = "std", feature = "declare", wz_owes_answers)
         )
     ))]
     PushById(
@@ -648,6 +650,7 @@ enum Command {
     /// Declare each subscriber and each token named, id and key, as an answer to Interest `ask`, and
     /// end that answer where `whole`.
     #[cfg(all(
+        feature = "lost-declarations-asked",
         feature = "push",
         feature = "udp-listen",
         feature = "query",
@@ -664,6 +667,7 @@ enum Command {
     /// From now on answer each Interest with these entities, each key named by the number it was
     /// given before and said no more, as zenoh does.
     #[cfg(all(
+        feature = "lost-declarations-asked",
         feature = "push",
         feature = "udp-listen",
         feature = "query",
@@ -1761,6 +1765,7 @@ struct StandInSession<C: ClockSource + 'static> {
     /// What each Interest is answered with, if anything but what the session core says
     /// ([`Command::AnswersByNumber`]).
     #[cfg(all(
+        feature = "lost-declarations-asked",
         feature = "push",
         feature = "udp-listen",
         feature = "query",
@@ -1850,6 +1855,7 @@ fn request_publication(
 
 /// The entities a stand-in declares, each by its id and the number its key was given on the link.
 #[cfg(all(
+    feature = "lost-declarations-asked",
     feature = "push",
     feature = "udp-listen",
     feature = "query",
@@ -1864,6 +1870,7 @@ struct ByNumber {
 }
 
 #[cfg(all(
+    feature = "lost-declarations-asked",
     feature = "push",
     feature = "udp-listen",
     feature = "query",
@@ -1979,6 +1986,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         #[cfg(feature = "liveliness-get")]
         let (strayed, stray_sink) = (stray.clone(), actions.clone());
         #[cfg(all(
+            feature = "lost-declarations-asked",
             feature = "push",
             feature = "udp-listen",
             feature = "query",
@@ -1988,6 +1996,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         ))]
         let numbered = std::rc::Rc::new(std::cell::Cell::new(None::<ByNumber>));
         #[cfg(all(
+            feature = "lost-declarations-asked",
             feature = "push",
             feature = "udp-listen",
             feature = "query",
@@ -2532,6 +2541,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         return;
                     }
                     #[cfg(all(
+                        feature = "lost-declarations-asked",
                         feature = "push",
                         feature = "udp-listen",
                         feature = "query",
@@ -2588,6 +2598,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(feature = "liveliness-get")]
             stray,
             #[cfg(all(
+                feature = "lost-declarations-asked",
                 feature = "push",
                 feature = "udp-listen",
                 feature = "query",
@@ -3137,7 +3148,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         feature = "connectivity",
                         feature = "liveliness",
                         feature = "udp-listen"
-                    )
+                    ),
+                    all(feature = "std", feature = "declare", wz_owes_answers)
                 )
             ))]
             Command::PushById(id, rest, value) => {
@@ -3250,6 +3262,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
             }
             #[cfg(all(
+                feature = "lost-declarations-asked",
                 feature = "push",
                 feature = "udp-listen",
                 feature = "query",
@@ -3275,6 +3288,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 }
             }
             #[cfg(all(
+                feature = "lost-declarations-asked",
                 feature = "push",
                 feature = "udp-listen",
                 feature = "query",
@@ -3995,6 +4009,16 @@ fn longer_than_a_ring() -> Vec<u8> {
     (0..wz_session_core::caps::PICO_FRAG_MAX_BYTES - SHORT_BATCH)
         .map(|at| u8::try_from(at % 251).expect("below 251"))
         .collect()
+}
+
+/// `queue` with one batch a lane, as a link of the arena holds whatever its queue says: a link whose
+/// peer takes nothing keeps no more than that, where it has lanes of its own (`link-pipeline`) too.
+#[cfg(wz_owes_answers)]
+pub(crate) fn one_batch_a_lane(queue: TxQueueConf) -> TxQueueConf {
+    TxQueueConf {
+        sizes: [1; wz_session_core::qos::Priority::NUM],
+        ..queue
+    }
 }
 
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
@@ -8835,6 +8859,8 @@ mod arena_supply;
 mod closure_drops;
 #[cfg(feature = "push")]
 mod congestion;
+#[cfg(feature = "push")]
+mod datagram_congested;
 mod decl_watch;
 // A session whose links declare a key expression only on its first use (`on-use`).
 #[cfg(feature = "keyexpr-declare-on-use")]
