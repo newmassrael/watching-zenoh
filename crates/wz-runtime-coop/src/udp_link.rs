@@ -6819,7 +6819,7 @@ mod tests {
             lent.grant.slot
         };
         let offer = |link: &LinkIn<P>, slot| {
-            let (reliable, carried) = (Reliability::Reliable, Carried::messages(1));
+            let (reliable, carried) = (Reliability::Reliable, Carried::NONE);
             link.tx_offer(slot, 0, 3, reliable, Priority::Data, carried)
         };
         let kept = SESSION_KEEPS_REFUSED;
