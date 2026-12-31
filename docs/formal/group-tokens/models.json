@@ -666,7 +666,7 @@
       ]
     },
     {
-      "module": "MemberChart",
+      "module": "GroupMemberChart",
       "decision": "sources/session/proposed/group_member.scxml",
       "parts": {
         "EntryOrder": "TRUE"
@@ -676,68 +676,23 @@
       "no_progress": "the chart waits for nothing of its own: each step follows an event of the engine, and what comes to pass by them is GroupMemberKnowledge's",
       "runs": [
         {
-          "config": "MemberChart.cfg",
+          "config": "GroupMemberChart.cfg",
           "expect": "holds",
-          "states": 1567,
-          "outside": [
-            "answer.end",
-            "ask.due",
-            "beat.over",
-            "former.over",
-            "node.frame",
-            "node.hole",
-            "node.join",
-            "node.left",
-            "node.silent",
-            "row.taken",
-            "window.over",
-            "word.end",
-            "word.token"
-          ]
+          "states": 1567
         },
         {
-          "config": "MemberChart_without_entry_order.cfg",
+          "config": "GroupMemberChart_without_entry_order.cfg",
           "expect": "violates",
           "invariant": "ParentsEnterFirst",
           "without": "EntryOrder",
-          "promise": "broken",
-          "outside": [
-            "answer.end",
-            "ask.due",
-            "beat.over",
-            "former.over",
-            "node.frame",
-            "node.hole",
-            "node.join",
-            "node.left",
-            "node.silent",
-            "row.taken",
-            "window.over",
-            "word.end",
-            "word.token"
-          ]
+          "promise": "broken"
         },
         {
-          "config": "MemberChart_below_queue_cutoff.cfg",
+          "config": "GroupMemberChart_below_queue_cutoff.cfg",
           "expect": "violates",
           "invariant": "NoOverflow",
           "against": "a capacity of events of 2, one below the three a member raises that is back in the life held before with a number missing",
-          "promise": "broken",
-          "outside": [
-            "answer.end",
-            "ask.due",
-            "beat.over",
-            "former.over",
-            "node.frame",
-            "node.hole",
-            "node.join",
-            "node.left",
-            "node.silent",
-            "row.taken",
-            "window.over",
-            "word.end",
-            "word.token"
-          ]
+          "promise": "broken"
         }
       ]
     },
