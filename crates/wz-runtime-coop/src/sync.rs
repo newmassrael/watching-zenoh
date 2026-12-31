@@ -1608,16 +1608,28 @@ pub(crate) fn ranks_held() -> [usize; RANKS] {
 }
 
 /// The mark of a hold of a lock of a [`HoldRank`] on the calling thread, from its making to its
-/// drop, on return and on unwind alike. Kept in a debug build on `std`'s thread-locals (`std`);
-/// every other build keeps nothing, checks nothing and reads that none is held.
+/// drop, on return and on unwind alike. Each names what is held, so whose it is can be told
+/// ([`Self::each_lock_held`]); [`NoFaceWait`] alone names none. Kept in a debug build on `std`'s
+/// thread-locals (`std`); every other build keeps nothing, checks nothing and reads that none is held.
 #[must_use = "the mark records the hold only while it is kept"]
 pub struct RankHeld {
     #[cfg(all(debug_assertions, feature = "std"))]
     rank: Option<HoldRank>,
-    /// The address of the lock held, which the lockset check reads (`crate::lockset`); zero for
-    /// a mark of no lock.
+    /// What is held, for the lockset check (`crate::lockset`).
     #[cfg(all(debug_assertions, feature = "std"))]
-    lock: usize,
+    named: Named,
+}
+
+/// What a [`RankHeld`] names, by address.
+#[cfg(all(debug_assertions, feature = "std"))]
+#[derive(Clone, Copy)]
+enum Named {
+    /// Nothing.
+    Nothing,
+    /// A lock taken, which keeps the values taken under it.
+    Lock(usize),
+    /// A cell lent with its lock not taken, which keeps no value.
+    Lent(usize),
 }
 
 /// How many holds of each rank the calling thread is inside, by the rank's place in
@@ -1632,24 +1644,70 @@ mod ranks_held {
     }
 }
 
+/// Where `value` lies.
+#[cfg(all(debug_assertions, feature = "std"))]
+fn address<T: ?Sized>(value: &T) -> usize {
+    core::ptr::from_ref(value).cast::<u8>() as usize
+}
+
 impl RankHeld {
-    /// The mark of a take of a lock of `rank` that waits for its holder, made before the take: a
-    /// debug build fails at once, before the wait, when the calling thread holds a lock of a later
-    /// rank, whose holder may be the one this take would wait for.
+    /// Fail a debug build that is to wait for a lock of `rank` while the calling thread holds one of a
+    /// later rank, whose holder may be the one the wait is for.
     #[inline]
-    pub fn waited(rank: HoldRank) -> Self {
+    pub fn check_wait(rank: HoldRank) {
         debug_assert!(
             !Self::later_held(rank),
             "a lock is waited on under a lock of a later rank: {rank:?}"
         );
-        Self::tried(rank)
     }
 
-    /// The mark of a take of a lock of `rank` that waited for nothing, made once the try found it
+    /// The mark of a take of `lock`, of `rank`, that waits for its holder, made before the take,
+    /// which is checked as [`Self::check_wait`] says.
+    #[inline]
+    pub fn waited<T: ?Sized>(rank: HoldRank, lock: &T) -> Self {
+        Self::check_wait(rank);
+        Self::tried(rank, lock)
+    }
+
+    /// The mark of a take of `lock`, of `rank`, that waited for nothing, made once the try found it
     /// free: checked against nothing, as a try closes no cycle, and counted for the waits made
     /// under it.
     #[inline]
-    pub fn tried(rank: HoldRank) -> Self {
+    pub fn tried<T: ?Sized>(rank: HoldRank, lock: &T) -> Self {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        {
+            let at = address(lock);
+            crate::lockset::enter(at);
+            Self::of(rank, Named::Lock(at))
+        }
+        #[cfg(not(all(debug_assertions, feature = "std")))]
+        {
+            let _ = lock;
+            Self::of(rank)
+        }
+    }
+
+    /// The mark of a lend of `cell`, whose lock is of `rank` and is not taken: the caller's own guard
+    /// keeps every other holder out. Counted as [`Self::tried`] counts a take; the lockset check asks
+    /// that guard, and not this mark, of every value taken meanwhile.
+    #[inline]
+    pub fn lent<T: ?Sized>(rank: HoldRank, cell: &T) -> Self {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        {
+            let at = address(cell);
+            crate::lockset::enter_lent(at);
+            Self::of(rank, Named::Lent(at))
+        }
+        #[cfg(not(all(debug_assertions, feature = "std")))]
+        {
+            let _ = cell;
+            Self::of(rank)
+        }
+    }
+
+    /// A mark of `rank` that names `named`, counted for the waits made under it.
+    #[inline]
+    fn of(rank: HoldRank, #[cfg(all(debug_assertions, feature = "std"))] named: Named) -> Self {
         #[cfg(all(debug_assertions, feature = "std"))]
         {
             ranks_held::HELD.with(|held| {
@@ -1661,7 +1719,7 @@ impl RankHeld {
             });
             Self {
                 rank: Some(rank),
-                lock: 0,
+                named,
             }
         }
         #[cfg(not(all(debug_assertions, feature = "std")))]
@@ -1679,41 +1737,7 @@ impl RankHeld {
             #[cfg(all(debug_assertions, feature = "std"))]
             rank: None,
             #[cfg(all(debug_assertions, feature = "std"))]
-            lock: 0,
-        }
-    }
-
-    /// [`Self::waited`] for the lock `lock`, which the mark names to the lockset check of the
-    /// values taken under it.
-    #[inline]
-    pub fn waited_on<T: ?Sized>(rank: HoldRank, lock: &T) -> Self {
-        Self::waited(rank).naming(lock)
-    }
-
-    /// [`Self::tried`] for the lock `lock`, as [`Self::waited_on`] names it.
-    #[inline]
-    pub fn tried_on<T: ?Sized>(rank: HoldRank, lock: &T) -> Self {
-        Self::tried(rank).naming(lock)
-    }
-
-    /// The mark, naming `lock` as held on the calling thread until it drops, for the lockset
-    /// check of the values taken under it. A mark of no rank ([`Self::none`]) names nothing: its
-    /// lock keeps no other thread out.
-    #[inline]
-    pub fn naming<T: ?Sized>(self, lock: &T) -> Self {
-        #[cfg(all(debug_assertions, feature = "std"))]
-        {
-            let mut this = self;
-            if this.rank.is_some() && this.lock == 0 {
-                this.lock = core::ptr::from_ref(lock).cast::<u8>() as usize;
-                crate::lockset::enter(this.lock);
-            }
-            this
-        }
-        #[cfg(not(all(debug_assertions, feature = "std")))]
-        {
-            let _ = lock;
-            self
+            named: Named::Nothing,
         }
     }
 
@@ -1759,8 +1783,8 @@ impl RankHeld {
 /// that ships keeps no marks and has none of this.
 #[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
 impl RankHeld {
-    /// Hand `each` every lock the calling thread's marks name, by address, in the order it took
-    /// them: whether every mark names one. Whose lock an unnamed mark is of cannot be told.
+    /// Hand `each` where every lock the calling thread holds and every cell it was lent lies: whether
+    /// every mark names one. Whose hold a mark of none is of ([`NoFaceWait`]) cannot be told.
     pub fn each_lock_held(mut each: impl FnMut(usize)) -> bool {
         let mut named = 0_usize;
         for lock in crate::lockset::held().iter() {
@@ -1787,7 +1811,7 @@ impl RankHeld {
 #[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
 struct MarksAside {
     ranks: [usize; RANKS],
-    locks: crate::lockset::Locks,
+    named: crate::lockset::Marks,
 }
 
 #[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
@@ -1795,7 +1819,7 @@ impl MarksAside {
     fn set() -> Self {
         Self {
             ranks: ranks_held::HELD.with(|held| held.replace([0; RANKS])),
-            locks: crate::lockset::exchange(crate::lockset::Locks::new()),
+            named: crate::lockset::exchange(crate::lockset::Marks::new()),
         }
     }
 }
@@ -1804,7 +1828,7 @@ impl MarksAside {
 impl Drop for MarksAside {
     fn drop(&mut self) {
         ranks_held::HELD.with(|held| held.set(self.ranks));
-        let own = core::mem::replace(&mut self.locks, crate::lockset::Locks::new());
+        let own = core::mem::replace(&mut self.named, crate::lockset::Marks::new());
         let _ = crate::lockset::exchange(own);
     }
 }
@@ -1812,8 +1836,10 @@ impl Drop for MarksAside {
 #[cfg(all(debug_assertions, feature = "std"))]
 impl Drop for RankHeld {
     fn drop(&mut self) {
-        if self.lock != 0 {
-            crate::lockset::leave(self.lock);
+        match self.named {
+            Named::Nothing => {}
+            Named::Lock(at) => crate::lockset::leave(at),
+            Named::Lent(at) => crate::lockset::leave_lent(at),
         }
         let Some(rank) = self.rank else {
             return;
@@ -1840,10 +1866,10 @@ fn place_waited<K: LockKind, T: ?Sized>(place: &T) -> RankHeld {
     if <K::PlaceLock as wz_host_sync::RawMutex>::WAITS {
         #[cfg(all(debug_assertions, feature = "std"))]
         assert!(
-            !crate::lockset::holds(core::ptr::from_ref(place).cast::<u8>() as usize),
+            !crate::lockset::holds(address(place)),
             "a face's place is waited on by the thread that holds it"
         );
-        RankHeld::waited_on(HoldRank::SendPlace, place)
+        RankHeld::waited(HoldRank::SendPlace, place)
     } else {
         RankHeld::none()
     }
@@ -1857,7 +1883,7 @@ fn place_waited<K: LockKind, T: ?Sized>(place: &T) -> RankHeld {
 #[inline(always)]
 fn place_tried<K: LockKind, T: ?Sized>(place: &T) -> RankHeld {
     if <K::PlaceLock as wz_host_sync::RawMutex>::WAITS {
-        RankHeld::tried_on(HoldRank::SendPlace, place)
+        RankHeld::tried(HoldRank::SendPlace, place)
     } else {
         RankHeld::none()
     }
@@ -1885,7 +1911,11 @@ impl NoFaceWait {
     #[inline]
     pub fn enter() -> Self {
         Self {
-            _held: RankHeld::tried(HoldRank::Session),
+            _held: RankHeld::of(
+                HoldRank::Session,
+                #[cfg(all(debug_assertions, feature = "std"))]
+                Named::Nothing,
+            ),
         }
     }
 }
@@ -2584,22 +2614,24 @@ mod face_place_tests {
             HoldRank::SendPlace,
             HoldRank::Session,
         ];
+        let lock = 0_u8;
         for (at, &held) in ranks.iter().enumerate() {
-            let _held = RankHeld::waited(held);
+            let _held = RankHeld::waited(held, &lock);
             assert_eq!(RankHeld::later_held(HoldRank::Seat), marked && at > 0);
             for (other_at, &other) in ranks.iter().enumerate() {
-                let waited = catch_unwind(|| drop(RankHeld::waited(other)));
+                let waited = catch_unwind(|| drop(RankHeld::waited(other, &lock)));
                 assert_eq!(
                     waited.is_err(),
                     marked && other_at < at,
                     "{other:?} waited on under {held:?}"
                 );
-                drop(RankHeld::tried(other));
+                drop(RankHeld::tried(other, &lock));
+                drop(RankHeld::lent(other, &lock));
             }
         }
         for rank in ranks {
             assert!(
-                catch_unwind(|| drop(RankHeld::waited(rank))).is_ok(),
+                catch_unwind(|| drop(RankHeld::waited(rank, &lock))).is_ok(),
                 "{rank:?} waited on with every mark dropped"
             );
         }
@@ -2610,15 +2642,20 @@ mod face_place_tests {
     /// and locks both, stand again after a step that returned and after one that unwound. Turned
     /// red by a step that keeps its caller's marks, one whose own takes are not checked, or marks
     /// that are not put back.
-    #[cfg(all(debug_assertions, feature = "std", feature = "runtime"))]
+    #[cfg(all(
+        debug_assertions,
+        feature = "std",
+        feature = "runtime",
+        feature = "session-unicast"
+    ))]
     #[test]
     fn a_step_run_as_another_threads_is_checked_by_its_own_marks_alone() {
         extern crate std;
-        use super::{HoldRank, RankHeld};
+        use super::{HoldRank, NoFaceWait, RankHeld};
         use std::panic::catch_unwind;
-        let (outer, inner) = (0_u8, 0_u16);
+        let (outer, inner, place) = (0_u8, 0_u16, 0_u32);
         let outer_at = core::ptr::from_ref(&outer) as usize;
-        let _held = RankHeld::waited_on(HoldRank::Session, &outer);
+        let _held = RankHeld::waited(HoldRank::Session, &outer);
         let held = || {
             let mut locks = std::vec::Vec::new();
             let named = RankHeld::each_lock_held(|at| locks.push(at));
@@ -2631,18 +2668,18 @@ mod face_place_tests {
         stands();
         RankHeld::on_another_thread(|| {
             assert_eq!(held(), (std::vec::Vec::new(), true));
-            drop(RankHeld::waited(HoldRank::SendPlace));
+            drop(RankHeld::waited(HoldRank::SendPlace, &place));
         });
         stands();
         let against_its_own = catch_unwind(|| {
             RankHeld::on_another_thread(|| {
-                let _own = RankHeld::waited_on(HoldRank::Session, &inner);
-                drop(RankHeld::waited(HoldRank::SendPlace));
+                let _own = RankHeld::waited(HoldRank::Session, &inner);
+                drop(RankHeld::waited(HoldRank::SendPlace, &place));
             });
         });
         assert!(against_its_own.is_err(), "a place under its own session");
         stands();
-        let _unnamed = RankHeld::tried(HoldRank::ReadSlot);
+        let _unnamed = NoFaceWait::enter();
         assert!(!held().1, "a mark that names no lock");
     }
 
@@ -2812,12 +2849,12 @@ mod face_place_tests {
                         session_held.park();
                         place.lend(|value| {
                             place_lent.unpark();
-                            let _rank = RankHeld::waited(HoldRank::Session);
+                            let _rank = RankHeld::waited(HoldRank::Session, &session);
                             *session.lock() = *value;
                             *value
                         })
                     });
-                    let rank = RankHeld::waited(HoldRank::Session);
+                    let rank = RankHeld::waited(HoldRank::Session, &session);
                     let state = session.lock();
                     session_held.unpark();
                     place_lent.park();

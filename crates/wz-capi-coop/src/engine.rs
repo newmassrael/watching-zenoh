@@ -520,7 +520,7 @@ mod registry;
     feature = "liveliness-get",
     feature = "liveliness-to-self"
 ))]
-pub(crate) use {pinned::TOKEN_ROWS_READ, registry::READ_AGAIN};
+pub(crate) use registry::TOKEN_ROWS_READ;
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, reserve_session, LentBeside, OpenPlaces};
@@ -3954,22 +3954,18 @@ pub struct Session<
     /// replay's first turn, or its life at rest with no link (`direct::Session::look`). Written
     /// by the look that came to it, and read by the open after each of its reads.
     dial_opened: AtomicBool,
-    /// Whether a link's read left an answer where the link holds it (`owed::OwesMark::leave_answer`),
-    /// so the end of a get's call reads one word to know whether any waits for it. Written under the
-    /// session's lock.
+    /// Whether a link may stand in the session's line, its read left before a message there is no room
+    /// for (`direct::Session::tell_line`), so what frees some reads one word where none waits. Written
+    /// under the session's lock.
     #[cfg(wz_leaves_answers)]
     links_left: AtomicBool,
-    /// The row of the link the last room was given to (`Self::read_next_left`), so the links left are
-    /// read on in turn.
-    #[cfg(wz_leaves_answers)]
-    left_last: crate::atomic::AtomicUsize,
     /// Whether the answers of a get may come from more than one place, so a link's read takes what
     /// each is handed or kept by before it reads it (`direct::DirectSink::leaves_behind`). Written
     /// under the session's lock, by the get that begins (`Self::note_answerers`), and kept.
     #[cfg(wz_leaves_answers)]
     answers_meet: AtomicBool,
     /// Whether a link's step found that something waits for the call it ended, which is handed once
-    /// the step let go of its link (`Self::link_call_ended`). Meanwhile no answer is read.
+    /// the step let go of its link (`Self::link_call_ended`).
     #[cfg(wz_leaves_answers)]
     waits_owed: AtomicBool,
     /// Whether a link had no room for a column's get (`unasked`), so a look that finds none reads one
@@ -5740,7 +5736,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         self.sites.note();
         let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
-        let rank = crate::form::rank_waited(HoldRank::Session).naming(self);
+        let rank = crate::form::rank_waited(HoldRank::Session, self);
         let guard = CoreGuard::taken(take(&self.lock), self, held, rank);
         #[cfg(all(test, feature = "std", feature = "threads", feature = "push"))]
         self.takes.held_next();
@@ -5759,7 +5755,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             guard,
             self,
             held,
-            crate::form::rank_tried(HoldRank::Session).naming(self),
+            crate::form::rank_tried(HoldRank::Session, self),
         ))
     }
 
@@ -5800,7 +5796,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a hold of it does, so the state handed back names the lock held, as a take of it names it,
     /// to the lockset check of the values taken through it.
     fn dropping(&mut self) -> Dropping<'_, L, C, Abi> {
-        let rank = crate::form::rank_tried(HoldRank::Session).naming(&*self);
+        let rank = crate::form::rank_tried(HoldRank::Session, &*self);
         // Exclusive with no lock: `&mut self` excludes every guard, each of which borrows the lock.
         let core = &mut self.state.0.get_mut().0;
         core.keys.owner_alone();
@@ -17444,7 +17440,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.faces.take(at, kind, |row, sets| {
                 registry::make_place(
                     row,
-                    held.id(),
+                    held,
                     life,
                     slot,
                     // The face is made in the row by whoever took the place, which holds it then.
@@ -19872,7 +19868,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                  sets: &mut registry::Sets| {
                     registry::make_place(
                         place,
-                        DIAL_FACE,
+                        HeldFace::new(0, DIAL_FACE),
                         dial_life,
                         // Named by the connect row its link reaches, as the link comes up.
                         wz_session_core::link_restriction::FaceLink::UNNAMED,
@@ -20653,8 +20649,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_leaves_answers)]
             addr_of_mut!((*at).links_left).write(AtomicBool::new(false));
             #[cfg(wz_leaves_answers)]
-            addr_of_mut!((*at).left_last).write(crate::atomic::AtomicUsize::new(usize::MAX));
-            #[cfg(wz_leaves_answers)]
             addr_of_mut!((*at).answers_meet).write(AtomicBool::new(false));
             #[cfg(wz_leaves_answers)]
             addr_of_mut!((*at).waits_owed).write(AtomicBool::new(false));
@@ -20891,8 +20885,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 dial_opened: _,
                 #[cfg(wz_leaves_answers)]
                     links_left: _,
-                #[cfg(wz_leaves_answers)]
-                    left_last: _,
                 #[cfg(wz_leaves_answers)]
                     answers_meet: _,
                 #[cfg(wz_leaves_answers)]
@@ -22737,7 +22729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_held(&self) -> SendHeld<'_> {
         #[cfg(all(debug_assertions, feature = "std"))]
         let here = SendHere::enter(&self.send_lock);
-        let rank = crate::form::rank_waited(HoldRank::SendLock).naming(&self.send_lock);
+        let rank = crate::form::rank_waited(HoldRank::SendLock, &self.send_lock);
         SendHeld {
             _guard: self.send_lock.lock(),
             _rank: rank,
@@ -22771,7 +22763,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_held_within(&self, wait_ns: u64) -> Option<SendHeld<'_>> {
         #[cfg(all(debug_assertions, feature = "std"))]
         let here = SendHere::enter(&self.send_lock);
-        let rank = crate::form::rank_waited(HoldRank::SendLock).naming(&self.send_lock);
+        let rank = crate::form::rank_waited(HoldRank::SendLock, &self.send_lock);
         Some(SendHeld {
             _guard: self.send_lock.try_lock_for(wait_ns)?,
             _rank: rank,
@@ -22828,7 +22820,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let guard = self.send_lock.try_lock()?;
         Some(SendHeld {
             _guard: guard,
-            _rank: crate::form::rank_tried(HoldRank::SendLock).naming(&self.send_lock),
+            _rank: crate::form::rank_tried(HoldRank::SendLock, &self.send_lock),
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: SendHere::enter(&self.send_lock),
             #[cfg(not(wz_in_place))]
@@ -23714,7 +23706,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .within(|| self.retire_gets_by(GetsPicked::Claim(ended), false, core));
         // Of a get whose end was left to its running call, the walk took none.
         #[cfg(wz_leaves_answers)]
-        self.read_left_links();
+        self.tell_left();
         #[cfg(feature = "advanced")]
         if links_ended {
             self.end_waits();
@@ -24839,11 +24831,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !after_calls {
                 core.0.engine.get_left();
             }
-            drop(core);
             // What a link left behind the get's call waits for it no more, whether that is over or
-            // not: told before this walk waits for its end.
+            // not: told before this walk waits for its end, and in this hold, past which another get may
+            // have the row the line names it by.
             #[cfg(wz_leaves_answers)]
-            self.read_left_links();
+            self.tell_line(&mut core.0);
+            drop(core);
             // Joined, the calls that ran are over and the row is this walk's to hand from and let go
             // of. Unjoined, the call that ends last lets the row go.
             if after_calls {
@@ -24873,7 +24866,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The session's gets share its hold: what this one held may be the room another's waits for.
             #[cfg(wz_leaves_answers)]
-            self.read_left_links();
+            self.tell_left();
             #[cfg(feature = "advanced")]
             if after_calls {
                 self.note_get_left();
