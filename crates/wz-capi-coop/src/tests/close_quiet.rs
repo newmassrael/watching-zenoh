@@ -610,7 +610,13 @@ fn a_close_waits_until_a_peer_that_keeps_its_socket_has_read_all() {
 /// and does once the close began. The CONTROL is the values kept in their buffers. Turned red by a close
 /// that reads its peer's answer in a buffer of the pool alone (`StreamFlow::read_answer` in
 /// `wz-runtime-coop`): it passes over the answer and takes the linger.
-#[cfg(all(feature = "close-tells-peers", feature = "query", wz_links_lent))]
+// A payload's buffer is kept by a count another thread may let go of, so by a program of several alone.
+#[cfg(all(
+    feature = "close-tells-peers",
+    feature = "query",
+    feature = "threads",
+    wz_links_lent
+))]
 #[test]
 fn a_close_hears_its_answer_with_no_receive_buffer_free() {
     use crate::arena::LinkCellFlag;
