@@ -6806,7 +6806,8 @@ mod tests {
     /// none or the socket has room. A group's link lets its datagram go and owes nothing. Turned red
     /// by a refused batch answered as let go where its session keeps it, whose messages were answered
     /// as sent (`offer_datagram_frame`), by a link that owes nothing for one, or by one that owes it
-    /// still once it left (`StreamFlow::kept_none`, `StreamFlow::room_came`).
+    /// still once it left, whoever finds the room, a step of the link or a sender's wait
+    /// (`StreamFlow::kept_none`, `StreamFlow::room_came`).
     #[cfg(all(wz_sends_wait, feature = "keeps-rest"))]
     fn a_batch_the_socket_has_no_room_for_stays_its_sessions<P: LoopPlace>() {
         use wz_session_core::link::{Carried, SESSION_KEEPS_REFUSED};
@@ -6840,6 +6841,12 @@ mod tests {
             assert_eq!((to, bytes.as_slice()), (PEER, b"put".as_slice()));
             link.kept_none();
         } else {
+            link.service();
+            assert_eq!(link.owes_write_if_free(), Some(false), "a step found it");
+            link.looped().refusing.set(Some(Refused::Full));
+            assert_eq!(offer(&link, lend(&link)), no_room);
+            assert_eq!(link.owes_write_if_free(), Some(true));
+            link.looped().refusing.set(None);
             assert_eq!(link.write_owed_now(), Ok(()));
         }
         assert_eq!(link.owes_write_if_free(), Some(false), "none is kept");

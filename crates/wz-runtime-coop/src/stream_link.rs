@@ -7043,6 +7043,8 @@ impl<P: PlacedSockets, C: CellFlag> Drop for StreamFlow<P, C> {
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn service(&self) {
         if let Some(peer) = self.datagram() {
+            #[cfg(feature = "keeps-rest")]
+            self.room_came();
             return self.serve_datagram(peer);
         }
         self.write_rest();
@@ -7094,7 +7096,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // A stream's wait is its service's whatever its session has due.
     pub(crate) fn service_within(&self, max_wait_us: u64) {
         match self.datagram() {
-            Some(peer) => self.serve_datagram_within(peer, max_wait_us),
+            Some(peer) => {
+                #[cfg(feature = "keeps-rest")]
+                self.room_came();
+                self.serve_datagram_within(peer, max_wait_us)
+            }
             None => self.service(),
         }
     }
