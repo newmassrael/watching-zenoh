@@ -216,6 +216,9 @@ fn a_put_refused_behind_a_batch_given_up_for_room_is_its_callers_and_not_lost() 
             refused.len() > 1,
             "CONTROL: one refused behind the batch, and more after it"
         );
+        for (told, _) in &refused {
+            assert_eq!(*told, Err(FanoutError::Expired), "seed {seed:#x}");
+        }
         sim.drain_datagrams_of(SESSION_HOST);
         let after = ON_FULL + 1;
         assert_eq!(put(after).0, Ok(0), "the next");
