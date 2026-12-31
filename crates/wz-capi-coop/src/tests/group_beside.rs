@@ -412,6 +412,67 @@ fn a_reply_waiting_in_a_callback_reads_the_group_on() {
     }
 }
 
+/// The group's socket, which a reply that waits for its link's room in a callback sleeps on, is closed by
+/// no close of the session made meanwhile: the group is left at once and the socket goes as the wait lets
+/// go of it. The close is made on the test's thread, where another thread's would come between. A value closed under a wait is given to the next socket the program opens,
+/// and the wait would sleep on that one. The CONTROLS are that the wait was made and that the close
+/// returned inside it. Turned red by a wait that names the group's socket and holds nothing of it
+/// (`Session::read_on_by`), or by a hold that outlasts the wait (`Session::let_go_read`).
+#[cfg(all(wz_reads_on, wz_keeps_between, wz_leaders))]
+#[test]
+fn a_groups_socket_a_waiting_reply_sleeps_on_is_open_until_the_wait_ends() {
+    use super::queryable::{declare, reply_own};
+    use super::sim::{datagram_sockets_at, names_closed};
+    use wz_session_core::policy::ConcurrentReads;
+    /// More than the link's batches and what the session holds of replies this long.
+    const REPLIES: usize = 48;
+    const LONG: usize = 3_500;
+    const ASKED: &str = "demo/asked/x";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let scene = Scene::made(&sim, (60_000, 600_000), |policy| {
+            read_alone(policy);
+            policy
+                .select_concurrent_reads(ConcurrentReads::On)
+                .expect("the build's domain holds it");
+        });
+        let told = Arc::<AtomicUsize>::default();
+        let into = told.clone();
+        declare(&scene.own, ASKED, move |engine, query, row| {
+            for _ in 0..REPLIES {
+                let _ = reply_own(engine, query, row, &[0x5a; LONG]);
+                into.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        sim.rest(&scene.own);
+        let peer_at = sim
+            .dialled_from(host(3), SocketAddr::new(SESSION_HOST, 7447))
+            .expect("CONTROL: the peer dialled the session");
+        sim.withhold_room(peer_at);
+        let found = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (finds, closes, inside) = (found.clone(), scene.own.clone(), told.clone());
+        sim.beside_withheld_room(move || {
+            SessionDrive::close(&*closes);
+            finds.set(Some((
+                inside.load(Ordering::SeqCst) < REPLIES,
+                datagram_sockets_at(SESSION_HOST),
+            )));
+        });
+        sim.reads_for_itself(true);
+        scene.peer.send(super::Command::Query(21, ASKED));
+        sim.steps_until(&scene.own, 0, "the callback to return", || {
+            told.load(Ordering::SeqCst) == REPLIES
+        });
+        assert_eq!(names_closed(), 0, "a name closed in a wait, seed {seed:#x}");
+        assert_eq!(
+            found.get(),
+            Some((true, 1)),
+            "the callback under way as the close returned, and the group's socket open, seed {seed:#x}"
+        );
+        assert_eq!(datagram_sockets_at(SESSION_HOST), 0, "seed {seed:#x}");
+    });
+}
+
 /// A reply that waits for its link's room in the callback of the thread that reads the session's group
 /// sleeps until the room comes, and looks at the clock for no group: the group's socket ends the sleep as a
 /// link's does, so what the member sends meanwhile is taken off it as it comes. The CONTROLS are that the
