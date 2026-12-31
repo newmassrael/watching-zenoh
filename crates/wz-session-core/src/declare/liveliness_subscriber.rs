@@ -1241,13 +1241,38 @@ impl<P: Storage> RemoteTokens<P> {
         let Some((now, to)) = said.and_then(|said| said.told(given, there)) else {
             return false;
         };
-        self.0.say(keys, TOKEN, id, now);
         let kind = if there {
             LivelinessSampleKind::Put
         } else {
             LivelinessSampleKind::Delete
         };
-        self.tokens(keys).find(id).is_some_and(|row| {
+        self.says(keys, id, (now, kind, Some(to)), told)
+    }
+
+    /// Have the row of the token `id` say `now` and hand `told` the token's `kind` for those it is news
+    /// to, where there are any: `told`'s answer, and `false` where none are.
+    // Out of line: a silence, a return and a token said again all tell a row that stays by it.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn says(
+        &mut self,
+        keys: &P::Keys,
+        id: u64,
+        (now, kind, to): (
+            super::remote::RowSaid,
+            LivelinessSampleKind,
+            Option<super::remote::Audience>,
+        ),
+        told: &mut TokenTold<'_>,
+    ) -> bool {
+        self.0.say(keys, TOKEN, id, now);
+        let row = to.zip(self.tokens(keys).find(id));
+        row.is_some_and(|(to, row)| {
             let held = crate::bounded::KeyBacking::held(&row.keyexpr);
             told(kind, row.keyexpr.as_ref(), held, id, to)
         })
@@ -2855,18 +2880,7 @@ impl<P: Storage> RemoteTokens<P> {
         let Some((now, to)) = before.map(|before| before.said_again(given, true)) else {
             return false;
         };
-        self.0.say(keys, TOKEN, id, now);
-        let row = to.zip(self.tokens(keys).find(id));
-        row.is_some_and(|(to, row)| {
-            let held = crate::bounded::KeyBacking::held(&row.keyexpr);
-            told(
-                LivelinessSampleKind::Put,
-                row.keyexpr.as_ref(),
-                held,
-                id,
-                to,
-            )
-        })
+        self.says(keys, id, (now, LivelinessSampleKind::Put, to), told)
     }
 
     /// Unbind the token a retraction of `id` names and hand `told` its `Delete`, under the

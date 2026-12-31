@@ -27006,7 +27006,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             self.end_held(held);
             #[cfg(feature = "liveliness")]
-            self.hand_unheard_tokens(at);
+            self.hand_untold_tokens(at, None);
             swept = true;
         }
     }

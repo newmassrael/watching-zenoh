@@ -396,37 +396,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Hand the liveliness subscribers the tokens of the face at `at` its peer did not say again as
-    /// it answered an ask for all it declares, as [`Self::hand_lost_tokens`] hands a lost link's: the
-    /// link lost their retractions.
+    /// Hand the liveliness subscribers the tokens of the face at `at` nothing its peer said tells of, as
+    /// [`Self::hand_lost_tokens`] hands a lost link's: with `turned`, those of the group's member tagged by
+    /// its first as ones that are gone, as the member is silent past its lease, or are there again, where
+    /// the second is `true`, as it goes on in the life it said them in; with none, those its peer did not
+    /// say again as it answered an ask for all it declares, the link having lost their retractions.
     #[cfg(feature = "liveliness")]
     #[cold]
     #[inline(never)]
-    pub(super) fn hand_unheard_tokens(&self, at: usize) {
-        let mut news = TokenNews::default();
-        let mut after = None;
-        while let Some(mut held) = self.live() {
-            let_go_news(&held, &mut news);
-            let core = &mut held.0;
-            let Some(place) = core.faces.face_mut(at) else {
-                return;
-            };
-            if !place.row.peer.tokens_mut().take_unheard(&mut news, after) {
-                return;
-            }
-            after = Some(news.sample().token_id);
-            core.matching.wrote();
-            self.hand_unsaid_token(held, &news, at);
-        }
-    }
-
-    /// Hand the liveliness subscribers the tokens of the group's member tagged by the first of `turned`, of
-    /// the face at `at`, as ones that are gone, as the member is silent past its lease, or are there
-    /// again, where the second is `true`, as it goes on in the life it said them in. Whether any was.
-    #[cfg(all(feature = "liveliness", feature = "group"))]
-    #[cold]
-    #[inline(never)]
-    pub(super) fn hand_turned_tokens(&self, at: usize, turned: (u64, bool)) -> bool {
+    pub(super) fn hand_untold_tokens(&self, at: usize, turned: Option<(u64, bool)>) {
+        #[cfg(not(feature = "group"))]
+        let _ = turned;
         let mut news = TokenNews::default();
         let mut after = None;
         while let Some(mut held) = self.live() {
@@ -434,12 +414,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let core = &mut held.0;
             news.read_after(tables(&core.app).last_entity_id());
             let Some(place) = core.faces.get_mut(at) else {
-                break;
+                return;
             };
-            let peer = &mut place.row.peer;
-            let taken = peer.tokens_mut().take_turned(turned, &mut news, after);
+            let mut tokens = place.row.peer.tokens_mut();
+            let taken = match turned {
+                #[cfg(feature = "group")]
+                Some(turned) => tokens.take_turned(turned, &mut news, after),
+                _ => {
+                    (tokens.take_unheard(&mut news, after)).then(|| (news.sample().token_id, true))
+                }
+            };
             let Some((id, told)) = taken else {
-                break;
+                return;
             };
             after = Some(id);
             core.matching.wrote();
@@ -447,7 +433,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.hand_unsaid_token(held, &news, at);
             }
         }
-        after.is_some()
     }
 
     /// Hand `news` of a token that went, or is there again, under `held` with no word of its node

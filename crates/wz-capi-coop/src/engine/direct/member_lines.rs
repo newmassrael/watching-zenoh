@@ -101,7 +101,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held.0.hand().control().turn_member(face, turned);
         self.end_held(held);
         #[cfg(feature = "liveliness")]
-        self.hand_turned_tokens(face.at(), turned);
+        self.hand_untold_tokens(face.at(), Some(turned));
     }
 
     /// Tell what each node of the group of the row `face` declared gone whose lease was over by
