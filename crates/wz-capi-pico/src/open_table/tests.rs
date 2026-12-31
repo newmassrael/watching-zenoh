@@ -10,7 +10,7 @@ use super::door::{state_open, table_at, zext_open_device_t, zext_open_from, zext
 use super::frame::{own_digest, Table, BOUND, HEAD_BYTES, NO_TABLE, REVISION};
 use super::revision_1;
 use super::values::zext_open_value_t;
-use crate::abi::{z_loaned_keyexpr_t, z_owned_config_t, z_owned_session_t};
+use crate::abi::{z_loaned_keyexpr_t, z_owned_config_t};
 use crate::config::{
     ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY,
 };
@@ -21,6 +21,7 @@ use crate::prelude::*;
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
 };
+use crate::session::z_owned_session_t;
 use crate::zid::z_id_t;
 
 /// The bytes of a number.
