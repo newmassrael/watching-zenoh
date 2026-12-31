@@ -10058,8 +10058,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Take the replies one get's running call was waited for by ([`Self::admit_reply`]), that call
     /// over: with the call begun to hand them, so what comes meanwhile waits for it in turn. `None`
-    /// where none waits, or none whose get has no call running. Asked by the maker of a call whose
-    /// end answers [`Finish::Again`](crate::row_callback::Finish::Again), till it answers `None`.
+    /// where none waits, or none whose get has no call running. The gets are served by turns, one reply
+    /// each, from the one after the get served last (round robin): of `n` gets whose replies wait, none
+    /// waits for more than `n - 1` calls of the others', however many replies one is brought. Asked by the
+    /// maker of a call whose end answers [`Finish::Again`](crate::row_callback::Finish::Again), till it
+    /// answers `None`.
     #[cfg(feature = "storage-profile")]
     #[cold]
     #[inline(never)]
@@ -10068,9 +10071,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         let lend = self.held_lend();
-        let mut cursor = 0;
+        let from = self.held.served_to();
+        let (mut cursor, mut again) = (from, false);
         loop {
-            let (handle, row) = self.next_kept_pending_get(&mut cursor)?;
+            let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) else {
+                if again {
+                    return None;
+                }
+                (cursor, again) = (0, true);
+                continue;
+            };
+            if again && cursor > from {
+                return None;
+            }
             let mut chain = row.held.get();
             if row.callback.running() {
                 continue;
@@ -10082,6 +10095,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 }
                 hold.lend_waiting(&mut chain)
             };
+            self.held.serve_to(cursor);
             let row = self.kept_pending_get(handle)?;
             row.held.set(chain);
             // Each reply that waited says so of itself.
@@ -10147,7 +10161,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// How many replies the consolidating gets could not hold back, for want of room.
     #[cfg(feature = "storage-profile")]
     pub fn held_refused(&self) -> u32 {
-        self.held.refused()
+        u32::from(self.held.refused())
     }
 
     /// Time out every standing get whose deadline is at or before `now`, whatever its legs still
