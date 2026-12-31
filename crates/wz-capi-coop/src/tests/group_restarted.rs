@@ -960,7 +960,7 @@ enum Shown {
     Tokens,
     /// With the end alone, whatever it holds.
     EndAlone,
-    /// So, right behind its answer to another member's ask of another form, with each it holds.
+    /// So, where it answered another member's ask, of another form, with each it holds.
     EndAloneInThisForm,
     Nothing,
 }
@@ -987,7 +987,6 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
         lease_ms: u64,
         ms: u64,
     ) -> usize {
-        let anothers = group_ask_id(&params(OTHER).zid, 7).into();
         let mut asked = 0;
         for ms in 0..ms {
             for (id, _, node) in stand.iter() {
@@ -1001,12 +1000,6 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
             for ask in world.takes_asked().into_iter().filter(|ask| !ask.again) {
                 asked += usize::from(ask.tokens);
                 for (_, shown, node) in stand.iter_mut() {
-                    if ask.tokens && *shown == Shown::EndAloneInThisForm {
-                        let held = node.holds.expect("one");
-                        world.hears(node, &token(node.next, held, Some(anothers)));
-                        world.hears(node, &ends(node.next + 1, anothers));
-                        node.next += 2;
-                    }
                     let held = (node.holds).filter(|_| ask.tokens && *shown == Shown::Tokens);
                     if let Some(held) = held {
                         world.hears(node, &token(node.next, held, ask.named()));
@@ -1057,6 +1050,13 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
             let told = world.takes_told();
             let other_gone = matches!(&told[..], [(_, Delete, key)] if key == NEW);
             assert!(other_gone, "CONTROL: {case}: {told:?}");
+            if shown == Shown::EndAloneInThisForm {
+                let anothers = group_ask_id(&params(OTHER).zid, 7).into();
+                let held = node.holds.expect("one");
+                world.hears(&node, &token(node.next, held, Some(anothers)));
+                world.hears(&node, &ends(node.next + 1, anothers));
+                node.next += 2;
+            }
             // And another of the node: its retraction, where it says its tokens as it is asked.
             node.next += 1;
             if shown == Shown::Tokens {
