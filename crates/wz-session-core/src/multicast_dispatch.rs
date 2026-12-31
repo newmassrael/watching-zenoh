@@ -5553,7 +5553,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// What the member at row `row` said by the number of a key it is not known to have said was dropped.
     /// One whose numbers go unread for want of what shows whose they are is asked for its keys now, where
-    /// it owes no answer already. The log is told, once in the member's life, of one that says no list, as
+    /// it owes no answer already, for which it is asked again as any that owes one. The log is told, once in the member's life, of one that says no list, as
     /// nothing it is sent tells its deployment why it goes unheard.
     #[cfg(feature = "group-key-form")]
     #[cold]

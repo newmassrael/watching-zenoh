@@ -27,8 +27,9 @@
 //!   list may spell one out. An entity it declares by a number alone is a use of that number, and no
 //!   declaration of it.
 //! - The peer of a link numbers its keys itself where the number it declares is of another key in the
-//!   list, or the link lost something ahead of an entity it declares in full: a peer of a link that
-//!   loses nothing is told each entry, and may well say the same of a key it numbers as the list does.
+//!   list, or where the deployment vouches for it over a link that may lose a message and it declares an
+//!   entity on a key of the list in full: a peer of a link that loses nothing is told each entry, and may
+//!   well say the same of a key it numbers as the list does.
 //!
 //! # Whose numbers are read
 //!

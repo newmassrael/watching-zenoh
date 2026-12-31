@@ -26,10 +26,10 @@ fn number(nth: usize) -> ExprId {
 /// What the member is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// It holds the list and declares nothing. It ends an answer to each ask but those for the keys
-    /// members number on every key.
+    /// It holds the list and declares nothing. It ends an answer to an ask for tokens on a key alone.
     Listed,
-    /// It holds the list and declares a subscriber by a number of it. It answers those asks alone.
+    /// It holds the list and declares a subscriber by a number of it. It answers an ask for the keys
+    /// members number on every key alone.
     ListedDeclares,
     /// It numbers its keys itself, and says each that stands ahead of the end of an answer to an ask for
     /// them.
@@ -166,10 +166,12 @@ impl<'w> Silent<'w> {
     fn answers(&mut self, mut arrives: impl FnMut() -> bool) -> usize {
         let mut answered = 0;
         for ask in asked_for(self.world) {
-            let for_keys = ask.keys && ask.every;
-            if (self.kind == Kind::Listed && for_keys)
-                || (self.kind == Kind::ListedDeclares && !for_keys)
-            {
+            let hears = match self.kind {
+                Kind::Listed => ask.tokens && !ask.every,
+                Kind::ListedDeclares => ask.keys && ask.every,
+                Kind::Stock => true,
+            };
+            if !hears {
                 continue;
             }
             answered += 1;
@@ -193,11 +195,15 @@ impl<'w> Silent<'w> {
 
     /// Turn until it was asked by the group, and answer.
     fn answers_next(&mut self, arrives: bool) {
-        for _ in 0..200 {
+        for turn in 1..500 {
             if self.answers(|| arrives) != 0 {
                 return;
             }
             self.world.turns.for_ms(50);
+            // It beacons within its lease.
+            if turn % 50 == 0 {
+                self.joins();
+            }
         }
         panic!("{:?} is asked", self.kind);
     }
@@ -242,7 +248,7 @@ impl<'w> Silent<'w> {
 fn a_member_that_names_by_the_list_is_heard_past_an_answer_with_no_key() {
     each_seed(|seed| {
         for (kind, sent, lost) in Kind::LISTS.into_iter().flat_map(|kind| {
-            [(0, 0), (0, 1), (0, 2), (40, 0), (40, 1), (0, 9)]
+            [(0, 0), (0, 1), (0, 2), (0, 7), (40, 0), (40, 1), (0, 9)]
                 .map(|(sent, lost)| (kind, sent, lost))
         }) {
             let case = format!("{kind:?}, {sent} before, {lost} answers lost (seed {seed:#x})");
@@ -328,8 +334,10 @@ fn the_values_ahead_of_a_members_first_join_are_counted() {
             member.puts(0, Channel::Reliable, true);
             let at_once = usize::from(names == GroupKeyForm::Shared);
             assert_eq!(member.heard(), at_once, "{names:?} (seed {seed:#x})");
-            member.answers_next(true);
-            while member.answers(|| true) != 0 {}
+            if names == GroupKeyForm::Whole {
+                member.answers_next(true);
+                while member.answers(|| true) != 0 {}
+            }
             member.puts(0, Channel::Reliable, true);
             assert_eq!(member.heard(), at_once + 1, "{names:?} (seed {seed:#x})");
             member.accounts("ahead of its JOIN");

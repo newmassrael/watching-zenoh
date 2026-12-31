@@ -1692,8 +1692,8 @@ const DECLARING: [&str; 5] = [
 
 /// An id of the session's own space is the session's own word for its key, so a message of any kind
 /// that names one of the dictionary's by it is read on that key whatever the peer is: one that
-/// announced no dictionary, before and after it declares another key under an id of it, one of the
-/// same dictionary and one of another. An id of the peer's space is read in the dictionary only
+/// announced no dictionary, before and after it declares another key under an id of it or an entity on a
+/// key of it in full, one of the same dictionary and one of another. An id of the peer's space is read in the dictionary only
 /// where the peer is taken to hold it, which one that announced none shows by the first it names a key
 /// by; where a datagram of such a peer was lost before that, it is in what declares or asks for
 /// declarations alone, as the declaration of the id a value names may be the one lost. Turned red by a
@@ -1707,7 +1707,7 @@ fn an_id_of_the_sessions_own_space_is_read_whatever_its_peer_numbers() {
         for (holds, before, theirs) in [
             (None, Before::Nothing, &KINDS[..]),
             (None, Before::DeclaredByNumber, &KINDS),
-            (None, Before::DeclaredInFull, &KINDS),
+            (None, Before::DeclaredInFull, &[]),
             (None, Before::Lost, &DECLARING),
             (None, Before::DeclaredAKey, &[]),
             (Some(dictionary()), Before::Nothing, &KINDS),

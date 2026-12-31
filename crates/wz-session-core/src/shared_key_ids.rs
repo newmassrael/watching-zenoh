@@ -2623,7 +2623,7 @@ impl LinkKeys {
 
     /// Take the peer's declaration of a subscriber on `key`, named whole: whether the peer is known
     /// from this one on to number keys of its own, as it was taken to hold the dictionary on another's
-    /// word than its own (`Self::is_taken_to_hold`), the link lost something of it and the
+    /// word than its own (`Self::is_taken_to_hold`) over a link that may lose a declaration and the
     /// dictionary names the key. A node of the dictionary
     /// that never announces it names each of its keys by its id there, and a peer that numbers its own
     /// may have lost the declaration that would have said so ([`Self::hear_key_declared`]). Such a key is
@@ -2631,7 +2631,7 @@ impl LinkKeys {
     /// link lost nothing, its declaration would have been heard.
     #[cfg(feature = "shared-key-ids")]
     pub fn hear_key_whole(&mut self, key: &str) -> bool {
-        let against = !self.peer.is_whole()
+        let against = self.loses
             && self.is_vouched_for()
             && self.is_taken_to_hold()
             && self

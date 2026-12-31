@@ -927,8 +927,10 @@ enum Before {
 #[derive(Clone, Copy, Debug)]
 struct Asked {
     id: u64,
-    /// Whether for the key expressions, and whether on every key and not on one it names.
+    /// Whether for the key expressions and for the tokens, and whether on every key and not on one it
+    /// names.
     keys: bool,
+    tokens: bool,
     every: bool,
 }
 
@@ -948,6 +950,7 @@ fn asked_for(world: &World) -> Vec<Asked> {
                 asks.push(Asked {
                     id: ask.interest_id,
                     keys: body.ke(),
+                    tokens: body.to(),
                     every: body.keyexpr.as_option().is_none(),
                 });
             }
