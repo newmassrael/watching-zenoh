@@ -147,6 +147,43 @@ fn a_loss_to_take_back_outlives_the_next_one_noted() {
     assert!(!state.takes_back(), "once");
 }
 
+/// A node nothing came of is counted once for a history, whatever is counted of it before: where the
+/// numbers of another's are to tell what is counted they take nothing back any more, and where they did it
+/// is counted anew. The CONTROL is the count they take back with no such node. Turned red by a silent node
+/// that leaves the count to those numbers, or by one taken for counted once they told
+/// (`State::count_silent`).
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+#[test]
+fn a_silent_node_is_counted_once_whatever_the_numbers_of_others_tell() {
+    for (before, after, counted) in [
+        (false, false, 0),
+        (true, false, 1),
+        (false, true, 1),
+        (true, true, 1),
+    ] {
+        let mut state = silent(false);
+        let key = src(&[1], 1);
+        put(&mut state, key, source_at(Some(0)));
+        seq_mut(&mut state, &key)
+            .links
+            .set(SourceState::TELLS, true);
+        state.count_unheard();
+        if before {
+            state.count_silent();
+        }
+        state.numbers_tell(&SourceKey::Sequenced(key));
+        if after {
+            state.count_silent();
+        }
+        state.count_unheard();
+        assert_eq!(
+            state.take_unattributed_losses(),
+            counted,
+            "silent before they told {before}, after {after}"
+        );
+    }
+}
+
 /// Whether `machine` has a row for the sequenced source `key`.
 #[cfg(feature = "advanced-recovery")]
 fn has(machine: &State, key: &EntityGlobalId) -> bool {
