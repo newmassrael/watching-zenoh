@@ -275,8 +275,7 @@ pub enum AfterRefused {
     Waits,
     /// [`MOST_QUERIES`] other queries are waited for.
     Full,
-    /// No link brought the query, or a router sends the session's puts, so a node cannot stand for its
-    /// link ([`LINK`]).
+    /// No link brought the query, so a node cannot stand for its link ([`LINK`]).
     NoLink,
     /// Another thread runs the node that is to be let go of.
     Runs,
@@ -983,7 +982,7 @@ impl<const WORDS: usize> PutStands<WORDS> {
 
     /// The put was held back by its filter: the faces whose links may keep a chain of it.
     pub fn drop_put(&mut self) -> Option<FaceSlots<WORDS>> {
-        let left = self.resumes.then_some(self.faces);
+        let left = self.stood_on();
         *self = self.after_a_put(false);
         left
     }
@@ -1017,6 +1016,11 @@ impl<const WORDS: usize> PutStands<WORDS> {
             return None;
         }
         Some(left)
+    }
+
+    /// The faces whose links may keep a chain of the put: `None` for one made the first time.
+    pub fn stood_on(&self) -> Option<FaceSlots<WORDS>> {
+        self.resumes.then_some(self.faces)
     }
 
     /// Whether the put is made again and something took it before.
@@ -1625,6 +1629,7 @@ mod tests {
         let sent = |sent| -> Result<usize, &str> { sent };
         let mut stands = Stands::NONE;
         assert_eq!(stands.settle(sent(Ok(2)), "back"), Ok(2), "CONTROL");
+        assert!(stands.stood_on().is_none(), "made the first time");
         assert_eq!(stands.settle(sent(Err("lost")), "back"), Err("lost"));
         assert!(stands.end_run().is_none() && stands.left(|_| true).is_none());
 
@@ -1637,6 +1642,8 @@ mod tests {
         assert!(!stands.lacked() && stands.took_before());
         let left = stands.left(|at| at != 3).expect("made again");
         assert_eq!(places(&left), [1, 5], "one link went");
+        let stood = stands.stood_on().map(|faces| places(&faces));
+        assert_eq!(stood, Some(vec![1, 3, 5]), "the chain of the one that went");
         stands.lacks(&set(&[5]), false);
         assert_eq!(stands.end_put(sent(Ok(0)), "back"), Err("back"));
         let (faces, again) = stands.end_run().expect("it stands on one");

@@ -308,7 +308,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
 # The siblings, most of them imported where they are needed.
@@ -1578,6 +1578,16 @@ def upstream_default(cap: dict, family: str) -> bool | None:
     return None
 
 
+def original_built_cap(cap: dict, original: str) -> bool | None:
+    """Whether what wz builds as `original` itself has the capability: that original's own default
+    build's word (`upstream_default`), but one that mends a judged defect of zenoh-pico's
+    (`DEFECT_KEY`) is in every such build, as a policy of one runs its `default` there
+    (`original_built_value`)."""
+    if DEFECT_KEY in cap and original == "zenoh-pico":
+        return True
+    return upstream_default(cap, original)
+
+
 # The ABIs whose build that names nothing is held to their original's own default build
 # (`ORIGINAL_OF_ABI`), the pico ABI's zenoh-pico's and the zenoh-c ABI's zenoh-c's: wz's defaults
 # are its originals', and an extension of wz's is on only where a build or a document turns it on
@@ -1594,7 +1604,7 @@ def upstream_default_findings(data: dict) -> list[str]:
     """Where a build that names nothing departs from its original's own default build: a capability
     of an ABI of `UPSTREAM_DEFAULT_ABIS` that such a build has or lacks (`abi_default_caps`, which
     holds a capability a provider brings where the provider is) against what `upstream_on` says of
-    that ABI's original, a core default that is not what any ABI exporting the capability has by
+    that ABI's original, or on where it mends a judged defect of it (`original_built_cap`), a core default that is not what any ABI exporting the capability has by
     default, and a global axis whose `default` is not the option the Kconfig ABI's original takes."""
     out: list[str] = []
     caps = {cap["id"]: cap for cap in data["capability"]}
@@ -1604,12 +1614,16 @@ def upstream_default_findings(data: dict) -> list[str]:
             if abi not in cap["abis"]:
                 continue
             original = ORIGINAL_OF_ABI[abi]
-            want = upstream_default(cap, original)
+            want = original_built_cap(cap, original)
             if want is None:
                 # Not judged against the original: `validate_upstream_defaults` names that.
                 continue
             have = cap["id"] in built[abi]
-            if have != want:
+            if have != want and DEFECT_KEY in cap and original == "zenoh-pico":
+                out.append(f"{cap['id']}: a {abi} build that names nothing lacks it, and the cell of its "
+                           f"`{DEFECT_KEY}` judges {original} without it the defective side: every build that "
+                           "names nothing mends a judged defect")
+            elif have != want:
                 out.append(f"{cap['id']}: a {abi} build that names nothing has it {on_off(have)}, and "
                            f"{original}'s own default build has it {on_off(want)}: a build that names "
                            "nothing is its original's, and an extension is on only where a build or a "
@@ -1669,6 +1683,14 @@ def validate_upstream_defaults(cap: dict) -> list[str]:
     if stated != want:
         out.append(f"{cap['id']}: its ABIs make it judged against {sorted(want)}, "
                    f"and upstream_on/upstream_off state {sorted(stated)}")
+    if DEFECT_KEY in cap:
+        defect = cap[DEFECT_KEY]
+        if not isinstance(defect, str) or not _DEFECT_CELL.fullmatch(defect):
+            out.append(f"{cap['id']}: `{DEFECT_KEY}` is {defect!r}, not the key of a cell that judges "
+                       "zenoh-pico the defective side (deploy/capi-pico-differential)")
+        if "zenoh-pico" not in off:
+            out.append(f"{cap['id']}: it names a `{DEFECT_KEY}` of zenoh-pico's, and upstream_off does not say "
+                       "that zenoh-pico's own build lacks what mends it")
     return out
 
 
@@ -3475,7 +3497,9 @@ CARRIER_FEATURE_PREFIX = "carries-"
 # session an ABI that stands in for it opens, `SessionPolicy::of_original`) has its own.
 ORIGINAL_DEFAULT_KEY = "original_default"
 # The cell of deploy/capi-pico-differential/cells.toml that judges zenoh-pico the defective side in
-# what a policy decides, as its key there. wz keeps the promise and never the defect (owner,
+# what a policy decides, or in what it does without a capability, as its key there. A capability that
+# names one is on in every build that names nothing and in what is built as zenoh-pico
+# (`original_built_cap`); what follows is of a policy. wz keeps the promise and never the defect (owner,
 # 2026-12-24), so the policy's `default` is what upstream runs, zenoh-pico's own value stays in
 # `ORIGINAL_DEFAULT_KEY`, and an ABI that stands in for zenoh-pico runs the `default`. This reader
 # holds the form; that the cell judges so, and names the policy and its default, is held where the
@@ -4353,12 +4377,12 @@ def release_test_door_findings(decl: dict, profiles: dict[str, str]) -> list[str
 
 
 def stated_profile_caps(decl: dict, text: str) -> set[str]:
-    """The capabilities of the pico ABI a host profile's `text` turns on over zenoh-pico's own
-    default build, and what they imply, read off its lines with no Kconfig interpreter."""
+    """The capabilities of the pico ABI a host profile's `text` turns on over what is built as
+    zenoh-pico (`original_built_cap`), and what they imply, read off its lines with no Kconfig interpreter."""
     caps = decl["caps"]
     symbols = {cap["kconfig"]: cid for cid, cap in caps.items()}
     on = {cid for cid, cap in caps.items()
-          if "pico" in cap["abis"] and upstream_default(cap, "zenoh-pico") is True}
+          if "pico" in cap["abis"] and original_built_cap(cap, "zenoh-pico") is True}
     for line in text.splitlines():
         match = re.match(r"^\s*CONFIG_(WZ_CAP_[A-Z0-9_]+)\s*=\s*([yn])\s*$", line)
         if match and match.group(1) in symbols:
@@ -4581,12 +4605,13 @@ def read_config(decl: dict, text: str) -> set[str]:
 def pico_unswitched_caps(decl: dict) -> set[str]:
     """The capabilities of the pico ABI that zenoh-pico's own build has with no switch to leave
     them out (`upstream_on` names zenoh-pico, `pico_switches` is empty): behaviours of its
-    transport, such as the Close its lease task sends, that every zenoh-pico build carries. A
+    transport, such as the Close its lease task sends, that every zenoh-pico build carries; and those
+    that mend a judged defect of it (`original_built_cap`), which it has no word to leave out. A
     header zenoh-pico's own build installs states them by nothing and is a build that has them;
     a header of wz's states each by its `ZEXT_FEATURE_*` macro (`wz_own_header_features`)."""
     return {cid for cid in decl["order"]
             if "pico" in decl["caps"][cid]["abis"]
-            and upstream_default(decl["caps"][cid], "zenoh-pico") is True
+            and original_built_cap(decl["caps"][cid], "zenoh-pico") is True
             and not pico_switches(decl, cid)[0]}
 
 
@@ -5875,7 +5900,11 @@ def image_forms_declared() -> tuple[ImageForm, ...]:
                   "The package's client library without `std`, on zenoh-pico's single-threaded arm.",
                   features=("os-host", "link-udp", "link-tcp", "single-thread"),
                   image=capi_library_build.HOST_IMAGE),
-        ImageForm("pico-default", pico, "The library of the crate's default, zenoh-pico's own default build.",
+        ImageForm("pico-default", pico,
+                  "The library of zenoh-pico's own default build: the crate's default without what mends a "
+                  "judged defect of zenoh-pico's.",
+                  features=("os-host", "link-udp", "link-tcp", "peer", "multicast-transport", "scout", "query",
+                            "queryable", "liveliness", "liveliness-get", "multi-thread", "lease-expiry-close"),
                   image=capi_library_build.HOST_IMAGE),
         ImageForm("pico-api-coop-nostd", pico,
                   "The library of the Windows package's like-for-like profile.",
@@ -5886,6 +5915,17 @@ def image_forms_declared() -> tuple[ImageForm, ...]:
         ImageForm("zenoh-coop", "zenoh", "The family's zenoh on the cooperative engine with TCP and UDP.",
                   features=("engine-coop", "transport_tcp", "transport_udp")),
     )
+
+
+def like_for_like_findings(decl: dict, default: list[str], forms: Iterable[ImageForm] | None = None) -> list[str]:
+    """Where the form the pico library is compared with zenoh-pico's own default build in
+    (`pico-default`) is not `default`, the pico ABI crate's default list, without the capabilities
+    that mend a judged defect of zenoh-pico's (`DEFECT_KEY`), which zenoh-pico's build lacks."""
+    form = next((f for f in (image_forms_declared() if forms is None else forms) if f.name == "pico-default"), None)
+    want = {f for f in default if DEFECT_KEY not in decl["caps"].get(f, {})}
+    have = set((form.features or ()) if form is not None else ())
+    return [f"image form pico-default {'lacks' if name in want else 'names'} `{name}`: it is the crate's default "
+            f"without what a `{DEFECT_KEY}` names" for name in sorted(want ^ have)]
 
 
 def image_form_features(decl: dict, form: ImageForm, standing: dict[str, dict], *,
@@ -9494,8 +9534,9 @@ def original_choices(decl: dict, original: str) -> list[dict]:
 
 
 def original_values(decl: dict, original: str) -> dict[str, bool]:
-    """Every capability `original` is judged for, to whether its own default build has it."""
-    return {cid: upstream_default(cap, original) for cid, cap in decl["caps"].items()
+    """Every capability `original` is judged for, to whether what is built as it has it
+    (`original_built_cap`)."""
+    return {cid: original_built_cap(cap, original) for cid, cap in decl["caps"].items()
             if original in upstream_families(cap)}
 
 
@@ -11517,9 +11558,10 @@ def default_build_findings(decl: dict, tables: dict[str, dict] | None = None) ->
     the conformance statement of its build says it: the features both turn on in the crate, and every
     policy and limit the build runs. A policy whose default the owner ruled apart from zenoh-pico's
     (`OWNER_DEFAULT_KEY`) runs that default in zenoh-pico's cargo default and in the tree's defaults
-    alone, and zenoh-pico's own value in its defconfig, and any other pair is named. Needs the pinned
-    kconfiglib."""
-    out: list[str] = []
+    alone, and zenoh-pico's own value in its defconfig, and any other pair is named. The form a size is
+    compared with zenoh-pico's own build in is held to the pico default beside them
+    (`like_for_like_findings`). Needs the pinned kconfiglib."""
+    out = like_for_like_findings(decl, ((tables or {}).get("pico") or manifest_features(MANIFESTS["pico"]))["default"])
     ruled = {pol["id"]: pol for pol in decl["policies"] if OWNER_DEFAULT_KEY in pol}
     for abi in UPSTREAM_DEFAULT_ABIS:
         original = ORIGINAL_OF_ABI[abi]
@@ -16712,6 +16754,21 @@ Close early.
            any("a: a pico build that names nothing has it on, and zenoh-pico's own default build has "
                "it off" in p for p in validate_decl(read_decl_toml(SAMPLE.replace(
                    'upstream_on = ["zenoh-pico"]', 'upstream_off = ["zenoh-pico"]')))))
+    judged = 'upstream_off = ["zenoh-pico"]\ndefect = "z_put 0 scene-lost"'
+    expect("one that mends a judged defect of zenoh-pico's is on by default",
+           validate_decl(read_decl_toml(SAMPLE.replace('upstream_on = ["zenoh-pico"]', judged))) == []
+           and any("mends a judged defect" in p for p in validate_decl(read_decl_toml(SAMPLE.replace(
+               'upstream_on = ["zenoh-pico"]', judged + '\ndefault = "off"')))))
+    expect("a capability's defect is the key of a cell, of what zenoh-pico's own build lacks",
+           all(any("not the key of a cell" in p for p in validate_decl(read_decl_toml(SAMPLE.replace(
+               'upstream_on = ["zenoh-pico"]', f'upstream_off = ["zenoh-pico"]\ndefect = {cell}'))))
+               for cell in ('""', '"lost"', "1"))
+           and any("lacks what mends it" in p for p in validate_decl(read_decl_toml(SAMPLE.replace(
+               'upstream_on = ["zenoh-pico"]', 'upstream_on = ["zenoh-pico"]\ndefect = "z_put 0 scene-lost"')))))
+    expect("what is built as zenoh-pico has a capability that mends its defect, and zenoh-pico's own build lacks it",
+           (original_built_cap(mends := {"id": "x", "upstream_off": ["zenoh-pico", "zenoh"], DEFECT_KEY: "z_put 0 lost"},
+                               "zenoh-pico"), upstream_default(mends, "zenoh-pico"),
+            original_built_cap(mends, "zenoh"), original_built_cap(mends, "zenoh-c")) == (True, False, False, None))
     expect("such a capability declared off validates",
            validate_decl(read_decl_toml(SAMPLE.replace(
                'upstream_on = ["zenoh-pico"]', 'upstream_off = ["zenoh-pico"]\ndefault = "off"'))) == [])
@@ -17365,6 +17422,17 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             expect("a cargo default with an extension the defconfig leaves off is named",
                    any("`advanced` on and the defconfig does not" in f
                        for f in default_build_findings(decl, {"pico": wider})))
+            form = next(form for form in image_forms_declared() if form.name == "pico-default")
+            mends = [f for f in pico_table["default"] if DEFECT_KEY in decl["caps"].get(f, {})]
+            expect("the form a size is compared with zenoh-pico's own build in is the crate's default "
+                   "without what mends a judged defect, and one that names such a capability, lacks "
+                   "another of the default's or is not there is named",
+                   bool(mends) and like_for_like_findings(decl, pico_table["default"]) == []
+                   and like_for_like_findings(decl, pico_table["default"],
+                                              [form._replace(features=(*form.features, mends[0]))]) != []
+                   and like_for_like_findings(decl, pico_table["default"],
+                                              [form._replace(features=form.features[1:])]) != []
+                   and like_for_like_findings(decl, pico_table["default"], []) != [])
             narrower = {**c_table, "default": [f for f in c_table["default"] if f != "local-subscriber"]}
             lost = default_build_findings(decl, {"c": narrower})
             expect("a cargo default without what the defconfig turns on is named, with the policy it "
