@@ -187,6 +187,111 @@ fn a_snapshot_lists_the_tokens_alive_and_ends_with_its_final() {
     });
 }
 
+/// Two snapshots of two tokens each are asked at once, by a program whose one thread reads, reads one
+/// unit and polls in turn, each call of theirs lasting longer than a read waits, and the peer sends each
+/// token and each end in a unit of its own. Each snapshot is told
+/// its end by the read that handed it its last token, with the poll behind that read not waited for.
+/// The CONTROL is when each token is handed: a read whose time is over hands no other. Turned red by a
+/// read that leaves the end its link holds to the next one (`EventSink::takes_ends`).
+#[cfg(all(
+    feature = "listen",
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    not(feature = "threads")
+))]
+#[test]
+fn a_snapshots_end_is_told_by_the_read_that_handed_its_last_token() {
+    const LASTS_MS: u64 = 107;
+    const POLL_MS: u64 = 8;
+    const ROUNDS: usize = 4;
+    type Told = Arc<Mutex<Vec<(&'static str, u64)>>>;
+    /// Owned by a snapshot's callback, which notes when each token and the end were told.
+    struct Notes {
+        name: [&'static str; 2],
+        clock: SetClock,
+        from_us: u64,
+        told: Told,
+    }
+    impl Notes {
+        fn note(&self, what: &'static str) {
+            let at_ms = (self.clock.now_us() - self.from_us) / 1_000;
+            self.told.lock().push((what, at_ms));
+        }
+    }
+    impl Drop for Notes {
+        fn drop(&mut self) {
+            self.note(self.name[1]);
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stream_stand_in();
+        let engine = sim.open_ip(sim.stream_config());
+        settle(&sim, &router, &engine, Command::MuteInterests);
+        let before = router.seen(|s| s.interest_ids.len());
+
+        let told = Told::default();
+        let from_us = sim.clock().now_us();
+        for name in [["a token", "a end"], ["b token", "b end"]] {
+            let notes = Notes {
+                name,
+                clock: sim.clock(),
+                from_us,
+                told: told.clone(),
+            };
+            let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                notes.clock.advance_ms(LASTS_MS);
+                notes.note(notes.name[0]);
+            });
+            let issued = engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/snap/**",
+                    &WireKey::literal(),
+                    GetOf::tokens(60_000),
+                ),
+                None,
+                callback,
+            );
+            assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        }
+        // The answers lie in the session's stream before the program reads.
+        let turns = || (0..16).for_each(|_| sim.turn());
+        turns();
+        let asked = router.seen(|s| s.interest_ids[before..].to_vec());
+        assert_eq!(asked.len(), 2, "CONTROL: the peer was asked twice");
+        for interest in asked {
+            for (id, key) in [(10, "demo/snap/a"), (11, "demo/snap/b")] {
+                router.send(Command::AnswerTokenOf(interest, id, key));
+                turns();
+            }
+            router.send(Command::EndAnswer(interest));
+            turns();
+        }
+        assert!(told.lock().is_empty(), "CONTROL: nothing is read yet");
+        for _ in 0..ROUNDS {
+            for single in [false, true] {
+                engine.read_took(single).expect("the session reads");
+            }
+            sim.advance_ms(POLL_MS);
+        }
+        let second = 2 * LASTS_MS + POLL_MS;
+        assert_eq!(
+            *told.lock(),
+            [
+                ("a token", LASTS_MS),
+                ("a token", 2 * LASTS_MS),
+                ("a end", 2 * LASTS_MS),
+                ("b token", second + LASTS_MS),
+                ("b token", second + 2 * LASTS_MS),
+                ("b end", second + 2 * LASTS_MS),
+            ],
+            "seed {seed:#x}"
+        );
+    });
+}
+
 /// Two peers answer a snapshot with many tokens each, and the program's one thread steps the session:
 /// a third node's value is heard within a round of the snapshot's calls, and the snapshot is told every
 /// token. Turned red by a step that reads its link on past a call that took long

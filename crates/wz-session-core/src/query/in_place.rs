@@ -630,7 +630,7 @@ impl QueryPeer {
                 if !DispatchOutcome::UNRESOLVED.owes_final(self.owes_unresolved_final(&spaces)) {
                     arrival.close();
                 } else if query.is_some() {
-                    arrival.unread(qos);
+                    arrival.unread(qos, spaces.peer().may_miss_an_id());
                 } else {
                     arrival.owe_final(qos);
                 }

@@ -925,8 +925,9 @@ fn a_long_blocking_put_waits_for_a_peer_that_takes_the_declarations_slowly() {
 /// takes none by the time it is looked at, and the put goes whole once the rest of them left. The
 /// CONTROLS are that the peer was told one beside the wait and that the room came back past the put's
 /// own wait. The put is made a second into the world's clock, where its milliseconds are told from
-/// its microseconds. Turned red by a wait that does not see a declaration told since it began
-/// (`Session::tells_on`).
+/// its microseconds. Turned red by a wait that sees neither the declaration told since it began
+/// (`Session::tells_on`) nor that the peer took it (`PeerProgress::stands_at`): either one alone
+/// begins the wait anew.
 #[cfg(feature = "threads")]
 #[test]
 fn a_long_blocking_put_waits_anew_from_a_declaration_a_read_told_beside_it() {

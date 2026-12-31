@@ -818,6 +818,13 @@ impl<'a, P: Storage> PeerSpaceView<'a, P> {
             PeerSpaceRepr::Aliases(table) => table.refusals(),
         }
     }
+
+    /// Whether an id the table does not hold may be one its peer did declare: the table refused one
+    /// for want of room, or the ids are a group's member's, whose declaration a datagram may lose.
+    /// What a link loses its table does not know.
+    pub fn may_miss_an_id(&self) -> bool {
+        self.refusals() != 0 || self.0.sender != 0
+    }
 }
 
 /// The peer's table is an own space too, from the other end of the link: a check

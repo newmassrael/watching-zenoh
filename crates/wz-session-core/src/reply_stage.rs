@@ -685,9 +685,13 @@ pub trait RequestFinals {
     fn owe_final(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel);
 
     /// The query `rid`, taken by [`Self::arrive`], names a key the session does not know and was asked
-    /// of nobody; it owes its `Final`, carrying `qos`, all the same ([`Self::owe_final`]). A keeper that
-    /// can tells its requester so ahead of that `Final`, which alone reads as an answer of nothing.
-    fn unread(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
+    /// of nobody; it owes its `Final`, carrying `qos`, all the same ([`Self::owe_final`]). Where the
+    /// requester may have declared that key, `missed` as the tables say
+    /// (`PeerSpaceView::may_miss_an_id`) or as the link that may lose a declaration does, a keeper that
+    /// can tells it so ahead of that `Final`, which alone reads as an answer of nothing. A key it never
+    /// declared is ended by the `Final` alone, as zenoh ends it.
+    fn unread(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel, missed: bool) {
+        let _ = missed;
         self.owe_final(rid, qos);
     }
 
@@ -776,10 +780,10 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
     /// The query names a key the session does not know, and owes its `Final`, carrying `qos`
     /// ([`RequestFinals::unread`]).
     #[cold]
-    pub fn unread(self, qos: QosLevel) {
+    pub fn unread(self, qos: QosLevel, missed: bool) {
         let mut ended = core::mem::ManuallyDrop::new(self);
         let rid = ended.rid;
-        ended.finals.unread(rid, qos);
+        ended.finals.unread(rid, qos, missed);
     }
 
     /// The request owes no `Final` after all.
@@ -1247,7 +1251,7 @@ mod tests {
         };
         Arrival::of(&mut finals, 5)
             .expect("the one row takes it")
-            .unread(block);
+            .unread(block, true);
         assert_eq!(finals.owed, [(5, block)]);
         assert!(finals.closed.is_empty(), "ended once");
     }

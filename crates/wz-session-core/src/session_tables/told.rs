@@ -206,7 +206,7 @@ impl ToldFace {
 }
 
 /// The most faces a row keeps a place for in its told set: every place of the face table of an engine
-/// that holds faces besides its dial (`peer-row-pools`), those of its groups among them, and the
+/// that holds faces besides its dial (`wz_many_faces`), those of its groups among them, and the
 /// places one word names where it holds none.
 pub const ROW_FACES: usize = {
     let groups = if cfg!(feature = "told-group-faces") {
@@ -214,7 +214,7 @@ pub const ROW_FACES: usize = {
     } else {
         1
     };
-    if cfg!(feature = "peer-row-pools") {
+    if cfg!(wz_many_faces) {
         1 + caps::MAX_FACES + groups
     } else {
         u16::BITS as usize

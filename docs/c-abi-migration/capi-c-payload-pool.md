@@ -24,7 +24,7 @@ payload does today, that body does already:
 | `Payload::Lent` (`LentBytes`) | `ByteBuf::lent` |
 | `Payload::External` (`ExternalBuf`), the caller's buffer and its deleter | `ByteBuf::aliased` over a `Release` |
 | `Payload::Shared`, the storage a link read into | `ByteBuf::lent_in` over a receive buffer, else an alias whose release lets the storage go |
-| `Payload::Issued`, a chunk of shared memory | an alias whose release lets the chunk go |
+| `Payload::Shm`, a chunk of shared memory | an alias whose release lets the chunk go |
 | `Bounds`, where a payload's slices end | a chain's table, one piece a slice |
 | `SPARE_STATE`, a box kept by each thread | none: the value has no box |
 

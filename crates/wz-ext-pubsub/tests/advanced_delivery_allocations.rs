@@ -76,6 +76,7 @@ fn machine(retransmission: bool, heard: &Arc<AtomicUsize>) -> State {
         }),
         MissHandlers::default(),
     )
+    .expect("the test's heap has room")
     .with_retransmission(retransmission)
 }
 
@@ -101,6 +102,7 @@ fn recording_machine(heard: &Heard) -> State {
         }),
         MissHandlers::default(),
     )
+    .expect("the test's heap has room")
     .with_retransmission(true)
 }
 

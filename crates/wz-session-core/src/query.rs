@@ -6769,8 +6769,9 @@ mod tests {
     /// Final under either `query-unanswerable-final` value once the table has refused an id the
     /// peer declared for want of room, and runs no queryable; before any refusal it is answered as
     /// the session's value says. Turned red by an unresolved query that reads the session's value
-    /// alone (`owes_unresolved_final` without the table's refusals), or by a table whose refusals
-    /// the peer's half does not report (`PeerSpaceView::refusals` answering 0 for the aliases).
+    /// alone (`owes_unresolved_final` without the table's refusals), by a table whose refusals
+    /// the peer's half does not report (`PeerSpaceView::refusals` answering 0 for the aliases), or by
+    /// one that says its peer declared no id it lacks (`PeerSpaceView::may_miss_an_id`).
     #[test]
     fn a_query_whose_key_the_table_may_have_refused_is_owed_an_empty_final() {
         use crate::bounded::Static;
@@ -6796,6 +6797,14 @@ mod tests {
             }
             let spaces = MappingSpaces::<Static, Static>::for_aliases(&aliases, None);
             let answered = answers || refused;
+            assert_eq!(spaces.peer().may_miss_an_id(), refused);
+            assert!(
+                MappingSpaces::<Static, Static>::for_aliases(&aliases, None)
+                    .from_sender(3)
+                    .peer()
+                    .may_miss_an_id(),
+                "a group's member may have declared any id"
+            );
             assert_eq!(
                 peer.owes_unresolved_final(&spaces),
                 answered,

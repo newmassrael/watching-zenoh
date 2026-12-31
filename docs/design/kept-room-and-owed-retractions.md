@@ -119,7 +119,7 @@ in single bytes (`RowTold`). They lie between the row's other fields, so what a 
 those leave no room for (`a_told_set_lies_in_the_bytes_its_row_leaves`), and an entity's row keeps
 beside them, in the bytes its key's fields leave, the two words its retraction names its key by. The
 places counted are `ROW_FACES`: every place of the engine's face table where it holds faces beside
-its dial (`peer-row-pools`), those of its groups among them (`told-group-faces`), and sixteen where
+its dial (`wz_many_faces`), those of its groups among them (`told-group-faces`), and sixteen where
 it holds none; the coop engine asserts that its own count fits (`arena.rs`).
 
 | Build | places | bytes of the set | a key's row | an entity's | a write filter's |
