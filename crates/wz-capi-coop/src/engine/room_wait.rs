@@ -937,7 +937,10 @@ impl SendWait {
     /// and nothing of it is kept for another.
     #[cfg(all(
         wz_send_waits,
-        any(wz_request_waits, all(wz_send_lock, feature = "link-report"))
+        any(
+            all(wz_request_waits, wz_owes_answers),
+            all(feature = "link-report", any(wz_request_waits, wz_send_lock))
+        )
     ))]
     pub(super) fn is_over(&self) -> bool {
         #[cfg(wz_request_waits)]
