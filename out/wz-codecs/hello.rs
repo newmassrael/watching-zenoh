@@ -617,7 +617,7 @@ pub trait HelloHook<'f>: super::locator::LocatorHook<'f> {
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -647,7 +647,7 @@ impl<'f, H: ?Sized + HelloHook<'f>> ::sce_forge_runtime::table::TableHook<'f> fo
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {

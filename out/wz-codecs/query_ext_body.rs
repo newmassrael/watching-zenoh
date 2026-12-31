@@ -929,7 +929,7 @@ pub trait QueryExtBodyHook<'f>: super::ext_unit::ExtUnitHook<'f> + super::ext_zi
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -961,7 +961,7 @@ impl<'f, H: ?Sized + QueryExtBodyHook<'f>> ::sce_forge_runtime::table::TableHook
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {

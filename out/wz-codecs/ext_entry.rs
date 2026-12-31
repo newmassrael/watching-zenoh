@@ -1238,7 +1238,7 @@ pub trait ExtEntryHook<'f>: super::ext_unit::ExtUnitHook<'f> + super::ext_zint::
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -1270,7 +1270,7 @@ impl<'f, H: ?Sized + ExtEntryHook<'f>> ::sce_forge_runtime::table::TableHook<'f>
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {
@@ -1299,6 +1299,11 @@ impl<'f, H: ExtEntryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0>
     fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
         ExtEntryView::read_into_with(_r, _out, _h);
     }
+
+    #[inline(always)]
+    fn read_into_in_place(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        ExtEntryView::read_into_with_inline(_r, _out, _h);
+    }
 }
 
 /// How a chain of `ExtEntry` whose loop a body on the build's hot path holds in
@@ -1325,7 +1330,7 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ExtEntryHeldWalk {
 impl<'f, H: ExtEntryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ExtEntryHeldWalk {
     #[inline(always)]
     fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
-        *_out = ExtEntryView::read_with_inline(_r, _h);
+        ExtEntryView::read_into_with_inline(_r, _out, _h);
     }
 }
 
@@ -1422,34 +1427,15 @@ impl<'a> ExtEntryView<'a> {
         Self::read(cursor)
     }
 
-    /// [`Self::read_with`] held in place where it is called: the same body,
-    /// which each site on the build's hot path holds, reading each body it
-    /// holds by its form held in place (docs/adr/0140).
+    /// [`Self::read_with`] held in place where it is called: the view's default
+    /// read into by [`Self::read_into_with_inline`], the one body of the form
+    /// held in place of a view that holds a body (docs/adr/0227, D4 as amended
+    /// 2026-12-26), so no second copy of it is printed here.
     #[inline(always)]
     pub fn read_with_inline<H: ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
-        // Decode fixed prefix (RFC §synth-5-B variant primitive: fields
-        // sit before the variant suffix on the wire).
-        let raw = cursor.take_array::<1>();
-        let header = raw[0];
-        // Dispatch on the tag field; each arm reads its body's view as a value
-        // from the reader and is made of it once, so no arm is installed
-        // holding a default body before its body is read (docs/adr/0128). The
-        // default arm (when declared) carries the runtime tag value so encode
-        // can round-trip it back onto the wire.
-        let body = match (header >> 5) & 0x03 {
-            0u8 => ExtEntryViewVariant::CodecZenohExtUnit(ExtUnitView::read_with_inline(cursor, _hook)),
-            1u8 => ExtEntryViewVariant::CodecZenohExtZint(ExtZintView::read_with_inline(cursor, _hook)),
-            2u8 => ExtEntryViewVariant::CodecZenohExtZbuf(ExtZbufView::read_with_inline(cursor, _hook)),
-            other => ExtEntryViewVariant::Default {
-                tag: ExtEntryUnknownTag(other),
-                body: ExtUnitView::read_with_inline(cursor, _hook),
-            },
-        };
-        Self {
-            header,
-            body,
-        }
-
+        let mut _out = Self::default();
+        Self::read_into_with_inline(cursor, &mut _out, _hook);
+        _out
     }
 
     /// [`Self::read`] into `_out`, the place the caller names
@@ -1524,6 +1510,59 @@ impl<'a> ExtEntryView<'a> {
     #[inline(always)]
     pub fn read_into_with<H: ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
         Self::read_into(cursor, _out);
+    }
+
+    /// [`Self::read_into_with`] held in place where it is called: the same
+    /// body, which each site on the build's hot path holds, reading each body
+    /// the view holds where it stands in `_out` by its form held in place, and
+    /// its ZInts held in place (docs/adr/0140; docs/adr/0227, D4 as amended
+    /// 2026-12-26). [`Self::decode_with`] calls the entry point; a consumer
+    /// whose own read is on its hot path reads the frame by this one:
+    /// `cursor.read_frame(|reader| Self::read_into_with_inline(reader, ..))`.
+    #[inline(always)]
+    pub fn read_into_with_inline<H: ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        // Decode fixed prefix (RFC §synth-5-B variant primitive: fields
+        // sit before the variant suffix on the wire).
+        let raw = cursor.take_array::<1>();
+        let header = raw[0];
+        // Dispatch on the tag field; each arm makes `_out.body` hold its body's
+        // view by one call (docs/adr/0227). A body whose view is read by its
+        // value read, which its read into place stores whole, is read so and
+        // made the arm once where `_out.body` stands, whatever arm it held: no
+        // default of the body is made first (docs/adr/0227, amendment of
+        // 2026-12-18). A body whose view is read where it stands is read in
+        // place where `_out.body` holds its arm, as a destination read into
+        // frame after frame does; where it holds another, the arm is first made
+        // holding the body's default, the one payload safe Rust makes an enum
+        // hold before a body is read into it, so no value read of the body is
+        // reached from here (docs/adr/0227, amendment of 2026-12-13). The
+        // default arm (when declared) carries the runtime tag value so encode
+        // can round-trip it back onto the wire.
+        match (header >> 5) & 0x03 {
+            0u8 => _out.body = ExtEntryViewVariant::CodecZenohExtUnit(ExtUnitView::read_with_inline(cursor, _hook)),
+            1u8 => {
+                if !matches!(_out.body, ExtEntryViewVariant::CodecZenohExtZint(_)) {
+                    _out.body = ExtEntryViewVariant::CodecZenohExtZint(ExtZintView::default());
+                }
+                if let ExtEntryViewVariant::CodecZenohExtZint(_b) = &mut _out.body {
+                    ExtZintView::read_into_with_inline(cursor, _b, _hook);
+                }
+            }
+            2u8 => {
+                if !matches!(_out.body, ExtEntryViewVariant::CodecZenohExtZbuf(_)) {
+                    _out.body = ExtEntryViewVariant::CodecZenohExtZbuf(ExtZbufView::default());
+                }
+                if let ExtEntryViewVariant::CodecZenohExtZbuf(_b) = &mut _out.body {
+                    ExtZbufView::read_into_with_inline(cursor, _b, _hook);
+                }
+            }
+            other => _out.body = ExtEntryViewVariant::Default {
+                tag: ExtEntryUnknownTag(other),
+                body: ExtUnitView::read_with_inline(cursor, _hook),
+            },
+        }
+        _out.header = header;
+
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`

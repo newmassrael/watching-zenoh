@@ -236,7 +236,7 @@ impl<S: TempPayloadStorage> TempPayloadIn<S> {
             }
             let _n = _len as usize;
             let raw = cursor.take_slice(_n);
-            cursor.settle(core::str::from_utf8(raw).map_err(|_| CodecError::InvalidUtf8))
+            cursor.settle(::sce_forge_runtime::codec::text_of(raw))
         };
         let sensor_id = cursor.settle(::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameText::new(sensor_id)).ok_or(CodecError::LengthOutOfRange));
         let sensor_id = cursor.hold(sensor_id.store::<S, TempPayloadSensorIdField>());
