@@ -124,23 +124,43 @@ static ENTRY: Entry<Kind> = Entry::new(&TABLE);
 
 /// The library whose entry function answers `entry`. This program stands for the loaded file.
 fn judged(entry: *const Entry<Kind>) -> Result<Opened<Kind>, OpenError> {
+    keep_the_log();
     let this = libloading::os::unix::Library::this();
     // SAFETY: null, or an entry of a test that outlives the library's use.
     unsafe { Opened::judged(entry, this.into(), PathBuf::from("libkind.so")) }
 }
 
-/// The lines logged on a thread while it runs a test.
-#[derive(Default)]
-struct Lines(std::sync::Mutex<Vec<(Level, String)>>);
-
-impl Lines {
-    fn taken(&self) -> Vec<(Level, String)> {
-        std::mem::take(&mut self.0.lock().unwrap())
-    }
+thread_local! {
+    /// What the host logged on this thread.
+    static LOGGED: RefCell<Vec<(Level, String)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The thread's subscriber, which writes to its [`Lines`].
-struct Keeping(Arc<Lines>);
+fn logged() -> Vec<(Level, String)> {
+    LOGGED.take()
+}
+
+/// Has every line the host logs kept by the thread it is logged on.
+///
+/// A callsite keeps the answer of the subscriber it is first met under, so one set for a thread can
+/// miss a line another thread met under none. Every test that reaches the host's log calls this
+/// before, by [`judged`] or [`host`], so each callsite is met under the program's one. What an
+/// earlier test logged on this thread is let go.
+fn keep_the_log() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        tracing::subscriber::set_global_default(Keeping).expect("this program sets no other")
+    });
+    LOGGED.take();
+}
+
+/// The host's table of an instance named `name`.
+fn host(name: &str) -> Host {
+    keep_the_log();
+    Host::of(name)
+}
+
+/// The program's subscriber, which writes to [`LOGGED`].
+struct Keeping;
 
 struct Message(String);
 
@@ -165,16 +185,10 @@ impl Subscriber for Keeping {
         let mut message = Message(String::new());
         event.record(&mut message);
         let line = (*event.metadata().level(), message.0);
-        self.0 .0.lock().unwrap().push(line);
+        LOGGED.with_borrow_mut(|logged| logged.push(line));
     }
     fn enter(&self, _: &span::Id) {}
     fn exit(&self, _: &span::Id) {}
-}
-
-/// Runs `test` with every log line of this thread kept.
-fn with_lines<R>(test: impl FnOnce(&Lines) -> R) -> R {
-    let lines = Arc::new(Lines::default());
-    tracing::subscriber::with_default(Keeping(Arc::clone(&lines)), || test(&lines))
 }
 
 /// An instance is ended once, when what holds it is dropped, and the host's table it was handed
@@ -184,24 +198,22 @@ fn with_lines<R>(test: impl FnOnce(&Lines) -> R) -> R {
 #[test]
 fn an_instance_is_ended_once_when_it_is_dropped() {
     let opened = judged(&ENTRY).unwrap();
-    with_lines(|lines| {
-        let first = opened.begin("one", Some("a")).unwrap();
-        let second = opened.begin("two", None).unwrap();
-        assert_eq!(taken(), ["begun with a", "begun with (none)"]);
-        drop(opened);
-        drop(first);
-        assert_eq!(taken(), ["ended a"]);
-        assert_eq!(second.opened().path(), Path::new("libkind.so"));
-        assert!(!second.instance().is_null());
-        drop(second);
-        assert_eq!(taken(), ["ended (none)"]);
-        let info = |name: &str| (Level::INFO, format!("`{name}`: asked to begin"));
-        let warn = |name: &str| (Level::WARN, format!("`{name}`: ending"));
-        assert_eq!(
-            lines.taken(),
-            [info("one"), info("two"), warn("one"), warn("two")]
-        );
-    });
+    let first = opened.begin("one", Some("a")).unwrap();
+    let second = opened.begin("two", None).unwrap();
+    assert_eq!(taken(), ["begun with a", "begun with (none)"]);
+    drop(opened);
+    drop(first);
+    assert_eq!(taken(), ["ended a"]);
+    assert_eq!(second.opened().path(), Path::new("libkind.so"));
+    assert!(!second.instance().is_null());
+    drop(second);
+    assert_eq!(taken(), ["ended (none)"]);
+    let info = |name: &str| (Level::INFO, format!("`{name}`: asked to begin"));
+    let warn = |name: &str| (Level::WARN, format!("`{name}`: ending"));
+    assert_eq!(
+        logged(),
+        [info("one"), info("two"), warn("one"), warn("two")]
+    );
 }
 
 /// A refusal carries every reason the library said, or its number where it said none; there is no
@@ -211,13 +223,11 @@ fn an_instance_is_ended_once_when_it_is_dropped() {
 #[test]
 fn a_refusal_carries_the_librarys_reasons_and_ends_nothing() {
     let opened = judged(&ENTRY).unwrap();
-    with_lines(|lines| {
-        let refused = |config| opened.begin("one", Some(config)).unwrap_err().reason;
-        assert_eq!(refused("refuse full closed"), "full; closed");
-        assert_eq!(refused("refuse"), "it gave no reason (code 7)");
-        assert!(taken().is_empty());
-        assert_eq!(lines.taken().len(), 2);
-    });
+    let refused = |config| opened.begin("one", Some(config)).unwrap_err().reason;
+    assert_eq!(refused("refuse full closed"), "full; closed");
+    assert_eq!(refused("refuse"), "it gave no reason (code 7)");
+    assert!(taken().is_empty());
+    assert_eq!(logged().len(), 2);
 }
 
 /// An instance the library left null is one as any other.
@@ -312,26 +322,24 @@ fn a_library_that_does_not_fit_is_refused_before_its_table_is_read() {
 /// Turned red by a level the host reads as another, or by one it does not know and drops.
 #[test]
 fn a_level_the_host_does_not_know_is_an_info() {
-    let host = Host::of("one");
-    with_lines(|lines| {
-        for level in 0..=6 {
-            // SAFETY: the host's table stands until `host` is dropped.
-            unsafe { tell(host.table(), level, "line") };
-        }
-        let levels: Vec<Level> = lines.taken().into_iter().map(|(level, _)| level).collect();
-        assert_eq!(
-            levels,
-            [
-                Level::INFO,
-                Level::ERROR,
-                Level::WARN,
-                Level::INFO,
-                Level::DEBUG,
-                Level::TRACE,
-                Level::INFO
-            ]
-        );
-    });
+    let host = host("one");
+    for level in 0..=6 {
+        // SAFETY: the host's table stands until `host` is dropped.
+        unsafe { tell(host.table(), level, "line") };
+    }
+    let levels: Vec<Level> = logged().into_iter().map(|(level, _)| level).collect();
+    assert_eq!(
+        levels,
+        [
+            Level::INFO,
+            Level::ERROR,
+            Level::WARN,
+            Level::INFO,
+            Level::DEBUG,
+            Level::TRACE,
+            Level::INFO
+        ]
+    );
 }
 
 /// A library may log from threads of its own while its instance runs, two at once.
