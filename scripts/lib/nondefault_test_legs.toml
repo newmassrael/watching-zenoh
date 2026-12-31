@@ -2687,6 +2687,17 @@
 "wz-capi-coop:tests::close_told:::029c0ae0 query" = ""
 "wz-capi-coop:tests::close_told:::029c0ae0 queryable" = ""
 
+# The same, of a session that asks its peer what it read (`close-confirm`), in a build whose close
+# may. Scope `lane`: its one test ran 129 s, the drawn schedules of a close that waits an answer out
+# (2026-12-31).
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08" = "wz-capi-coop|lane|tests::close_told::a_close_that_asks_its_peer|"
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 close-tells-peers" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 connectivity" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 listen" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 model" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 query" = ""
+"wz-capi-coop:tests::close_told::a_close_that_asks_its_peer:ee8e4c08 queryable" = ""
+
 # The same, on a session over a time base the program moves: a close's wait for the holder of a send
 # place ends as that time passes.
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570" = "wz-capi-coop|hook|tests::close_told::a_close_waits_for_a_holder|"
@@ -4078,6 +4089,27 @@
 "wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb std" = ""
 "wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb threads" = ""
 "wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb udp-listen" = ""
+
+# A declaration that named its key by a number the link lost, in a build whose ingress rules
+# (`interceptors`) judge it once the key is known, and let the ask that follows name no tokens.
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52" = "wz-capi-coop|hook|tests::heard_to_end::after_a_loss::lost_number::|"
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 -default" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 connectivity" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 interceptors" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 interest-answer" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 keep-alive-after-send" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 key-matching-listener" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 liveliness" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 liveliness-get" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 lost-declarations-asked" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 push" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 query" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 queryable" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 remote-declaration-watch" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 shared-key-ids" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 std" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 threads" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss::lost_number:::1f0c7a52 udp-listen" = ""
 
 # Two closes that wait for the session's threads asked at once on two threads (`held-close`): one
 # closes it, and the session is marked closing after both, under each schedule the model checker
@@ -14108,6 +14140,14 @@
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-batching" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-stats" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 tx-lend-only" = ""
+
+# A burst that lost a frame to a later send of its own, in a build of one conduit whose puts say whether
+# they are express (`pubsub-qos`).
+"wz-session-core:session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end:490a86a8" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end|"
+"wz-session-core:session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end:490a86a8 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end:490a86a8 pubsub-qos" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end:490a86a8 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end:490a86a8 transport-batching" = ""
 
 # The puts of a session whose link has no room for them, or whose stream takes nothing of them, in a
 # build whose put states whether it may be dropped (`pubsub-qos`).

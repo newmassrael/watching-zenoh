@@ -104,6 +104,12 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         self.route.group == super::RouteGroup::default()
     }
 
+    #[cfg(feature = "transport-batching")]
+    fn lost_ahead(&self) {
+        #[cfg(wz_data_send)]
+        self.route.tx.conduits.lose_burst();
+    }
+
     /// As the link the conduit routes to is asked (`TxRoute::links_wait`).
     #[cfg(wz_data_send)]
     fn waits_for_room(&self) -> bool {

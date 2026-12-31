@@ -22,7 +22,11 @@ use wz_capi_port::{SessionDrive, Tick};
 use wz_session_core::publish_options::PublishOptions;
 
 use super::sim::Sim;
+#[cfg(feature = "threads")]
+use super::sim::SimEngine;
 use super::CatchAll;
+#[cfg(feature = "threads")]
+use crate::ClockSource as _;
 use crate::EngineHold;
 
 /// The seed every test here runs on: the session's and the stand-in's entropy.
@@ -107,6 +111,109 @@ fn a_job_started_inside_a_millisecond_waits_its_whole_period() {
         assert_eq!(runs.load(Ordering::SeqCst), 1, "place {place}: past it");
         engine.stop_ticker(id);
     }
+}
+
+/// A session whose reads wait at most `idle_wait_ms` for input, on a link that keeps silent for longer
+/// than any job here waits, its world's clock spent by each wait nothing ends.
+#[cfg(feature = "threads")]
+fn quiet_session(sim: &Sim, idle_wait_ms: u32) -> EngineHold<SimEngine> {
+    let mut config = sim.config();
+    config.idle_wait_ms = idle_wait_ms;
+    config.lease_ms = 60_000;
+    let engine = sim.open(config);
+    sim.rest(&engine);
+    sim.spend_idle_waits();
+    engine
+}
+
+/// Start a job of `period_ms` on `engine` while a read of its waits, as another thread's start
+/// lands: when it was started, when that read returned, and the times the job ran since, on the
+/// world's clock in microseconds.
+#[cfg(feature = "threads")]
+fn started_beside_a_waiting_read(
+    sim: &Sim,
+    engine: &EngineHold<SimEngine>,
+    period_ms: u64,
+) -> (u64, u64, Arc<Mutex<Vec<u64>>>) {
+    let started = Arc::new(Mutex::new(None));
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let (starting, at, clock, runs) = (engine.clone(), started.clone(), sim.clock(), ran.clone());
+    sim.beside_idle_wait(
+        || true,
+        move || {
+            let read = clock.clone();
+            let job = Tick::shared(move || {
+                runs.lock().unwrap().push(read.now_us());
+                true
+            });
+            starting
+                .start_ticker(period_ms, job)
+                .expect("the engine runs periodic jobs");
+            *at.lock().unwrap() = Some(clock.now_us());
+        },
+    );
+    let mut reads = 0;
+    loop {
+        SessionDrive::read(&**engine, false).expect("the session is open");
+        if let Some(started_us) = *started.lock().unwrap() {
+            return (started_us, sim.clock().now_us(), ran);
+        }
+        reads += 1;
+        assert!(reads < MOST_STEPS, "CONTROL: a read that waits");
+    }
+}
+
+/// A job started while a read of another thread's sleeps runs a period on, though that read waited
+/// by the dues it had read before the job stood and nothing arrives: the start wakes it. CONTROL:
+/// the read slept, and the job ran no earlier than its period. Turned red by a start that wakes no
+/// read (`Session::start_ticker`), whose job runs once the wait's bound of 10 s is over.
+#[cfg(feature = "threads")]
+#[test]
+fn a_job_started_beside_a_sleeping_read_runs_at_its_time() {
+    const PERIOD_MS: u64 = 20;
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in_leasing(60_000, CatchAll::None);
+    let engine = quiet_session(&sim, 10_000);
+    let (started_us, _, ran) = started_beside_a_waiting_read(&sim, &engine, PERIOD_MS);
+    let mut reads = 0;
+    while ran.lock().unwrap().is_empty() {
+        assert!(reads < MOST_STEPS, "the job ran");
+        SessionDrive::read(&*engine, false).expect("the session is open");
+        reads += 1;
+    }
+    let first_us = ran.lock().unwrap()[0] - started_us;
+    assert!(first_us >= PERIOD_MS * 1_000, "CONTROL: {first_us} us");
+    assert!(
+        first_us <= (PERIOD_MS + 1) * 1_000,
+        "the job of {PERIOD_MS} ms ran {first_us} us after its start"
+    );
+}
+
+/// A job that ends no wait of the read's before the read wakes of itself wakes nothing: one due past
+/// the wait's own bound, and one due after a job that stood when the read went to sleep. CONTROL: a
+/// job due before either ends the wait where it stands. Turned red by a start that wakes the read
+/// whatever the job's due (`Session::job_due_in_a_wait`, the dues that stood unread).
+#[cfg(feature = "threads")]
+#[test]
+fn a_job_due_after_the_sleeping_read_wakes_ends_no_wait() {
+    const BOUND_MS: u32 = 100;
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in_leasing(60_000, CatchAll::None);
+    let engine = quiet_session(&sim, BOUND_MS);
+    let slept = |period_ms| {
+        let (started_us, returned_us, _) = started_beside_a_waiting_read(&sim, &engine, period_ms);
+        returned_us - started_us
+    };
+    for read in ["the first read", "a read after it"] {
+        let past_the_bound = slept(u64::from(BOUND_MS) * 100);
+        assert!(
+            past_the_bound > 0,
+            "{read}: a job due past the wait's bound"
+        );
+    }
+    assert_eq!(slept(60), 0, "CONTROL: a job due within the wait");
+    let behind_another = slept(80);
+    assert!(behind_another > 0, "a job due after one that stood");
 }
 
 /// A read with no job due takes the session's lock only as its form's pass takes it, the jobs

@@ -4215,7 +4215,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         if self.tx.conduits.is_active() && !paced_alone {
             return false;
         }
-        self.tx.conduits.set_active(true);
+        self.tx.conduits.begin_burst();
         true
     }
 
@@ -7078,19 +7078,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.send_close_bytes(reason, self.close_scope_is_session(), by.message());
     }
 
-    /// What this session asks the peer of this link ahead of its Close, to learn that the peer read
-    /// all it was sent (`close-confirm`): `None` where it asks nothing. It asks a peer that dialled
+    /// Whether this session asks the peer of this link, ahead of its Close, whether it read all it was
+    /// sent (`close-confirm`), read alike by whoever writes the link and by its reader. It asks a peer that dialled
     /// it over a stream, whose program may keep its socket past its session, and so never end the
     /// stream, as zenoh-pico's does (`vendor/zenoh-pico/src/transport/peer.c` @
     /// `if (src->_owns_socket) {`); not a router or a client, whose link is its session's, nor one
     /// whose ids or batches are of another size or form than the question's.
-    ///
-    /// Made of what the session holds, alike however often it is asked for once the link was told
-    /// its end ([`Self::tell_link_end`]): the link that kept the question for want of room, and the
-    /// read that hears its answer, are handed the same.
     #[cfg(wz_close_asks)]
     #[inline(never)]
-    pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+    fn asks_at_end(&self) -> bool {
         use crate::policy::CloseConfirm;
         /// A peer's role as its INIT says it ([`Self::peer_whatami_wire`]).
         const PEER: u8 = 1;
@@ -7104,20 +7100,49 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let asks = asks && !self.is_lowlatency();
         #[cfg(feature = "transport-compression")]
         let asks = asks && !self.is_compression();
-        if !asks {
-            return None;
-        }
+        asks
+    }
+
+    /// What this session asks the peer of this link ahead of its Close, to learn that the peer read
+    /// all it was sent: `None` where it asks nothing (`Self::asks_at_end`).
+    ///
+    /// For a caller that holds the link's send place, whose count its number is read of: alike
+    /// however often it is asked for once the link was told its end ([`Self::tell_link_end`]), so a
+    /// link that kept the question for want of room is handed the same. Whoever holds no place hears
+    /// the answer by [`Self::answer_awaited`].
+    #[cfg(wz_close_asks)]
+    #[inline(never)]
+    pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+        let answer = self.answer_awaited()?;
         let mask = self.negotiated_sn_mask();
         let sn = self
             .tx
             .next_number(crate::qos::Priority::DEFAULT, true, mask);
-        crate::close_confirm::CloseQuestion::of(&self.params.zid, sn)
+        Some(crate::close_confirm::CloseQuestion::of(answer, sn))
     }
 
     /// [`Self::end_question`] of a build that asks none.
     #[cfg(not(wz_close_asks))]
     #[inline(always)]
     pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+        None
+    }
+
+    /// What the peer of this link answers what this session asked it by ([`Self::end_question`]):
+    /// made of nothing a send on the link moves, so the link's reader asks for it with no send place
+    /// held.
+    #[cfg(wz_close_asks)]
+    pub fn answer_awaited(&self) -> Option<crate::close_confirm::CloseAnswer> {
+        if !self.asks_at_end() {
+            return None;
+        }
+        crate::close_confirm::CloseAnswer::of(&self.params.zid)
+    }
+
+    /// [`Self::answer_awaited`] of a build that asks none.
+    #[cfg(not(wz_close_asks))]
+    #[inline(always)]
+    pub fn answer_awaited(&self) -> Option<crate::close_confirm::CloseAnswer> {
         None
     }
 
@@ -14327,6 +14352,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// What [`Self::send_message`] answers a message something owed the group goes ahead of, which the
+    /// group's link had no room for: the link is offered nothing of it, and it is settled as a message
+    /// the link had none for, the rest of a window told as one with it.
+    #[cfg(all(wz_data_send, feature = "alloc", feature = "session-multicast"))]
+    #[cold]
+    #[inline(never)]
+    pub fn refuse_message(
+        &self,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        ask: RoomAsk,
+    ) -> crate::tx_deadline::PushOutcome {
+        #[cfg(feature = "transport-stats")]
+        if ask != RoomAsk::Tries {
+            let conduit = message.outbound.conduit;
+            let priority = self.conduit_priority(conduit.priority);
+            let class = message.count.class();
+            self.observe_payload(crate::stats_registry::StatsDirection::Tx, priority, class);
+            self.count_congestion_drop(
+                &self.route(),
+                crate::reliability::Reliability::from_reliable_bool(conduit.reliable),
+                priority,
+                class,
+            );
+        }
+        #[cfg(not(feature = "transport-stats"))]
+        let _ = (message, ask);
+        #[cfg(wz_told_window)]
+        self.tx.conduits.refuse_told();
+        crate::tx_deadline::PushOutcome::Congested
+    }
+
     /// What a send answers where its link failed what it wrote (`lost`): the link that is not
     /// there ([`SendWireError::TransportUnavailable`]), in a session that answers a write its link
     /// failed ([`Self::fails_unsent`]), as zenoh-pico's client answers one
@@ -14386,8 +14442,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// End the burst [`ResponseSink::begin_burst`] opened, where `opened`, and send what it
-    /// gathered: whether the link failed a frame of it, whose messages the sends that joined them
-    /// answered as sent. The owner that opened it reads what the loss leaves of the link, whatever
+    /// gathered: whether the link failed a frame of it or let one go for want of room, now or as a
+    /// later send of it was made, whose messages the sends that joined them answered as sent. The owner that opened it reads what the loss leaves of the link, whatever
     /// the session answers a lost write.
     #[cfg(all(feature = "transport-batching", wz_data_send))]
     pub fn close_burst(&self, opened: bool) -> bool {
@@ -14398,6 +14454,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .close_and_drain(crate::transport_tx::WINDOW_CALLER, || {
                     lost = self.flush_open_batch();
                 });
+            lost |= self.tx.conduits.end_burst();
         }
         lost
     }
@@ -21020,18 +21077,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// FUTURE together, as zenoh drops one that asks for the current entities alone
     /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
     /// `"Current interests may only refer to tokens (illegal)"`). An ask the link's egress gate
-    /// refuses is not sent.
+    /// refuses is not sent: where that is for its tokens ([`Self::may_ask_tokens`]) the rest is asked
+    /// for without `tokens`.
     #[cold]
     #[inline(never)]
-    pub fn ask_declarations(&self, interest_id: u64, ends: bool) -> Result<(), SendWireError> {
+    pub fn ask_declarations(
+        &self,
+        interest_id: u64,
+        ends: bool,
+        tokens: bool,
+    ) -> Result<(), SendWireError> {
         #[cfg(all(feature = "declare-interest", feature = "alloc"))]
         {
             #[cfg(wz_egress_gate)]
-            if !ends && self.interest_refused(true, true, true, 0, None) {
+            if !ends && self.interest_refused(true, true, tokens, 0, None) {
                 return Err(SendWireError::EgressRefused);
             }
-            let kinds =
-                InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+            let entities = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+            let kinds = match tokens {
+                true => entities | InterestKinds::TOKENS,
+                false => entities,
+            };
             #[cfg(feature = "tx-lend-only")]
             {
                 use crate::lent_control::{interest_exact, interest_final};
@@ -21053,8 +21119,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(all(feature = "declare-interest", feature = "alloc")))]
         {
-            let _ = (interest_id, ends);
+            let _ = (interest_id, ends, tokens);
             Err(SendWireError::FeatureDisabled)
+        }
+    }
+
+    /// Whether the link's egress gate lets it ask its peer for the tokens on every key. Rules of
+    /// keys let no link: they refuse an ask for tokens that names no key to judge, and judge no ask for
+    /// the other kinds. `true` where no gate is built.
+    #[inline(always)]
+    pub fn may_ask_tokens(&self) -> bool {
+        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+        {
+            !self.interest_refused(true, true, true, 0, None)
+        }
+        #[cfg(not(all(wz_egress_gate, feature = "declare-interest")))]
+        {
+            true
         }
     }
 

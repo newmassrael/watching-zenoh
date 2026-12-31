@@ -4277,6 +4277,35 @@ impl Standing {
     }
 }
 
+/// The end of the one close that released the session, which every other close of it waits for with no
+/// end of time (`Session::close_again`): said as this is dropped, so on each way out of that close, the
+/// unwind of a panic of the program's inside it among them. One that unwinds before it raised
+/// [`Standing::RELEASED`] leaves the session released all the same, as it left the rest of it.
+#[cfg(feature = "threads")]
+struct EndsForTheOthers<
+    's,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(&'s Session<L, C, Abi>);
+
+#[cfg(feature = "threads")]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
+    for EndsForTheOthers<'_, L, C, Abi>
+{
+    #[inline(always)]
+    fn drop(&mut self) {
+        let stage = self.0.standing.stage();
+        if stage < Standing::RELEASED + Standing::ENDED {
+            self.0.raise(
+                stage
+                    .max(Standing::RELEASED)
+                    .saturating_add(Standing::ENDED),
+            );
+        }
+    }
+}
+
 /// What stands for the count of a drop under way (`Session::under_way`) in a build of one thread.
 #[cfg(not(feature = "threads"))]
 struct NotCounted;
@@ -11518,6 +11547,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
 
     fn end_question(&self) -> Option<wz_session_core::close_confirm::CloseQuestion> {
         self.actions.end_question()
+    }
+
+    fn answer_awaited(&self) -> Option<wz_session_core::close_confirm::CloseAnswer> {
+        self.actions.answer_awaited()
     }
 
     #[cfg(feature = "app-transport")]
@@ -24159,15 +24192,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// keeps the hold of every link leaves the jobs to the read after its let go, and wakes none.
     #[cfg(all(feature = "ticker", wz_owners))]
     fn jobs_end_the_seats_wait(&self, core: &EngineState<L, C, Abi>) -> bool {
-        if !self.owner_turns_here() || self.keeps_transmit() {
-            return false;
-        }
-        let bound_us = u64::from(self.idle_wait_ms).saturating_mul(1_000);
+        self.owner_turns_here() && !self.keeps_transmit() && self.job_due_in_a_wait(core).is_some()
+    }
+
+    /// When the earliest job of `core` not handed to an owner is due, in milliseconds of its clock,
+    /// where that is before a wait begun now is over at the config's bound; `None` for a later one,
+    /// whose due the read reads as that wait ends. What a thread that brings a job's due forward
+    /// beside the read asks before it wakes it.
+    #[cfg(all(feature = "ticker", feature = "threads"))]
+    fn job_due_in_a_wait(&self, core: &EngineState<L, C, Abi>) -> Option<u64> {
+        let bound_us = u64::from(core.engine.config.idle_wait_ms).saturating_mul(1_000);
+        let ends_us = core.now_us().saturating_add(bound_us);
         self.jobs_handed()
             .next_due_ms(&core.engine.tickers)
-            .is_some_and(|due_ms| {
-                due_ms.saturating_mul(1_000) < core.now_us().saturating_add(bound_us)
-            })
+            .filter(|due_ms| due_ms.saturating_mul(1_000) < ends_us)
     }
 
     /// A build without periodic jobs has none due ([`Timing::jobs_due_at`]).
@@ -33172,6 +33210,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return;
         }
+        // From here on every other close waits for this one (`Self::close_again`).
+        #[cfg(feature = "threads")]
+        let ends = EndsForTheOthers(self);
         #[cfg(wz_reads_out_beside)]
         self.reading_out.set_open(false);
         // No handle reaches the session from here on: a key, a query or a token kept past the
@@ -33334,11 +33375,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A close beside this one returns from here on, and its program may let go of the session.
         #[cfg(feature = "threads")]
-        self.raise(if over {
-            Standing::OVER
-        } else {
-            self.standing.stage().saturating_add(Standing::ENDED)
-        });
+        {
+            if over {
+                self.raise(Standing::OVER);
+            }
+            drop(ends);
+        }
     }
 
     /// The watches of the peers' declarations end with the session, which its close released: each
@@ -33436,6 +33478,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn is_released(&self) -> bool {
         self.standing.released()
+    }
+
+    /// Whether the close that released the session ended (`Standing::ENDED`).
+    #[cfg(all(
+        test,
+        feature = "model",
+        feature = "listen",
+        feature = "push",
+        feature = "threads"
+    ))]
+    pub(crate) fn close_ended(&self) -> bool {
+        self.standing.ended()
     }
 
     /// A close of a session another close of it closed or is closing, from outside the session's own
@@ -35066,7 +35120,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables(&core.0.app).declared_prefix(row, key)
     }
 
-    /// The session's [`wz_capi_port::Tickers::start_ticker`].
+    /// The session's [`wz_capi_port::Tickers::start_ticker`]. A read asleep on another thread waits by
+    /// the dues it read before, so a job due before them wakes it, once: one due no earlier than a
+    /// job that stood, or past the wait's own bound, wakes nothing.
     #[cfg(feature = "ticker")]
     pub(crate) fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Declined> {
         let mut core = self.live().ok_or(Declined::Closed)?;
@@ -35079,6 +35135,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|owner| column_hold_of(&core.0.app, owner));
         #[cfg(not(feature = "advanced"))]
         let hold = JobHold;
+        #[cfg(feature = "threads")]
+        let stood_ms = self.job_due_in_a_wait(&core.0);
         // A table of the build's `MAX_TICKERS` rows, reserved at the open: a start past them is
         // refused as a full table.
         let started = core
@@ -35086,9 +35144,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .tickers
             .start(id, period_ms, tick, hold, now_ms);
+        #[cfg(feature = "threads")]
+        let wakes = self
+            .job_due_in_a_wait(&core.0)
+            .is_some_and(|due_ms| stood_ms.is_none_or(|stood_ms| due_ms < stood_ms));
         // A refused job is let go of with no lock held, as a stopped one is: what it holds may
         // take the session's lock as it goes.
         drop(core);
+        #[cfg(feature = "threads")]
+        if let Some(waker) = self.reader_wake.as_ref().filter(|_| wakes) {
+            waker.wake_by_ref();
+        }
         match started {
             Ok(()) => Ok(id),
             Err(refused) => {
