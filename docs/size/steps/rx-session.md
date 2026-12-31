@@ -397,7 +397,7 @@ wait, and the 101 and 192 it owes lie in that wait and in the read after it.
 
 Every wait of a read put the entries of its rows anew and moved the ones found to the front, though
 between two messages no link had moved. Now the entries stay in the reader's rows
-(`ReaderOwn::room`), and a step reads the rows' words alone (`Session::look_rows`).
+(`ReaderOwn::room`), and a step reads the rows' words alone (`Session::walk_faces`, handed nothing to put in).
 
 **What says the entries stand.** Each row counts every tell of what its link waits on
 (`SiteFacts`); the count only rises. The key is the sum of the counts with how far the walk

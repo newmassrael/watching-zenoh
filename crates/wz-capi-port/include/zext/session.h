@@ -760,11 +760,11 @@ zext_close_options_default(zext_close_options_t *options);
  * ZEXT_ERR_NULL for a NULL session, a NULL array of a count, a NULL keyexpr or
  * entity, or no callback for a subscriber or a queryable; Z_EINVAL for an
  * element's struct_size short of the struct or not the same in every element,
- * a reserved byte set, or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED
- * for a kind this build does not declare, and from a library that takes no
+ * or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED for a reserved byte
+ * set, for a kind this build does not declare, and from a library that takes no
  * declarations at the open. An array refused for its sizes is left as it
  * was. Z_EINVAL, the config consumed and every callback dropped, for a start
- * no ZEXT_OPEN_START_* names or a reserved byte set. With ZEXT_OPEN_START_LATER the session is
+ * no ZEXT_OPEN_START_* names. With ZEXT_OPEN_START_LATER the session is
  * prepared: made, its memory taken and its array declared, with no link opened, no socket bound
  * and no read task started; every declare function works on it, nothing is
  * sent, and zext_session_start starts it. A put, a delete, a publisher's put
@@ -869,11 +869,12 @@ zext_session_start(const z_loaned_session_t *session);
  * ext whose struct_size is short of the struct (its base is the struct
  * before on_failure), a member no ZEXT_CLOSE_* of the build reads (in a build
  * without session-state, ZEXT_CLOSE_STAY_CLOSING and
- * ZEXT_CLOSE_PENDING_REFUSE_KEPT among them), a reserved byte set, a
+ * ZEXT_CLOSE_PENDING_REFUSE_KEPT among them), a
  * timeout_ms or a ZEXT_CLOSE_PENDING_REFUSE_KEPT with another on_failure than
  * ZEXT_CLOSE_STAY_CLOSING, a ZEXT_CLOSE_PENDING_REFUSE_KEPT with a timeout_ms
- * of 0, or an array whose sizes zext_open refuses; ZEXT_ERR_UNSUPPORTED for an
- * ext longer than this library's with a byte set past it; nothing undeclared
+ * of 0, or an array whose sizes zext_open refuses; ZEXT_ERR_UNSUPPORTED for a
+ * reserved byte set and for an ext longer than this library's with a byte set
+ * past it; nothing undeclared
  * or closed on these.
  * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,

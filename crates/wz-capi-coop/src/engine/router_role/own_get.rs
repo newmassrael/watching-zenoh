@@ -15,7 +15,6 @@ use super::*;
 use crate::engine::room_wait::SendWait;
 use core::cell::RefCell;
 use wz_router_core::router_forward::{OwedMessage, OwnSends, PublishSends};
-use wz_session_core::get_legs::{LegColumn, LegOwes};
 use wz_session_core::session_actions::Probed;
 
 /// What a get its router was asked came to on the faces the router picked (`Session::route_get`).
@@ -112,7 +111,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asked = RefCell::new(registry::LinkLegs::NONE);
         let make = |owed: Vec<OwedMessage<CoopFace<L, C, Abi>>>, _: &mut PublishSends| {
             for request in &owed {
-                let _ = asked.borrow_mut().owe(place_of(request.id), LegOwes::Final);
+                let _ = asked.borrow_mut().insert(place_of(request.id));
             }
             // What a link refused it for is the get's to read (`GetSend::refused`).
             let _ = self.owed_legs(OwedBy::Get(send), owed, &wait);
@@ -161,7 +160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsent: &registry::LinkLegs,
     ) {
         if let Some(router) = self.router().filter(|_| !unsent.is_empty()) {
-            router.let_go_of_unsent(rid, |face| unsent.owes(place_of(face)));
+            router.let_go_of_unsent(rid, |face| unsent.contains(place_of(face)));
         }
     }
 }

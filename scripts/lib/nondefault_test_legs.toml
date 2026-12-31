@@ -10715,6 +10715,10 @@
 # link's ring, taken from there once it completes, is compiled only with it, and so is the test
 # stream whose writes stand (`stream_link::tests`). NOT YET MEASURED.
 #
+# `sends-wait` joins: a host's links wait for room without it (the cfg `wz_sends_wait`), so here it
+# adds no code; the wait's tests (`udp_link::tests`) run with it named, as a stack names it.
+# NOT YET MEASURED.
+#
 # `secure-stream` joins: a link its owner waits on asks its stream for input of the stream's
 # own (a secure channel's), and a stream port asks its listener whether a handshake is under
 # way, only with it, and so do the test stream that holds some and the test listener.
@@ -10756,6 +10760,7 @@
 "wz-runtime-coop:*:d530eef8 resource-snapshot" = ""
 "wz-runtime-coop:*:d530eef8 scouting-static" = ""
 "wz-runtime-coop:*:d530eef8 secure-stream" = ""
+"wz-runtime-coop:*:d530eef8 sends-wait" = ""
 "wz-runtime-coop:*:d530eef8 serial" = ""
 "wz-runtime-coop:*:d530eef8 session-unicast" = ""
 "wz-runtime-coop:*:d530eef8 session-unicast-accept" = ""
@@ -12197,6 +12202,13 @@
 "wz-session-core:after_answer::tests:::397137e2 model" = ""
 "wz-session-core:after_answer::tests:::397137e2 replay-cache" = ""
 
+# The word a session's calls, stages and what is left to it are written in by several threads at once,
+# and the marks of the links' rows, under the model checker's every schedule (`model`), which makes
+# each word the checker's.
+"wz-session-core:app_link_table:::05cd1126" = "wz-session-core|hook|app_link_table::|"
+"wz-session-core:app_link_table:::05cd1126 app-link" = ""
+"wz-session-core:app_link_table:::05cd1126 model" = ""
+
 # The table where a link's end is told by the kinds that fit it (`call-cause`), with a place of a
 # stream's storage lent: a commit or a send past what was handed out is told as this side's finding.
 "wz-session-core:app_link_table:::10617039" = "wz-session-core|hook|app_link_table::|"
@@ -12219,6 +12231,12 @@
 # module gated on `app-link` alone.
 "wz-session-core:app_link_table:::eed4bd40" = "wz-session-core|hook|app_link_table::|"
 "wz-session-core:app_link_table:::eed4bd40 app-link" = ""
+
+# The transport object where its locks, its words and the word a session's calls are counted in are the
+# model checker's (`model`): a call counted beside a stage raised, and the marks read past the lock.
+"wz-session-core:app_transport:::05cd1126" = "wz-session-core|hook|app_transport::|"
+"wz-session-core:app_transport:::05cd1126 app-link" = ""
+"wz-session-core:app_transport:::05cd1126 model" = ""
 
 # The transport object where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a
 # call of the program's wakes in the table's hold and leaves what it retired for the library's next.

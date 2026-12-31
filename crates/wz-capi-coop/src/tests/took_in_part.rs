@@ -4,8 +4,9 @@
 //! A listener's write to two clients, one of whose links takes nothing more: a write that may not
 //! be dropped is owed to each, so it is answered `FanoutError::TookInPart` once its wait for the
 //! full link is spent, the client whose link has room hears it once, and the full link counts it
-//! lost. One that may be dropped is answered as sent, as zenoh-pico answers it. Either is told so
-//! where the link it waits for goes before its wait is spent, whatever ended the link.
+//! lost. One that may be dropped is answered as sent, as zenoh-pico answers it. Either is told
+//! `FanoutError::LostInPart` where the link it waits for goes before its wait is spent, whatever
+//! ended the link, in a session that refuses a write a link lost.
 
 use std::cell::Cell;
 use std::net::SocketAddr;
@@ -568,7 +569,7 @@ fn answered_as_its_wait_ends(
 }
 
 /// A write whose wait for its full link ends with that link gone, by its client's leaving in any way
-/// or by the close of its own session, is answered as taken in part where the other link took it,
+/// or by the close of its own session, is answered as lost in part where the other link took it,
 /// whether or not it may be dropped and whichever way it is made: its value is on one link and will
 /// be on the other never. In a session that accepts what no link sent it is answered as sent. One
 /// that failed notes what ended its link, the session's own close too.
@@ -581,7 +582,7 @@ fn a_write_whose_wait_ends_with_its_link_gone_is_told_in_part() {
     for write in WRITES {
         for congestion in [CongestionControl::Block, CongestionControl::Drop] {
             for &ends in ENDS {
-                let part = Err(FanoutError::TookInPart);
+                let part = Err(FanoutError::LostInPart);
                 for (unsent, asks, told) in [
                     (SendWithoutLink::Refuse, true, part),
                     (SendWithoutLink::Refuse, false, part),
@@ -715,7 +716,7 @@ fn a_write_one_link_of_which_goes_while_it_waits_for_another_is_told_in_part() {
                     .find(|answer| ended.get() || answer.is_err());
                 assert!(ended.get(), "CONTROL: {at}: {answer:?}");
                 let told = if goes {
-                    Err(FanoutError::TookInPart)
+                    Err(FanoutError::LostInPart)
                 } else {
                     Ok(())
                 };
@@ -791,7 +792,7 @@ fn three_passes() -> wz_session_core::admission_retry::AdmissionRetry {
 #[test]
 fn a_retried_put_whose_link_goes_in_a_pause_is_told_in_part() {
     for congestion in [CongestionControl::Block, CongestionControl::Drop] {
-        for (goes, told) in [(true, Err(FanoutError::TookInPart)), (false, Ok(()))] {
+        for (goes, told) in [(true, Err(FanoutError::LostInPart)), (false, Ok(()))] {
             each_seed(|seed| {
                 let answer = answered_as_its_retry_pauses(seed, goes, |world| {
                     let options = options(congestion).with_admission_retry(three_passes());

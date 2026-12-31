@@ -226,10 +226,10 @@ pub(super) struct SendWait {
     /// ([`Self::owed`]).
     #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
     owes: bool,
-    /// Whether a face's link that stands failed to take a message it is owed
+    /// What the links that did not take the message, though it is owed to them, came to
     /// ([`Self::failed_on`]).
     #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
-    missed: core::cell::Cell<bool>,
+    missed: core::cell::Cell<Missed>,
     /// Whether a link the message waited on is gone and did not take it: `None` for none gone, else
     /// whether the session answers such a send as the failed one it is
     /// ([`Session::lost_in_wait`]).
@@ -466,6 +466,19 @@ pub(super) fn note_leg<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
 }
 
+/// What the links a message is owed to, and that did not take it, came to: a miss of one that
+/// stands hides that of one that is gone, as the first is told whatever `send-without-link` says.
+#[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missed {
+    /// None of them failed.
+    None,
+    /// One was lost as the message waited in it.
+    Gone,
+    /// One stands.
+    Stands,
+}
+
 /// What the passes of a message's wait say of its legs.
 #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -521,7 +534,7 @@ impl SendWait {
             #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
             owes: !droppable,
             #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
-            missed: core::cell::Cell::new(false),
+            missed: core::cell::Cell::new(Missed::None),
             #[cfg(wz_waits_find_lost)]
             lost: core::cell::Cell::new(None),
             #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
@@ -1125,9 +1138,11 @@ impl SendWait {
             #[cfg(feature = "call-cause")]
             self.noted.set(self.noted.get().saturating_add(1));
         }
-        // A send that waits in place waited inside the link that says it is lost.
-        if self.misses(failed) || (lost && cfg!(wz_in_place)) {
-            self.missed.set(true);
+        if self.misses(failed) {
+            self.missed.set(Missed::Stands);
+        } else if lost && cfg!(wz_in_place) && self.missed.get() == Missed::None {
+            // A send that waits in place waited inside the link that says it is lost.
+            self.missed.set(Missed::Gone);
         }
     }
 
@@ -1138,8 +1153,9 @@ impl SendWait {
     /// (`FanoutError::ExceedsCapacity`, `leg_failure`) or had no room for a sender that waits for
     /// none (`FanoutError::NoRoom`). A message every face is owed ([`Self::owed`]) that a standing
     /// link did not take is told so where another face's took it (`FanoutError::TookInPart`), as no
-    /// one else says that its peer never reads it, and so is any message that waited for a link
-    /// that is gone ([`Self::lost`]). Any other failure is answered as sent there,
+    /// one else says that its peer never reads it, and any message that waited for a link that is
+    /// gone ([`Self::lost`]) is told that loss (`FanoutError::LostInPart`), where no standing link
+    /// missed it as well. Any other failure is answered as sent there,
     /// and told only where no face's link took the message, as zenoh-pico's put fails only where
     /// it wrote the message to no peer: it writes each peer of its transport and answers by none
     /// of their writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -1159,8 +1175,14 @@ impl SendWait {
         let lost = self.lost();
         #[cfg(not(wz_waits_find_lost))]
         let lost = false;
-        if self.took.get() && (lost || self.missed.get() || self.misses(outcome.err())) {
-            return Err(FanoutError::TookInPart);
+        if self.took.get() {
+            let missed = self.missed.get();
+            if missed == Missed::Stands || self.misses(outcome.err()) {
+                return Err(FanoutError::TookInPart);
+            }
+            if lost || missed == Missed::Gone {
+                return Err(FanoutError::LostInPart);
+            }
         }
         // Most messages fail on no link, and nothing below is of one of them.
         if outcome.is_ok() {
@@ -3880,8 +3902,9 @@ mod tests {
     /// another link follows, and told as it is where none took it. A retry's refusal is answered as
     /// sent, and so is a lost link the message did not wait in: one a send that waits in place says
     /// is lost is one it waited in. The CONTROL is a message that may be dropped, answered as sent
-    /// past a face's drop and refusal. Turned red by a miss another face's
-    /// taking hides (`SendWait::answer`), or by one told of a message that may be dropped.
+    /// past a face's drop and refusal. A lost link never hides that a standing one missed the
+    /// message. Turned red by a miss another face's taking hides (`SendWait::answer`), or by one
+    /// told of a message that may be dropped.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     #[test]
     fn a_message_owed_to_every_face_is_told_of_the_one_that_missed_it() {
@@ -3910,11 +3933,22 @@ mod tests {
         let (lost, chain) = (FanoutError::LinkLost, FanoutError::RetriedChain);
         assert_eq!(answered(false, chain, Err(chain)), Ok(0));
         let told = if cfg!(wz_in_place) {
-            Err(FanoutError::TookInPart)
+            Err(FanoutError::LostInPart)
         } else {
             Ok(0)
         };
         assert_eq!(answered(false, lost, Err(lost)), told);
+        for both in [[lost, large], [large, lost]] {
+            let wait = SendWait::of(false);
+            both.into_iter()
+                .for_each(|failed| wait.failed_on(Some(failed)));
+            wait.answered(LegFate::Took, None, || None);
+            assert_eq!(
+                wait.answer(Ok(0)),
+                Err(FanoutError::TookInPart),
+                "{both:?}: one that stands missed it as well"
+            );
+        }
         for failed in [held, large] {
             assert_eq!(answered(true, failed, Err(failed)), Ok(0), "CONTROL");
         }
@@ -3944,7 +3978,7 @@ mod tests {
     }
 
     /// A pass made to the legs a message waited on leaves one whose link neither took it, refused
-    /// it nor lacked room again: the message is then told as taken in part where another link took
+    /// it nor lacked room again: the message is then told as lost in part where another link took
     /// it, on that pass or before, and as its link's loss where none did. Each other end of a leg is
     /// no loss. Turned red by a leg that says nothing and is not read (`SendWait::left_by`), or by one
     /// that says what became of it and is.
@@ -3981,7 +4015,7 @@ mod tests {
             none.lost.set(Some(true));
             assert_eq!(none.answer(Ok(0)), Err(FanoutError::LinkLost));
             took(&none);
-            assert_eq!(none.answer(Ok(0)), Err(FanoutError::TookInPart));
+            assert_eq!(none.answer(Ok(0)), Err(FanoutError::LostInPart));
         }
     }
 

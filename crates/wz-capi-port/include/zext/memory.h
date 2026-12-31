@@ -885,7 +885,8 @@ typedef void ZEXT_CALL zext_history_release_fn(void *bytes, void *context);
 
 /* Bytes a program lends a history, and how they come back: a bundle of the
  * advanced options, with no struct_size of its own. 40 bytes on a 64-bit
- * target, 24 on a 32-bit one. */
+ * target, 24 on a 32-bit one, and stays so: it lies inside both options, so a
+ * later member takes reserved bytes or is one of theirs. */
 typedef struct zext_history_storage_t {
   void *bytes; /* the first byte, on ZEXT_HISTORY_STORAGE_ALIGN; NULL: none */
   size_t len;  /* how many bytes */
@@ -974,10 +975,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_publisher_options_default(
  *
  * Z_OK; what ze_declare_advanced_publisher answers; Z_EINVAL for an ext
  * whose struct_size is short of the struct, a storage with no bytes and
- * another member set, an unknown overflow, a reserved byte set, bytes off
+ * another member set, an unknown overflow, bytes off
  * their alignment or too few, or options with no cache, lent bytes or a
  * link_history_ms; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this
- * build lacks, a reserved byte of the gate set, or a gate the library keeps
+ * build lacks, a reserved byte set, or a gate the library keeps
  * none of; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a gate past the
  * session's table of gated publishers. publisher is null on every path that
  * declares nothing. The links that stand at the declaration are not gated;
@@ -1108,10 +1109,10 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  *
  * Z_OK; what ze_declare_advanced_subscriber answers; Z_EINVAL for an ext
  * whose struct_size is short of the struct, a storage with no bytes and
- * another member set, an unknown overflow, a reserved byte set, bytes off
+ * another member set, an unknown overflow, bytes off
  * their alignment or too few, or link_history with options that ask no
  * history; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this build
- * lacks, a reserved byte of the gate set, or link_history in a build without
+ * lacks, a reserved byte set, or link_history in a build without
  * link-history-gate. The callback is consumed on every path, a NULL
  * subscriber's too.
  * Requires: the advanced-lent-storage capability and

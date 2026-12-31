@@ -2289,9 +2289,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(sent) => (sent, None),
             // One some links took is the session's own subscribers' as one every link took is,
             // and told all the same.
-            Err(error) if error == FanoutError::TookInPart || self.hands_on(error) => {
-                (0, Some(error))
-            }
+            Err(error) if error.is_in_part() || self.hands_on(error) => (0, Some(error)),
             Err(error) => return FilteredPut::Sent(Err(error)),
         };
         #[cfg(not(feature = "local-subscriber"))]
@@ -2351,9 +2349,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "local-subscriber")]
     #[inline(always)]
     fn told_past_own(sent: usize, unsent: Option<FanoutError>) -> FilteredPut {
-        if let Some(unsent) =
-            unsent.filter(|unsent| sent == 0 || *unsent == FanoutError::TookInPart)
-        {
+        if let Some(unsent) = unsent.filter(|unsent| sent == 0 || unsent.is_in_part()) {
             return FilteredPut::Sent(Err(unsent));
         }
         #[cfg(feature = "call-cause")]
@@ -2476,7 +2472,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "local-subscriber")]
         {
             sent.err()
-                .is_none_or(|error| error == FanoutError::TookInPart || self.hands_on(error))
+                .is_none_or(|error| error.is_in_part() || self.hands_on(error))
         }
         #[cfg(not(feature = "local-subscriber"))]
         {

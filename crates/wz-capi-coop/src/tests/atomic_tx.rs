@@ -694,7 +694,7 @@ fn a_begun_all_or_none_put_gives_a_link_up_after_a_lease_with_nothing_leaving() 
         });
         assert_eq!(
             put_all_or_none(&listener, "lab/long", &long),
-            Err(wz_capi_port::FanoutError::TookInPart)
+            Err(wz_capi_port::FanoutError::LostInPart)
         );
         assert!(
             clock.now_us() - began_us >= lease_us,
