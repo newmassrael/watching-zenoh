@@ -27,6 +27,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <zenoh-pico.h>
@@ -63,7 +64,7 @@ static const char *const MEMBER_SOURCE[2] = {"udp/192.0.2.1:7447", "udp/192.0.2.
 static struct {
     z_owned_mutex_t lock;
     zext_owned_transport_t transport[2];
-    zext_transport_storage_t storage[2]; /* where each side's transport lies */
+    void *storage[2]; /* where each side's transport lies, freed by its drop */
     int side_id[2];
     int faults;
     zext_link_t listener;
@@ -217,7 +218,7 @@ static void on_drained(void *context, zext_link_t link) {
 }
 
 static void on_drop(void *context) {
-    (void)context;
+    free(pipe_state.storage[*(const int *)context]);
     pipe_lock();
     pipe_state.drops++;
     pipe_unlock();
@@ -379,7 +380,11 @@ static void pipe_reset(int faults) {
         calls.close = on_close;
         calls.drained = on_drained;
         calls.drop = on_drop;
-        CHECK(zext_transport_new(&pipe_state.transport[side], &pipe_state.storage[side], &calls) == Z_OK, "zext_transport_new");
+        size_t len = 0;
+        CHECK(zext_transport_storage_size(&len) == Z_OK, "zext_transport_storage_size");
+        pipe_state.storage[side] = malloc(len);
+        CHECK(zext_transport_new_in(&pipe_state.transport[side], pipe_state.storage[side], len, &calls) == Z_OK,
+              "zext_transport_new_in");
     }
 }
 

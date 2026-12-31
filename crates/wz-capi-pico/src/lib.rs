@@ -746,11 +746,14 @@ mod last_timestamp;
 // door that borrows the program's memory is built.
 #[cfg(any(
     feature = "advanced-lent-storage",
+    feature = "app-transport",
+    feature = "entropy-source",
     feature = "memory-provider",
     feature = "object-pool-region",
     feature = "placed-channels",
     feature = "scout",
     feature = "scout-mcu",
+    feature = "time-base",
     all(
         not(wz_additional_apart),
         any(

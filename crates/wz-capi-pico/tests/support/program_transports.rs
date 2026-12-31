@@ -20,42 +20,16 @@
 //! that waits on them as waiting, as it sees the library's own.
 #![allow(dead_code)]
 
+use core::ffi::c_void;
+
 use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
 use wz_capi_pico::app_transport::{
     zext_internal_transport_check, zext_loaned_transport_t, zext_owned_transport_t,
-    zext_transport_drop, zext_transport_loan, zext_transport_move, zext_transport_new,
-    zext_transport_storage_t, zext_transport_t,
+    zext_transport_drop, zext_transport_loan, zext_transport_move, zext_transport_new_in,
+    zext_transport_t,
 };
 use wz_capi_pico::Z_OK;
-
-/// Where a transport of the program's lies: storage the library has from the door that makes the
-/// transport until the transport's `drop(context)` runs, when it is the program's again. So the
-/// context of the transport's calls holds it, and lets it go with itself in that call.
-pub(crate) struct TransportPlace(*mut zext_transport_storage_t);
-
-// SAFETY: a storage of the heap's, owned by this alone and reached through it by nobody but the
-// library, whose holds say when it is over.
-unsafe impl Send for TransportPlace {}
-
-impl TransportPlace {
-    pub(crate) fn new() -> Self {
-        Self(Box::into_raw(Box::new(zext_transport_storage_t::new())))
-    }
-
-    /// The storage, for the door that makes the transport ([`ProgramTransports::make`]).
-    pub(crate) fn storage(&self) -> *mut zext_transport_storage_t {
-        self.0
-    }
-}
-
-impl Drop for TransportPlace {
-    fn drop(&mut self) {
-        // SAFETY: made with `Box::into_raw` and let go of once, by the context in the transport's
-        // `drop`, which gives the storage back.
-        drop(unsafe { Box::from_raw(self.0) });
-    }
-}
 
 /// One transport of the program's: the address of its owned slot (0 when there is none) and how
 /// many calls are inside it now.
@@ -106,18 +80,21 @@ impl ProgramTransports {
         self.slots.lock()
     }
 
-    /// Make transport `index` over `calls` in `storage`, a [`TransportPlace`]'s the context of the
-    /// calls holds: owned at a stable address, which the program's own thread names when it gives
+    /// Make transport `index` over `calls` in `storage`, the address and the bytes of one the
+    /// context of the calls holds and lets go with itself in their `drop`: owned at a stable address, which the program's own thread names when it gives
     /// the transport to a config.
     pub(crate) fn make(
         &self,
         index: usize,
         calls: &zext_transport_t,
-        storage: *mut zext_transport_storage_t,
+        (place, len): (*mut c_void, usize),
     ) -> *mut zext_owned_transport_t {
         let owned: *mut zext_owned_transport_t =
             Box::into_raw(Box::new(unsafe { std::mem::zeroed() }));
-        assert_eq!(unsafe { zext_transport_new(owned, storage, calls) }, Z_OK);
+        assert_eq!(
+            unsafe { zext_transport_new_in(owned, place, len, calls) },
+            Z_OK
+        );
         let mut slots = self.lock();
         assert_eq!(slots[index].owned, 0, "transport {index} is made once");
         slots[index].owned = owned as usize;

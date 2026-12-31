@@ -29,7 +29,7 @@ use wz_capi_pico::config_policy::zext_config_apply_document;
 use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use wz_capi_pico::entropy::{
     zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
-    zext_entropy_new, zext_entropy_storage_t, zext_entropy_t, zext_owned_entropy_t,
+    zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
 };
 use wz_capi_pico::open_table::door::{
     zext_open_device_t, zext_open_from, zext_open_table_from_config, zext_open_table_t,
@@ -40,6 +40,7 @@ use wz_capi_pico::{
     z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_view_keyexpr_from_str,
     z_view_keyexpr_loan, z_view_keyexpr_t, ZResult, Z_OK,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 
 use crate::streams::Streams;
 use crate::world::World;
@@ -79,12 +80,13 @@ impl Counted {
             fill: Some(counted_fill),
             drop: None,
         };
-        // SAFETY: a zeroed storage and a zeroed owned source are ones the door writes; the calls are
+        // SAFETY: a storage nothing else is given and a zeroed owned source are ones the door writes; the calls are
         // copied.
         unsafe {
-            let storage: &mut zext_entropy_storage_t = Box::leak(Box::new(std::mem::zeroed()));
+            let storage = ProgramStorage::leaked(zext_entropy_storage_size);
             let mut entropy: zext_owned_entropy_t = std::mem::zeroed();
-            assert_eq!(zext_entropy_new(&mut entropy, storage, &calls), Z_OK);
+            let made = zext_entropy_new_in(&mut entropy, storage.at(), storage.bytes(), &calls);
+            assert_eq!(made, Z_OK);
             Self(entropy)
         }
     }

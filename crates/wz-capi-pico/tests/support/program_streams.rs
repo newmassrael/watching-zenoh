@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
-    zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-    zext_transport_received, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
+    zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new_in,
+    zext_transport_received, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED,
     ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
     ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
     ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
@@ -38,6 +38,7 @@ use wz_capi_pico::{
     z_config_loan_mut, z_owned_config_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY, Z_OK,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 
 use crate::world::{Node, World};
 
@@ -330,7 +331,7 @@ struct Side {
     streams: Weak<Streams>,
     transport: usize,
     /// Where the transport lies, the streams' again once its `drop` runs.
-    storage: *mut zext_transport_storage_t,
+    storage: ProgramStorage,
 }
 
 impl Streams {
@@ -368,7 +369,8 @@ impl Streams {
             }
             index
         };
-        let storage = Box::into_raw(Box::new(zext_transport_storage_t::new()));
+        let storage = ProgramStorage::of(zext_transport_storage_size);
+        let (place, len) = (storage.at(), storage.bytes());
         let side = Box::new(Side {
             streams: Arc::downgrade(self),
             transport: index,
@@ -389,7 +391,7 @@ impl Streams {
         // calls are copied; `config` is the caller's.
         unsafe {
             let owned: *mut zext_owned_transport_t = Box::into_raw(Box::new(core::mem::zeroed()));
-            assert_eq!(zext_transport_new(owned, storage, &calls), Z_OK);
+            assert_eq!(zext_transport_new_in(owned, place, len, &calls), Z_OK);
             self.carried().owned.push(owned as usize);
             assert_eq!(
                 zext_config_set_transport(z_config_loan_mut(config), zext_transport_loan(owned)),
@@ -1253,10 +1255,7 @@ unsafe extern "C" fn drained(context: *mut c_void, link: zext_link_t) {
 }
 
 unsafe extern "C" fn dropped(context: *mut c_void) {
-    // SAFETY: the context and the storage the streams made with `Box::into_raw`, each let go of
-    // once, by the transport's last reference, whose `drop` gives the storage back.
-    unsafe {
-        let side = Box::from_raw(context.cast::<Side>());
-        drop(Box::from_raw(side.storage));
-    }
+    // SAFETY: the context the streams made with `Box::into_raw`, let go of once, by the transport's
+    // last reference, whose `drop` gives the storage in it back.
+    drop(unsafe { Box::from_raw(context.cast::<Side>()) });
 }

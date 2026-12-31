@@ -49,6 +49,29 @@ pub(crate) fn aside(call: impl FnOnce() -> crate::result::ZResult) -> crate::res
     crate::call_cause::aside(|| boundary::aside(call))
 }
 
+/// Write `size` to `out` (rule E4): `Z_OK`; `Z_ERR_NULL` for a null `out`;
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no size, a size past the address space, `out` then 0.
+///
+/// # Safety
+/// `out` is null or writable.
+#[cfg(any(
+    feature = "advanced-lent-storage",
+    feature = "app-transport",
+    feature = "entropy-source",
+    feature = "time-base"
+))]
+pub(crate) unsafe fn size_into(out: *mut usize, size: Option<usize>) -> crate::result::ZResult {
+    if out.is_null() {
+        return crate::result::Z_ERR_NULL;
+    }
+    let (value, code) = size.map_or((0, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY), |size| {
+        (size, crate::result::Z_OK)
+    });
+    // SAFETY: the caller's.
+    unsafe { out.write(value) };
+    code
+}
+
 /// A pico closure `{ context, call, drop }` adopted from the C side, generic
 /// over the plane's `call` signature.
 ///

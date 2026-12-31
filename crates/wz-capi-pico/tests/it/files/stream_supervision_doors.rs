@@ -31,8 +31,10 @@ use wz_capi_pico::stream_supervision::*;
 #[cfg(feature = "time-base")]
 use wz_capi_pico::time_base::{
     zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
-    zext_time_base_new, zext_time_base_t,
+    zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
 };
+#[cfg(feature = "time-base")]
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// The program's model time: the milliseconds it sets, which its time base hands the library as
 /// nanoseconds.
@@ -143,15 +145,10 @@ fn supervisor(
                 now_ns: Some(read_ns),
                 drop: None,
             };
+            let storage = ProgramStorage::leaked(zext_time_base_storage_size);
             let mut made = std::mem::zeroed::<zext_owned_time_base_t>();
             assert_eq!(
-                zext_time_base_new(
-                    &mut made,
-                    Box::leak(Box::new(
-                        wz_capi_pico::time_base::zext_time_base_storage_t::new()
-                    )),
-                    &calls
-                ),
+                zext_time_base_new_in(&mut made, storage.at(), storage.bytes(), &calls),
                 Z_OK
             );
             made

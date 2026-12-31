@@ -28,7 +28,7 @@ use std::sync::Mutex;
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_owned_transport_t, zext_transport_accepted, zext_transport_drop, zext_transport_loan,
-    zext_transport_move, zext_transport_new, zext_transport_storage_t, zext_transport_t,
+    zext_transport_move, zext_transport_new_in, zext_transport_storage_size, zext_transport_t,
     ZEXT_LINK_OK, ZEXT_LINK_STREAM_LISTEN,
 };
 use wz_capi_pico::memory_provider::{zext_memory_provide, zext_memory_t, ZEXT_MEMORY_SESSION};
@@ -42,19 +42,19 @@ use wz_capi_pico::{
 };
 
 use world::World;
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// What the program writes over memory that is its own again: a word of it is no address, count
 /// or function a library that still read there could go on with.
 const TAKEN_BACK: u8 = 0xa5;
 
 /// The program: the memory it gave and what was called of it, in order.
-#[derive(Default)]
 struct Program {
     listener: Mutex<zext_link_t>,
     /// The session's block and its bytes.
     block: Mutex<Option<(usize, usize)>>,
     /// Where the transport lies.
-    storage: Mutex<usize>,
+    storage: ProgramStorage,
     calls: Mutex<Vec<&'static str>>,
 }
 
@@ -117,16 +117,11 @@ unsafe extern "C" fn on_close(_context: *mut c_void, _link: zext_link_t) {}
 
 unsafe extern "C" fn on_drop(context: *mut c_void) {
     // SAFETY: as `program`; the storage is the program's again from this call on.
-    let program = unsafe { program(context) };
-    let storage = *program.storage.lock().unwrap();
-    // SAFETY: a storage the test leaked.
-    unsafe {
-        std::ptr::write_bytes(
-            storage as *mut u8,
-            TAKEN_BACK,
-            size_of::<zext_transport_storage_t>(),
-        );
-    }
+    let program = unsafe {
+        let program = program(context);
+        program.storage.take_back();
+        program
+    };
     program.calls.lock().unwrap().push("drop");
 }
 
@@ -141,7 +136,12 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 fn the_last_commit_gives_back_the_sessions_memory_and_then_the_transport() {
     let world = World::new();
     for (received, answer) in [(0, Z_OK), (4, ZEXT_ERR_LINK_UNKNOWN)] {
-        let program: &'static Program = Box::leak(Box::default());
+        let program: &'static Program = Box::leak(Box::new(Program {
+            listener: Mutex::default(),
+            block: Mutex::default(),
+            storage: ProgramStorage::of(zext_transport_storage_size),
+            calls: Mutex::default(),
+        }));
         let context = std::ptr::from_ref(program).cast_mut().cast::<c_void>();
         let memory = zext_memory_t {
             struct_size: size_of::<zext_memory_t>(),
@@ -162,15 +162,14 @@ fn the_last_commit_gives_back_the_sessions_memory_and_then_the_transport() {
             datagram_facts: 0,
             reserved: 0,
         };
-        let storage: *mut zext_transport_storage_t =
-            Box::into_raw(Box::new(zext_transport_storage_t::new()));
-        *program.storage.lock().unwrap() = storage as usize;
+        let storage = &program.storage;
 
         // SAFETY: each slot is this test's and each call is made with live ones.
         let (mut place, node) = unsafe {
             assert_eq!(zext_memory_provide(ZEXT_MEMORY_SESSION, &memory), Z_OK);
             let mut transport: zext_owned_transport_t = std::mem::zeroed();
-            assert_eq!(zext_transport_new(&mut transport, storage, &calls), Z_OK);
+            let made = zext_transport_new_in(&mut transport, storage.at(), storage.bytes(), &calls);
+            assert_eq!(made, Z_OK);
             let mut config: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             let loaned = z_config_loan_mut(&mut config);
@@ -220,10 +219,8 @@ fn the_last_commit_gives_back_the_sessions_memory_and_then_the_transport() {
         assert!(place.data.is_null() && place._transport.is_null());
         assert_eq!(*program.calls.lock().unwrap(), ["release", "drop"]);
         assert!(untouched(block, bytes), "the session's memory");
-        assert!(
-            untouched(storage as usize, size_of::<zext_transport_storage_t>()),
-            "the transport's"
-        );
+        // SAFETY: the transport's drop was called.
+        assert!(unsafe { storage.is_untouched() }, "the transport's");
         // SAFETY: no memory stated, no session open.
         let none = unsafe { zext_memory_provide(ZEXT_MEMORY_SESSION, std::ptr::null()) };
         assert_eq!(none, Z_OK, "no block is out");

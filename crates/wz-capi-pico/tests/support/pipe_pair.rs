@@ -29,18 +29,20 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_host_test_support::stall::until;
 
 #[path = "program_transports.rs"]
 mod program_transports;
-use program_transports::{ProgramTransports, TransportPlace};
+use program_transports::ProgramTransports;
 
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_event,
-    zext_transport_loan, zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED,
-    ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP,
-    ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_transport_loan, zext_transport_received, zext_transport_storage_size, zext_transport_t,
+    ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE,
+    ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
+    ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
@@ -1013,7 +1015,7 @@ pub(crate) struct SideCtx {
     pipe: Arc<Pipe>,
     side: Side,
     /// Where the side's transport lies, given back with this in the transport's `drop`.
-    _place: TransportPlace,
+    _place: ProgramStorage,
 }
 
 unsafe fn ctx<'a>(context: *mut c_void) -> &'a SideCtx {
@@ -1226,8 +1228,8 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 /// A transport of `side` over the pipe, owned at a stable address.
 #[cfg(feature = "link-tcp")]
 pub(crate) fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
-    let place = TransportPlace::new();
-    let storage = place.storage();
+    let place = ProgramStorage::of(zext_transport_storage_size);
+    let storage = (place.at(), place.bytes());
     let context = Box::into_raw(Box::new(SideCtx {
         pipe: Arc::clone(pipe),
         side,
@@ -1795,7 +1797,7 @@ struct MemberCtx {
     group: Arc<Group>,
     member: usize,
     /// Where the member's transport lies, given back with this in the transport's `drop`.
-    _place: TransportPlace,
+    _place: ProgramStorage,
 }
 
 unsafe fn member_ctx<'a>(context: *mut c_void) -> &'a MemberCtx {
@@ -1887,8 +1889,8 @@ unsafe extern "C" fn group_drop(context: *mut c_void) {
 
 /// A member's transport over the group, owned at a stable address.
 fn make_member_transport(group: &Arc<Group>, member: usize) -> *mut zext_owned_transport_t {
-    let place = TransportPlace::new();
-    let storage = place.storage();
+    let place = ProgramStorage::of(zext_transport_storage_size);
+    let storage = (place.at(), place.bytes());
     let context = Box::into_raw(Box::new(MemberCtx {
         group: Arc::clone(group),
         member,

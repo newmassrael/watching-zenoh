@@ -2176,9 +2176,10 @@ mod tests {
         use crate::app_transport::{
             zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
             zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
-            zext_transport_new, zext_transport_t, ZEXT_LINK_FAILED,
+            zext_transport_new_in, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_FAILED,
         };
         use crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;
+        use wz_host_test_support::program_storage::ProgramStorage;
 
         unsafe extern "C" fn refuse_open(
             _context: *mut core::ffi::c_void,
@@ -2219,14 +2220,9 @@ mod tests {
             // SAFETY: a writable slot and a whole table; the config takes a reference of its own,
             // so the program's is dropped here.
             unsafe {
+                let storage = ProgramStorage::leaked(zext_transport_storage_size);
                 assert_eq!(
-                    zext_transport_new(
-                        &mut owned,
-                        alloc::boxed::Box::leak(alloc::boxed::Box::new(
-                            crate::app_transport::zext_transport_storage_t::new()
-                        )),
-                        &calls
-                    ),
+                    zext_transport_new_in(&mut owned, storage.at(), storage.bytes(), &calls),
                     Z_OK
                 );
                 assert_eq!(

@@ -708,7 +708,7 @@ mod cooperative {
         use wz_capi_pico::app_transport::{
             zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
             zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
-            zext_transport_new, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
+            zext_transport_new_in, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED,
             ZEXT_LINK_GROUP, ZEXT_LINK_OK,
         };
         use wz_capi_pico::group_binding::{zext_group_binding_from_locator, zext_group_binding_t};
@@ -716,6 +716,7 @@ mod cooperative {
         use wz_capi_pico::{
             z_config_loan_mut, z_owned_config_t, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
         };
+        use wz_host_test_support::program_storage::ProgramStorage;
 
         use super::{close, config_of, state_whole, subscribe};
         use crate::world::World;
@@ -798,12 +799,9 @@ mod cooperative {
                 reserved: 0,
             };
             let mut transport: zext_owned_transport_t = std::mem::zeroed();
+            let storage = ProgramStorage::leaked(zext_transport_storage_size);
             assert_eq!(
-                zext_transport_new(
-                    &mut transport,
-                    Box::leak(Box::new(zext_transport_storage_t::new())),
-                    &calls
-                ),
+                zext_transport_new_in(&mut transport, storage.at(), storage.bytes(), &calls),
                 Z_OK
             );
             let mut cfg = config_of(&[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, GROUP)]);

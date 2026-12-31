@@ -9945,10 +9945,12 @@ mod host_channel_tests {
             handle: core::ptr::null_mut(),
         };
         // The storage is the transport's for the test process: its last hold may go anywhere.
-        let storage = Box::leak(Box::new(abi::zext_transport_storage_t::new()));
+        let storage = wz_host_test_support::program_storage::ProgramStorage::leaked(
+            abi::zext_transport_storage_size,
+        );
         // SAFETY: a writable slot, a storage nothing else is given and a whole table.
         assert_eq!(
-            unsafe { abi::zext_transport_new(&mut this, storage, &calls) },
+            unsafe { abi::zext_transport_new_in(&mut this, storage.at(), storage.bytes(), &calls) },
             crate::result::Z_OK
         );
         // SAFETY: the hold the door made, taken from its slot once.

@@ -16,15 +16,15 @@
 //!
 //! # Who owns the transport
 //!
-//! The program makes the transport (`zext_transport_new`) and holds it, and the calls it makes
+//! The program makes the transport (`zext_transport_new_in`) and holds it, and the calls it makes
 //! name it. Not the config: a config that dials makes `z_open` wait for the handshake, whose bytes
 //! the program hands in through `zext_transport_received` from its own thread WHILE `z_open`
 //! runs, so the program needs the object before the session exists and apart from the config,
 //! which `z_open` consumes. `zext_config_set_transport` gives a config a reference to it; the
 //! session opened from that config holds one for as long as it has a link; the program's own
 //! drops when it drops it. The program's `drop(context)` runs once, when the last of them goes.
-//! The transport lies in storage the program gives (`zext_transport_storage_t`), which is the
-//! program's again once that drop ran.
+//! The transport lies in storage the program gives, as long as `zext_transport_storage_size` says,
+//! which is the program's again once that drop ran.
 //!
 //! # Handles
 //!
@@ -38,11 +38,12 @@ use core::hint::cold_path;
 
 use wz_capi_coop::program_port::{self, PortCalls};
 use wz_session_core::app_link_table::{AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal};
-use wz_session_core::app_transport::{AppTransport, TransportHold, TransportStorage};
+use wz_session_core::app_transport::{AppTransport, TransportHold};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::stating;
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, size_into};
+use crate::lent::Lent;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 
 /// A link of a transport the program supplies. 0 never names one.
@@ -166,15 +167,6 @@ unsafe impl crate::sized_in::SizedIn for zext_datagram_meta_t {
     const BASE: usize = core::mem::offset_of!(zext_datagram_meta_t, destination);
 }
 
-/// The bytes of a transport's storage, which the program gives `zext_transport_new`: this ABI's own
-/// number, past what a transport takes, since a program is compiled with it and the door is told no
-/// size. A transport that outgrows it does not build (`StorageHold::place`).
-pub const ZEXT_TRANSPORT_STORAGE_SIZE: usize = 256;
-
-/// Where a transport lies: the program's, which it keeps where it is and uses for nothing else
-/// until the transport's `drop(context)` ran; from that call on it is the program's again.
-pub type zext_transport_storage_t = TransportStorage<{ ZEXT_TRANSPORT_STORAGE_SIZE / 8 }>;
-
 /// An owned transport: the handle in its one word, null for the gravestone.
 #[repr(C)]
 pub struct zext_owned_transport_t {
@@ -237,23 +229,38 @@ pub(crate) unsafe fn transport_of<'a>(
     Some(TransportHold::value_of((*this_).handle))
 }
 
+/// The bytes of storage a transport takes, written to `out`: as many wherever the storage starts.
+///
+/// Z_OK; Z_ERR_NULL for a NULL `out`.
+///
+/// # Safety
+/// `out` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn zext_transport_storage_size(out: *mut usize) -> ZResult {
+    // SAFETY: the caller's.
+    guarded(|| unsafe { size_into(out, Some(Lent::told(TransportHold::LAYOUT))) })
+}
+
 /// A transport over the program's calls in `transport`, which is copied no further than its
-/// `struct_size` (`crate::sized_in::read_in`), lying in `storage`. `this_` holds the gravestone on
-/// every error, and `storage` is then untouched.
+/// `struct_size` (`crate::sized_in::read_in`), lying in the `len` bytes at `storage`. `this_` holds
+/// the gravestone on every error, and the storage is then untouched.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `this_`, `storage` or `transport`, or a NULL `open`, `send` or
 /// `close`;
-/// Z_EINVAL for a `struct_size` short of `close`, or a `datagram_facts` bit no
-/// `ZEXT_DATAGRAM_FACT_*` names; ZEXT_ERR_UNSUPPORTED for a `reserved` that is not 0, or for one
-/// past this build's table with a call set this build does not have.
+/// Z_EINVAL for a `struct_size` short of `close`, a `datagram_facts` bit no
+/// `ZEXT_DATAGRAM_FACT_*` names, or a `len` short of what `zext_transport_storage_size` says;
+/// ZEXT_ERR_UNSUPPORTED for a `reserved` that is not 0, or for a `struct_size` past this build's
+/// table with a call set this build does not have.
 ///
 /// # Safety
-/// `this_` is writable; `storage` is null or a storage of the program's as
-/// `zext_transport_storage_t` states; `transport` is null or holds `struct_size` readable bytes.
+/// `this_` is writable; `storage` is null or writable for `len` bytes, and stays where it is and is
+/// used for nothing else until the transport's `drop(context)` ran; `transport` is null or holds
+/// `struct_size` readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_transport_new(
+pub unsafe extern "C" fn zext_transport_new_in(
     this_: *mut zext_owned_transport_t,
-    storage: *mut zext_transport_storage_t,
+    storage: *mut c_void,
+    len: usize,
     transport: *const zext_transport_t,
 ) -> ZResult {
     guarded(|| {
@@ -278,6 +285,10 @@ pub unsafe extern "C" fn zext_transport_new(
         let Some(facts) = DatagramFacts::from_bits(calls.datagram_facts) else {
             return Z_EINVAL;
         };
+        // Judged before the calls are taken, whose drop is the program's.
+        let Some(at) = Lent::lay_in(storage, len, TransportHold::LAYOUT) else {
+            return Z_EINVAL;
+        };
         let calls =
             PortCalls::of_program(calls.context, open, send, close, calls.drained, calls.drop);
         // The links of a session the application drives are called for on its drive thread, which
@@ -289,7 +300,7 @@ pub unsafe extern "C" fn zext_transport_new(
         let thread = None;
         let transport = program_port::transport(calls, facts, thread);
         *this_ = zext_owned_transport_t {
-            handle: TransportHold::place(storage, transport).into_raw(),
+            handle: TransportHold::place_at(at, transport).into_raw(),
         };
         Z_OK
     })
@@ -672,6 +683,7 @@ mod tests {
     use super::*;
     use crate::result::ZEXT_ERR_UNSUPPORTED;
     use core::sync::atomic::{AtomicUsize, Ordering};
+    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
     use wz_session_core::app_link_table::ProgramEvent;
 
     unsafe extern "C" fn refuse_open(
@@ -701,23 +713,27 @@ mod tests {
     }
 
     /// Storage of the test's own, which nothing else is given.
-    fn storage() -> *mut zext_transport_storage_t {
-        Box::leak(Box::new(zext_transport_storage_t::new()))
+    fn storage() -> &'static ProgramStorage {
+        ProgramStorage::leaked(zext_transport_storage_size)
+    }
+
+    /// The transport over `calls` in a storage of its own, made in `this`, or the refusal's code.
+    ///
+    /// # Safety
+    /// `this` is writable and `calls` holds its `struct_size` bytes.
+    unsafe fn made(this: *mut zext_owned_transport_t, calls: *const zext_transport_t) -> ZResult {
+        let storage = storage();
+        // SAFETY: the caller's, and a storage nothing else is given.
+        unsafe { zext_transport_new_in(this, storage.at(), storage.bytes(), calls) }
     }
 
     /// The transport lies in the storage the program gives, and a config's reference and the
     /// program's own hold it there until the last goes, when the program's drop runs once; a NULL
     /// storage is refused with `Z_ERR_NULL`, the slot left the gravestone and nothing of the
-    /// program's called. The storage's size is the one the header states. Turned red by a
-    /// transport made anywhere but the storage, or by a door that takes a NULL storage.
+    /// program's called. Turned red by a transport made anywhere but the storage, or by a door that
+    /// takes a NULL storage.
     #[test]
     fn a_transport_lies_in_the_programs_storage_and_a_null_one_is_refused() {
-        assert!(
-            crate::zext_headers::TRANSPORT_H.contains(&format!(
-                "#define ZEXT_TRANSPORT_STORAGE_SIZE {ZEXT_TRANSPORT_STORAGE_SIZE}\n"
-            )),
-            "the header states the storage's size"
-        );
         let drops = AtomicUsize::new(0);
         let calls = zext_transport_t {
             struct_size: core::mem::size_of::<zext_transport_t>(),
@@ -734,17 +750,18 @@ mod tests {
             handle: core::ptr::NonNull::dangling().as_ptr(),
         };
         // SAFETY: `this` is writable and `calls` a whole table; the storage is null.
-        let code = unsafe { zext_transport_new(&mut this, core::ptr::null_mut(), &calls) };
+        let code =
+            unsafe { zext_transport_new_in(&mut this, core::ptr::null_mut(), usize::MAX, &calls) };
         assert_eq!(code, Z_ERR_NULL);
         // SAFETY: `this` is a live slot.
         assert!(!unsafe { zext_internal_transport_check(&this) });
         let storage = storage();
         // SAFETY: as above, the storage the test's own.
         assert_eq!(
-            unsafe { zext_transport_new(&mut this, storage, &calls) },
+            unsafe { zext_transport_new_in(&mut this, storage.at(), storage.bytes(), &calls) },
             Z_OK
         );
-        let bytes = storage as usize..storage as usize + ZEXT_TRANSPORT_STORAGE_SIZE;
+        let bytes = storage.at() as usize..storage.at() as usize + storage.bytes();
         assert!(
             bytes.contains(&(this.handle as usize)),
             "the transport lies in the storage"
@@ -775,20 +792,12 @@ mod tests {
         );
     }
 
-    /// The storage is 256 bytes on every target, and the door writes no byte of it past the
-    /// transport and the count of its holds, so what it leaves is room for a transport to grow in.
-    /// Turned red by another size, which a program compiled before does not give, and by a door
-    /// that clears or marks the whole storage.
+    /// A transport lies in as many bytes as the size call says wherever they start, and in one fewer
+    /// from nowhere: `Z_EINVAL`, the slot left the gravestone, nothing written of the storage and
+    /// nothing of the program's called. Turned red by a size that leaves out what the alignment may
+    /// skip, or by a door that calls the program's drop for a transport it did not make.
     #[test]
-    fn a_transport_is_made_in_the_front_of_a_storage_of_256_bytes() {
-        const UNSET: u8 = 0xA5;
-        assert_eq!(core::mem::size_of::<zext_transport_storage_t>(), 256);
-        assert_eq!(
-            core::mem::align_of::<zext_transport_storage_t>(),
-            core::mem::align_of::<u64>()
-        );
-        let taken = core::mem::size_of::<AppTransport>().next_multiple_of(8) + 8;
-        assert!(taken < ZEXT_TRANSPORT_STORAGE_SIZE, "nothing is left over");
+    fn a_transport_lies_in_the_storage_it_was_told_wherever_it_starts() {
         let drops = AtomicUsize::new(0);
         let calls = zext_transport_t {
             struct_size: core::mem::size_of::<zext_transport_t>(),
@@ -801,19 +810,30 @@ mod tests {
             datagram_facts: 0,
             reserved: 0,
         };
-        let storage = storage();
-        let bytes = storage.cast::<u8>();
-        let mut this = zext_owned_transport_t::null_value();
-        // SAFETY: the storage is the test's own and writable whole; the transport is made in it and
-        // dropped once, before its last bytes are read.
-        let left = unsafe {
-            bytes.write_bytes(UNSET, ZEXT_TRANSPORT_STORAGE_SIZE);
-            assert_eq!(zext_transport_new(&mut this, storage, &calls), Z_OK);
-            zext_transport_drop(zext_transport_move(&mut this));
-            core::slice::from_raw_parts(bytes.add(taken), ZEXT_TRANSPORT_STORAGE_SIZE - taken)
+        let mut taken = 0;
+        let lay = |at: *mut c_void, len: usize| {
+            let mut this = zext_owned_transport_t {
+                handle: core::ptr::NonNull::dangling().as_ptr(),
+            };
+            // SAFETY: a slot of the test's, a storage of `len` bytes and a whole table.
+            unsafe {
+                let code = zext_transport_new_in(&mut this, at, len, &calls);
+                assert_eq!(zext_internal_transport_check(&this), code == Z_OK);
+                assert_eq!(drops.load(Ordering::SeqCst), taken);
+                taken += usize::from(code == Z_OK);
+                zext_transport_drop(zext_transport_move(&mut this));
+                assert_eq!(drops.load(Ordering::SeqCst), taken);
+                code
+            }
         };
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert!(left.iter().all(|&byte| byte == UNSET), "{left:x?}");
+        // SAFETY: `lay` dropped the one hold of the transport it made.
+        unsafe { lies_in_what_it_was_told(zext_transport_storage_size, Z_EINVAL, lay) };
+        assert_ne!(taken, 0, "CONTROL: a transport was made");
+        // SAFETY: a null count is refused.
+        assert_eq!(
+            unsafe { zext_transport_storage_size(core::ptr::null_mut()) },
+            Z_ERR_NULL
+        );
     }
 
     /// The program's table is read no further than its `struct_size`: this build's table whole, a
@@ -836,22 +856,22 @@ mod tests {
             datagram_facts: 0,
             reserved: 0,
         };
-        let mut made = 0;
+        let mut taken = 0;
         crate::sized_in::the_size_rule_holds(&full, Z_OK, |at| {
             let mut this = zext_owned_transport_t::null_value();
             // SAFETY: `this` is writable and `at` holds its `struct_size` bytes.
-            let code = unsafe { zext_transport_new(&mut this, storage(), at) };
+            let code = unsafe { made(&mut this, at) };
             // SAFETY: `this` is a live slot.
             let live = unsafe { zext_internal_transport_check(&this) };
             assert_eq!(live, code == Z_OK);
             if live {
-                made += 1;
+                taken += 1;
                 // SAFETY: a live transport, dropped once.
                 unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
             }
             code
         });
-        assert_eq!(made, 3, "the whole, the base and the zero-tailed tables");
+        assert_eq!(taken, 3, "the whole, the base and the zero-tailed tables");
         assert_eq!(
             drops.load(Ordering::SeqCst),
             2,
@@ -892,10 +912,7 @@ mod tests {
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
-        assert_eq!(
-            unsafe { zext_transport_new(&mut this, storage(), &calls) },
-            Z_OK
-        );
+        assert_eq!(unsafe { made(&mut this, &calls) }, Z_OK);
         // SAFETY: `this` is a live transport for the test.
         let loan = unsafe { zext_transport_loan(&this) };
         // SAFETY: as above.
@@ -1027,7 +1044,7 @@ mod tests {
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
-        let code = unsafe { zext_transport_new(&mut this, storage(), &calls) };
+        let code = unsafe { made(&mut this, &calls) };
         assert_eq!(code, ZEXT_ERR_UNSUPPORTED);
         // SAFETY: `this` is a live slot.
         assert!(!unsafe { zext_internal_transport_check(&this) });
@@ -1036,10 +1053,7 @@ mod tests {
             ..calls
         };
         // SAFETY: as above.
-        assert_eq!(
-            unsafe { zext_transport_new(&mut this, storage(), &taken) },
-            Z_OK
-        );
+        assert_eq!(unsafe { made(&mut this, &taken) }, Z_OK);
         // SAFETY: the test's transport, dropped once.
         unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
     }
@@ -1119,7 +1133,7 @@ mod tests {
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
-        let code = unsafe { zext_transport_new(&mut this, storage(), &calls) };
+        let code = unsafe { made(&mut this, &calls) };
         (code, this)
     }
 
@@ -1429,7 +1443,7 @@ mod tests {
                 reserved: 0,
             };
             // SAFETY: a writable slot, a storage nothing else is given and a whole table.
-            assert_eq!(unsafe { zext_transport_new(this, storage(), &calls) }, Z_OK);
+            assert_eq!(unsafe { made(this, &calls) }, Z_OK);
             this
         }
 
