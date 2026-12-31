@@ -12,9 +12,12 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+#[cfg(feature = "key-matching-listener")]
+use wz_capi_port::MatchingSink;
 use wz_capi_port::{
-    EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, ListenerAsk, QueryRow,
-    QueryableSink, Retraction, SessionDrive, SubscriberSink, WireKey,
+    EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, GetOf, GetOrder, ListenerAsk,
+    LivelinessSink, QueryRow, QueryableSink, ReplyCallback, Retraction, SessionDrive,
+    SubscriberSink, WireKey,
 };
 use wz_host_sync::model::scope;
 use wz_host_sync::Mutex;
@@ -25,6 +28,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::{AnswerParts, ReplyError, ReplyFrom};
+use wz_session_core::session_tables::KeyexprHandle;
 #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 use wz_session_core::WhatAmI;
 
@@ -48,6 +52,8 @@ mod program;
 const KEY_ALONE: &str = "demo/close/alone";
 /// The key the calls name.
 const KEY: &str = "demo/close/call";
+/// The key the scene holds a declaration of.
+const KEY_HELD: &str = "demo/close/held";
 
 /// The most steps the open of a session its program steps takes.
 const STEPS: usize = 16;
@@ -68,6 +74,10 @@ struct Names {
     query: QueryRow,
     /// A subscriber its peer was told of, on a key of its own.
     subscriber: EntityRow,
+    /// A querier's filter, on the key its peer declares a queryable of.
+    querier: FilterId,
+    /// A key's declaration its peer was told of, with one holder.
+    key: KeyexprHandle,
 }
 
 /// What a call came to, as its door tells it.
@@ -91,6 +101,26 @@ enum Call {
     Key,
     /// The retraction of the scene's subscriber.
     Retraction,
+    /// A get of the scene's querier.
+    QueriersGet,
+    Queryable,
+    /// What a publisher's declaration asks of its peer, which its puts are judged by.
+    WriteFilter,
+    LivelinessSubscriber,
+    /// A matching listener on a key, which asks an Interest of its own.
+    #[cfg(feature = "key-matching-listener")]
+    MatchingListener,
+    /// The tokens alive on a key asked of the peer.
+    #[cfg(feature = "liveliness-get")]
+    TokensGet,
+    /// The scene's subscriber told again.
+    Redeclaration,
+    /// The scene's subscriber changed to hear its session alone, which its peer is told as a
+    /// retraction.
+    #[cfg(feature = "entity-change")]
+    Change,
+    /// The last hold of the scene's key given back.
+    KeyRelease,
 }
 
 impl Call {
@@ -128,6 +158,60 @@ impl Call {
                 Retraction::Closed => Told::Closed,
                 other => panic!("a retraction beside a close came to {other:?}"),
             },
+            Self::QueriersGet => {
+                let options = remote_get();
+                asked(engine, GetOf::Query(options.ask()), Some(names.querier))
+            }
+            Self::Queryable => declared(
+                engine,
+                ListenerAsk::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(|_, _, _| ()),
+                ),
+            ),
+            Self::WriteFilter => {
+                came_to(filter(engine, FilterPlane::Subscribers, KEY_ALONE).map(|_| ()))
+            }
+            Self::LivelinessSubscriber => declared(
+                engine,
+                ListenerAsk::liveliness_subscriber(false, LivelinessSink::shared(|_| ())),
+            ),
+            #[cfg(feature = "key-matching-listener")]
+            Self::MatchingListener => came_to(
+                engine
+                    .declare_matching_listener(
+                        FilterPlane::Subscribers,
+                        KEY_ALONE,
+                        MatchingSink::shared(|_| ()),
+                        false,
+                    )
+                    .map(|_| ()),
+            ),
+            #[cfg(feature = "liveliness-get")]
+            Self::TokensGet => asked(engine, GetOf::tokens(0), None),
+            Self::Redeclaration => match engine.redeclare_entity(names.subscriber) {
+                Ok(1) => Told::Taken,
+                Err(wz_capi_port::RedeclareRefusal::Closed) => Told::Closed,
+                other => panic!("a redeclaration beside a close came to {other:?}"),
+            },
+            #[cfg(feature = "entity-change")]
+            Self::Change => {
+                let alone = wz_capi_port::SettingsChange {
+                    origin: Some(Locality::SessionLocal),
+                    ..Default::default()
+                };
+                match engine.change_entity(names.subscriber, alone) {
+                    Ok(()) => Told::Taken,
+                    Err(wz_capi_port::ChangeRefusal::Closed) => Told::Closed,
+                    other => panic!("a change beside a close came to {other:?}"),
+                }
+            }
+            Self::KeyRelease => {
+                assert!(!engine.release_keyexpr(names.key), "no link refused it");
+                Told::Taken
+            }
         }
     }
 
@@ -142,8 +226,74 @@ impl Call {
             Self::Token => seen.token_changes.iter().filter(|(told, _)| *told).count(),
             Self::Key => seen.keyexprs.len(),
             Self::Retraction => seen.undeclared_subscribers.len(),
+            Self::QueriersGet => seen.queries,
+            Self::Queryable => seen.queryables.len(),
+            // One a close ends names no kind to ask of.
+            Self::WriteFilter | Self::LivelinessSubscriber => asks(seen),
+            #[cfg(feature = "key-matching-listener")]
+            Self::MatchingListener => asks(seen),
+            #[cfg(feature = "liveliness-get")]
+            Self::TokensGet => asks(seen),
+            Self::Redeclaration => seen.declares,
+            #[cfg(feature = "entity-change")]
+            Self::Change => seen.undeclared_subscribers.len(),
+            Self::KeyRelease => seen.undeclared_keyexprs.len(),
         }
     }
+}
+
+/// How many Interests the peer was asked, an Interest's end left out.
+fn asks(seen: &Seen) -> usize {
+    seen.interest_shapes.iter().flatten().count()
+}
+
+/// What the declaration of something no one ends again came to.
+fn came_to(made: Result<(), wz_capi_port::Refusal>) -> Told {
+    match made {
+        Ok(()) => Told::Taken,
+        Err(wz_capi_port::Refusal::Closed) => Told::Closed,
+        Err(other) => panic!("a declaration beside a close came to {other:?}"),
+    }
+}
+
+/// What a get of `of`, through the querier of `filter` where there is one, came to.
+fn asked<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+    of: GetOf<'_>,
+    filter: Option<FilterId>,
+) -> Told {
+    let wire = WireKey::literal();
+    let order = GetOrder {
+        filter,
+        ..GetOrder::plain(KEY, &wire, of)
+    };
+    came_to(
+        engine
+            .issue_get(&order, None, ReplyCallback::shared(|_| ()))
+            .map(|_| ()),
+    )
+}
+
+/// A write filter on `key` that asks its Interest of the peer.
+fn filter<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+    plane: FilterPlane,
+    key: &str,
+) -> Result<FilterId, wz_capi_port::Refusal> {
+    engine
+        .declare_write_filter(
+            plane,
+            key,
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(key),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .map(|made| made.id)
 }
 
 /// `sent` as the C door of a write tells it.
@@ -185,14 +335,11 @@ fn declared<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
     ask: ListenerAsk<wz_capi_port::OrderCallback<wz_capi_port::PortCallbacks>>,
 ) -> Told {
-    let made: Result<EntityRow, _> = engine
-        .declare_entity_on_wire(KEY, WireKey::literal(), None, ask)
-        .map(|made| made.id);
-    match made {
-        Ok(_) => Told::Taken,
-        Err(wz_capi_port::Refusal::Closed) => Told::Closed,
-        Err(other) => panic!("a declaration beside a close came to {other:?}"),
-    }
+    came_to(
+        engine
+            .declare_entity_on_wire(KEY, WireKey::literal(), None, ask)
+            .map(|_| ()),
+    )
 }
 
 /// Over what a session's one link runs, and who waits for it.
@@ -252,21 +399,16 @@ fn scene<L: CoopLinks + 'static>(
             ),
         )
         .expect("the session declares its queryable");
-    let publisher = engine
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            KEY,
-            &WireKey::literal(),
-            Some(InterestAsk {
-                mapping_id: 0,
-                suffix: Some(KEY),
-                aggregate: false,
-            }),
-            Locality::Remote,
-            None,
-        )
-        .expect("the session declares its publisher's filter")
-        .id;
+    let publisher = filter(&engine, FilterPlane::Subscribers, KEY)
+        .expect("the session declares its publisher's filter");
+    let querier = filter(
+        &engine,
+        FilterPlane::Queryables {
+            complete_required: false,
+        },
+        KEY,
+    )
+    .expect("the session declares its querier's filter");
     let subscriber = engine
         .declare_entity_on_wire(
             KEY_ALONE,
@@ -276,7 +418,12 @@ fn scene<L: CoopLinks + 'static>(
         )
         .expect("the session declares its subscriber")
         .id;
+    let (key, _) = engine
+        .acquire_keyexpr_on_links(KEY_HELD, EntityLinks::ANY)
+        .expect("the session declares its key")
+        .into_parts();
     router.send(Command::DeclareSubscriber(9, KEY));
+    router.send(Command::DeclareQueryable(10, KEY, true));
     router.send(Command::Query(1, KEY));
     rests(&engine);
     assert_eq!(publishers_put(&engine, publisher), Told::Taken);
@@ -289,6 +436,8 @@ fn scene<L: CoopLinks + 'static>(
             publisher,
             query: query.expect("CONTROL: the queryable keeps the peer's query"),
             subscriber,
+            querier,
+            key: key.expect("the hold names its row"),
         },
     }
 }
@@ -475,6 +624,54 @@ fn a_keys_declaration_beside_a_close() {
 #[test]
 fn a_retraction_beside_a_close() {
     told_what_became_of_it(Call::Retraction);
+}
+
+#[test]
+fn a_queriers_get_beside_a_close() {
+    told_what_became_of_it(Call::QueriersGet);
+}
+
+#[test]
+fn a_queryable_beside_a_close() {
+    told_what_became_of_it(Call::Queryable);
+}
+
+#[test]
+fn a_write_filter_beside_a_close() {
+    told_what_became_of_it(Call::WriteFilter);
+}
+
+#[test]
+fn a_liveliness_subscriber_beside_a_close() {
+    told_what_became_of_it(Call::LivelinessSubscriber);
+}
+
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_matching_listener_beside_a_close() {
+    told_what_became_of_it(Call::MatchingListener);
+}
+
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_get_of_the_tokens_beside_a_close() {
+    told_what_became_of_it(Call::TokensGet);
+}
+
+#[test]
+fn a_redeclaration_beside_a_close() {
+    told_what_became_of_it(Call::Redeclaration);
+}
+
+#[cfg(feature = "entity-change")]
+#[test]
+fn a_change_beside_a_close() {
+    told_what_became_of_it(Call::Change);
+}
+
+#[test]
+fn a_keys_release_beside_a_close() {
+    told_what_became_of_it(Call::KeyRelease);
 }
 
 /// The call made once the close marked the session, which goes no further until the call returned.
