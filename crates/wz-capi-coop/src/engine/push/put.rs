@@ -7155,7 +7155,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(wz_one_lock)]
             if behind.drops(
-                &self.rooms,
+                (&self.rooms, &UnderLock(self, || core.now_us())),
                 self.held_drop,
                 at,
                 |wait| {
@@ -7864,7 +7864,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let wait_us = self.at_most_stated(leg, self.wait_before_drop_us);
             let room = self
                 .rooms
-                .for_held(self.held_drop, self.holder(), wait_us, leg);
+                .for_held(self.held_drop, self.holder(), wait_us, leg, self);
             let dropped = match room.behind(self.tells_drop()) {
                 Behind::TryAgain => {
                     #[cfg(test)]
@@ -7979,6 +7979,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.holder(),
                 self.at_most_stated(None, self.wait_before_drop_us),
                 None,
+                self,
             );
             match room.behind(self.tells_drop()) {
                 Behind::TryAgain => {

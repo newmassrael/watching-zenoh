@@ -18,13 +18,21 @@
 #[cfg(all(
     feature = "threads",
     feature = "multicast-send-hold",
-    any(not(wz_place_turns), wz_put_marks)
+    any(
+        not(wz_place_turns),
+        wz_put_marks,
+        all(feature = "queryable", feature = "udp-listen")
+    )
 ))]
 use std::cell::Cell;
 #[cfg(all(
     feature = "threads",
     feature = "multicast-send-hold",
-    any(not(wz_place_turns), wz_put_marks)
+    any(
+        not(wz_place_turns),
+        wz_put_marks,
+        all(feature = "queryable", feature = "udp-listen")
+    )
 ))]
 use std::rc::Rc;
 
@@ -1318,7 +1326,7 @@ fn a_held_session_asks_the_group_socket_for_room() {
     each_seed(|seed| {
         let (sim, member) = open_holding(seed);
         assert_eq!(
-            member.rooms().within(1_000),
+            member.rooms().within(1_000, &*member),
             Room::Free,
             "CONTROL: a socket with room"
         );
@@ -1326,11 +1334,72 @@ fn a_held_session_asks_the_group_socket_for_room() {
         // The put offers the socket its frame, which it refuses and the driver holds.
         put_with(&sim, &member, CongestionControl::Drop);
         assert!(
-            matches!(member.rooms().within(1_000), Room::Congested(faces) if faces.len() == 1),
+            matches!(member.rooms().within(1_000, &*member), Room::Congested(faces) if faces.len() == 1),
             "the group's socket is the congestion, and the session's only face"
         );
         sim.drain_group(GROUP_AT);
-        assert_eq!(member.rooms().within(1_000), Room::Free);
+        assert_eq!(member.rooms().within(1_000, &*member), Room::Free);
+        SessionDrive::close(&*member);
+    });
+}
+
+/// A group lost while a wait for its room holds its socket is joined again once the wait let go of it,
+/// and not in the wait, however long the session waits there past the join it owes. The CONTROL is the
+/// group lost inside the wait. Turned red by a join placed over the socket the wait still names
+/// (`DirectIo::dial` asking no `LinkHeld::is_free`), or by one given up for good.
+#[cfg(all(
+    wz_held_waits,
+    wz_waits_beside,
+    feature = "multicast-send-hold",
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_group_lost_in_a_wait_for_its_room_is_joined_again_after_the_wait() {
+    /// EBADF, which ends the socket, as Linux numbers it.
+    const ENDS: i32 = 9;
+    const AGAIN_MS: u64 = 100;
+    const FULL_US: u64 = 50_000;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let member = filling_member_of(
+            &sim,
+            |config| config.limits = crate::tests::rejoined_after(AGAIN_MS as usize),
+            |policy| {
+                policy
+                    .select_multicast_send_hold(MulticastSendHold::On)
+                    .expect("a build carrying multicast-send-hold admits it on");
+            },
+        );
+        sim.fill_group_for(GROUP_AT, FULL_US);
+        // The driver holds this put's frame, which the socket has no room for.
+        put_with(&sim, &member, CongestionControl::Drop);
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, ENDS);
+        let lost = Rc::new(Cell::new(None));
+        sim.beside_withheld_room({
+            let (beside, clock, lost) = (member.clone(), sim.clock(), Rc::clone(&lost));
+            move || {
+                clock.advance_ms(FULL_US / 1_000 + 1);
+                let _ = answer_on(&clock, &beside, CongestionControl::Drop);
+                for _ in 0..4 * AGAIN_MS / 10 {
+                    let _ = SessionDrive::read(&*beside, false);
+                    clock.advance_ms(10);
+                }
+                lost.set(Some(answer_on(&clock, &beside, CongestionControl::Drop).0));
+            }
+        });
+        let _ = member.rooms().within(1_000_000, &*member);
+        assert_eq!(
+            lost.take(),
+            Some(Err(FanoutError::LinkLost)),
+            "the group lost in the wait and joined no more there (seed {seed:#x})"
+        );
+        let _turned = sim.beside(&member);
+        sim.turns_with_time(10, "the group to be joined again", || {
+            answer_on(&sim.clock(), &member, CongestionControl::Drop).0 == Ok(0)
+        });
         SessionDrive::close(&*member);
     });
 }

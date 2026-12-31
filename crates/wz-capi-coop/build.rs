@@ -230,6 +230,8 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_waits_beside)");
+    println!("cargo:rustc-check-cfg=cfg(wz_rows_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_carries)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
@@ -952,8 +954,20 @@ fn main() {
     // A droppable publish that finds the session, or its face's place, held by another send asks
     // the faces for room (`tx-held-wait`): not where one thread runs the one link, whose send no
     // other holds anything from.
-    if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
+    let held_waits = set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link;
+    if held_waits {
         println!("cargo:rustc-cfg=wz_held_waits");
+    }
+    // A send waits for its link's room with nothing of the session held while another thread may take
+    // the link apart: it names the link's socket under a hold of the link (`HeldLinks`).
+    let waits_beside = threads && (window_waits || (pushes && held_waits));
+    if waits_beside {
+        println!("cargo:rustc-cfg=wz_waits_beside");
+    }
+    // A row's last link may be held past its end, by a send that holds its place or by such a wait: the
+    // row takes no link meanwhile, and its dial is left for later.
+    if (threads && !one_lock) || waits_beside {
+        println!("cargo:rustc-cfg=wz_rows_wait");
     }
     // A try of the session's lock that waits for nothing (`Session::try_lock`): a droppable put's
     // take where another send may hold the session and no send lock is tried before it, and in
