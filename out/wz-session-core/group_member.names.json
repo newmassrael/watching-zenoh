@@ -2,7 +2,7 @@
   "format": "sce-name-table",
   "v": 1,
   "machine": "group_member",
-  "source_hash": "02c387d7513452b18f3553eee925b95705b1537bfce60f313f5b0af8e06253dd",
+  "source_hash": "a12e916f0380e24357fb4c30b4f20dc935a4a9682c8cdfccab5966e29df14de8",
   "states": [
     "Member",
     "Life",
@@ -25,6 +25,7 @@
     "known.gone",
     "known.hole",
     "known.joined",
+    "known.met",
     "known.other",
     "known.skipped",
     "known.unknown",
