@@ -2362,13 +2362,11 @@ pub(super) trait GroupFaces<
 
 /// The list the numbers of the members of the config's group `row` are read by, where the session
 /// holds one, whatever form names its own keys: either form that says the group's members share the
-/// list vouches for a member that says none. `told` is what the session tells the group of its
-/// declarations, and so what it asks its members for.
+/// list vouches for a member that says none.
 #[cfg(feature = "group-key-form")]
 fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &super::EngineState<L, C, Abi>,
     row: usize,
-    told: GroupDeclarations,
 ) -> Option<GroupList> {
     use wz_session_core::policy::{GroupKeyForm, KeyWireForm};
     use wz_session_core::shared_key_ids::GroupForms;
@@ -2379,7 +2377,6 @@ fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
     let forms = GroupForms {
         names,
         vouched: names || form == KeyWireForm::Shared,
-        asks_keys: told.declares_keyexprs(),
     };
     let holders = state.engine.transport.key_forms.holders().clone();
     Some(GroupList::new(ids.clone(), forms).held_by(holders))
@@ -2633,7 +2630,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             #[cfg(feature = "transport-shm")]
             shm,
             #[cfg(feature = "group-key-form")]
-            list: group_list(self, row, declarations),
+            list: group_list(self, row),
             #[cfg(all(feature = "shared-key-ids", feature = "liveliness"))]
             asks_by: super::tables(&self.app).group_ask_number(),
         };
@@ -3527,9 +3524,27 @@ impl<
         over
     }
 
+    /// What the member whose records are handed under the tag `sender` said by a number it is not known
+    /// to have said the key of was dropped (`MulticastDispatcher::note_dropped`). Under the session's lock.
+    #[cfg(feature = "group-key-form")]
+    #[cold]
+    pub(super) fn note_dropped(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.table()) {
+            table.note_dropped(row);
+        }
+    }
+
+    /// Whether the next ask of what the members declared ([`Self::ask_returned`]) is for their keyexprs
+    /// too: where they declare them, and where a member's numbers go unread until it said the keys it
+    /// numbers (`MulticastDispatcher::asks_keyexprs`). Under the session's lock.
+    pub(super) fn asks_for_keyexprs(&self) -> bool {
+        self.declarations().declares_keyexprs()
+            || self.table().is_some_and(MemberTable::asks_keyexprs)
+    }
+
     /// Ask the group by `interest_id` for all its members declared and hold but tokens, as what one of
     /// them declared is owed (`MulticastDispatcher::asks_returned`) and as this session joins: every
-    /// kind a loss takes back, and the keyexprs where the members declare them, which they answer ahead
+    /// kind a loss takes back, and the `keyexprs` ([`Self::asks_for_keyexprs`]), which they answer ahead
     /// of what is named by them. One
     /// Interest, so one datagram. Not the declarations to come, which a member says unasked: one that
     /// held the ask for them would say its own once more to a session that may be gone, and that no
@@ -3544,6 +3559,7 @@ impl<
         &self,
         push: &GroupTx<K, C>,
         interest_id: wz_session_core::wire_id::InterestId,
+        keyexprs: bool,
     ) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
@@ -3559,7 +3575,7 @@ impl<
         }
         push.asks(&GroupAsk::Entities {
             id: u64::from(interest_id),
-            keyexprs: self.declarations().declares_keyexprs(),
+            keyexprs,
         })
     }
 
@@ -3640,18 +3656,22 @@ impl<
     }
 
     /// The ask `interest_id` ([`Self::ask_returned`]) left, behind one for the members' `tokens`
-    /// ([`Self::ask_every_token`]) or not, and with that, one for them said again (`again`) or not.
+    /// ([`Self::ask_every_token`]) or not, and with that, one for them said again (`again`) or not. It
+    /// was for their `keyexprs` too, or not.
     pub(super) fn note_asked(
         &self,
         interest_id: wz_session_core::wire_id::InterestId,
-        tokens: bool,
-        again: bool,
+        (tokens, again): (bool, bool),
+        keyexprs: bool,
     ) {
         self.cells().asked_returned.at(self.held()).set(interest_id);
         if let Some(table) = self.table() {
             table.note_asked(tokens);
             if again {
                 table.note_tokens_asked();
+            }
+            if keyexprs {
+                table.note_keyexprs_asked();
             }
         }
     }
@@ -3700,7 +3720,7 @@ impl<
     }
 
     /// Take the ask `id` another member made its group, behind one for the members' `tokens` or not, and
-    /// one for them said again (`again`) or not, for this session's own. Whether
+    /// one for them said again (`again`) or not, itself for their `keyexprs` or not, for this session's own. Whether
     /// it was taken (`MulticastDispatcher::takes_anothers`): not where this session, which `hears`
     /// tokens or none, would ask for more. Under the row's send place and the session's lock.
     #[cfg(feature = "interest-answer")]
@@ -3708,7 +3728,7 @@ impl<
         &self,
         push: &GroupTx<K, C>,
         id: wz_session_core::wire_id::InterestId,
-        (tokens, again): (bool, bool),
+        (tokens, again, keyexprs): (bool, bool, bool),
         hears: bool,
     ) -> bool {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&push.actions.clock);
@@ -3720,7 +3740,7 @@ impl<
         if !table.is_some_and(|table| table.takes_anothers(now_ms, tokens)) {
             return false;
         }
-        self.note_asked(id, tokens, again && hears);
+        self.note_asked(id, (tokens, again && hears), keyexprs);
         true
     }
 }

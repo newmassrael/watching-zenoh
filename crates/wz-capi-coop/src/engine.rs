@@ -15445,14 +15445,14 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Take the ask `id` a member made the group at place `at` for the ask this session would make
     /// ([`Self::ask_returned`]), where one is wanted: what the members declared is marked unheard from
     /// it on, and their answers to it end what they owe. `asked` is whether that member asked for their
-    /// tokens ahead of it, and whether for each to say its own again.
+    /// tokens ahead of it, whether for each to say its own again, and whether for the keys they number.
     #[cfg(all(feature = "group", feature = "interest-answer"))]
     fn hear_ask(
         &mut self,
         at: usize,
         push: &group::GroupTx<SinkOf<L>, C>,
         id: wz_session_core::wire_id::InterestId,
-        asked: (bool, bool),
+        asked: (bool, bool, bool),
     ) where
         C: Clone;
 
@@ -15772,6 +15772,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let tokens = hears_tokens(tables(app), group.nth()) && group.asks_tokens();
         #[cfg(not(feature = "liveliness"))]
         let tokens = false;
+        let keyexprs = group.asks_for_keyexprs();
         let (asked, left) = push.together(|| {
             let first = tables_mut(app).take_entity_id()?;
             let mut nth = first;
@@ -15820,7 +15821,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 };
                 group.answer_own(push, tables(app), &own);
             }
-            if !group.ask_returned(push, id) {
+            if !group.ask_returned(push, id, keyexprs) {
                 return None;
             }
             group.answer_own(push, tables(app), &own(id, true, false, None));
@@ -15833,7 +15834,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let Some((id, stand)) = asked else {
             return false;
         };
-        group.note_asked(id, stand.is_some(), stand == Some(true));
+        group.note_asked(id, (stand.is_some(), stand == Some(true)), keyexprs);
         #[cfg(feature = "declare")]
         self.mark_asked(at, stand.is_some());
         true
@@ -15845,7 +15846,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         at: usize,
         push: &group::GroupTx<SinkOf<L>, C>,
         id: wz_session_core::wire_id::InterestId,
-        asked: (bool, bool),
+        asked: (bool, bool, bool),
     ) where
         C: Clone,
     {

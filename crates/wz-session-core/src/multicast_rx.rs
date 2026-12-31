@@ -3490,7 +3490,6 @@ mod batch_walk_tests {
             let forms = GroupForms {
                 names: true,
                 vouched: true,
-                asks_keys: true,
             };
             let holders = match stated {
                 // The member's zid, [0x22; 4].

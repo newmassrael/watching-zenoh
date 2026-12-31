@@ -19,13 +19,16 @@
 //! - A peer that says none and names a key by a number it was not heard to declare holds the list,
 //!   where all it had said before was heard: a peer that holds none declares each number ahead of
 //!   its first use, on the same channel. A link that loses nothing hears all of it.
-//! - A member that says none and declares a number of the list, a key of it under a number of its own,
-//!   or an entity on one in full, does not hold it, as long as it lives. A key outside the list it
-//!   declares under a number outside it shows nothing: a node that holds the list names such a key so
-//!   too, and asks its group for tokens by one (`crate::group_ask`). The peer of a link does not where the number it
-//!   declares is of another key in the list, or the link may have lost a declaration ahead of an
-//!   entity it declares in full: a peer of a link that loses nothing is told each entry, and may well
-//!   say the same of a key it numbers as the list does.
+//! - A member that says none and declares a number of the list, or a key of it under a number of its
+//!   own, numbers its keys itself, as long as it lives. A key outside the list it declares under a
+//!   number outside it shows nothing: a node that holds the list names such a key so too, and asks its
+//!   group for tokens by one (`crate::group_ask`). One that declares an entity on a key of the list in
+//!   full is named keys in full from then on, and what it says is read as before: a node that holds the
+//!   list may spell one out. An entity it declares by a number alone is a use of that number, and no
+//!   declaration of it.
+//! - The peer of a link numbers its keys itself where the number it declares is of another key in the
+//!   list, or the link lost something ahead of an entity it declares in full: a peer of a link that
+//!   loses nothing is told each entry, and may well say the same of a key it numbers as the list does.
 //!
 //! # Whose numbers are read
 //!
@@ -34,6 +37,10 @@
 //! one that holds no list does, or something it said ahead of the first number of the list it named was
 //! lost ([`PeerList::is_read`]). A member that stood before the session met it is read as one that holds
 //! it, as what it said before cannot be known.
+//!
+//! What was lost of a member is asked for with its keys ([`PeerList::is_doubted`]): it answers with every
+//! number it gave, so an answer that says none of the list's leaves the member read again. Until then,
+//! and for good where it ends no answer, what it says by such a number is dropped, counted and told of.
 //!
 //! What a peer has not said shows nothing: one that only listens stays unknown. For such a one the
 //! deployment may state, by its zid, that it holds the list
@@ -86,7 +93,9 @@ impl Said {
 pub enum Evidence {
     /// It named a key by a number of the list.
     Numbered,
-    /// It declared a number of the list, or a key of it under another, or an entity on one in full.
+    /// It declared an entity on a key of the list in full: such a one need not number any.
+    InFull,
+    /// It declared a number of the list, or a key of it under another: it numbers its keys itself.
     Declared,
 }
 
@@ -118,7 +127,7 @@ impl Evidence {
                 id: 0,
                 suffix: Some(key),
                 ..
-            } if declares && ids.names_entry(key) => Some(Self::Declared),
+            } if declares && ids.names_entry(key) => Some(Self::InFull),
             JudgedKey::Wire {
                 id, senders: true, ..
             } if ids.reserves(id) => Some(Self::Numbered),
@@ -146,20 +155,26 @@ impl PeerList {
     /// Nothing the member said on its reliable channel was missed since it began, or since it said
     /// again all it declares.
     const WHOLE: u8 = 1 << 2;
-    /// It named a key by a number of the list since.
+    /// It named a key by a number of the list since; beside [`Self::LACKS`], it numbers its keys itself.
     const NUMBERED: u8 = 1 << 3;
     /// The bits of what stands of it ([`Self::HELD`], [`Self::LACKS`], [`Self::PRESUMED`]), none where
     /// a number of it shows the list while nothing of it was missed, and nothing past that.
     const STANDS: u8 = 0b11 << 4;
     /// [`Self::WHOLE`] and [`Self::NUMBERED`] held at once, once: a member keeps its list for its life.
     const HELD: u8 = 0b01 << 4;
-    /// It declared as one that holds no list does.
+    /// It is named every key in full for its life: it numbers its keys itself ([`Self::OWN`]), or
+    /// declared an entity on one of the list in full.
     const LACKS: u8 = 0b10 << 4;
+    /// It declared a key as one that numbers its keys itself does.
+    const OWN: u8 = Self::LACKS | Self::NUMBERED;
     /// Neither, and what it said before the session met it, or on another channel, cannot be known.
     const PRESUMED: u8 = 0b11 << 4;
-    /// It sends on a channel for each priority, so a declaration lost on one is not seen lost by
-    /// what comes on another: no number of it shows anything.
+    /// Beside [`Self::PRESUMED`]: it sends on a channel for each priority, so a declaration lost on one
+    /// is not seen lost by what comes on another: no number of it shows anything.
     const BANDS: u8 = 1 << 6;
+    /// Beside any other: something it said by a number of the list was dropped
+    /// ([`Self::drops_number`]).
+    const DROPPED: u8 = Self::BANDS;
     /// The deployment states that the node holds the list.
     const STATED: u8 = 1 << 7;
 
@@ -178,7 +193,7 @@ impl PeerList {
     /// none again still holds none.
     pub fn opens(&self, said: Said) {
         let lacks = if said == Said::Silent && self.stands(Self::LACKS) {
-            Self::LACKS
+            self.bits() & Self::OWN
         } else {
             0
         };
@@ -199,9 +214,15 @@ impl PeerList {
         self.bits() & Self::STANDS == stands
     }
 
-    /// Have `stands` stand of it.
+    /// Have `stands` stand of it, what lies beside one no more read as beside the other.
     fn stand(&self, stands: u8) {
-        self.put(self.bits() & !Self::STANDS | stands);
+        let bits = self.bits();
+        let beside = if self.stands(Self::PRESUMED) {
+            Self::NUMBERED | Self::BANDS
+        } else {
+            Self::NUMBERED
+        };
+        self.put(bits & !(Self::STANDS | beside) | stands);
     }
 
     /// The member's life begins, `whole` where its first message is the next it sends, over `bands`
@@ -248,7 +269,15 @@ impl PeerList {
         }
         let kept = match before {
             Said::Unheard => self.bits() & !Self::SAID,
-            _ => self.bits() & (Self::BANDS | Self::STATED) | Self::PRESUMED,
+            _ => {
+                // Over how many channels one sends is known of no member that lacks the list.
+                let bands = match self.bits() & Self::STANDS {
+                    Self::PRESUMED => self.bits() & Self::BANDS,
+                    Self::LACKS => Self::BANDS,
+                    _ => 0,
+                };
+                bands | self.bits() & Self::STATED | Self::PRESUMED
+            }
         };
         self.put(kept | said as u8);
         true
@@ -256,7 +285,12 @@ impl PeerList {
 
     /// Something it said on its reliable channel was missed: a declaration of a number, it may be.
     pub fn missed(&self) {
-        self.put(self.bits() & !(Self::WHOLE | Self::NUMBERED));
+        let shown = if self.stands(Self::LACKS) {
+            0
+        } else {
+            Self::NUMBERED
+        };
+        self.put(self.bits() & !(Self::WHOLE | shown));
     }
 
     /// It said again all it declares, and all of that was heard.
@@ -267,9 +301,20 @@ impl PeerList {
 
     /// It said what shows `evidence`, on its reliable channel.
     pub fn hears(&self, evidence: Evidence) {
+        let lacks = self.stands(Self::LACKS);
         match evidence {
+            Evidence::Numbered if lacks => {}
             Evidence::Numbered => self.put(self.bits() | Self::NUMBERED),
-            Evidence::Declared => self.stand(Self::LACKS),
+            Evidence::InFull if lacks => {}
+            // How it is read is as it was: one that was past a loss is until the next.
+            Evidence::InFull => {
+                let read = self.stands(Self::HELD) || self.stands(Self::PRESUMED);
+                self.stand(Self::LACKS);
+                if read {
+                    self.put(self.bits() | Self::WHOLE);
+                }
+            }
+            Evidence::Declared => self.stand(Self::OWN),
         }
         self.settle();
     }
@@ -277,9 +322,43 @@ impl PeerList {
     fn settle(&self) {
         const BOTH: u8 = PeerList::WHOLE | PeerList::NUMBERED;
         let bits = self.bits();
-        if bits & (BOTH | Self::BANDS) == BOTH && !self.stands(Self::LACKS) {
+        let known = match bits & Self::STANDS {
+            Self::PRESUMED => bits & Self::BANDS == 0,
+            stands => stands == 0,
+        };
+        if known && bits & BOTH == BOTH {
             self.stand(Self::HELD);
         }
+    }
+
+    /// Whether it numbers its keys itself, as it declared.
+    fn numbers_own(&self) -> bool {
+        self.bits() & (Self::STANDS | Self::NUMBERED) == Self::OWN
+    }
+
+    /// Whether what was missed of it alone leaves its numbers unread by one the deployment vouches
+    /// nothing of ([`Self::is_read`]): it may have been the declaration of one, and is asked for with the
+    /// keys it numbers ([`Self::heard_whole`]).
+    pub fn is_doubted(&self) -> bool {
+        self.said() == Said::Silent && !self.is_read(false) && !self.numbers_own()
+    }
+
+    /// Something it said by a number of the list was dropped: whether that is the first of its life, for
+    /// the log.
+    pub fn drops_number(&self) -> bool {
+        // One of any other word is read, or was told of as one of another list.
+        let first = self.said() == Said::Silent
+            && matches!(self.bits() & Self::STANDS, 0 | Self::LACKS)
+            && self.bits() & Self::DROPPED == 0;
+        if first {
+            self.put(self.bits() | Self::DROPPED);
+        }
+        first
+    }
+
+    /// Whether it said something by a number of the list that was dropped, and is doubted still.
+    pub fn owes_dropped(&self) -> bool {
+        self.is_doubted() && self.bits() & Self::DROPPED != 0
     }
 
     /// What it has shown.
@@ -318,14 +397,15 @@ impl PeerList {
     /// Whether what it says is still to show whether it holds the list: its JOIN says none, and no
     /// more than the deployment's word is known of it.
     pub fn awaits(&self) -> bool {
-        self.said() == Said::Silent && !self.stands(Self::HELD) && !self.stands(Self::LACKS)
+        self.said() == Said::Silent && !self.stands(Self::HELD) && !self.numbers_own()
     }
 
     /// Whether a number of it that it declared no key by is read in the session's list: one of a
     /// member that says the same list, and of one that says none where the deployment vouches that the
     /// session's members share it (`vouched`), or the member cannot have been missed saying the number
     /// as one of its own: it showed that it holds the list or is stated to, nothing it said was missed,
-    /// or whether something was cannot be known.
+    /// or whether something was cannot be known. None of one that declared a key as one that numbers its
+    /// keys itself does.
     pub fn is_read(&self, vouched: bool) -> bool {
         match self.said() {
             Said::Same => true,
@@ -333,7 +413,7 @@ impl PeerList {
                 vouched
                     || self.holds()
                     || self.stands(Self::PRESUMED)
-                    || (self.is_whole() && !self.stands(Self::LACKS))
+                    || (self.is_whole() && !self.numbers_own())
             }
             Said::Unheard | Said::Other => false,
         }
@@ -659,6 +739,78 @@ mod tests {
         read(&changed, true, "another life");
     }
 
+    /// An entity declared in full on a key of the list has the member named keys in full for its life,
+    /// and leaves how it is read as it was: until something of it is lost, and again once it said its
+    /// keys, unless it declared a number. Turned red by such an entity that ends the reading, or that
+    /// leaves the member named by number (`PeerList::hears`), or by a declared number it hides.
+    #[test]
+    fn an_entity_in_full_changes_how_a_member_is_named_and_not_how_it_is_read() {
+        use Evidence::{Declared, InFull, Numbered};
+        let held = |whole| {
+            let list = silent(whole, false);
+            list.hears(Numbered);
+            list
+        };
+        for list in [
+            silent(true, false),
+            silent(false, false),
+            silent(true, true),
+            held(true),
+        ] {
+            list.hears(InFull);
+            list.hears(Numbered);
+            assert_eq!(list.shown(), Shown::Lacks);
+            assert!(list.is_read(false) && list.awaits() && !list.is_doubted());
+            list.missed();
+            assert!(!list.is_read(false) && list.is_doubted());
+            list.heard_whole();
+            assert!(list.is_read(false) && !list.is_doubted());
+            assert_eq!(list.shown(), Shown::Lacks, "for its life");
+            list.hears(Declared);
+            assert!(!list.is_read(false) && !list.awaits() && !list.is_doubted());
+            for again in [InFull, Numbered] {
+                list.hears(again);
+                list.heard_whole();
+                assert!(!list.is_read(false), "for its life");
+            }
+        }
+        let link = PeerList::of_link();
+        link.hears(Declared);
+        link.opens(Said::Silent);
+        assert!(!link.is_read(false), "one that numbers its keys does still");
+    }
+
+    /// The first thing a member's loss has dropped is told once in its life, whatever stands of it
+    /// after, and is owed while the member is doubted. The CONTROL is a member that says another list,
+    /// told of as such. Turned red by a word forgotten as the member is settled, or kept for the next
+    /// life (`PeerList::drops_number`).
+    #[test]
+    fn what_a_doubted_member_has_dropped_is_told_once_in_its_life() {
+        use Evidence::{InFull, Numbered};
+        let list = silent(true, false);
+        list.missed();
+        assert!(list.is_doubted() && !list.owes_dropped());
+        assert!(list.drops_number() && !list.drops_number());
+        assert!(list.owes_dropped());
+        list.hears(Numbered);
+        list.heard_whole();
+        assert!(!list.owes_dropped(), "it holds the list");
+        assert_eq!(list.shown(), Shown::Holds);
+        list.hears(InFull);
+        list.missed();
+        assert!(list.is_doubted() && !list.drops_number());
+        assert!(list.says(Said::Other) && !list.drops_number(), "CONTROL");
+        assert!(list.says(Said::Silent));
+        list.hears(InFull);
+        list.missed();
+        assert!(list.drops_number(), "another life");
+
+        let stood = silent(false, true);
+        stood.hears(InFull);
+        stood.missed();
+        assert!(stood.drops_number(), "its channels are no word of it");
+    }
+
     /// How long a session names a group it joined in full: two intervals of its own JOIN, and never
     /// less than two of zenoh-pico's, which one that beacons more often than that leaves as they are.
     /// Turned red by an opening read off the session's own interval alone.
@@ -737,7 +889,7 @@ mod tests {
         let full = key(0, Some("lab/listed"), false);
         let subscriber = declares(DeclareArm::Subscriber, false);
         let numbered = Some(Evidence::Numbered);
-        let declared = Some(Evidence::Declared);
+        let in_full = Some(Evidence::InFull);
         for (kind, key, shows) in [
             (put, key(5, None, true), numbered),
             (put, key(5, Some("/x"), true), numbered),
@@ -747,9 +899,9 @@ mod tests {
             (put, key(6, None, true), None),
             (put, full, None),
             (asks, full, None),
-            (subscriber, full, declared),
-            (declares(DeclareArm::Queryable, false), full, declared),
-            (declares(DeclareArm::Token, false), full, declared),
+            (subscriber, full, in_full),
+            (declares(DeclareArm::Queryable, false), full, in_full),
+            (declares(DeclareArm::Token, false), full, in_full),
             (subscriber, key(0, Some("lab/other"), false), None),
             (declares(DeclareArm::Token, true), full, None),
             (declares(DeclareArm::Final, false), None, None),

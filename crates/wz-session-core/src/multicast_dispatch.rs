@@ -1102,6 +1102,13 @@ impl NodeDebt {
         }
     }
 
+    /// Whether the end of an answer to the last ask that comes now ends what the ask was for: it was made
+    /// for what the node owes, and nothing of the node was lost since.
+    #[cfg(feature = "group-key-form")]
+    fn ends_ask(&self) -> bool {
+        self.at() == Self::OWED && !self.is(Self::NOW)
+    }
+
     /// Whether it ended it.
     fn told_tokens(&self) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
@@ -1749,6 +1756,18 @@ impl NextAsk {
         self.word.store(held | bits, Ordering::Relaxed);
     }
 
+    /// Something of the member `list` is of was lost on its reliable channel. Where it is still to show
+    /// whether it holds the session's list, no answer to the last ask shows it: one may have begun with
+    /// what was lost. That of any other member shows its own by the next, which the loss brings.
+    #[cfg(feature = "group-key-form")]
+    fn misses(&self, list: &PeerList) {
+        list.missed();
+        if list.awaits() {
+            let asked = self.asked.load(Ordering::Relaxed);
+            self.asked.store(asked & !ASK_KEYEXPRS, Ordering::Relaxed);
+        }
+    }
+
     /// The JOIN heard last was `what` of [`Self::LAST`], 0 of none.
     fn hears(&self, what: u8) {
         let held = self.word.load(Ordering::Relaxed) & !Self::LAST;
@@ -2034,6 +2053,13 @@ const ASK_TOKENS: u8 = 1 << 2;
 /// [`ASK_OPENING`].
 #[cfg(feature = "liveliness-subscriber")]
 const ASK_HISTORIES: u32 = 3;
+/// Beside all of them: the last ask was for the keys the members number too, and nothing was lost
+/// since of one that is still to show whether it holds the session's list.
+const ASK_KEYEXPRS: u8 = 1 << 6;
+
+// What lies beside a step leaves the others as they are.
+#[cfg(feature = "liveliness-subscriber")]
+const _: () = assert!((NodeDebt::HISTORIES << ASK_HISTORIES) & (ASK_STEP | ASK_KEYEXPRS) == 0);
 
 /// Why what a node met at its first address declared is owed as it is admitted ([`NodeDebt`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4373,7 +4399,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let sent = next_reliable(&baseline, qos_next_sns.as_ref());
                 if peer.rx.gates().lost_before(sent) {
                     #[cfg(feature = "group-key-form")]
-                    peer.list.missed();
+                    self.owes_join.next.misses(&peer.list);
                     debt.lost();
                     if peer.leaps(baseline.sn_res, sent) {
                         debt.leapt();
@@ -4583,7 +4609,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                         } = owes
                         {
                             let asked = self.owes_join.next.asked.load(Ordering::Relaxed);
-                            row.debt.histories_asked(asked >> ASK_HISTORIES);
+                            let asks = asked >> ASK_HISTORIES & NodeDebt::HISTORIES;
+                            row.debt.histories_asked(asks);
                         }
                     }
                 }
@@ -4892,7 +4919,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// ([`Self::note_asked`]). Where one is wanted, or the last is long enough ago that a beat of the
     /// lease has the next made soon: an ask whose answers are on their way is not given up for it, nor
     /// is one that is to end what another's could not ([`Self::note_anothers_answered`]). One that is
-    /// not for `tokens` is none of this session's where it owes some ([`Self::owes_tokens`]).
+    /// not for `tokens` is none of this session's where it owes some ([`Self::owes_tokens`]), and none is
+    /// where a member's numbers go unread by a loss ([`Self::asks_keyexprs`]): its answer may have begun
+    /// ahead of the ask as this session heard it, with a declaration it lost.
     pub fn takes_anothers(&self, now_ms: u64, tokens: bool) -> bool {
         let lease_ms = self.config.lease_ms;
         let half_ms = lease_ms / (2 * NodeDebt::PAUSE_OF_LEASE);
@@ -4901,7 +4930,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let takes = !own
             && self.owes()
             && (soon || self.asks_returned())
-            && (tokens || !self.owes_tokens());
+            && (tokens || !self.owes_tokens())
+            && !self.asks_keyexprs();
         if takes {
             self.owes_join.next.makes(now_ms, lease_ms);
         }
@@ -5160,8 +5190,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     fn histories_asked(&mut self, now_ms: u64, asks: u8) {
         if self.ask_step() == ASK_OPENING {
             let asked = self.owes_join.next.asked.get_mut();
-            let asks = (*asked >> ASK_HISTORIES).saturating_add(asks);
-            *asked = ASK_OPENING | asks.min(NodeDebt::HISTORIES) << ASK_HISTORIES;
+            let asks = (*asked >> ASK_HISTORIES & NodeDebt::HISTORIES).saturating_add(asks);
+            let beside = *asked & ASK_KEYEXPRS | ASK_OPENING;
+            *asked = beside | asks.min(NodeDebt::HISTORIES) << ASK_HISTORIES;
         }
         let paused = pause_after(now_ms, &self.config);
         let under_way = self.under_way(now_ms, paused);
@@ -5333,6 +5364,28 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
+    /// Whether the next ask of what the members declared is for the keys they number whatever else they
+    /// are asked: what a member says by the numbers of the session's list goes unread since a loss, until
+    /// it is heard to say them all (`PeerList::is_doubted`).
+    pub fn asks_keyexprs(&self) -> bool {
+        #[cfg(wz_hears_lists)]
+        let asks = (self.key_list.as_ref()).is_some_and(|list| list.forms().listens())
+            && (self.peers.iter()).any(|peer| peer.stands() && peer.list.is_doubted());
+        #[cfg(not(wz_hears_lists))]
+        let asks = false;
+        asks
+    }
+
+    /// The last ask ([`Self::note_asked`]) was for the keys the members number too: what one says by the
+    /// end of its answer is all of them.
+    pub fn note_keyexprs_asked(&self) {
+        let asked = &self.owes_join.next.asked;
+        asked.store(
+            asked.load(Ordering::Relaxed) | ASK_KEYEXPRS,
+            Ordering::Relaxed,
+        );
+    }
+
     /// The member at row `row` ended its answer to that one.
     pub fn note_tokens_told(&self, row: usize) {
         if let Some(debt) = self.debt_at(row) {
@@ -5365,8 +5418,50 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// the ask for its tokens or the answer to it. Whether the answer was so the whole of the
     /// subscribers and queryables it declares, and of its tokens where it said those too
     /// ([`Self::told_tokens`]): one it did not say in it, it declares no more.
+    ///
+    /// Whatever of it was lost, one that ended its answer with its keys said each number it gave: where
+    /// what it said by a number of the session's list was dropped until then, it is owed again.
     pub fn note_answered(&self, row: usize) -> bool {
+        #[cfg(feature = "group-key-form")]
+        if self.told_keys(row) && self.list_told(row) {
+            return false;
+        }
         self.answered(row, || self.lost_tokens(row))
+    }
+
+    /// Whether the member at row `row` ends by its answer to the last ask what it says of the keys it
+    /// numbers.
+    #[cfg(feature = "group-key-form")]
+    fn told_keys(&self, row: usize) -> bool {
+        self.key_list.is_some()
+            && self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_KEYEXPRS != 0
+            && self.debt_at(row).is_some_and(NodeDebt::ends_ask)
+    }
+
+    /// The member at row `row` said every key it numbers, at each address its node stands at. Whether
+    /// something it said meanwhile was dropped, so that what it declares is owed still.
+    #[cfg(feature = "group-key-form")]
+    fn list_told(&self, row: usize) -> bool {
+        let Some(slot) = self.standing_at(row) else {
+            return false;
+        };
+        let debt = self.debt_of(slot);
+        let mut owes = slot.list.owes_dropped();
+        slot.list.heard_whole();
+        // The keys are the node's, wherever it answers: one that numbers none itself does at no address.
+        let read = slot.list.is_read(false);
+        if let Some(zid) = slot.rx.zid().filter(|_| debt.many && read) {
+            let others = self.addresses_of(zid).filter_map(|at| self.peers.get(at));
+            for peer in others.filter(|peer| peer.list.is_doubted()) {
+                owes |= peer.list.owes_dropped();
+                peer.list.heard_whole();
+            }
+        }
+        self.naming.moved();
+        if owes {
+            debt.unheard();
+        }
+        owes
     }
 
     fn lost_tokens(&self, row: usize) -> bool {
@@ -5378,25 +5473,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// so what it left out may stand yet: where `left`, whether it left out any of what was asked for
     /// that the member is held to declare, it ends nothing, and this session asks next by itself.
     pub fn note_anothers_answered(&self, row: usize, left: impl FnOnce() -> bool) -> bool {
-        self.answered(row, || {
+        #[cfg(feature = "group-key-form")]
+        let told = self.told_keys(row);
+        let whole = self.answered(row, || {
             let left = self.lost_tokens(row) || left();
             if left {
                 (self.owes_join.next).has(NextAsk::WANTED | NextAsk::OWN, true);
             }
             left
-        })
+        });
+        // No member was doubted as the ask was taken ([`Self::takes_anothers`]), so none owes by it.
+        #[cfg(feature = "group-key-form")]
+        if whole && told {
+            let _ = self.list_told(row);
+        }
+        whole
     }
 
     fn answered(&self, row: usize, left: impl FnOnce() -> bool) -> bool {
         let debt = self.debt_at(row);
         let whole = debt.is_some_and(|debt| debt.answered(self.told_tokens(row), left));
-        #[cfg(feature = "group-key-form")]
-        if whole && (self.key_list.as_ref()).is_some_and(|list| list.forms().asks_keys) {
-            if let Some(slot) = self.standing_at(row) {
-                slot.list.heard_whole();
-                self.naming.moved();
-            }
-        }
         if whole {
             self.lives_answered(row);
             self.ends_beats_of_none();
@@ -5430,8 +5526,38 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     // answers stood as well.
     #[cold]
     pub fn note_unread(&self, row: usize) {
+        // One whose numbers go unread by a loss is asked for its keys already, and for this once it said
+        // them ([`Self::note_answered`]).
+        #[cfg(wz_hears_lists)]
+        if self.asks_keyexprs()
+            && self
+                .standing_at(row)
+                .is_some_and(|slot| slot.list.is_doubted())
+        {
+            return;
+        }
         if let Some(debt) = self.debt_at(row) {
             debt.unheard();
+        }
+    }
+
+    /// What the member at row `row` said by the number of a key it is not known to have said was dropped:
+    /// the log is told, once in the member's life, of one that says no list, as nothing it is sent tells
+    /// its deployment why it goes unheard.
+    #[cfg(feature = "group-key-form")]
+    #[cold]
+    pub fn note_dropped(&self, row: usize) {
+        let first = self
+            .standing_at(row)
+            .filter(|slot| slot.list.drops_number());
+        if let Some((slot, src)) = first.and_then(|slot| Some((slot, slot.src?))) {
+            crate::diag_warn!(
+                "group member {src}: node {} sends by a number it names a key by in this node's list \
+                 or in its own, and which is not known, as something it said was lost: what it sends \
+                 so is dropped and counted until it says its keys. A node that holds this node's list \
+                 is read all along where zext/key-ids/holders states it (told once)",
+                crate::diag::PeerId(slot.rx.zid().map(SessionZid::as_slice))
+            );
         }
     }
 
@@ -5619,7 +5745,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if head.reliable && matches!(verdict, sn::RxAdmit::Gap { .. }) {
             self.debt_of(slot).lost();
             #[cfg(feature = "group-key-form")]
-            slot.list.missed();
+            self.owes_join.next.misses(&slot.list);
         }
         HeadIngest::Judged {
             peer_idx,
@@ -6853,7 +6979,6 @@ mod tests {
             let forms = GroupForms {
                 names,
                 vouched: names,
-                asks_keys: false,
             };
             d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
             assert!(marked(&d), "it said nothing since the list came");
@@ -6881,6 +7006,77 @@ mod tests {
         }
     }
 
+    /// A member whose first message was lost is read by the session's list again once it answered an ask
+    /// for the keys it numbers with none, and not by one that says a number of its own. What it said by a
+    /// number meanwhile is owed still. The CONTROLs are an ask for no keys, one whose answer something was
+    /// lost of, and another member's, which is not taken. Turned red by any of them that settles the
+    /// member (`NextAsk::misses`, `MulticastDispatcher::takes_anothers`), or by an answer taken for the
+    /// whole that names what was dropped (`MulticastDispatcher::list_told`).
+    #[cfg(wz_hears_lists)]
+    #[test]
+    fn a_member_doubted_by_a_loss_is_settled_by_an_answer_with_its_keys() {
+        use crate::peer_list::Evidence;
+        use crate::shared_key_ids::{GroupForms, GroupList, KeyIds};
+        use crate::wire_id::HOLDS_NO_LIST;
+        let ids = KeyIds::new([(1, "lab/listed")]).expect("a valid list");
+        let forms = GroupForms {
+            names: false,
+            vouched: false,
+        };
+        let reads = |d: &MulticastDispatcher<2>| {
+            d.member_sender(0).expect("members kept apart") & HOLDS_NO_LIST == 0
+        };
+        let loses = |d: &MulticastDispatcher<2>, sn| {
+            let heard = d.admit_member_head(SRC_A, frame_head(true, sn), 1);
+            assert!(matches!(heard.verdict(), Some(RxAdmit::Gap { .. })));
+        };
+        let doubted = || {
+            let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
+            d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            d.hear_list(SRC_A, None);
+            assert!(reads(&d) && !d.asks_keyexprs(), "CONTROL: nothing lost");
+            loses(&d, 1);
+            assert!(!reads(&d) && d.asks_keyexprs());
+            d
+        };
+        let d = doubted();
+        d.wants_ask();
+        assert!(!d.takes_anothers(100_000, true), "it may have begun before");
+        d.note_asked(false);
+        assert!(d.note_answered(0), "CONTROL: what it declares is whole");
+        assert!(!reads(&d) && d.asks_keyexprs(), "it was asked for no key");
+
+        let d = doubted();
+        d.note_asked(false);
+        d.note_keyexprs_asked();
+        loses(&d, 3);
+        assert!(!d.note_answered(0));
+        assert!(!reads(&d), "its answer may have begun with a key");
+        d.note_asked(false);
+        d.note_keyexprs_asked();
+        assert!(d.note_answered(0));
+        assert!(reads(&d) && !d.asks_keyexprs());
+
+        let d = doubted();
+        d.note_dropped(0);
+        d.note_unread(0);
+        d.note_asked(false);
+        d.note_keyexprs_asked();
+        assert!(!d.note_answered(0), "what it said by number was dropped");
+        assert!(reads(&d), "and is read from here on");
+        d.note_asked(false);
+        assert!(d.note_answered(0));
+
+        let d = doubted();
+        d.note_asked(false);
+        d.note_keyexprs_asked();
+        let row = d.peers.get(0).expect("its row");
+        row.list.hears(Evidence::Declared);
+        assert!(d.note_answered(0), "it says what it declares");
+        assert!(!reads(&d) && !d.asks_keyexprs(), "for its life");
+    }
+
     /// A member the deployment states to hold the session's list is held to and read by it from its first
     /// JOIN on, whether or not the session names the group's keys by it, and again in a row it takes
     /// later; one of a list of its own is neither. The CONTROL is the member beside it, of which
@@ -6898,7 +7094,6 @@ mod tests {
             let forms = GroupForms {
                 names,
                 vouched: false,
-                asks_keys: false,
             };
             d.set_key_list(Some(
                 GroupList::new(ids.clone(), forms).held_by(holders.clone()),
