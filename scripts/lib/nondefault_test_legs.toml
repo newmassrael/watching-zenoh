@@ -3960,6 +3960,14 @@
 "wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 push" = ""
 "wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 std" = ""
 
+# The puts no join of a session's group carries, in the one-lock form, whose groups' places are
+# taken under the session's lock.
+"wz-capi-coop:tests::group_unjoined:::0d31cff4" = "wz-capi-coop|hook|tests::group_unjoined::|"
+"wz-capi-coop:tests::group_unjoined:::0d31cff4 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::group_unjoined:::0d31cff4 app-transport" = ""
+"wz-capi-coop:tests::group_unjoined:::0d31cff4 group" = ""
+"wz-capi-coop:tests::group_unjoined:::0d31cff4 session-counts" = ""
+
 # The puts no join of a session's group carries, each counted lost once (`session-counts`), a join
 # given up among them (`group-join-retry`), on the build whose faces share one send lock.
 "wz-capi-coop:tests::group_unjoined:::95ae721c" = "wz-capi-coop|hook|tests::group_unjoined::|"
