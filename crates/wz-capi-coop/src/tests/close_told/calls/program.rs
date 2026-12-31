@@ -20,10 +20,10 @@ use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, Tr
 use wz_session_core::limit_binding::Quota;
 
 use super::super::super::sim::{
-    Sim, SimStream, SimTcpDial, SimUdpSocket, SESSION_HOST, STAND_IN_AT,
+    SeededEntropy, Sim, SimStream, SimTcpDial, SimUdpSocket, SESSION_HOST, STAND_IN_AT,
 };
-use super::super::super::{app_links, CatchAll, ROUTER_ZID};
-use super::{of_one_link, scene, told_over, up, Act, Call, Over, STEPS};
+use super::super::super::{app_links, AppLinks, CatchAll, ROUTER_ZID};
+use super::{of_one_link, scene, told_over, up, Act, Call, Over, Scene, STEPS};
 
 /// What the program carries a session's one link over: the world's stream or its datagrams.
 enum Wire {
@@ -33,7 +33,12 @@ enum Wire {
 
 /// The program of a session whose one link is to the stand-in, over a [`Wire`].
 #[derive(Default)]
-struct Port(Mutex<Option<(LinkHandle, Wire)>>);
+struct Port(
+    Mutex<Option<(LinkHandle, Wire)>>,
+    /// What the test has a datagram's send do before the world takes it.
+    #[cfg(feature = "lease-beside-read")]
+    Mutex<Option<Arc<held::Held>>>,
+);
 
 /// [`Port`] as the session's transport calls it.
 struct Calls(Arc<Port>);
@@ -56,6 +61,10 @@ impl AppPort for Calls {
     }
 
     fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+        #[cfg(feature = "lease-beside-read")]
+        if self.0.is_full() {
+            return ProgramSend::WouldBlock;
+        }
         match &*self.0 .0.lock() {
             Some((_, Wire::Stream(stream))) => {
                 ProgramSend::Wrote(stream.write(bytes).expect("the stream is up"))
@@ -107,13 +116,113 @@ impl Port {
     }
 }
 
+/// What another thread than the program's sends as the close comes, while the program's own call holds
+/// it (`lease-beside-read`, whose orders of the search these are).
+#[cfg(feature = "lease-beside-read")]
+mod held {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::Arc;
+
+    use wz_capi_port::SessionDrive;
+    use wz_host_sync::model::{scope, stand_back_after, switch_point};
+    use wz_host_sync::Parker;
+    use wz_session_core::app_link_table::ProgramEvent;
+
+    use super::super::super::super::sim::in_one_order;
+    use super::super::{Call, Over, Told};
+    use super::{beside_the_port, Port};
+
+    /// A send of the program's transport that stands inside the program: it is told so, and goes on as
+    /// the test says, finding the socket's room as that is then.
+    #[derive(Default)]
+    pub(super) struct Held {
+        inside: Parker,
+        goes_on: Parker,
+        met: AtomicBool,
+        full: AtomicBool,
+    }
+
+    impl Port {
+        /// Whether the socket takes no datagram, a first send answered once the test lets it go on.
+        pub(super) fn is_full(&self) -> bool {
+            let Some(held) = self.1.lock().clone() else {
+                return false;
+            };
+            if !held.met.swap(true, SeqCst) {
+                held.inside.unpark();
+                held.goes_on.park();
+            }
+            held.full.load(SeqCst)
+        }
+    }
+
+    /// How long after the send went on the socket has room again.
+    const ROOM_NS: u64 = 200_000_000;
+
+    /// A put the program's own call holds as the close comes, and answered there that the socket has no
+    /// room, leaves once it has, ahead of the Close, or is told the close. Turned red by a close that
+    /// ends the link behind a batch its last send left for the room to come.
+    #[test]
+    fn a_put_kept_for_room_as_the_close_ends_its_link_is_heard_or_told_of_the_close() {
+        let over = Over::ProgramDatagramsSent;
+        let (told, heard, closed_ns) = in_one_order(move |sim| {
+            beside_the_port(sim, over, |scene, port, transport| {
+                let before = scene.router.seen(|seen| seen.pushes);
+                let held = Arc::<Held>::default();
+                *port.1.lock() = Some(Arc::clone(&held));
+                sim.waits_sleep();
+                let (told, closed_ns) = scope(|threads| {
+                    let put = threads.spawn(|| Call::Put.make(&scene.engine, scene.names));
+                    held.inside.park();
+                    let closing = threads.spawn(|| {
+                        SessionDrive::close(&*scene.engine);
+                        wz_host_sync::model::now_ns()
+                    });
+                    // Behind the close, which waits by now.
+                    stand_back_after(0, 0);
+                    switch_point();
+                    held.full.store(true, SeqCst);
+                    let from_ns = wz_host_sync::model::now_ns();
+                    held.goes_on.unpark();
+                    stand_back_after(0, ROOM_NS);
+                    switch_point();
+                    held.full.store(false, SeqCst);
+                    let link = port.0.lock().as_ref().map(|(link, _)| *link);
+                    if let Some(link) = link {
+                        let _ = transport.event(link, ProgramEvent::Writable);
+                    }
+                    (put.join(), closing.join() - from_ns)
+                });
+                sim.turns_to_rest();
+                let heard = scene.router.seen(|seen| seen.pushes) - before;
+                (told, heard, closed_ns)
+            })
+        });
+        assert_eq!(
+            heard,
+            usize::from(told == Told::Taken),
+            "a put told {told:?}, the close {closed_ns} ns behind it"
+        );
+    }
+}
+
 /// What a link of the program's transport queues here: a whole batch, and more than the calls send.
 const QUEUE: usize = 128 * 1024;
 
 /// `act` on the scene of a session over `over`, one of the program's links.
 pub(super) fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
+    beside_the_port(sim, over, |scene, _, _| act.on(sim, scene, over))
+}
+
+/// `act` on the scene of a session over `over`, with the program that carries its link and the
+/// transport it does so by.
+fn beside_the_port<T>(
+    sim: &Sim,
+    over: Over,
+    act: impl FnOnce(Scene<AppLinks<SeededEntropy>>, &Port, &TransportHold) -> T,
+) -> T {
     let config = of_one_link(sim);
-    let (router, kind) = if matches!(over, Over::ProgramDatagrams) {
+    let (router, kind) = if !matches!(over, Over::Program) {
         (sim.stand_in(CatchAll::Held), "udp")
     } else {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
@@ -129,8 +238,16 @@ pub(super) fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
         Calls(Arc::clone(&port)),
         Some(crate::calling_thread),
     );
-    let links =
-        SessionTransport::new(transport.clone(), &config.limits).driven_on(crate::calling_thread());
+    let links = SessionTransport::new(transport.clone(), &config.limits);
+    #[cfg(feature = "lease-beside-read")]
+    let driven = !matches!(over, Over::ProgramDatagramsSent);
+    #[cfg(not(feature = "lease-beside-read"))]
+    let driven = true;
+    let links = if driven {
+        links.driven_on(crate::calling_thread())
+    } else {
+        links
+    };
     let engine = sim.open_begun_over(app_links(links).waited_by_owner(), config);
     let hands_in = || port.hands_in(&transport);
     up(sim, &engine, hands_in);
@@ -144,7 +261,7 @@ pub(super) fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
         });
         assert!(rested, "CONTROL: the program's steps leave nothing to do");
     });
-    let out = act.on(sim, scene, over);
+    let out = act(scene, &port, &transport);
     transport.end_drive(crate::calling_thread());
     out
 }

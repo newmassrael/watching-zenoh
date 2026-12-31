@@ -2760,6 +2760,22 @@
 "wz-capi-coop:tests::close_told::calls::program:::acfc0fdd query" = ""
 "wz-capi-coop:tests::close_told::calls::program:::acfc0fdd queryable" = ""
 
+# What another thread than the program's drive thread sends, which the program's own call holds as the
+# close comes: only a build that reads beside its lease has the two threads (`lease-beside-read`).
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533" = "wz-capi-coop|hook|tests::close_told::calls::program::held::|"
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 app-transport" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 connectivity" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 declare" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 entity-change" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 interest-answer" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 lease-beside-read" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 listen" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 liveliness-get" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 model" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 query" = ""
+"wz-capi-coop:tests::close_told::calls::program::held:::07e71533 queryable" = ""
+
 # The walks that let the rows of a closed session go, two at once, which only a build whose tests
 # sit as the session's reader (`connectivity`) compiles. Scope `lane`.
 "wz-capi-coop:tests::close_told::walks:::2991febb" = "wz-capi-coop|lane|tests::close_told::walks::|"
