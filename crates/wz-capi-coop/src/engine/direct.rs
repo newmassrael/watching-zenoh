@@ -4614,16 +4614,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if !numbered && !group.notes.stands_beside(sender) {
             return false;
         }
-        #[cfg(feature = "liveliness")]
-        let again = group.notes.says_tokens_again(sender);
         let named = super::registry::name_entity(
             &mut core.app,
             &mut core.faces,
             at,
             declare,
             group.notes.is_met_last(sender),
-            #[cfg(feature = "liveliness")]
-            again,
         );
         if named.asks {
             group.notes.note_owed(sender);
@@ -4644,7 +4640,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The Declare of a token a member says by the id of another it held: it started again, and counts
     /// its ids anew. The one held is told gone now, unless another says its key, or, where `declare`
-    /// answers an ask, kept until the answer ends (`Self::let_go_unsaid`), as it may say that one
+    /// names the ask it answers, kept until the answer ends (`Self::let_go_unsaid`), as it may say that one
     /// too, by another id. Then `declare` is taken as any other (`Self::declare_token`), whose answer
     /// this is.
     #[cfg(all(feature = "group", feature = "liveliness"))]
@@ -4665,10 +4661,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             group.notes.note_owed(sender);
         }
         let named = declare.view().interest_id.as_option().copied();
-        let again =
-            (self.group.as_ref()).is_some_and(|group| group.notes.says_tokens_again(sender));
         let mut moved = false;
-        if again || wz_session_core::extbound::answers_current_interest(named) {
+        if wz_session_core::extbound::answers_current_interest(named) {
             if let Some(place) = core.0.faces.get_mut(self.records.face.at()) {
                 place.row.peer.tokens_mut().set_aside(id);
             }
