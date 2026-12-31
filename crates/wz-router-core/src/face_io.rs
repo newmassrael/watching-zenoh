@@ -122,11 +122,11 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         offer: Offer,
     ) -> Result<(), Unsent>;
 
-    /// [`Self::try_send_network_message_qos`] of a put of the node's own session, which its
+    /// [`Self::try_send_network_message_qos`] of a put or a query of the node's own session, which its
     /// publisher comes back with (`router_forward::local_publish`) and the router does
     /// not: a face whose publisher makes every such send itself, with no table held, sends none of
     /// it here and answers [`Unsent::NoRoom`].
-    fn try_send_own_put(
+    fn try_send_own(
         &self,
         msg: &NetworkMessage,
         reliable: bool,

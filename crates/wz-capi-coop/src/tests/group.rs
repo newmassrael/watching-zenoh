@@ -6765,6 +6765,11 @@ mod alive {
                     }
                 };
                 joins();
+                // Said as it declares it, which a subscriber that asks for no history hears.
+                let token = fx::declare_envelope_decl_token(fx::decl_token(4, 0, Some(SHARED)));
+                let token = encode_frame_with_declare(0, fx::stamped(token), true);
+                hand_in(&network, 1, MEMBER, &token);
+                next[0].set(1);
                 answers(asked()[0], true);
                 beats();
                 assert_eq!(
@@ -6817,15 +6822,15 @@ mod alive {
 
     /// A member let go of at its lease and met again is told by what it sent meanwhile, as the number
     /// its JOIN states says. One that sent nothing has its token told again with that JOIN, and is
-    /// asked for none. One that sent what this session did not hear, its token taken back while either
-    /// of the two was stopped, has nothing told again: it is asked to say its tokens again, and as it
-    /// answers no such ask, for those that stand, till it ended its answer, and what that holds is told,
-    /// the token it took back never. One of another life, which says its own, is asked for none. The one
-    /// it takes back right behind that JOIN is told gone again. The CONTROLs are the token told alive,
-    /// then gone. Turned red by a loss's tokens told again whatever the JOIN states
-    /// (`DirectSink::name_as_beside`), by ones told again only as the member answers
-    /// (`DirectSink::let_go_unsaid`), or by a member that sent something asked for no token
-    /// (`NodeDebt::asked_in_vain`). Run under each seed of `SEEDS`.
+    /// asked to say its tokens again, but not for those that stand. One that sent what this session did
+    /// not hear, its token taken back while either of the two was stopped, has nothing told again: it
+    /// is asked to say its tokens again, and as it answers no such ask, for those that stand, till it
+    /// ended its answer, and what that holds is told, the token it took back never. One of another
+    /// life, which says its own, is asked neither way. The one it takes back right behind that JOIN is
+    /// told gone again. The CONTROLs are the token told alive, then gone. Turned red by a loss's tokens
+    /// told again whatever the JOIN states (`DirectSink::name_as_beside`), by ones told again only as
+    /// the member answers (`DirectSink::let_go_unsaid`), or by a member that sent something asked for
+    /// no token (`NodeDebt::asked_in_vain`). Run under each seed of `SEEDS`.
     #[test]
     fn a_member_back_from_its_loss_has_its_tokens_told_by_what_it_sent_meanwhile() {
         use LivelinessSampleKind::{Delete, Put};
@@ -6910,7 +6915,8 @@ mod alive {
                 assert_eq!(asked.len() > 1, gaps, "{asked:?}, {case}");
                 assert_eq!(asked.is_empty(), !gaps, "{asked:?}, {case}");
                 let to_say_again = again_asks_of(&network, 1);
-                assert_eq!(to_say_again.is_empty(), !gaps, "{case}");
+                let goes_on = sent != Sent::AnotherLife;
+                assert_eq!(to_say_again.is_empty(), !goes_on, "{case}");
                 assert_eq!(taken(&heard), [], "till it answers, {case}");
                 let ask = *asks_of(&network, 1, true).last().expect("the ask");
                 let holds: &[_] = if gaps { &[(5, OF_TWO)] } else { &[] };
@@ -7187,16 +7193,19 @@ mod alive {
     }
 
     /// An answer that names a key by a number its member was not heard to say the key of is no whole
-    /// one: the member is asked again at its next JOIN, and its token is told once it is named by its
-    /// key. The CONTROL is an answer that names the key, after which nothing is asked. Turned red by
-    /// a Final read as the end of a whole answer though a key of it is unknown
-    /// (`GroupNotes::note_unread`). Run under each seed of `SEEDS`.
+    /// one: the member is asked again at its next JOIN, to say its tokens again ahead of the rest, and
+    /// its token is told once it is named by its key. One that reads that ask is asked but once, and
+    /// one that does not, as zenoh-pico, once more, for the tokens that stand. The CONTROL is an answer
+    /// that names the key, after which nothing is asked. Turned red by a Final read as the end of a
+    /// whole answer though a key of it is unknown (`GroupNotes::note_unread`). Run under each seed of
+    /// `SEEDS`.
     #[test]
     fn an_answer_that_names_a_key_by_an_unknown_number_is_asked_for_again() {
         use LivelinessSampleKind::Put;
         const MEMBER: u8 = 9;
         each_seed(|seed| {
-            for by_number in [false, true] {
+            for (by_number, reads) in [(false, false), (true, true), (true, false)] {
+                let case = format!("by a number {by_number}, reads {reads}");
                 let turns = Turns::new(seed);
                 let network = Arc::new(Network::default());
                 let session = turns
@@ -7223,7 +7232,24 @@ mod alive {
                     assert_eq!(taken(&heard), [], "nothing is told of a key unknown");
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, 2));
                     turns.until("the ask past the number", || asked().len() == 1);
-                    answer(&network, MEMBER, asked()[0], 2, &[(4, SHARED)])
+                    let again = again_asks_of(&network, 1);
+                    assert_eq!(again.len(), 1, "ahead of it, {case}");
+                    if reads {
+                        let token =
+                            fx::declare_envelope_decl_token(fx::decl_token(4, 0, Some(SHARED)));
+                        let token = encode_frame_with_declare(2, fx::stamped(token), true);
+                        hand_in(&network, 1, MEMBER, &token);
+                        let after = answer(&network, MEMBER, again[0], 3, &[]);
+                        answer(&network, MEMBER, asked()[0], after, &[])
+                    } else {
+                        let after = answer(&network, MEMBER, asked()[0], 2, &[]);
+                        turns.for_ms(BEAT_MS);
+                        assert_eq!(taken(&heard), [], "CONTROL: {case}");
+                        let states = u8::try_from(after).unwrap();
+                        hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, states));
+                        turns.until("the ask for the tokens", || asked().len() == 2);
+                        answer(&network, MEMBER, asked()[1], after, &[(4, SHARED)])
+                    }
                 } else {
                     answer(&network, MEMBER, ask, 0, &[(4, SHARED)])
                 };
@@ -7233,8 +7259,9 @@ mod alive {
                     turns.for_ms(BEAT_MS);
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, after));
                 }
-                assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "{by_number}");
-                assert_eq!(asked().len(), usize::from(by_number), "asked no more");
+                assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "{case}");
+                let asks = usize::from(by_number) + usize::from(by_number && !reads);
+                assert_eq!(asked().len(), asks, "asked no more, {case}");
                 SessionDrive::close(&*session);
             }
         });
@@ -7461,8 +7488,9 @@ mod alive {
 
     /// A token a member declares by its key alone, under the id `0`, is that member's as one it numbers
     /// is: another member's on the same key is another, each goes with its own member, and one said
-    /// again at another address of its node is the same token, which its node takes back there. The
-    /// CONTROL is both told alive. Turned red by a token held under no member
+    /// again at another address of its node is the same token, which its node takes back there. A build
+    /// without `sourced-tokens` holds one token by a `0`, as zenoh-pico does, and the first said by it
+    /// stands: another key by it is told of nothing and ends nothing. The CONTROL is each told alive. Turned red by a token held under no member
     /// (`MappingSpaces::sourced`), which stays as its member goes, or by one that stays at the address
     /// it was said at (`registry::name_entity`). Run under each seed of `SEEDS`.
     #[test]
@@ -7480,27 +7508,51 @@ mod alive {
             turns.for_ms(50);
             opens_anew(&network, MOVES, 0, &[(0, SHARED), (0, OF_TWO)]);
             turns.for_ms(50);
-            let both = [(Put, SHARED.to_owned()), (Put, OF_TWO.to_owned())];
-            assert_eq!(taken(&heard), both, "CONTROL");
+            let held = |keys: [&str; 2]| {
+                let held = if cfg!(feature = "sourced-tokens") {
+                    2
+                } else {
+                    1
+                };
+                keys[..held]
+                    .iter()
+                    .map(|key| (Put, key.to_string()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(taken(&heard), held([SHARED, OF_TWO]), "CONTROL");
             opens_anew(&network, LEAVES, 0, &[(0, SHARED), (0, OF_THREE)]);
             turns.for_ms(50);
-            let others = [(Put, SHARED.to_owned()), (Put, OF_THREE.to_owned())];
-            assert_eq!(taken(&heard), others, "the other's too");
+            assert_eq!(taken(&heard), held([SHARED, OF_THREE]), "the other's too");
             opens_anew(&network, MOVES, 1, &[(0, SHARED), (0, OF_TWO)]);
             turns.for_ms(50);
             assert_eq!(taken(&heard), [], "one node's, at whichever address");
             let from = moved_to(MOVES, 1);
-            let back = fx::declare(fx::undecl_token_naming(0, 0, OF_TWO));
+            let (taken_back, ends) = if cfg!(feature = "sourced-tokens") {
+                (
+                    OF_TWO,
+                    [(LEAVES, 0, Some(OF_THREE)), (MOVES, 1, Some(SHARED))],
+                )
+            } else {
+                (SHARED, [(LEAVES, 0, Some(SHARED)), (MOVES, 1, None)])
+            };
+            let back = fx::declare(fx::undecl_token_naming(0, 0, taken_back));
             let back = encode_frame_with_declare(2, fx::stamped(back), true);
             hand_in_from(&network, 1, &from, &back);
             turns.for_ms(50);
-            assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "taken back");
+            assert_eq!(
+                taken(&heard),
+                [(Delete, taken_back.to_owned())],
+                "taken back"
+            );
             let mut close = [0u8; 8];
             let len = encode_multicast_close_into_slice(&mut close).expect("a close");
-            for (member, nth, own) in [(LEAVES, 0, OF_THREE), (MOVES, 1, SHARED)] {
+            for (member, nth, own) in ends {
                 hand_in_from(&network, 1, &moved_to(member, nth), &close[..len]);
                 turns.for_ms(50);
-                let gone = [(Delete, own.to_owned())];
+                let gone: Vec<_> = own
+                    .map(|key| (Delete, key.to_owned()))
+                    .into_iter()
+                    .collect();
                 assert_eq!(taken(&heard), gone, "with member {member}");
             }
             SessionDrive::close(&*session);

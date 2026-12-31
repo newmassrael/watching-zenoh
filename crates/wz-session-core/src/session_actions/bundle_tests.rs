@@ -18570,6 +18570,42 @@ mod room_ask {
         assert_eq!(sent[0][1], 0, "on the number the refused put did not take");
     }
 
+    /// A put whose frame its link let go for want of room, having said it had some, as a datagram
+    /// link over a host's socket does, is no message sent: a session that tries is refused it as
+    /// `NoRoom` and sends it again, on the number no frame left with, and one that waits drops it as
+    /// one no room was found for, with nothing closed. Turned red by a number the frame let go keeps,
+    /// which the peer would read as a message it missed; by a frame let go read as lost to
+    /// its link (`RouteGroup::gives_up` answering a unicast route `false`), whose put is answered as
+    /// one that left.
+    #[cfg(wz_unicast_lets_go)]
+    #[test]
+    fn a_put_its_link_let_go_for_room_is_refused_and_leaves_once_there_is_some() {
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        link.untaken.store(true, Ordering::SeqCst);
+        assert_eq!(put(&actions, 8), Some(Err(SendWireError::NoRoom)));
+        assert!(actions.take_room_refused(), "its owner's to send again");
+        assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
+        assert!(actions.session_send_available(), "the link takes sends");
+        link.untaken.store(false, Ordering::SeqCst);
+        assert_eq!(put(&actions, 8), Some(Ok(())));
+        let sent = link.sent();
+        assert_eq!(sent.len(), 1, "left once");
+        // The second byte of a frame is its SN while it is below 128.
+        assert_eq!(sent[0][1], 0, "on the number the frame let go did not take");
+
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        link.untaken.store(true, Ordering::SeqCst);
+        assert_eq!(put(&actions, 8), Some(Ok(())), "a drop");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(actions.stats_report().tx.n_dropped, 1, "counted as one");
+        assert!(!actions.congestion_close_ordered(), "and nothing closed");
+        assert!(actions.session_send_available());
+        assert!(link.sent().is_empty());
+    }
+
     /// On a session whose owner spent the put's wait, a put its link has no room for asks with no
     /// wait and is the congestion drop a put that waited is: answered `Ok`, nothing left. The
     /// CONTROL is the same put on a session that waits, which asks with its whole wait and ends

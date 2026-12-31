@@ -4015,6 +4015,23 @@
 "wz-capi-coop:tests::held_puts:::44be52f9 std" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 threads" = ""
 
+# A run's put of a buffer of shared memory (`transport-shm`), handed to a subscriber of the session
+# that puts in its callback.
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e" = "wz-capi-coop|hook|tests::held_puts::a_put_of_an_own_subscriber|"
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e -default" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e key-matching-listener" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e listen" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e local-queryable" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e local-subscriber" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e push" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e query" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e queryable" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e reader-never-waits" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e replay-cache" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e std" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e threads" = ""
+"wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:6c1f0a2e transport-shm" = ""
+
 # A put beside a reader that holds answers, whose thread is the model's.
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb" = "wz-capi-coop|hook|tests::held_puts::answers::a_put_beside_the_reader|"
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb -default" = ""
@@ -4028,6 +4045,12 @@
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb replay-cache" = ""
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb std" = ""
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb threads" = ""
+
+# What a node puts for its link, and a run for each link that had no room, where a router sends the
+# session's puts (`router`), from the open and from a peer's first client.
+"wz-capi-coop:tests::held_puts::links::node:::13c16bd8" = "wz-capi-coop|hook|tests::held_puts::links::node::|"
+"wz-capi-coop:tests::held_puts::links::node:::13c16bd8 replay-cache" = ""
+"wz-capi-coop:tests::held_puts::links::node:::13c16bd8 router" = ""
 
 # Those held for the answer to the session's own get (`local-queryable`), over while its thread keeps
 # the hold of every link's transmit (`transmit-hold`).
@@ -5640,9 +5663,10 @@
 # session's own queryables), its tokens and liveliness, its matching and its faces, a put
 # addressed to one node (`publish-target`), and a node under a namespace (`routing-namespace`).
 # With `query` and `queryable` the routing session's gets and queryables go through the router
-# (`tests::router_role::routed_queries::`), and with `pubsub-ts-stack` the router records its
-# routing on the stack of what it routes.
+# (`tests::router_role::routed_queries::`), with `advanced` the get a column owns among them, and
+# with `pubsub-ts-stack` the router records its routing on the stack of what it routes.
 "wz-capi-coop:tests::router_role:::240be29a" = "wz-capi-coop|hook|tests::router_role::|"
+"wz-capi-coop:tests::router_role:::240be29a advanced" = ""
 "wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
 "wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
 "wz-capi-coop:tests::router_role:::240be29a liveliness" = ""
@@ -5685,10 +5709,12 @@
 "wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 query" = ""
 "wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 router" = ""
 
-# A routing session's get refuses a report of its links by name (`link-report` with `router`).
-"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links|"
+# A routing session's get names each face its router asked in the report of its links
+# (`link-report` with `router`).
+"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::routed_queries::the_routing_sessions_gets_report_names_each_face_its_router_asked|"
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 link-report" = ""
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 query" = ""
+"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 queryable" = ""
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 router" = ""
 
 # A peer's Interest kept under the session's `interest-answer` policy is answered by the router
@@ -10557,6 +10583,7 @@
 "wz-router-core:*:b9786d2c codec-close" = ""
 "wz-router-core:*:b9786d2c codec-response-final" = ""
 "wz-router-core:*:b9786d2c interceptor-rules" = ""
+"wz-router-core:*:b9786d2c own-put-faces" = ""
 "wz-router-core:*:b9786d2c pubsub-delete" = ""
 "wz-router-core:*:b9786d2c pubsub-put" = ""
 "wz-router-core:*:b9786d2c pubsub-timestamp" = ""

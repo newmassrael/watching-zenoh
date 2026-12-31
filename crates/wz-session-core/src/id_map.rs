@@ -1465,6 +1465,12 @@ pub struct PeerDeclaration<P: Storage = Profile> {
     pub said: crate::declare::remote::RowSaid,
 }
 
+#[cfg(feature = "peer-row-pools")]
+impl PeerDeclaration<crate::bounded::Lent> {
+    /// Where the key lies in the row.
+    pub(crate) const KEY_AT: usize = core::mem::offset_of!(Self, keyexpr);
+}
+
 /// The subscribers, the queryables or the tokens the peer declared: `id -> (keyexpr,
 /// complete)`, at most [`crate::caps::MAX_REMOTE_DECLS`] where the policy enforces a capacity.
 pub type PeerDeclarations<P = Profile> = <P as Storage>::DeclIds<PeerDeclaration<P>>;
