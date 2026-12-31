@@ -2924,6 +2924,13 @@ const ANSWERS: u16 = 1 << 15;
 /// [`RowSaid::LET_GO`] yet.
 const LAST_GIVEN: crate::wire_id::EntityId = (1 << 30) - 2;
 
+/// A session that starts to count at the last place it may, counts as far again before a row keeps less
+/// than its id.
+const _: () = assert!(
+    LAST_GIVEN / 2 >= crate::wire_id::RequestNames::LAST_START,
+    "a token's row keeps the ids a session hands out"
+);
+
 impl RowSaid {
     /// Of a subscriber or a queryable.
     pub fn entity(complete: bool, met: Met) -> Self {
