@@ -140,7 +140,7 @@ unsafe impl Holds for Doors {
     type Call = SourceFn;
     type Name = ();
 
-    fn place(&mut self, (): ()) -> Option<&mut Place<SourceCall>> {
+    fn place(&mut self, (): ()) -> Option<&mut Place<SourceFn>> {
         Some(&mut self.source)
     }
 }

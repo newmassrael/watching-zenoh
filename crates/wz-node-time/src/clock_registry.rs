@@ -113,7 +113,7 @@ wz_session_core::thin_fn! {
 
 struct Entry {
     id: SourceId,
-    source: Place<ClockCall>,
+    source: Place<ReadFn>,
 }
 
 /// One place of a registry: what a registry is lent to hold its sources in ([`ClockRegistry::lend`]).
@@ -218,7 +218,7 @@ unsafe impl Holds for Table<'_> {
     type Call = ReadFn;
     type Name = SourceId;
 
-    fn place(&mut self, id: SourceId) -> Option<&mut Place<ClockCall>> {
+    fn place(&mut self, id: SourceId) -> Option<&mut Place<ReadFn>> {
         self.registered_mut()
             .iter_mut()
             .find(|entry| entry.id == id)
