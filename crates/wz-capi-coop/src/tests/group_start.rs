@@ -606,8 +606,9 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
 /// they bore go with the number of the members: which are lost is drawn, so the seeds are held to it
 /// by their mean ([`hold_on_the_mean`]) and one alone to twice the asks. The CONTROL is the members'
 /// own values. Turned red by a member that takes no other's ask as its own
-/// (`MulticastDispatcher::takes_anothers`), or by an answer to each ask (`GroupNotes::keep_asked`).
-/// Run under each seed of `SEEDS`.
+/// (`MulticastDispatcher::takes_anothers`), by an answer to each ask (`GroupNotes::keep_asked`), or by
+/// an asker that answers ahead of its last ask (`Groups::ask_returned`), which the others read as
+/// one that lost its end. Run under each seed of `SEEDS`.
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 #[test]
 fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
@@ -2754,11 +2755,10 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
 }
 
 /// A token whose one datagram the group loses is told at its member's next JOIN, which states a
-/// number past it, and once: the member says its tokens again to an ask that no other node reads as one
-/// for those that stand. It is so right after the two opened and once they stood, whether or not the
+/// number past it, and once, by one ask for the tokens that stand (`docs/group-token-knowledge.md`, row
+/// 1 and rule 3). It is so right after the two opened and once they stood, whether or not the
 /// subscriber asked for history, and at a JOIN each second and at zenoh-pico's interval alike. The
-/// CONTROLs are nothing told before that JOIN, and no ask made for the tokens that stand but the
-/// subscriber's own. Turned red by a JOIN's number read past (`MulticastDispatcher::meet_join_seated`),
+/// CONTROL is nothing told before that JOIN. Turned red by a JOIN's number read past (`MulticastDispatcher::meet_join_seated`),
 /// by an ask ahead of which none for the tokens goes (`NodeDebt::may_have_said`), or by one lost before
 /// the member answered read as one that stood before the session joined (`NodeDebt::lost`). Run under
 /// each seed of `SEEDS`.
@@ -2791,7 +2791,7 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
             assert_eq!(*heard.lock().unwrap(), [LOST], "{case}");
             turns.for_ms(8 * join_ms);
             assert_eq!(*heard.lock().unwrap(), [LOST], "once, {case}");
-            assert_eq!(standing_tokens_asks(&network), asks, "CONTROL: {case}");
+            assert_eq!(standing_tokens_asks(&network), asks + 1, "{case}");
             for session in &members {
                 SessionDrive::close(&**session);
             }

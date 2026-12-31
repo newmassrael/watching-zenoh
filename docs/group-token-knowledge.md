@@ -57,6 +57,9 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
 7. **An answer is known to be whole** where it is one to rule 5, or where the member said a token in
    answer to rule 3 in the life it is in. A node that names its keys by a list ends its answer to rule 3
    with no token though it holds some, in the same bytes as one that holds none.
-8. **What a member may have taken back unheard stands** until it says so, its answer is whole, or its
+8. **A number said again shows another life.** A JOIN that states what the one before it did is the first
+   word of a life begun again, or came late. The frame behind it says which: a node says no number twice
+   in one life. Until one comes the member is held to go on, and nothing of row 11 ends.
+9. **What a member may have taken back unheard stands** until it says so, its answer is whole, or its
    life ends. No rule keeps both every token that stands and none that was taken back, for a member
    that never answers whole.

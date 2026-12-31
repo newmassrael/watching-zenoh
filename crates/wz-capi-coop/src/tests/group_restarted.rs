@@ -317,22 +317,20 @@ fn judges_one(wrong: &mut Vec<String>, gone_ms: u64, run: Run) {
     };
     let (gone, there) = (of(Delete, OLD), of(Put, NEW));
     // A life begun again at its address whose JOIN states what the last one of the life before did is
-    // told from a JOIN come late by its answer for its tokens alone, however long that takes: the old
-    // one of a node that gives none stands on till its id says another.
+    // told from a JOIN come late by the number of the first it says, a token or an answer, which was heard
+    // of the node before: the old one of a node that says nothing stands on.
     let doubted = run.new_at == OLD_AT
         && run.stated == 0
         && run.id != Some(1)
         && run.past_ms <= run.lease_ms + STEPLESS_MS;
-    // It shows that by its answer to either ask: to the one for the tokens said again by its end, to the
-    // one for those that stand by a token of it.
-    let answers = run.asked != Asked::Silent && (run.reads || run.id.is_some());
+    let shows = run.id.is_some() || run.asked != Asked::Silent;
     let gone_ms = if doubted {
         run.past_ms + run.lease_ms
     } else {
         gone_ms
     };
-    let right = if doubted && !answers {
-        told.len() == usize::from(run.id.is_some()) && there.is_some() == run.id.is_some()
+    let right = if doubted && !shows {
+        told.is_empty()
     } else {
         told.len() == 1 + usize::from(run.id.is_some())
             && gone.is_some_and(|at| at <= gone_ms)
@@ -353,8 +351,10 @@ const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
 /// a token or none, and whichever of the JOIN, that end and the new token the session reads in one
 /// step, and in which order: the clock its steps read is the test's, so each order is one run. The
 /// old one is told gone by the end of its lease, and ahead of the new one of its id: the one of a life no
-/// JOIN tells from the next by the node's answer for its tokens, where it gives one. Turned red by a token of the address that ended held at the new one
-/// (`MulticastDispatcher::moved_to`), by a life
+/// JOIN tells from the next as the first the node says does
+/// (`docs/group-token-knowledge.md`, rows 3 and 11). Turned red by a token of the address that ended held at the new one
+/// (`MulticastDispatcher::moved_to`), by a number said again that shows nothing
+/// (`MulticastDispatcher::note_number_again`), by a life
 /// begun again where the old one was asked of at a JOIN alone (`DirectSink::hear_anew`), or by the
 /// old one's id said on another key read as the old one said again (`registry::name_entity`).
 #[test]
@@ -755,9 +755,12 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
     const BEAT_MS: u64 = LEASE_MS / 8;
     const ASKER: u8 = 12;
     const HELD: [(u64, &str); 2] = [(1, OLD), (2, NEW)];
+    /// The number the asker names every key by.
+    const EVERY: wz_session_core::wire_id::ExprId = 7;
     let ask = u64::from(group_ask_id(&params(ASKER).zid, 6));
     let mut wrong = Vec::new();
-    // Whether another's ask is for all that is owed: of the tokens by the one ahead of it.
+    // Whether another's ask is for all that is owed: of the tokens by the two ahead of it
+    // (`docs/group-token-knowledge.md`, rules 3 and 5).
     for (kind, of_all) in [
         (Kind::Token, true),
         (Kind::Token, false),
@@ -831,14 +834,22 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
 
                 let mut asks = Vec::new();
                 if kind == Kind::Token && of_all {
-                    asks.push((ask - 1, InterestKinds::TOKENS, false));
+                    asks.push((ask - 2, InterestKinds::TOKENS, true, Some((EVERY, None))));
+                    asks.push((ask - 1, InterestKinds::TOKENS, false, None));
                 }
                 let all = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
-                asks.push((ask, all, true));
+                asks.push((ask, all, true, None));
                 let hears_asks = |world: &Hears, next: &mut u64| {
-                    for &(id, kinds, stands) in &asks {
+                    if asks.iter().any(|(.., key)| key.is_some()) {
+                        let every = fx::decl_kexpr(EVERY.into(), "**");
+                        let named = fx::stamped(fx::declare_envelope_decl_kexpr(every));
                         asker(world, next, &|sn| {
-                            let asked = build_interest_exact(id, kinds, stands, !stands, None);
+                            encode_frame_with_declare(sn, named.clone(), true)
+                        });
+                    }
+                    for &(id, kinds, stands, key) in &asks {
+                        asker(world, next, &|sn| {
+                            let asked = build_interest_exact(id, kinds, stands, !stands, key);
                             encode_frame_with_interest(sn, asked.expect("an Interest"), true)
                         });
                     }
