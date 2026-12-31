@@ -1543,6 +1543,8 @@ impl DatagramSocket for PosixUdpSocket {
         }
     }
 
+    // A send never waits in the kernel, which bounds no send of a socket that blocks: one that
+    // finds no room is told so (`EAGAIN`), and its link waits for that as long as its sender may.
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
         let dest = RawAddr::of(to);
         let send = || {
@@ -1552,7 +1554,7 @@ impl DatagramSocket for PosixUdpSocket {
                     self.fd,
                     bytes.as_ptr().cast(),
                     bytes.len(),
-                    0,
+                    libc::MSG_DONTWAIT,
                     dest.as_ptr(),
                     dest.size(),
                 )
@@ -1618,17 +1620,11 @@ impl DatagramSocket for PosixUdpSocket {
         crate::hold_for(timeout_us)
     }
 
-    #[cfg(any(
-        feature = "host-multicast",
-        feature = "multicast-send-hold",
-        feature = "room-promises"
-    ))]
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         crate::measured(|| poll_writable(self.fd, timeout_us))
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        #[cfg(feature = "multicast-send-hold")]
         fn send_wait(&self) -> Option<WaitOn> {
             wait_on(self.fd)
         }

@@ -18,6 +18,10 @@
 //!   the router, and the router is set. A put, a get or a declaration is decided under that lock,
 //!   so each is the session's whole or the router's whole.
 //!
+//! What stands for a link of the session (`answered`) stands on through this, as the link does: which
+//! faces a put of the session's goes to is asked of the one rule whoever sends it
+//! (`Session::goes_to`).
+//!
 //! The link that has the session become a node is not read until then
 //! ([`Session::hold_first_south`]): what its peer sends is for the router to forward.
 
@@ -89,7 +93,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Make the session a node where a link of it reaches a remote south of it still: owed the
     /// session's own entry by `Self::hold_first_south`, called in the reader's seat with nothing
     /// of the session held. A face another read steps is asked for again a while later, as that
-    /// read may be in a callback of the program's.
+    /// read may be in a callback of the program's, and so is a session that keeps records behind
+    /// Requests (`Self::want_room`).
     pub(in crate::engine) fn become_node(&self) {
         let made = self.with_faces_lent(false, |faces| {
             let stands = {
@@ -103,6 +108,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 stands
             };
+            // What the links brought before the router reads them is the session's to take, and what it
+            // declares the router's to be handed with the rest: a line that keeps any hands it first.
+            #[cfg(wz_owes_answers)]
+            let stands = stands && !self.want_room();
             stands.then(|| self.make_node(faces)).flatten()
         });
         match made {
@@ -337,15 +346,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(became) = became {
             self.tell_matching(became.matching);
             self.end_gets(became.gets);
-            // What stands for a link is told that the session's puts pass none over any more
-            // (`Session::after_answer_link`).
-            #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
-            {
-                crate::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-                if self.answered.asks() {
-                    self.run_answered(None);
-                }
-            }
         }
     }
 }

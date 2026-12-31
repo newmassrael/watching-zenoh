@@ -55,8 +55,8 @@ pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
     /// told of it: nothing in a build that writes no log.
     pub dropped: DroppedLog,
     /// Where the face stands in asking its peer again for what a link that loses frames may have lost
-    /// of its declarations: nothing in a build that reacts to no loss.
-    pub reask: [Reask; crate::sn::GAPS_ARE_REACTED_TO as usize],
+    /// of its declarations: nothing in a build that asks for none of it.
+    pub reask: [Reask; crate::sn::LOST_DECLARATIONS_ARE_ASKED as usize],
 }
 
 impl<P: Storage, R: Default> FaceRow<P, R> {
