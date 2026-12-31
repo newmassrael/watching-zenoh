@@ -221,7 +221,8 @@ fn the_first_join_waits_for_the_close_which_goes_once() {
 
 /// What the Close does to the members that hear it: one that knew no node at the address is told
 /// nothing by it, and one that did is told the token of the life before gone and that of the new one
-/// there, and so it is where the Close is heard behind the first JOIN. Turned red by a Close read as the
+/// there. Where the Close is heard behind the first JOIN, that token stands, as the new life says it
+/// too. Turned red by a Close read as the
 /// end of a member never met, or by one that ends the life the JOIN ahead of it began
 /// (`MulticastDispatcher::begins_at`).
 #[test]
@@ -275,7 +276,9 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
             says(&node);
             turns.for_ms(12_000);
             let heard = told.lock().unwrap().clone();
-            let right: &[bool] = if starts_again {
+            // Behind the JOIN of the new life, what the one before held is told gone by the answer that
+            // leaves it out alone.
+            let right: &[bool] = if starts_again && !late {
                 &[true, false, true]
             } else {
                 &[true]
