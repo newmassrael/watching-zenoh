@@ -454,6 +454,11 @@ pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink, P: ?Size
     #[inline(always)]
     fn no_link(&mut self, _at: usize) {}
 
+    /// The publish is dropped on the face at place `at`, behind another send there. Nothing by
+    /// default: its sender is told by what the walk answers.
+    #[inline(always)]
+    fn dropped_at(&mut self, _at: usize) {}
+
     /// The publish is judged on all of its faces together, and dropped on one of them was dropped on
     /// every one. Nothing by default: its sender is told by what the walk answers.
     #[inline(always)]
@@ -1360,8 +1365,6 @@ fn answer_awaited<
     tx: &super::group::GroupTx<SinkOf<L>, C>,
     reads: bool,
 ) {
-    #[cfg(not(feature = "interest-answer"))]
-    let _ = reads;
     let awaited = notes.take_awaited(tx);
     if awaited & super::group::AWAITS_OWN_ASK != 0 {
         session.ask_returned(notes.at(), tx);
@@ -3719,7 +3722,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             if let Some((heard, asked)) = heard.zip(again) {
                 heard.set(asked.interest_id);
             }
-            last != 0 && asked.is_some_and(|asked| asked.interest_id == last + 1)
+            last != 0 && asked.is_some_and(|asked| asked.interest_id == last.wrapping_add(1))
         };
         #[cfg(all(feature = "interest-answer", not(feature = "liveliness")))]
         let again = false;
@@ -3789,7 +3792,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             );
             #[cfg(wz_read_leaves)]
             if !_lent {
-                drop(turn);
                 self.leave_answer(record, ahead);
                 return false;
             }
@@ -3818,7 +3820,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             );
             #[cfg(wz_read_leaves)]
             if !_lent {
-                drop(turn);
                 self.leave_answer(record, joins);
             }
             return false;
@@ -3844,7 +3845,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         );
         #[cfg(wz_read_leaves)]
         if !_lent {
-            drop(turn);
             self.leave_answer(record, joins);
         }
         false
@@ -28872,6 +28872,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_behind_waiters)]
         if self.dropped_behind(&mut walk.behind, at) {
+            leg.dropped_at(at);
             return None;
         }
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
@@ -28887,6 +28888,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Err(told) => {
                 let dropped = self.dropped_on_face(at, told);
+                leg.dropped_at(at);
                 if walk.whole {
                     leg.dropped_as_one();
                     return Some(dropped);

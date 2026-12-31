@@ -160,6 +160,7 @@ struct Took {
 /// [`heard_of`], and what it took.
 unsafe fn heard_in(of: Late) -> (Came, Took) {
     let world = World::moving(STEP_MS);
+    told_of_drops_next_open(&world);
     let listening = world.listening();
     let (serving, asking) = if of.dials {
         (world.dialling(), Some(listening))

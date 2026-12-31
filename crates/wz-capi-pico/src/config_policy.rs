@@ -90,7 +90,7 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "config-document")]
 use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT};
 use wz_session_core::policy::SessionPolicy;
-#[cfg(all(test, feature = "config-policy"))]
+#[cfg(any(all(test, feature = "config-policy"), feature = "open-table-tool"))]
 use wz_session_core::policy::POLICIES;
 #[cfg(feature = "config-policy")]
 use wz_session_core::policy::PROFILE_COUNT;

@@ -1982,12 +1982,6 @@ pub struct TransportRows {
     /// The receive pool's cells, its buffers' row and its heads' row one span.
     #[cfg(wz_links_lent)]
     rx_at: At,
-    /// Those of its cells past the first, which lie past the rings ([`ArenaPlan::lay_link_buffers`]).
-    #[cfg(all(feature = "host-pages", wz_links_lent))]
-    rx_rest_at: At,
-    /// The transmit rings.
-    #[cfg(wz_links_lent)]
-    tx_at: At,
     /// The drivers' cells ([`ArenaPlan::holding_cells`]).
     cells_at: At,
     /// The groups' receive buffers.
@@ -2072,10 +2066,6 @@ impl TransportRows {
         texts_at: At::START,
         #[cfg(wz_links_lent)]
         rx_at: At::START,
-        #[cfg(all(feature = "host-pages", wz_links_lent))]
-        rx_rest_at: At::START,
-        #[cfg(wz_links_lent)]
-        tx_at: At::START,
         cells_at: At::START,
         #[cfg(feature = "group")]
         group_rx_at: At::START,
@@ -2201,11 +2191,36 @@ impl TransportRows {
         self.slot_bytes.get().saturating_mul(LINK_TX_SLOTS)
     }
 
+    /// Where the transmit rings lie: past the pool's cells, or in a plan that places what a first
+    /// link writes in a page ([`ROWS_BESIDE`]) past the first of them alone, so nothing but it lies
+    /// between the peers' pools and the first ring, however many buffers the session's links share.
+    #[cfg(wz_links_lent)]
+    const fn tx_at(&self) -> At {
+        let pool = self.rx_buffers.get();
+        let ahead = if ROWS_BESIDE { least(pool, 1) } else { pool };
+        let cell = match CountedByteCells::<core::cell::Cell<bool>>::stride_for(self.rx_bytes()) {
+            Some(cell) => cell,
+            None => usize::MAX,
+        };
+        self.rx_at.past(ahead.saturating_mul(cell))
+    }
+
+    /// Where the pool's cells past the first lie, in a plan that lays them past the rings
+    /// ([`Self::tx_at`]).
+    #[cfg(all(feature = "host-pages", wz_links_lent))]
+    const fn rx_rest_at(&self) -> At {
+        let links = self.links.get();
+        let rings = links
+            .saturating_mul(self.ring_bytes())
+            .saturating_add(LentByteCells::links_bytes(links));
+        self.tx_at().past(rings)
+    }
+
     /// The bytes from the first receive buffer's cell to the first link's first transmit slot, past
     /// the heads of the rings.
     #[cfg(all(feature = "host-pages", wz_links_lent))]
     const fn first_slot(&self) -> usize {
-        self.tx_at
+        self.tx_at()
             .offset()
             .saturating_sub(self.rx_at.offset())
             .saturating_add(LentByteCells::links_bytes(self.links.get()))
@@ -2319,7 +2334,7 @@ impl TransportRows {
             cells: self.cell_count(),
             cell_bytes: self.cell_bytes.get(),
             rx_at: self.rx_at,
-            tx_at: TableRecord::Transmit.of(self.tx_at),
+            tx_at: TableRecord::Transmit.of(self.tx_at()),
             cells_at: TableRecord::Cells.of(self.cells_at),
         }
     }
@@ -2329,7 +2344,7 @@ impl TransportRows {
     pub(crate) fn links_from(&self, laid: &Laid) -> LinkSource {
         #[cfg(feature = "host-pages")]
         {
-            self.link_rows().laid_apart(laid, self.rx_rest_at)
+            self.link_rows().laid_apart(laid, self.rx_rest_at())
         }
         #[cfg(not(feature = "host-pages"))]
         {
@@ -3174,7 +3189,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         let late = LINKS_SHARE_POOLS && POOLS_MEET_LINKS && rows.rx_buffers > RX_KEPT;
         let stride = CountedByteCells::<core::cell::Cell<bool>>::stride_for(rows.rx_len)?;
         late.then(|| {
-            let rest = self.transport.rx_rest_at;
+            let rest = self.transport.rx_rest_at();
             debug_assert!(
                 rest.is_body(),
                 "no receive buffer lies among the rows the open writes"
@@ -3222,7 +3237,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
 
     /// The bytes the plan laid out from `at` on in its section: the rows laid out there since that
     /// row, itself among them, which a lender that lends several spans of them is given whole.
-    #[cfg(any(wz_face_spans, all(feature = "host-pages", wz_links_lent)))]
+    #[cfg(wz_face_spans)]
     const fn laid_since(&self, at: At) -> usize {
         let sum = if at.is_body() { self.body } else { self.head };
         match sum {
@@ -4358,24 +4373,12 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.put(ArenaPart::LinkReceiveHeads, pool, CELL_HEAD);
         // A ring for each link, which bounds the links that open: a link the table has none
         // left for is not opened. Each holds the batches its ring is built for.
-        self.laid.transport.tx_at = self.put_table(
+        // Where among the pool's cells they lie, `TransportRows::tx_at` says.
+        self.put_table(
             ArenaPart::LinkTransmitSlots,
             links,
             self.laid.transport.ring_bytes(),
         );
-        // The first receive buffer lies ahead of the rings and the others past them, so nothing but
-        // it lies between the pools and the first ring, however many the session's links share.
-        #[cfg(feature = "host-pages")]
-        {
-            let first = if pool == 0 {
-                0
-            } else {
-                buffer.saturating_add(CELL_HEAD)
-            };
-            let rings = self.laid.laid_since(self.laid.transport.tx_at);
-            self.laid.transport.tx_at = self.laid.transport.rx_at.past(first);
-            self.laid.transport.rx_rest_at = self.laid.transport.tx_at.past(rings);
-        }
     }
 
     /// Leave a page's places, less one span, ahead of the rows laid next, to move them within
@@ -4409,8 +4412,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let rows = &mut self.laid.transport;
             let back = rows.back(body_at.saturating_add(rows.rx_at.offset()));
             rows.rx_at = rows.rx_at.ahead(back);
-            rows.tx_at = rows.tx_at.ahead(back);
-            rows.rx_rest_at = rows.rx_rest_at.ahead(back);
             #[cfg(wz_face_spans)]
             if POOLS_MEET_LINKS {
                 let (pools, bytes) = self.laid.session.pools_at;
@@ -7929,9 +7930,12 @@ mod tests {
             plan.transport.rx_buffers = Count(1);
             plan.transport.link_bytes = Count(16);
             plan.transport.slot_bytes = Count(8);
-            plan.transport.rx_at = plan.put(ArenaPart::LinkReceiveBuffers, 1, 16);
+            let rx_bytes = plan.transport.rx_bytes();
+            plan.transport.rx_at = plan.put(ArenaPart::LinkReceiveBuffers, 1, rx_bytes);
             plan.put(ArenaPart::LinkReceiveHeads, 1, CELL_HEAD);
-            plan.transport.tx_at = plan.put_table(ArenaPart::LinkTransmitSlots, 3, 8);
+            let rings =
+                plan.put_table(ArenaPart::LinkTransmitSlots, 3, plan.transport.ring_bytes());
+            assert_eq!(plan.transport.tx_at(), rings, "right past the one buffer");
             plan
         };
         let mut plan = links();
@@ -8261,7 +8265,7 @@ mod tests {
             assert_eq!(laid.settled(), Ok(()));
             let rows = |plan: &ArenaPlan| {
                 let links = &plan.transport;
-                [links.rx_at, links.tx_at, links.rx_rest_at].map(At::offset)
+                [links.rx_at, links.tx_at(), links.rx_rest_at()].map(At::offset)
             };
             let before = rows(&laid);
             if laid.transport.rx_buffers.get() > 0 {
@@ -8339,7 +8343,7 @@ mod tests {
         let rings =
             LentByteCells::links_bytes(links.links.get()) + links.links.get() * links.ring_bytes();
         assert!(
-            links.rx_rest_at.offset() >= links.tx_at.offset() + rings,
+            links.rx_rest_at().offset() >= links.tx_at().offset() + rings,
             "the others past the rings"
         );
     }
@@ -8454,7 +8458,7 @@ mod tests {
                     CountedByteCells::<core::cell::Cell<bool>>::stride_for(rx_bytes)
                         .map(|cell| transport.rx_at.past(cell))
                 });
-                assert_eq!(past_the_cells, Some(transport.tx_at));
+                assert_eq!(past_the_cells, Some(transport.tx_at()));
                 assert_ne!(
                     TableRecord::Transmit.at(),
                     TableRecord::Cells.at(),
