@@ -1947,9 +1947,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Keep the Final of the Request this sink's read refused for want of a row, which it left in
-    /// `ReadRecords::refused`, among the Finals the rows owe where they have a place for it (`FinalHolds::keep_end`), and elsewhere in the mark
-    /// of its face (`owed::OwedAnswers::keep_refused`), with no wait: sent with what else
-    /// the reader owes the face's link (`Session::send_answers_owed`), and the link's read stopped
+    /// `ReadRecords::refused`, among the Finals the rows owe where they have a
+    /// place for it (`FinalHolds::keep_end`), and elsewhere in the mark of its face
+    /// (`owed::OwedAnswers::keep_refused`), with no wait: sent with what else the reader owes the
+    /// face's link (`Session::send_answers_owed`), and the link's read stopped
     /// while its mark keeps one (`Session::reads_stop_for_room`). A group's is kept in the group's row,
     /// among the ends it owes (`GroupNotes::owes_end`), and its read goes on.
     // Out of line, and asked where one was refused: the Final lies in this frame, under none of the
@@ -3628,7 +3629,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 // A refused Request's Final is kept in its face's mark now the session's lock is let
                 // go of, before what the reader owes is sent.
                 #[cfg(wz_owes_answers)]
-                if self.records.refused.get().is_some() {
+                let refused = self.records.refused.get().is_some();
+                #[cfg(wz_owes_answers)]
+                if refused {
                     self.keep_refused();
                 }
                 // The Final the Request owes, left in its row under the session's lock, leaves
@@ -3643,14 +3646,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     self.engine.send_answers_owed();
                     // Counted once what the refusal left is sent or kept, as a test reads it.
                     #[cfg(test)]
-                    if refused.is_some() {
+                    if refused {
                         self.engine
                             .takes
                             .refusals_answered
                             .fetch_add(1, Ordering::Relaxed);
                     }
-                    #[cfg(not(test))]
-                    let _ = refused;
                 }
                 false
             }
