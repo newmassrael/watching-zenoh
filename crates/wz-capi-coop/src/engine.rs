@@ -286,7 +286,7 @@ use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlo
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 #[cfg(feature = "call-cause")]
 use wz_session_core::link_restriction::{LinkSlot, SlotKind};
-#[cfg(any(feature = "push", feature = "declare", feature = "key-wire-forms"))]
+#[cfg(any(feature = "push", feature = "declare"))]
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
@@ -12272,7 +12272,7 @@ fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
 
 /// `key` as the link of `actions` names it: the link's key-wire form decides, and the declared
 /// form keeps `key` as the session names it (`key-wire-forms`).
-#[cfg(feature = "key-wire-forms")]
+#[cfg(all(feature = "key-wire-forms", any(feature = "push", feature = "declare")))]
 #[inline(never)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -22283,8 +22283,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// link was closed by nobody, and a call in it is one its link lost.
     #[cfg(any(
         wz_puts_let_go,
-        all(wz_dial_alone, not(wz_one_link)),
-        all(feature = "push", feature = "group", any(wz_face_places, wz_send_lock))
+        all(
+            feature = "push",
+            any(
+                all(wz_dial_alone, not(wz_one_link)),
+                all(feature = "group", any(wz_face_places, wz_send_lock))
+            )
+        )
     ))]
     pub(crate) fn closed_meanwhile(&self) -> bool {
         self.is_closing() && self.shut() == Some(Shut::Closed)

@@ -5637,6 +5637,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let face = self.records.face;
         let rules = &self.engine.ingress;
+        #[cfg(any(
+            feature = "push",
+            feature = "queryable",
+            feature = "query",
+            feature = "declare"
+        ))]
         let loses = self.records.answer.loses_declarations();
         let records = &self.records;
         #[cfg(feature = "shared-key-ids")]
@@ -5664,6 +5670,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "shared-key-ids"))]
             let _ = records;
             let came = super::ingress::admission(rules, core, face, facts, peer);
+            #[cfg(any(
+                feature = "push",
+                feature = "queryable",
+                feature = "query",
+                feature = "declare"
+            ))]
             if loses && came == wz_session_core::driver_loop::Admission::Drop {
                 self.engine.refused_unread(core, face, facts);
             }
@@ -27168,7 +27180,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The rules refused the message of face `face` whose facts are `facts`: where it named its key by
     /// a number nobody said the key of, which no rule could judge, it goes on to
     /// [`Self::number_unread`].
-    #[cfg(feature = "interceptors")]
+    #[cfg(all(
+        feature = "interceptors",
+        any(
+            feature = "push",
+            feature = "queryable",
+            feature = "query",
+            feature = "declare"
+        )
+    ))]
     #[cold]
     #[inline(never)]
     fn refused_unread(

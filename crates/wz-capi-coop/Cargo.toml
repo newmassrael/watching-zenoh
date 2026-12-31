@@ -570,11 +570,14 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 # lock: each face that comes up is told the nodes the session knows, a topology list a face reads
 # is passed on, and a node the core names is dialled as a face of its own beside the dial role's,
 # so two nodes that each hold a link to a third come to hold one to each other. It needs the faces
-# beside the dial role's (`listen`) and the link-state OAM on the wire. The ABI resolves the policy
+# beside the dial role's (`listen`) and the link-state OAM on the wire, which the core sends as it
+# sends a Push (`push`): a node that gossips knows a publication that comes by two gateways. The ABI
+# resolves the policy
 # (`CoopConfig::gossip`); a build without it holds none. A session that gossips admits its links
 # (`link-admission`), so two nodes told of each other at once keep one link between them.
 gossip = [
     "declare",
+    "push",
     "listen",
     "link-admission",
     "dep:wz-router-core",
@@ -880,8 +883,12 @@ interest-answer = [
 # `z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *wireexpr,`): a later declaration reaches the group as every declaration does. The session keeps a link's
 # only while its policy of the same name or its `interest-answer` policy is on. Off, the engine
 # keeps and reconciles no Interest (`wz_interest_future`, build.rs, read as `wz_interest_answer`
-# is).
-interest-future = ["wz-session-core/interest-future", "wz-session-core/carries-interest-future"]
+# is). What it announces later is a declaration, so it takes `declare`.
+interest-future = [
+    "declare",
+    "wz-session-core/interest-future",
+    "wz-session-core/carries-interest-future",
+]
 # The send's behaviours that zenoh-pico's transport does not have, each the session core's feature
 # of the same name: on in this crate's own build, and named by the pico ABI's capabilities of the
 # same names (deploy/wz-config.toml), which the zenoh-pico preset leaves off, so the engine of that
@@ -1787,8 +1794,10 @@ declaration-sync-lose-link = [
 # The key ids every node of a deployment shares (`Session::open_made_in`): the session holds
 # the dictionary it is opened with, every link of it reads an id only the dictionary names, and a
 # key goes on the wire as the session's key-wire form says. Without it a form that needs the
-# dictionary is refused.
+# dictionary is refused. A peer that holds no dictionary is told each entry a key is named by, once,
+# as a declaration, so it takes `declare`.
 shared-key-ids = [
+    "declare",
     "key-wire-forms",
     "wz-session-core/shared-key-ids",
     "wz-router-core?/shared-key-ids",

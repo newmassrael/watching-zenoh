@@ -1399,7 +1399,9 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_interest_future)");
     println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");
-    if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1") {
+    if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1")
+        && set("CARGO_FEATURE_DECLARE")
+    {
         println!("cargo:rustc-cfg=wz_interest_future");
     }
     for statement in &STATEMENTS {

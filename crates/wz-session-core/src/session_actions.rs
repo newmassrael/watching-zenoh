@@ -14490,7 +14490,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// gathered: whether the link failed a frame of it or let one go for want of room, now or as a
     /// later send of it was made, whose messages the sends that joined them answered as sent. The owner that opened it reads what the loss leaves of the link, whatever
     /// the session answers a lost write.
-    #[cfg(all(feature = "transport-batching", wz_data_send))]
+    #[cfg(feature = "transport-batching")]
     pub fn close_burst(&self, opened: bool) -> bool {
         let mut lost = false;
         if opened {
