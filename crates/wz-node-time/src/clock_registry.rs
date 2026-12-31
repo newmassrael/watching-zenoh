@@ -570,12 +570,7 @@ mod tests {
         let ids: Vec<SourceId> = (0..3)
             .map(|at| registry.register(kept[at].source()).expect("room"))
             .collect();
-        assert_eq!(
-            registry
-                .register(kept[3].source())
-                .map_err(|refused| drop(refused)),
-            Err(())
-        );
+        assert_eq!(registry.register(kept[3].source()).map_err(drop), Err(()));
         assert_eq!(drops(3), 1, "the one refused");
         assert_eq!((drops(0), drops(1), drops(2)), (0, 0, 0), "CONTROL");
         assert!(removed(&registry, ids[1]));
