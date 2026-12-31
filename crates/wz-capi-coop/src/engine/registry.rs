@@ -1701,8 +1701,8 @@ impl KnownWalk {
     }
 
     /// Read into the walk the next of the session's own tokens the snapshot `get`, asked under the
-    /// Interest id `asked`, was not handed yet, from where its row says, on the key the row keeps:
-    /// whether there was one.
+    /// Interest id `asked`, was not handed yet, from where its row says, on the key the row keeps, or on
+    /// `key`, its issue's, where it keeps none: whether there was one.
     #[cfg(wz_own_snapshot)]
     pub(super) fn step_own<Abi: EngineCallbacks>(
         &mut self,
@@ -1711,11 +1711,12 @@ impl KnownWalk {
         keys: &LentKeys,
         get: PendingGetHandle,
         asked: wz_session_core::wire_id::EntityId,
+        key: Option<&str>,
     ) -> bool {
         let Some((row, gate)) = app
             .tables
             .kept_pending_get(get)
-            .and_then(|row| Some((row.own_tokens_ahead()?, row.gate()?)))
+            .and_then(|row| Some((row.own_tokens_ahead()?, row.gate().or(key)?)))
         else {
             self.let_go(keys);
             return false;

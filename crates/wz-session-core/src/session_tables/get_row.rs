@@ -161,43 +161,36 @@ const LOST_SINCE: u8 = 0x02;
 #[cfg(feature = "reply-loss-marks")]
 const HANDS_AFTER: u8 = 0x04;
 
+/// In [`RepliesSaid`]: the issue of a snapshot left those of the session's own tokens that are ahead of
+/// it to the thread that ends the call of it that ran ([`GetRow::own_tokens_left`]).
+#[cfg(feature = "liveliness-get")]
+const OWN_LEFT: u8 = 0x08;
+
 /// What a get's row says of its replies: whether they are handed with their timestamps
-/// (`entity-timestamp-opt-in`), read once as the get is asked, and in a build a reader of it is in what a
+/// (`entity-timestamp-opt-in`), read once as the get is asked, whether some are left to be handed
+/// ([`OWN_LEFT`]), and in a build a reader of it is in what a
 /// loss says of them ([`LOST_SINCE`], [`HANDS_AFTER`]), written with the session held and read by the call
 /// that runs.
-pub(super) struct RepliesSaid(
-    #[cfg(feature = "reply-loss-marks")] AtomicU8,
-    #[cfg(not(feature = "reply-loss-marks"))] bool,
-);
+pub(super) struct RepliesSaid(AtomicU8);
 
 impl RepliesSaid {
     /// Of a new get.
     pub(super) fn new(expose: bool) -> Self {
-        #[cfg(feature = "reply-loss-marks")]
-        let expose = AtomicU8::new(u8::from(expose));
-        Self(expose)
+        Self(AtomicU8::new(u8::from(expose)))
     }
 
     #[inline(always)]
     fn shows_time(&self) -> bool {
-        #[cfg(feature = "reply-loss-marks")]
-        {
-            self.has(1)
-        }
-        #[cfg(not(feature = "reply-loss-marks"))]
-        {
-            self.0
-        }
+        self.has(1)
     }
 
-    #[cfg(feature = "reply-loss-marks")]
     #[inline(always)]
     fn has(&self, mark: u8) -> bool {
         self.0.load(Ordering::Relaxed) & mark != 0
     }
 
     /// Write `mark`, with the session held: whether it stood.
-    #[cfg(feature = "reply-loss-marks")]
+    #[cfg(any(feature = "reply-loss-marks", feature = "liveliness-get"))]
     #[inline(always)]
     fn set(&self, mark: u8, on: bool) -> bool {
         let said = self.0.load(Ordering::Relaxed);
@@ -723,6 +716,26 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.beside == OWN_TOKENS_HANDED && !self.is_query()
     }
 
+    /// Whether the session's own tokens still ahead of the get, a snapshot, are left to be handed by the
+    /// thread that ends a call of it, with the leg they are owed on to end after them
+    /// (`SessionTables::leave_own_tokens`).
+    #[cfg(feature = "liveliness-get")]
+    pub fn own_tokens_left(&self) -> bool {
+        self.replies.has(OWN_LEFT) && self.own_tokens_ahead().is_some()
+    }
+
+    /// Leave them so, with the session held.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn leave_own_tokens(&self) {
+        self.replies.set(OWN_LEFT, true);
+    }
+
+    /// Whether they were left so, whether or not any is ahead still.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn had_own_tokens_left(&self) -> bool {
+        self.replies.has(OWN_LEFT)
+    }
+
     /// The session's own tokens answer the get, a snapshot, those of the rows before `from` handed;
     /// every one where `from` names no row.
     #[cfg(feature = "liveliness-get")]
@@ -1101,7 +1114,13 @@ mod tests {
             assert!(!snapshot.own_tokens_handed(), "{from}");
             assert_eq!(snapshot.narrow(), 0, "{from}");
         }
+        assert!(!snapshot.own_tokens_left());
+        snapshot.leave_own_tokens();
+        assert!(snapshot.own_tokens_left());
+        assert_eq!(snapshot.shows_time(), row(None).shows_time(), "a bit apart");
         snapshot.hand_own_tokens_from(None);
+        assert!(!snapshot.own_tokens_left(), "none is ahead");
+        assert!(snapshot.had_own_tokens_left());
         assert_eq!(snapshot.own_tokens_ahead(), None);
         assert!(snapshot.own_tokens_handed());
         assert_eq!(snapshot.narrow(), 0);

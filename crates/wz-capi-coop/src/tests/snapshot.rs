@@ -2088,9 +2088,10 @@ mod searches {
 
     /// The session's own tokens that find no room to wait in while a call of their get stands on
     /// another thread are handed as that call ends, and the get is told of none lost. The call stands
-    /// from between the first and the second of them till the issue returned, so of the two the issue
-    /// has left one finds the one place taken. CONTROL: a call stood so. Turned red by the issue's walk moved
-    /// past a token its get did not take (`Session::hand_known_tokens`).
+    /// from before the issue hands the first of them till the issue returned, so of the three it is left
+    /// all but one find the one place taken. CONTROL: a call stood so. Turned red by a walk moved past a token its get did not take, by tokens left to nobody
+    /// (`Session::hand_own_tokens`), or by the leg they are owed on ended by the issue
+    /// (`Session::hand_known_tokens`).
     #[test]
     fn own_tokens_with_no_room_beside_a_standing_call_are_handed_as_it_ends() {
         const OWN: [&str; 4] = ["demo/snap/a", "demo/snap/b", "demo/snap/c", "demo/snap/d"];
@@ -2098,8 +2099,8 @@ mod searches {
         /// How far the two threads are.
         #[derive(Default)]
         struct Turns {
-            /// The issue handed its first token, and waits for a call of the other thread's.
-            between: bool,
+            /// The links were asked, and the issue waits for a call of the other thread's.
+            asked: bool,
             /// That call stands.
             stands: bool,
             /// The issue returned.
@@ -2145,8 +2146,8 @@ mod searches {
             });
             let met = Arc::<Met>::default();
             let hook = met.clone();
-            engine.takes.mid_known_tokens.set(Box::new(move || {
-                hook.note(|turns| turns.between = true);
+            engine.takes.mid_issue.set(Box::new(move || {
+                hook.note(|turns| turns.asked = true);
                 hook.wait(|turns| turns.stands);
             }));
             let session: &IpEngine = &engine;
@@ -2157,7 +2158,7 @@ mod searches {
                         ask_running(session, "demo/snap/**", GetOf::tokens(0), None, move || {
                             let first = {
                                 let turns = inside.0.lock();
-                                turns.between && !turns.stands
+                                turns.asked && !turns.stands
                             };
                             if first {
                                 inside.note(|turns| turns.stands = true);
@@ -2169,7 +2170,7 @@ mod searches {
                     leg
                 });
                 // Read only from here on, so the peer's answer is not there before the call that stands.
-                met.wait(|turns| turns.between);
+                met.wait(|turns| turns.asked);
                 sim.reads_until(&engine, "the issue to return", || met.0.lock().issued);
                 asking.join()
             });
@@ -2178,8 +2179,10 @@ mod searches {
             let leg = leg.lock();
             let counts = wz_capi_port::SessionApi::session_counts(&*engine);
             let dropped = counts.map_or(0, |counts| counts.messages_dropped);
-            let handed: Vec<_> = leg.replies.iter().map(|(_, key, _)| &**key).collect();
+            let mut handed: Vec<_> = leg.replies.iter().map(|(_, key, _)| &**key).collect();
             assert_eq!(dropped, 0, "none let go of: {handed:?}");
+            // In no set order: the one that waited is behind those the standing call goes on with.
+            handed.sort_unstable();
             assert_eq!(handed, [OWN[0], OWN[1], OWN[2], OWN[3], PEER]);
         });
     }

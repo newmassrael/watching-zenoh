@@ -229,8 +229,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_own_snapshot)]
         if own_ahead(&held.0, get) {
             self.hand_own_tokens(
-                held,
+                Some(held),
                 (interest_id, get),
+                None,
                 #[cfg(wz_leaves_answers)]
                 taken,
             );
@@ -268,38 +269,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the snapshot `get`, asked under `interest_id`, those of the session's own tokens on its
-    /// key it was not handed yet, on the thread that read a peer's answer to it, `held` the hold that
-    /// answer was claimed under: a token a hold, each as the issue hands it
-    /// (`Session::hand_known_tokens`), how far they are handed kept in the snapshot's row, so the two
-    /// threads hand each once.
+    /// key it was not handed yet, a token a hold, the first under `claimed` where there is one: the one
+    /// body of its issue, which states the `key` it asks on, of the thread that read a peer's answer to
+    /// it, and of the one that ends the call the issue left them to (`Self::hand_own_tokens_left`). How
+    /// far they are handed is kept in the snapshot's row, so whichever threads come hand each once.
+    /// Whether all were handed.
     ///
-    /// The call `taken` for the peer's answer carries them first and is left there for it, so nothing
-    /// comes between. Where a call of the get runs on another thread, each waits in a place of its own,
-    /// as an answer does; with no room for one the rest are left to the issue, which hands them as its
-    /// calls return, and none is let go of.
+    /// The call in `taken`, a peer's answer's where one was taken for it, carries them first and is
+    /// left there, so nothing comes between. Where a call of the get runs on another thread, each waits in a place of
+    /// its own, as an answer does. With no room for one the walk stays before it, and none is let go of:
+    /// the issue hands the rest where it has yet to come, and leaves them to the end of that call where
+    /// it is the one that stops (`SessionTables::leave_own_tokens`).
     // Out of line, so the key's buffer lies in no frame of an answer that finds none of them ahead.
     #[cfg(wz_own_snapshot)]
     #[cold]
     #[inline(never)]
-    fn hand_own_tokens<'s>(
+    pub(super) fn hand_own_tokens<'s>(
         &'s self,
-        held: LiveCore<'s, L, C, Abi>,
+        mut claimed: Option<LiveCore<'s, L, C, Abi>>,
         (interest_id, get): (
             wz_session_core::wire_id::InterestId,
             wz_session_core::session_tables::PendingGetHandle,
         ),
+        key: Option<&str>,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
-    ) {
+    ) -> bool {
         #[cfg(wz_leaves_answers)]
         use wz_session_core::session_tables::{AnswerPlace, GetKind, Reserved};
         let mut walk = registry::KnownWalk::new();
-        let mut claimed = Some(held);
         while let Some(mut held) = claimed.take().or_else(|| self.live()) {
             let core = &mut held.0;
             let keys = LentKeys::from(core.keys);
-            if !walk.step_own(&core.app, &core.faces, &keys, get, interest_id) {
-                tables_mut(&mut core.app).answer_by_own_tokens(get, None);
-                return;
+            if !walk.step_own(&core.app, &core.faces, &keys, get, interest_id, key) {
+                let left = tables_mut(&mut core.app).own_tokens_over(get, registry::LOCAL_PLACE);
+                if left == Some(wz_session_core::session_tables::LegEnded::Over) {
+                    let ended = self.ended_gets(core);
+                    drop(held);
+                    self.end_gets(ended);
+                }
+                return true;
             }
             #[cfg(wz_leaves_answers)]
             let mut place = if matches!(taken, Some(Reserved::Call(_))) {
@@ -315,9 +323,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ) {
                     AnswerPlace::Taken(place) => Some(place),
                     AnswerPlace::Unneeded => None,
+                    // Of a row that keeps no key, on which nobody else could read them.
+                    AnswerPlace::Full
+                        if key.is_some() && !tables_mut(&mut core.app).leave_own_tokens(get) =>
+                    {
+                        None
+                    }
                     AnswerPlace::Full => {
                         walk.let_go(&keys);
-                        return;
+                        return false;
                     }
                 }
             };
@@ -351,13 +365,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.let_go_unused(&mut place);
                 }
             }
+            #[cfg(all(test, feature = "std"))]
+            if key.is_some() {
+                if let Some(run) = self.takes.mid_known_tokens.take() {
+                    run();
+                }
+            }
+        }
+        true
+    }
+}
+
+/// End the call `taken` keeps, if it does, and take it out: how it ended.
+#[cfg(all(wz_own_snapshot, wz_leaves_answers))]
+pub(super) fn kept_call_ended<Abi: EngineCallbacks>(
+    taken: &mut Option<registry::Reserved<Abi>>,
+) -> Option<CallEnd> {
+    match taken.take() {
+        Some(wz_session_core::session_tables::Reserved::Call(call)) => {
+            Some(GetCall::<Abi>::new(call).end())
+        }
+        place => {
+            *taken = place;
+            None
         }
     }
 }
 
 /// The call the get's row began for an answer it `admitted` under `held`, a peer's or a token the
-/// session knows: none for one it lost for want of room to wait in, which is counted among those let go of. The log is told of it,
-/// with the limit, where it found none (`HeldReplies::queue`).
+/// session knows: none for one it lost for want of room to wait in, which is counted among those let
+/// go of. The log is told of it, with the limit, where it found none (`HeldReplies::queue`).
 #[inline(always)]
 pub(super) fn admitted_call<
     L: CoopLinks + 'static,
