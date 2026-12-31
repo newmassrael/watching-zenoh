@@ -355,6 +355,28 @@ mod models {
         });
     }
 
+    /// The steps a scenario makes outside its search are one schedule, whose first thread goes on while
+    /// it can, so the lost increment of two threads among them is not looked for and the search ends
+    /// with its first run.
+    #[test]
+    fn what_runs_outside_the_search_is_one_schedule_of_it() {
+        let runs = model::check_with(model::Search::default(), || {
+            model::unsearched(lost_increment)
+        });
+        assert_eq!(runs, 1);
+    }
+
+    /// The schedules of the steps that come after a part outside the search are searched: the lost
+    /// increment is found. Turned red by a run that stays in one order past that part.
+    #[test]
+    #[should_panic(expected = "an increment was lost")]
+    fn what_follows_a_part_outside_the_search_is_searched() {
+        check(|| {
+            model::unsearched(model::switch_point);
+            lost_increment();
+        });
+    }
+
     #[test]
     fn the_shorter_of_two_sleeps_ends_first_in_every_schedule() {
         check(|| {

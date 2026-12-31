@@ -18,9 +18,11 @@
 //! Its maker's digest is of no library: 0 to 31.
 
 /// The bytes, four to a word, the first of them its lowest.
-pub(super) static TABLE: [u32; 69] = [
-    0x0000_0030,
+pub(super) static TABLE: [u32; 71] = [
+    0x0000_0038,
+    0x0000_0000,
     0x0000_0001,
+    0x0000_011c,
     0x0302_0100,
     0x0706_0504,
     0x0b0a_0908,
@@ -29,8 +31,8 @@ pub(super) static TABLE: [u32; 69] = [
     0x1716_1514,
     0x1b1a_1918,
     0x1f1e_1d1c,
-    0x0000_0114,
     0x0000_0004,
+    0x0000_0000,
     0x0001_0002,
     0x0000_0028,
     0x0000_0024,

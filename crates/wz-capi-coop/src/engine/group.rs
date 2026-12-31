@@ -2359,8 +2359,8 @@ pub(super) trait GroupFaces<
 }
 
 /// The list the numbers of the members of the config's group `row` are read by, where the session
-/// holds one: those of a member that says the list, and of one that says none where either form of
-/// the group says its members share it. `told` is what the session tells the group of its
+/// holds one, whatever form names its own keys: either form that says the group's members share the
+/// list vouches for a member that says none. `told` is what the session tells the group of its
 /// declarations, and so what it asks its members for.
 #[cfg(feature = "group-key-form")]
 fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
@@ -2376,7 +2376,7 @@ fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
     let names = state.engine.policy.group_key_form() == GroupKeyForm::Shared;
     let forms = GroupForms {
         names,
-        reads_silent: names || form == KeyWireForm::Shared,
+        vouched: names || form == KeyWireForm::Shared,
         asks_keys: told.declares_keyexprs(),
     };
     let holders = state.engine.transport.key_forms.holders().clone();
@@ -2992,14 +2992,14 @@ impl<
         self.facts().generation == generation && !self.has_ended()
     }
 
-    /// How many members the group holds now, each of which owes a get asked of the group one
-    /// Final, as the tokio engine's group counts them (`query`).
+    /// How many members the group holds now, each of which owes a get asked of the group one Final, at
+    /// however many addresses it stands (`MulticastDispatcher::members_met`).
     #[cfg(feature = "query")]
     pub(super) fn member_count(&self) -> u32 {
         if self.has_ended() {
             return 0;
         }
-        let members = self.table().map_or(0, MemberTable::active_peers);
+        let members = self.table().map_or(0, MemberTable::members_met);
         u32::try_from(members).unwrap_or(u32::MAX)
     }
 
@@ -3684,6 +3684,8 @@ impl<
 
     /// Say what this session declares in answer to `ask`, one of its own
     /// ([`Self::asks_for_all`]). Under the row's send place and the session's lock.
+    // Out of line: the answers to an ask's tokens and to the rest of it are written by this one body.
+    #[inline(never)]
     pub(super) fn answer_own(
         &self,
         push: &GroupTx<K, C>,

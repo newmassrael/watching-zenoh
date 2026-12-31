@@ -49,50 +49,57 @@ typedef uint8_t zext_transfer_put_outcome_t;
  * poll. Since revision @abi-revision(transfer-endpoint-stall) */
 #define ZEXT_TRANSFER_PUT_LATER ((zext_transfer_put_outcome_t)2)
 
-/* What an event tells (zext_transfer_endpoint_event_t's kind). */
-typedef uint8_t zext_transfer_event_kind_t;
+/* What an event tells (zext_transfer_endpoint_event_t's kind). The type was
+ * named zext_transfer_event_kind_t until revision
+ * @abi-revision(constant-types), which names it still. */
+typedef uint8_t zext_transfer_endpoint_event_kind_t;
+typedef zext_transfer_endpoint_event_kind_t zext_transfer_event_kind_t;
 /* no event: what a function that found none leaves */
-#define ZEXT_TRANSFER_EVENT_NONE ((zext_transfer_event_kind_t)0)
+#define ZEXT_TRANSFER_EVENT_NONE ((zext_transfer_endpoint_event_kind_t)0)
 /* a message was received whole: whole and whole_len, until given back; asks
  * says whether the program is to keep or reject it first with
  * zext_transfer_endpoint_judge, told so where the options' judges is set */
-#define ZEXT_TRANSFER_EVENT_RECEIVED ((zext_transfer_event_kind_t)1)
+#define ZEXT_TRANSFER_EVENT_RECEIVED ((zext_transfer_endpoint_event_kind_t)1)
 /* a message being received never became whole: failure says why */
-#define ZEXT_TRANSFER_EVENT_FAILED ((zext_transfer_event_kind_t)2)
+#define ZEXT_TRANSFER_EVENT_FAILED ((zext_transfer_endpoint_event_kind_t)2)
 /* a message sent is over for one of its receivers: end says how */
-#define ZEXT_TRANSFER_EVENT_RECEIVER_ENDED ((zext_transfer_event_kind_t)3)
+#define ZEXT_TRANSFER_EVENT_RECEIVER_ENDED \
+  ((zext_transfer_endpoint_event_kind_t)3)
 /* a message sent is over for every receiver: its bytes are the program's */
-#define ZEXT_TRANSFER_EVENT_OVER ((zext_transfer_event_kind_t)4)
+#define ZEXT_TRANSFER_EVENT_OVER ((zext_transfer_endpoint_event_kind_t)4)
 /* a transfer is offered and holds place: asks says whether the program is to
  * take or refuse it with zext_transfer_endpoint_admit. Told where the
  * options' decides is set. Since revision
  * @abi-revision(transfer-endpoint-decides) */
-#define ZEXT_TRANSFER_EVENT_OFFERED ((zext_transfer_event_kind_t)5)
+#define ZEXT_TRANSFER_EVENT_OFFERED ((zext_transfer_endpoint_event_kind_t)5)
 
-/* How a receiver of a message sent came out. */
-typedef uint8_t zext_transfer_end_t;
+/* How a receiver of a message sent came out (the event's end). The type was
+ * named zext_transfer_end_t until revision @abi-revision(constant-types),
+ * which names it still. */
+typedef uint8_t zext_transfer_endpoint_end_t;
+typedef zext_transfer_endpoint_end_t zext_transfer_end_t;
 /* it said it has the message */
-#define ZEXT_TRANSFER_END_RELEASED ((zext_transfer_end_t)0)
+#define ZEXT_TRANSFER_END_RELEASED ((zext_transfer_endpoint_end_t)0)
 /* every piece was sent, and the protocol has nothing it says to that: the
  * session took them for the links it has, a multicast group's among them,
  * and what a group was given says nothing of who has it */
-#define ZEXT_TRANSFER_END_SENT ((zext_transfer_end_t)1)
+#define ZEXT_TRANSFER_END_SENT ((zext_transfer_endpoint_end_t)1)
 /* every piece was sent, and it never said it has the message */
-#define ZEXT_TRANSFER_END_UNCONFIRMED ((zext_transfer_end_t)2)
+#define ZEXT_TRANSFER_END_UNCONFIRMED ((zext_transfer_endpoint_end_t)2)
 /* it refused the message: the offer of it, or the message once every piece
  * was sent (its answer to the end was not that it has it) */
-#define ZEXT_TRANSFER_END_REFUSED ((zext_transfer_end_t)3)
+#define ZEXT_TRANSFER_END_REFUSED ((zext_transfer_endpoint_end_t)3)
 /* it never answered the offer */
-#define ZEXT_TRANSFER_END_UNANSWERED ((zext_transfer_end_t)4)
+#define ZEXT_TRANSFER_END_UNANSWERED ((zext_transfer_endpoint_end_t)4)
 /* it gave the transfer up */
-#define ZEXT_TRANSFER_END_ABORTED ((zext_transfer_end_t)5)
+#define ZEXT_TRANSFER_END_ABORTED ((zext_transfer_endpoint_end_t)5)
 /* no link reaches it */
-#define ZEXT_TRANSFER_END_GONE ((zext_transfer_end_t)6)
+#define ZEXT_TRANSFER_END_GONE ((zext_transfer_endpoint_end_t)6)
 /* the program gave the message up, or a number of it outgrew its place */
-#define ZEXT_TRANSFER_END_CANCELLED ((zext_transfer_end_t)7)
+#define ZEXT_TRANSFER_END_CANCELLED ((zext_transfer_endpoint_end_t)7)
 /* nothing it was owed could be put for as long as the endpoint allows; since
  * revision @abi-revision(transfer-endpoint-stall) */
-#define ZEXT_TRANSFER_END_STALLED ((zext_transfer_end_t)8)
+#define ZEXT_TRANSFER_END_STALLED ((zext_transfer_endpoint_end_t)8)
 
 /* What a receiver answered an offer, or the end of a transfer, by the
  * protocol's word for it (zext_transfer_endpoint_event_t's answer). Since revision
@@ -386,8 +393,8 @@ typedef struct zext_transfer_endpoint_event_t {
   uint64_t result;   /* what that receiver last said of it */
   uint32_t message;  /* the message sent, by the number its send gave it */
   uint32_t place;    /* the place a message received whole lies in */
-  zext_transfer_event_kind_t kind; /* ZEXT_TRANSFER_EVENT_* */
-  zext_transfer_end_t end;         /* for _RECEIVER_ENDED */
+  zext_transfer_endpoint_event_kind_t kind; /* ZEXT_TRANSFER_EVENT_* */
+  zext_transfer_endpoint_end_t end;         /* for _RECEIVER_ENDED */
   zext_transfer_failure_t failure; /* for _FAILED */
   zext_transfer_has_t has; /* ZEXT_TRANSFER_HAS_* of the numbers said */
   zext_transfer_answer_t answer; /* for _RECEIVER_ENDED, the receiver's

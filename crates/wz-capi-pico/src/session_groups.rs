@@ -152,14 +152,14 @@ pub(crate) fn loopback_of(
     }
 }
 
-/// The options the program's struct states, every member checked: a code a constant names, the
-/// reserved bytes zero, and each value in its range ([`GroupOptions::judged`]).
+/// The options the program's struct states, every member checked: a code a constant names, and each
+/// value in its range ([`GroupOptions::judged`]); `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
 fn options_of(raw: &zext_group_options_t) -> Result<GroupOptions, ZResult> {
     if raw.reserved != 0
         || raw.reserved_tail != [0; 2]
         || raw.reserved_size.iter().any(|byte| *byte != 0)
     {
-        return Err(Z_EINVAL);
+        return Err(ZEXT_ERR_UNSUPPORTED);
     }
     GroupOptions {
         loopback: loopback_of(raw.loopback)?,
@@ -299,8 +299,9 @@ pub unsafe extern "C" fn zext_group_options_default(options: *mut zext_group_opt
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config or locator; `Z_EINVAL` for a `struct_size` under the
 /// struct, text that is not UTF-8, a locator that names no group pico's listen joins (one that
 /// names no interface, and one past `MAX_GROUP_ENDPOINT_LEN`, among them), an id outside the name rule, a loopback code no constant
-/// names, a member cap past `MAX_GROUP_MEMBERS`, a batch of 1 to 63 bytes and a reserved byte set;
-/// `ZEXT_ERR_UNSUPPORTED` for a longer `struct_size` with a byte set past this library's;
+/// names, a member cap past `MAX_GROUP_MEMBERS`, and a batch of 1 to 63 bytes;
+/// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, and for a longer `struct_size` with a byte set
+/// past this library's;
 /// `Z_ERR_CONFIG_FAILED_INSERT` when the config holds as many rows as the build's
 /// `MAX_SESSION_GROUPS` (the group slots) and `id` replaces none, or the heap has no room for the
 /// row. A refused call leaves the config as it was.
@@ -750,7 +751,7 @@ mod tests {
                     reserved: 1,
                     ..good
                 },
-                Z_EINVAL,
+                ZEXT_ERR_UNSUPPORTED,
             ),
             (
                 None,
@@ -759,7 +760,7 @@ mod tests {
                     reserved_tail: [0, 1],
                     ..good
                 },
-                Z_EINVAL,
+                ZEXT_ERR_UNSUPPORTED,
             ),
             (Some(c"held"), c"udp/\xff:7447#iface=lo", good, Z_EINVAL),
         ];
@@ -782,7 +783,7 @@ mod tests {
             reserved_size_set.reserved_size[0] = 1;
             assert_eq!(
                 group(&mut cfg, None, &locator, Some(&reserved_size_set)),
-                Z_EINVAL
+                ZEXT_ERR_UNSUPPORTED
             );
             assert_eq!(door_rows(&cfg), kept);
         }

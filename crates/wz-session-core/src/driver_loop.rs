@@ -632,12 +632,13 @@ pub enum DictionaryRead {
     /// by any of them, whatever the peer numbers its own.
     Ours,
     /// Those, and those of the peer's space (`M=1`) in what it declares and asks for alone
-    /// (`MappingSpaces::in_declarations`): the deployment vouches that the peer holds the dictionary,
-    /// over a link that may lose the declaration of a number. A node of the dictionary that never
+    /// (`MappingSpaces::in_declarations`): the peer may hold the dictionary, over a link that may lose
+    /// the declaration of a number, and it lost nothing of the peer yet or the deployment vouches for it.
+    /// A node of the dictionary that never
     /// announces it names the key of a message as this node declared its own, which over such a link is
     /// whole (`LinkKeys::goes_whole`), so a number there is one of the peer's own.
     Said,
-    /// Every one, on the deployment's word that the peer holds the dictionary, over a link that loses no
+    /// Every one, as the peer may hold the dictionary for all it said, over a link that loses no
     /// declaration of a number. A reader that hears what the first such number shows of the peer
     /// (`LinkKeys::hear_number`) reads them as `Self::Said` until then
     /// ([`KeyTableReading::until_shown`]).
@@ -688,8 +689,8 @@ impl KeyTableReading {
         self
     }
 
-    /// This, for a reader that hears what a number the peer declared no key by shows of it: one the
-    /// deployment alone vouches for is left unread, which hands the message that names it to that
+    /// This, for a reader that hears what a number the peer declared no key by shows of it: one of a peer
+    /// that has shown nothing yet is left unread, which hands the message that names it to that
     /// reader's hearing and costs no message the reader knows the key of anything.
     #[cfg(feature = "shared-key-ids")]
     pub const fn until_shown(mut self) -> Self {

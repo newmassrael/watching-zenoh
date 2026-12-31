@@ -1685,8 +1685,11 @@ impl LinkWaits for AppWaits {
     }
 
     // A call is counted in a hold of the transport's table.
-    fn between_calls(&self, write: &mut dyn FnMut()) {
-        self.transport.with(|_| write());
+    fn between_calls(
+        &self,
+        write: &mut dyn FnMut(&wz_session_core::app_link_table::CallsStill<'_>),
+    ) {
+        self.transport.with(|table| write(&table.calls_still()));
     }
 
     fn take_sends_not_made(&self) -> u32 {

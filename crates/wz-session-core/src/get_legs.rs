@@ -33,7 +33,7 @@ use crate::bounded::{room, rows_of, rows_of_mut};
 // Every walk of the words and the groups reads their count as data (`bounded::rows_of`), so a get's legs
 // are one body whatever the width of the engine's face table: a capacity is data, not code.
 pub struct OwedLegs<const WORDS: usize, const GROUPS: usize> {
-    owed: [u64; WORDS],
+    owed: LegPlaces<WORDS>,
     groups: [GroupFinals; GROUPS],
 }
 
@@ -94,7 +94,7 @@ fn group_owes_on(groups: &mut [GroupFinals], at: usize) -> bool {
         })
 }
 
-/// Each word of a column replaced by `with` of it and the word of `links` beside it.
+/// Each word of a set replaced by `with` of it and the word of `links` beside it.
 // The room is read as data at each step (`bounded::room`), so the walk of a word or two is one loop,
 // neither vectorised nor unrolled for a width it has not.
 #[inline(always)]
@@ -130,38 +130,89 @@ pub(crate) fn bit_set(owed: &[u64], at: usize) -> bool {
     owed_bit(at).is_some_and(|(word, bit)| owed.get(word).is_some_and(|held| held & bit != 0))
 }
 
-impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
-    /// No leg owed.
-    pub const NONE: Self = Self {
-        owed: [0; WORDS],
-        groups: [GroupFinals { past: 0, finals: 0 }; GROUPS],
-    };
+/// A set of the places of a session's face table, a bit for each: the faces a get's issue asks, those
+/// whose legs it takes back, those a column's get waits for the room of. It says nothing of what a
+/// face owes: that is the get's column ([`OwedLegs`]), which keeps the places that owe in one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LegPlaces<const WORDS: usize>([u64; WORDS]);
 
-    /// Set the bit of place `at`: whether it was clear and could be set.
-    fn set(&mut self, at: usize) -> bool {
-        set_bit(rows_of_mut(&mut self.owed), at)
+impl<const WORDS: usize> LegPlaces<WORDS> {
+    /// No place.
+    pub const NONE: Self = Self([0; WORDS]);
+
+    /// Put place `at` in the set: whether it was not in it and has a word there.
+    pub fn insert(&mut self, at: usize) -> bool {
+        set_bit(rows_of_mut(&mut self.0), at)
     }
 
-    /// The first place from `from` on whose face owes the get a Final, `None` past the last: a
-    /// walk of the places that owe, which reads the column's words and none of its width.
-    pub fn next_owed(&self, from: usize) -> Option<usize> {
-        first_bit_from(rows_of(&self.owed), from)
+    /// Put each place whose bit `places` sets in the set; a bit past its words is none of its.
+    pub fn insert_all(&mut self, places: &[u64]) {
+        each_word(&mut self.0, places, |word, more| word | more);
     }
 
-    /// How many places' faces owe the get a Final.
-    pub fn places_owing(&self) -> usize {
-        rows_of(&self.owed)
+    /// Take each place whose bit `places` sets out of the set.
+    fn remove_all(&mut self, places: &[u64]) {
+        each_word(&mut self.0, places, |word, gone| word & !gone);
+    }
+
+    /// The places of the set that `other` does not hold.
+    pub fn less(&self, other: &Self) -> Self {
+        let mut left = *self;
+        left.remove_all(&other.0);
+        left
+    }
+
+    /// Whether place `at` is in the set.
+    pub fn contains(&self, at: usize) -> bool {
+        bit_set(self.words(), at)
+    }
+
+    /// The first place of the set from `from` on, `None` past the last: a walk of its places, which
+    /// reads its words and none of its width.
+    pub fn next_from(&self, from: usize) -> Option<usize> {
+        first_bit_from(self.words(), from)
+    }
+
+    /// How many places the set holds.
+    pub fn len(&self) -> usize {
+        self.words()
             .iter()
             .map(|word| word.count_ones() as usize)
             .fold(0, usize::saturating_add)
     }
 
-    /// The links' legs of the column whose places `other` does not owe at: what a get's issue
-    /// takes back of the legs it planned once `other` names those their links took.
-    pub fn less(&self, other: &Self) -> Self {
-        let mut left = *self;
-        each_word(&mut left.owed, &other.owed, |word, taken| word & !taken);
-        left
+    /// Whether the set holds no place.
+    pub fn is_empty(&self) -> bool {
+        self.words().iter().all(|word| *word == 0)
+    }
+
+    /// The words of the set, a bit for each place in it.
+    pub fn words(&self) -> &[u64] {
+        rows_of(&self.0)
+    }
+
+    /// Whether the set names more than one place (`several`).
+    #[inline(always)]
+    pub fn names_several(&self) -> bool {
+        several(self.words())
+    }
+
+    /// Narrow the set to the places `asks` keeps (`narrowed`).
+    pub fn narrow(&mut self, first: bool, asks: impl FnMut(usize) -> bool) -> bool {
+        narrowed(rows_of_mut(&mut self.0), first, asks)
+    }
+}
+
+impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
+    /// No leg owed.
+    pub const NONE: Self = Self {
+        owed: LegPlaces::NONE,
+        groups: [GroupFinals { past: 0, finals: 0 }; GROUPS],
+    };
+
+    /// The first place from `from` on whose face owes the get a Final, `None` past the last.
+    pub fn next_owed(&self, from: usize) -> Option<usize> {
+        self.owed.next_from(from)
     }
 
     /// The Finals the members of the group at place `at` still owe the get, `0` for a place that
@@ -175,38 +226,50 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
 
     /// The words of the column's places, a bit for each place owing.
     pub fn words(&self) -> &[u64] {
-        rows_of(&self.owed)
-    }
-
-    /// Whether the column names more than one place (`several`).
-    #[inline(always)]
-    pub fn names_several(&self) -> bool {
-        several(rows_of(&self.owed))
-    }
-
-    /// Narrow the links' legs of the column to those `asks` keeps (`narrowed`).
-    pub fn narrow(&mut self, first: bool, asks: impl FnMut(usize) -> bool) -> bool {
-        narrowed(rows_of_mut(&mut self.owed), first, asks)
+        self.owed.words()
     }
 }
 
-/// What one face's send of a get's request noted in an issue's [`LegNotes`].
+/// What became of a get's request at one face of an issue whose link did not take it, or whose
+/// link's gate answered it: a face has one of these, the last its sends came to ([`LegNotes`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegNote {
-    /// Its link has not taken the request: it had no room for it so far, refused it, or was not
-    /// asked.
-    Lost,
-    /// Beside [`Self::Lost`], its link ended under the send, which the session passes over, or
-    /// carries no such request; without it, its link took the request and its egress gate refused
-    /// it, the leg answered at once. Neither is a refusal of the get's.
-    Gone,
-    /// Its link took nothing as a stream whose end its write found: the leg alone ends, and the
-    /// link is left to its receive, which reads what the peer sent before its end.
+    /// Its link has no room for the request, so far or to the end of its wait, or was not asked it
+    /// yet, and stands: a refusal of the get's, which its link did not count.
+    Full,
+    /// Its link refused the request, which is a refusal of the get's.
+    Refused,
+    /// As [`Self::Refused`], and the link is left as it stands: a stream whose end the write found,
+    /// to its receive, which reads what the peer sent before its end; a link that dropped the
+    /// request alone, and counted it.
     Left,
+    /// Its link ended under the send, which the session passes over.
+    Ended,
+    /// As [`Self::Ended`], and the link is left as it stands: a stream, to its receive; one that
+    /// carries no such request.
+    Passed,
+    /// Its link took the request and its egress gate refused it: answered at once.
+    Answered,
 }
 
-/// What became of a get's request at each face one issue sent it to: a plane of bits for each
-/// [`LegNote`], a bit for each place of the engine's face table, `WORDS` words of them. A leg whose
+impl LegNote {
+    /// Its bit in each plane of [`LegNotes`]: whether no link took the request for good, whether
+    /// nothing of the leg is the get's refusal, and whether the link stays in the view.
+    const fn planes(self) -> [bool; 3] {
+        match self {
+            Self::Full => [false, false, true],
+            Self::Refused => [true, false, false],
+            Self::Left => [true, false, true],
+            Self::Ended => [true, true, false],
+            Self::Passed => [true, true, true],
+            Self::Answered => [false, true, false],
+        }
+    }
+}
+
+/// What became of a get's request at each face one issue sent it to: the [`LegNote`] of each, its
+/// bits in three planes (`LegNote::planes`), a bit for each place of the engine's face table, `WORDS`
+/// words of them. A leg whose
 /// link took the request and answered nothing of it is noted nowhere, so an issue every link took
 /// writes none of this and folds none of it ([`Self::any`]). A fact of
 /// the issue alone, apart from what the get owes ([`OwedLegs`], its row's column), into which it
@@ -232,24 +295,20 @@ impl<const WORDS: usize> LegNotes<WORDS> {
         left: [0; WORDS],
     };
 
-    /// The plane of `note`.
-    fn plane(&self, note: LegNote) -> &[u64; WORDS] {
-        match note {
-            LegNote::Lost => &self.lost,
-            LegNote::Gone => &self.gone,
-            LegNote::Left => &self.left,
-        }
-    }
-
-    /// Note `note` of the face at place `at`; a place past the table's is noted nowhere.
+    /// Note `note` of the face at place `at`, in the place of what an earlier try of it noted; a
+    /// place past the table's is noted nowhere.
     pub fn note(&mut self, note: LegNote, at: usize) {
         self.any = true;
-        let plane = match note {
-            LegNote::Lost => &mut self.lost,
-            LegNote::Gone => &mut self.gone,
-            LegNote::Left => &mut self.left,
-        };
-        let _ = set_bit(rows_of_mut(plane), at);
+        self.set(note.planes(), at);
+    }
+
+    /// The bits `planes` of the face at place `at`.
+    fn set(&mut self, planes: [bool; 3], at: usize) {
+        let words = [&mut self.lost, &mut self.gone, &mut self.left];
+        for (plane, set) in words.into_iter().zip(planes) {
+            let write = if set { set_bit } else { clear_bit };
+            let _ = write(rows_of_mut(plane), at);
+        }
     }
 
     /// Whether any face was noted: where none was, every link the issue sent to took its leg.
@@ -258,53 +317,66 @@ impl<const WORDS: usize> LegNotes<WORDS> {
     }
 
     /// The notes of an issue about to ask the faces whose bits `links` sets one by one:
-    /// [`LegNote::Lost`] of each, until its link takes the request ([`Self::took`]).
-    pub fn lost(links: &[u64]) -> Self {
+    /// [`LegNote::Full`] of each, until one of its sends says otherwise.
+    pub fn unasked(links: &[u64]) -> Self {
         let mut notes = Self::NONE;
-        for (lost, links) in rows_of_mut(&mut notes.lost).iter_mut().zip(links) {
+        for (left, links) in rows_of_mut(&mut notes.left).iter_mut().zip(links) {
             notes.any |= *links != 0;
-            *lost = *links;
+            *left = *links;
         }
         notes
     }
 
     /// The link of the face at place `at` took the request, whatever an earlier try of it noted.
     pub fn took(&mut self, at: usize) {
-        let _ = clear_bit(rows_of_mut(&mut self.lost), at);
+        self.set([false; 3], at);
     }
 
-    /// Whether the face at place `at` was noted `note`.
-    pub fn has(&self, note: LegNote, at: usize) -> bool {
-        bit_set(rows_of(self.plane(note)), at)
+    /// What was noted of the face at place `at`, `None` of one whose link took the request.
+    pub fn noted(&self, at: usize) -> Option<LegNote> {
+        let planes = [&self.lost, &self.gone, &self.left].map(|plane| bit_set(rows_of(plane), at));
+        match planes {
+            [false, false, true] => Some(LegNote::Full),
+            [true, false, false] => Some(LegNote::Refused),
+            [true, false, true] => Some(LegNote::Left),
+            [true, true, false] => Some(LegNote::Ended),
+            [true, true, true] => Some(LegNote::Passed),
+            [false, true, _] => Some(LegNote::Answered),
+            [false, false, false] => None,
+        }
     }
 
-    /// The places noted `note`, as the links' legs of a get.
-    fn legs(&self, note: LegNote) -> OwedLegs<WORDS, 0> {
-        let mut legs = OwedLegs::NONE;
-        legs.owed = *self.plane(note);
-        legs
+    /// Whether the link of the face at place `at` leaves the view for what it made of the request:
+    /// it refused it, or ended under it.
+    pub fn leaves_view(&self, at: usize) -> bool {
+        bit_set(rows_of(&self.lost), at) && !bit_set(rows_of(&self.left), at)
+    }
+
+    /// The places whose bits `plane` sets.
+    fn places(plane: &[u64; WORDS]) -> LegPlaces<WORDS> {
+        LegPlaces(*plane)
     }
 
     /// Of `planned`, the legs whose link took the request: those the issue went out on.
-    pub fn taken(&self, planned: &OwedLegs<WORDS, 0>) -> OwedLegs<WORDS, 0> {
-        planned.less(&self.legs(LegNote::Lost))
+    pub fn taken(&self, planned: &LegPlaces<WORDS>) -> LegPlaces<WORDS> {
+        planned.less(&Self::places(&self.lost)).less(&self.full())
     }
 
     /// The places of the faces no refusal is the get's of: passed over, or answered at once.
-    pub fn passed(&self) -> OwedLegs<WORDS, 0> {
-        self.legs(LegNote::Gone)
+    pub fn passed(&self) -> LegPlaces<WORDS> {
+        Self::places(&self.gone)
     }
 
-    /// Whether the face at place `at` was passed over: its link took nothing and ended under the
-    /// send, or carries no such request.
-    pub fn ended(&self, at: usize) -> bool {
-        self.has(LegNote::Gone, at) && self.has(LegNote::Lost, at)
+    /// The places of the faces whose link has no room for the request and stands
+    /// ([`LegNote::Full`]).
+    pub fn full(&self) -> LegPlaces<WORDS> {
+        Self::places(&self.left).less(&Self::places(&self.lost))
     }
 
     /// The fold of the issue's notes into what the get owes: of `planned`, the legs its row gives
     /// back once the write is over, each whose link did not take the request and each whose link's
     /// gate answered it at once. The rest it owes a Final of.
-    pub fn given_back(&self, planned: &OwedLegs<WORDS, 0>) -> OwedLegs<WORDS, 0> {
+    pub fn given_back(&self, planned: &LegPlaces<WORDS>) -> LegPlaces<WORDS> {
         planned.less(&self.taken(planned).less(&self.passed()))
     }
 }
@@ -443,7 +515,7 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
 
 impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROUPS> {
     fn owes(&self, at: usize) -> bool {
-        bit_set(rows_of(&self.owed), at)
+        self.owed.contains(at)
     }
 
     const PLACES: usize = WORDS.saturating_mul(u64::BITS as usize);
@@ -459,7 +531,7 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     }
 
     fn is_empty(&self) -> bool {
-        rows_of(&self.owed).iter().all(|word| *word == 0)
+        self.owed.is_empty()
     }
 
     #[cfg(feature = "session-multicast")]
@@ -471,7 +543,7 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
 
     fn owe(&mut self, at: usize, leg: LegOwes) -> Option<u16> {
         match leg {
-            LegOwes::Final => self.set(at).then_some(1),
+            LegOwes::Final => self.owed.insert(at).then_some(1),
             LegOwes::Members(0) => None,
             LegOwes::Members(members) => {
                 let past = u16::try_from(at.wrapping_add(1)).ok()?;
@@ -479,30 +551,30 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
                 if self.owes(at)
                     || !hold_group(
                         rows_of_mut(&mut self.groups),
-                        rows_of(&self.owed),
+                        self.owed.words(),
                         past,
                         members,
                     )
                 {
                     return None;
                 }
-                self.set(at).then_some(members)
+                self.owed.insert(at).then_some(members)
             }
         }
     }
 
     fn owe_links(&mut self, links: &[u64]) {
-        each_word(&mut self.owed, links, |word, owed| word | owed);
+        self.owed.insert_all(links);
     }
 
     fn take_links(&mut self, links: &[u64]) {
-        each_word(&mut self.owed, links, |word, taken| word & !taken);
+        self.owed.remove_all(links);
     }
 
     fn end(&mut self, at: usize, whole: bool) -> bool {
         // Every Final of every get comes through here, so its word is found once, for the test of
         // its bit and the clear.
-        let owed = rows_of_mut(&mut self.owed);
+        let owed = rows_of_mut(&mut self.owed.0);
         let Some((held, bit)) = owed_bit(at)
             .and_then(|(word, bit)| Some((owed.get_mut(word)?, bit)))
             .filter(|(held, bit)| **held & bit != 0)

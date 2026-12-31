@@ -75,7 +75,9 @@ extern "C" {
 #define ZEXT_INTERFACE_MINOR 0
 
 /* awaits of zext_after_answer_t, what zext_interface_after_answer waits for
- * of a query. */
+ * of a query. The values are plain literals, which an #if reads; their type
+ * since revision @abi-revision(constant-types). */
+typedef uint32_t zext_after_answer_awaits_t;
 /* the end of its answer, its final gone */
 #define ZEXT_AFTER_ANSWER_OVER 0u
 /* room to go on with its answer, once a reply to it was refused for want of
@@ -184,7 +186,7 @@ typedef struct zext_after_answer_t {
     void *context;
     void *reserved_next;     /* zero, then the library's */
     uint32_t reserved_waits; /* zero, then the library's */
-    uint32_t awaits;         /* ZEXT_AFTER_ANSWER_* */
+    zext_after_answer_awaits_t awaits; /* ZEXT_AFTER_ANSWER_* */
 } zext_after_answer_t;
 
 /* What stands for the link a query came by, in the caller's memory: the caller
