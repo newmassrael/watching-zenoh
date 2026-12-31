@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  That a subscriber of the session's hears the tokens of the group from here on, to group_member.scxml.
+
+    stand  it asked the group for the tokens that stand on its key as it was declared: a node of the
+           group owes it the end of an answer
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       name="member_heard_schema"
+       sce:kind="event-schema"
+       sce:event-name="tokens.heard">
+  <datamodel>
+    <data id="stand" sce:type="bool" sce:direction="in"/>
+  </datamodel>
+</scxml>

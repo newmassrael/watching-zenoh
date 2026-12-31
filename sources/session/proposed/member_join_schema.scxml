@@ -15,6 +15,7 @@
     first  the next number it states is the first there is: it said nothing yet
     stood  the session joined no longer than a lease ago, in which each node that was there before it
            says a JOIN: the node may be one of those
+    awaited  a subscriber of the session's asked the group for the tokens that stand since it joined
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -28,5 +29,6 @@
     <data id="far" sce:type="bool" sce:direction="in"/>
     <data id="first" sce:type="bool" sce:direction="in"/>
     <data id="stood" sce:type="bool" sce:direction="in"/>
+    <data id="awaited" sce:type="bool" sce:direction="in"/>
   </datamodel>
 </scxml>

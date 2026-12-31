@@ -12,6 +12,8 @@
     rest   of the part that asks for what a node declares beside its tokens: its subscribers and its
            queryables. Of neither that nor `again`, it is of the first part, for the tokens that stand
     alone  that part was the whole of the ask: with `rest` alone
+    held   it is of an answer to the ask of a subscriber of the session's for the tokens that stand on
+           its key, and of none the session made: with neither of the others
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -23,5 +25,6 @@
     <data id="again" sce:type="bool" sce:direction="in"/>
     <data id="rest" sce:type="bool" sce:direction="in"/>
     <data id="alone" sce:type="bool" sce:direction="in"/>
+    <data id="held" sce:type="bool" sce:direction="in"/>
   </datamodel>
 </scxml>
