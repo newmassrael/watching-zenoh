@@ -1523,6 +1523,12 @@ fn put_riding(
     )
 }
 
+/// The messages the links of `session` lost.
+#[cfg(feature = "link-facts")]
+fn lost_on_links(session: &IpEngine) -> u64 {
+    wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
+}
+
 /// While the hub's face to C has no room, every put B sends reaches D, and none waits for C: the
 /// router writes each leg to C without waiting and holds what C's link has no room for. Once C's
 /// link has room again, what was held reaches C, in the order B sent it: the hub's read writes
@@ -3781,6 +3787,53 @@ mod routed_queries {
         });
     }
 
+    /// What the routing session puts or asks is lost once on C's full link where D's took it, or where
+    /// it may be dropped, and on none where its caller is refused it, whoever sends it to a face: the
+    /// session what the router hands back, or the router itself. The CONTROL is each of them once C
+    /// has room. Turned red by a link that counts what its wait refused before it is known whether
+    /// another took it (`Session::judged_at_its_end`, `Session::count_full_legs`).
+    #[cfg(feature = "link-facts")]
+    #[test]
+    fn what_the_routing_session_sends_is_lost_on_a_full_link_where_another_took_it() {
+        // What C and D both hear, C alone what its link is filled with.
+        const SHARED: &str = "demo/shared";
+        type Sends = fn(&Answerers, CongestionControl) -> bool;
+        let put: Sends =
+            |world, congestion| put_riding(&world.hub, SHARED, &[b'p'; 512], congestion).is_ok();
+        let get: Sends = |world, congestion| {
+            let opts = unconsolidated().with_congestion_control(congestion);
+            world.ask(opts).0.is_ok()
+        };
+        each_seed(|seed| {
+            for (what, send) in [("put", put), ("get", get)] {
+                for (congestion, with_d, loses) in [
+                    (CongestionControl::Block, false, 0),
+                    (CongestionControl::Block, true, 1),
+                    (CongestionControl::Drop, false, 1),
+                    (CongestionControl::Drop, true, 1),
+                ] {
+                    let case = format!("seed {seed:#x}, {what}, {congestion:?}, D there: {with_d}");
+                    let world = Answerers::new(seed, with_d);
+                    for node in &world.nodes {
+                        let _ = hearing(node, SHARED);
+                    }
+                    world.sim.turns_to_rest();
+                    world.fill_unwaited();
+                    let sent = || {
+                        let before = lost_on_links(&world.hub);
+                        let took = send(&world, congestion);
+                        (took, lost_on_links(&world.hub) - before)
+                    };
+                    let (took, lost) = sent();
+                    assert_eq!(lost, loses, "{case}: answered {took}");
+                    world.sim.give_room(world.to_c);
+                    world.sim.turns_to_rest();
+                    assert_eq!(sent(), (true, 0), "CONTROL: {case}: with room");
+                }
+            }
+        });
+    }
+
     /// The report of the routing session's get names each face its router asked by what the face's
     /// link made of it: D's took the request, and C's, full to the end of the wait, dropped it. The
     /// CONTROL is the same get while both have room. Turned red by a request the router sends itself,
@@ -4781,6 +4834,44 @@ mod routed_faces {
                 2,
                 "a watch that was removed is told nothing"
             );
+        });
+    }
+
+    /// A face that puts and goes is told gone after its put was handed to the routing session's
+    /// subscriber, though the read of the face ended while another hand-out ran and handed
+    /// nothing. The hand-out is held (`Session::hand_routed_after`), as a callback another thread
+    /// is inside of holds it, while B puts, closes and is read to its end; the CONTROL is that the
+    /// session holds B's face no more by then. Turned red by a face's end told beside the queue
+    /// the put waits in (`Session::tell_routed_faces`).
+    #[test]
+    fn a_face_that_puts_and_goes_is_told_gone_after_its_put_is_handed() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds B's face");
+            let (at_hub, _) = hearing_from(&hub, KEY, Locality::Any);
+            let told: Arc<Mutex<Vec<(FaceEventKind, usize)>>> = Arc::default();
+            let (into, heard_by_then) = (told.clone(), at_hub.clone());
+            hub.watch_faces(FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, _: &FaceSnapshot| {
+                    let handed = heard(&heard_by_then).len();
+                    into.lock().unwrap().push((kind, handed));
+                },
+            )))
+            .expect("an open session watches its faces");
+            sim.turns_to_rest();
+            hub.hand_routed_after(|| {
+                put(&b, KEY, b"last");
+                drop(b);
+                sim.turns_until("the hub to let B's face go", || hub.faces_up() == 0);
+                sim.turns_to_rest();
+                assert!(heard(&at_hub).is_empty(), "CONTROL: the put waits");
+                assert!(told.lock().unwrap().is_empty(), "the end waits behind it");
+            });
+            assert_eq!(heard(&at_hub), [b"last".to_vec()]);
+            assert_eq!(*told.lock().unwrap(), [(FaceEventKind::Down, 1)]);
         });
     }
 

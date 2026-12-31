@@ -4667,24 +4667,35 @@ pub(super) unsafe fn tokens_on(
     rows
 }
 
-/// The ids of the tokens on `key` the peer of the face at place `at` holds that `says` admits, one told
-/// gone among them.
+/// Of the tokens on `key` that `node` is held to have said to the group whose face is at place `at`, one
+/// told gone among them: whether there is any, and the least id of those `of_it` admits.
 ///
 /// # Safety
 /// As [`tokens_on`]'s.
 #[cfg(all(feature = "group", feature = "liveliness"))]
-unsafe fn said_on<'t>(
-    keys: &LentKeys,
+unsafe fn said_on<Rec: RowParts>(
+    (faces, keys): (&FaceTable<Rec>, &LentKeys),
     at: usize,
-    key: &str,
-    says: impl Fn(u64) -> bool + 't,
-) -> impl Iterator<Item = u64> + 't {
+    (node, key): (&SessionZid, &str),
+    of_it: impl Fn(u64) -> bool,
+) -> (bool, Option<u64>) {
     use wz_session_core::peer_tables::TokenRow;
+    let (mut any, mut least) = (false, None);
     // SAFETY: the caller's.
-    unsafe { tokens_on(keys, key) }.filter_map(move |token| match token {
-        TokenRow::Peer { face, id, .. } => (face == at && says(id)).then_some(id),
-        TokenRow::Own(_) => None,
-    })
+    for token in unsafe { tokens_on(keys, key) } {
+        let TokenRow::Peer { face, id, .. } = token else {
+            continue;
+        };
+        let sender = wz_session_core::wire_id::entity_sender(id);
+        if face != at || Rec::node_at(faces, at, sender).as_ref() != Some(node) {
+            continue;
+        }
+        any = true;
+        if of_it(id) && least.is_none_or(|held| id < held) {
+            least = Some(id);
+        }
+    }
+    (any, least)
 }
 
 /// Hold the entity the Declare `record` names under the name it gives it, where a member of the group
@@ -4775,8 +4786,8 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
         {
             use wz_session_core::wire_id::EntityId;
             let tokens = place.row.peer.tokens();
-            let says = |held| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
             let Some(key) = key else {
+                let says = |held| Rec::node_at(faces, at, entity_sender(held)) == Some(node);
                 let spent = taken_back && tokens.iter().any(|(held, _)| says(held));
                 let late = alike(&|_, _| true).filter(|_| taken_back && !last);
                 return Named {
@@ -4788,14 +4799,14 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
             // One its member holds by another id is another token, till it takes one of them back.
             let of_it = |held| taken_back || far(held);
             // SAFETY: the tables are borrowed for the whole of this, and no row is written meanwhile.
-            let on_key = || unsafe { said_on(place.row.peer.keys(), at, key, says) };
+            let (said, least) =
+                unsafe { said_on((faces, place.row.peer.keys()), at, (&node, key), of_it) };
             // By the same id first, as a node that opens its transport anew says it.
-            let found = alike(&|held, on| on == key && of_it(held))
-                .or_else(|| on_key().filter(|held| of_it(*held)).min());
+            let found = alike(&|held, on| on == key && of_it(held)).or(least);
             let ended = alike(&|held, on| {
                 !taken_back && on != key && tokens.holds(held, on, EntityId::MAX)
             });
-            let asks = answer || on_key().next().is_some();
+            let asks = answer || said;
             (found, ended, asks)
         }
     };

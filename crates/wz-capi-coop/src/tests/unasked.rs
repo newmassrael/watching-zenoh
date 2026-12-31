@@ -161,26 +161,41 @@ impl World {
         policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
         queue: impl FnOnce(TxQueueConf) -> TxQueueConf,
     ) -> Self {
+        Self::stated(seed, peers, policy, |stated| {
+            stated.with(|config| CoopConfig {
+                tx_queue: queue(config.tx_queue),
+                ..config
+            })
+        })
+    }
+
+    /// [`Self::between`], what the session's open states as `states` makes it of the scene's.
+    fn stated(
+        seed: u64,
+        peers: WhatAmI,
+        policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
+        states: impl FnOnce(super::Stated) -> super::Stated,
+    ) -> Self {
         let sim = Sim::new(seed);
         let to = SocketAddr::new(SESSION_HOST, 7447);
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
                 max_faces: 2,
-                tx_queue: queue(TxQueueConf {
+                tx_queue: TxQueueConf {
                     wait_before_close_us: WAIT_US,
                     wait_before_drop_us: WAIT_US,
                     no_progress_us: None,
                     expiry_keeps_session: true,
                     ..super::one_batch_a_lane(config.tx_queue)
-                }),
+                },
                 ..config
             })
             .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xa1),
                 ..asks
-            })
-            .listen(vec![format!("tcp/{to}")]);
+            });
+        let config = states(config).listen(vec![format!("tcp/{to}")]);
         let policy = policy(&config);
         let engine = sim
             .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
@@ -730,12 +745,12 @@ fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
     });
 }
 
-/// A put that may not be dropped is refused its caller where a link had no room for it, in a callback,
-/// once its wait is spent and in a session its program drives: it is lost once on the full link where
-/// the other took it, and on none where no link did, as one to a set of nodes, which goes to all of
-/// them or to none, never is. The request of a get is lost on each full link. Turned red by a refusal
-/// that counts nothing (`Session::count_refused`, `Session::legs_until_room`), or by one that counts
-/// what its caller keeps (`Session::keeps_refused`, `DispatchStage::SENDER_COUNTS`).
+/// A put or a get that may not be dropped is refused its caller where a link had no room for it, in a
+/// callback, once its wait is spent and in a session its program drives: it is lost once on the full
+/// link where the other took it, and on none where no link did, as one to a set of nodes, which goes
+/// to all of them or to none, never is. A get that may be dropped is lost on each full link. Turned
+/// red by a refusal that counts nothing (`Session::lost_on`, `Session::count_unasked`), or by one that
+/// counts what its caller keeps (`Session::keeps_refused`, `DispatchStage::SENDER_COUNTS`).
 #[cfg(all(feature = "app-transport", feature = "link-facts"))]
 #[test]
 fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
@@ -759,9 +774,15 @@ fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
     fn long(engine: &IpEngine) -> bool {
         put_with(engine, &[b'l'; 8_000], PublishOptions::put())
     }
+    // Refused where no peer was asked, and else told by its callback.
     fn get(engine: &IpEngine) -> bool {
-        // Refused where no peer was asked, and else told by its callback.
-        let _ = Asks::Get.ask(engine);
+        let options = remote_get().with_congestion_control(CongestionControl::Block);
+        let _ = Asks::Get.ask_by(engine, options, 0);
+        true
+    }
+    fn droppable_get(engine: &IpEngine) -> bool {
+        let options = remote_get().with_congestion_control(CongestionControl::Drop);
+        let _ = Asks::Get.ask_by(engine, options, 0);
         true
     }
     #[cfg(all(feature = "publish-targets", feature = "threads", wz_promises))]
@@ -781,7 +802,9 @@ fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
     let sends: &[(&str, Lost, [u64; 2])] = &[
         ("put", put, [1, 0]),
         ("long put", long, [1, 0]),
-        ("get", get, [1, 2]),
+        // The links of a request that ends in its call count it themselves.
+        ("get", get, [1, if cfg!(wz_request_waits) { 0 } else { 2 }]),
+        ("droppable get", droppable_get, [1, 2]),
         #[cfg(all(feature = "publish-targets", feature = "threads", wz_promises))]
         ("set", set, [0, 0]),
     ];
@@ -802,9 +825,70 @@ fn what_a_full_link_is_refused_in_a_callback_is_lost_on_that_link() {
 
                 world.engine.driven_by_program();
                 let before = lost(&world.engine);
-                assert!(put(&world.engine), "CONTROL: {case}: refused to its caller");
-                let took = u64::from(stalled.len() < world.peers.len());
-                assert_eq!(lost(&world.engine) - before, took, "{case}: driven");
+                assert!(
+                    send(&world.engine),
+                    "CONTROL: {case}: refused to its caller"
+                );
+                assert_eq!(lost(&world.engine) - before, loses, "{case}: driven");
+            }
+        }
+    });
+}
+
+/// A put its session rewrites the key of, as one under a routing namespace, is lost on the links that
+/// had no room for it as any other: once on each full one where another took it or it may be dropped,
+/// and on none where its caller is refused it. The CONTROL is that put once the links have room.
+/// Turned red by an owned Push its link counts itself (`SessionLinkActions::send_owned_put` asked at
+/// another stage than `SessionLinkActions::send_put`).
+#[cfg(all(
+    feature = "link-facts",
+    feature = "routing-namespace",
+    feature = "push"
+))]
+#[test]
+fn a_put_under_a_namespace_is_lost_where_any_other_is() {
+    use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
+
+    let lost = |engine: &IpEngine| {
+        wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life
+    };
+    each_seed(|seed| {
+        for (congestion, loses) in [
+            (CongestionControl::Block, [1, 0]),
+            (CongestionControl::Drop, [1, 2]),
+        ] {
+            for (stalled, loses) in [&[0][..], &[0, 1]].into_iter().zip(loses) {
+                let case = format!("seed {seed:#x}, {congestion:?}, full {stalled:?}");
+                let world = World::stated(
+                    seed,
+                    WhatAmI::Peer,
+                    |config| crate::engine::resolve_policy(config),
+                    |stated| {
+                        stated.asking(|asks| crate::OpenAsks {
+                            namespace: Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace")),
+                            ..asks
+                        })
+                    },
+                );
+                let put = || {
+                    let before = lost(&world.engine);
+                    let answer = world.engine.publish_on_wire_all(
+                        "demo/fill",
+                        &WireKey::literal(),
+                        &[b'n'; 512],
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(congestion),
+                    );
+                    (answer, lost(&world.engine) - before)
+                };
+                world.stall(stalled);
+                assert_eq!(put().1, loses, "{case}");
+                for &n in stalled {
+                    world.sim.give_room(world.peers[n].1);
+                }
+                world.sim.rest(&world.engine);
+                assert_eq!(put(), (Ok(0), 0), "CONTROL: {case}: with room");
             }
         }
     });

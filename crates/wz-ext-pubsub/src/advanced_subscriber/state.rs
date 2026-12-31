@@ -5580,9 +5580,11 @@ impl State {
 
     /// An answer brought a new sample of the source `tag` names, under `key`, at `now_ms`: what a node
     /// that goes leaves held waits for the next a get's time from there, and, where answers fall silent,
-    /// what is out for that source and for every publisher's history does. Not once its numbers leave a
-    /// hole ([`SourceState::leaves_hole`]), nor once it was asked for again: that is waited for by one
-    /// instant, a get's time after the hole was seen, past which only what comes still is.
+    /// what is out for that source and for every publisher's history does, asked for again or not: a cache
+    /// may give its values more slowly than an answer falls silent, and each comes new once. Not once its
+    /// numbers leave a hole ([`SourceState::leaves_hole`]), which what comes past it does not fill: that
+    /// is waited for by one instant, a get's time after the hole was seen, past which only what comes still
+    /// is (RFC 6298, section 5.3: the timer begins anew as new data is acknowledged in order).
     #[cfg(feature = "engine-host")]
     fn brought_new(&mut self, tag: SourceTag, key: u64, now_ms: u64) {
         let (silence_ms, patience_ms) = (self.silence_ms, self.patience_ms);
@@ -5603,12 +5605,11 @@ impl State {
                     state.owed_by = by;
                 }
             }
-            if state.attempt.step() == 0 {
-                if waited {
-                    state.owed_by = no_sooner(comes_by, state.owed_by);
-                } else if state.pending_queries != 0 {
-                    state.owed_by = by;
-                }
+            // A hole just seen is waited for by `by` too.
+            if waited {
+                state.owed_by = no_sooner(comes_by, state.owed_by);
+            } else if state.pending_queries != 0 {
+                state.owed_by = by;
             }
             if state.owed == Owes::Answer {
                 let heard = state.attempt.before();
@@ -5616,13 +5617,11 @@ impl State {
             }
         }
         if self.marks.has(Self::WATCHED) {
-            if self.every_attempt.step() == 0 {
-                self.every_by.0 = if waited {
-                    no_sooner(comes_by, self.every_by.0)
-                } else {
-                    by
-                };
-            }
+            self.every_by.0 = if waited {
+                no_sooner(comes_by, self.every_by.0)
+            } else {
+                by
+            };
             let heard = self.every_attempt.before();
             self.every_by.1 = silent_after(now_ms, silence_ms, heard, self.every_by.0);
         }

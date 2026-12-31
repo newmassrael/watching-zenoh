@@ -11678,7 +11678,10 @@ end, a router, a client and every group are sent the write. A get is sent as
 under `session`. It is a value here and not a policy of its own, because one
 rule says where a write goes: what a publisher's filter read of its peers and
 what a link's peer told are the same declarations. The tokio engine routes a
-put so under every value, and reads `peer-told` as `session`.
+put so under every value, and reads `peer-told` as `session`. To replace a
+subscriber and miss no value, declare the new one first and undeclare the old
+one after it: a put made while a peer has no subscriber of the key declared
+may not be sent to it.
 '''
 
 [policy.original_default]

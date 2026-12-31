@@ -4685,8 +4685,9 @@ pub(crate) struct Takes {
     /// let it go (`SendTell`).
     #[cfg(all(wz_send_lock, not(wz_in_place)))]
     pub(crate) send_tells: core::sync::atomic::AtomicUsize,
-    /// The leaves of a group's session, each of which waited for the group's row's send place for
-    /// its stop's own sends before it took the session (`direct`).
+    /// The waits of a session's end for a group's row's send place: the leave's, for its stop's own
+    /// sends before it takes the session (`direct`), and, where a group's link keeps what it had no
+    /// room for, the close's look at what it keeps, ahead of the leave (`last_writes`).
     #[cfg(feature = "group")]
     pub(crate) group_leave_waits: core::sync::atomic::AtomicUsize,
     /// The waits of `Session::on_group_rows` for a group's row's send place, a JOIN asked of the
@@ -12622,6 +12623,14 @@ struct GetSend<'a> {
     /// write found (`replay::ended_stream`): what that face's `Self::told` notes.
     #[cfg(feature = "declaration-refusal-excludes")]
     left_now: core::cell::Cell<bool>,
+    /// Whether that link had no room for the request, to the end of its wait where one was made, and
+    /// stands: what that face's `Self::told` notes.
+    #[cfg(any(
+        feature = "declaration-refusal-excludes",
+        wz_asks_again,
+        wz_counts_refused
+    ))]
+    full_now: core::cell::Cell<bool>,
     /// Whether the egress gate of the link sent to last refused the request
     /// (`SendWireError::EgressRefused`): what that face's `Self::told` notes.
     #[cfg(feature = "interceptors")]
@@ -12677,9 +12686,21 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     fn told(&self, at: usize, took: bool) {
         let ended = self.ended_now.replace(false);
         #[cfg(feature = "declaration-refusal-excludes")]
-        let left = self.left_now.replace(false) && !took;
+        let left = self.left_now.replace(false);
         #[cfg(not(feature = "declaration-refusal-excludes"))]
         let left = false;
+        #[cfg(any(
+            feature = "declaration-refusal-excludes",
+            wz_asks_again,
+            wz_counts_refused
+        ))]
+        let full = self.full_now.replace(false);
+        #[cfg(not(any(
+            feature = "declaration-refusal-excludes",
+            wz_asks_again,
+            wz_counts_refused
+        )))]
+        let full = false;
         // A leg its link's egress gate refused is held as one its link took and answered at once,
         // as upstream answers a refused request with its Final and rejects a refused current
         // Interest (`zenoh/src/net/primitives/mux.rs` @ `face.reject_interest(interest_id);`),
@@ -12713,7 +12734,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         if took && !gated && !self.legs.get().any() {
             return;
         }
-        self.note_leg(at, took, gated || (ended && !took), left);
+        let note = match (took, ended) {
+            (true, _) if gated => Some(LegNote::Answered),
+            (true, _) => None,
+            (false, true) if left => Some(LegNote::Passed),
+            (false, true) => Some(LegNote::Ended),
+            (false, false) if full => Some(LegNote::Full),
+            (false, false) if left => Some(LegNote::Left),
+            (false, false) => Some(LegNote::Refused),
+        };
+        self.note_leg(at, note);
     }
 
     // A leg the plan's write found on no link was decided on a link that ended before the write:
@@ -12743,6 +12773,11 @@ impl GetSend<'_> {
     ) -> LegFate {
         use wz_session_core::session_actions::RoomAsk;
         let before = actions.set_room_ask(match how {
+            // The issue counts a link that refuses the request past its wait
+            // (`Session::count_full_legs`).
+            #[cfg(all(wz_counts_refused, wz_request_waits))]
+            wz_session_core::face_send::FaceSend::Spent => RoomAsk::SpentUncounted,
+            #[cfg(not(all(wz_counts_refused, wz_request_waits)))]
             wz_session_core::face_send::FaceSend::Spent => RoomAsk::Spent,
             // Sent once where every send ends in its call, its link's room waited for there.
             #[cfg(wz_in_place)]
@@ -12760,11 +12795,7 @@ impl GetSend<'_> {
             && !(cfg!(wz_in_place) && matches!(how, wz_session_core::face_send::FaceSend::Send));
         actions.set_chain_sender(named);
         actions.set_room_ask(before);
-        match (no_room, took) {
-            (true, _) => LegFate::NoRoom,
-            (false, true) => LegFate::Took,
-            (false, false) => LegFate::TookNothing,
-        }
+        self.fate(no_room, took)
     }
 }
 
@@ -12907,11 +12938,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
             cold_path();
             actions.give_chain(&|kept| kept == sender, 0);
         }
-        // Nor did that link refuse it: it stands, and keeps its place in the view.
-        #[cfg(wz_request_waits)]
-        if fate == LegFate::NoRoom && self.wait.is_over() {
-            self.send.note_leg(at, false, false, true);
-        }
         if fate != LegFate::NoRoom {
             <GetSend<'_> as SendTo<C, D>>::told(self.send, at, fate == LegFate::Took);
         }
@@ -12996,6 +13022,31 @@ fn shm_request(
     Ok((request, reservation))
 }
 
+#[cfg(any(wz_request_passes, wz_request_after_take))]
+impl GetSend<'_> {
+    /// What a send of the request came to, which its link `took` or not, or left to a later pass
+    /// where it had `no_room`. That face is told nothing of it, so what `Self::sent_by` read of it
+    /// is forgotten here, before the next face is told.
+    fn fate(&self, no_room: bool, took: bool) -> LegFate {
+        if no_room {
+            #[cfg(feature = "declaration-refusal-excludes")]
+            self.left_now.set(false);
+            #[cfg(any(
+                feature = "declaration-refusal-excludes",
+                wz_asks_again,
+                wz_counts_refused
+            ))]
+            self.full_now.set(false);
+            return LegFate::NoRoom;
+        }
+        if took {
+            LegFate::Took
+        } else {
+            LegFate::TookNothing
+        }
+    }
+}
+
 #[cfg(feature = "query")]
 impl GetSend<'_> {
     /// `send`, the request sent to the link of `actions`, answering whether it took it
@@ -13015,14 +13066,46 @@ impl GetSend<'_> {
                 let _ = actions.take_untold_drop();
             }
         }
+        #[cfg(any(
+            feature = "declaration-refusal-excludes",
+            wz_asks_again,
+            wz_counts_refused
+        ))]
+        let before = self.refused.replace(None);
         let took = face_took(self.passes_ended.get(), || !actions.sends_open(), send);
         // Set by `Self::took` where the link carries no such request to its peer, a face never
         // asked: passed over as one whose link ended, its link left as it stands.
         let passed = self.ended_now.get();
+        // Why this link refused it; what one before it did is kept where this one says nothing.
+        #[cfg(any(
+            feature = "declaration-refusal-excludes",
+            wz_asks_again,
+            wz_counts_refused
+        ))]
+        let why = {
+            let why = self.refused.get();
+            if why.is_none() {
+                self.refused.set(before);
+            }
+            why.filter(|_| took == FaceTook::Refused && !passed && actions.sends_open())
+        };
         #[cfg(feature = "declaration-refusal-excludes")]
-        self.left_now
-            .set(took != FaceTook::Sent && (passed || replay::leaves_link(actions)));
+        self.left_now.set(
+            took != FaceTook::Sent
+                && (passed
+                    || why == Some(SendWireError::HeldConduit)
+                    || replay::leaves_link(actions)),
+        );
         self.ended_now.set(passed || took == FaceTook::Ended);
+        #[cfg(any(
+            feature = "declaration-refusal-excludes",
+            wz_asks_again,
+            wz_counts_refused
+        ))]
+        self.full_now.set(matches!(
+            why,
+            Some(SendWireError::NoRoom | SendWireError::Expired)
+        ));
         if took != FaceTook::Sent && !passed && !actions.sends_open() {
             self.cut_by(GetFate::Lost);
         }
@@ -13045,7 +13128,7 @@ impl GetSend<'_> {
     /// get's row unless a try after this takes it (`Self::told`).
     #[cfg(wz_request_places)]
     fn not_yet(&self, at: usize) {
-        self.note_leg(at, false, false, false);
+        self.note_leg(at, Some(LegNote::Full));
     }
 
     /// The links of the faces `on` have no room for the request, whose issue waits for it unless it
@@ -13081,25 +13164,16 @@ impl GetSend<'_> {
         }
     }
 
-    /// Note what the leg of the face at `at` came to: whether its link `took` it, whether nothing
-    /// is waited for of it (`gone`), its link's gate having answered it or its link having ended,
-    /// and whether its link was `left` to its receive.
+    /// Note what the leg of the face at `at` came to, `None` where its link took it.
     // Out of line, off the way of a request every link took: each send of a leg, and each end of
     // one with no link, would lay the notes out whole.
     #[cold]
     #[inline(never)]
-    fn note_leg(&self, at: usize, took: bool, gone: bool, left: bool) {
+    fn note_leg(&self, at: usize, note: Option<LegNote>) {
         let mut legs = self.legs.get();
-        if took {
-            legs.took(at);
-        } else {
-            legs.note(LegNote::Lost, at);
-        }
-        if gone {
-            legs.note(LegNote::Gone, at);
-        }
-        if left {
-            legs.note(LegNote::Left, at);
+        match note {
+            Some(note) => legs.note(note, at),
+            None => legs.took(at),
         }
         self.legs.set(legs);
     }
@@ -13110,11 +13184,11 @@ impl GetSend<'_> {
     #[cfg(not(wz_request_places))]
     fn none_yet(&self, faces: &[u64]) {
         debug_assert!(!self.legs.get().any(), "a face was asked already");
-        self.legs.set(registry::LinkNotes::lost(faces));
+        self.legs.set(registry::LinkNotes::unasked(faces));
     }
 
-    /// Whether the get waits for the room its last refused link lacked (`unasked::leave_unasked`), as
-    /// a column's does, which asks that link again.
+    /// Whether the get waits for the room a link lacked (`unasked::leave_unasked`), as a column's
+    /// does, which asks that link again.
     #[cfg(wz_asks_again)]
     fn stands_for_room(&self) -> bool {
         let of_a_column = match &self.order.of {
@@ -13123,24 +13197,17 @@ impl GetSend<'_> {
             }
             _ => false,
         };
-        wz_session_core::session_tables::MAY_TELL_CUT
-            && of_a_column
-            && unasked::wanted_room(self.refused.get())
+        wz_session_core::session_tables::MAY_TELL_CUT && of_a_column
     }
 
     /// Whether the link of the face at `at`, which refused the request, leaves the view for it
-    /// (`Replays::exclude_refused_now`): any but a stream whose end its write found and a
-    /// datagram link that lost the request alone, which a plan's write leaves as well
-    /// (`replay::leaves_link`), and one whose room the get stands on for ([`Self::stands_for_room`]).
+    /// (`Replays::exclude_refused_now`): any but a stream whose end its write found, a datagram
+    /// link that lost the request alone, which a plan's write leaves as well
+    /// (`replay::leaves_link`), and one that had no room for it and stands (`LegNote::Full`).
     fn excludes(&self, at: usize) -> bool {
-        // A face whose link took it, its gate's answer among them, has nothing to leave.
         #[cfg(feature = "declaration-refusal-excludes")]
         {
-            let legs = self.legs.get();
-            let refused = legs.has(LegNote::Lost, at) && !legs.has(LegNote::Left, at);
-            #[cfg(wz_asks_again)]
-            let refused = refused && !self.stands_for_room();
-            refused
+            self.legs.get().leaves_view(at)
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
         {
@@ -13435,6 +13502,12 @@ impl<'a> GetSend<'a> {
             ended_now: core::cell::Cell::new(false),
             #[cfg(feature = "declaration-refusal-excludes")]
             left_now: core::cell::Cell::new(false),
+            #[cfg(any(
+                feature = "declaration-refusal-excludes",
+                wz_asks_again,
+                wz_counts_refused
+            ))]
+            full_now: core::cell::Cell::new(false),
             #[cfg(feature = "interceptors")]
             answered_now: core::cell::Cell::new(false),
             #[cfg(feature = "transport-shm")]
@@ -13466,13 +13539,13 @@ fn a_snapshots_unasked_legs_are_answered_by_the_tables_unless_it_is_refused() {
         }
         legs
     };
-    let judged = |took: &[usize], gone: &[usize], planned: &[usize]| {
+    let judged = |took: &[usize], ended: &[usize], planned: &[usize]| {
         let mut notes = registry::LinkNotes::NONE;
         for at in planned.iter().filter(|at| !took.contains(at)) {
-            notes.note(LegNote::Lost, *at);
+            notes.note(LegNote::Refused, *at);
         }
         let planned = of(planned);
-        gone.iter().for_each(|&at| notes.note(LegNote::Gone, at));
+        ended.iter().for_each(|&at| notes.note(LegNote::Ended, at));
         let given_back = notes.given_back(&planned);
         answered_by_tables(&notes, &given_back, !took.is_empty())
     };
@@ -13497,12 +13570,11 @@ fn a_snapshots_unasked_legs_are_answered_by_the_tables_unless_it_is_refused() {
     for own in [&[1][..], &[1, registry::LOCAL_PLACE]] {
         let mut notes = registry::LinkNotes::NONE;
         for &at in own {
-            notes.note(LegNote::Lost, at);
-            notes.note(LegNote::Gone, at);
+            notes.note(LegNote::Ended, at);
         }
         let mut planned = of(own);
         let _ = planned.insert(0);
-        notes.note(LegNote::Lost, 0);
+        notes.note(LegNote::Refused, 0);
         assert_eq!(
             answered_by_tables(&notes, &notes.given_back(&planned), true),
             of(own),
@@ -13585,14 +13657,16 @@ fn a_gets_message_notes_only_the_faces_whose_link_did_not_take_it() {
     send.cut_by(GetFate::Lost);
     assert_eq!(send.cut.get(), full, "the first cut stands");
     let mut tried = send.legs.get();
-    tried.note(LegNote::Lost, 3);
+    tried.note(LegNote::Full, 3);
     send.legs.set(tried);
     told(3, true);
     let legs = send.legs.get();
-    let lost = |at| legs.has(LegNote::Lost, at);
-    assert!(lost(2), "a face whose link refused it");
-    assert!(!lost(1) && !lost(3), "the faces whose links took it");
-    assert!(!lost(0), "CONTROL: a face never told is not noted");
+    assert_eq!(
+        [0, 1, 2, 3].map(|at| legs.noted(at)),
+        [None, None, Some(LegNote::Refused), None],
+        "CONTROL: a face never told; one whose link took it; one whose link refused it; one whose link \
+         had no room first"
+    );
 }
 
 /// A get's leg the plan's write found on no link, its link having ended before the write, is noted
@@ -13612,12 +13686,16 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
     for passes_ended in [true, false] {
         let send = GetSend::of_test(&order, passes_ended);
         <GetSend<'_> as SendTo<host::Clock, SinkOf<HostLinks>>>::told_no_link(&send, 2);
+        let note = if passes_ended {
+            LegNote::Ended
+        } else {
+            LegNote::Refused
+        };
         assert_eq!(
-            send.legs.get().ended(2),
-            passes_ended,
+            send.legs.get().noted(2),
+            Some(note),
             "passes over ended links: {passes_ended}"
         );
-        assert!(send.legs.get().has(LegNote::Lost, 2), "no link took it");
         let lost = wz_session_core::session_tables::MAY_TELL_CUT.then_some(GetFate::Lost);
         assert_eq!(send.cut.get(), lost, "its link ended, whoever answers it");
         assert!(!send.ended_now.get(), "the note is that face's alone");
@@ -13662,10 +13740,15 @@ fn a_gets_answered_column_keeps_each_note() {
     send.answered_now.set(true);
     told(3, false);
     let legs = send.legs.get();
-    let answered = |at| !legs.has(LegNote::Lost, at) && legs.has(LegNote::Gone, at);
-    assert!(answered(1) && answered(2));
-    assert!(!answered(3), "CONTROL: not taken, not answered");
-    assert!(!legs.ended(3), "CONTROL: a refusal is no end of the link");
+    assert_eq!(
+        [1, 2, 3].map(|at| legs.noted(at)),
+        [
+            Some(LegNote::Answered),
+            Some(LegNote::Answered),
+            Some(LegNote::Refused),
+        ],
+        "CONTROL: the last was not taken, so not answered"
+    );
 }
 
 /// A face whose link carries no snapshot to its peer is passed over: neither a leg issued nor a
@@ -13685,11 +13768,9 @@ fn a_gets_face_whose_link_carries_no_snapshot_is_no_leg_of_it() {
     told(1, send.took(Err(SendWireError::NotCarried)));
     told(2, send.took(Ok(())));
     let legs = send.legs.get();
-    assert!(legs.ended(1), "passed over");
-    assert!(legs.has(LegNote::Lost, 1), "not issued");
+    assert_eq!(legs.noted(1), Some(LegNote::Ended), "passed over");
     assert!(send.refused.get().is_none(), "no refusal of the get's");
-    assert!(!legs.has(LegNote::Lost, 2), "CONTROL: a link that took it");
-    assert!(!legs.ended(2), "CONTROL: not passed over");
+    assert_eq!(legs.noted(2), None, "CONTROL: a link that took it");
 }
 
 /// Whether a get the call answers `outcome` for is refused: an error other than its token's cancel,
@@ -14075,8 +14156,29 @@ const PROGRAM_ROW_MOST: usize = 624;
 /// the page that holds the front of the face's row, and the two the later rows meet in
 /// ([`ArenaPlan::place_on_pages`]). Counted from the block's start, as pages past the arena's own
 /// first move with the bytes of the state: a smaller one would count one more of them.
+///
+/// Seven in every build of zenoh-pico's links and `ws/` ones over Mbed TLS, whatever else it has. A
+/// listener lies by value in its port's row and a stack's own part in the engine's state, both ahead
+/// of the face's row: each stack of [`WIDER_STACK`] makes them pass one page's end more.
 #[cfg(all(feature = "host-pages", wz_face_spans))]
-const OPEN_PAGES_MOST: usize = 7;
+const OPEN_PAGES_MOST: usize = 7 + WIDER_STACK as usize;
+
+/// Whether the build has a stack whose listener is longer than any of zenoh-pico's links': rustls's
+/// (`quic` implies it), a serial line's or a named FIFO's. They share the port's row, the longest of
+/// them its size, so a build of all of them writes the one page more too.
+#[cfg(all(feature = "host-pages", wz_face_spans))]
+const WIDER_STACK: bool = cfg!(any(
+    feature = "tls-rustls",
+    feature = "serial-host",
+    all(
+        feature = "unixpipe-host",
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos"
+        )
+    )
+));
 
 /// The batch those links advertise.
 #[cfg(all(feature = "host-pages", wz_face_spans))]
@@ -23977,13 +24079,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the change is handed out. The producer of a change tells it itself; one thread tells at a
     /// time (`FacePlane::hand_out`), so a change held while another thread tells is told by that
     /// thread, in the order the face table made the changes.
+    ///
+    /// A session its router speaks for tells them in their place among what the router handed it
+    /// (`Self::tell_routed_faces`).
     #[cfg(feature = "connectivity")]
     #[inline(never)]
     fn tell_faces(&self) {
         if self.faces.owed() {
+            #[cfg(feature = "router")]
+            if self.tell_routed_faces(true) {
+                return;
+            }
             self.deliveries
                 .within(|| self.faces.hand_out(|| self.next_face_change()));
         }
+    }
+
+    /// [`Self::tell_faces`] on a thread of the program's, at the end of a history it asked for:
+    /// what else a session its router speaks for is owed is left to the session's reader, so a
+    /// declaration of a face listener calls no subscriber.
+    #[cfg(feature = "connectivity")]
+    fn tell_faces_after_history(&self) {
+        #[cfg(feature = "router")]
+        if self.faces.owed() && self.tell_routed_faces(false) {
+            return;
+        }
+        self.tell_faces();
     }
 
     /// See the build that watches the faces: one without holds no change to tell.
@@ -24626,9 +24747,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait.ends_by(send.until_us.get());
         #[cfg(feature = "push")]
         if let wz_capi_port::GetOf::Query(query) = &send.order.of {
-            if !self.waits_for_no_room() && self.drops(true, query.parts.qos.congestion()) {
+            if !self.waits_for_no_room() && self.drops_request(query) {
                 wait.may_be_dropped();
             }
+        }
+    }
+
+    /// Whether the request of `query` may be dropped for want of room.
+    #[cfg(wz_request_waits)]
+    fn drops_request(&self, query: &QueryAsk<'_>) -> bool {
+        #[cfg(feature = "push")]
+        {
+            self.drops(true, query.parts.qos.congestion())
+        }
+        #[cfg(not(feature = "push"))]
+        {
+            let _ = query;
+            false
         }
     }
 
@@ -26732,6 +26867,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ended_now: core::cell::Cell::new(false),
                 #[cfg(feature = "declaration-refusal-excludes")]
                 left_now: core::cell::Cell::new(false),
+                #[cfg(any(
+                    feature = "declaration-refusal-excludes",
+                    wz_asks_again,
+                    wz_counts_refused
+                ))]
+                full_now: core::cell::Cell::new(false),
                 #[cfg(feature = "interceptors")]
                 answered_now: core::cell::Cell::new(false),
                 #[cfg(feature = "transport-shm")]
@@ -27022,8 +27163,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if owes_own {
                     let _ = planned.insert(registry::LOCAL_PLACE);
                     let mut legs = send.legs.get();
-                    legs.note(LegNote::Lost, registry::LOCAL_PLACE);
-                    legs.note(LegNote::Gone, registry::LOCAL_PLACE);
+                    legs.note(LegNote::Ended, registry::LOCAL_PLACE);
                     send.legs.set(legs);
                 }
                 // The legs owed beside those the write and the session's tables settle (`planned`):
@@ -27417,6 +27557,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             let unsettled = unsettled || !left_by_router.is_empty();
             let mut unsettled = unsettled;
+            // The links that had no room for the request and are asked it no more, counted once it is
+            // known whether anyone took it.
+            #[cfg(all(wz_counts_refused, wz_request_waits))]
+            let full = notes.full();
+            #[cfg(all(wz_counts_refused, wz_request_waits, wz_asks_again))]
+            let mut full = full;
             // Each group in a round of its own, its row's send place taken first and then the session, as
             // every send on the row takes them. A get addressed to one node falls back to the groups that
             // hold it only where no link took it: a link that reaches the node is its one leg.
@@ -27540,11 +27686,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let mut left = back;
                     left.insert_all(routed.words());
                     let left = left.less(&notes.passed());
-                    waited = unasked::leave_unasked(core, get, &left, &routed);
+                    let roomless = left.less(&left.less(&notes.full()));
+                    waited = unasked::leave_unasked(core, get, &roomless, &routed);
                     if !waited.is_empty() {
                         self.unasked.store(true, Ordering::Release);
                         issued = issued.saturating_add(1);
                         back = back.less(&waited);
+                        #[cfg(all(wz_counts_refused, wz_request_waits))]
+                        {
+                            full = full.less(&waited);
+                        }
                     }
                     // The router's own leg, given back where none took the request, is no link's.
                     let untold = left.less(&waited).next_from(0);
@@ -27777,6 +27928,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 let cut = cut.filter(|_| issued == 0 || reach.fallback_node().is_none());
                 let stands = self.settle_issue(core, begun, &back, cut, ended, refused);
+                #[cfg(all(wz_counts_refused, wz_request_waits))]
+                if !(stands && unsettled) && !full.is_empty() {
+                    let drops = query.is_some_and(|query| self.drops_request(query));
+                    self.count_full_legs(core, &full, drops || !(stands && refused));
+                }
                 // The wait is over and the get stands: told from here by the sweep, at once where its
                 // deadline passed meanwhile.
                 #[cfg(wz_request_waits)]
@@ -34074,7 +34230,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "connectivity")]
     pub fn end_face_history(&self) {
         self.faces.end_history();
-        self.tell_faces();
+        self.tell_faces_after_history();
     }
 
     /// The session's [`SessionApi::watch_faces`].
@@ -34130,7 +34286,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sink.tell(FaceEventKind::Up, face);
             }
             drop(history);
-            self.tell_faces();
+            self.tell_faces_after_history();
         }
         // A refused sink is let go of here, with no lock held.
         watched.map_err(|_| Declined::TableFull)

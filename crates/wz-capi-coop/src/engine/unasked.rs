@@ -19,18 +19,8 @@
 use core::sync::atomic::Ordering;
 
 use wz_session_core::get_legs::{LegColumn, LegOwes};
-use wz_session_core::send_wire_error::SendWireError;
 
 use super::*;
-
-/// Whether a request its link did not take, for `why`, was refused for want of room alone: a send
-/// that waits for none says nothing.
-pub(super) fn wanted_room(why: Option<SendWireError>) -> bool {
-    matches!(
-        why,
-        None | Some(SendWireError::NoRoom | SendWireError::Expired)
-    )
-}
 
 /// What a get is told of a peer it leaves out: that it was not asked, but, beside the links whose room it
 /// waits for (`waited`), as of one that was lost. That one is not asked of is those links' word at its end

@@ -230,23 +230,46 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
     }
 }
 
-/// What one face's send of a get's request noted in an issue's [`LegNotes`].
+/// What became of a get's request at one face of an issue whose link did not take it, or whose
+/// link's gate answered it: a face has one of these, the last its sends came to ([`LegNotes`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegNote {
-    /// Its link has not taken the request: it had no room for it so far, refused it, or was not
-    /// asked.
-    Lost,
-    /// Beside [`Self::Lost`], its link ended under the send, which the session passes over, or
-    /// carries no such request; without it, its link took the request and its egress gate refused
-    /// it, the leg answered at once. Neither is a refusal of the get's.
-    Gone,
-    /// Its link took nothing as a stream whose end its write found: the leg alone ends, and the
-    /// link is left to its receive, which reads what the peer sent before its end.
+    /// Its link has no room for the request, so far or to the end of its wait, or was not asked it
+    /// yet, and stands: a refusal of the get's, which its link did not count.
+    Full,
+    /// Its link refused the request, which is a refusal of the get's.
+    Refused,
+    /// As [`Self::Refused`], and the link is left as it stands: a stream whose end the write found,
+    /// to its receive, which reads what the peer sent before its end; a link that dropped the
+    /// request alone, and counted it.
     Left,
+    /// Its link ended under the send, which the session passes over.
+    Ended,
+    /// As [`Self::Ended`], and the link is left as it stands: a stream, to its receive; one that
+    /// carries no such request.
+    Passed,
+    /// Its link took the request and its egress gate refused it: answered at once.
+    Answered,
 }
 
-/// What became of a get's request at each face one issue sent it to: a plane of bits for each
-/// [`LegNote`], a bit for each place of the engine's face table, `WORDS` words of them. A leg whose
+impl LegNote {
+    /// Its bit in each plane of [`LegNotes`]: whether no link took the request for good, whether
+    /// nothing of the leg is the get's refusal, and whether the link stays in the view.
+    const fn planes(self) -> [bool; 3] {
+        match self {
+            Self::Full => [false, false, true],
+            Self::Refused => [true, false, false],
+            Self::Left => [true, false, true],
+            Self::Ended => [true, true, false],
+            Self::Passed => [true, true, true],
+            Self::Answered => [false, true, false],
+        }
+    }
+}
+
+/// What became of a get's request at each face one issue sent it to: the [`LegNote`] of each, its
+/// bits in three planes (`LegNote::planes`), a bit for each place of the engine's face table, `WORDS`
+/// words of them. A leg whose
 /// link took the request and answered nothing of it is noted nowhere, so an issue every link took
 /// writes none of this and folds none of it ([`Self::any`]). A fact of
 /// the issue alone, apart from what the get owes ([`OwedLegs`], its row's column), into which it
@@ -272,24 +295,20 @@ impl<const WORDS: usize> LegNotes<WORDS> {
         left: [0; WORDS],
     };
 
-    /// The plane of `note`.
-    fn plane(&self, note: LegNote) -> &[u64; WORDS] {
-        match note {
-            LegNote::Lost => &self.lost,
-            LegNote::Gone => &self.gone,
-            LegNote::Left => &self.left,
-        }
-    }
-
-    /// Note `note` of the face at place `at`; a place past the table's is noted nowhere.
+    /// Note `note` of the face at place `at`, in the place of what an earlier try of it noted; a
+    /// place past the table's is noted nowhere.
     pub fn note(&mut self, note: LegNote, at: usize) {
         self.any = true;
-        let plane = match note {
-            LegNote::Lost => &mut self.lost,
-            LegNote::Gone => &mut self.gone,
-            LegNote::Left => &mut self.left,
-        };
-        let _ = set_bit(rows_of_mut(plane), at);
+        self.set(note.planes(), at);
+    }
+
+    /// The bits `planes` of the face at place `at`.
+    fn set(&mut self, planes: [bool; 3], at: usize) {
+        let words = [&mut self.lost, &mut self.gone, &mut self.left];
+        for (plane, set) in words.into_iter().zip(planes) {
+            let write = if set { set_bit } else { clear_bit };
+            let _ = write(rows_of_mut(plane), at);
+        }
     }
 
     /// Whether any face was noted: where none was, every link the issue sent to took its leg.
@@ -298,45 +317,60 @@ impl<const WORDS: usize> LegNotes<WORDS> {
     }
 
     /// The notes of an issue about to ask the faces whose bits `links` sets one by one:
-    /// [`LegNote::Lost`] of each, until its link takes the request ([`Self::took`]).
-    pub fn lost(links: &[u64]) -> Self {
+    /// [`LegNote::Full`] of each, until one of its sends says otherwise.
+    pub fn unasked(links: &[u64]) -> Self {
         let mut notes = Self::NONE;
-        for (lost, links) in rows_of_mut(&mut notes.lost).iter_mut().zip(links) {
+        for (left, links) in rows_of_mut(&mut notes.left).iter_mut().zip(links) {
             notes.any |= *links != 0;
-            *lost = *links;
+            *left = *links;
         }
         notes
     }
 
     /// The link of the face at place `at` took the request, whatever an earlier try of it noted.
     pub fn took(&mut self, at: usize) {
-        let _ = clear_bit(rows_of_mut(&mut self.lost), at);
+        self.set([false; 3], at);
     }
 
-    /// Whether the face at place `at` was noted `note`.
-    pub fn has(&self, note: LegNote, at: usize) -> bool {
-        bit_set(rows_of(self.plane(note)), at)
+    /// What was noted of the face at place `at`, `None` of one whose link took the request.
+    pub fn noted(&self, at: usize) -> Option<LegNote> {
+        let planes = [&self.lost, &self.gone, &self.left].map(|plane| bit_set(rows_of(plane), at));
+        match planes {
+            [false, false, true] => Some(LegNote::Full),
+            [true, false, false] => Some(LegNote::Refused),
+            [true, false, true] => Some(LegNote::Left),
+            [true, true, false] => Some(LegNote::Ended),
+            [true, true, true] => Some(LegNote::Passed),
+            [false, true, _] => Some(LegNote::Answered),
+            [false, false, false] => None,
+        }
     }
 
-    /// The places noted `note`.
-    fn places(&self, note: LegNote) -> LegPlaces<WORDS> {
-        LegPlaces(*self.plane(note))
+    /// Whether the link of the face at place `at` leaves the view for what it made of the request:
+    /// it refused it, or ended under it.
+    pub fn leaves_view(&self, at: usize) -> bool {
+        bit_set(rows_of(&self.lost), at) && !bit_set(rows_of(&self.left), at)
+    }
+
+    /// The places whose bits `plane` sets.
+    fn places(plane: &[u64; WORDS]) -> LegPlaces<WORDS> {
+        LegPlaces(*plane)
     }
 
     /// Of `planned`, the legs whose link took the request: those the issue went out on.
     pub fn taken(&self, planned: &LegPlaces<WORDS>) -> LegPlaces<WORDS> {
-        planned.less(&self.places(LegNote::Lost))
+        planned.less(&Self::places(&self.lost)).less(&self.full())
     }
 
     /// The places of the faces no refusal is the get's of: passed over, or answered at once.
     pub fn passed(&self) -> LegPlaces<WORDS> {
-        self.places(LegNote::Gone)
+        Self::places(&self.gone)
     }
 
-    /// Whether the face at place `at` was passed over: its link took nothing and ended under the
-    /// send, or carries no such request.
-    pub fn ended(&self, at: usize) -> bool {
-        self.has(LegNote::Gone, at) && self.has(LegNote::Lost, at)
+    /// The places of the faces whose link has no room for the request and stands
+    /// ([`LegNote::Full`]).
+    pub fn full(&self) -> LegPlaces<WORDS> {
+        Self::places(&self.left).less(&Self::places(&self.lost))
     }
 
     /// The fold of the issue's notes into what the get owes: of `planned`, the legs its row gives
