@@ -1464,10 +1464,14 @@ pub trait LinkWaits: Send + Sync {
     }
 
     /// Run `write`, which writes the session's word beside the calls counted in it
-    /// ([`SessionLinks::lend_word`]), with none counted meanwhile. The provided form counts none.
+    /// ([`SessionLinks::lend_word`]), with none counted meanwhile, shown it. A stack that counts them
+    /// shows a hold of the table it counts them in; the provided form is of one that counts none.
     #[cfg(feature = "app-link")]
-    fn between_calls(&self, write: &mut dyn FnMut()) {
-        write();
+    fn between_calls(
+        &self,
+        write: &mut dyn FnMut(&wz_session_core::app_link_table::CallsStill<'_>),
+    ) {
+        write(&wz_session_core::app_link_table::CallsStill::none_counted());
     }
 
     /// The datagrams the session's links lost since this was last asked, each made on a thread the
@@ -4224,7 +4228,8 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// The session's word, in which the stack counts the calls into the program each link it opens
     /// from now on makes ([`LinkWaits::calls_program_for`]). The default counts none, as a stack that
-    /// calls no program does.
+    /// calls no program does. A stack that counts them shows when none is
+    /// ([`LinkWaits::between_calls`]).
     ///
     /// # Safety
     /// `word` stays where it is, valid for reads and writes as an atomic, until the stack and every

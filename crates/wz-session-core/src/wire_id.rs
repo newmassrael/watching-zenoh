@@ -213,7 +213,9 @@ impl NarrowRequests {
     /// The id after the last one given, of those `taken` does not say are kept back, by a pending
     /// get or by an answer still to come; `None` once each is.
     pub fn next(&mut self, taken: impl Fn(RequestId) -> bool) -> Option<u16> {
-        (0..=self.mask).find_map(|_| {
+        // Counted up to the size, not through its highest id: a closed range's last step is laid out
+        // apart, and `taken`, a walk of the session's gets, with it.
+        (0..u32::from(self.mask).saturating_add(1)).find_map(|_| {
             self.last = self.last.wrapping_add(1) & self.mask;
             // An id whose row's bits are zero names no row ([`request_word`]), so none is given.
             let names_a_row = self.last & REQUEST_ROW_MASK as u16 != 0;
@@ -296,11 +298,16 @@ impl RequestNames {
     /// again under its zid numbers other entities, and a zenoh-pico member holds those of the session
     /// before by their ids, past its lease (`vendor/zenoh-pico/src/session/liveliness.c` @
     /// `const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);`). Nodes that
-    /// drew alike count as far apart as their zids put them. In the lower half of the ids, whose
-    /// count ends at the last and does not wrap.
+    /// drew alike count as far apart as their zids put them. None past [`Self::LAST_START`].
     pub fn entities_from(zid: &[u8], drawn: u32) -> EntityId {
-        Self::on_group(zid).0.wrapping_add(drawn) >> 1
+        Self::on_group(zid).0.wrapping_add(drawn) >> Self::START_SHIFT
     }
+
+    const START_SHIFT: u32 = 4;
+
+    /// The last id [`Self::entities_from`] starts a session at: in the lowest sixteenth of the ids, so as many
+    /// follow it below the last a peer's token's row keeps whole (`RowSaid::token`).
+    pub const LAST_START: EntityId = EntityId::MAX >> Self::START_SHIFT;
 
     /// The id the transport carries for the session's own `id`, and the session's own for one the
     /// transport carried: the turn is its own inverse.
@@ -477,7 +484,7 @@ mod tests {
     /// their entities from places further apart than a session declares: whichever byte it is, of a
     /// zid of any length, and whatever the others are and each drew, where they drew alike. Turned
     /// red by a word the bytes are xored into, which leaves two bytes ahead of the last a few ids
-    /// apart, or by a start past the lower half of the ids.
+    /// apart, or by a start past the last (`RequestNames::LAST_START`).
     #[test]
     fn sessions_named_by_number_count_their_entities_far_apart() {
         let drew = [0, 0x9E37_79B9, u32::MAX];
@@ -501,7 +508,7 @@ mod tests {
                         narrowest.is_some_and(|gap| gap > 65_536),
                         "byte {at} of {len}, the others {others:#04x}: {narrowest:?}"
                     );
-                    assert!(starts[255] <= EntityId::MAX / 2);
+                    assert!(starts[255] <= RequestNames::LAST_START);
                 }
             }
         }
@@ -513,7 +520,7 @@ mod tests {
     fn a_session_opened_again_counts_its_entities_from_another_place() {
         let [before, again] =
             [7, 7 + (1 << 21)].map(|drawn| RequestNames::entities_from(&[1; 4], drawn));
-        assert_eq!(before.abs_diff(again), 1 << 20);
+        assert_eq!(before.abs_diff(again), 1 << 18);
     }
 
     /// A row of the low 255 is named in one byte at its first generation and in two until its

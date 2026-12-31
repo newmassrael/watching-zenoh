@@ -952,6 +952,74 @@ fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
+/// A get and a liveliness get of a group end with the one end a node says to each, though the node went
+/// to another address and the lease of the one it left is not over. The CONTROL is another node met
+/// at that address, which says an end of its own. Turned red by a node counted once for each of its
+/// addresses (`MulticastDispatcher::members_met`).
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
+    use super::group_start::get;
+    const OTHER: u8 = 13;
+    /// Past the test.
+    const WAITS_MS: u32 = 60_000;
+    let mut opts = wz_session_core::query_options::QueryOptions::get();
+    opts.allowed_destination = wz_session_core::locality::Locality::Remote;
+    opts.timeout_ms = WAITS_MS;
+    for (met, ends_at) in [(NODE, &[NEW_AT][..]), (OTHER, &[NEW_AT, OLD_AT])] {
+        let mut world = Hears::opens_deaf(PICO_LEASE_MS);
+        world.passes(1_500);
+        let hears = |world: &Hears, at, datagram: &[u8]| {
+            hand_in_from(&world.network, 1, at, datagram);
+            world.turns.turn_of(3, 0);
+        };
+        hears(&world, OLD_AT, &join(PICO_LEASE_MS, 0));
+        hears(&world, OLD_AT, &token(0, (1, OLD), None));
+        world.passes_heard(100);
+        let next = u64::from(met == NODE);
+        hears(&world, NEW_AT, &join_of(met, PICO_LEASE_MS, next));
+        world.passes(100);
+        let gets = [
+            get(&world.session, OLD, wz_capi_port::GetOf::Query(opts.ask())),
+            get(&world.session, OLD, wz_capi_port::GetOf::tokens(WAITS_MS)),
+        ];
+        world.passes_heard(3);
+        let mut finals = Vec::new();
+        for (_, datagram) in &world.network.datagrams.lock().unwrap()[world.read..] {
+            walk_datagram(datagram, |message| match message {
+                Some(NetworkMessage::Request(request)) => {
+                    finals.push((true, u64::from(request.rid)))
+                }
+                Some(NetworkMessage::Interest(interest)) => {
+                    finals.extend(Ask::of(&interest).map(|ask| (false, ask.id)));
+                }
+                _ => {}
+            });
+        }
+        for of_query in [true, false] {
+            assert!(finals.iter().any(|end| end.0 == of_query), "CONTROL: asked");
+        }
+        for (nth, &at) in ends_at.iter().enumerate() {
+            let over = gets.each_ref().map(|heard| heard.lock().unwrap().1);
+            assert_eq!(over, [false; 2], "{met}: {nth} ends said");
+            let first = if at == OLD_AT { 1 } else { next };
+            for (sn, &(of_query, id)) in (first..).zip(&finals) {
+                let end = if of_query {
+                    let rid = u32::try_from(id).expect("a Request's id");
+                    let end = wz_session_core::query::response_final_for(rid);
+                    wz_session_core::frame_encode::encode_frame_with_response_final(sn, end, true)
+                } else {
+                    ends(sn, id)
+                };
+                hears(&world, at, &end);
+            }
+        }
+        let over = gets.each_ref().map(|heard| heard.lock().unwrap().1);
+        assert_eq!(over, [true; 2], "{met}: each said its end");
+        SessionDrive::close(&*world.session);
+    }
+}
+
 /// How a node that declared a token by its own word answers an ask for the tokens it holds. None
 /// reads the one made ahead of the rest ([`Ask::again`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -960,7 +1028,7 @@ enum Shown {
     Tokens,
     /// With the end alone, whatever it holds.
     EndAlone,
-    /// So, where another member's ask in another form was answered with each it holds.
+    /// So, where it answered another member's ask, of another form, with each it holds.
     EndAloneInThisForm,
     Nothing,
 }
@@ -976,6 +1044,7 @@ enum Shown {
 /// or by a token of any answer read as one of the group's last ask (`GroupNotes::note_said_in_answer`).
 #[test]
 fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
+    use wz_session_core::multicast_dispatch::group_ask_id;
     const OTHER_AT: &str = "udp/198.51.100.9:40009";
     const OTHER: u8 = 13;
     /// The nodes of `stand`, each by its id, go on for `ms` and answer what they are asked: how many
@@ -1035,16 +1104,6 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
                 world.hears(node, &token(0, node.holds.expect("one"), None));
                 node.next = 1;
             }
-            if shown == Shown::EndAloneInThisForm {
-                let asked =
-                    wz_session_core::multicast_dispatch::group_ask_id(&params(OTHER).zid, 7);
-                world.hears(
-                    &node,
-                    &token(1, node.holds.expect("one"), Some(asked.into())),
-                );
-                world.hears(&node, &ends(2, asked.into()));
-                node.next = 3;
-            }
             let goes = |world: &mut Hears, node: &mut Node, other: Option<&mut Node>, ms| {
                 let mut stand = vec![(NODE, shown, node)];
                 stand.extend(other.map(|other| (OTHER, Shown::Tokens, other)));
@@ -1059,6 +1118,13 @@ fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
             let told = world.takes_told();
             let other_gone = matches!(&told[..], [(_, Delete, key)] if key == NEW);
             assert!(other_gone, "CONTROL: {case}: {told:?}");
+            if shown == Shown::EndAloneInThisForm {
+                let anothers = group_ask_id(&params(OTHER).zid, 7).into();
+                let held = node.holds.expect("one");
+                world.hears(&node, &token(node.next, held, Some(anothers)));
+                world.hears(&node, &ends(node.next + 1, anothers));
+                node.next += 2;
+            }
             // And another of the node: its retraction, where it says its tokens as it is asked.
             node.next += 1;
             if shown == Shown::Tokens {

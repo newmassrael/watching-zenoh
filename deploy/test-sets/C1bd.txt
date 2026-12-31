@@ -4,6 +4,8 @@
 # removed.toml.
 
 "C1bd link_interfaces :: wz-runtime-tokio|src/lib.rs|link_interfaces::tests::a_group_link_is_on_the_interface_it_was_joined_on" = ""
+"C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::a_chosen_interface_is_named_where_the_endpoint_left_it_open" = ""
+"C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::a_chosen_interface_past_the_bound_of_the_text_is_not_named" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::a_key_no_socket_is_opened_with_is_refused_by_name" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::a_repeated_key_keeps_the_value_its_rule_takes" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::a_scout_locator_is_read_by_the_one_udp_reader" = ""

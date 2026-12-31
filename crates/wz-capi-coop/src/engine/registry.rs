@@ -190,10 +190,10 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
     { LEG_FACES.div_ceil(u64::BITS as usize) },
     { crate::arena::GROUP_FACES },
 >;
-/// The places of the links a get's issue asks: [`GetColumn`] without a count of any group's Finals.
+/// A set of the places of [`GetColumn`]: of the links a get's issue asks, takes back or waits for.
 #[cfg(feature = "query")]
 pub(super) type LinkLegs =
-    wz_session_core::get_legs::OwedLegs<{ LEG_FACES.div_ceil(u64::BITS as usize) }, 0>;
+    wz_session_core::get_legs::LegPlaces<{ LEG_FACES.div_ceil(u64::BITS as usize) }>;
 /// What one issue of a get noted of each face it sent the request to, as wide as [`LinkLegs`].
 #[cfg(feature = "query")]
 pub(super) type LinkNotes =
@@ -1697,8 +1697,8 @@ impl KnownWalk {
     }
 
     /// Read into the walk the next of the session's own tokens the snapshot `get`, asked under the
-    /// Interest id `asked`, was not handed yet, from where its row says, on the key the row keeps, or on
-    /// `key`, its issue's, where it keeps none: whether there was one.
+    /// Interest id `asked`, was not handed yet, from where its row says, on the key the row keeps: whether
+    /// there was one.
     #[cfg(wz_own_snapshot)]
     pub(super) fn step_own<Abi: EngineCallbacks>(
         &mut self,
@@ -1707,12 +1707,11 @@ impl KnownWalk {
         keys: &LentKeys,
         get: PendingGetHandle,
         asked: wz_session_core::wire_id::EntityId,
-        key: Option<&str>,
     ) -> bool {
-        let Some((row, gate)) = app
+        let Some((row, key)) = app
             .tables
             .kept_pending_get(get)
-            .and_then(|row| Some((row.own_tokens_ahead()?, row.gate().or(key)?)))
+            .and_then(|row| Some((row.own_tokens_ahead()?, row.asked_key()?)))
         else {
             self.let_go(keys);
             return false;
@@ -1724,10 +1723,54 @@ impl KnownWalk {
             keys_once: true,
             given: asked,
             ..KnownTokens::of_faces(
-                AskedKey::new(gate),
+                AskedKey::new(key),
                 wz_session_core::link_restriction::RowLinks::ANY,
             )
         };
+        self.step(app, faces, keys, known)
+    }
+
+    /// Read into the walk, past the session's own tokens, the next token on the key the row of the
+    /// snapshot `get`, asked under the Interest id `asked`, keeps that the peers of the faces at `places`
+    /// declared: whether there was one. One the session's own tokens were handed to is handed no key
+    /// again, and of the tokens that stood as it was asked.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn step_peers<Abi: EngineCallbacks>(
+        &mut self,
+        app: &App<Abi>,
+        faces: &impl FaceSets,
+        keys: &LentKeys,
+        (asked, get): (wz_session_core::wire_id::EntityId, PendingGetHandle),
+        places: &LinkLegs,
+    ) -> bool {
+        let Some((row, key)) = app
+            .tables
+            .kept_pending_get(get)
+            .and_then(|row| Some((row, row.asked_key()?)))
+        else {
+            self.let_go(keys);
+            return false;
+        };
+        let known = KnownTokens {
+            places: Some(places),
+            ..KnownTokens::of_faces(
+                AskedKey::new(key),
+                wz_session_core::link_restriction::RowLinks::ANY,
+            )
+        };
+        #[cfg(wz_own_snapshot)]
+        let known = if row.own_tokens_handed() {
+            KnownTokens {
+                own: true,
+                keys_once: true,
+                given: asked,
+                ..known
+            }
+        } else {
+            known
+        };
+        #[cfg(not(wz_own_snapshot))]
+        let _ = (row, asked);
         self.step(app, faces, keys, known)
     }
 
@@ -4446,8 +4489,7 @@ impl<'a> KnownTokens<'a> {
     fn reads(&self, place: usize, set: &FaceRow) -> bool {
         #[cfg(feature = "liveliness-get")]
         {
-            use wz_session_core::get_legs::LegColumn;
-            if !self.places.is_none_or(|places| places.owes(place)) {
+            if !self.places.is_none_or(|places| places.contains(place)) {
                 return false;
             }
         }
@@ -4655,24 +4697,35 @@ pub(super) unsafe fn tokens_on(
     rows
 }
 
-/// The ids of the tokens on `key` the peer of the face at place `at` holds that `says` admits, one told
-/// gone among them.
+/// Of the tokens on `key` that `node` is held to have said to the group whose face is at place `at`, one
+/// told gone among them: whether there is any, and the least id of those `of_it` admits.
 ///
 /// # Safety
 /// As [`tokens_on`]'s.
 #[cfg(all(feature = "group", feature = "liveliness"))]
-unsafe fn said_on<'t>(
-    keys: &LentKeys,
+unsafe fn said_on<Rec: RowParts>(
+    (faces, keys): (&FaceTable<Rec>, &LentKeys),
     at: usize,
-    key: &str,
-    says: impl Fn(u64) -> bool + 't,
-) -> impl Iterator<Item = u64> + 't {
+    (node, key): (&SessionZid, &str),
+    of_it: impl Fn(u64) -> bool,
+) -> (bool, Option<u64>) {
     use wz_session_core::peer_tables::TokenRow;
+    let (mut any, mut least) = (false, None);
     // SAFETY: the caller's.
-    unsafe { tokens_on(keys, key) }.filter_map(move |token| match token {
-        TokenRow::Peer { face, id, .. } => (face == at && says(id)).then_some(id),
-        TokenRow::Own(_) => None,
-    })
+    for token in unsafe { tokens_on(keys, key) } {
+        let TokenRow::Peer { face, id, .. } = token else {
+            continue;
+        };
+        let sender = wz_session_core::wire_id::entity_sender(id);
+        if face != at || Rec::node_at(faces, at, sender).as_ref() != Some(node) {
+            continue;
+        }
+        any = true;
+        if of_it(id) && least.is_none_or(|held| id < held) {
+            least = Some(id);
+        }
+    }
+    (any, least)
 }
 
 /// Hold the entity the Declare `record` names under the name it gives it, where a member of the group
@@ -4763,8 +4816,8 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
         {
             use wz_session_core::wire_id::EntityId;
             let tokens = place.row.peer.tokens();
-            let says = |held| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
             let Some(key) = key else {
+                let says = |held| Rec::node_at(faces, at, entity_sender(held)) == Some(node);
                 let spent = taken_back && tokens.iter().any(|(held, _)| says(held));
                 let late = alike(&|_, _| true).filter(|_| taken_back && !last);
                 return Named {
@@ -4776,14 +4829,14 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
             // One its member holds by another id is another token, till it takes one of them back.
             let of_it = |held| taken_back || far(held);
             // SAFETY: the tables are borrowed for the whole of this, and no row is written meanwhile.
-            let on_key = || unsafe { said_on(place.row.peer.keys(), at, key, says) };
+            let (said, least) =
+                unsafe { said_on((faces, place.row.peer.keys()), at, (&node, key), of_it) };
             // By the same id first, as a node that opens its transport anew says it.
-            let found = alike(&|held, on| on == key && of_it(held))
-                .or_else(|| on_key().filter(|held| of_it(*held)).min());
+            let found = alike(&|held, on| on == key && of_it(held)).or(least);
             let ended = alike(&|held, on| {
                 !taken_back && on != key && tokens.holds(held, on, EntityId::MAX)
             });
-            let asks = answer || on_key().next().is_some();
+            let asks = answer || said;
             (found, ended, asks)
         }
     };

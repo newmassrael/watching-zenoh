@@ -15,7 +15,6 @@
 
 use core::net::{IpAddr, SocketAddr};
 
-#[cfg(feature = "host-multicast")]
 use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::group_transport::GroupInterface;
 

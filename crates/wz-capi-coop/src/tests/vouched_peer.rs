@@ -1431,13 +1431,67 @@ fn answers_interests() -> bool {
     <InterestAnswer as PolicyValue>::DOMAIN.contains(InterestAnswer::On)
 }
 
+/// A declaration by an id of the dictionary, the first word that shows that its peer holds it, moves what
+/// the session reads off its tables though it is kept by nobody: the hold it is read under ends as one
+/// that wrote, whichever kind it is and whether or not it answers an Interest. Turned red by a showing
+/// left out of what the declaration moved (`RecordsLent::hear_number`), which the end of a hold let go
+/// of as a read refuses.
+#[test]
+fn a_declaration_that_shows_the_dictionary_is_no_read() {
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core_test_support as fx;
+    each_seed(|seed| {
+        for (declare, kind) in [
+            (fx::declare(fx::decl_subscriber(21, 41, None)), "subscriber"),
+            (fx::declare(fx::decl_queryable(22, 41, None)), "queryable"),
+            (fx::declare(fx::decl_token(23, 41, None)), "token"),
+        ] {
+            for unasked in [true, false] {
+                let sim = Sim::new(seed);
+                let role = WhatAmI::Peer;
+                let peer =
+                    sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, role, CatchAll::None);
+                let config = sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]);
+                let engine = dials_under(&sim, role, config, SessionPolicy::defaults());
+                peer.send(Command::Silence);
+                let heard = Arc::new(Mutex::new(Vec::new()));
+                let into = Arc::clone(&heard);
+                let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.keyexpr.to_owned());
+                });
+                let ask = ListenerAsk::subscriber(Locality::Any, sink);
+                engine
+                    .declare_entity_on_wire("lab/**", WireKey::literal(), None, ask)
+                    .expect("a row is free");
+                let says = |message| {
+                    peer.send(Command::Say(Box::new(message)));
+                    sim.rest(&engine);
+                };
+                let declare = match unasked {
+                    true => declare.clone(),
+                    false => fx::answering(declare.clone(), 0),
+                };
+                says(NetworkMessage::Declare(Box::new(fx::stamped(declare))));
+                let mut push = wz_session_core::push_build::build_push_aliased(41, None, b"value")
+                    .expect("a put by an id");
+                push.keyexpr.body = by_number(false, 41);
+                says(NetworkMessage::Push(Box::new(push)));
+                let heard = heard.lock().unwrap();
+                assert_eq!(heard[..], [KEYS[0]], "{kind}, {unasked} (seed {seed:#x})");
+            }
+        }
+    });
+}
+
 /// What the session heard of the key of the dictionary's id 41, `lab/rig/alpha`, from a peer whose
 /// messages of every kind name it by that id, of the session's space or of the peer's own: each
 /// kind it read, with the key where the program is handed one. The peer announces the dictionary
 /// `holds`, and with `apart` declared another key under an id of the session's first; with `missed` a
-/// datagram of the peer's was lost before them.
+/// datagram of the peer's was lost before them. The link is `over` the one or the other, and the
+/// session names its keys under `policy`.
 fn heard_by_number(
     seed: u64,
+    (over, mut policy): (Over, SessionPolicy),
     holds: Option<KeyIds>,
     (apart, missed): (bool, bool),
     ours: bool,
@@ -1449,14 +1503,23 @@ fn heard_by_number(
     if let Some(ids) = holds {
         sim.stand_ins_hold(ids);
     }
-    let mut policy = shared_policy();
     if answers_interests() {
         policy
             .select_interest_answer(InterestAnswer::On)
             .expect("a value of the build's domain");
     }
-    let peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
-    let engine = dials_under(&sim, WhatAmI::Peer, sim.config(), policy);
+    let (at, role) = (STAND_IN_AT, WhatAmI::Peer);
+    let (peer, config) = match over {
+        Over::Stream => (
+            sim.tcp_stand_in_announcing(at, ROUTER_ZID, role, CatchAll::None),
+            sim.config().dial(vec![format!("tcp/{at}")]),
+        ),
+        Over::Datagrams => (
+            sim.stand_in_announcing(at, ROUTER_ZID, role, CatchAll::None),
+            sim.config(),
+        ),
+    };
+    let engine = dials_under(&sim, role, config, policy);
     if apart {
         numbers_its_own(&sim, &engine, &peer);
     }
@@ -1657,7 +1720,8 @@ fn an_id_of_the_sessions_own_space_is_read_whatever_its_peer_numbers() {
                 continue;
             }
             for ours in [true, false] {
-                let heard = heard_by_number(seed, holds.clone(), (apart, missed), ours);
+                let link = (Over::Datagrams, shared_policy());
+                let heard = heard_by_number(seed, link, holds.clone(), (apart, missed), ours);
                 let read = if ours { &KINDS[..] } else { theirs };
                 let expected: Vec<_> = read
                     .iter()
@@ -1668,6 +1732,39 @@ fn an_id_of_the_sessions_own_space_is_read_whatever_its_peer_numbers() {
                     format!("apart: {apart}, missed: {missed}, ours: {ours} (seed {seed:#x})");
                 assert_eq!(heard, expected, "{what}, holds {}", holds.is_some());
             }
+        }
+    });
+}
+
+/// A session that was handed the dictionary and states no form of its keys hears a peer that announced
+/// none by the numbers of it, in a message of every kind and over either kind of link: how a node names
+/// what it sends says nothing of how it reads. A number the peer may have declared as a key of its own
+/// names nothing: of one that declared another key under an id of the dictionary, and of one whose
+/// datagram was lost before it named any. Turned red by a reading that asks for the form
+/// (`LinkKeys::may_hold`), or by one that goes on past the declaration or the loss
+/// (`LinkKeys::dictionary_read`).
+#[test]
+fn a_session_that_states_no_form_reads_a_peer_by_the_dictionary_it_holds() {
+    each_seed(|seed| {
+        for (over, apart, missed, read) in [
+            (Over::Stream, false, false, &KINDS[..]),
+            (Over::Stream, true, false, &[]),
+            (Over::Datagrams, false, false, &KINDS),
+            (Over::Datagrams, true, false, &[]),
+            (Over::Datagrams, false, true, &[]),
+        ] {
+            if missed && !cfg!(feature = "udp-listen") {
+                continue;
+            }
+            let link = (over, SessionPolicy::defaults());
+            let heard = heard_by_number(seed, link, None, (apart, missed), false);
+            let expected: Vec<_> = read
+                .iter()
+                .filter(|kind| answers_interests() || **kind != "interest")
+                .map(|kind| (*kind, KEYS[0].to_owned()))
+                .collect();
+            let what = format!("{over:?}, apart: {apart}, missed: {missed} (seed {seed:#x})");
+            assert_eq!(heard, expected, "{what}");
         }
     });
 }

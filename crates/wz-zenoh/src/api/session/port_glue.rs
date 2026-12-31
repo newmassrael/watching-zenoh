@@ -674,8 +674,8 @@ pub(super) fn engine_stack_of(
 }
 
 /// What the engine's answer to `publication` comes to for its caller: sent, or the error the engine
-/// refused it with (`publish_error`). A lost link that left the publication on none, a group's or a
-/// face's, is told where the session states `send-without-link = refuse` (`unsent`), and not under
+/// refused it with (`publish_error`). A lost link, a group's or a face's, whether it left the
+/// publication on no link or on the others, is told where the session states `send-without-link = refuse` (`unsent`), and not under
 /// `accept`, the value this crate opens at: upstream's put hands the message to its transports and is
 /// told nothing of a link that failed under one. Nor is a
 /// retry spent with no link taking the message, which is the congestion drop upstream's put ends
@@ -687,7 +687,9 @@ pub(super) fn publish_answer(
 ) -> ZResult<()> {
     match answer {
         Ok(_) | Err(FanoutError::RetrySpent) => Ok(()),
-        Err(FanoutError::LinkLost) if !unsent.refuses_unlinked() => Ok(()),
+        Err(FanoutError::LinkLost | FanoutError::LostInPart) if !unsent.refuses_unlinked() => {
+            Ok(())
+        }
         Err(refusal) => Err(publish_error(refusal, publication)),
     }
 }
@@ -744,8 +746,14 @@ pub(super) fn publish_error(
         )
         .into(),
         FanoutError::TookInPart => zerror!(
-            "the publication on {} was not taken by a link it waited for, which had no room for it \
-             or was lost: the peers of the others were sent it",
+            "the publication on {} was not taken by a link it was for, which had no room for it or \
+             refused it: the peers of the others were sent it",
+            publication.key
+        )
+        .into(),
+        FanoutError::LostInPart => zerror!(
+            "the publication on {} was not taken by a link it waited for, which was lost: the peers \
+             of the others were sent it",
             publication.key
         )
         .into(),

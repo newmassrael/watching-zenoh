@@ -143,10 +143,43 @@ impl Member {
 
     /// [`Self::of`], its config stating `policies`, each a policy and its value.
     fn stating(endpoint: &CStr, policies: &[(&CStr, &CStr)]) -> Self {
-        // SAFETY: every value is made here and handed on by move, and what the closure is lent
-        // outlives the subscriber (`Drop`).
+        // SAFETY: the config is made here and handed on by move.
+        Self::opened(endpoint, unsafe { config_of(endpoint, policies) })
+    }
+
+    /// [`Self::reading`], beaconing once an hour: within a test it sends nothing of its own accord
+    /// but the JOIN it opens with.
+    #[cfg(feature = "link-settings")]
+    fn silent(endpoint: &CStr, beside: bool) -> Self {
+        use wz_capi_pico::link_settings::{
+            zext_config_set_link_settings, zext_link_settings_default, zext_link_settings_t,
+        };
+
+        const HOUR_MS: u64 = 3_600_000;
+        // SAFETY: a zeroed struct the library fills, and the config made here, live for the calls.
         unsafe {
-            let mut cfg = config_of(endpoint, policies);
+            let on = [(c"concurrent-reads", c"on")];
+            let mut cfg = config_of(endpoint, if beside { &on } else { &[] });
+            let mut settings: zext_link_settings_t = std::mem::zeroed();
+            settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
+            zext_link_settings_default(&mut settings);
+            settings.join_interval_ms = HOUR_MS;
+            settings.lease_ms = 4 * HOUR_MS;
+            let stated = zext_config_set_link_settings(
+                z_config_loan_mut(&mut cfg),
+                endpoint.as_ptr(),
+                &settings,
+            );
+            assert_eq!(stated, Z_OK, "a group states its own beacon and lease");
+            Self::opened(endpoint, cfg)
+        }
+    }
+
+    /// A peer of `cfg`, whose group `endpoint` names.
+    fn opened(endpoint: &CStr, mut cfg: z_owned_config_t) -> Self {
+        // SAFETY: every value is made here or handed in, and handed on by move, and what the closure
+        // is lent outlives the subscriber (`Drop`).
+        unsafe {
             let mut session: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
                 z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
@@ -307,6 +340,57 @@ fn a_member_follows_its_device_to_another_address() {
             ("fd00:77:81::2/64", c"with another address"),
         ],
     );
+}
+
+/// A member that sends nothing hears its group again on a device made again: the host's notice of
+/// the device tells it, and not the beacon it would send an hour later. The device comes back with
+/// the address it had, with another, and in place of one that stands. Turned red by a member that
+/// asks what became of its device at its beacon and at its refused sends alone
+/// (`GroupReceive::interfaces_changed`).
+#[cfg(feature = "link-settings")]
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn a_member_that_sends_nothing_hears_its_group_on_a_device_made_again() {
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_member_that_sends_nothing_hears_its_group_on_a_device_made_again),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    for (endpoint, addresses) in [
+        (
+            c"udp/239.255.77.88:7447#iface=wzmove0",
+            ["10.251.41.1/24", "10.251.41.2/24"],
+        ),
+        (
+            c"udp/[ff05::4d58]:7447#iface=wzmove0",
+            ["fd00:77:8b::1/64", "fd00:77:8b::2/64"],
+        ),
+    ] {
+        for &beside in READS_BESIDE {
+            device("wzmove0", &addresses[..1]);
+            let (listens, puts) = (Member::silent(endpoint, beside), Member::of(endpoint));
+            let hears = |says: &CStr, when: &str| {
+                stall::until(format_args!("the silent member to hear {when}"), || {
+                    listens.heard(says) || {
+                        puts.puts(says);
+                        false
+                    }
+                });
+            };
+            hears(c"before", "on the device as it was");
+            for (address, says) in addresses.iter().zip([c"same", c"another"]) {
+                ip("link del wzmove0");
+                device("wzmove0", &[address]);
+                hears(says, &format!("on the device made again at {address}"));
+            }
+            drop((listens, puts));
+            ip("link del wzmove0");
+        }
+    }
 }
 
 /// A group on a device that stays while its address goes: the member sends from the address the

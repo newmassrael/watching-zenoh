@@ -147,7 +147,7 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipDatagram<L> {
 /// lwIP's refusals for the rows of the one table of refused datagram sends, and the link's own:
 /// of a datagram longer than its socket sends (`LinkError::TooLong`), and of one lwIP's heap had
 /// no pbuf for (`LinkError::PbufAlloc`).
-const LOSS_ROWS: LossRows<LinkError, 4, 0> = lwip_rows(
+pub(crate) const LOSS_ROWS: LossRows<LinkError, 4, 0> = lwip_rows(
     LinkError::TooLong,
     LinkError::SEND_NO_MEMORY,
     LinkError::SEND_NO_HEADER_ROOM,
@@ -261,6 +261,14 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
     fn wait_readable(&self, _timeout_ms: c_int) {
         self.link.poll_loopback();
         self.link.check_timeouts();
+    }
+
+    // lwIP frees what a send took as it is polled or as a MAC is done with a frame, neither of which
+    // a send waits for on the thread that runs both (see the module documentation): a sender that
+    // may wait is told there is none, so its datagram is offered once more and never in a loop, and
+    // an ask that may not wait is left to the send.
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        (timeout_us == 0, 0)
     }
 
     fn times_out(&self) -> bool {
@@ -581,6 +589,19 @@ mod tests {
             None,
             "CONTROL: an address lwIP never carries"
         );
+    }
+
+    /// A sender that may wait for lwIP's memory is told there is none and nothing waits: what would
+    /// free it runs on the sender's own thread, after its send. An ask that may not wait is left to
+    /// the send. Turned red by the provided answer (`DatagramSocket::wait_to_send`), by which a
+    /// link offers its datagram again and again for as long as its sender may wait.
+    #[test]
+    fn a_wait_for_lwips_memory_is_answered_at_once() {
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let socket = LwipDatagram::bind(&net(link), at(7513)).expect("bind");
+        assert_eq!(socket.wait_to_send(5_000_000), (false, 0));
+        assert_eq!(socket.wait_to_send(0), (true, 0));
     }
 
     /// The one refusal that ends a link is told as an endpoint this build has none for, and lwIP's

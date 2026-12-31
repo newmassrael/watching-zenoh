@@ -846,11 +846,11 @@ fn a_late_nodes_first_get_is_answered_soon_in_a_group_of_many() {
 
 /// What a get heard: the kind and the payload of each reply, and whether it ended.
 #[cfg(all(feature = "query", feature = "queryable"))]
-type Heard = Arc<Mutex<(Vec<(wz_session_core::reply_sink::ReplyKind, Vec<u8>)>, bool)>>;
+pub(super) type Heard = Arc<Mutex<(Vec<(wz_session_core::reply_sink::ReplyKind, Vec<u8>)>, bool)>>;
 
 /// Issue the get of `of` on `key` from `session`.
 #[cfg(all(feature = "query", feature = "queryable"))]
-fn get(session: &WorldMember, key: &str, of: wz_capi_port::GetOf<'_>) -> Heard {
+pub(super) fn get(session: &WorldMember, key: &str, of: wz_capi_port::GetOf<'_>) -> Heard {
     /// Owned by the get's callback: the get is over once it is dropped.
     struct Ends(Heard);
     impl Drop for Ends {
@@ -1943,6 +1943,135 @@ fn a_return_beside_a_node_that_listens_is_asked_for_in_the_form_that_ends_none()
                 assert_eq!(taken(), [], "and no more, {case}");
                 SessionDrive::close(&*session);
             }
+        }
+    });
+}
+
+/// A session that heard nothing of its group for longer than the leases lets go of every member, and
+/// asks the group for the tokens of the first it meets again beside no other that it has yet to meet
+/// and that may leave for the ask: the other hears it though the session does not know that it stands
+/// there still. So the first has its token told there again as it stands, as beside one that stands
+/// and after its own link too, and is asked where the other counts from 0, or was not there; and once the other is met again, only
+/// where it is told to hold a token. Losing them with its own link makes none of it another. The CONTROLs are the tokens told gone, and the ask
+/// for the rest as the first is met again. Turned red by a member read for what it showed while it
+/// stands alone (`MulticastDispatcher::next_shy`), or by a token it held as it was let go of read as
+/// one it holds (`may_leave`). Run under each seed of `SEEDS`.
+#[test]
+fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_for_it() {
+    use super::group_wire::hand_in_from;
+    use wz_session_core_test_support as fx;
+
+    const HOLDER: (u8, &str) = (9, "udp/192.0.2.9:7447");
+    const OTHER: (u8, &str) = (10, "udp/192.0.2.10:7447");
+    const FROM: u64 = 123_456_789;
+    const BEAT_MS: u64 = 1_250;
+    /// Past the lease the nodes state.
+    const AWAY_MS: u64 = 12_000;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Beside {
+        Absent,
+        CountsFromZero,
+        Listens,
+        Holds,
+        TookItBack,
+    }
+    each_seed(|seed| {
+        for (own_link, beside) in [false, true].into_iter().flat_map(|own_link| {
+            [
+                Beside::Absent,
+                Beside::CountsFromZero,
+                Beside::Listens,
+                Beside::Holds,
+                Beside::TookItBack,
+            ]
+            .map(|beside| (own_link, beside))
+        }) {
+            let case = format!("{beside:?}, by its own link {own_link}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP).under(rejoined_after(100));
+            let session = turns.open(&network, 1, config).expect("the member joins");
+            let told = watch_ends(&session);
+            turns.for_ms(50);
+            let holder = |next| hand_in_from(&network, 1, HOLDER.1, &join_at(HOLDER.0, next));
+            let other = |next| hand_in_from(&network, 1, OTHER.1, &join_at(OTHER.0, next));
+            holder(0);
+            hand_in_from(&network, 1, HOLDER.1, &token_at(0, 4));
+            let mut next = match beside {
+                Beside::CountsFromZero => 0,
+                _ => FROM,
+            };
+            if beside != Beside::Absent {
+                other(next);
+            }
+            if matches!(beside, Beside::Holds | Beside::TookItBack) {
+                hand_in_from(&network, 1, OTHER.1, &token_at(next, 5));
+                next += 1;
+            }
+            if beside == Beside::TookItBack {
+                let back = fx::declare_envelope_undecl_token(fx::undecl_token(5));
+                let back = wz_session_core::frame_encode::encode_frame_with_declare(
+                    next,
+                    fx::stamped(back),
+                    true,
+                );
+                hand_in_from(&network, 1, OTHER.1, &back);
+                next += 1;
+            }
+            turns.for_ms(BEAT_MS);
+            let of_holder = || {
+                let told = core::mem::take(&mut *told.lock().unwrap());
+                let its = told.into_iter().filter(|(_, key)| key == "demo/alive/4");
+                its.map(|(kind, _)| kind).collect::<Vec<_>>()
+            };
+            assert_eq!(of_holder(), [LivelinessSampleKind::Put], "CONTROL: {case}");
+            if own_link {
+                let joins = network.joins_of(1);
+                network.cut(1);
+                turns.until("the session to join its group again", || {
+                    network.joins_of(1) > joins
+                });
+                turns.for_ms(4 * TURN_MS);
+            } else {
+                turns.for_ms(AWAY_MS);
+            }
+            assert_eq!(
+                of_holder(),
+                [LivelinessSampleKind::Delete],
+                "CONTROL: {case}"
+            );
+            let asked = asks_of(&network, 1);
+
+            // It sent four this session did not hear, and answers nothing.
+            holder(5);
+            turns.for_ms(4 * TURN_MS);
+            let free = matches!(beside, Beside::Absent | Beside::CountsFromZero);
+            let there: &[_] = if free {
+                &[]
+            } else {
+                &[LivelinessSampleKind::Put]
+            };
+            let with_its_join = of_holder();
+            for _ in 0..6 {
+                turns.for_ms(BEAT_MS);
+                holder(5);
+            }
+            assert!(asks_of(&network, 1) > asked, "CONTROL: {case}");
+            let stand = standing_tokens_asks(&network);
+            assert_eq!(stand != 0, free, "ahead of the other, {case}");
+            assert_eq!(with_its_join, there, "with its JOIN, {case}");
+            if beside != Beside::Absent {
+                for _ in 0..15 {
+                    other(next);
+                    turns.for_ms(BEAT_MS);
+                    holder(5);
+                }
+            }
+            let asks = free || beside == Beside::Holds;
+            let stand = standing_tokens_asks(&network);
+            assert_eq!(stand != 0, asks, "the other met again, {case}");
+            assert_eq!(of_holder(), [], "and no more, {case}");
+            SessionDrive::close(&*session);
         }
     });
 }

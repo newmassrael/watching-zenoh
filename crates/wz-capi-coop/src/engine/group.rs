@@ -2363,8 +2363,8 @@ pub(super) trait GroupFaces<
 }
 
 /// The list the numbers of the members of the config's group `row` are read by, where the session
-/// holds one: those of a member that says the list, and of one that says none where either form of
-/// the group says its members share it. `told` is what the session tells the group of its
+/// holds one, whatever form names its own keys: either form that says the group's members share the
+/// list vouches for a member that says none. `told` is what the session tells the group of its
 /// declarations, and so what it asks its members for.
 #[cfg(feature = "group-key-form")]
 fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
@@ -2380,7 +2380,7 @@ fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: Engi
     let names = state.engine.policy.group_key_form() == GroupKeyForm::Shared;
     let forms = GroupForms {
         names,
-        reads_silent: names || form == KeyWireForm::Shared,
+        vouched: names || form == KeyWireForm::Shared,
         asks_keys: told.declares_keyexprs(),
     };
     let holders = state.engine.transport.key_forms.holders().clone();
@@ -2998,14 +2998,14 @@ impl<
         self.facts().generation == generation && !self.has_ended()
     }
 
-    /// How many members the group holds now, each of which owes a get asked of the group one
-    /// Final, as the tokio engine's group counts them (`query`).
+    /// How many members the group holds now, each of which owes a get asked of the group one Final, at
+    /// however many addresses it stands (`MulticastDispatcher::members_met`).
     #[cfg(feature = "query")]
     pub(super) fn member_count(&self) -> u32 {
         if self.has_ended() {
             return 0;
         }
-        let members = self.table().map_or(0, MemberTable::active_peers);
+        let members = self.table().map_or(0, MemberTable::members_met);
         u32::try_from(members).unwrap_or(u32::MAX)
     }
 
@@ -3717,6 +3717,8 @@ impl<
 
     /// Say what this session declares in answer to `ask`, one of its own
     /// ([`Self::asks_for_all`]). Under the row's send place and the session's lock.
+    // Out of line: the answers to an ask's tokens and to the rest of it are written by this one body.
+    #[inline(never)]
     pub(super) fn answer_own(
         &self,
         push: &GroupTx<K, C>,
@@ -7579,13 +7581,14 @@ pub(super) struct GroupPump<
     laid_again: bool,
 }
 
-/// When what became of a group's interface is asked, once the host refused the group a send
-/// (`GroupPump::look_at_interface`): at the refusal, and again for as long as the interface is away,
-/// soon at first, as one made again or set up again is back within a moment, and then as far apart
-/// as the group's joins are tried. A question reads the host's own tables and sends nothing.
+/// When what became of a group's interface is asked, once the host refused the group a send or gave
+/// notice of a change of its interfaces (`GroupPump::look_at_interface`): at the refusal or the
+/// notice, and again for as long as the interface is away, soon at first, as one made again or set up
+/// again is back within a moment, and then as far apart as the group's joins are tried, or at the
+/// next notice. A question reads the host's own tables and sends nothing.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Looks {
-    /// The reading of the session's clock before which none is due.
+    /// The reading of the session's clock before which none is due, whatever the host tells.
     next_us: u64,
     /// How many found the interface away since it was last there.
     away: u16,
@@ -7597,33 +7600,40 @@ impl Looks {
     /// How many are made so far apart: a second of them.
     const SOON: u16 = 20;
 
-    /// Whether one is due at `now_us`, `refused` where the host refused a send since the last.
-    const fn are_due(self, now_us: u64, refused: bool) -> bool {
-        now_us >= self.due_us(refused)
+    /// Whether one is due at `now_us`, as `Self::due_us` answers.
+    const fn are_due(self, now_us: u64, told: Told, later_us: u64) -> bool {
+        now_us >= self.due_us(told, later_us)
     }
 
-    /// When the next is due, `u64::MAX` where none is owed.
-    const fn due_us(self, refused: bool) -> u64 {
-        if refused || self.away != 0 {
+    /// When the next is due after what the host `told` since the last, the group's joins being tried
+    /// `later_us` apart; `u64::MAX` where none is owed. A notice says that something changed since the
+    /// interface was found away, and a refused send no more than that it is.
+    const fn due_us(self, told: Told, later_us: u64) -> u64 {
+        if !told.changed && self.away > Self::SOON {
+            (self.next_us).saturating_add(later_us.saturating_sub(Self::APART_US))
+        } else if told.changed || told.refused || self.away != 0 {
             self.next_us
         } else {
             u64::MAX
         }
     }
 
-    /// One made at `now_us` found the interface `away` or not, the group's joins being tried
-    /// `later_us` apart: whether it is back.
-    fn told(&mut self, away: bool, now_us: u64, later_us: u64) -> bool {
+    /// One made at `now_us` found the interface `away` or not: whether it is back.
+    fn found(&mut self, away: bool, now_us: u64) -> bool {
         let was_away = self.away != 0;
         self.away = if away { self.away.saturating_add(1) } else { 0 };
-        let apart_us = if self.away > Self::SOON {
-            later_us
-        } else {
-            Self::APART_US
-        };
-        self.next_us = now_us.saturating_add(apart_us);
+        self.next_us = now_us.saturating_add(Self::APART_US);
         was_away && !away
     }
+}
+
+/// What the host told of a group's interface since it was last asked for (`Looks`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Told {
+    /// It refused the group a send.
+    refused: bool,
+    /// It gave notice of a change of its interfaces (`GroupReceive::interfaces_changed`).
+    changed: bool,
 }
 
 /// What the session of a group's join came to, until the look that tells the group's life of it
@@ -7870,8 +7880,8 @@ impl<
     /// At the reading `now_us` of the session's clock, have the half that receives ask what became
     /// of the interface the group was joined by (`GroupReceive::look_at_interface`), where one of
     /// two owes it: the session's beacon is due and the group's endpoint names an interface, or the
-    /// host refused the group a send, or found the interface away, and the time to ask is come
-    /// (`Looks`). Where another took its place the half lays the link again there, and the address it
+    /// host refused the group a send, gave notice of a change, or found the interface away, and the
+    /// time to ask is come (`Looks`). Where another took its place the half lays the link again there, and the address it
     /// sends from now is answered: the session goes on as it is, its members, numbers and
     /// declarations its own still. Where the half laid none its carrier is down, which ends the
     /// session at the step made next, and the group's life joins again; as it does of a group whose
@@ -7884,7 +7894,7 @@ impl<
         let now_ms = self.row.clock.ms_at(now_us);
         let row = self.row.slot;
         let group = row.slot().udp();
-        let refused = self.looks.are_due(now_us, self.has_refused_send());
+        let refused = (self.looks).are_due(now_us, self.interface_told(), self.row.looks_apart_us);
         let beacon = group.is_some_and(|group| group.iface().is_some())
             && (self.place().step.as_ref()).is_some_and(|step| step.owes_beacon(now_ms));
         if !(beacon || refused) {
@@ -7910,8 +7920,7 @@ impl<
             lays_again,
         });
         let away = looked == LookedAt::Away;
-        let back =
-            self.looks.told(away, now_us, self.row.looks_apart_us) || looked == LookedAt::Returned;
+        let back = self.looks.found(away, now_us) || looked == LookedAt::Returned;
         let laid = match looked {
             LookedAt::LaidAgain(from) => Some(from),
             LookedAt::Stands | LookedAt::Away | LookedAt::Returned => None,
@@ -7943,10 +7952,14 @@ impl<
         core::mem::take(&mut self.laid_again)
     }
 
-    /// Whether the host refused the group a send its interface was not asked for yet.
-    fn has_refused_send(&self) -> bool {
-        (self.place().transport.as_ref())
-            .is_some_and(|transport| transport.actions.has_refused_send())
+    /// What the host told of the group's interface that it was not asked for yet.
+    fn interface_told(&self) -> Told {
+        let place = self.place();
+        Told {
+            refused: (place.transport.as_ref())
+                .is_some_and(|transport| transport.actions.has_refused_send()),
+            changed: (place.receive()).is_some_and(|receive| receive.interfaces_changed()),
+        }
     }
 
     /// Let go of the session, which ended or was never opened: its transport goes now, so the group's next join finds
@@ -8073,7 +8086,7 @@ impl<
             .clock
             .us_at_ms(0)
             .saturating_add(due_ms.saturating_mul(1000))
-            .min(self.looks.due_us(self.has_refused_send()));
+            .min((self.looks).due_us(self.interface_told(), self.row.looks_apart_us));
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         let due_us = match kept {
             KeptDue::At(kept_us) => due_us.min(kept_us),
@@ -8974,7 +8987,7 @@ mod steps_tests {
 
 #[cfg(test)]
 mod looks_tests {
-    use super::Looks;
+    use super::{Looks, Told};
 
     /// A group's interface is asked for at once where a send was refused, a twentieth of a second
     /// apart for a second while it is away, and then as far apart as the joins are tried; one found
@@ -8984,24 +8997,41 @@ mod looks_tests {
     #[test]
     fn an_interface_away_is_asked_for_soon_for_a_second_and_then_as_joins_are_tried() {
         const LATER_US: u64 = 1_000_000;
+        let told = |refused, changed| Told { refused, changed };
+        let (nothing, refused, changed) =
+            (told(false, false), told(true, false), told(false, true));
         let mut looks = Looks::default();
-        assert!(!looks.are_due(5, false), "CONTROL: nothing was refused");
-        assert!(looks.are_due(5, true));
-        assert!(!looks.told(false, 5, LATER_US), "it never left");
-        assert_eq!(looks.due_us(false), u64::MAX, "CONTROL: it stands");
-        assert_eq!(looks.due_us(true), 5 + Looks::APART_US, "not at each send");
+        assert!(
+            !looks.are_due(5, nothing, LATER_US),
+            "CONTROL: nothing was told"
+        );
+        assert!(looks.are_due(5, refused, LATER_US) && looks.are_due(5, changed, LATER_US));
+        assert!(!looks.found(false, 5), "it never left");
+        let due = |looks: Looks, told| looks.due_us(told, LATER_US);
+        assert_eq!(due(looks, nothing), u64::MAX, "CONTROL: it stands");
+        assert_eq!(due(looks, refused), 5 + Looks::APART_US, "not at each send");
+        assert_eq!(
+            due(looks, changed),
+            5 + Looks::APART_US,
+            "nor at each notice"
+        );
         let mut now_us = 5 + Looks::APART_US;
         for _ in 0..Looks::SOON {
-            assert!(looks.are_due(now_us, false) || looks.away == 0);
-            assert!(!looks.told(true, now_us, LATER_US), "away");
-            assert_eq!(looks.due_us(false), now_us + Looks::APART_US);
+            assert!(looks.are_due(now_us, nothing, LATER_US) || looks.away == 0);
+            assert!(!looks.found(true, now_us), "away");
+            assert_eq!(due(looks, nothing), now_us + Looks::APART_US);
             now_us += Looks::APART_US;
         }
-        assert!(!looks.told(true, now_us, LATER_US), "away");
-        assert_eq!(looks.due_us(true), now_us + LATER_US, "away for long");
+        assert!(!looks.found(true, now_us), "away");
+        assert_eq!(due(looks, refused), now_us + LATER_US, "away for long");
+        assert_eq!(
+            due(looks, changed),
+            now_us + Looks::APART_US,
+            "a notice is news"
+        );
         now_us += LATER_US;
-        assert!(looks.told(false, now_us, LATER_US), "it is back");
-        assert!(!looks.told(false, now_us, LATER_US), "told once");
+        assert!(looks.found(false, now_us), "it is back");
+        assert!(!looks.found(false, now_us), "told once");
     }
 }
 
