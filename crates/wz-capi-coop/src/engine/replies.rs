@@ -308,7 +308,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_session_core::session_tables::PendingGetHandle,
         ),
         places: Option<&registry::LinkLegs>,
-        #[cfg_attr(not(any(wz_own_snapshot, test)), allow(unused_variables))] issue: bool,
+        #[cfg_attr(
+            not(any(all(wz_leaves_answers, wz_own_snapshot), test)),
+            allow(unused_variables)
+        )]
+        issue: bool,
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
     ) -> bool {
         #[cfg(wz_leaves_answers)]

@@ -922,21 +922,17 @@ fn a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer()
         let session: &IpEngine = &listener;
         let put_while_held = |in_buffer: bool| {
             let mut answer = None;
-            std::thread::scope(|scope| {
-                session.holding_as_a_send_on(0, || {
-                    let put = scope.spawn(|| {
-                        let key = WireKey::literal();
-                        let put = PublishOptions::put()
-                            .with_locality(Locality::Remote)
-                            .with_congestion_control(CongestionControl::Drop);
-                        if in_buffer {
-                            let buffer = issued.send_handle();
-                            session.publish_shm_on_wire_all("shm/rig", &key, buffer, &put)
-                        } else {
-                            session.publish_on_wire_all("shm/rig", &key, &body, &put)
-                        }
-                    });
-                    answer = Some(put.join().expect("the put returns"));
+            // The put only tries the session it finds held, so the holder's own thread makes it.
+            session.holding_as_a_send_on(0, || {
+                let key = WireKey::literal();
+                let put = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop);
+                answer = Some(if in_buffer {
+                    let buffer = issued.send_handle();
+                    session.publish_shm_on_wire_all("shm/rig", &key, buffer, &put)
+                } else {
+                    session.publish_on_wire_all("shm/rig", &key, &body, &put)
                 });
             });
             sim.turns_to_rest();

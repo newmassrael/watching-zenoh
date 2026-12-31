@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
+#[cfg(feature = "session-multicast")]
+use std::vec::Vec;
+
 use super::{first_bit_from, LegColumn, LegNote, LegNotes, LegOwes, LegPlaces, OwedLegs};
 
 /// Each group's count is kept by its place: a member's Final takes from its own group's, the bit
@@ -340,4 +343,75 @@ fn a_set_is_narrowed_to_the_places_kept_or_to_the_first_alone() {
             set.words()
         );
     }
+}
+
+/// Which members of a group owe is kept in the words the groups' debts leave, by the members' rows: all
+/// of them for one group, and an even share for each of more, the debts of the rows that still have a bit
+/// kept as another group is asked. A row past them is told apart from none, as is each of a column whose
+/// words the debts fill, and a word a debt that ended leaves is taken with no member owing. Turned red by
+/// a share that covers a debt or another group's bits (`bits_at`), or by bits left where they lay as the
+/// shares narrow (`hold_another`).
+#[cfg(feature = "session-multicast")]
+#[test]
+fn the_members_that_owe_are_kept_beside_the_debts() {
+    type Column = OwedLegs<1, 8>;
+    /// The tag of the member of row `row`.
+    fn tag(row: u64) -> u64 {
+        row + 1
+    }
+    /// The rows of the group at `at` told apart, and those of them that owe.
+    fn told(owed: &Column, at: usize) -> (u64, Vec<u64>) {
+        let rows = (0..).take_while(|row| owed.member_owes(at, tag(*row)).is_some());
+        let rows = rows.count() as u64;
+        let owing = (0..rows).filter(|row| owed.member_owes(at, tag(*row)) == Some(true));
+        (rows, owing.collect())
+    }
+    let mut owed = Column::NONE;
+    assert_eq!(told(&owed, 3), (0, Vec::new()), "asked of no group");
+    assert_eq!(owed.member_owes(3, 0), None, "a link's peer");
+    // The groups asked so far, each owing at every seventh row of those it has a bit for.
+    let shares = [224, 96, 32, 32, 0];
+    for (groups, rows) in shares.into_iter().enumerate() {
+        let at = 10 * (groups + 1);
+        assert_eq!(owed.owe(at, LegOwes::Members(9)), Some(9));
+        assert_eq!(told(&owed, at), (rows, Vec::new()), "group {groups}");
+        for row in (groups as u64..rows).step_by(7) {
+            assert_eq!(owed.set_member(at, tag(row), true), Some(false));
+        }
+        assert_eq!(owed.set_member(at, tag(rows), true), None, "past the bits");
+        for group in 0..=groups {
+            let at = 10 * (group + 1);
+            let owing = (group as u64..rows).step_by(7).collect();
+            assert_eq!(told(&owed, at), (rows, owing), "group {group} of {groups}");
+            assert_eq!(owed.group_finals(at), 9, "no Final is counted by it");
+        }
+    }
+    let mut owed = Column::NONE;
+    for at in [1, 2] {
+        assert_eq!(owed.owe(at, LegOwes::Members(1)), Some(1));
+        assert_eq!(owed.set_member(at, tag(5), true), Some(false));
+    }
+    assert!(owed.end(1, true));
+    assert_eq!(owed.owe(3, LegOwes::Members(1)), Some(1));
+    assert_eq!(
+        told(&owed, 3),
+        (96, Vec::new()),
+        "in the place of the first"
+    );
+    assert_eq!(told(&owed, 2), (96, [5].into()), "beside it");
+    assert_eq!(owed.set_member(2, tag(5), false), Some(true));
+    assert_eq!(told(&owed, 2), (96, Vec::new()));
+}
+
+/// A group's place no word names is refused, and one the column has no word for, with nothing changed.
+/// Turned red by a place that spills into the mark of the debt behind it (`GroupDebt::of`).
+#[test]
+fn a_groups_place_past_a_words_is_refused() {
+    let mut owed = OwedLegs::<513, 2>::NONE;
+    const LAST: usize = 0x7ffe;
+    assert_eq!(owed.owe(LAST + 1, LegOwes::Members(1)), None);
+    assert!(owed.is_empty());
+    assert_eq!(owed.owe(LAST, LegOwes::Members(1)), Some(1));
+    assert_eq!(owed.owe(3, LegOwes::Members(2)), Some(2));
+    assert_eq!((owed.group_finals(LAST), owed.group_finals(3)), (1, 2));
 }
