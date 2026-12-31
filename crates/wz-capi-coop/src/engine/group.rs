@@ -52,6 +52,7 @@ use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::group_step::OwnDues;
+#[cfg(feature = "interest-answer")]
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{KeyexprExt, LentDeclaration, WrittenDeclaration};
 use wz_session_core::metadata::PushMetadata;
