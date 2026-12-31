@@ -1612,7 +1612,9 @@ impl SourceState {
     /// Whether what the source holds back waits for older samples a get is still to bring, while every
     /// publisher's history is out (`history_pending`) or a get of its own: with none of it handed on,
     /// until an answer begins, which brings the oldest first, so from then on the least held goes on
-    /// with nothing lost; with some of it handed on, while an answer brings what follows that.
+    /// with nothing lost; with some of it handed on, while an answer brings what follows that, and from
+    /// the word that the source came anew on ([`Self::RENEWED`]): what its publisher put meanwhile is in
+    /// the history that word asks for, and what is live comes ahead of its answer.
     ///
     /// A source ordered by time waits for as long as any is out, and until what was let go of meanwhile
     /// is asked for: its publishers of one node share it, whose caches answer one after another, each
@@ -1630,7 +1632,7 @@ impl SourceState {
         }
         #[cfg(not(feature = "advanced-history"))]
         let _ = source;
-        out && self.delivers() == self.begun()
+        out && (self.delivers() == self.begun() || self.delivers() && self.is_renewed())
     }
 
     /// The least time a full hold-back let go of a sample at of this timestamped source since its
@@ -4491,8 +4493,13 @@ impl State {
                     if retransmission || state.went.has(SourceState::FILLS) {
                         past.then_some(usize::MAX)
                     } else {
-                        (past && (holds || state.waits(&source, held_for_history)))
-                            .then_some(max_history_depth)
+                        // How deep a history is says nothing of how much is put while it comes.
+                        let depth = if asked && state.is_renewed() {
+                            usize::MAX
+                        } else {
+                            max_history_depth
+                        };
+                        (past && (holds || state.waits(&source, held_for_history))).then_some(depth)
                     }
                 }
             },
