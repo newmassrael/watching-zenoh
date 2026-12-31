@@ -13743,6 +13743,9 @@ pub(crate) struct OpenHolds {
     /// (`table_rows::EngineTableRows::BYTES`).
     #[cfg(wz_rows_apart)]
     pub(crate) engine_rows: usize,
+    /// The bytes of the rows of the queries held (`table_rows::HELD_SPAN`).
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    pub(crate) held_rows: usize,
     /// The cell of the session's entropy source (`SessionEntropy::placed_by`).
     pub(crate) entropy: usize,
     /// The row of one group the session joins (`group`), a row of the table of groups.
@@ -13913,10 +13916,14 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_engine_rows(holds.engine_rows);
     #[cfg(feature = "app-transport")]
     plan.lay_links_wake(holds.links.wake_bytes);
-    // The program's queues are the arena's last rows, whose end the open may leave unreserved
+    #[cfg(wz_queues_parted)]
+    plan.lay_first_queue();
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    plan.lay_held_rows(holds.held_rows);
+    // The further links' queues are the arena's last rows, whose end the open may leave unreserved
     // (`ArenaPlan::reserved_over`).
     #[cfg(wz_queues_parted)]
-    plan.lay_program_queues();
+    plan.lay_further_queues();
     #[cfg(all(feature = "app-transport", not(wz_queues_parted)))]
     if let Some(links) = program_links {
         plan.lay_program_rows(links);
@@ -18681,6 +18688,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             claim: direct::ClaimRoom::<L, C, Abi>::CLAIM_BYTES,
             #[cfg(wz_rows_apart)]
             engine_rows: table_rows::EngineTableRows::BYTES,
+            #[cfg(all(feature = "queryable", wz_rows_apart))]
+            held_rows: table_rows::HELD_SPAN,
             entropy: entropy_cell_bytes::<L>(),
             #[cfg(feature = "group")]
             group_row: Self::GROUP_ROW_BYTES,
