@@ -126,7 +126,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_link_facts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = crate::struct_bases::zext_link_facts_t;
 }
 
 /// The session's unicast links counted by the end that opened each and by whether its
@@ -169,7 +169,7 @@ impl zext_session_links_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_session_links_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = crate::struct_bases::zext_session_links_t;
 }
 
 /// The session `session` names, while it is open: `Z_ERR_NULL` for a null one,

@@ -1240,6 +1240,9 @@ mod door_reads;
 // The structs the doors write into memory the program sized: each starts with its size. Every
 // build has one such door, `zext_version_info`.
 mod sized;
+// The base of each of them and of those read (`sized_in`): the port's table, which the library of the
+// additional features compiles from its file, so a door names it by one path in both.
+use wz_capi_port::struct_bases;
 // The structs the doors read from memory the program sized: each starts with its size. Which
 // features have such a door is the build script's to say (`READS_SIZED`).
 #[cfg(any(

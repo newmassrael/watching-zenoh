@@ -61,6 +61,12 @@ mod interface_version;
 #[path = "../../wz-capi-port/src/result_kind.rs"]
 mod result_kind;
 
+// The base of each struct a program sizes: the port's table, numbers alone. Which of them a build
+// reads is its doors' choice.
+#[allow(dead_code)]
+#[path = "../../wz-capi-port/src/struct_bases.rs"]
+mod struct_bases;
+
 // The panic guard of an export and the thread-crossing pointer, compiled here as the core compiles
 // them. Which of them a build uses is its doors' choice, so one it does not use is not a defect.
 #[allow(dead_code)]
