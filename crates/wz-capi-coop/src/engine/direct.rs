@@ -13515,7 +13515,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 None
             }
-            Some(LinkRole::Attached) => Some(EndpointAt::Named),
+            Some(LinkRole::Attached) => {
+                #[cfg(feature = "gossip")]
+                if let Some(face) = state.faces.get(at).map(|place| place.id) {
+                    state.engine.gossip_dial_met(face);
+                }
+                Some(EndpointAt::Named)
+            }
             _ => Some(EndpointAt::Dial(row)),
         };
         self.face.drop_recorded_link(
