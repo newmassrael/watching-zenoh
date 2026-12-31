@@ -27,8 +27,8 @@ use crate::wire_id::EntityId;
 /// The most bytes of a borrowed buffer that are used, the heads of the runs among them.
 pub(crate) const ROOM: usize = 2048;
 
-/// The bytes ahead of the runs, which say how many bytes the runs take.
-const USED: usize = 2;
+/// The bytes ahead of the runs: how many bytes the runs take, and where the last of them begins.
+const MARKS: usize = 4;
 
 /// The words a frame is kept as.
 const WORDS: usize = 6;
@@ -119,14 +119,7 @@ impl UnmetFrame {
 
     /// Whether it came from the node `other` did.
     fn of_node(&self, other: &Self) -> bool {
-        self.apart(other) << 40 == 0
-    }
-
-    /// This one with the number of `other`, which its conduit carried since.
-    fn moved_on(self, other: &Self) -> Self {
-        let Self([until_ms, _, conduit, high, low, way]) = self;
-        let Self([_, sn, ..]) = *other;
-        Self([until_ms, sn, conduit, high, low, way])
+        same_node(self.apart(other))
     }
 
     /// Whether a run whose frame this is goes on with what `other` declares: one of the same conduit and
@@ -137,37 +130,58 @@ impl UnmetFrame {
     }
 }
 
-/// The bytes of the runs `room` holds.
-fn used(room: &[u8]) -> &[u8] {
-    room.split_first_chunk::<USED>()
-        .and_then(|(used, runs)| runs.get(..usize::from(u16::from_le_bytes(*used))))
-        .unwrap_or_default()
+/// Whether two frames that differ by `apart` ([`UnmetFrame::apart`]) came from one node.
+const fn same_node(apart: u64) -> bool {
+    apart << 40 == 0
 }
 
-/// The run `at` bytes into those of `room`: its frame and its declarations.
+/// How many bytes the runs of `room` take, and where the last of them begins.
+fn marks(room: &[u8]) -> (usize, usize) {
+    let marks = room.first_chunk::<MARKS>().copied().unwrap_or_default();
+    let marks = u32::from_le_bytes(marks);
+    (usize::from(marks as u16), usize::from((marks >> 16) as u16))
+}
+
+/// The bytes of the runs `room` holds.
+fn used(room: &[u8]) -> &[u8] {
+    let (used, _) = marks(room);
+    let runs = room.get(MARKS..).and_then(|runs| runs.get(..used));
+    runs.unwrap_or_default()
+}
+
+/// A run of declarations one frame, or more one behind the other, carried.
+struct Run<'r> {
+    frame: UnmetFrame,
+    /// The declarations' bytes.
+    records: &'r [u8],
+    /// Where the run ends, within the runs of its room.
+    end: usize,
+}
+
+/// The run `at` bytes into those of `room`.
 #[inline(never)]
-fn run_at(room: &[u8], at: usize) -> Option<(UnmetFrame, &[u8])> {
+fn run_at(room: &[u8], at: usize) -> Option<Run<'_>> {
     let (head, behind) = used(room).get(at..)?.split_first_chunk::<HEAD>()?;
     let (kept, len) = head.as_chunks::<8>();
     let mut words = [0; WORDS];
     for (word, bytes) in words.iter_mut().zip(kept) {
         *word = u64::from_le_bytes(*bytes);
     }
-    let len = u16::from_le_bytes(*len.first_chunk()?);
-    Some((UnmetFrame(words), behind.get(..usize::from(len))?))
-}
-
-/// Where a run of `len` bytes of declarations that is `at` ends.
-const fn past(at: usize, len: usize) -> usize {
-    at.saturating_add(HEAD).saturating_add(len)
+    let len = usize::from(u16::from_le_bytes(*len.first_chunk()?));
+    Some(Run {
+        frame: UnmetFrame(words),
+        records: behind.get(..len)?,
+        // Within the bytes just read.
+        end: at.wrapping_add(HEAD).wrapping_add(len),
+    })
 }
 
 /// Every run `room` holds, in the order they came.
-fn runs(room: &[u8]) -> impl Iterator<Item = (UnmetFrame, &[u8])> {
+fn runs(room: &[u8]) -> impl Iterator<Item = Run<'_>> {
     let mut at = 0;
     core::iter::from_fn(move || {
         let run = run_at(room, at)?;
-        at = past(at, run.1.len());
+        at = run.end;
         Some(run)
     })
 }
@@ -175,7 +189,7 @@ fn runs(room: &[u8]) -> impl Iterator<Item = (UnmetFrame, &[u8])> {
 /// When the first of what `room` keeps is let go of: `None` where it keeps nothing. Each is kept as
 /// long as another, so the first that came is the first to go.
 pub(crate) fn due_ms(room: &[u8]) -> Option<u64> {
-    run_at(room, 0).map(|(frame, _)| frame.until_ms())
+    run_at(room, 0).map(|run| run.frame.until_ms())
 }
 
 /// Whether `room` keeps nothing.
@@ -192,8 +206,8 @@ pub(crate) struct Unmet<'a> {
 impl<'a> Unmet<'a> {
     /// Write `room` as one that keeps nothing: whether it is long enough to keep anything.
     pub(crate) fn begin(room: &mut [u8]) -> bool {
-        let long = room.len() > past(USED, 0);
-        Unmet::over(room).set_used(0);
+        let long = room.len() > MARKS + HEAD;
+        Unmet::over(room).set_marks(0, 0);
         long
     }
 
@@ -202,87 +216,72 @@ impl<'a> Unmet<'a> {
         Self { room }
     }
 
-    fn set_used(&mut self, used: usize) {
-        if let Some((to, _)) = self.room.split_first_chunk_mut::<USED>() {
-            *to = u16::try_from(used).unwrap_or(0).to_le_bytes();
+    /// Say that the runs take `used` bytes, the last of them beginning `last` bytes into them: both
+    /// within a room.
+    fn set_marks(&mut self, used: usize, last: usize) {
+        if let Some(to) = self.room.first_chunk_mut::<MARKS>() {
+            *to = (used as u32 | (last as u32) << 16).to_le_bytes();
         }
     }
 
-    /// The `len` bytes `at` bytes into the runs; `None` where they do not fit.
-    fn place(&mut self, at: usize, len: usize) -> Option<&mut [u8]> {
-        let runs = self.room.get_mut(USED..)?;
-        runs.get_mut(at..)?.get_mut(..len)
-    }
-
-    /// Write the head of the run `at` bytes into the runs, of `len` bytes of declarations `frame`
-    /// carried: `false`, nothing written, where it does not fit.
-    #[inline(never)]
-    fn put_head(&mut self, at: usize, frame: &UnmetFrame, len: usize) -> bool {
-        let to = self.place(at, HEAD).and_then(<[u8]>::first_chunk_mut);
-        let Some(to) = to else {
-            return false;
-        };
-        let to: &mut [u8; HEAD] = to;
-        let (words, behind) = to.as_chunks_mut::<8>();
-        for (to, word) in words.iter_mut().zip(frame.0) {
-            *to = word.to_le_bytes();
-        }
-        if let Some(to) = behind.first_chunk_mut() {
-            *to = u16::try_from(len).unwrap_or(u16::MAX).to_le_bytes();
-        }
-        true
-    }
-
-    /// What is kept of the node `node` came from, in the order it came.
+    /// What is kept past `now_ms` of the node `node` came from, in the order it came.
     pub(crate) fn of<'s>(
         &'s self,
         node: &'s UnmetFrame,
+        now_ms: u64,
     ) -> impl Iterator<Item = (UnmetFrame, &'s [u8])> {
-        runs(self.room).filter(|(frame, _)| frame.of_node(node))
+        runs(self.room)
+            .filter(move |run| now_ms < run.frame.until_ms() && run.frame.of_node(node))
+            .map(|run| (run.frame, run.records))
     }
 
     /// Let go of what is kept until `now_ms` or sooner, and of all that is kept of the node `gone` came
     /// from, the rest kept in its order.
-    #[inline(never)]
     pub(crate) fn let_go(&mut self, now_ms: u64, gone: Option<&UnmetFrame>) {
-        let (mut from, mut to) = (0, 0);
-        while let Some((frame, records)) = run_at(self.room, from) {
-            let end = past(from, records.len());
-            if now_ms < frame.until_ms() && !gone.is_some_and(|gone| frame.of_node(gone)) {
-                if to != from {
-                    let run = USED.saturating_add(from)..USED.saturating_add(end);
-                    self.room.copy_within(run, USED.saturating_add(to));
+        self.pass(now_ms, gone, true);
+    }
+
+    /// Let go of what is kept until `now_ms` or sooner, the rest kept in its order. Of `frame`, where a
+    /// number is `missing` ahead of it, all that is kept of its node goes too; with none, the runs of
+    /// its conduit run up to its number.
+    #[inline(never)]
+    fn pass(&mut self, now_ms: u64, frame: Option<&UnmetFrame>, missing: bool) {
+        let (mut at, mut gone, mut last) = (0_usize, 0_usize, 0_usize);
+        while let Some(Run { frame: of, end, .. }) = run_at(self.room, at) {
+            let apart = frame.map_or(u64::MAX, |frame| of.apart(frame));
+            let len = end.wrapping_sub(at);
+            if now_ms < of.until_ms() && !(missing && same_node(apart)) {
+                // What is gone lay ahead of it.
+                last = at.wrapping_sub(gone);
+                let to = self.room.get_mut(MARKS..);
+                if let Some(to) = to.and_then(|runs| runs.get_mut(last..end)) {
+                    to.copy_within(to.len().saturating_sub(len).., 0);
+                    let number = to.as_chunks_mut::<8>().0.get_mut(1);
+                    if let (Some(to), Some(UnmetFrame([_, sn, ..])), 0) = (number, frame, apart) {
+                        *to = sn.to_le_bytes();
+                    }
                 }
-                to = to.saturating_add(end.saturating_sub(from));
+            } else {
+                gone = gone.wrapping_add(len);
             }
-            from = end;
+            at = end;
         }
-        self.set_used(to);
+        self.set_marks(at.wrapping_sub(gone), last);
     }
 
     /// Follow `frame`, read at `now_ms`, on the numbers of `ring`: whether what it declares is to be
-    /// kept, as it is not one that came before. What was kept until then goes first, and where a number
-    /// is missing ahead of the frame, what was kept of its node.
+    /// kept, as it is not one that came before. What was kept until then is let go of with it, and where
+    /// a number is missing ahead of the frame, what was kept of its node.
     pub(crate) fn follow(&mut self, frame: &UnmetFrame, ring: Sn, now_ms: u64) -> bool {
-        self.let_go(now_ms, None);
-        let (mut at, mut missing) = (0, false);
-        while let Some((of, records)) = run_at(self.room, at) {
-            let (head_at, len) = (at, records.len());
-            at = past(at, len);
-            if !of.of_conduit(frame) {
-                continue;
-            }
-            if sn::consecutive(ring, of.sn(), frame.sn()) {
-                self.put_head(head_at, &of.moved_on(frame), len);
-            } else if sn::precedes(ring, of.sn(), frame.sn()) {
-                missing = true;
-            } else {
-                return false;
-            }
+        // One run tells the number of each of its conduit: they are moved on together.
+        let before = runs(self.room)
+            .map(|run| run.frame)
+            .find(|of| now_ms < of.until_ms() && of.of_conduit(frame));
+        let missing = before.is_some_and(|of| !sn::consecutive(ring, of.sn(), frame.sn()));
+        if missing && before.is_some_and(|of| !sn::precedes(ring, of.sn(), frame.sn())) {
+            return false;
         }
-        if missing {
-            self.let_go(now_ms, Some(frame));
-        }
+        self.pass(now_ms, Some(frame), missing);
         true
     }
 
@@ -290,26 +289,40 @@ impl<'a> Unmet<'a> {
     /// room for it.
     #[must_use]
     pub(crate) fn keep(&mut self, frame: &UnmetFrame, record: &[u8]) -> bool {
-        let (mut at, mut last) = (0, 0);
-        while let Some((_, records)) = run_at(self.room, at) {
-            last = at;
-            at = past(at, records.len());
-        }
-        let (head_at, of, held) = match run_at(self.room, last) {
-            Some((of, records)) if of.goes_on(frame) => (last, of, records.len()),
-            _ => (at, *frame, 0),
+        let (used, last) = marks(self.room);
+        let goes_on = run_at(self.room, last).is_some_and(|run| run.frame.goes_on(frame));
+        // The last run ends where the runs do.
+        let (head_at, at) = if goes_on {
+            (last, used)
+        } else {
+            (used, used.saturating_add(HEAD))
         };
-        let end = past(head_at, held);
-        let len = held.saturating_add(record.len());
-        let Some(to) = self.place(end, record.len()) else {
+        let Some(runs) = self.room.get_mut(MARKS..) else {
+            return false;
+        };
+        let to = runs.get_mut(at..).and_then(|to| to.get_mut(..record.len()));
+        let Some(to) = to else {
             return false;
         };
         to.copy_from_slice(record);
-        let kept = self.put_head(head_at, &of, len);
-        if kept {
-            self.set_used(past(head_at, len));
+        // Within the room, as the bytes just written are.
+        let end = at.wrapping_add(record.len());
+        let head = runs.get_mut(head_at..).and_then(<[u8]>::first_chunk_mut);
+        let Some(head): Option<&mut [u8; HEAD]> = head else {
+            return false;
+        };
+        let (words, len) = head.as_chunks_mut::<8>();
+        if !goes_on {
+            for (to, word) in words.iter_mut().zip(frame.0) {
+                *to = word.to_le_bytes();
+            }
         }
-        kept
+        if let Some(to) = len.first_chunk_mut() {
+            let len = end.wrapping_sub(head_at).wrapping_sub(HEAD);
+            *to = (len as u16).to_le_bytes();
+        }
+        self.set_marks(end, head_at);
+        true
     }
 }
 
@@ -341,7 +354,7 @@ mod tests {
     /// What is kept of `node`: the last number of each run and its bytes.
     fn kept(unmet: &Unmet<'_>, node: u8) -> Vec<(Sn, Vec<u8>)> {
         unmet
-            .of(&UnmetFrame::node(at(node)))
+            .of(&UnmetFrame::node(at(node)), 0)
             .map(|(frame, bytes)| (frame.sn(), bytes.to_vec()))
             .collect()
     }
@@ -412,7 +425,7 @@ mod tests {
         let since = UnmetFrame::new(at(NODE), UNTIL_MS, Priority::DEFAULT, 2, 8);
         assert!(say(&mut unmet, since, b"two"));
         let given: Vec<_> = unmet
-            .of(&UnmetFrame::node(at(NODE)))
+            .of(&UnmetFrame::node(at(NODE)), 0)
             .map(|(frame, _)| frame.given())
             .collect();
         assert_eq!(given, [7, 8]);
@@ -436,11 +449,33 @@ mod tests {
         assert_eq!(due_ms(&room), Some(2_001));
     }
 
+    /// The last run left goes on with what its frame declares next, moved up as one ahead of it went, or
+    /// with the one behind it gone. Turned red by a last run looked for where it lay before
+    /// (`Unmet::pass`).
+    #[test]
+    fn the_last_run_left_goes_on_where_it_lies() {
+        let mut room = room(ROOM);
+        let mut unmet = Unmet::over(&mut room);
+        for node in 1..=3 {
+            assert!(say(&mut unmet, frame(node, 1, UNTIL_MS), b"one"));
+        }
+        unmet.let_go(0, Some(&UnmetFrame::node(at(1))));
+        assert!(say(&mut unmet, frame(3, 2, UNTIL_MS), b"two"));
+        assert_eq!(kept(&unmet, 3), [(2, b"onetwo".to_vec())], "moved up");
+        assert_eq!(kept(&unmet, 2), [(1, b"one".to_vec())]);
+        unmet.let_go(0, Some(&UnmetFrame::node(at(3))));
+        assert!(say(&mut unmet, frame(2, 2, UNTIL_MS), b"two"));
+        assert_eq!(kept(&unmet, 2), [(2, b"onetwo".to_vec())], "the last now");
+        unmet.let_go(0, Some(&UnmetFrame::node(at(2))));
+        assert!(say(&mut unmet, frame(1, 9, UNTIL_MS), b"nine"));
+        assert_eq!(kept(&unmet, 1), [(9, b"nine".to_vec())], "none left before");
+    }
+
     /// Where the bytes run out the next declaration is refused and what is kept stands, and a room
     /// too short for a run is none. Turned red by a write past the room (`Unmet::keep`).
     #[test]
     fn what_finds_no_room_is_refused() {
-        const TWO: usize = USED + 2 * HEAD + 4;
+        const TWO: usize = MARKS + 2 * HEAD + 4;
         let mut room = room(TWO);
         let mut unmet = Unmet::over(&mut room);
         assert!(say(&mut unmet, frame(1, 1, UNTIL_MS), b"one"));
@@ -453,13 +488,13 @@ mod tests {
         assert!(!say(&mut unmet, frame(3, 1, UNTIL_MS), b""));
         assert_eq!(kept(&unmet, 1), [(1, b"one".to_vec())]);
         assert_eq!(kept(&unmet, 2), [(2, b"y".to_vec())]);
-        assert!(!Unmet::begin(&mut [0; USED + HEAD]));
+        assert!(!Unmet::begin(&mut [0; MARKS + HEAD]));
         assert!(!Unmet::begin(&mut []));
     }
 
     /// Every word of a frame is read back as it was kept, whatever family its address is of. Turned red
     /// by a word of a run's head that covers another (`UnmetFrame::new`), or left out of it
-    /// (`Unmet::put_head`).
+    /// (`Unmet::keep`).
     #[test]
     fn a_frame_is_read_back_as_it_was_kept() {
         let v6 = SocketAddrV6::new(Ipv6Addr::new(0xfe80, 0, 0, 0, 1, 2, 3, 4), 7_446, 5, 6);
@@ -471,7 +506,7 @@ mod tests {
             let mut unmet = Unmet::over(&mut room);
             assert!(unmet.keep(&frame, &[7; 513]));
             let node = UnmetFrame::node(src);
-            let runs: Vec<_> = unmet.of(&node).collect();
+            let runs: Vec<_> = unmet.of(&node, 0).collect();
             assert_eq!(runs, [(frame, &[7; 513][..])]);
             assert_eq!(frame.until_ms(), u64::MAX - 1);
             assert_eq!(frame.priority(), Priority::Background);

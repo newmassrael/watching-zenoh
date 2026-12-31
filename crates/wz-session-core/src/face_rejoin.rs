@@ -1816,7 +1816,7 @@ mod tests {
             rejoin.settle_unmet();
             assert_eq!(in_use(), 1, "CONTROL: something is kept");
             let kept = rejoin.unmet().expect("borrowed yet");
-            let kept: Vec<_> = kept.of(&frame).map(|run| run.1.to_vec()).collect();
+            let kept: Vec<_> = kept.of(&frame, 0).map(|run| run.1.to_vec()).collect();
             assert_eq!(kept, [b"onetwo".to_vec()]);
             rejoin.outlive_unmet(8);
             assert_eq!(in_use(), 1, "CONTROL: its time is not past");
