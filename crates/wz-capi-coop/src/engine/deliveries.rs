@@ -252,6 +252,7 @@ impl OneThreadDeliveries {
     }
 
     /// [`Self::within`], as the threads' form names its rare deliveries apart.
+    #[cfg(not(feature = "threads"))]
     #[inline(always)]
     pub(super) fn within_apart<R>(&self, f: impl FnOnce() -> R) -> R {
         self.within(f)
