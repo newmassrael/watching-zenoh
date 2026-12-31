@@ -822,6 +822,163 @@ fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
     }
 }
 
+/// Whatever a session owes a group whose program's stack has no room, its threads rest: the read
+/// between its dues, and the thread that keeps the session's leases beside it between its turns. What
+/// is owed comes while there is no room: a token declared, one undeclared, a member met and a member's
+/// Interest. The CONTROL is that the stack took nothing meanwhile. Turned red by anything of the
+/// group's that ends the read's wait with no room come (`GroupPump::due_us`, `GroupTx::join_met`).
+#[cfg(all(
+    feature = "app-transport",
+    feature = "interest-answer",
+    feature = "lease-beside-read",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[test]
+fn a_session_that_owes_a_group_with_no_room_rests() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::frame_encode::encode_frame_with_interest;
+    use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
+    use wz_session_core::policy::LeaseBesideRead;
+
+    use super::{each_seed, Sim};
+    use crate::tests::group_stack::source;
+    use crate::tests::group_wire::beacon;
+
+    const MET: u8 = 7;
+    const LATE: u8 = 8;
+    /// How long the stack has no room, and the most steps and readings of the clock of that time.
+    const FULL_MS: u64 = 8_000;
+    const MOST: usize = 100;
+    let owings = [
+        "nothing",
+        "a token",
+        "an end",
+        "a member met",
+        "an Interest",
+        "all",
+    ];
+    each_seed(|seed| {
+        let mut restless = Vec::new();
+        for owing in owings {
+            for join_ms in [2_500, 60_000] {
+                for beside in [false, true] {
+                    let sim = Sim::new(seed);
+                    let (socket, transport, member) = super::open_on_program_socket_stating(
+                        &sim,
+                        false,
+                        |config| config.groups[0].profile.join_interval_ms = join_ms,
+                        |_, policy| {
+                            let beside = if beside {
+                                LeaseBesideRead::On
+                            } else {
+                                LeaseBesideRead::Off
+                            };
+                            policy
+                                .select_lease_beside_read(beside)
+                                .expect("a test build keeps each value");
+                        },
+                    );
+                    let step = || SessionDrive::step_once(&*member, 0).expect("the session steps");
+                    let link = socket.link.lock().unwrap().expect("the group was joined");
+                    let hand_in = |from: u8, datagram: &[u8]| {
+                        transport
+                            .received(link, datagram, Some(&source(from)))
+                            .expect("the stack takes the datagram");
+                    };
+                    let declare = |key: &str| {
+                        member
+                            .declare_entity_on_wire(
+                                key,
+                                WireKey::literal(),
+                                None,
+                                ListenerAsk::token(()),
+                            )
+                            .expect("the token is declared")
+                            .id
+                    };
+                    let stands = declare("demo/rest/standing");
+                    hand_in(MET, &beacon(MET));
+                    for _ in 0..8 {
+                        step();
+                        sim.advance_ms(crate::engine::GROUP_TICK_MS.into());
+                    }
+                    socket.full.store(true, SeqCst);
+                    let sent = socket.took.lock().unwrap().len();
+                    let is = |what: &str| owing == what || owing == "all";
+                    if is("a token") {
+                        declare("demo/rest/refused");
+                    }
+                    if is("an end") {
+                        member.undeclare_entity(stands);
+                    }
+                    if is("a member met") {
+                        hand_in(LATE, &beacon(LATE));
+                    }
+                    if is("an Interest") {
+                        let asked = Some((0, Some("demo/rest/**")));
+                        let interest =
+                            build_interest_exact(5, InterestKinds::TOKENS, true, false, asked)
+                                .expect("an Interest");
+                        hand_in(MET, &encode_frame_with_interest(0, interest, true));
+                    }
+                    let clock = sim.clock();
+                    let (from_us, before) = (clock.now_us(), member.clock_reads());
+                    let until_us = from_us + FULL_MS * 1_000;
+                    let (mut steps, mut turns, mut lease_us) = (0, 0, from_us);
+                    while steps + turns < MOST * 4 {
+                        let now_us = clock.now_us();
+                        if beside && now_us >= lease_us {
+                            let next_ms = member.own_lease_turn().expect("the session is open");
+                            lease_us = now_us.saturating_add(next_ms.saturating_mul(1_000));
+                            turns += 1;
+                            continue;
+                        }
+                        let left_us = member.rests_us(now_us);
+                        if left_us != 0 {
+                            let next_us = now_us.saturating_add(left_us);
+                            let next_us = if beside {
+                                next_us.min(lease_us)
+                            } else {
+                                next_us
+                            };
+                            if next_us >= until_us {
+                                break;
+                            }
+                            sim.advance_us(next_us - now_us);
+                            if next_us != now_us + left_us {
+                                continue;
+                            }
+                        }
+                        step();
+                        steps += 1;
+                    }
+                    let readings = member.clock_reads() - before;
+                    assert_eq!(
+                        socket.took.lock().unwrap().len(),
+                        sent,
+                        "CONTROL: the stack took nothing"
+                    );
+                    if steps.max(turns).max(readings) > MOST {
+                        restless.push(format!(
+                            "{owing}, JOINs each {join_ms} ms, leases beside {beside}: {steps} steps, \
+                             {turns} turns, {readings} readings in {} ms",
+                            (clock.now_us() - from_us) / 1_000
+                        ));
+                    }
+                    SessionDrive::close(&*member);
+                }
+            }
+        }
+        assert!(restless.is_empty(), "seed {seed:#x}: {restless:#?}");
+    });
+}
+
 /// An entity the full socket refused the declaration of, and which the answer to a member's Interest
 /// named since, is told to end once it is undeclared: no member that heard the answer holds it for
 /// good, whichever kind it is, and where the socket had room for a part of the answer alone. No end
