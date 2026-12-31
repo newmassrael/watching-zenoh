@@ -1553,6 +1553,8 @@ impl RowCells {
         {
             *self.left.get_mut() = false;
         }
+        // The first ask of each join is for the tokens too (`GroupFace::asks_tokens`).
+        self.asked_returned.get_mut().set(0);
     }
 
     /// Govern this join of the group by the session's rules: the group over `transport`, of the
