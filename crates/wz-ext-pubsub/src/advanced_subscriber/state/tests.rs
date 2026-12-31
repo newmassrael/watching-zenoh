@@ -205,6 +205,33 @@ fn a_silent_node_is_counted_once_whatever_the_numbers_of_others_tell() {
     }
 }
 
+/// The numbers of one source of a node that owes every publisher's history take back no count of it where
+/// another source of that node has none to tell by. The CONTROL is such a source of another node, which owes
+/// nothing. Turned red by a count of the one source alone (`State::count_unheard_by`).
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+#[test]
+fn a_node_owes_a_history_for_each_source_of_it() {
+    for (beside, counted) in [(&[1u8], 1), (&[2], 0)] {
+        let mut state = silent(false);
+        let key = src(&[1], 1);
+        put(&mut state, key, source_at(Some(0)));
+        seq_mut(&mut state, &key)
+            .links
+            .set(SourceState::TELLS, true);
+        let timed = SourceKey::Timestamped(ts_src(beside));
+        state.sources.insert(timed, source_at(Some(1)));
+        let mut slot = 0;
+        let tag = core::iter::from_fn(|| {
+            let (tag, source, _) = state.sources.next_held(&mut slot)?;
+            Some((tag, source.eid()))
+        })
+        .find_map(|(tag, eid)| eid.map(|_| tag));
+        state.count_unheard_by(tag.expect("its row"));
+        state.numbers_tell(&SourceKey::Sequenced(key));
+        assert_eq!(state.take_unattributed_losses(), counted, "{beside:?}");
+    }
+}
+
 /// Whether `machine` has a row for the sequenced source `key`.
 #[cfg(feature = "advanced-recovery")]
 fn has(machine: &State, key: &EntityGlobalId) -> bool {

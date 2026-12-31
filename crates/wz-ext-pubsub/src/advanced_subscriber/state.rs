@@ -5622,7 +5622,7 @@ impl State {
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn node_answered_holed(&mut self, tag: SourceTag) {
         if self.history_told(Some(tag)).0 != Some(true) {
-            self.count_unheard_of(tag);
+            self.count_unheard_by(tag);
         }
     }
 
@@ -5977,10 +5977,26 @@ impl State {
         self.count_owed(came);
     }
 
-    /// The history of the source `tag` names came short: of its own node, whatever came of another's.
+    /// The history of the source `tag` names alone came short, whatever came of another.
     #[cfg(feature = "engine-host")]
     fn count_unheard_of(&mut self, tag: SourceTag) {
         let came = self.came_of(tag);
+        self.count_owed(came);
+    }
+
+    /// Every publisher's history came short of the node of the source `tag` names, which owes it for all
+    /// its sources: what tells of one of them tells nothing of another that does not.
+    #[cfg(feature = "engine-host")]
+    fn count_unheard_by(&mut self, tag: SourceTag) {
+        let Some(of) = (self.sources.tagged_mut(tag)).map(|(source, _)| source.clone()) else {
+            return;
+        };
+        let (mut came, mut slot) = (CameOf::Nothing, 0);
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            if wz_session_core::peer_target::names_node(source.node(), of.node()) {
+                came = came.max(state.owes(source));
+            }
+        }
         self.count_owed(came);
     }
 
@@ -6828,7 +6844,9 @@ impl State {
                 Some(0) => {
                     let (lost, short) = state.waited_out(key, every);
                     self.lost = self.lost.saturating_add(lost);
-                    if short {
+                    if short && every {
+                        self.count_unheard_by(tag);
+                    } else if short {
                         self.count_unheard_of(tag);
                     }
                     return Some(tag);
