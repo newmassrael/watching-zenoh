@@ -9926,8 +9926,10 @@ mod tests {
     /// JOIN before it stated and heard already, is asked for what it declares behind the JOIN it is
     /// owed, and not for its tokens, and at no JOIN of its own. The CONTROLs are JOINs that go on from
     /// what was heard, over the end of the ring too, and one that arrives behind a frame it was sent
-    /// ahead of, none of which owes anything. Turned red by a JOIN read by what was heard alone
-    /// (`PeerSlot::life`), or by an ask at the very JOIN (`NodeDebt::began_again`).
+    /// ahead of, none of which owes anything. Said once more, that last one states no more than the
+    /// JOIN before it, behind what was heard: a member that goes on states the next number by then.
+    /// Turned red by a JOIN read by what was heard alone (`PeerSlot::life`), or by an ask at the very
+    /// JOIN (`NodeDebt::began_again`).
     #[test]
     fn a_member_that_begins_again_at_its_address_is_asked_what_it_declares() {
         const RING: u64 = 0x7F;
@@ -9936,16 +9938,16 @@ mod tests {
             sn_res: 0,
             ..sn0()
         };
-        for (first, heard, next, again) in [
-            (0, 3, 0, true),
-            (5, 2, 5, true),
-            (RING - 1, 4, RING - 1, true),
-            (40, 3, 7, true),
-            (0, 3, 3, false),
-            (RING - 1, 4, 2, false),
-            (0, 0, 0, false),
-            (0, 3, 2, false),
-            (RING - 1, 4, 1, false),
+        for (first, heard, next, again, restated) in [
+            (0, 3, 0, true, true),
+            (5, 2, 5, true, true),
+            (RING - 1, 4, RING - 1, true, true),
+            (40, 3, 7, true, true),
+            (0, 3, 3, false, false),
+            (RING - 1, 4, 2, false, false),
+            (0, 0, 0, false, false),
+            (0, 3, 2, false, true),
+            (RING - 1, 4, 1, false, true),
         ] {
             let case = alloc::format!("{first} and {heard} more, then {next}");
             let mut d = running_dispatcher::<2>(5_000);
@@ -9965,12 +9967,12 @@ mod tests {
             assert_eq!(join(next, 1_000), (false, again, false), "{case}");
             assert_eq!(
                 join(next, 1_001),
-                (false, again, false),
+                (false, restated, false),
                 "met again, {case}"
             );
-            assert_eq!(join(next, 3_000), (false, again, false), "{case}");
+            assert_eq!(join(next, 3_000), (false, restated, false), "{case}");
             d.note_asked(false);
-            assert_eq!(d.note_answered(0), again, "{case}");
+            assert_eq!(d.note_answered(0), restated, "{case}");
             assert!(!d.owes_tokens(), "{case}");
         }
     }
@@ -10012,7 +10014,7 @@ mod tests {
     /// A member whose JOIN states the number it sent last, as one that is sending may, is asked
     /// nothing at any of its JOINs and owed no JOIN for them, under either rule of a known member's
     /// JOIN. The CONTROL loses a number between. Turned red by such a JOIN read as a number back
-    /// (`RxConduitWords::numbers_anew`), or by the number after it read as a loss
+    /// (`member_life`, `RxConduitWords::numbers_anew`), or by the number after it read as a loss
     /// (`RxConduitWords::seed_join`).
     #[test]
     fn a_member_that_states_the_number_it_sent_last_is_asked_nothing() {
@@ -10040,8 +10042,11 @@ mod tests {
                     let judged = d.admit_member_head(SRC_A, head, beat * 1_000).verdict();
                     assert_eq!(judged, Some(RxAdmit::Accept), "{sent} {judges_rejoin}");
                 }
-                for now in [beat * 1_000, beat * 1_000 + 900] {
-                    assert_eq!(join(&mut d, sent, now), (false, false), "{sent}");
+                let now = beat * 1_000;
+                assert_eq!(join(&mut d, sent, now), (false, false), "{sent}");
+                // Under zenoh's rule no JOIN restates the numbers, so one said twice is no other.
+                if judges_rejoin {
+                    assert_eq!(join(&mut d, sent, now + 900), (false, false), "{sent}");
                 }
             }
             if lost {
