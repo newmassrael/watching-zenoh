@@ -8669,7 +8669,8 @@ mod tests {
             let ahead = rows_end - (arena_at + plan.bytes_before_faces());
             assert_eq!(
                 plan.opened_pages(arena_at, ahead),
-                rows_end.div_ceil(BLOCK_PAGE) + usize::from(!shares || rows_end % BLOCK_PAGE == 0),
+                rows_end.div_ceil(BLOCK_PAGE)
+                    + usize::from(!shares || rows_end.is_multiple_of(BLOCK_PAGE)),
                 "at {arena_at}"
             );
             if SHARES_ROWS {
