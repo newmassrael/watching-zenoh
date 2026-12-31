@@ -1,0 +1,12 @@
+value = "ec554e23f0cdf1052722796b2acbd82171d21dad"
+at = 1798754654
+
+[[prefixes]]
+items = [5366]
+verdict = "fail"
+said = "[gate N] reason before it was recorded."
+
+[[prefixes.units]]
+name = "pre-push"
+state = "fail"
+tail = ["validate-once: this state passed before (T1 orphan total=14, key 05d2beee7a6f); not run again", "pre-push: [gate 1p] a gate above did not pass this push, so what it changes was NOT", "compiled: that is asked once they pass.", "pre-push: the hook took 973 s, its gates side by side: merge_keeps_parents_gate.py 774 s, held_counts.py 171 s, host_test_rule_gate 159 s, deterministic_test_layer_gate 155 s, retired_script_gate 142 s, wz_home_path_range 136 s, wz_fmt_land...", "pre-push: 1 gate(s) above refused this push; each printed its own", "[gate N] reason before it was recorded."]
