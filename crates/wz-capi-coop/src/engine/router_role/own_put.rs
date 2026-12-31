@@ -463,7 +463,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 // Nobody comes back for what the link keeps of a request its get ended before it left
                 // whole.
-                #[cfg(all(feature = "query", wz_owes_answers))]
+                #[cfg(wz_request_waits)]
                 if matches!(by, OwedBy::Get(_)) && sent.fate == LegFate::NoRoom && wait.is_over() {
                     actions.give_chain(&|kept| kept == sender, 0);
                 }

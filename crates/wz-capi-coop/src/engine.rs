@@ -12997,7 +12997,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
         }
         let fate = self.send.offer_to(actions, how, sender);
         // Nobody comes back for what the link keeps of a request its get ended before it left whole.
-        #[cfg(all(wz_request_waits, wz_owes_answers))]
+        #[cfg(wz_request_waits)]
         if fate == LegFate::NoRoom && self.wait.is_over() {
             cold_path();
             actions.give_chain(&|kept| kept == sender, 0);
@@ -27890,7 +27890,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(all(wz_send_waits, not(wz_one_link)))]
                                 if asked == group::GroupAsked::NoRoom && room == RoomAsk::Tries {
                                     if over {
-                                        #[cfg(wz_owes_answers)]
                                         tx.asks_no_more(sender);
                                         return asked;
                                     }
