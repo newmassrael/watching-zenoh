@@ -368,7 +368,7 @@ reader cannot tell whether "invalid" meant "bad argument" or "absent".
 
 **Precedent.** POSIX `EINVAL`; zenoh-pico's own doors.
 
-### E3. One table, bands reserved
+### E3. One table, in bands
 
 **Rule.** All `ZEXT_ERR_*` codes live in one table in `zext/errors.h`, with
 no feature guard. The library's own codes use -9 to -64, outside
@@ -379,21 +379,28 @@ zenoh-pico's key expression canon statuses
 (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
 `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`), which
 `z_keyexpr_is_canon` and the canonizing doors answer as a `z_result_t`.
-Each domain gets a reserved band of eight within that range, written at the
-top of the table, and a new code takes the next value in its domain's band:
+A code above 0 of the library's own lies from 64 up. Each domain has a band
+within -64 to -9, written at the top of the table, and a new code takes the
+next free value of one of its domain's bands. The bands help the reader and
+are no promise: a domain whose bands are full goes on from any free value,
+and a program tells codes apart by name, never by band:
 
 | Band | Domain |
 |---|---|
 | -1 to -8 | zenoh-pico's key expression canon statuses; never a code of the library |
-| -9 to -16 | what any door answers (`POLICY_OFF`, `UNSUPPORTED`, `NOT_FOUND`) |
-| -17 to -24 | a session's open, scout, drive and step |
+| -9 to -16 | what any door answers (`POLICY_OFF`, `UNSUPPORTED`, `NOT_FOUND`), full |
+| -17 to -24 | a session's open, scout, drive and step, full |
 | -25 to -32 | the program's transport (`LINK_*`) |
 | -33 to -40 | a closed key set (`KEY_*`) |
 | -41 to -48 | a catalog message's payload (`PAYLOAD_*`) |
-| -49 to -64 | not given out yet |
+| -49 to -52 | the library's log (`LOG_*`) |
+| -53 to -56 | a session's open, scout, drive and step, continued |
+| -57 to -60 | the process's instruments (`PROCESS_*`) |
+| -61 to -64 | what any door answers, continued |
 
 The unit test `result::tests` of `wz-capi-pico` holds the table: every
-band inside -64 to -9 and none overlapping, every code inside its band, every
+band of the table's top inside -64 to -9, none overlapping and no value
+between two of them, every code inside its section's band, every
 constant the library returns named by a header, and every code name the
 headers and the package README use defined.
 

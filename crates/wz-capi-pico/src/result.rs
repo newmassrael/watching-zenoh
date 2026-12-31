@@ -394,9 +394,9 @@ pub const Z_KEYEXPR_CANON_DOUBLE_STAR_AFTER_DOUBLE_STAR: ZResult =
 // -1 are its key expression canon statuses, which `z_keyexpr_is_canon` and the canonizing doors
 // answer as a `z_result_t`
 // (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
-// `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`). Each domain holds a band of eight, and a new
-// code takes the next free value of its domain's band; `zext/errors.h` states the bands (rule E3
-// of `docs/design/zext-conventions.md`), and `tests::every_code_has_a_public_name` holds the two
+// `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`). Each domain holds a band, and a new code takes
+// the next free value of one of its domain's bands; `zext/errors.h` states the bands (rule E3 of
+// `docs/design/zext-conventions.md`), and `tests::every_code_has_a_public_name` holds the two
 // in step.
 
 // -9 to -16: what any door answers.
@@ -545,14 +545,14 @@ pub const ZEXT_ERR_PAYLOAD_ABSENT: ZResult = code(ResultKind::PayloadAbsent);
 /// was.
 pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = code(ResultKind::PayloadWire);
 
-// -49 to -56: the library's log handed to the program.
+// -49 to -52: the library's log handed to the program.
 
 /// A door of the library's log (`zext_log_set_callback`, `zext_log_set_level`) was called from
 /// inside the program's sink, its `write` or its `drop`: nothing changed. The sink and the level
 /// are changed between two deliveries only, so a record is never handed to a sink being replaced.
 pub const ZEXT_ERR_LOG_REENTERED: ZResult = code(ResultKind::LogReentered);
 
-// -57 to -64: the process's instruments.
+// -57 to -60: the process's instruments.
 
 /// A door of the event log (`zext_event_*`) or of the clock registry (`zext_clock_*`) was called
 /// before the process's instruments were opened: the program has made no first object
@@ -893,9 +893,11 @@ mod tests {
     }
 
     /// E3: one table, under no condition, in bands. `zext/errors.h` has no `#if` but its include
-    /// guard; each own code (above zenoh-pico's -65) lies in -64 to -9, below its section's band
-    /// header and inside that band, and no two codes share a value. Turned red by a code guarded by
-    /// a feature, or written in another domain's band.
+    /// guard; the bands its opening table states fill -64 to -9 with no gap and no overlap, and each
+    /// section's header is one of them; each own code (above zenoh-pico's -65) lies inside its
+    /// section's band, or from 64 up, and no two codes share a value. Turned red by a code guarded
+    /// by a feature or written in another domain's band, and by a band moved in the table or in a
+    /// section's header alone.
     #[test]
     fn the_table_is_one_and_its_bands_hold() {
         let header = read(&crate::zext_headers::include().join("zext/errors.h"));
@@ -905,22 +907,31 @@ mod tests {
             .filter(|l| l.starts_with("#if") || l.starts_with("#elif"))
             .collect();
         assert_eq!(conditions, ["#ifndef INCLUDE_ZEXT_ERRORS_H"]);
+        let range_of = |text: &str| {
+            let (high, low) = text.split_once(" to ")?;
+            Some((int_of(low)?, int_of(high)?))
+        };
+        let mut stated: Vec<(i32, i32)> = header
+            .lines()
+            .filter_map(|l| range_of(l.strip_prefix(" *")?.trim_start().split("   ").next()?))
+            .filter(|(low, _)| *low < -8)
+            .collect();
+        stated.sort_unstable();
+        assert_eq!(stated.first().map(|(low, _)| *low), Some(-64), "{stated:?}");
+        assert_eq!(stated.last().map(|(_, high)| *high), Some(-9), "{stated:?}");
+        for next in stated.windows(2) {
+            assert_eq!(next[0].1 + 1, next[1].0, "{next:?}: a gap or an overlap");
+        }
         let mut band: Option<(i32, i32)> = None;
         let mut bands = Vec::new();
         let mut values = BTreeMap::new();
         for line in header.lines() {
             if let Some(title) = line.strip_prefix("/* ---- ") {
-                band = title.split_once(':').and_then(|(range, _)| {
-                    let (high, low) = range.split_once(" to ")?;
-                    Some((int_of(low)?, int_of(high)?))
-                });
-                if let Some((low, high)) = band {
-                    assert!(-64 <= low && low <= high && high <= -9, "{line}");
-                    assert!(
-                        bands.iter().all(|(l, h)| high < *l || low > *h),
-                        "{line} overlaps a band"
-                    );
-                    bands.push((low, high));
+                band = title.split_once(':').and_then(|(range, _)| range_of(range));
+                if let Some(section) = band {
+                    assert!(stated.contains(&section), "{line} is no band of the table");
+                    assert!(!bands.contains(&section), "{line} heads a band twice");
+                    bands.push(section);
                 }
                 continue;
             }
@@ -932,7 +943,8 @@ mod tests {
             if let Some(other) = values.insert(value, name.to_string()) {
                 panic!("ZEXT_ERR_{name} and ZEXT_ERR_{other} are both {value}");
             }
-            if value >= -64 {
+            assert!(value < 0 || value >= 64, "ZEXT_ERR_{name} ({value})");
+            if (-64..0).contains(&value) {
                 let (low, high) = band.unwrap_or_else(|| panic!("ZEXT_ERR_{name} is in no band"));
                 assert!(
                     low <= value && value <= high,
