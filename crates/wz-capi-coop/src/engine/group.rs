@@ -4743,7 +4743,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// A liveliness subscriber hears the group's tokens from here on, `held` where it asked for those that
-    /// stand: told the member table by the session's next step, due at once
+    /// stand: told the member table by the session's next step, due at once, ahead of what that reads
     /// (`MulticastDispatcher::tokens_heard`).
     #[cfg(feature = "liveliness")]
     pub(super) fn note_heeds(&self, held: bool) {

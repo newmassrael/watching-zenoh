@@ -2404,7 +2404,7 @@ impl<P: Storage> RemoteTokens<P> {
     ) {
         // A retraction by keyexpr (id `0`) names a token held under the id its declaration was
         // given: the one the keyexpr was found under.
-        let id = peer_keyexpr_table.sourced(id);
+        let id = peer_keyexpr_table.sourced(TOKEN, id);
         #[cfg(feature = "sourced-tokens")]
         let id = if super::remote::names_none(id) {
             match crate::declare_ext_keyexpr::resolve_ext_keyexpr_in(
@@ -2555,7 +2555,7 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> DeclareCame {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
-                let id = peer_keyexpr_table.sourced(decl.id);
+                let id = peer_keyexpr_table.sourced(TOKEN, decl.id);
                 let declared = peer_keyexpr_table.declared_keys();
                 let resolved =
                     resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed);
@@ -2608,7 +2608,7 @@ impl<P: Storage> RemoteTokens<P> {
                     ),
                     peer_keyexpr_table.declared_keys(),
                 );
-                let id = peer_keyexpr_table.sourced(decl.id);
+                let id = peer_keyexpr_table.sourced(TOKEN, decl.id);
                 self.told_declared(keys, id, resolved, word, told).moved()
             }
             DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => self.told_undeclared(

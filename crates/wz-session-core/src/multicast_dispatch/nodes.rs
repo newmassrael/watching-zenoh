@@ -700,11 +700,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let doubted = self.renumbers(row, met.duties, (before, was_last), ends_ms);
         // One that states what it did before may have begun again too, neither life having sent anything
         // reliably: the numbers of its best-effort channel are those it states now.
-        let anew = doubted || restates;
+        let begins = match (doubted, restates) {
+            (true, _) => sn::JoinBegins::Anew,
+            (false, true) => sn::JoinBegins::Perhaps,
+            (false, false) => sn::JoinBegins::No,
+        };
         let stands_on = found.is_some() && ZENOH_JOIN_RULE_BUILT && join.judges_rejoin;
         if let Some(slot) = self.peers.get_mut(row) {
             if doubted || !stands_on {
-                slot.reseed(ring, &baseline, qos_next_sns, anew);
+                slot.reseed(ring, &baseline, qos_next_sns, begins);
             }
             slot.states(sent, baseline.lease_ms);
         }
@@ -1888,6 +1892,34 @@ mod tests {
             assert!(walks(&mut d, ends_ms - 1).is_empty(), "{goes_on}");
             let over = walks(&mut d, ends_ms);
             assert_eq!(over, [(false, [Duty::SweepFormer].into())], "{goes_on}");
+        }
+    }
+
+    /// A node that begins again and states next the very number heard last of the life before is waited for
+    /// at that number: its first word is read, and a JOIN that states it again doubts nothing more. The
+    /// life before goes on by the number that was its next all the same. Turned red by a row that stays
+    /// past the number stated, as of a node that did not begin again (`RxSnWords::seed_pair`).
+    #[test]
+    fn a_life_that_begins_at_the_number_heard_last_is_heard_from_there() {
+        for goes_on in [false, true] {
+            let mut d = stands::<2>();
+            for sn in 1..4 {
+                let judged = says(&mut d, SRC_A, sn, 1_000).judged;
+                assert_eq!(judged.verdict(), Some(RxAdmit::Accept), "{sn}");
+            }
+            let joined = |d: &mut MulticastDispatcher<2>, next, now_ms| {
+                told(joins(d, (ZID_A, SRC_A), None, next, now_ms).duties)
+            };
+            assert_eq!(joined(&mut d, 4, 1_500), [], "CONTROL: it goes on");
+            assert_eq!(
+                joined(&mut d, 3, 2_000),
+                [Duty::DoubtLife, Duty::LinesUnsure]
+            );
+            assert_eq!(joined(&mut d, 3, 2_500), [], "it says no more than before");
+            let next = says(&mut d, SRC_A, if goes_on { 4 } else { 3 }, 3_000);
+            assert_eq!(next.judged.verdict(), Some(RxAdmit::Accept), "{goes_on}");
+            let kept: &[Duty] = if goes_on { &[Duty::KeepFormer] } else { &[] };
+            assert_eq!(told(next.duties), kept);
         }
     }
 

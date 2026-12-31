@@ -14,6 +14,7 @@ use wz_session_core::declare::liveliness_sample::{
 };
 use wz_session_core::frame_encode::encode_frame_with_declare;
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::policy::{SessionPolicy, TokenEndOnLinkLoss};
 use wz_session_core_test_support as fx;
 
 use super::group_stack::{member_config, Network, Turns, GROUP};
@@ -253,7 +254,7 @@ fn runs(run: Run) -> Told {
         next = 0;
     }
     // The new life goes on: it answers what it is asked, and keeps its lease.
-    let lasts_ms = past_ms.max(lease_ms) + JOIN_MS + 500 - past_ms;
+    let lasts_ms = lease_ms + JOIN_MS + 500;
     for ms in 0..lasts_ms {
         turns.turn_of(steps, 1);
         *now.lock().unwrap() += 1;
@@ -339,7 +340,7 @@ fn judges_one(wrong: &mut Vec<String>, gone_ms: u64, run: Run) {
             && gone.is_some_and(|at| at <= gone_ms)
             && there.is_some() == run.id.is_some()
             && there.is_none_or(|at| at <= run.past_ms + SOON_MS)
-            && (run.id != Some(1) || told[0].1 == Delete)
+            && (run.id != Some(1) || run.new_at != OLD_AT || told[0].1 == Delete)
     };
     if !right {
         wrong.push(format!("by {gone_ms}: {run:?}: {told:?}"));
@@ -354,7 +355,8 @@ const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
 /// a token or none, and whichever of the JOIN, that end and the new token the session reads in one
 /// step, and in which order: the clock its steps read is the test's, so each order is one run. The
 /// old one is told gone by a lease after the JOIN of the new one that is read within its own, or by the
-/// end of its own, and ahead of the new one of its id: the one of a life no
+/// end of its own, and ahead of the new one said by its id at its address, as a node may number what it
+/// says at each address apart: the one of a life no
 /// JOIN tells from the next as the first the node says does
 /// (`docs/group-token-knowledge.md`, rows 3 and 11). Turned red by a token of the address that ended held at the new one
 /// (`MulticastDispatcher::moved_to`), by a number said again that shows nothing
@@ -586,12 +588,16 @@ impl Hears {
     }
 
     /// Of a session of `config`, whose lease is `lease_ms`.
-    fn joins(mut config: crate::tests::Stated, lease_ms: u64) -> Self {
+    fn joins(config: crate::tests::Stated, lease_ms: u64) -> Self {
+        Self::joins_under(config, lease_ms, SessionPolicy::defaults())
+    }
+
+    fn joins_under(mut config: crate::tests::Stated, lease_ms: u64, policy: SessionPolicy) -> Self {
         let turns = Turns::new(1);
         let network = Arc::new(Network::default());
         config.groups[0].profile.lease_ms = lease_ms;
         config.groups[0].profile.join_interval_ms = JOIN_MS;
-        let session = turns.open(&network, 1, config).expect("the member joins");
+        let session = (turns.open_under(&network, 1, config, policy)).expect("the member joins");
         let told: Arc<Mutex<Told>> = Arc::default();
         Self {
             turns,
@@ -1470,16 +1476,29 @@ fn what_a_node_holds_is_asked_for_until_it_answers() {
 }
 
 /// A session whose own link is cut as soon as it joined its group again is told what a member holds
-/// as soon as the member answers it over the last one, whichever ask of it was lost on the way. The
-/// CONTROL is the first cut, by which the member's token was told gone. Turned red by a member that
-/// stood as the session joined asked again at its own JOINs alone (`MulticastDispatcher::begins`).
+/// as soon as the member answers it over the last one, whichever ask of it was lost on the way, where the
+/// end of a link has each member end with it (`token-end-on-link-loss` of `at-once`). By the default it is
+/// told nothing: the member is heard again within its lease (`docs/group-token-knowledge.md`, the end of
+/// the session's own link). The CONTROL is the first cut, by which the member's token was told gone, or
+/// not. Turned red by a member that stood as the session joined asked again at its own JOINs alone
+/// (`group_member.scxml`, `known.back`), or by the end of a link read for the member's.
 #[test]
 fn what_a_member_holds_is_there_soon_where_the_link_is_cut_twice() {
     let mut wrong = Vec::new();
-    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+    let ends = [TokenEndOnLinkLoss::AtLeaseEnd, TokenEndOnLinkLoss::AtOnce];
+    for (end, lease_ms) in ends
+        .into_iter()
+        .flat_map(|end| [(end, LEASE_MS), (end, PICO_LEASE_MS)])
+    {
         for deaf in [Deaf::For(0), Deaf::FirstAsk, Deaf::For(300)] {
             for rest_ms in [0, 1, 50] {
-                let mut world = Hears::opens(lease_ms);
+                let at_once = end == TokenEndOnLinkLoss::AtOnce;
+                let mut policy = SessionPolicy::defaults();
+                policy
+                    .select_token_end_on_link_loss(end)
+                    .expect("a build that holds groups admits both values");
+                let config = member_config(1, GROUP);
+                let mut world = Hears::joins_under(config, lease_ms, policy).watches(true);
                 world.passes(1_500);
                 let mut node = Node {
                     at: OLD_AT,
@@ -1502,16 +1521,22 @@ fn what_a_member_holds_is_there_soon_where_the_link_is_cut_twice() {
                     }
                 }
                 let before = world.takes_told();
-                assert!(
+                assert_eq!(
                     before.iter().any(|told| told.1 == Delete),
-                    "CONTROL: {before:?}"
+                    at_once,
+                    "CONTROL: {end:?}: {before:?}"
                 );
                 let answered = deaf.heard_by(lease_ms, false).expect("one of the asks");
                 world.goes_on(&mut node, lease_ms, answered + 2 * lease_ms, deaf);
                 let told = world.takes_told();
-                if !matches!(&told[..], [(at, Put, _)] if *at <= answered) {
+                let right = if at_once {
+                    matches!(&told[..], [(at, Put, _)] if *at <= answered)
+                } else {
+                    told.is_empty()
+                };
+                if !right {
                     wrong.push(format!(
-                        "{lease_ms} {deaf:?} {rest_ms}: by {answered}: {told:?}"
+                        "{end:?} {lease_ms} {deaf:?} {rest_ms}: by {answered}: {told:?}"
                     ));
                 }
                 SessionDrive::close(&*world.session);

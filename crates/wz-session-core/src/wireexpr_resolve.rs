@@ -876,18 +876,24 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         self
     }
 
-    /// The id `id` the sender these spaces read declares an entity under, where it names one, and a `0`,
-    /// which names none, with the tag of the member of a group that said it
-    /// ([`crate::wire_id::sender_entity_id`]): what the entity is held by is that member's.
+    /// The id `id` the sender these spaces read declares an entity of `kind` under, where it names one, and
+    /// a `0` as the member of a group that said it is held ([`crate::wire_id::sender_entity_id`]): by the
+    /// member's tag alone where the key names the entity, at whichever of its addresses it is said, and
+    /// with the address where the `0` is an id as any other (`declare::remote::said_by_key`).
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[inline(always)]
-    pub(crate) fn sourced(&self, id: u64) -> u64 {
+    pub(crate) fn sourced(&self, kind: crate::declare::remote::DeclKind, id: u64) -> u64 {
         #[cfg(feature = "session-multicast")]
         if id == 0 {
             core::hint::cold_path();
-            let member = crate::wire_id::sender_tag(self.0.half.peer.sender);
-            return crate::wire_id::sender_entity_id(member, 0);
+            let mut sender = self.0.half.peer.sender;
+            if crate::declare::remote::said_by_key(kind, 0) {
+                sender = crate::wire_id::sender_tag(sender);
+            }
+            return crate::wire_id::sender_entity_id(sender, 0);
         }
+        #[cfg(not(feature = "session-multicast"))]
+        let _ = kind;
         id
     }
 
@@ -3306,6 +3312,36 @@ mod mapping_bit_tests {
             read(spaces.from_sender(9)),
             None,
             "a sender that declared nothing reads no other sender's id"
+        );
+    }
+
+    /// What a member of a group declares by its key alone is the member's at whichever of its addresses,
+    /// and a `0` a build holds as any other id is the address's, as its other ids are, so what is looked for
+    /// under it as a word comes is where it is held.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_zero_is_of_the_address_only_where_it_is_an_id() {
+        use crate::declare::remote::{said_by_key, DeclKind};
+        use crate::wire_id::{at_address, sender_entity_id};
+        let table: HashMap<u64, String> = HashMap::new();
+        let sender = at_address(5, 2, false);
+        let spaces = MappingSpaces::peer_only(&table).from_sender(sender);
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+            let of = if said_by_key(kind, 0) { 5 } else { sender };
+            assert_eq!(spaces.sourced(kind, 0), sender_entity_id(of, 0), "{kind:?}");
+            assert_eq!(spaces.sourced(kind, 7), 7, "{kind:?}");
+        }
+        assert_ne!(
+            sender_entity_id(5, 0),
+            sender_entity_id(sender, 0),
+            "CONTROL: the two differ"
         );
     }
 

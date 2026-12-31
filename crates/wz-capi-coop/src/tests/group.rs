@@ -5458,6 +5458,9 @@ mod asked {
                 config
             });
             members_know_each_other(&turns, &first, &second);
+            // The second asks the first for what it declared as soon as those that stood may be met, and
+            // the first answers: neither falls due while the place is held.
+            turns.for_ms(50);
 
             let (held, released) = (Parker::new(), Parker::new());
             let seen = std::thread::scope(|threads| {
@@ -8047,9 +8050,12 @@ mod alive {
     }
 
     /// A node that starts anew at a new address under the zid it had gives its first ids to other
-    /// keys: the token an id names now is told alive at once, behind the end of the one it named, which
-    /// the life that gave it said last. The CONTROL is the id said on its own key, told of to nobody. Turned red by an id taken for its token at another address
-    /// whatever its key (`pinned::said_by_node`). Run under each seed of `SEEDS`.
+    /// keys: the token an id names now is told alive at once, and the one it named at the address it left
+    /// is told gone with that address's lease, as a node numbers what it declares for each address apart
+    /// (`docs/group-token-knowledge.md`, row 11). The CONTROLs are the id said on its own key, told of to
+    /// nobody, and nothing told gone within that lease. Turned red by an id taken for its token at another
+    /// address whatever its key (`pinned::said_by_node`), or by one address's id that takes the other's
+    /// place (`wire_id::at_address`). Run under each seed of `SEEDS`.
     #[test]
     fn a_token_id_that_names_another_key_at_a_new_address_is_a_token_of_its_own() {
         use LivelinessSampleKind::{Delete, Put};
@@ -8067,14 +8073,19 @@ mod alive {
             drop(taken(&heard));
             opens_anew(&network, MEMBER, 1, &[(4, OF_THREE), (5, OF_TWO)]);
             turns.for_ms(50);
-            let told = [(Delete, SHARED.to_owned()), (Put, OF_THREE.to_owned())];
-            assert_eq!(taken(&heard), told);
-            for _ in 0..8 {
-                turns.for_ms(2_500);
-                let from = moved_to(MEMBER, 1);
-                hand_in_from(&network, 1, &from, &beacon_at(MEMBER, 2));
-            }
-            assert_eq!(taken(&heard), [], "CONTROL: once");
+            assert_eq!(taken(&heard), [(Put, OF_THREE.to_owned())]);
+            let goes_on = |beacons: u8| {
+                for _ in 0..beacons {
+                    turns.for_ms(2_500);
+                    let from = moved_to(MEMBER, 1);
+                    hand_in_from(&network, 1, &from, &beacon_at(MEMBER, 2));
+                }
+            };
+            goes_on(2);
+            assert_eq!(taken(&heard), [], "CONTROL: within its lease");
+            goes_on(6);
+            let gone = (Delete, SHARED.to_owned());
+            assert_eq!(taken(&heard), [gone], "once, and no other");
             SessionDrive::close(&*session);
         });
     }
