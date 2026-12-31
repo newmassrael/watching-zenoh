@@ -773,7 +773,7 @@ fn a_lent_place_holds_its_transport_until_the_last_commit() {
 #[cfg(feature = "object-pool-region")]
 #[test]
 fn a_sessions_region_starts_anywhere_and_is_free_after_its_drop() {
-    use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    use wz_capi_pico::result::Z_EINVAL;
     use wz_capi_pico::session_region::{
         zext_config_set_session_region, zext_session_region_get_state, zext_session_region_state_t,
         ZEXT_SESSION_REGION_ALIGN, ZEXT_SESSION_REGION_HEAD_BYTES,
@@ -825,13 +825,13 @@ fn a_sessions_region_starts_anywhere_and_is_free_after_its_drop() {
     let supplied = Supplied::new(true);
     let short = zeroed(1);
     let refused = over(&supplied, &short, short.bytes()).err();
-    assert_eq!(refused, Some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
+    assert_eq!(refused, Some(Z_EINVAL));
     let asked = state(&short).asked_bytes;
     BYTES.store(asked, Ordering::SeqCst);
     for from in [1, 8] {
         let region = zeroed(from);
         let refused = over(&supplied, &region, asked - 1).err();
-        assert_eq!(refused, Some(Z_ERR_SYSTEM_OUT_OF_MEMORY), "from {from}");
+        assert_eq!(refused, Some(Z_EINVAL), "from {from}");
         assert_eq!(state(&region).asked_bytes, asked, "from {from}");
         let mut session = over(&supplied, &region, asked).expect("what an open asked holds it");
         assert_eq!(state(&region).held_bytes, asked, "from {from}");
