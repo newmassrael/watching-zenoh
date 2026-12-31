@@ -752,6 +752,10 @@ enum Holds {
     /// No frame and no fragment.
     Nothing,
     /// A frame, no part of a chain, which a message of its lane may join.
+    #[cfg_attr(
+        not(wz_data_send),
+        expect(dead_code, reason = "a build that sends no message opens no frame")
+    )]
     Frame { lane: Lane, sn: Sn },
     /// A fragment more of whose message is behind it: once it left, its peer holds some of that.
     #[cfg(all(
