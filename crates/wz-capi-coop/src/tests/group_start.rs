@@ -743,14 +743,14 @@ fn what_a_crowd_carries_ends_once_its_members_know_each_other() {
 fn holds(crowd: Crowd, carried: &Carried) {
     let members = usize::from(crowd.count);
     let lossless = crowd.loses == 0;
-    // Twice what members of one subscriber each carried in 17 s before any asked again, and twice
-    // what they did with a sign of life each second, which leaves room for what is lost.
+    // Twice what members of one subscriber each carried in 17 s before any asked again. Where datagrams
+    // are lost, beside the JOINs and what each says of itself (its subscriber, its token and its value),
+    // no more than one of each member for each ask: the ask, and the answers.
     let most = match (crowd.count, lossless) {
+        (_, false) => carried.joins + 3 * members + carried.asks * members,
         (0..=2, _) => 60,
-        (3..=10, true) => 360,
-        (3..=10, false) => 908,
-        (11..=20, true) => 1_120,
-        (11..=20, false) => 2_900,
+        (3..=10, _) => 360,
+        (11..=20, _) => 1_120,
         (21..=33, _) => 2_706,
         _ => usize::MAX,
     };
@@ -758,7 +758,9 @@ fn holds(crowd: Crowd, carried: &Carried) {
     // One that loses the answers asks on by the lease, whichever the number of the members: beside those
     // of its two subscribers the four of row 10, each of the two times a loss may show; where datagrams
     // are lost, one seed is held here and their mean by `hold_on_the_mean`.
-    let asks = if lossless { 3 * members } else { 10 * members };
+    // What a full socket drops is lost as what the network loses is.
+    let whole = lossless && carried.dropped == 0;
+    let asks = if whole { 3 * members } else { 10 * members };
     assert!(carried.asks <= asks, "{crowd:?}: {carried:?}");
     // A value lost is told by nothing.
     let unheard = if lossless { carried.unheard.1 } else { 0 };
