@@ -1103,9 +1103,9 @@ fn a_columns_get_left_out_as_the_first_client_comes_is_told_of_the_room() {
     use wz_capi_port::GetOutcome;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::session_init_params::TxQueueConf;
-    let mut tag = 0;
     each_seed(|seed| {
-        tag += 1;
+        // Each world's get has a tag of its own.
+        let tag = seed;
         let sim = Sim::new(seed);
         let config = becoming_config().with(|config| CoopConfig {
             tx_queue: TxQueueConf {
