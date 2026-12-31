@@ -7468,6 +7468,7 @@ fn a_groups_member_is_heard_apart_from_the_others() {
 #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
 #[test]
 fn a_member_that_leaves_ends_what_it_owed_a_column() {
+    use super::get_row::ShortOf;
     use crate::get_legs::LegOwes;
     const SAID: u64 = 1;
     const LEFT: u64 = 2;
@@ -7492,14 +7493,14 @@ fn a_member_that_leaves_ends_what_it_owed_a_column() {
             tables.lose_member(ASKED_AT, sender, &[sender as u8]);
         }
         let last = tables.answer_leg(get, ASKED_AT);
-        let (ended, fate) = if owner.is_some() {
-            (LegEnded::Over, GetFate::Lost)
+        let (ended, short) = if owner.is_some() {
+            (LegEnded::Over, ShortOf::CUT)
         } else {
-            (LegEnded::Owed, GetFate::Answered)
+            (LegEnded::Owed, ShortOf::NONE)
         };
         assert_eq!(last, Some(ended), "{owner:?}");
         let row = tables.kept_pending_get(get).expect("not taken yet");
-        assert_eq!(row.over(), fate, "{owner:?}");
+        assert_eq!(row.short(), short, "{owner:?}");
     }
 }
 

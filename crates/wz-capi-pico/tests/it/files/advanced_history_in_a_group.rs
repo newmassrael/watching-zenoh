@@ -507,6 +507,194 @@ fn a_late_publishers_values_wait_for_its_own_answer_alone() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+#[cfg(feature = "link-tcp")]
+unsafe extern "C" fn on_nothing(_: *const z_loaned_sample_t, _: *mut c_void) {}
+
+/// What the values of [`two_linked`]'s publishers were heard as: whose, and its place.
+#[cfg(feature = "link-tcp")]
+type Placed = Mutex<[Vec<usize>; 2]>;
+
+#[cfg(feature = "link-tcp")]
+unsafe extern "C" fn on_placed(sample: *const z_loaned_sample_t, placed: *mut c_void) {
+    let mut slice = std::mem::zeroed();
+    assert_eq!(z_bytes_to_slice(z_sample_payload(sample), &mut slice), Z_OK);
+    let bytes = *z_slice_data(z_slice_loan(&slice)).cast::<[u8; 3]>();
+    z_slice_drop(z_slice_move(&mut slice));
+    let placed = &*placed.cast_const().cast::<Placed>();
+    let at = u16::from_le_bytes([bytes[1], bytes[2]]);
+    placed.lock().unwrap()[usize::from(bytes[0])].push(usize::from(at));
+}
+
+/// The values the second publisher of [`two_linked`] keeps, and those it puts since.
+#[cfg(feature = "link-tcp")]
+const KEEPS: usize = 20;
+/// The bytes of each value the first publisher of [`two_linked`] puts.
+#[cfg(feature = "link-tcp")]
+const LARGE: usize = 4_000;
+#[cfg(feature = "link-tcp")]
+const SINCE: usize = 5;
+
+/// What a subscriber heard and counted of two publishers with numbers, a link to the node of each, whose
+/// history it asks for as the second's program stands and puts on: the first keeps `many` of [`LARGE`]
+/// bytes and says them at once. What was heard of each, and each count that was read in turn.
+#[cfg(feature = "link-tcp")]
+fn two_linked(many: usize) -> ([Vec<usize>; 2], Vec<u32>) {
+    const LIMIT_MS: u64 = 1_000;
+    const EVERY_MS: u64 = 100;
+    /// How long the second's program stands.
+    const STANDS_MS: u64 = 4_000;
+    let placed = Placed::default();
+    let world = World::new();
+    let streams = Streams::new();
+    streams.keep_refused(2 * many * LARGE);
+    // SAFETY: each handle is made here and let go of once; `placed` outlives the subscriber.
+    let counts = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        let asks = streams.open_listening(&world, &mut cfg);
+        let nodes = [0, 1].map(|_| {
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            streams.open_dialling(&world, &mut cfg)
+        });
+        world.until("both links to come up", || {
+            world.faces_up(&asks) == 2 && nodes.iter().all(|node| world.faces_up(node) == 1)
+        });
+        let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+        ze_advanced_publisher_options_default(&mut options);
+        options.cache.is_enabled = true;
+        options.cache.max_samples = many + KEEPS + SINCE;
+        // zenoh-pico's `Z_CONGESTION_CONTROL_BLOCK`: no value of the history is dropped for its link's room.
+        options.cache.congestion_control = 1;
+        options.sample_miss_detection.is_enabled = true;
+        options.publisher_detection = true;
+        // Told of before the second's program stands, which hears of no later one that somebody listens.
+        let mut every: z_view_keyexpr_t = std::mem::zeroed();
+        let on = z_view_keyexpr_from_str(&mut every, c"demo/linked/*".as_ptr());
+        assert_eq!(on, Z_OK);
+        let mut closure = std::mem::zeroed();
+        let made = z_closure_sample(&mut closure, Some(on_nothing), None, std::ptr::null_mut());
+        assert_eq!(made, Z_OK);
+        let declared = z_declare_background_subscriber(
+            z_session_loan(&*asks),
+            z_view_keyexpr_loan(&every),
+            z_closure_sample_move(&mut closure),
+            std::ptr::null(),
+        );
+        assert_eq!(declared, Z_OK);
+        // Each step's work done before the time moves on.
+        let pass = |ms: u64| {
+            let by_ms = world.now_ms() + ms;
+            while world.now_ms() < by_ms {
+                world.settle();
+                world.advance_ms(1);
+            }
+        };
+        pass(EVERY_MS);
+        let keys = [c"demo/linked/0", c"demo/linked/1"];
+        let mut publishers = [0, 1].map(|of| {
+            let mut key: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, keys[of].as_ptr()), Z_OK);
+            let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+            let declared = ze_declare_advanced_publisher(
+                z_session_loan(&*nodes[of]),
+                &mut publisher,
+                z_view_keyexpr_loan(&key),
+                &options,
+            );
+            assert_eq!(declared, Z_OK);
+            publisher
+        });
+        let put = |of: usize, at: usize| {
+            let mut bytes = vec![0x5a; if of == 0 { LARGE } else { BYTES }];
+            bytes[0] = of as u8;
+            bytes[1..3].copy_from_slice(&(at as u16).to_le_bytes());
+            let mut payload = std::mem::zeroed();
+            let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+            assert_eq!(copied, Z_OK);
+            let put = ze_advanced_publisher_put(
+                ze_advanced_publisher_loan(&publishers[of]),
+                z_bytes_move(&mut payload),
+                std::ptr::null_mut(),
+            );
+            assert_eq!(put, Z_OK);
+        };
+        for (of, keeps) in [(0, many), (1, KEEPS)] {
+            for at in 0..keeps {
+                put(of, at);
+                pass(1);
+            }
+        }
+        world.stands(&nodes[1]);
+        let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+        ze_advanced_subscriber_options_default(&mut options);
+        options.history.is_enabled = true;
+        options.query_timeout_ms = LIMIT_MS;
+        let mut closure = std::mem::zeroed();
+        let context = std::ptr::from_ref(&placed).cast_mut().cast();
+        let made = z_closure_sample(&mut closure, Some(on_placed), None, context);
+        assert_eq!(made, Z_OK);
+        let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+        let declared = ze_declare_advanced_subscriber(
+            z_session_loan(&*asks),
+            &mut subscriber,
+            z_view_keyexpr_loan(&every),
+            z_closure_sample_move(&mut closure),
+            &mut options,
+        );
+        assert_eq!(declared, Z_OK);
+        let mut counts = Vec::new();
+        for step in 0..3 * STANDS_MS / EVERY_MS {
+            if step == STANDS_MS / EVERY_MS {
+                world.goes_on(&nodes[1]);
+            }
+            if step < SINCE as u64 {
+                put(1, KEEPS + step as usize);
+            }
+            pass(EVERY_MS);
+            counts.push(counted(&subscriber));
+        }
+        counts.dedup();
+        let retracted =
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+        assert_eq!(retracted, Z_OK);
+        for publisher in &mut publishers {
+            let retracted = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(publisher));
+            assert_eq!(retracted, Z_OK);
+        }
+        nodes
+            .into_iter()
+            .chain([asks])
+            .for_each(|node| world.close(node));
+        counts
+    };
+    let heard = placed.lock().unwrap().clone();
+    (heard, counts)
+}
+
+/// The history of a node that stands while it is asked is counted, one that came short, and stays so past
+/// the numbers it puts, whether another's history is more than the room values wait in or less: what is
+/// asked for once more of that one, for the room, says nothing of the node that stands. Turned red by a
+/// count left out as another's history was let go of for the room, or taken back by another's numbers.
+#[cfg(feature = "link-tcp")]
+#[test]
+fn a_history_past_the_room_hides_no_other_that_never_came() {
+    let _program = crate::programs::admit();
+    let mut wrong = Vec::new();
+    // As many as leave room in the MiB values wait in, and past it.
+    for many in [20, 240, 260, 280, 400] {
+        let ([first, second], counts) = two_linked(many);
+        let kept: Vec<usize> = (0..many).collect();
+        let since: Vec<usize> = (KEEPS..KEEPS + SINCE).collect();
+        if (&first, &second, &counts[..]) != (&kept, &since, &[0, 1]) {
+            wrong.push(format!(
+                "{many} kept: {} heard, {second:?}, counted {counts:?}",
+                first.len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Every value, in the order put.
 fn whole() -> Vec<usize> {
     (0..KEPT).collect()
