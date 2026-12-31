@@ -956,6 +956,9 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
             puts.push((bytes, filled, world.now_ms() - since_ms));
         }
         assert_eq!(faces_up(&own), 3, "CONTROL: the links stand: {puts:?}");
+        for node in [&second, &last] {
+            assert_eq!(faces_up(node), 1, "CONTROL: its link stands: {puts:?}");
+        }
         turns();
     }
     let mut before: z_timestamp_t = core::mem::zeroed();
@@ -1001,6 +1004,10 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
 
     let mut last = Some(last);
     if full {
+        for node in [Some(&second), last.as_ref()].into_iter().flatten() {
+            let ms = world.now_ms() - from_ms;
+            assert_eq!(faces_up(node), 1, "CONTROL: its link stands after {ms} ms");
+        }
         world.reads_again(&second);
         if leaves == Leaves::AskedLater {
             last.iter().for_each(|last| world.reads_again(last));
