@@ -7837,11 +7837,12 @@ impl Sim {
     /// often enough from `from_us` to now, in a session of the lease `lease_ms`: a KeepAlive one
     /// interval after the KeepAlive before it, and after anything else as late as the session's pace
     /// lets it (`KeepAlivePace`: two intervals under `tick`), either late by no more than a look of the
-    /// wait and the unit the next look's time is held in. The longest silence is what the peer counts against the lease,
+    /// wait and the unit the next look's time is held in, and by `call_us`, the time the longest
+    /// callback takes that the thread that sends it is in as it falls due. The longest silence is what the peer counts against the lease,
     /// so each is judged and no count or mean of them. The CONTROL is that nothing but KeepAlives was
     /// written on it meanwhile.
     #[cfg(all(feature = "listen", feature = "push", wz_peer_progress))]
-    pub(super) fn keeps_alive(&self, stream: usize, from_us: u64, lease_ms: u64) {
+    pub(super) fn keeps_alive(&self, stream: usize, from_us: u64, lease_ms: u64, call_us: u64) {
         use wz_session_core::policy::KeepAlivePace;
         use wz_session_core::session_init_params::KeepAliveConf;
         const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
@@ -7859,7 +7860,7 @@ impl Sim {
         let (mut last_us, mut most_us) = (from_us, spoke_us);
         let judge = |last_us: u64, most_us: u64, at_us: u64| {
             assert!(
-                at_us - last_us <= most_us + LATE_US,
+                at_us - last_us <= most_us + LATE_US + call_us,
                 "seed {:#x}: silent from {last_us} us to {at_us} us, {most_us} us at most",
                 self.seed
             );

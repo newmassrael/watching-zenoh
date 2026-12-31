@@ -19,6 +19,7 @@
 use core::ops::RangeInclusive;
 
 use wz_capi_port::WireKey;
+use wz_runtime_coop::ClockSource;
 use wz_session_core::link::QueueAllocation;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
