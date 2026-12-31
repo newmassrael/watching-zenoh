@@ -13,6 +13,11 @@
 (* an ask may do is of its form alone, and no knowledge of the members met *)
 (* can choose a harmful one safely (Numbered).                             *)
 (*                                                                         *)
+(* A node of zenoh-pico writes down the number of each such ask, once more *)
+(* for each, and strikes it out only when the asker takes it back. So the  *)
+(* datagram takes it back behind the ask, which is answered by then        *)
+(* (Undeclared): a get may be made without end.                            *)
+(*                                                                         *)
 (* The three nodes beside the asker:                                       *)
 (*   pico    one of zenoh-pico, whose tokens are to be known. It answers   *)
 (*           each ask with those it declares and a Final                   *)
@@ -48,6 +53,7 @@ CONSTANTS
     Numbered,     \* the asker's own asks name their key by a number declared beside them
     KeyOutside,   \* no list of a node of the group holds that number
     GetNumbered,  \* the ask of a program's get does so too
+    Undeclared,   \* the datagram of an ask takes the number back behind it
     NoReplay,     \* a subscription says its ask no second time as the link is back
     AskBack,      \* a hole, and the link come back, are asked for
     OwnTime       \* the ask of one member ends by time, whatever the others said
@@ -62,9 +68,11 @@ VARIABLES
     told,      \* those the program is told alive
     gap,       \* one of its declarations was not heard
     silenced,  \* the nodes an ask of this session silenced
+    written,   \* the pico node holds a number of an ask that is over
     lost, cuts, gets  \* what is used up of the bounds
 
-vars == <<met, due, used, link, fresh, up, told, gap, silenced, lost, cuts, gets>>
+vars == <<met, due, used, link, fresh, up, told, gap, silenced, written, lost, cuts,
+          gets>>
 
 Listed == {"list", "mute"}
 Nodes == {"pico"} \cup Listed
@@ -78,6 +86,7 @@ Init == /\ met = {}
         /\ told = {}
         /\ gap = FALSE
         /\ silenced = {}
+        /\ written = FALSE
         /\ lost = 0
         /\ cuts = 0
         /\ gets = 0
@@ -97,7 +106,7 @@ Declare(t) ==
        \/ /\ ~link
           /\ gap' = TRUE
           /\ UNCHANGED <<told, lost>>
-    /\ UNCHANGED <<met, due, used, link, silenced, cuts, gets>>
+    /\ UNCHANGED <<met, due, used, link, silenced, written, cuts, gets>>
 
 \* The first JOIN of a node that still speaks is heard.
 Meet(n) ==
@@ -105,14 +114,14 @@ Meet(n) ==
     /\ met' = met \cup {n}
     /\ due' = due \cup {n}
     /\ gap' = (gap /\ n # "pico")
-    /\ UNCHANGED <<used, link, fresh, up, told, silenced, lost, cuts, gets>>
+    /\ UNCHANGED <<used, link, fresh, up, told, silenced, written, lost, cuts, gets>>
 
 \* A JOIN of the pico node says that a number of it is missing.
 Reveal ==
     /\ link /\ gap /\ "pico" \in met
     /\ gap' = FALSE
     /\ due' = IF AskBack THEN due \cup {"pico"} ELSE due
-    /\ UNCHANGED <<met, used, link, fresh, up, told, silenced, lost, cuts, gets>>
+    /\ UNCHANGED <<met, used, link, fresh, up, told, silenced, written, lost, cuts, gets>>
 
 \* The ask goes to the group: heard are the nodes it comes to, and back says whether the pico
 \* node's answer comes to the asker.
@@ -124,6 +133,7 @@ AskThem(heard, back) ==
         next == [n \in Nodes |-> IF n \in open THEN used[n] + 1 ELSE 0]
         over == {n \in open : next[n] >= Beat}
     IN /\ silenced' = silenced \cup hurt
+       /\ written' = (written \/ (Numbered /\ ~Undeclared /\ "pico" \in heard))
        /\ told' = IF "pico" \in heard /\ back /\ "pico" \in met THEN up ELSE told
        /\ due' = IF OwnTime THEN open \ over ELSE open
        /\ used' = [n \in Nodes |-> IF n \in over THEN 0 ELSE next[n]]
@@ -141,27 +151,28 @@ Ask ==
                   \/ AskThem(Nodes, FALSE)
        ELSE /\ due' = {}
             /\ used' = [n \in Nodes |-> 0]
-            /\ UNCHANGED <<told, silenced, lost>>
+            /\ UNCHANGED <<told, silenced, written, lost>>
     /\ UNCHANGED <<met, link, fresh, up, gap, cuts, gets>>
 
 Cut ==
     /\ link /\ cuts < Cuts
     /\ cuts' = cuts + 1
     /\ link' = FALSE
-    /\ UNCHANGED <<met, due, used, fresh, up, told, gap, silenced, lost, gets>>
+    /\ UNCHANGED <<met, due, used, fresh, up, told, gap, silenced, written, lost, gets>>
 
 Rejoin ==
     /\ ~link
     /\ link' = TRUE
     /\ due' = IF AskBack THEN due \cup met ELSE due
     /\ silenced' = IF NoReplay THEN silenced ELSE silenced \cup Listed
-    /\ UNCHANGED <<met, used, fresh, up, told, gap, lost, cuts, gets>>
+    /\ UNCHANGED <<met, used, fresh, up, told, gap, written, lost, cuts, gets>>
 
 Get ==
     /\ link /\ gets < Gets
     /\ gets' = gets + 1
     /\ told' = IF "pico" \in met THEN up ELSE told
     /\ silenced' = IF GetNumbered /\ KeyOutside THEN silenced ELSE silenced \cup Listed
+    /\ written' = (written \/ (GetNumbered /\ ~Undeclared))
     /\ UNCHANGED <<met, due, used, link, fresh, up, gap, lost, cuts>>
 
 -----------------------------------------------------------------------------
@@ -179,6 +190,9 @@ LiveSpec == /\ Spec
 -----------------------------------------------------------------------------
 \* No ask of this session silences a node, met or not.
 Harmless == silenced = {}
+
+\* An ask that is over leaves nothing in a node of zenoh-pico.
+NothingKept == ~written
 
 \* And with that, every token of the pico node that stands is told alive in the end.
 ReturnsHarmlessly == []Harmless /\ <>[](up \subseteq told)

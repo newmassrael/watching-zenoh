@@ -8,9 +8,9 @@ A node of a group hears what the others say and is told by nobody that it missed
 answer three questions of each other node, and the design keeps one table for each: does it stand, is
 it the life known before, and does what it said still hold. The models here are of the places where those
 tables meet something they do not decide: the member itself, the time its asks take, the nodes that
-hear an ask meant for another, and a store with fewer rows than nodes. One member can be modelled alone because no
-cell of its table reads another member; what the others do to it is that its row may be given away
-while it is in doubt, and that their asks are answered too.
+hear an ask meant for another, and a store with fewer rows than nodes. One member can be modelled
+alone because no cell of its table reads another member; what the others do to it is that its row may
+be given away while it is in doubt, and that their asks are answered too.
 
 This directory has its own manifest, judged by `sce-codegen formal models` (SCE ADR 0146) as the
 others of `docs/formal` are.
@@ -51,12 +51,13 @@ Of one member (`GroupMemberKnowledge`):
 | `BackAsks` | and is asked, unless its copy was right | a token missing for good whose every ask the cut link swallowed (`Returns`) |
 | `ZeroAsked` | a node met is asked, whatever its number | a token it said before missing for good (`Returns`) |
 | `LateCancels` | a number that follows the one held takes back the doubt of a late JOIN | a token told gone that stands (`NoneCut`) |
+| `OlderKept` | but not the end of the lines of a life before that one | a line of a dead life held as one of the member that is back (`BackAtOnce`) |
 | `BeatEnds` | a member that gives no whole answer is asked no more | asks without end (`Rests`) |
 | `HoleKeepsBeat` | a hole does not set the beat back | more asks than a beat has within its lease (`RestsApart`) |
 | `LeaseRestarts` | the end of its lease does | a member never asked again, its beat used up before the token was declared (`Returns`) |
 | `LifeBeats` | and another life has a beat of its own | a new life left with the one ask the dead one did not use, and that lost (`Returns`) |
 | `LastOutlasts` | the last ask of a beat comes a lease or more after the first | a whole beat swallowed by a cut that no lease noticed (`Returns`) |
-| `AddressHoles` | an address that ends while another stands is a hole | the token said by it missing for good (`Returns`) |
+| `AddressHoles` | an address that ends while another stands is a hole, and so is the return of a member that stood at two | the token said by it missing for good (`Returns`) |
 | `NumberKept` | the ids of asks are the session's, not the row's | the Final of an old answer taken for that of a new ask (`NoneCut`) |
 
 The classes of member are what the nodes met in the field do: `both` is one of this design; `pico` one
@@ -76,6 +77,7 @@ Of the asks (`GroupAskHarm`):
 |------|---------------|---------------------------|
 | `Numbered` | an ask names its key by a number declared beside it, whoever was met | a node not met yet silenced (`Harmless`) |
 | `GetNumbered` | so does that of a program's get | a node silenced (`Harmless`) |
+| `Undeclared` | the datagram of an ask takes the number back behind it | the number written down in a node of zenoh-pico, once more for each ask (`NothingKept`) |
 | `NoReplay` | a subscription says its ask no second time as the link is back | a node silenced (`Harmless`) |
 | `AskBack` | a hole and the link come back are asked for | a token missing for good (`ReturnsHarmlessly`) |
 | `OwnTime` | the ask of a member ends by time, whatever the others said | asks without end beside a node that says nothing to one (`Rests`) |

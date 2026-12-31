@@ -22,7 +22,8 @@
         "LifeBeats": "TRUE",
         "LastOutlasts": "TRUE",
         "AddressHoles": "TRUE",
-        "NumberKept": "TRUE"
+        "NumberKept": "TRUE",
+        "OlderKept": "TRUE"
       },
       "progress": [
         "Returns",
@@ -56,6 +57,10 @@
         },
         {
           "config": "GroupMemberKnowledge_live_late.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberKnowledge_live_late_life.cfg",
           "expect": "holds"
         },
         {
@@ -147,6 +152,14 @@
           "expect": "violates",
           "property": "Buried",
           "without": "LateCounts",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_older_kept.cfg",
+          "expect": "violates",
+          "invariant": "BackAtOnce",
+          "without": "OlderKept",
           "promise": "kept",
           "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
         },
@@ -267,6 +280,7 @@
       "parts": {
         "Numbered": "TRUE",
         "GetNumbered": "TRUE",
+        "Undeclared": "TRUE",
         "NoReplay": "TRUE",
         "AskBack": "TRUE",
         "OwnTime": "TRUE"
@@ -303,6 +317,12 @@
           "expect": "violates",
           "invariant": "Harmless",
           "without": "GetNumbered"
+        },
+        {
+          "config": "GroupAskHarm_without_undeclared.cfg",
+          "expect": "violates",
+          "invariant": "NothingKept",
+          "without": "Undeclared"
         },
         {
           "config": "GroupAskHarm_without_no_replay.cfg",

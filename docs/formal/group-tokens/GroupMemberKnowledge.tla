@@ -95,13 +95,14 @@ CONSTANTS
     PutAgain,       \* the same life back has its tokens told again at once
     BackAsks,       \* and is asked, unless its copy was right
     ZeroAsked,      \* a node met is asked, whatever number its JOIN says
-    LateCancels,    \* a number that follows the one held takes back the end of the former lines
+    LateCancels,    \* a number that follows the one held takes back the end of the lines it doubted
+    OlderKept,      \* and not of those a JOIN before that one doubted
     BeatEnds,       \* a member that gives no whole answer is asked no more
     HoleKeepsBeat,  \* a hole does not set the beat back
     LeaseRestarts,  \* the end of the lease a beat began in does
     LifeBeats,      \* and another life has a beat of its own
     LastOutlasts,   \* no cut shorter than the lease swallows a whole beat (GroupAskBeat)
-    AddressHoles,   \* an address that ends while another stands is a hole
+    AddressHoles,   \* an address that ends is a hole of its member's, at once or as it comes back
     NumberKept      \* the ids of asks go on as a row is given away
 
 VARIABLES
@@ -132,12 +133,14 @@ Known == <<row, same, heard, cut, rash>>
 
 NoAnswer == [part |-> "none", id |-> 0, left |-> {}]
 
-NoRow == [at |-> "none", state |-> "right", id |-> 0, lines |-> {}, sure |-> {}, former |-> {},
-          told |-> {},
+NoRow == [at |-> "none", state |-> "right", id |-> 0, lines |-> {}, sure |-> {}, told |-> {},
+          former |-> {},      \* the lines of a life that may be over
+          older |-> {},       \* those of them that were when the life held was doubted last
+          proved |-> FALSE,   \* something followed the JOIN the life held is of
           answers |-> FALSE,  \* the member said a token in an answer of this life, and ended it
           spoke |-> FALSE,    \* it said one in the answer waited for
           last |-> FALSE,     \* that answer ended, and may not be whole
-          late |-> FALSE,     \* the life was doubted by a JOIN that came late
+          late |-> FALSE,     \* the member is in the life held before that JOIN
           used |-> 0,         \* the asks of the beat
           since |-> 0]        \* history: those since a whole answer, the lease's end or the life
 
@@ -179,35 +182,39 @@ Back(r) == [r EXCEPT !.at = "in",
                                ELSE IF @ = "no way" /\ r.answers THEN "to ask" ELSE @]
 
 \* A life the asker cannot tell is the one it knows. Read as fresh by its number alone, it would
-\* not be asked (ZeroAsked).
+\* not be asked (ZeroAsked). The life held stays the one before a JOIN that nothing followed.
 Unknown(r, asked) == [r EXCEPT !.at = "in", !.state = IF asked THEN "to ask" ELSE "right",
-                               !.sure = {}, !.former = r.lines, !.answers = FALSE, !.spoke = FALSE,
+                               !.sure = {}, !.former = r.lines,
+                               !.older = IF r.proved THEN r.former ELSE @, !.proved = FALSE,
+                               !.answers = FALSE, !.spoke = FALSE,
                                !.last = FALSE, !.late = FALSE,
                                !.used = IF LifeBeats THEN 0 ELSE @,
                                !.since = IF LifeBeats THEN 0 ELSE @]
 
 \* A number that follows the one held, with some missing before it or none.
 Follows(r, missing) ==
-    LET known == IF r.late THEN [r EXCEPT !.late = FALSE,
-                                          !.former = IF LateCancels THEN {} ELSE @]
-                 ELSE r
+    LET known == IF r.late THEN [r EXCEPT !.proved = TRUE, !.late = FALSE, !.older = {},
+                                          !.former = IF ~LateCancels THEN @
+                                                     ELSE IF OlderKept THEN r.older ELSE {}]
+                 ELSE [r EXCEPT !.proved = TRUE]
         stands == IF known.at = "doubt" THEN Back(known) ELSE known
     IN IF missing THEN Hole(stands) ELSE stands
 
 Says(r, i) == [r EXCEPT !.lines = @ \cup {i}, !.sure = @ \cup {i}, !.told = @ \cup {i},
-                        !.former = @ \ {i}]
+                        !.former = @ \ {i}, !.older = @ \ {i}]
 
 SaysIn(r, i, id) == Says([r EXCEPT !.spoke = @ \/ (r.state = "waiting" /\ id = r.id)], i)
 
-Ends(r, i) == [r EXCEPT !.lines = @ \ {i}, !.sure = @ \ {i}, !.told = @ \ {i}, !.former = @ \ {i}]
+Ends(r, i) == [r EXCEPT !.lines = @ \ {i}, !.sure = @ \ {i}, !.told = @ \ {i},
+                        !.former = @ \ {i}, !.older = @ \ {i}]
 
 Counts(r, id) == /\ r.state = "waiting" \/ (LateCounts /\ r.state = "no way")
                  /\ id = r.id \/ ~AskNamed
 
 Whole(r) ==
     LET gone == (IF CoveredOnly THEN r.lines \ Hidden ELSE r.lines) \ r.sure
-    IN [r EXCEPT !.lines = @ \ gone, !.told = @ \ gone, !.former = @ \ gone, !.state = "right",
-                 !.used = 0, !.since = 0, !.last = FALSE, !.spoke = FALSE]
+    IN [r EXCEPT !.lines = @ \ gone, !.told = @ \ gone, !.former = @ \ gone,
+                 !.older = @ \ gone, !.state = "right", !.used = 0, !.since = 0, !.last = FALSE, !.spoke = FALSE]
 
 FinalOfFirst(r, id) ==
     IF ~Counts(r, id) THEN r
@@ -342,18 +349,23 @@ Made(r) == CASE Front.kind = "token" -> Says(r, Front.what)
              [] Front.kind = "final of first" -> FinalOfFirst(r, Front.id)
              [] OTHER -> FinalOfSecond(r, Front.id)
 
+\* A member that stood at two addresses comes back with a number missing, whatever was heard: what
+\* it said by the other in the silence is not known.
+Missing(hole) == hole \/ (AddressHoles /\ TwoPaths /\ row.at = "doubt")
+
 Read ==
     /\ chan # <<>>
     /\ chan' = Tail(chan)
+    /\ other' = (other /\ row.at # "doubt")
     /\ IF row.at = "none" \/ (~same /\ ~Alike)
        THEN UNCHANGED Known  \* of a node it has not met, or whose number is not near the one held
        ELSE IF row.at = "doubt" /\ ~FrameReturns
        THEN same' = TRUE /\ UNCHANGED <<row, heard, cut, rash>>
-       ELSE /\ Takes(Made(Follows(row, Front.hole)))
+       ELSE /\ Takes(Made(Follows(row, Missing(Front.hole))))
             /\ same' = TRUE
             /\ heard' = IF Front.kind \in {"token", "answer"} THEN heard \cup {Front.what}
                         ELSE heard
-    /\ UNCHANGED <<Life, answer, link, gap, other, asks, unheard, spent>>
+    /\ UNCHANGED <<Life, answer, link, gap, asks, unheard, spent>>
 
 Asked == IF ZeroAsked THEN {TRUE} ELSE BOOLEAN
 
@@ -363,28 +375,31 @@ ReadJoin ==
     /\ gap' = (gap /\ chan # <<>>)
     /\ same' = TRUE
     /\ \/ /\ same \/ (Alike /\ row.at # "none")
-          /\ Takes(Follows(row, gap /\ chan = <<>>))
+          /\ Takes(Follows(row, Missing(gap /\ chan = <<>>)))
+          /\ other' = (other /\ row.at # "doubt")
           /\ UNCHANGED spent
        \/ /\ ~same /\ (~Alike \/ row.at = "none")
           /\ \E asked \in Asked : Takes(Unknown(row, asked))
-          /\ UNCHANGED spent
+          /\ UNCHANGED <<other, spent>>
        \/ /\ same /\ spent.fars < Fars
           /\ Spend("fars")
           /\ \E asked \in Asked : Takes(Unknown(row, asked))
-    /\ UNCHANGED <<Life, answer, link, chan, other, asks, unheard, heard>>
+          /\ UNCHANGED other
+    /\ UNCHANGED <<Life, answer, link, chan, asks, unheard, heard>>
 
 \* A JOIN the member said before much else comes behind it, and is read as another life's.
 LateJoin ==
-    /\ alive /\ same /\ row.at = "in" /\ ~row.late /\ spent.lates < Lates
+    /\ alive /\ same /\ row.at = "in" /\ spent.lates < Lates
     /\ Spend("lates")
-    /\ Takes([Unknown(row, TRUE) EXCEPT !.late = TRUE])
+    /\ Takes([Unknown(row, TRUE) EXCEPT !.late = row.proved \/ row.late])
     /\ UNCHANGED <<Life, answer, Path, asks, same, heard>>
 
-\* The lease of one address of the member runs out while another stands.
+\* The lease of one address of the member runs out while another stands. Of a member in doubt none
+\* does: all of them have.
 AddressEnd ==
-    /\ other /\ chan = <<>>
+    /\ other /\ row.at # "doubt" /\ chan = <<>>
     /\ other' = FALSE
-    /\ Takes(IF AddressHoles /\ same /\ row.at # "none" THEN Hole(row) ELSE row)
+    /\ Takes(IF AddressHoles /\ row.at = "in" THEN Hole(row) ELSE row)
     /\ UNCHANGED <<Life, answer, link, chan, gap, asks, unheard, same, heard, spent>>
 
 Ask ==
@@ -428,7 +443,7 @@ BeatOver ==
 FormerEnd ==
     /\ row.former # {} /\ ~row.late
     /\ Takes([row EXCEPT !.lines = @ \ row.former, !.sure = @ \ row.former,
-                         !.told = @ \ row.former, !.former = {}])
+                         !.told = @ \ row.former, !.former = {}, !.older = {}])
     /\ UNCHANGED <<Life, answer, Path, asks, same, heard, spent>>
 
 \* The member's lease runs out: its tokens are told gone, and the row is kept.
