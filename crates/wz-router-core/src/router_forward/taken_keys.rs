@@ -9,7 +9,8 @@
 //! (`wz_session_core::key_catalogue::KeyCatalogue::key_of_message`), so the node neither hands its own session nor passes on to another
 //! node a sample or a reply on a key outside the set. What a face asks with, a query or an
 //! interest, names a pattern and is not judged, and neither is what the node's own session sends,
-//! whose declarations its own gate admits.
+//! whose declarations its own gate admits. What a face declares takes a row where it meets a key of
+//! the set (`KeyCatalogue::is_met_by`), as it does in a session's tables.
 
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::counter::Counter;
@@ -67,6 +68,19 @@ impl TakenKeys {
     /// [`Self::takes`] of a build without the closed key set: every key.
     #[cfg(not(feature = "key-set-closed"))]
     pub(super) fn takes(&self, _key: &str) -> bool {
+        true
+    }
+
+    /// Whether a subscriber, a queryable or a token a face declares on `key` may be reached by a
+    /// message the node takes. One that may not is no refusal, and is counted nowhere.
+    #[cfg(feature = "key-set-closed")]
+    pub(super) fn admits_declared(&self, key: &str) -> bool {
+        self.set.as_ref().is_none_or(|set| set.is_met_by(key))
+    }
+
+    /// [`Self::admits_declared`] of a build without the closed key set: every key.
+    #[cfg(not(feature = "key-set-closed"))]
+    pub(super) fn admits_declared(&self, _key: &str) -> bool {
         true
     }
 
