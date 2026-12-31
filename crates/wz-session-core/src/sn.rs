@@ -464,33 +464,8 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
             })
     }
 
-    /// Take the number the next frame of `(priority, reliable)` takes, on the ring the sender
-    /// stated last.
-    #[inline(always)]
-    pub fn mint(&mut self, priority: crate::qos::Priority, reliable: bool) -> Sn {
-        let ring = self.ring;
-        self.mint_on(priority, reliable, ring)
-    }
-
-    /// Give back the number the last frame of `(priority, reliable)` took, which left on no link: the
-    /// next frame there takes it.
-    #[cfg(wz_told_window)]
-    pub fn give_back(&mut self, priority: crate::qos::Priority, reliable: bool) {
-        let counts = self.counts.as_mut();
-        let row = Self::row(counts.len(), priority);
-        if let Some([best_effort, reliable_count]) = counts.get_mut(row) {
-            let count = if reliable {
-                reliable_count
-            } else {
-                best_effort
-            };
-            *count = count.wrapping_sub(1);
-        }
-    }
-
     /// Take `sn`, read on the ring, for a frame of `(priority, reliable)`: the one after it is the
     /// channel's next, and any between the channel's next and it is left out.
-    #[cfg(any(test, all(feature = "transport-fragmentation", wz_data_send)))]
     #[inline(always)]
     pub fn take(&mut self, priority: crate::qos::Priority, reliable: bool, sn: Sn) {
         let left_out = sn.wrapping_sub(self.count(priority, reliable)) & self.ring;
@@ -1400,7 +1375,7 @@ mod tests {
         let mut one = ConduitSn::new(0, 0x7F);
         one.start_at(0x7F + 6);
         assert_eq!(one.next(Priority::DEFAULT, true), 5);
-        assert_eq!(one.mint(Priority::RealTime, true), 5);
+        assert_eq!(one.mint_on(Priority::RealTime, true, 0x7F), 5);
         assert_eq!(one.next(Priority::Background, true), 6);
         assert_eq!(one.next(Priority::DEFAULT, false), 5, "the other channel");
         one.on_ring(0x3FFF);
@@ -1412,7 +1387,7 @@ mod tests {
 
         let mut every = PlaceSn::<[[Sn; 2]; GROUP_SN_CONDUITS]>::new(0, 0x7F);
         every.start_at(9);
-        assert_eq!(every.mint(Priority::DEFAULT, false), 9);
+        assert_eq!(every.mint_on(Priority::DEFAULT, false, 0x7F), 9);
         assert_eq!(every.next(Priority::DEFAULT, false), 10);
         #[cfg(feature = "transport-qos")]
         assert_eq!(
@@ -1422,7 +1397,7 @@ mod tests {
         );
         assert_eq!(every.next(Priority::DEFAULT, true), 9);
         let unsized_form: &mut PlaceSn = &mut every;
-        assert_eq!(unsized_form.mint(Priority::DEFAULT, false), 10);
+        assert_eq!(unsized_form.mint_on(Priority::DEFAULT, false, 0x7F), 10);
         assert_eq!(every.count(Priority::DEFAULT, false), 11);
     }
 
@@ -1466,7 +1441,7 @@ mod tests {
         ];
         for (taken, priority) in (0..).zip(priorities) {
             for _ in 0..taken {
-                every.mint(priority, true);
+                every.mint_on(priority, true, 0x7F);
             }
         }
         for (taken, priority) in (0..).zip(priorities) {

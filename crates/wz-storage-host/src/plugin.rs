@@ -46,6 +46,7 @@ use zenoh::Session;
 use zenoh_util::ffi::JsonKeyValueMap;
 
 use crate::manager::HostedStorageManager;
+use crate::volumes::volume_build::{DeclaredVolumeError, VolumeBuildError};
 
 /// Why one step of the storage manager's document could not be applied. The texts are upstream's
 /// log lines for the same failures.
@@ -108,13 +109,13 @@ struct Status {
 }
 
 /// A volume as upstream's plugins manager keeps one: declared by the step that asks for it, loaded
-/// once it was built, started while the manager has it, and never forgotten.
+/// once its backend was found, started while the manager has it, and never forgotten.
 #[derive(Clone)]
 struct VolumeStatus {
     /// The backend the document names for it, the name upstream's record of a volume carries, and
     /// the id of a volume the program registered itself.
     name: String,
-    /// Where its implementation came from; [`NOT_LOADED_PLUGIN_PATH`] of one never built.
+    /// Where its implementation came from; [`NOT_LOADED_PLUGIN_PATH`] of one never found.
     path: String,
     state: PluginState,
     /// Why it did not come up, since it was last let go of.
@@ -160,10 +161,12 @@ impl StorageManagerPlugin {
     ///
     /// The manager `manager` makes, on the manager's own thread, is given the memory volume
     /// ([`MEMORY_VOLUME`]) when it has none of that id, then each volume the node's document
-    /// declares, which `build_volume` builds, then each storage it declares. A step that fails is
-    /// returned and the others still run, upstream's rule ("Failure of loading of one volume or
-    /// storage should not affect others"), so the plugin runs whatever the list says. A document
-    /// the manager cannot read refuses the start, as upstream's plugin refuses it.
+    /// declares, which `build_volume` builds (this crate's own builder is
+    /// [`build_declared_volume`](crate::volumes::volume_build::build_declared_volume)), then each
+    /// storage it declares. A step that fails is returned and the others still run, upstream's rule
+    /// ("Failure of loading of one volume or storage should not affect others"), so the plugin runs
+    /// whatever the list says. A document the manager cannot read refuses the start, as upstream's
+    /// plugin refuses it.
     pub fn start<M, B>(
         session: &Session,
         manager: M,
@@ -171,7 +174,7 @@ impl StorageManagerPlugin {
     ) -> zenoh::Result<Vec<StepError>>
     where
         M: FnOnce() -> HostedStorageManager + Send + 'static,
-        B: FnMut(&VolumeDecl) -> Result<Box<dyn Volume>, String> + Send + 'static,
+        B: FnMut(&VolumeDecl) -> Result<Box<dyn Volume>, DeclaredVolumeError> + Send + 'static,
     {
         let document = match session
             .config()
@@ -245,7 +248,7 @@ impl StorageManagerPlugin {
 impl PluginControl for StorageManagerPlugin {
     /// The record of each volume `names` reaches, those that did not come up and those let go of
     /// among them. A volume built into the program carries the manager's versions, as upstream's
-    /// memory backend does; one of a library, and one that was never built, states none.
+    /// memory backend does; one of a library, and one that was never found, states none.
     fn plugins_status(&self, names: &keyexpr) -> Vec<PluginStatusRec<'_>> {
         let status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
         status
@@ -364,9 +367,22 @@ struct Host<B> {
     status: Arc<Mutex<Status>>,
 }
 
+/// Where the implementation of a volume that `error` kept from being built came from: nothing of
+/// one that was not found, which is what tells a volume declared from one loaded.
+fn found_at(error: &DeclaredVolumeError) -> Option<&str> {
+    match error {
+        DeclaredVolumeError::Backend(VolumeBuildError::UnknownBackend(_))
+        | DeclaredVolumeError::Library(_) => None,
+        DeclaredVolumeError::Backend(
+            VolumeBuildError::Unavailable { .. } | VolumeBuildError::UnknownParameters { .. },
+        ) => Some(WZ_STATIC_PLUGIN_PATH),
+        DeclaredVolumeError::LibraryRefused { path, .. } => Some(path),
+    }
+}
+
 impl<B> Host<B>
 where
-    B: FnMut(&VolumeDecl) -> Result<Box<dyn Volume>, String>,
+    B: FnMut(&VolumeDecl) -> Result<Box<dyn Volume>, DeclaredVolumeError>,
 {
     /// One step of the document, upstream's `update` arms.
     fn apply(&mut self, step: &ConfigDiff) -> Result<(), StepError> {
@@ -386,7 +402,8 @@ where
             ConfigDiff::AddVolume(volume) => {
                 let built = match (self.build_volume)(volume) {
                     Ok(built) => built,
-                    Err(reason) => {
+                    Err(error) => {
+                        let reason = error.to_string();
                         let asked = self.volumes.entry(volume.name.clone()).or_insert_with(|| {
                             VolumeStatus {
                                 name: volume.backend().to_owned(),
@@ -398,6 +415,11 @@ where
                         });
                         // The volume of that id goes on running where there is one.
                         if asked.state != PluginState::Started {
+                            if let Some(path) = found_at(&error) {
+                                asked.name = volume.backend().to_owned();
+                                asked.path = path.to_owned();
+                                asked.state = PluginState::Loaded;
+                            }
                             asked.report.add_error(reason.clone());
                         }
                         return Err(StepError::Volume {

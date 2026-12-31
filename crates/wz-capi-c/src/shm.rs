@@ -46,10 +46,12 @@
 //!   own session's get or querier: `z_bytes_as_loaned_shm(z_query_payload(..))` answers a
 //!   buffer, as upstream's does (`zenoh_c_shm_query_local_twice_and_diff` and leg 11 of
 //!   `zenoh_c_shm_and_advanced_on_wz_capi_c`, whose getter is upstream's own `z_get_shm`).
-//!   What is still bytes: an error reply and the advanced publisher's put, which take the
-//!   chunk's bytes whatever it was built from. A buffer received from a peer is copied
-//!   when it is built into a payload, because its memory is the peer's segment and not
-//!   one of this process's providers.
+//!   What a link still carries as bytes: an error reply, and a buffer received from a peer,
+//!   because its memory is the peer's segment and not one of this process's providers.
+//! - **One holder, two counts.** What a payload and a buffer hold of a chunk is one type,
+//!   `ShmHold`, and it is counted as upstream counts it: an `Arc` in the process, which
+//!   the payloads share, and the chunk's own header between processes, which each buffer
+//!   taken out of a payload raises. The last call that is handed a chunk holds it alone.
 //! - **The implicit copy of a large message.** A put, a query's value and a Put reply of
 //!   plain bytes are copied into the session's own provider when the session's
 //!   `transport_optimization` says so, and then go as that copy's descriptor to a peer that
@@ -105,18 +107,20 @@
 //! declares.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Arc;
 
 use wz_host_sync::{Condvar, Mutex, ThreadRole};
 
 use crate::abi::{z_loaned_bytes_t, z_owned_bytes_t, Handle};
+use crate::bytes::{BytesState, Payload};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
-use wz_session_core::bounded::heap_copy;
+use wz_session_core::link::{RxBytes, RxStorage};
 use wz_shm_host::shm_buffer::IssuedBuffer;
 use wz_shm_host::shm_reader::{
-    global_client_storage, ChunkID, PosixShmClient, ProtocolID, SegmentID, ShmClient,
-    ShmClientStorage, ShmSegment, WithProtocolID, ZResult as ClientResult,
+    global_client_storage, ChunkID, PosixShmClient, ProtocolID, ReceivedBuffer, SegmentID,
+    ShmClient, ShmClientStorage, ShmSegment, WithProtocolID, ZResult as ClientResult,
 };
 use zenoh_core::Wait;
 use zenoh_shm::api::protocol_implementations::posix::posix_shm_provider_backend::PosixShmProviderBackend;
@@ -191,190 +195,135 @@ pub const Z_LAYOUT_ERROR_PROVIDER_INCOMPATIBLE_LAYOUT: z_layout_error_t = 1;
 // the chunk
 // ---------------------------------------------------------------------------
 
-/// Where one chunk's bytes live, and who gives them back.
+/// One hold of a chunk of shared memory: what a payload that is one holds, and what a
+/// `z_owned_shm_t` or a `z_owned_shm_mut_t` holds. Dropping it lets go of the memory, which goes
+/// back to its provider's backend when the provider collects it.
 ///
-/// TWO arms, and the allocator is not one of them. A chunk a provider of this process
-/// issued is `zenoh-shm`'s buffer, held as the runtime's
-/// [`IssuedBuffer`](wz_shm_host::shm_buffer::IssuedBuffer) whichever backend made it
-/// (the built-in pool, or a C program's callbacks), so the lifecycle is upstream's: the chunk
-/// is on its provider's busy list, a descriptor of it can go on the wire, and its memory goes
-/// back to the backend when every holder has let go and the provider is asked to collect.
-enum ChunkBacking {
-    /// A chunk of a provider of this process. The `Arc` is what makes a
-    /// `z_shm_t` copy a SHARED buffer, as upstream's is: the buffer is writable again
-    /// only when this is the last holder.
-    ///
-    /// `outside` is how many of the `Arc`'s holders are NOT buffers a C program holds: `0`
-    /// for a chunk straight from a provider, `1` for a view of a payload built from one
-    /// (R3059), where the payload keeps the chunk alive so that a put can send it. The
-    /// buffers are the holders left over, and the chunk is writable when exactly one is.
-    Issued {
-        payload: Arc<IssuedBuffer>,
-        outside: usize,
-    },
-    /// R3052 -- the bytes of a payload a peer sent as a chunk of shared memory, which
-    /// this session delivered as a range of the mapped chunk and not as a copy.
-    /// Nothing here allocates or frees: the reference the sender took for this
-    /// receiver goes back when the last range of the bytes drops, which this chunk
-    /// holding one is what defers.
-    ///
-    /// `holders` is a token every buffer made from ONE received payload shares: the
-    /// slot's own count sees the sender and this receiver and nothing finer, so the
-    /// buffers of one payload that are alive in this process are counted by it, and a
-    /// received buffer is writable only while it is the only one (R3058).
-    Received {
-        bytes: wz_session_core::link::RxBytes,
-        holders: Arc<()>,
-    },
+/// Two counts say who else holds the chunk, as upstream's do: the `Arc`, which the payloads of this
+/// process that share it count (`commons/zenoh-buffers/src/zslice.rs` @
+/// `Arc::get_mut(&mut self.buf)?.as_any_mut().downcast_mut()`), and the count in the chunk's own
+/// header, which every buffer, descriptor and process counts. A chunk may be written while both are
+/// one.
+pub(crate) enum ShmHold {
+    /// A chunk a provider of this process issued, whichever backend made it (the built-in pool, or a
+    /// C program's callbacks), so the lifecycle is upstream's: the chunk is on its provider's busy
+    /// list and a descriptor of it can go on the wire. The buffers and the payload made of one share
+    /// its `Arc`, so the count that says they are several is the process's.
+    Issued(Arc<IssuedBuffer>),
+    /// A chunk the session handed over: one a peer sent, or what this session put or answered with,
+    /// handed to a subscriber or a get of its own.
+    Received(ReceivedBuffer),
 }
 
-/// One chunk, owned or shared. Dropping it lets go of its hold on the memory; the
-/// memory goes back to its provider's backend when the provider collects it.
-struct ShmChunk {
-    backing: ChunkBacking,
-    len: usize,
+/// Whether `held` has one holder in this process, whose use of it then comes after every other's: what
+/// `Arc::get_mut` asks, over a shared borrow.
+fn sole<T>(held: &Arc<T>) -> bool {
+    let sole = Arc::strong_count(held) == 1;
+    // Pairs with the release the last of the others let go with.
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+    sole
 }
 
-impl ShmChunk {
-    /// A chunk a provider issued.
+impl ShmHold {
+    /// A chunk a provider issued, behind a handle.
     fn issued(payload: IssuedBuffer) -> Box<Self> {
-        let len = payload.len();
-        Box::new(Self {
-            backing: ChunkBacking::Issued {
-                payload: Arc::new(payload),
-                outside: 0,
-            },
-            len,
-        })
+        Box::new(Self::Issued(Arc::new(payload)))
+    }
+
+    /// A hold of the chunk `bytes` are the whole of, shared with them; `None` for bytes of anything
+    /// else.
+    pub(crate) fn of_received(bytes: &RxBytes) -> Option<Self> {
+        let (storage, range) = bytes.host_storage()?;
+        let received = storage.downcast_ref::<ReceivedBuffer>()?;
+        (range == (0..received.as_slice().len()))
+            .then(|| Self::Received(ReceivedBuffer::new(received.buffer().clone())))
     }
 
     /// The chunk's bytes.
-    fn as_slice(&self) -> &[u8] {
-        if self.len == 0 {
-            return &[];
-        }
-        match &self.backing {
-            ChunkBacking::Issued { payload, .. } => payload.bytes(),
-            ChunkBacking::Received { bytes, .. } => bytes.as_slice(),
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Issued(issued) => issued.bytes(),
+            Self::Received(received) => received.as_slice(),
         }
     }
 
-    /// The chunk's bytes, mutably.
+    /// The chunk's bytes, to be written through while [`Self::may_write`] says so.
     fn as_mut_ptr(&self) -> *mut u8 {
-        match &self.backing {
-            ChunkBacking::Issued { payload, .. } => payload.as_mut_ptr(),
-            // The page a peer sent, mapped writable when it can be. A chunk that
-            // cannot be written answers its read-only address, which no caller
-            // writes through because `may_write` was false for it.
-            ChunkBacking::Received { bytes, .. } => bytes
-                .shm_writable_ptr()
-                .unwrap_or(bytes.as_slice().as_ptr() as *mut u8),
+        match self {
+            Self::Issued(issued) => issued.as_mut_ptr(),
+            Self::Received(received) => received.buffer().data_ptr(),
         }
     }
 
-    /// Whether this chunk may be written through now: upstream's conversion of a
-    /// shared buffer to a mutable one, which succeeds only for the SOLE holder
+    /// Whether the chunk may be written through now: upstream's conversion of a shared buffer to a
+    /// mutable one, which succeeds only for the SOLE holder
     /// (`commons/zenoh-shm/src/api/buffer/zshmmut.rs` @
     /// `impl TryFrom<&mut zshm> for &mut zshmmut {`).
-    ///
-    /// A chunk of this process's provider is the sole holder when no copy of it is
-    /// alive here and no descriptor of it is in flight, which the slot's own count says;
-    /// one a peer sent, when this receiver holds the only reference and the page maps
-    /// writable.
     fn may_write(&self) -> bool {
-        match &self.backing {
-            ChunkBacking::Issued { payload, outside } => {
-                Arc::strong_count(payload) == outside + 1 && payload.is_unique()
-            }
-            ChunkBacking::Received { bytes, holders } => {
-                Arc::strong_count(holders) == 1
-                    && bytes.shm_chunk().is_some_and(|view| view.is_unique())
-                    && bytes.shm_writable_ptr().is_some()
+        match self {
+            Self::Issued(issued) => sole(issued) && issued.is_unique(),
+            Self::Received(received) => sole(received.buffer()) && received.buffer().is_writable(),
+        }
+    }
+
+    /// Whether a payload that holds this lends it as mutable: not while another payload of this
+    /// process shares it, as upstream refuses then. A chunk of this process's provider is shared with
+    /// buffers and not with payloads, which [`Self::may_write`] says.
+    fn lent_as_mutable(&self) -> bool {
+        match self {
+            Self::Issued(_) => true,
+            Self::Received(received) => sole(received.buffer()),
+        }
+    }
+
+    /// The same hold for a payload that shares this one's: what a payload's clone holds.
+    pub(crate) fn shared(&self) -> Self {
+        match self {
+            Self::Issued(issued) => Self::Issued(issued.clone()),
+            Self::Received(received) => {
+                Self::Received(ReceivedBuffer::new(received.buffer().clone()))
             }
         }
     }
 
-    /// A second holder of the same chunk: upstream's `z_shm_clone`, a reference copy.
-    fn shared(&self) -> Box<Self> {
-        let backing = match &self.backing {
-            ChunkBacking::Issued { payload, outside } => ChunkBacking::Issued {
-                payload: payload.clone(),
-                outside: *outside,
-            },
-            ChunkBacking::Received { bytes, holders } => ChunkBacking::Received {
-                bytes: bytes.clone(),
-                holders: holders.clone(),
-            },
-        };
-        Box::new(Self {
-            backing,
-            len: self.len,
+    /// A buffer of its own over the same chunk: upstream's `z_shm_clone`, a reference copy.
+    fn referenced(&self) -> Box<Self> {
+        Box::new(match self {
+            Self::Issued(issued) => Self::Issued(issued.clone()),
+            Self::Received(received) => Self::Received(ReceivedBuffer::new(Arc::new(
+                ShmBufInner::clone(received.buffer()),
+            ))),
         })
     }
 }
 
-/// The `z_owned_shm_t` a payload that is a chunk of shared memory lends to the C
-/// side, owned by the payload's [`crate::bytes::BytesState`] (R3052).
-///
-/// The loan `z_bytes_as_loaned_shm` returns is a POINTER to this value, so it has to
-/// live as long as the payload does, and it is the payload that frees it.
-pub(crate) struct ReceivedShm {
-    owned: z_owned_shm_t,
-}
+/// What the loan of a payload's chunk points at: the handle a `z_loaned_shm_t` starts with, which is
+/// the address of the payload's own [`ShmHold`]. No holder of the chunk.
+#[derive(Default)]
+pub(crate) struct ShmLoan(AtomicPtr<c_void>);
 
-// SAFETY: the handle is a `Box<ShmChunk>` this value owns and frees in `Drop`, and a
-// `ShmChunk` is `Send + Sync` through what it holds: an `Arc` of a segment, a
-// foreign backend behind an `Arc`, or the shareable bytes a session delivered.
-unsafe impl Send for ReceivedShm {}
-// SAFETY: as above; the chunk behind the handle is only read through shared
-// references.
-unsafe impl Sync for ReceivedShm {}
-
-impl Drop for ReceivedShm {
-    fn drop(&mut self) {
-        if !self.owned.handle.is_null() {
-            // SAFETY: a live `Box<ShmChunk>` made by `received_shm`, freed only here.
-            drop(unsafe { Box::from_raw(self.owned.handle as *mut ShmChunk) });
+impl ShmLoan {
+    /// The loan that names `hold`, which lies in the payload beside this. The handle is written by
+    /// the first call after the payload came to where it lies, and by one of the threads that make
+    /// it together, so none is written under a reader of a loan handed out.
+    fn of(&self, hold: &ShmHold) -> *mut z_loaned_shm_t {
+        let at = core::ptr::from_ref(hold).cast_mut().cast::<c_void>();
+        let named = self.0.load(Ordering::Acquire);
+        if named != at {
+            let _ = self
+                .0
+                .compare_exchange(named, at, Ordering::AcqRel, Ordering::Acquire);
         }
+        self.0.as_ptr().cast::<z_loaned_shm_t>()
     }
 }
 
-/// The shared-memory chunk a payload is, as a loan, or `None` when the payload is
-/// a buffer of its own or a range of anything that is not a chunk of shared memory.
-///
-/// A chunk is either one a peer sent (a range of the mapped chunk, R3052) or one this
-/// process's provider issued and a payload was built from (R3059); the loan answers for
-/// both, and what differs is which holder it stands for.
-fn received_shm(state: &crate::bytes::BytesState) -> Option<*mut z_loaned_shm_t> {
-    let loan = state
-        .shm_loan
-        .get_or_init(|| {
-            let chunk = match &state.payload {
-                crate::bytes::Payload::Shared(bytes) if bytes.is_shared_memory() => ShmChunk {
-                    backing: ChunkBacking::Received {
-                        bytes: bytes.clone(),
-                        holders: Arc::new(()),
-                    },
-                    len: bytes.len(),
-                },
-                crate::bytes::Payload::Issued(payload) => ShmChunk {
-                    // The payload is one holder of the chunk and is not a buffer, so the
-                    // loan it lends is the sole buffer exactly while nothing else is.
-                    backing: ChunkBacking::Issued {
-                        payload: payload.clone(),
-                        outside: 1,
-                    },
-                    len: payload.len(),
-                },
-                _ => return None,
-            };
-            let chunk = Box::new(chunk);
-            Some(ReceivedShm {
-                owned: z_owned_shm_t::from_handle(Box::into_raw(chunk) as Handle),
-            })
-        })
-        .as_ref()?;
-    Some(&loan.owned as *const z_owned_shm_t as *mut z_loaned_shm_t)
+/// The chunk of shared memory a payload is, or `None` for any other.
+fn chunk_of_payload(state: &BytesState) -> Option<&ShmHold> {
+    match &state.payload {
+        Payload::Shm(hold) => Some(hold),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -789,14 +738,14 @@ impl Provider {
         size: usize,
         alignment: z_alloc_alignment_t,
         policy: &Policy,
-    ) -> Result<Box<ShmChunk>, AllocFailure> {
+    ) -> Result<Box<ShmHold>, AllocFailure> {
         // A layout that cannot be made is a LAYOUT error, not an allocation one: upstream
         // splits the two statuses for exactly this.
         let layout = AllocAlignment::new(alignment.pow)
             .and_then(|alignment| MemoryLayout::new(size, alignment))
             .map_err(|_| AllocFailure::Layout(Z_LAYOUT_ERROR_INCORRECT_LAYOUT_ARGS))?;
         match self.shm.alloc(layout, *policy) {
-            Ok(buffer) => Ok(ShmChunk::issued(self.shm.issued(buffer))),
+            Ok(buffer) => Ok(ShmHold::issued(self.shm.issued(buffer))),
             Err(ZLayoutAllocError::Alloc(e)) => Err(AllocFailure::Alloc(match e {
                 ZAllocError::NeedDefragment => Z_ALLOC_ERROR_NEED_DEFRAGMENT,
                 ZAllocError::OutOfMemory => Z_ALLOC_ERROR_OUT_OF_MEMORY,
@@ -847,13 +796,13 @@ impl Provider {
 /// the other with a cast rather than a conversion.
 ///
 /// # Safety
-/// `handle` must be null or a live `Box::into_raw::<ShmChunk>` pointer.
-unsafe fn chunk<'a>(handle: Handle) -> Option<&'a ShmChunk> {
+/// `handle` must be null or a live `Box::into_raw::<ShmHold>` pointer.
+unsafe fn chunk<'a>(handle: Handle) -> Option<&'a ShmHold> {
     if handle.is_null() {
         return None;
     }
     // SAFETY: the caller's contract.
-    Some(unsafe { &*(handle as *const ShmChunk) })
+    Some(unsafe { &*(handle as *const ShmHold) })
 }
 
 // ---------------------------------------------------------------------------
@@ -2596,7 +2545,7 @@ pub unsafe extern "C" fn z_shm_mut_data(this_: *const z_loaned_shm_mut_t) -> *co
         }
         // SAFETY: the caller's contract.
         match unsafe { chunk((*this_).handle) } {
-            Some(c) => c.as_slice().as_ptr(),
+            Some(c) => c.bytes().as_ptr(),
             None => std::ptr::null(),
         }
     })
@@ -2613,7 +2562,7 @@ pub unsafe extern "C" fn z_shm_mut_len(this_: *const z_loaned_shm_mut_t) -> usiz
             return 0;
         }
         // SAFETY: the caller's contract.
-        unsafe { chunk((*this_).handle) }.map_or(0, |c| c.len)
+        unsafe { chunk((*this_).handle) }.map_or(0, |c| c.bytes().len())
     })
 }
 
@@ -2655,8 +2604,8 @@ pub unsafe extern "C" fn z_shm_mut_drop(this_: *mut z_moved_shm_mut_t) {
         z_shm_mut_drop,
     );
     let _ = guarded(|| {
-        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`.
-        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut ShmChunk))) };
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmHold>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut ShmHold))) };
         Z_OK
     });
 }
@@ -2690,7 +2639,7 @@ pub unsafe extern "C" fn z_internal_shm_mut_check(this_: *const z_owned_shm_mut_
 // ---------------------------------------------------------------------------
 
 /// The owned immutable buffer that names `chunk`.
-fn frozen(chunk: Box<ShmChunk>) -> z_owned_shm_t {
+fn frozen(chunk: Box<ShmHold>) -> z_owned_shm_t {
     z_owned_shm_t::from_handle(Box::into_raw(chunk) as Handle)
 }
 
@@ -2709,9 +2658,9 @@ fn frozen(chunk: Box<ShmChunk>) -> z_owned_shm_t {
 #[no_mangle]
 pub unsafe extern "C" fn z_shm_from_mut(this_: *mut z_owned_shm_t, that: *mut z_moved_shm_mut_t) {
     guard_val((), || {
-        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`.
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmHold>`.
         let chunk =
-            unsafe { crate::abi::retire(that, |v| Box::from_raw(v.handle as *mut ShmChunk)) };
+            unsafe { crate::abi::retire(that, |v| Box::from_raw(v.handle as *mut ShmHold)) };
         if this_.is_null() {
             return;
         }
@@ -2733,7 +2682,7 @@ pub unsafe extern "C" fn z_shm_data(this_: *const z_loaned_shm_t) -> *const u8 {
         }
         // SAFETY: the caller's contract.
         match unsafe { chunk((*this_).handle) } {
-            Some(c) => c.as_slice().as_ptr(),
+            Some(c) => c.bytes().as_ptr(),
             None => std::ptr::null(),
         }
     })
@@ -2750,7 +2699,7 @@ pub unsafe extern "C" fn z_shm_len(this_: *const z_loaned_shm_t) -> usize {
             return 0;
         }
         // SAFETY: the caller's contract.
-        unsafe { chunk((*this_).handle) }.map_or(0, |c| c.len)
+        unsafe { chunk((*this_).handle) }.map_or(0, |c| c.bytes().len())
     })
 }
 
@@ -2812,7 +2761,7 @@ pub unsafe extern "C" fn z_shm_try_reloan_mut(
 /// gravestone; failure leaves `this_` one.
 ///
 /// The predicate is the SAME one [`z_shm_try_mut`] answers with --
-/// `ShmChunk::may_write`, the chunk's sole holder -- because both calls ask one
+/// `ShmHold::may_write`, the chunk's sole holder -- because both calls ask one
 /// question ("may this buffer be written again?") and a second, disagreeing answer to
 /// it would be a bug the two could not both be right about.
 ///
@@ -2837,9 +2786,9 @@ pub unsafe extern "C" fn z_shm_mut_try_from_immut(
         // The outputs are emptied only AFTER `that` is taken: a program hands the SAME buffer as
         // `that` and `immut` (`z_shm_mut_try_from_immut(&mut, z_move(b), &b)`, which is how a
         // refusal gives the buffer back), and emptying it first would empty `that` with it.
-        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`.
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmHold>`.
         let chunk =
-            unsafe { crate::abi::retire(that, |v| Box::from_raw(v.handle as *mut ShmChunk)) };
+            unsafe { crate::abi::retire(that, |v| Box::from_raw(v.handle as *mut ShmHold)) };
         if !this_.is_null() {
             // SAFETY: the caller's contract.
             unsafe { *this_ = z_owned_shm_mut_t::null_value() };
@@ -2893,8 +2842,8 @@ pub unsafe extern "C" fn z_shm_try_mut(this_: *mut z_owned_shm_t) -> *mut z_loan
 pub unsafe extern "C" fn z_shm_drop(this_: *mut z_moved_shm_t) {
     crate::abi::owned_row!(drop z_owned_shm_t, z_moved_shm_t, z_internal_shm_null, z_internal_shm_check, z_shm_drop);
     let _ = guarded(|| {
-        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`.
-        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut ShmChunk))) };
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmHold>`.
+        unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut ShmHold))) };
         Z_OK
     });
 }
@@ -2950,7 +2899,7 @@ pub unsafe extern "C" fn z_shm_clone(out: *mut z_owned_shm_t, this_: *const z_lo
         let Some(source) = (unsafe { chunk((*this_).handle) }) else {
             return;
         };
-        let copy = source.shared();
+        let copy = source.referenced();
         // SAFETY: `out` was checked non-null above.
         unsafe { *out = z_owned_shm_t::from_handle(Box::into_raw(copy) as Handle) };
     });
@@ -2969,8 +2918,8 @@ pub unsafe extern "C" fn z_shm_clone(out: *mut z_owned_shm_t, this_: *const z_lo
 /// every receiver and every copy have let go and the provider is asked to collect, which
 /// is what keeps `z_pub_shm.c`'s forever-loop running on a 4096-byte provider.
 ///
-/// A buffer received FROM a peer is copied: its memory is the peer's segment and not one
-/// this process's providers issued, so there is no descriptor of ours to send for it.
+/// A buffer received FROM a peer stays one as well, and a put of the payload sends its bytes:
+/// its memory is the peer's segment and not one this process's providers issued.
 ///
 /// # Safety
 /// `this_` must be valid and writable; `shm` must be null or a valid moved
@@ -2981,10 +2930,9 @@ pub unsafe extern "C" fn z_bytes_from_shm(
     shm: *mut z_moved_shm_t,
 ) -> ZResult {
     guarded(|| {
-        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`, whose drop
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmHold>`, whose drop
         // releases the range.
-        let chunk =
-            unsafe { crate::abi::retire(shm, |v| Box::from_raw(v.handle as *mut ShmChunk)) };
+        let chunk = unsafe { crate::abi::retire(shm, |v| Box::from_raw(v.handle as *mut ShmHold)) };
         if this_.is_null() {
             return Z_ENULL;
         }
@@ -2993,17 +2941,8 @@ pub unsafe extern "C" fn z_bytes_from_shm(
         let Some(boxed) = chunk else {
             return Z_ENULL;
         };
-        let payload = match &boxed.backing {
-            ChunkBacking::Issued { payload, .. } => {
-                Some(crate::bytes::Payload::Issued(payload.clone()))
-            }
-            ChunkBacking::Received { .. } => {
-                heap_copy(boxed.as_slice()).map(crate::bytes::Payload::Owned)
-            }
-        };
-        drop(boxed);
         // SAFETY: `this_` was checked non-null above.
-        unsafe { crate::bytes::install(this_, payload) }
+        unsafe { crate::bytes::install(this_, Some(Payload::Shm(*boxed))) }
     })
 }
 
@@ -3054,11 +2993,11 @@ pub unsafe extern "C" fn z_bytes_as_loaned_shm(
         let Some(state) = (unsafe { crate::bytes::bytes_state(this_) }) else {
             return Z_ENULL;
         };
-        match received_shm(state) {
-            Some(loan) => {
+        match chunk_of_payload(state) {
+            Some(hold) => {
                 if !dst.is_null() {
                     // SAFETY: the caller's contract.
-                    unsafe { *dst = loan as *const z_loaned_shm_t };
+                    unsafe { *dst = state.shm_loan.of(hold).cast_const() };
                 }
                 Z_OK
             }
@@ -3096,22 +3035,16 @@ pub unsafe extern "C" fn z_bytes_to_owned_shm(
             return Z_ENULL;
         };
         // A payload that is not a chunk of shared memory has no buffer to take.
-        let Some(lent) = received_shm(state) else {
+        let Some(hold) = chunk_of_payload(state) else {
             return Z_EINVAL;
         };
         if dst.is_null() {
             return Z_OK;
         }
-        // A second reference to a chunk the payload still holds: it shares the holders of
-        // the buffer the payload lends, so the two count as two and neither is writable
-        // until the other is dropped, which is upstream's owned conversion.
-        // SAFETY: `received_shm` answers a loan whose handle is a live `Box<ShmChunk>` of
-        // the payload's own, that the payload keeps alive.
-        let Some(lent) = (unsafe { chunk((*lent).handle) }) else {
-            return Z_EINVAL;
-        };
+        // A buffer beside the payload's: the chunk counts two, so neither is writable until the
+        // other is dropped, which is upstream's owned conversion.
         // SAFETY: `dst` was checked non-null above.
-        unsafe { *dst = z_owned_shm_t::from_handle(Box::into_raw(lent.shared()) as Handle) };
+        unsafe { *dst = z_owned_shm_t::from_handle(Box::into_raw(hold.referenced()) as Handle) };
         Z_OK
     })
 }
@@ -3119,9 +3052,10 @@ pub unsafe extern "C" fn z_bytes_to_owned_shm(
 /// Try to view a payload as a MUTABLE SHM buffer (zenoh-c
 /// `z_bytes_as_mut_loaned_shm`, `zenoh_commons.h:1464-1465`).
 ///
-/// `Z_OK` for every payload that is a chunk of shared memory, as for
-/// [`z_bytes_as_loaned_shm`]; whether the buffer may then be WRITTEN is the next
-/// question, which [`z_shm_try_reloan_mut`] answers (`z_sub_shm.c` asks it to print
+/// `Z_OK` for a payload that is a chunk of shared memory, as for [`z_bytes_as_loaned_shm`],
+/// that no other payload of this process shares: a chunk handed to two subscribers of one
+/// session is `Z_EINVAL` for the first, as upstream's is, and lent to the last. Whether the
+/// buffer may then be WRITTEN is the next question, which [`z_shm_try_reloan_mut`] answers (`z_sub_shm.c` asks it to print
 /// `SHM (MUT)` or `SHM (IMMUT)`).
 ///
 /// # Safety
@@ -3141,15 +3075,15 @@ pub unsafe extern "C" fn z_bytes_as_mut_loaned_shm(
         else {
             return Z_ENULL;
         };
-        match received_shm(state) {
-            Some(loan) => {
+        match chunk_of_payload(state) {
+            Some(hold) if hold.lent_as_mutable() => {
                 if !dst.is_null() {
                     // SAFETY: the caller's contract.
-                    unsafe { *dst = loan };
+                    unsafe { *dst = state.shm_loan.of(hold) };
                 }
                 Z_OK
             }
-            None => Z_EINVAL,
+            _ => Z_EINVAL,
         }
     })
 }
@@ -4061,7 +3995,7 @@ pub unsafe extern "C" fn z_shm_provider_map(
         );
         match backend.shm.map(chunk, len) {
             Ok(buffer) => {
-                let chunk = ShmChunk::issued(backend.shm.issued(buffer));
+                let chunk = ShmHold::issued(backend.shm.issued(buffer));
                 // SAFETY: `out_result` was checked non-null above.
                 unsafe {
                     *out_result = z_owned_shm_mut_t::from_handle(Box::into_raw(chunk) as Handle)
@@ -5427,64 +5361,31 @@ mod immutability_recovery_tests {
 
 #[cfg(test)]
 mod received_chunk_tests {
-    //! R3052 -- what the C side is told about a payload that ARRIVED as a chunk of
-    //! shared memory, driven through the exported entry points a C program calls.
-    //!
-    //! The storage is a test double that answers what a mapped chunk answers, because
-    //! the two things a C program can learn are decided by two answers the double
-    //! controls: whether the chunk is a chunk of shared memory at all, and whether
-    //! this receiver holds the only reference to it. The integration leg runs the real
-    //! thing against the real publisher and sees ONE of the combinations; the others
-    //! are reachable only here.
+    //! What the C side is told about a payload that ARRIVED as a chunk of shared memory, driven
+    //! through the exported entry points a C program calls, over buffers of this process's own
+    //! provider: a receiver of the session that sends one holds it as a peer's receiver does.
 
     use super::*;
     use crate::abi::z_moved_bytes_t;
-    use crate::bytes::{z_bytes_drop, z_bytes_loan, z_bytes_loan_mut, Payload};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use wz_session_core::link::{RxBytes, RxStorage, ShmChunkView};
+    use crate::bytes::{z_bytes_drop, z_bytes_loan, z_bytes_loan_mut};
 
-    /// A received chunk of shared memory, as far as the C side can tell. The bytes are
-    /// never written through the pointer it hands out; the tests compare the pointer.
-    struct LentChunk {
-        bytes: Vec<u8>,
-        unique: AtomicBool,
-        mapped_writable: bool,
+    const WRITTEN: &[u8] = b"0123456789";
+
+    /// A buffer this process issued, and the bytes a receiver of its own session is handed of it.
+    fn handed() -> (IssuedBuffer, RxBytes) {
+        let mut issued = IssuedBuffer::alloc(WRITTEN.len()).expect("the host gives a buffer");
+        issued.write(WRITTEN);
+        let bytes = issued
+            .receiver_view()
+            .expect("a receiver is handed the page");
+        (issued, bytes)
     }
 
-    impl RxStorage for LentChunk {
-        fn as_slice(&self) -> &[u8] {
-            &self.bytes
-        }
-
-        fn shm_chunk(&self) -> Option<&dyn ShmChunkView> {
-            Some(self)
-        }
-    }
-
-    impl ShmChunkView for LentChunk {
-        fn is_unique(&self) -> bool {
-            self.unique.load(Ordering::SeqCst)
-        }
-
-        fn writable_ptr(&self) -> Option<*mut u8> {
-            self.mapped_writable
-                .then_some(self.bytes.as_ptr() as *mut u8)
-        }
-    }
-
-    fn chunk(unique: bool, mapped_writable: bool) -> Arc<LentChunk> {
-        Arc::new(LentChunk {
-            bytes: b"0123456789".to_vec(),
-            unique: AtomicBool::new(unique),
-            mapped_writable,
-        })
-    }
-
-    /// A payload that is the whole of `storage`, as a C program holds one.
-    fn payload_over(storage: Arc<dyn RxStorage>) -> z_owned_bytes_t {
-        let len = storage.as_slice().len();
-        let bytes = RxBytes::shared(storage, 0..len).expect("the range is the whole storage");
-        let state = crate::bytes::BytesState::of(Payload::Shared(bytes));
+    /// The payload a callback's marshal holds of `bytes`, handed in the last call that reads them
+    /// when `last`.
+    fn payload_of(bytes: &RxBytes, last: bool) -> z_owned_bytes_t {
+        // SAFETY: no test reads `bytes` after a last call.
+        let state = BytesState::of(unsafe { Payload::received(bytes, last) });
         z_owned_bytes_t::from_handle(Box::into_raw(Box::new(state)) as Handle)
     }
 
@@ -5493,15 +5394,54 @@ mod received_chunk_tests {
         unsafe { z_bytes_drop(&mut payload as *mut z_owned_bytes_t as *mut z_moved_bytes_t) };
     }
 
+    fn drop_buffer(mut owned: z_owned_shm_t) {
+        // SAFETY: a live buffer, dropped once.
+        unsafe { z_shm_drop(&mut owned as *mut z_owned_shm_t as *mut z_moved_shm_t) };
+    }
+
+    /// The address and the length `payload` lends its chunk at, or why it lends none.
+    fn lent(payload: &z_owned_bytes_t) -> Result<(*const u8, usize), ZResult> {
+        let mut loan: *const z_loaned_shm_t = std::ptr::null();
+        // SAFETY: a live payload and a writable out-pointer; the loan is read where one is lent.
+        unsafe {
+            match z_bytes_as_loaned_shm(z_bytes_loan(payload), &mut loan) {
+                Z_OK => Ok((z_shm_data(loan), z_shm_len(loan))),
+                refused => Err(refused),
+            }
+        }
+    }
+
+    /// Where `payload` may be written: null where its chunk is lent read-only, and the refusal where
+    /// it is not lent as mutable at all.
+    fn writable(payload: &mut z_owned_bytes_t) -> Result<*mut u8, ZResult> {
+        let mut loan: *mut z_loaned_shm_t = std::ptr::null_mut();
+        // SAFETY: a live payload and a writable out-pointer; the loan is read where one is lent.
+        unsafe {
+            match z_bytes_as_mut_loaned_shm(z_bytes_loan_mut(payload), &mut loan) {
+                Z_OK => {
+                    let granted = z_shm_try_reloan_mut(loan);
+                    Ok(if granted.is_null() {
+                        std::ptr::null_mut()
+                    } else {
+                        z_shm_mut_data_mut(granted)
+                    })
+                }
+                refused => {
+                    assert!(loan.is_null(), "a refusal leaves no loan");
+                    Err(refused)
+                }
+            }
+        }
+    }
+
     /// THE POSITIVE ANSWER, and it is the payload's own: `z_bytes_as_loaned_shm` is
     /// `Z_OK` for a chunk a peer sent, the buffer it lends is that chunk's bytes and
     /// not a copy, and asking twice lends the same buffer, which a C program holding the
-    /// first pointer depends on.
+    /// first pointer depends on. A payload that came to lie elsewhere lends the buffer from there.
     #[test]
     fn a_payload_that_is_a_chunk_of_shared_memory_is_loaned_as_that_chunk() {
-        let storage = chunk(true, true);
-        let payload = payload_over(storage.clone());
-
+        let (issued, bytes) = handed();
+        let payload = payload_of(&bytes, true);
         let mut first: *const z_loaned_shm_t = std::ptr::null();
         let mut second: *const z_loaned_shm_t = std::ptr::null();
         // SAFETY: a live payload and writable out-pointers.
@@ -5517,16 +5457,18 @@ mod received_chunk_tests {
             first, second,
             "the loan is one buffer for the payload's life"
         );
-        // SAFETY: `first` is a live loan of the payload.
-        let (len, data) = unsafe { (z_shm_len(first), z_shm_data(first)) };
-        assert_eq!(len, 10);
+        let page = (issued.bytes().as_ptr(), WRITTEN.len());
         assert_eq!(
-            data,
-            storage.bytes.as_ptr(),
+            lent(&payload),
+            Ok(page),
             "the buffer IS the chunk's memory; a copy would have an address of its own"
         );
 
-        drop_payload(payload);
+        // SAFETY: a live payload, whose state is moved into another box once.
+        let state = unsafe { Box::from_raw(payload.handle as *mut BytesState) };
+        let moved = z_owned_bytes_t::from_handle(Box::into_raw(Box::new(*state)) as Handle);
+        assert_eq!(lent(&moved), Ok(page), "lent from where it lies now");
+        drop_payload(moved);
     }
 
     /// THE REFUSAL: a range of lent storage that is not a chunk of shared memory (a
@@ -5536,7 +5478,10 @@ mod received_chunk_tests {
     #[test]
     fn a_payload_that_is_not_a_chunk_of_shared_memory_is_refused() {
         let frame: Arc<dyn RxStorage> = Arc::new(b"0123456789".to_vec());
-        let ranged = payload_over(frame);
+        let ranged = payload_of(
+            &RxBytes::shared(frame, 0..10).expect("the range is the whole storage"),
+            true,
+        );
         let mut owned = z_owned_bytes_t::null_value();
         // SAFETY: `owned` is a live local.
         let rc = unsafe { crate::bytes::z_bytes_copy_from_buf(&mut owned, b"abc".as_ptr(), 3) };
@@ -5559,114 +5504,113 @@ mod received_chunk_tests {
 
     /// `SHM (MUT)` or `SHM (IMMUT)`, which is the question `z_sub_shm.c` exists to
     /// ask: the mutable view is granted only while this receiver holds the ONLY
-    /// reference to the chunk AND the page maps writable, and the answer follows the
-    /// chunk as the sender lets go, not as it stood when the payload arrived.
+    /// reference to the chunk, and the answer follows the chunk as the sender lets go,
+    /// not as it stood when the payload arrived. Turned red by an engine whose bytes keep their hold
+    /// past the last call (`Payload::received`), or a write granted by the count in the process alone.
     #[test]
-    fn the_mutable_view_is_granted_only_to_the_sole_holder_of_a_writable_chunk() {
-        // (unique, mapped writable, may the C side write?)
-        let cases = [
-            (false, true, false),
-            (true, false, false),
-            (true, true, true),
-        ];
-        for (unique, mapped_writable, granted) in cases {
-            let storage = chunk(unique, mapped_writable);
-            let mut payload = payload_over(storage.clone());
-            let mut loan: *mut z_loaned_shm_t = std::ptr::null_mut();
-            // SAFETY: a live payload and a writable out-pointer.
-            let rc =
-                unsafe { z_bytes_as_mut_loaned_shm(z_bytes_loan_mut(&mut payload), &mut loan) };
-            assert_eq!(rc, Z_OK, "the buffer is lent either way");
-
-            // SAFETY: `loan` is a live loan of the payload.
-            let reloaned = unsafe { z_shm_try_reloan_mut(loan) };
-            assert_eq!(
-                !reloaned.is_null(),
-                granted,
-                "unique={unique} mapped_writable={mapped_writable}"
-            );
-            if granted {
-                // SAFETY: a live mutable loan; only the address is read.
-                let ptr = unsafe { z_shm_mut_data_mut(reloaned) };
-                assert_eq!(ptr as *const u8, storage.bytes.as_ptr());
-            }
-            drop_payload(payload);
-        }
-    }
-
-    /// The sender letting go takes the answer from IMMUT to MUT on the SAME loan.
-    #[test]
-    fn the_answer_follows_the_chunk_when_the_sender_lets_go() {
-        let storage = chunk(false, true);
-        let mut payload = payload_over(storage.clone());
-        let mut loan: *mut z_loaned_shm_t = std::ptr::null_mut();
-        // SAFETY: a live payload and a writable out-pointer.
-        let rc = unsafe { z_bytes_as_mut_loaned_shm(z_bytes_loan_mut(&mut payload), &mut loan) };
-        assert_eq!(rc, Z_OK);
-        // SAFETY: a live loan.
-        assert!(
-            unsafe { z_shm_try_reloan_mut(loan) }.is_null(),
-            "shared: IMMUT"
+    fn the_mutable_view_is_granted_once_the_sender_lets_go() {
+        let (issued, bytes) = handed();
+        let page = issued.bytes().as_ptr();
+        let mut payload = payload_of(&bytes, true);
+        assert_eq!(
+            writable(&mut payload),
+            Ok(std::ptr::null_mut()),
+            "the sender holds it: IMMUT"
         );
-
-        storage.unique.store(true, Ordering::SeqCst);
-        // SAFETY: the same live loan.
-        assert!(
-            !unsafe { z_shm_try_reloan_mut(loan) }.is_null(),
-            "the sender let go: MUT"
+        drop(issued);
+        assert_eq!(
+            writable(&mut payload).map(<*mut u8>::cast_const),
+            Ok(page),
+            "the sender let go: MUT, at the page"
         );
         drop_payload(payload);
     }
 
-    /// `z_bytes_to_owned_shm` hands out a SECOND reference that is immutable however
-    /// unique the chunk is, and every reference the C side took is given back with the
-    /// payload and the buffers it owns: the chunk's last holder going away is what
-    /// releases the sender's reference, so a leak here is a chunk the sender never gets
-    /// back.
+    /// One page handed to two subscribers of one session is written by neither while both hold it: the
+    /// first is refused the mutable view, as upstream refuses a buffer another payload of the process
+    /// shares (`commons/zenoh-buffers/src/zslice.rs` @
+    /// `Arc::get_mut(&mut self.buf)?.as_any_mut().downcast_mut()`), and still
+    /// reads it; the last, called once the first let go, may write. Turned red by a view granted by
+    /// the count in the chunk's header, which counts the process once: the first writes what the last
+    /// is about to read.
     #[test]
-    fn an_owned_buffer_is_a_second_immutable_reference_and_all_of_them_are_given_back() {
-        let storage = chunk(true, true);
-        assert_eq!(Arc::strong_count(&storage), 1);
-        let payload = payload_over(storage.clone());
-        assert_eq!(Arc::strong_count(&storage), 2, "the payload's range");
+    fn a_page_two_payloads_share_is_lent_to_write_to_the_last_alone() {
+        let (issued, bytes) = handed();
+        let page = (issued.bytes().as_ptr(), WRITTEN.len());
+        drop(issued);
+        let mut first = payload_of(&bytes, false);
+        assert_eq!(writable(&mut first), Err(Z_EINVAL), "the engine reads on");
+        assert_eq!(lent(&first), Ok(page), "CONTROL: it is the page");
+        let mut last = payload_of(&bytes, true);
+        assert_eq!(writable(&mut last), Err(Z_EINVAL), "the first holds it");
+        drop_payload(first);
+        assert_eq!(
+            writable(&mut last).map(<*mut u8>::cast_const),
+            Ok(page.0),
+            "its one holder"
+        );
+        drop_payload(last);
+    }
+
+    /// `z_bytes_to_owned_shm` hands out a buffer of its own over the payload's chunk, writable by
+    /// neither while both live and by the one that is left; a loan counts for nothing; and each gives
+    /// its reference back, so a leak here is a chunk the sender never gets back. Turned red by an
+    /// owned buffer that shares the payload's hold without a count of its own, or one never dropped.
+    #[test]
+    fn an_owned_buffer_counts_beside_its_payload_and_each_gives_its_reference_back() {
+        let (issued, bytes) = handed();
+        let count = || issued.buffer().ref_count();
+        assert_eq!(count(), 2, "CONTROL: the sender and the receiver");
+        let mut payload = payload_of(&bytes, true);
+        assert!(lent(&payload).is_ok());
+        assert_eq!(count(), 2, "a loan is no holder");
 
         let mut owned = z_owned_shm_t::null_value();
         // SAFETY: a live payload and a writable destination.
         let rc = unsafe { z_bytes_to_owned_shm(z_bytes_loan(&payload), &mut owned) };
         assert_eq!(rc, Z_OK);
-        assert!(unsafe { z_internal_shm_check(&owned) });
-        assert_eq!(
-            Arc::strong_count(&storage),
-            4,
-            "the owned buffer's, and the payload's own loan the conversion made first: the \
-             two share one holder token, which is how neither is writable while the other lives"
-        );
+        assert_eq!(count(), 3, "the owned buffer's own reference");
         // SAFETY: a live owned buffer.
-        assert_eq!(unsafe { z_shm_len(z_shm_loan(&owned)) }, 10);
-        // SAFETY: a live owned buffer.
-        let mutable = unsafe { z_shm_try_reloan_mut(z_shm_loan_mut(&mut owned)) };
+        assert_eq!(unsafe { z_shm_len(z_shm_loan(&owned)) }, WRITTEN.len());
+        // SAFETY: as above.
         assert!(
-            mutable.is_null(),
-            "an owned conversion is the immutable one, even for a unique chunk"
+            unsafe { z_shm_try_mut(&mut owned) }.is_null(),
+            "not while the payload holds the chunk"
         );
+        assert_eq!(writable(&mut payload), Ok(std::ptr::null_mut()));
 
-        let mut loan: *const z_loaned_shm_t = std::ptr::null();
-        // SAFETY: a live payload and a writable out-pointer.
-        assert_eq!(
-            unsafe { z_bytes_as_loaned_shm(z_bytes_loan(&payload), &mut loan) },
-            Z_OK
-        );
-        assert_eq!(Arc::strong_count(&storage), 4, "and the payload's own loan");
-
-        // SAFETY: dropped once each.
-        unsafe { z_shm_drop(&mut owned as *mut z_owned_shm_t as *mut z_moved_shm_t) };
-        assert_eq!(Arc::strong_count(&storage), 3);
+        drop_buffer(owned);
+        assert_eq!(count(), 2);
         drop_payload(payload);
-        assert_eq!(
-            Arc::strong_count(&storage),
-            1,
-            "the payload took its loan with it; nothing of the chunk is left held"
-        );
+        assert_eq!(count(), 1, "nothing of the chunk is left held");
+    }
+
+    /// A buffer a peer sent, taken out of its payload and built into another, stays the chunk, which
+    /// the new payload is the one holder of once the first went. Turned red by a payload that copies
+    /// a received buffer.
+    #[test]
+    fn a_received_buffer_built_into_a_payload_stays_the_chunk() {
+        let (issued, bytes) = handed();
+        let page = (issued.bytes().as_ptr(), WRITTEN.len());
+        drop(issued);
+        let first = payload_of(&bytes, true);
+        let mut owned = z_owned_shm_t::null_value();
+        let mut built = z_owned_bytes_t::null_value();
+        // SAFETY: a live payload and writable destinations; the buffer is moved into the payload.
+        unsafe {
+            assert_eq!(z_bytes_to_owned_shm(z_bytes_loan(&first), &mut owned), Z_OK);
+            assert_eq!(
+                z_bytes_from_shm(
+                    &mut built,
+                    &mut owned as *mut z_owned_shm_t as *mut z_moved_shm_t
+                ),
+                Z_OK
+            );
+        }
+        drop_payload(first);
+        assert_eq!(lent(&built), Ok(page));
+        assert_eq!(writable(&mut built).map(<*mut u8>::cast_const), Ok(page.0));
+        drop_payload(built);
     }
 }
 
@@ -6891,7 +6835,7 @@ mod foreign_backend_tests {
         let served = backend
             .alloc(100, ALIGN_BYTE, &policy::just_alloc())
             .unwrap_or_else(|_| panic!("a pool serves a small layout"));
-        let ChunkBacking::Issued { payload, .. } = &served.backing else {
+        let ShmHold::Issued(payload) = &*served else {
             panic!("a chunk of the pool");
         };
         assert_eq!(payload.buffer().capacity().get(), 1usize << POW);

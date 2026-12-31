@@ -146,7 +146,7 @@ unsafe fn fire_liveliness(call: CCall, context: *mut c_void, sample: LivelinessS
     // duration, and an unwind out of the C callback across `extern "C"` is UB
     // and would tear down the drive thread, so it is caught here.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        call(marshal.as_loaned(), context);
+        call(marshal.lend(), context);
     }));
 }
 

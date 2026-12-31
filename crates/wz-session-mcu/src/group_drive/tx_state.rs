@@ -662,9 +662,8 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
 
     /// Write into `on` the next number of each conduit and channel the group's JOIN states (each
     /// priority's where the group carries priorities, the default conduit's otherwise,
-    /// `MulticastTxConduits::take_next`): the numbers the place handed out, and on the lane of the
-    /// frame its batch still holds that frame's own, so a member told them still takes it when it
-    /// leaves. Nothing is written while a sender is inside the place.
+    /// `MulticastTxConduits::take_next`, `SendPlace::advertise`). Nothing is written while a sender is
+    /// inside the place.
     pub fn advertised(&self, on: &mut MulticastTxConduits) {
         let _ = self.with_place(|place, _| place.advertise(on));
     }

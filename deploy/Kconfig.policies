@@ -2738,8 +2738,8 @@ config WZ_POLICY_PEER_DROP_TOLD
 	  of those links counts it lost under either value, and one that any link took is
 	  sent under either. A client, and a session its program drives by steps, are told
 	  of such a drop whatever this says. A session whose send-without-link policy is
-	  accept, one whose queue tells no drop, and a router's put that asks for no report
-	  of its sends, are told under neither value.
+	  accept, one whose queue tells no drop, and, in a session the library drives, a
+	  router's put that asks for no report of its sends, are told under neither value.
 	  Upstream: zenoh-pico's peer writes a put to each of its peers and reads none
 	  of those writes, so a put none of them took answers as sent
 	  (`vendor/zenoh-pico/src/transport/common/tx.c` @
