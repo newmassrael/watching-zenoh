@@ -490,7 +490,7 @@ typedef struct zext_subscriber_options_t {
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(entity-link-rules): */
   zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
-  uint8_t reserved_rule[7]; /* zero */
+  uint8_t reserved_rule[6]; /* zero */
 } zext_subscriber_options_t;
 
 /* A queryable's: the set of links it is declared on. */
@@ -502,7 +502,7 @@ typedef struct zext_queryable_options_t {
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(entity-link-rules): */
   zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
-  uint8_t reserved_rule[7]; /* zero */
+  uint8_t reserved_rule[6]; /* zero */
 } zext_queryable_options_t;
 
 /* A querier's: the set of links its gets are asked on. */
@@ -514,7 +514,7 @@ typedef struct zext_querier_options_t {
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(entity-link-rules): */
   zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
-  uint8_t reserved_rule[7]; /* zero */
+  uint8_t reserved_rule[6]; /* zero */
 } zext_querier_options_t;
 
 /* A liveliness token's: the set of links it is declared on. */
@@ -526,7 +526,7 @@ typedef struct zext_liveliness_token_options_t {
   zext_link_set_t links;
   /* Past the base, since revision @abi-revision(every-link): */
   zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
-  uint8_t reserved_rule[7]; /* zero */
+  uint8_t reserved_rule[6]; /* zero */
 } zext_liveliness_token_options_t;
 
 /* A liveliness subscriber's: the set of links it is declared on. */

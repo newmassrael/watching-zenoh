@@ -126,7 +126,7 @@ struct StatedHead {
     reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     links: zext_link_set_t,
     link_rule: zext_link_rule_t,
-    reserved_rule: [u8; 7],
+    reserved_rule: [u8; 6],
 }
 
 /// The bytes of the head every program of a declaring door's options has, the size and the set: the
@@ -327,7 +327,7 @@ pub struct zext_subscriber_options_t {
     /// member reads.
     pub link_rule: zext_link_rule_t,
     /// Zero.
-    pub reserved_rule: [u8; 7],
+    pub reserved_rule: [u8; 6],
 }
 
 impl Default for zext_subscriber_options_t {
@@ -338,7 +338,7 @@ impl Default for zext_subscriber_options_t {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
             link_rule: 0,
-            reserved_rule: [0; 7],
+            reserved_rule: [0; 6],
         }
     }
 }
@@ -379,7 +379,7 @@ pub struct zext_queryable_options_t {
     /// member reads.
     pub link_rule: zext_link_rule_t,
     /// Zero.
-    pub reserved_rule: [u8; 7],
+    pub reserved_rule: [u8; 6],
 }
 
 impl Default for zext_queryable_options_t {
@@ -390,7 +390,7 @@ impl Default for zext_queryable_options_t {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
             link_rule: 0,
-            reserved_rule: [0; 7],
+            reserved_rule: [0; 6],
         }
     }
 }
@@ -431,7 +431,7 @@ pub struct zext_querier_options_t {
     /// member reads.
     pub link_rule: zext_link_rule_t,
     /// Zero.
-    pub reserved_rule: [u8; 7],
+    pub reserved_rule: [u8; 6],
 }
 
 impl Default for zext_querier_options_t {
@@ -442,7 +442,7 @@ impl Default for zext_querier_options_t {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
             link_rule: 0,
-            reserved_rule: [0; 7],
+            reserved_rule: [0; 6],
         }
     }
 }
@@ -480,7 +480,7 @@ pub struct zext_liveliness_token_options_t {
     /// member reads.
     pub link_rule: zext_link_rule_t,
     /// Zero.
-    pub reserved_rule: [u8; 7],
+    pub reserved_rule: [u8; 6],
 }
 
 impl Default for zext_liveliness_token_options_t {
@@ -491,7 +491,7 @@ impl Default for zext_liveliness_token_options_t {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
             link_rule: 0,
-            reserved_rule: [0; 7],
+            reserved_rule: [0; 6],
         }
     }
 }
@@ -1133,7 +1133,7 @@ pub(crate) mod tests {
                 );
             }
             let reserved = zext_subscriber_options_t {
-                reserved_rule: [0, 0, 0, 0, 0, 0, 1],
+                reserved_rule: [0, 0, 0, 0, 0, 1],
                 ..zext_subscriber_options_t::default()
             };
             assert_eq!(
@@ -1186,7 +1186,7 @@ pub(crate) mod tests {
                     struct_size: core::mem::size_of::<Longer>(),
                     ..zext_liveliness_subscriber_options_t::default()
                 },
-                past: [LinkRule::PATH_AND_PEERS, 0, 0, 0, 0, 0, 0, 0],
+                past: u64::from(LinkRule::PATH_AND_PEERS).to_ne_bytes(),
             };
             // SAFETY: as above; `longer` holds the `struct_size` bytes its options declare.
             let read = unsafe {
@@ -1213,6 +1213,10 @@ pub(crate) mod tests {
         unsafe {
             assert_eq!(
                 ruled_on(core::ptr::null(), one, 1 << 7, true).admitted(),
+                Err(ZEXT_ERR_UNSUPPORTED)
+            );
+            assert_eq!(
+                ruled_on(core::ptr::null(), one, LinkRule::HEAR_ALL | 1 << 8, true).admitted(),
                 Err(ZEXT_ERR_UNSUPPORTED)
             );
             assert_eq!(

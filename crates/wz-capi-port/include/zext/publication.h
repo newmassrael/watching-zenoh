@@ -667,7 +667,7 @@ typedef struct zext_publisher_options_t {
   uint32_t reserved_end;        /* zero */
   /* Past the base, since revision @abi-revision(entity-link-rules): */
   zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
-  uint8_t reserved_rule[7]; /* zero */
+  uint8_t reserved_rule[6]; /* zero */
 } zext_publisher_options_t;
 
 /* The writes. Each function is its upstream twin when ext is NULL or states

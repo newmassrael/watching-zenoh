@@ -509,7 +509,7 @@ impl RowLinks {
     #[cfg(feature = "entity-link-rules")]
     pub const fn ruled(links: LinkRestriction, rule: LinkRule, table: u64) -> Self {
         let row = Self::of(links);
-        let mut how = row.how | (rule.bits() & LinkRule::OF_ROW);
+        let mut how = row.how | (rule.0 & LinkRule::OF_ROW);
         if rule.path_and_peers() {
             if row.how & RESTRICTED == 0 {
                 how |= PEERS_OPEN;
@@ -764,8 +764,9 @@ impl From<LinkRestriction> for EntityLinks {
 #[cfg(feature = "entity-link-rules")]
 const UNREGISTERED_PEER: u8 = u8::MAX;
 
-/// How a row reads its set ([`RowLinks::ruled`]): a byte of bits, every bit clear for the
-/// reading without a rule, either name of a face admitting it.
+/// How a row reads its set ([`RowLinks::ruled`]): bits, every one clear for the reading without a
+/// rule, either name of a face admitting it. A program states them in sixteen ([`Self::of_bits`]);
+/// those there are lie in a byte, which is what an entity keeps.
 #[cfg(feature = "entity-link-rules")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct LinkRule(u8);
@@ -775,7 +776,7 @@ pub struct LinkRule(u8);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkRuleError {
     /// A bit no rule names.
-    Unknown(u8),
+    Unknown(u16),
     /// [`LinkRule::REGISTERED_ONLY`] without [`LinkRule::PATH_AND_PEERS`], whose peer condition
     /// it narrows.
     RegisteredOnlyAlone,
@@ -785,6 +786,15 @@ pub enum LinkRuleError {
     EveryLinkNotAlone,
 }
 
+/// The byte an entity keeps of `bits`, every one of which a rule names.
+#[cfg(feature = "entity-link-rules")]
+const fn kept(bits: u16) -> u8 {
+    bits as u8
+}
+
+#[cfg(feature = "entity-link-rules")]
+const _: () = assert!(LinkRule::KNOWN <= u8::MAX as u16, "a rule past the byte");
+
 #[cfg(feature = "entity-link-rules")]
 impl LinkRule {
     /// Either name of a face admits it: the reading without a rule.
@@ -793,22 +803,22 @@ impl LinkRule {
     /// liveliness subscriber, as no rule is: its rows are told a token over several holds, and
     /// which of the other links that say the key meet both conditions at the first of them is an
     /// answer of its own for each row, which nothing keeps.
-    pub const PATH_AND_PEERS: u8 = 1 << 0;
+    pub const PATH_AND_PEERS: u16 = 1 << 0;
     /// Of the peers, those a table names alone (with [`Self::PATH_AND_PEERS`]).
-    pub const REGISTERED_ONLY: u8 = 1 << 1;
+    pub const REGISTERED_ONLY: u16 = 1 << 1;
     /// A subscriber hears every link; its declaration alone goes to its set.
-    pub const HEAR_ALL: u8 = 1 << 2;
+    pub const HEAR_ALL: u16 = 1 << 2;
     /// The entity is on every link, whatever set a table names for it
     /// ([`EntityLinks::with_set`]): stated alone, of an entity that states no set.
-    pub const EVERY_LINK: u8 = 1 << 3;
+    pub const EVERY_LINK: u16 = 1 << 3;
 
     /// The bits a row keeps, which its other marks lie past: [`Self::EVERY_LINK`] is read at the
     /// declaration, whose row is every link's.
-    const OF_ROW: u8 = Self::PATH_AND_PEERS | Self::REGISTERED_ONLY | Self::HEAR_ALL;
-    const KNOWN: u8 = Self::OF_ROW | Self::EVERY_LINK;
+    const OF_ROW: u8 = kept(Self::PATH_AND_PEERS | Self::REGISTERED_ONLY | Self::HEAR_ALL);
+    const KNOWN: u16 = Self::OF_ROW as u16 | Self::EVERY_LINK;
 
     /// The rule of `bits`, for an entity that hears samples where `subscriber`, or why not.
-    pub const fn of_bits(bits: u8, subscriber: bool) -> Result<Self, LinkRuleError> {
+    pub const fn of_bits(bits: u16, subscriber: bool) -> Result<Self, LinkRuleError> {
         if bits & !Self::KNOWN != 0 {
             return Err(LinkRuleError::Unknown(bits & !Self::KNOWN));
         }
@@ -821,33 +831,33 @@ impl LinkRule {
         if bits & Self::EVERY_LINK != 0 && bits != Self::EVERY_LINK {
             return Err(LinkRuleError::EveryLinkNotAlone);
         }
-        Ok(Self(bits))
+        Ok(Self(kept(bits)))
     }
 
     /// The rule's bits.
-    pub const fn bits(self) -> u8 {
-        self.0
+    pub const fn bits(self) -> u16 {
+        self.0 as u16
     }
 
     /// Whether the link and the peer are two conditions ([`Self::PATH_AND_PEERS`]).
     pub const fn path_and_peers(self) -> bool {
-        self.0 & Self::PATH_AND_PEERS != 0
+        self.bits() & Self::PATH_AND_PEERS != 0
     }
 
     /// Whether the peers a table names are the only peers admitted ([`Self::REGISTERED_ONLY`]).
     pub const fn registered_only(self) -> bool {
-        self.0 & Self::REGISTERED_ONLY != 0
+        self.bits() & Self::REGISTERED_ONLY != 0
     }
 
     /// Whether the row hears every link ([`Self::HEAR_ALL`]).
     pub const fn hears_all(self) -> bool {
-        self.0 & Self::HEAR_ALL != 0
+        self.bits() & Self::HEAR_ALL != 0
     }
 
     /// Whether the entity is on every link, whatever set a table names for it
     /// ([`Self::EVERY_LINK`]).
     pub const fn every_link(self) -> bool {
-        self.0 & Self::EVERY_LINK != 0
+        self.bits() & Self::EVERY_LINK != 0
     }
 }
 
@@ -1229,7 +1239,7 @@ mod tests {
     const TABLE: u64 = (1 << 10) | (1 << 11);
 
     #[cfg(feature = "entity-link-rules")]
-    fn rule(bits: u8) -> LinkRule {
+    fn rule(bits: u16) -> LinkRule {
         LinkRule::of_bits(bits, true).expect("a rule")
     }
 
@@ -1362,6 +1372,11 @@ mod tests {
         assert_eq!(
             LinkRule::of_bits(1 << 4, true),
             Err(LinkRuleError::Unknown(1 << 4))
+        );
+        assert_eq!(
+            LinkRule::of_bits(LinkRule::PATH_AND_PEERS | 1 << 8, true),
+            Err(LinkRuleError::Unknown(1 << 8)),
+            "a bit past the byte an entity keeps is refused, not cut"
         );
         assert_eq!(
             LinkRule::of_bits(LinkRule::EVERY_LINK, false).map(LinkRule::every_link),
