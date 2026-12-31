@@ -23,6 +23,9 @@ struct Late {
     note: Text,
 }
 
+/// The call that begins an instance, which the tables of these tests do not have.
+type BeginFn = unsafe extern "C" fn(*const HostTable, Text, Sink<Line>, *mut Instance) -> c_int;
+
 const MAJOR: u32 = 3;
 const MINOR: u32 = 2;
 const FIRST: u32 = size_of::<Early>() as u32;
@@ -33,6 +36,18 @@ unsafe impl Table for Early {
     const MAJOR: u32 = MAJOR;
     const MINOR: u32 = MINOR;
     const FIRST_SIZE: u32 = FIRST;
+
+    fn begin(&self) -> Option<BeginFn> {
+        None
+    }
+
+    fn end(&self) -> Option<unsafe extern "C" fn(instance: Instance)> {
+        None
+    }
+
+    fn missing(&self) -> Option<&'static str> {
+        self.call.is_none().then_some("call")
+    }
 }
 
 // SAFETY: as `Early`'s.
@@ -40,23 +55,23 @@ unsafe impl Table for Late {
     const MAJOR: u32 = MAJOR;
     const MINOR: u32 = MINOR;
     const FIRST_SIZE: u32 = FIRST;
+
+    fn begin(&self) -> Option<BeginFn> {
+        None
+    }
+
+    fn end(&self) -> Option<unsafe extern "C" fn(instance: Instance)> {
+        None
+    }
+
+    fn missing(&self) -> Option<&'static str> {
+        self.call.is_none().then_some("call")
+    }
 }
 
-// The first shape is the later one's beginning, and the places both sides count on.
+// The first shape is the later one's beginning.
 const _: () = {
     assert!(offset_of!(Late, more) == size_of::<Early>());
-    assert!(offset_of!(Entry<Early>, abi_major) == 0);
-    assert!(offset_of!(Entry<Early>, abi_minor) == 4);
-    assert!(offset_of!(Entry<Early>, table_size) == 8);
-    assert!(offset_of!(Entry<Early>, table_align) == 12);
-    assert!(offset_of!(Entry<Early>, table) == 16);
-    assert!(offset_of!(Text, ptr) == 0);
-    assert!(offset_of!(Text, len) == size_of::<usize>());
-    assert!(offset_of!(Sink, ctx) == 0);
-    assert!(offset_of!(Sink, say) == size_of::<usize>());
-    assert!(offset_of!(HostTable, size) == 0);
-    assert!(offset_of!(HostTable, ctx) == size_of::<usize>());
-    assert!(offset_of!(HostTable, log) == 2 * size_of::<usize>());
 };
 
 unsafe extern "C" fn seven() -> c_int {
@@ -312,17 +327,16 @@ fn a_later_hosts_table_is_read_as_far_as_the_library_knows() {
     assert!(read.log.is_some());
 }
 
-/// A sink's answer reaches the call that says, which stops there.
+/// Two things are said to a sink, and its answer to the second reaches the call that says them.
 ///
 /// Turned red by a `Sink` whose context does not come back as it was given.
 #[test]
 fn a_sink_hands_its_context_back_and_can_ask_for_no_more() {
-    /// Takes two things and asks for no more at the second.
-    unsafe extern "C" fn take_two(ctx: *mut c_void, key: Text, value: Text) -> c_int {
-        // SAFETY: `ctx` is the count below, which outlives the call.
-        let taken = unsafe { &mut *ctx.cast::<usize>() };
-        assert_eq!(words(key), None);
-        assert_eq!(words(value), Some(&b"said"[..]));
+    unsafe extern "C" fn take_two(ctx: *mut c_void, said: *const Line) -> c_int {
+        // SAFETY: `ctx` is the count below, which outlives the call; the line is this call's.
+        let (taken, said) = unsafe { (&mut *ctx.cast::<usize>(), &*said) };
+        assert_eq!(words(said.key), None);
+        assert_eq!(words(said.value), Some(&b"said"[..]));
         *taken += 1;
         if *taken < 2 {
             OK
@@ -335,11 +349,39 @@ fn a_sink_hands_its_context_back_and_can_ask_for_no_more() {
         ctx: ptr::from_mut(&mut taken).cast(),
         say: take_two,
     };
+    let line = Line {
+        size: size_of::<Line>() as u32,
+        key: Text::NONE,
+        value: Text::from_static("said"),
+    };
     for _ in 0..5 {
         // SAFETY: the sink above, on the thread that made it.
-        if unsafe { (sink.say)(sink.ctx, Text::NONE, Text::from_static("said")) } != OK {
+        if unsafe { (sink.say)(sink.ctx, &line) } != OK {
             break;
         }
     }
     assert_eq!(taken, 2);
+}
+
+/// A line of before it had a value, with bytes that are no line's behind it.
+#[repr(C)]
+struct KeyAlone {
+    size: u32,
+    key: Text,
+}
+
+/// Turned red by a record read by its reader's size and not its writer's.
+#[test]
+fn a_record_is_read_as_far_as_its_writer_says() {
+    let written = Fenced {
+        table: KeyAlone {
+            size: size_of::<KeyAlone>() as u32,
+            key: Text::from_static("key"),
+        },
+        past: [usize::MAX; 4],
+    };
+    // SAFETY: the bytes are a `Line`'s as far as `size` says.
+    let read = unsafe { read_sized::<Line>(ptr::from_ref(&written).cast(), written.table.size) };
+    assert_eq!(words(read.key), Some(&b"key"[..]));
+    assert_eq!(words(read.value), None);
 }

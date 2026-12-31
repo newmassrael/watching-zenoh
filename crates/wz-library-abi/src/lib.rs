@@ -39,7 +39,7 @@
 use wz_test_panics as _;
 
 use core::ffi::{c_int, c_void};
-use core::mem::{align_of, size_of, MaybeUninit};
+use core::mem::{align_of, offset_of, size_of, MaybeUninit};
 
 // The gate's rule is the SCE `algorithm` document `sources/algorithms/abi_gate_verdict.scxml`,
 // committed at `out/wz-library-abi/` (`scripts/regen-codegen.sh`). It takes and answers plain
@@ -106,19 +106,28 @@ impl Text {
     }
 }
 
-/// Takes one thing a call has to say: a `key` and a `value`, both lent for this call. Any answer but
-/// [`OK`] asks the caller to say no more.
-pub type SayFn = unsafe extern "C" fn(ctx: *mut c_void, key: Text, value: Text) -> c_int;
-
-/// Where a call says what it has to say, as often as it has something. It is the call's own, and
-/// ends with it.
+/// One thing a call has to say in words. It is a record, read by its size with [`read_sized`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct Sink {
+pub struct Line {
+    /// The size of the record as its writer knows it.
+    pub size: u32,
+    /// What `value` is of, not stated where the call asks for one thing alone.
+    pub key: Text,
+    /// What is said.
+    pub value: Text,
+}
+
+/// Where a call says what it has to say, one `T` at a time and as often as it has one. It is the
+/// call's own, and ends with it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Sink<T> {
     /// Handed back to [`Self::say`] as it is.
     pub ctx: *mut c_void,
-    /// Takes one thing said.
-    pub say: SayFn,
+    /// Takes one record, lent for this call with what it points at. Any answer but [`OK`] asks for no
+    /// more.
+    pub say: unsafe extern "C" fn(ctx: *mut c_void, said: *const T) -> c_int,
 }
 
 /// What a library keeps for one thing the host had it begin. The host hands it back and never looks
@@ -161,7 +170,8 @@ pub struct HostTable {
     pub log: Option<LogFn>,
 }
 
-/// The size of the call table `T` and the least one of its major, with the numbers of its ABI.
+/// What a host asks of a kind of library's table: the numbers of its ABI, the least size of its major,
+/// and which of its calls begin and end an instance.
 ///
 /// # Safety
 /// The type is `repr(C)`, every field of it is one that all-zero bytes are a value of (an `Option` of
@@ -174,6 +184,27 @@ pub unsafe trait Table {
     const MINOR: u32;
     /// The size of the major's first shape, which every table of it has at least.
     const FIRST_SIZE: u32;
+
+    /// The call that begins an instance with `config`, not stated where the operator gave none, and
+    /// writes it to `out`. Any answer but [`OK`] refuses, with the reason said to `why`; there is
+    /// then no instance, and nothing to end.
+    fn begin(
+        &self,
+    ) -> Option<
+        unsafe extern "C" fn(
+            host: *const HostTable,
+            config: Text,
+            why: Sink<Line>,
+            out: *mut Instance,
+        ) -> c_int,
+    >;
+
+    /// The call that ends an instance, once for each that began. No call of it runs or follows.
+    fn end(&self) -> Option<unsafe extern "C" fn(instance: Instance)>;
+
+    /// The name of a field this host cannot do without and the library leaves none, if there is one.
+    /// Where it answers `None`, [`Self::begin`] and [`Self::end`] answer a call.
+    fn missing(&self) -> Option<&'static str>;
 }
 
 /// What a library's entry symbol answers. The places of its five fields hold for every major.
@@ -321,6 +352,32 @@ pub unsafe fn read_sized<T>(from: *const T, size: u32) -> T {
         read.assume_init()
     }
 }
+
+/// The width of a pointer, of which the values that cross are made.
+const WORD: usize = size_of::<usize>();
+
+// The places both sides count on, whichever compiler built them.
+const _: () = {
+    assert!(offset_of!(Entry<HostTable>, abi_major) == 0);
+    assert!(offset_of!(Entry<HostTable>, abi_minor) == 4);
+    assert!(offset_of!(Entry<HostTable>, table_size) == 8);
+    assert!(offset_of!(Entry<HostTable>, table_align) == 12);
+    assert!(offset_of!(Entry<HostTable>, table) == 16);
+    assert!(offset_of!(Text, ptr) == 0);
+    assert!(offset_of!(Text, len) == WORD);
+    assert!(size_of::<Text>() == 2 * WORD);
+    assert!(offset_of!(Sink<Line>, ctx) == 0);
+    assert!(offset_of!(Sink<Line>, say) == WORD);
+    assert!(size_of::<Sink<Line>>() == 2 * WORD);
+    assert!(offset_of!(Line, size) == 0);
+    assert!(offset_of!(Line, key) == WORD);
+    assert!(offset_of!(Line, value) == 3 * WORD);
+    assert!(size_of::<Line>() == 5 * WORD);
+    assert!(offset_of!(HostTable, size) == 0);
+    assert!(offset_of!(HostTable, ctx) == WORD);
+    assert!(offset_of!(HostTable, log) == 2 * WORD);
+    assert!(size_of::<HostTable>() == 3 * WORD);
+};
 
 #[cfg(test)]
 mod tests;
