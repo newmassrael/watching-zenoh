@@ -1,0 +1,9 @@
+summary = '''
+`frames_refused` of a session's counts (`zext_session_counts_t`) counts every frame and fragment received
+of a node of a group that is no member: before the first JOIN heard of it, and after its Close, too. It
+counted those of a node its table had no room for, or that it let go of as its lease ran out, and of the
+others only while nothing told them from those.
+'''
+change = "meaning"
+reason = '''values that arrived before the JOIN of their sender were neither handed nor counted, so a program could not tell that it went unheard; every value received is now handed or counted. That is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-30"

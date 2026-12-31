@@ -1300,15 +1300,15 @@ typedef struct zext_session_counts_t {
                              more than 65,536 further on, which nothing tells
                              from those of one that began again */
   uint64_t frames_refused; /* the frames, and the fragments, received of a
-                              group's nodes the session turned away, its table
-                              of members full, or let go of as their lease ran
-                              out, until they are members. The frames of a node
-                              whose first JOIN has not come are none, but for
-                              two times when nothing tells them from the ones
-                              above, and they are counted too: while the table
-                              turns nodes away for want of room, and while a
-                              member let go of is away whose place in the table
-                              another node took */
+                              group's nodes while they are no members of it, whose
+                              samples, queries and replies are not read: before
+                              the first JOIN of the node is heard, as where this
+                              session joined later or that JOIN was lost; while
+                              the session's table of members has no room for the
+                              node; and from when the session let go of it, its
+                              lease run out or its Close heard, until its next
+                              JOIN. What such a frame declares may be kept, and
+                              is read then as the JOIN comes */
 
   /* Of a history: what the caches of the session's advanced publishers, those
      undeclared since too, no longer have or never had for a subscriber that asks

@@ -2028,6 +2028,16 @@ impl GroupRow {
         }
     }
 
+    /// The id of the ask for the keys the members number made ahead of the ask `id`
+    /// (`GroupFace::ask_every_token`): the one before the two for their tokens.
+    #[cfg(feature = "liveliness")]
+    fn keys_ask(
+        &self,
+        id: wz_session_core::wire_id::InterestId,
+    ) -> wz_session_core::wire_id::InterestId {
+        self.tokens_ask(self.tokens_ask(self.tokens_ask(id)))
+    }
+
     /// Renew the row's cells for a join that begins.
     ///
     /// # Safety
@@ -3084,7 +3094,7 @@ impl<
             return GroupAsked::Denied;
         }
         let ask = |message: &OutboundMessage<'_>| push.push(message, room);
-        push.ask_tokens_on((u64::from(id), keyexpr), None, &ask)
+        push.ask_tokens_on((u64::from(id), keyexpr), Beside::default(), &ask)
             .map_or(GroupAsked::Unwritten, GroupAsked::of)
     }
 
@@ -3536,17 +3546,23 @@ impl<
         }
     }
 
-    /// Whether the next ask of what the members declared ([`Self::ask_returned`]) is for their keyexprs
-    /// too: where they declare them, and where a member's numbers go unread until it said the keys it
-    /// numbers (`MulticastDispatcher::asks_keyexprs`). Under the session's lock.
-    pub(super) fn asks_for_keyexprs(&self) -> bool {
-        self.declarations().declares_keyexprs()
-            || self.table().is_some_and(MemberTable::asks_keyexprs)
+    /// Whether the numbers of a member go unread until it said each key it numbers, so that the next ask
+    /// of what the members declared ([`Self::ask_returned`]) is for their keyexprs whether or not they
+    /// declare them (`MulticastDispatcher::asks_keyexprs`). Under the session's lock.
+    pub(super) fn asks_keyexprs(&self) -> bool {
+        self.table().is_some_and(MemberTable::asks_keyexprs)
+    }
+
+    /// Whether an ask for those is to go ahead of it (`MulticastDispatcher::asks_keys_ahead`), with one
+    /// for the members' tokens whatever this session hears of them. Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn asks_keys_ahead(&self) -> bool {
+        self.table().is_some_and(MemberTable::asks_keys_ahead)
     }
 
     /// Ask the group by `interest_id` for all its members declared and hold but tokens, as what one of
     /// them declared is owed (`MulticastDispatcher::asks_returned`) and as this session joins: every
-    /// kind a loss takes back, and the `keyexprs` ([`Self::asks_for_keyexprs`]), which they answer ahead
+    /// kind a loss takes back, and the `keyexprs`, which they answer ahead
     /// of what is named by them. One
     /// Interest, so one datagram. Not the declarations to come, which a member says unasked: one that
     /// held the ask for them would say its own once more to a session that may be gone, and that no
@@ -3563,22 +3579,30 @@ impl<
         interest_id: wz_session_core::wire_id::InterestId,
         keyexprs: bool,
     ) -> bool {
+        !self.refuses_rest(push)
+            && push.asks(&GroupAsk::Entities {
+                id: u64::from(interest_id),
+                keyexprs,
+            })
+    }
+
+    /// Whether the session's egress rules refuse it that ask.
+    fn refuses_rest(&self, push: &GroupTx<K, C>) -> bool {
         #[cfg(feature = "access-acl-multicast")]
-        if told_refused(
-            push,
-            JudgedKind::Interest {
+        let refuses = {
+            let kind = JudgedKind::Interest {
                 current: true,
                 future: false,
                 tokens: false,
-            },
-            None,
-        ) {
-            return false;
-        }
-        push.asks(&GroupAsk::Entities {
-            id: u64::from(interest_id),
-            keyexprs,
-        })
+            };
+            told_refused(push, kind, None)
+        };
+        #[cfg(not(feature = "access-acl-multicast"))]
+        let refuses = {
+            let _ = push;
+            false
+        };
+        refuses
     }
 
     /// Ask the group for the tokens its members hold on every key a wildcard stands for, and beside it
@@ -3587,18 +3611,27 @@ impl<
     /// order it is asked, so where it ends its answer to that with none to the one beside this, it reads
     /// no such ask, or lost it. `None` where it was not asked: the session's egress rules refuse it, the
     /// lists leave no number to ask by, or the group had no room for it; else whether it was asked for
-    /// the tokens said again too, which rules of their own judge. Under the row's send place and the
-    /// session's lock.
+    /// the tokens said again too, which rules of their own judge. Not for those where `again` is not set.
+    /// With `keys` it asks for each key the members number, by the id ahead of the two
+    /// ([`GroupTx::keys_ask`]), and not at all where the rules refuse that. Under the row's send place and
+    /// the session's lock.
     #[cfg(feature = "liveliness")]
     pub(super) fn ask_every_token(
         &self,
         push: &GroupTx<K, C>,
         ask_id: wz_session_core::wire_id::InterestId,
+        (again, keys): (bool, bool),
     ) -> Option<bool> {
+        if keys && self.refuses_rest(push) {
+            return None;
+        }
         let again_id = push.tokens_ask(ask_id);
-        let says_again = self.may_ask_again(push);
-        let again = says_again.then_some(u64::from(again_id));
-        self.ask_tokens_held(push, (push.tokens_ask(again_id), EVERY_KEY), again)
+        let says_again = again && self.may_ask_again(push);
+        let beside = Beside {
+            again: says_again.then_some(u64::from(again_id)),
+            keys: keys.then(|| u64::from(push.keys_ask(ask_id))),
+        };
+        self.ask_tokens_held(push, (push.tokens_ask(again_id), EVERY_KEY), beside)
             .then_some(says_again)
     }
 
@@ -3637,14 +3670,14 @@ impl<
     }
 
     /// Ask the group, by the Interest and on the key `ask` names, for the tokens its members hold there,
-    /// and by the id `again` for each to say its own again ([`Self::ask_every_token`]), offered at once.
+    /// with what is asked for `beside` them ([`Self::ask_every_token`]), offered at once.
     /// Whether it was asked. Under the row's send place and the session's lock.
     #[cfg(feature = "liveliness")]
     pub(super) fn ask_tokens_held(
         &self,
         push: &GroupTx<K, C>,
         ask: (wz_session_core::wire_id::InterestId, &str),
-        again: Option<u64>,
+        beside: Beside,
     ) -> bool {
         let (id, key) = ask;
         #[cfg(feature = "access-acl-multicast")]
@@ -3660,7 +3693,7 @@ impl<
             return false;
         }
         let send = |message: &OutboundMessage<'_>| push.push(message, RoomAsk::Tries);
-        push.ask_tokens_on((u64::from(id), key), again, &send)
+        push.ask_tokens_on((u64::from(id), key), beside, &send)
             .is_some_and(found_room)
     }
 
@@ -3688,13 +3721,14 @@ impl<
     }
 
     /// The ask `interest_id` ([`Self::ask_returned`]) left, behind one for the members' `tokens`
-    /// ([`Self::ask_every_token`]) or not, and with that, one for them said again (`again`) or not. It
-    /// was for their `keyexprs` too, or not.
+    /// ([`Self::ask_every_token`]) or not, and with that, one for them said again (`again`) or not. Where a
+    /// member's numbers went unread, `keys` says of the ask for the keys they number, whether it was made
+    /// ahead of this one or is this one.
     pub(super) fn note_asked(
         &self,
         interest_id: wz_session_core::wire_id::InterestId,
         (tokens, again): (bool, bool),
-        keyexprs: bool,
+        keys: Option<bool>,
     ) {
         self.cells().asked_returned.at(self.held()).set(interest_id);
         if let Some(table) = self.table() {
@@ -3702,8 +3736,8 @@ impl<
             if again {
                 table.note_tokens_asked();
             }
-            if keyexprs {
-                table.note_keyexprs_asked();
+            if let Some(ahead) = keys {
+                table.note_keyexprs_asked(ahead);
             }
         }
     }
@@ -3722,13 +3756,15 @@ impl<
     }
 
     /// The id of the `nth` ask of the group for what its members declared: one that says whose it is
-    /// where they may take it as theirs (`multicast_dispatch::group_ask_id`).
+    /// (`multicast_dispatch::group_ask_id`) where they may take it as theirs, and where it is for the
+    /// `keys` they number, as the end of an answer to another node's ask shows nothing of those.
     pub(super) fn ask_id(
         &self,
         push: &GroupTx<K, C>,
         nth: wz_session_core::wire_id::InterestId,
+        keys: bool,
     ) -> wz_session_core::wire_id::InterestId {
-        if self.asks_for_all() {
+        if keys || self.asks_for_all() {
             wz_session_core::multicast_dispatch::group_ask_id(&push.row.params().zid, nth)
         } else {
             nth
@@ -3752,7 +3788,7 @@ impl<
     }
 
     /// Take the ask `id` another member made its group, behind one for the members' `tokens` or not, and
-    /// one for them said again (`again`) or not, itself for their `keyexprs` or not, for this session's own. Whether
+    /// one for them said again (`again`) or not, for this session's own. Whether
     /// it was taken (`MulticastDispatcher::takes_anothers`): not where this session, which `hears`
     /// tokens or none, would ask for more. Under the row's send place and the session's lock.
     #[cfg(feature = "interest-answer")]
@@ -3760,7 +3796,7 @@ impl<
         &self,
         push: &GroupTx<K, C>,
         id: wz_session_core::wire_id::InterestId,
-        (tokens, again, keyexprs): (bool, bool, bool),
+        (tokens, again): (bool, bool),
         hears: bool,
     ) -> bool {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&push.actions.clock);
@@ -3772,7 +3808,7 @@ impl<
         if !table.is_some_and(|table| table.takes_anothers(now_ms, tokens)) {
             return false;
         }
-        self.note_asked(id, (tokens, again && hears), keyexprs);
+        self.note_asked(id, (tokens, again && hears), None);
         true
     }
 }
@@ -4034,8 +4070,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Ask the group, by the Interest and on the key `ask` names, for the tokens its members hold there
-    /// (`wz_session_core::group_ask::TokenAsk`), and by the id `again` for each to say its own again
-    /// where one is named: what `send`, handed the ask as one message, made of it. A key one datagram
+    /// (`wz_session_core::group_ask::TokenAsk`), and for what is asked `beside` them: what `send`, handed the ask as one message, made of it. A key one datagram
     /// of the group does not hold beside the ask is asked for by a wider one
     /// (`wz_session_core::group_ask::widened`), as the group is asked in no other form; the asker takes
     /// of the answers what its own key meets. `None` where none is made: the lists leave no number to
@@ -4044,7 +4079,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn ask_tokens_on(
         &self,
         ask: (u64, &str),
-        again: Option<u64>,
+        beside: Beside,
         send: &dyn Fn(&OutboundMessage<'_>) -> PushOutcome,
     ) -> Option<PushOutcome> {
         let (id, key) = ask;
@@ -4061,7 +4096,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             id,
             key: wide.as_deref().unwrap_or(key),
             number,
-            again,
+            again: beside.again,
+            keys: beside.keys,
             form: self.declare_form(),
             #[cfg(feature = "routing-namespace")]
             namespace: (self.actions.egress_namespace()).map(|namespace| namespace.as_str()),
@@ -4106,6 +4142,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         id: wz_session_core::wire_id::InterestId,
     ) -> wz_session_core::wire_id::InterestId {
         self.row.tokens_ask(id)
+    }
+
+    /// The id of the ask for the keys the members number made ahead of the ask `id` and of the two for
+    /// their tokens before it ([`GroupRow::keys_ask`]).
+    #[cfg(feature = "liveliness")]
+    pub(super) fn keys_ask(
+        &self,
+        id: wz_session_core::wire_id::InterestId,
+    ) -> wz_session_core::wire_id::InterestId {
+        self.row.keys_ask(id)
     }
 
     /// `say`, which sends the group several messages it hears as one, each asking for room once: they
@@ -6857,8 +6903,21 @@ impl<
         let last = self.cells().asked_returned.at(held).get();
         if u64::from(last) != id {
             #[cfg(feature = "liveliness")]
-            if u64::from(self.slot.row().tokens_ask(last)) == id {
-                table.note_tokens_told(row);
+            {
+                let of_row = self.slot.row();
+                let again = of_row.tokens_ask(last);
+                if u64::from(again) == id {
+                    table.note_tokens_told(row);
+                }
+                // Each node ends one of the two that ask for its keys, or both.
+                #[cfg(feature = "group-key-form")]
+                if table.asked_keys_ahead()
+                    && [of_row.tokens_ask(again), of_row.keys_ask(last)]
+                        .iter()
+                        .any(|ask| u64::from(*ask) == id)
+                {
+                    table.note_keys_told(row);
+                }
             }
             return false;
         }
@@ -8477,6 +8536,17 @@ impl GroupAsked {
     }
 }
 
+/// What a group is asked for beside the tokens its members hold on a key, each by the id it names
+/// (`wz_session_core::group_ask::TokenAsk`).
+#[cfg(feature = "liveliness")]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Beside {
+    /// For each to say its own tokens again.
+    pub(super) again: Option<u64>,
+    /// For each key they number.
+    pub(super) keys: Option<u64>,
+}
+
 /// The key an ask for every token of a group names: a token on a key with a chunk that begins with `@`
 /// is no answer to it, and is asked for apart.
 #[cfg(feature = "liveliness")]
@@ -8723,7 +8793,8 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
             ) {
                 return true;
             }
-            let sent = (push.ask_tokens_on((u64::from(id), key), None, send)).map(found_room);
+            let sent =
+                (push.ask_tokens_on((u64::from(id), key), Beside::default(), send)).map(found_room);
             // One that found no room is told again, and is none till then.
             if sent == Some(true) {
                 push.note_history_asked();

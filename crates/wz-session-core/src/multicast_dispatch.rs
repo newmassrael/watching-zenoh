@@ -1119,13 +1119,6 @@ impl NodeDebt {
         }
     }
 
-    /// Whether the end of an answer to the last ask that comes now ends what the ask was for: it was made
-    /// for what the node owes, and nothing of the node was lost since.
-    #[cfg(feature = "group-key-form")]
-    fn ends_ask(&self) -> bool {
-        self.at() == Self::OWED && !self.is(Self::NOW)
-    }
-
     /// Whether it ended it.
     fn told_tokens(&self) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
@@ -1771,18 +1764,6 @@ impl NextAsk {
         self.word.store(held | bits, Ordering::Relaxed);
     }
 
-    /// Something of the member `list` is of was lost on its reliable channel. Where it is still to show
-    /// whether it holds the session's list, no answer to the last ask shows it: one may have begun with
-    /// what was lost. That of any other member shows its own by the next, which the loss brings.
-    #[cfg(feature = "group-key-form")]
-    fn misses(&self, list: &PeerList) {
-        list.missed();
-        if list.awaits() {
-            let asked = self.asked.load(Ordering::Relaxed);
-            self.asked.store(asked & !ASK_KEYEXPRS, Ordering::Relaxed);
-        }
-    }
-
     /// The JOIN heard last was `what` of [`Self::LAST`], 0 of none.
     fn hears(&self, what: u8) {
         let held = self.word.load(Ordering::Relaxed) & !Self::LAST;
@@ -2068,13 +2049,16 @@ const ASK_TOKENS: u8 = 1 << 2;
 /// [`ASK_OPENING`].
 #[cfg(feature = "liveliness-subscriber")]
 const ASK_HISTORIES: u32 = 3;
-/// Beside all of them: the last ask was for the keys the members number too, and nothing was lost
-/// since of one that is still to show whether it holds the session's list.
+/// Beside all of them: the last ask was for the keys the members number too.
 const ASK_KEYEXPRS: u8 = 1 << 6;
+/// Beside all of them: one made ahead of it was for those (`crate::group_ask::TokenAsk::keys`).
+const ASK_KEYS_AHEAD: u8 = 1 << 7;
 
 // What lies beside a step leaves the others as they are.
 #[cfg(feature = "liveliness-subscriber")]
-const _: () = assert!((NodeDebt::HISTORIES << ASK_HISTORIES) & (ASK_STEP | ASK_KEYEXPRS) == 0);
+const _: () = assert!(
+    (NodeDebt::HISTORIES << ASK_HISTORIES) & (ASK_STEP | ASK_KEYEXPRS | ASK_KEYS_AHEAD) == 0
+);
 
 /// Why what a node met at its first address declared is owed as it is admitted ([`NodeDebt`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2611,10 +2595,6 @@ pub struct MulticastDispatcher<
     /// dispatcher was built. A peer that is turned away announces itself again each join interval,
     /// so this counts beacons and not peers: it says the table is full, which nothing else does.
     join_refusals: u32,
-    /// Whether a node was turned away for want of room ([`Self::count_refusal`]) and the table has had
-    /// none since a member was admitted ([`Self::turns_away`]).
-    #[cfg(wz_group_counts_loss)]
-    turned_away: bool,
     /// How many JOINs the node's rule refused for what they advertise
     /// ([`crate::multicast_join::judge_join`]) since this dispatcher was built: a member whose
     /// terms are not the node's is heard from no further, and this is what says so. Beacons, as
@@ -3287,8 +3267,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 forgotten: _,
                 besides: _,
                 join_refusals: _,
-                #[cfg(wz_group_counts_loss)]
-                    turned_away: _,
                 incompatible_joins: _,
                 seated: _,
                 #[cfg(feature = "routing-namespace")]
@@ -3337,8 +3315,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).forgotten).write(0);
             addr_of_mut!((*at).besides).write(0);
             addr_of_mut!((*at).join_refusals).write(0);
-            #[cfg(wz_group_counts_loss)]
-            addr_of_mut!((*at).turned_away).write(false);
             addr_of_mut!((*at).incompatible_joins).write(0);
             addr_of_mut!((*at).seated).write(0);
             #[cfg(feature = "routing-namespace")]
@@ -3600,24 +3576,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Count a JOIN turned away for want of room.
     fn count_refusal(&mut self) {
         self.join_refusals = self.join_refusals.saturating_add(1);
-        #[cfg(wz_group_counts_loss)]
-        {
-            self.turned_away = true;
-        }
     }
 
-    /// Whether the table turns nodes away: one's JOIN found no room, and no member was admitted since
-    /// that left room for another. Such a node goes on sending and is told nothing, so a frame from
-    /// an address no member holds is one of its frames.
-    #[cfg(wz_group_counts_loss)]
-    pub(crate) const fn turns_away(&self) -> bool {
-        self.turned_away
-    }
-
-    /// Whether `judged` is of the head of a frame lost to this node because its table turned the
-    /// sender away ([`Self::turns_away`]) or let go of the member that sent it from `src` with no
-    /// Close said ([`Self::depart`]), and not one of a member or of a session that does not run. Any
-    /// address may be that of a member no row remembers any more ([`Self::forgotten`]).
+    /// Whether `judged` is of the head of a frame that came from an address no member holds, and not
+    /// one of a member or of a session that does not run: of a node whose first JOIN is still to come,
+    /// as a member met it in the middle of what it says or its first JOIN was lost, one the table had no
+    /// room for, or one let go of. Nothing tells the sender that it goes unheard.
     ///
     /// `head` says of `numbers` of its channel that none was lost, which the row that remembers the
     /// member keeps until its JOIN is met ([`Self::frames_missed_by`]).
@@ -3639,7 +3603,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if let Some(row) = let_go {
             row.rx.turn_away(head, numbers);
         }
-        let_go.is_some() || self.turns_away() || self.forgotten != 0
+        true
     }
 
     /// §5.21 routing-namespace — install this session's per-participant keyexpr
@@ -4416,7 +4380,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let sent = next_reliable(&baseline, qos_next_sns.as_ref());
                 if peer.rx.gates().lost_before(sent) {
                     #[cfg(feature = "group-key-form")]
-                    self.owes_join.next.misses(&peer.list);
+                    peer.list.missed();
                     peer.standing.has_no(Standing::WHOLE);
                     debt.lost();
                     if peer.leaps(baseline.sn_res, sent) {
@@ -4662,10 +4626,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
                 self.besides = (self.besides).saturating_add(u16::from(stands.is_some()));
-                #[cfg(wz_group_counts_loss)]
-                {
-                    self.turned_away &= !self.has_room();
-                }
                 #[cfg(feature = "group-key-form")]
                 self.naming.moved();
                 if !self.owes_join.answered_by(next, now_ms) {
@@ -4751,8 +4711,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             forgotten: _,
             besides: _,
             join_refusals,
-            #[cfg(wz_group_counts_loss)]
-            turned_away,
             incompatible_joins,
             seated: _,
             #[cfg(feature = "routing-namespace")]
@@ -4791,10 +4749,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         *stood_until_ms = 0;
         *asks_from_ms = 0;
         *join_refusals = 0;
-        #[cfg(wz_group_counts_loss)]
-        {
-            *turned_away = false;
-        }
         *incompatible_joins = 0;
         #[cfg(feature = "routing-namespace")]
         {
@@ -5219,7 +5173,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if self.ask_step() == ASK_OPENING {
             let asked = self.owes_join.next.asked.get_mut();
             let asks = (*asked >> ASK_HISTORIES & NodeDebt::HISTORIES).saturating_add(asks);
-            let beside = *asked & ASK_KEYEXPRS | ASK_OPENING;
+            let beside = *asked & (ASK_KEYEXPRS | ASK_KEYS_AHEAD) | ASK_OPENING;
             *asked = beside | asks.min(NodeDebt::HISTORIES) << ASK_HISTORIES;
         }
         let paused = pause_after(now_ms, &self.config);
@@ -5404,14 +5358,34 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         asks
     }
 
-    /// The last ask ([`Self::note_asked`]) was for the keys the members number too: what one says by the
-    /// end of its answer is all of them.
-    pub fn note_keyexprs_asked(&self) {
+    /// Whether an ask for those keys is to go ahead of it in the form that every node ends an answer to
+    /// (`crate::group_ask::TokenAsk::keys`): something was dropped that a member said by such a number. It
+    /// asks for the members' tokens too, which a member that named nothing so is not to bring on.
+    pub fn asks_keys_ahead(&self) -> bool {
+        #[cfg(wz_hears_lists)]
+        let asks = self.key_list.is_some()
+            && (self.peers.iter()).any(|peer| peer.stands() && peer.list.owes_dropped());
+        #[cfg(not(wz_hears_lists))]
+        let asks = false;
+        asks
+    }
+
+    /// The last ask ([`Self::note_asked`]), of this session's own, was for the keys the members number
+    /// too, or one ahead of it was (`ahead`): what one says by the end of its answer is all of them.
+    pub fn note_keyexprs_asked(&self, ahead: bool) {
+        #[cfg(feature = "group-key-form")]
+        for peer in self.peers.iter() {
+            peer.list.asked();
+        }
+        let asks = if ahead { ASK_KEYS_AHEAD } else { ASK_KEYEXPRS };
         let asked = &self.owes_join.next.asked;
-        asked.store(
-            asked.load(Ordering::Relaxed) | ASK_KEYEXPRS,
-            Ordering::Relaxed,
-        );
+        asked.store(asked.load(Ordering::Relaxed) | asks, Ordering::Relaxed);
+    }
+
+    /// Whether the keys the members number were asked for ahead of the last ask.
+    #[cfg(feature = "group-key-form")]
+    pub fn asked_keys_ahead(&self) -> bool {
+        self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_KEYS_AHEAD != 0
     }
 
     /// The member at row `row` ended its answer to that one.
@@ -5472,45 +5446,34 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// what it said by a number of the session's list was dropped until then, it is owed again.
     pub fn note_answered(&self, row: usize) -> bool {
         #[cfg(feature = "group-key-form")]
-        if self.told_keys(row) && self.list_told(row) {
-            return false;
+        if self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_KEYEXPRS != 0 {
+            let dropped = (self.standing_at(row)).is_some_and(|slot| slot.list.owes_dropped());
+            if self.note_keys_told(row) && dropped {
+                if let Some(debt) = self.debt_at(row) {
+                    debt.unheard();
+                }
+                return false;
+            }
         }
         self.answered(row, || self.lost_tokens(row))
     }
 
-    /// Whether the member at row `row` ends by its answer to the last ask what it says of the keys it
-    /// numbers.
+    /// The member at row `row` ended its answer to an ask of this session's for the keys the members
+    /// number, and so said each it numbers, at each address its node stands at. Whether its numbers are
+    /// read from here on where they were not.
     #[cfg(feature = "group-key-form")]
-    fn told_keys(&self, row: usize) -> bool {
-        self.key_list.is_some()
-            && self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_KEYEXPRS != 0
-            && self.debt_at(row).is_some_and(NodeDebt::ends_ask)
-    }
-
-    /// The member at row `row` said every key it numbers, at each address its node stands at. Whether
-    /// something it said meanwhile was dropped, so that what it declares is owed still.
-    #[cfg(feature = "group-key-form")]
-    fn list_told(&self, row: usize) -> bool {
-        let Some(slot) = self.standing_at(row) else {
+    pub fn note_keys_told(&self, row: usize) -> bool {
+        let Some(slot) = self.standing_at(row).filter(|slot| slot.list.is_doubted()) else {
             return false;
         };
-        let debt = self.debt_of(slot);
-        let mut owes = slot.list.owes_dropped();
         slot.list.heard_whole();
+        let told = !slot.list.is_doubted();
         // The keys are the node's, wherever it answers: one that numbers none itself does at no address.
-        let read = slot.list.is_read(true);
-        if let Some(zid) = slot.rx.zid().filter(|_| debt.many && read) {
+        if let Some(zid) = slot.rx.zid().filter(|_| told && self.debt_of(slot).many) {
             let others = self.addresses_of(zid).filter_map(|at| self.peers.get(at));
-            for peer in others.filter(|peer| peer.list.is_doubted()) {
-                owes |= peer.list.owes_dropped();
-                peer.list.heard_whole();
-            }
+            others.for_each(|peer| peer.list.heard_whole());
         }
-        self.naming.moved();
-        if owes {
-            debt.unheard();
-        }
-        owes
+        told
     }
 
     fn lost_tokens(&self, row: usize) -> bool {
@@ -5522,21 +5485,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// so what it left out may stand yet: where `left`, whether it left out any of what was asked for
     /// that the member is held to declare, it ends nothing, and this session asks next by itself.
     pub fn note_anothers_answered(&self, row: usize, left: impl FnOnce() -> bool) -> bool {
-        #[cfg(feature = "group-key-form")]
-        let told = self.told_keys(row);
-        let whole = self.answered(row, || {
+        self.answered(row, || {
             let left = self.lost_tokens(row) || left();
             if left {
                 (self.owes_join.next).has(NextAsk::WANTED | NextAsk::OWN, true);
             }
             left
-        });
-        // No member was doubted as the ask was taken ([`Self::takes_anothers`]), so none owes by it.
-        #[cfg(feature = "group-key-form")]
-        if whole && told {
-            let _ = self.list_told(row);
-        }
-        whole
+        })
     }
 
     fn answered(&self, row: usize, left: impl FnOnce() -> bool) -> bool {
@@ -5577,32 +5532,37 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     // answers stood as well.
     #[cold]
     pub fn note_unread(&self, row: usize) {
-        // One whose numbers go unread by a loss is asked for its keys already, and for this once it said
-        // them ([`Self::note_answered`]).
+        // One whose numbers go unread is asked for its keys ([`Self::note_dropped`]), and says this behind
+        // them.
         #[cfg(wz_hears_lists)]
-        if self.asks_keyexprs()
-            && self
-                .standing_at(row)
-                .is_some_and(|slot| slot.list.is_doubted())
-        {
-            return;
-        }
-        if let Some(peer) = self.standing_at(row) {
+        let doubted = |peer: &PeerSlot<W>| self.key_list.is_some() && peer.list.is_doubted();
+        #[cfg(not(wz_hears_lists))]
+        let doubted = |_: &PeerSlot<W>| false;
+        if let Some(peer) = self.standing_at(row).filter(|peer| !doubted(peer)) {
             peer.standing.has_no(Standing::WHOLE);
             self.debt_of(peer).unheard();
         }
     }
 
-    /// What the member at row `row` said by the number of a key it is not known to have said was dropped:
-    /// the log is told, once in the member's life, of one that says no list, as nothing it is sent tells
-    /// its deployment why it goes unheard.
+    /// What the member at row `row` said by the number of a key it is not known to have said was dropped.
+    /// One whose numbers go unread for want of what shows whose they are is asked for its keys now, where
+    /// it owes no answer already. The log is told, once in the member's life, of one that says no list, as
+    /// nothing it is sent tells its deployment why it goes unheard.
     #[cfg(feature = "group-key-form")]
     #[cold]
     pub fn note_dropped(&self, row: usize) {
-        let first = self
-            .standing_at(row)
-            .filter(|slot| slot.list.drops_number());
-        if let Some((slot, src)) = first.and_then(|slot| Some((slot, slot.src?))) {
+        let Some(slot) = self.standing_at(row) else {
+            return;
+        };
+        let first = slot.list.drops_number();
+        let debt = self.debt_of(slot);
+        if self.key_list.is_some() && slot.list.is_doubted() && !debt.owed() {
+            debt.unheard();
+            debt.join();
+            self.begins(debt, NodeDebt::BEATS, false);
+            self.wants_ask();
+        }
+        if let Some(src) = slot.src.filter(|_| first) {
             crate::diag_warn!(
                 "group member {src}: node {} sends by a number it names a key by in this node's list \
                  or in its own, and nothing it said shows which: what it sends so is dropped and \
@@ -5798,7 +5758,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.debt_of(slot).lost();
             slot.standing.has_no(Standing::WHOLE);
             #[cfg(feature = "group-key-form")]
-            self.owes_join.next.misses(&slot.list);
+            slot.list.missed();
         }
         HeadIngest::Judged {
             peer_idx,
@@ -7035,7 +6995,7 @@ mod tests {
             assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
             let row = d.peer_index_by_src(SRC_A).expect("A's row");
             let marked = |d: &MulticastDispatcher<2>| {
-                let sender = d.member_sender(row).expect("members kept apart");
+                let sender = d.member_sender(row, true).expect("members kept apart");
                 assert_eq!(sender_tag(sender), d.sender_at(row), "the row's own tag");
                 sender & HOLDS_NO_LIST != 0
             };
@@ -7071,12 +7031,14 @@ mod tests {
         }
     }
 
-    /// A member whose first message was lost is read by the session's list again once it answered an ask
-    /// for the keys it numbers with none, and not by one that says a number of its own. What it said by a
-    /// number meanwhile is owed still. The CONTROLs are an ask for no keys, one whose answer something was
-    /// lost of, and another member's, which is not taken. Turned red by any of them that settles the
-    /// member (`NextAsk::misses`, `MulticastDispatcher::takes_anothers`), or by an answer taken for the
-    /// whole that names what was dropped (`MulticastDispatcher::list_told`).
+    /// A member whose first message was lost is read by the session's list again once it ended an answer to
+    /// this session's own ask for the keys it numbers, whichever of the asks that are for them it ends,
+    /// and not by one that says a number of its own. What it said by a number meanwhile is owed still, by
+    /// the ask it answered so or by the one behind that. The CONTROLs are an ask for no keys, one whose
+    /// answer something was lost of, one made before the member was met, and another member's, which is not
+    /// taken. Turned red by any of them that settles the member (`PeerList::heard_whole`,
+    /// `MulticastDispatcher::takes_anothers`), or by an answer taken for the whole that names what was
+    /// dropped (`MulticastDispatcher::note_answered`).
     #[cfg(wz_hears_lists)]
     #[test]
     fn a_member_doubted_by_a_loss_is_settled_by_an_answer_with_its_keys() {
@@ -7088,11 +7050,12 @@ mod tests {
             names: false,
             vouched: false,
         };
-        let reads = |d: &MulticastDispatcher<2>| {
-            d.member_sender(0).expect("members kept apart") & HOLDS_NO_LIST == 0
+        let reads_at = |d: &MulticastDispatcher<2>, row| {
+            d.member_sender(row, true).expect("members kept apart") & HOLDS_NO_LIST == 0
         };
-        let loses = |d: &MulticastDispatcher<2>, sn| {
-            let heard = d.admit_member_head(SRC_A, frame_head(true, sn), 1);
+        let reads = |d: &MulticastDispatcher<2>| reads_at(d, 0);
+        let loses = |d: &MulticastDispatcher<2>, src, sn| {
+            let heard = d.admit_member_head(src, frame_head(true, sn), 1);
             assert!(matches!(heard.verdict(), Some(RxAdmit::Gap { .. })));
         };
         let doubted = || {
@@ -7101,7 +7064,7 @@ mod tests {
             assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
             d.hear_list(SRC_A, None);
             assert!(reads(&d) && !d.asks_keyexprs(), "CONTROL: nothing lost");
-            loses(&d, 1);
+            loses(&d, SRC_A, 1);
             assert!(!reads(&d) && d.asks_keyexprs());
             d
         };
@@ -7114,28 +7077,60 @@ mod tests {
 
         let d = doubted();
         d.note_asked(false);
-        d.note_keyexprs_asked();
-        loses(&d, 3);
+        d.note_keyexprs_asked(false);
+        loses(&d, SRC_A, 3);
         assert!(!d.note_answered(0));
         assert!(!reads(&d), "its answer may have begun with a key");
         d.note_asked(false);
-        d.note_keyexprs_asked();
+        d.note_keyexprs_asked(false);
         assert!(d.note_answered(0));
         assert!(reads(&d) && !d.asks_keyexprs());
 
         let d = doubted();
+        assert!(!d.asks_keys_ahead(), "nothing it named is owed");
         d.note_dropped(0);
         d.note_unread(0);
+        assert!(d.asks_returned() && d.asks_keys_ahead());
         d.note_asked(false);
-        d.note_keyexprs_asked();
+        d.note_keyexprs_asked(false);
+        d.note_dropped(0);
+        assert!(!d.asks_returned(), "it is asked already");
         assert!(!d.note_answered(0), "what it said by number was dropped");
         assert!(reads(&d), "and is read from here on");
         d.note_asked(false);
         assert!(d.note_answered(0));
 
         let d = doubted();
+        d.note_dropped(0);
         d.note_asked(false);
-        d.note_keyexprs_asked();
+        d.note_keyexprs_asked(true);
+        assert!(d.asked_keys_ahead() && !reads(&d));
+        assert!(d.note_keys_told(0) && reads(&d), "by the ask ahead");
+        assert!(!d.note_keys_told(0), "once");
+        assert!(d.note_answered(0), "the ask behind it says the rest");
+
+        let d = doubted();
+        d.note_asked(false);
+        d.note_keyexprs_asked(true);
+        assert!(d.note_answered(0));
+        assert!(!reads(&d), "the ask behind it names no key");
+
+        let mut d = doubted();
+        d.note_asked(false);
+        d.note_keyexprs_asked(true);
+        let met = d.ingest_join(ZID_B, SRC_B, sn0(), 0);
+        assert_eq!(met, JoinOutcome::Admitted);
+        d.hear_list(SRC_B, None);
+        loses(&d, SRC_B, 1);
+        assert!(
+            !d.note_keys_told(1) && !reads_at(&d, 1),
+            "met since the ask"
+        );
+        assert!(d.note_keys_told(0) && reads(&d), "CONTROL");
+
+        let d = doubted();
+        d.note_asked(false);
+        d.note_keyexprs_asked(false);
         let row = d.peers.get(0).expect("its row");
         row.list.hears(Evidence::Declared);
         assert!(d.note_answered(0), "it says what it declares");
@@ -13927,7 +13922,7 @@ mod tests {
         d.ingest_join(ZID_B, SRC_B, sn0(), 0);
         let tag = |d: &MulticastDispatcher<2>, src| {
             d.peer_index_by_src(src)
-                .and_then(|row| d.member_sender(row))
+                .and_then(|row| d.member_sender(row, true))
         };
         let (first, second) = (tag(&d, SRC_A), tag(&d, SRC_B));
         assert!(first.is_some_and(|tag| tag != 0), "0 is no member's tag");

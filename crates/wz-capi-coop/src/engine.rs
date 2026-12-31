@@ -15525,14 +15525,14 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Take the ask `id` a member made the group at place `at` for the ask this session would make
     /// ([`Self::ask_returned`]), where one is wanted: what the members declared is marked unheard from
     /// it on, and their answers to it end what they owe. `asked` is whether that member asked for their
-    /// tokens ahead of it, whether for each to say its own again, and whether for the keys they number.
+    /// tokens ahead of it, whether for each to say its own again.
     #[cfg(all(feature = "group", feature = "interest-answer"))]
     fn hear_ask(
         &mut self,
         at: usize,
         push: &group::GroupTx<SinkOf<L>, C>,
         id: wz_session_core::wire_id::InterestId,
-        asked: (bool, bool, bool),
+        asked: (bool, bool),
     ) where
         C: Clone;
 
@@ -15856,17 +15856,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             .and_then(|group| group.asks_tokens());
         #[cfg(not(feature = "liveliness"))]
         let tokens = None::<bool>;
-        let keyexprs = group.asks_for_keyexprs();
+        // Whether a member's numbers go unread until it said each key it numbers, and whether the ask for
+        // those that every node answers goes ahead: it asks for the tokens too, so with any ask for them.
+        let doubts = group.asks_keyexprs();
+        #[cfg(feature = "liveliness")]
+        let ahead = doubts && (tokens == Some(true) || group.asks_keys_ahead());
+        #[cfg(not(feature = "liveliness"))]
+        let ahead = false;
         let (asked, left) = push.together(|| {
             let first = tables_mut(app).take_entity_id()?;
             let mut nth = first;
-            // The asks for tokens have the two ids before the ask's own, taken here too, and all are of
-            // one four: the count of a session's asks goes from its last on to its first behind the last
+            // The asks for tokens have the two ids before the ask's own, and the one for keys the one ahead
+            // of those, taken here too, and all are of one four: the count of a session's asks goes from its last on to its first behind the last
             // of one (`multicast_dispatch::group_ask_id`).
-            while tokens.is_some() && (nth & 2 == 0 || nth.wrapping_sub(first) < 2) {
+            let before = match (ahead, tokens) {
+                (true, _) => 3,
+                (false, Some(_)) => 2,
+                (false, None) => 0,
+            };
+            while nth & before != before || nth.wrapping_sub(first) < before {
                 nth = tables_mut(app).take_entity_id()?;
             }
-            let id = group.ask_id(push, nth);
+            let id = group.ask_id(push, nth, doubts);
             // What this session declares is the answer of one member more to each.
             let own = |id, rest, tokens, key| replay::MemberAsk {
                 id: u64::from(id),
@@ -15876,17 +15887,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 tokens,
                 key,
             };
+            // Whether those that stand were asked for, by this session's hearing or beside the keys.
             #[cfg(feature = "liveliness")]
-            let (stand, says_again) = match tokens {
-                Some(true) => {
-                    let asked = group.ask_every_token(push, id);
-                    (asked.is_some(), asked == Some(true))
-                }
-                Some(false) => (false, group.ask_tokens_again(push, id)),
-                None => (false, false),
+            let (named, says_again) = {
+                let every = ahead || tokens == Some(true);
+                let asked = every
+                    .then(|| group.ask_every_token(push, id, (tokens.is_some(), ahead)))
+                    .flatten();
+                let again = match (asked, tokens) {
+                    (Some(again), _) => again,
+                    (None, Some(false)) => group.ask_tokens_again(push, id),
+                    (None, _) => false,
+                };
+                (asked.is_some(), again)
             };
             #[cfg(not(feature = "liveliness"))]
-            let (stand, says_again) = (false, false);
+            let (named, says_again) = (false, false);
+            let (stand, ahead) = (named && tokens == Some(true), named && ahead);
             // Whether every key of its own was asked for: one the session's rules refuse, or that no
             // datagram holds, is not.
             #[cfg(feature = "liveliness")]
@@ -15894,7 +15911,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             #[cfg(not(feature = "liveliness"))]
             let verbatim = false;
             #[cfg(feature = "liveliness")]
-            if stand || says_again {
+            if named || says_again {
                 let mut from = 0;
                 while let Some((past, _)) =
                     next_verbatim(tables(app), group.nth(), from).filter(|_| stand)
@@ -15902,7 +15919,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                     let id = tables_mut(app).take_entity_id()?;
                     if let Some((_, key)) = next_verbatim(tables(app), group.nth(), from) {
                         // Whether it left is the whole's to say (`GroupTx::together`).
-                        verbatim &= group.ask_tokens_held(push, (id, key), None);
+                        let beside = group::Beside::default();
+                        verbatim &= group.ask_tokens_held(push, (id, key), beside);
                     }
                     from = past;
                 }
@@ -15920,20 +15938,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 };
                 group.answer_own(push, tables(app), &own);
             }
+            #[cfg(feature = "liveliness")]
+            if ahead {
+                let keys = own(push.keys_ask(id), true, false, None);
+                group.answer_own(push, tables(app), &keys);
+            }
+            let keyexprs = group.declarations().declares_keyexprs() || (doubts && !ahead);
             if !group.ask_returned(push, id, keyexprs) {
                 return None;
             }
             group.answer_own(push, tables(app), &own(id, true, false, None));
-            Some((id, (stand, says_again), verbatim))
+            Some((id, (stand, says_again, ahead), verbatim))
         });
         if left != group::Left::All {
             group.owe_ask();
             return false;
         }
-        let Some((id, (stand, says_again), verbatim)) = asked else {
+        let Some((id, (stand, says_again, ahead), verbatim)) = asked else {
             return false;
         };
-        group.note_asked(id, (stand, says_again), keyexprs);
+        group.note_asked(id, (stand, says_again), doubts.then_some(ahead));
         #[cfg(feature = "declare")]
         self.mark_asked(at, (stand || says_again).then_some(verbatim));
         true
@@ -15945,7 +15969,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         at: usize,
         push: &group::GroupTx<SinkOf<L>, C>,
         id: wz_session_core::wire_id::InterestId,
-        asked: (bool, bool, bool),
+        asked: (bool, bool),
     ) where
         C: Clone,
     {

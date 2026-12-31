@@ -964,8 +964,9 @@ pub fn group_tokens_asked(
 ) -> Option<(crate::wire_id::InterestId, bool)> {
     let (kinds, every) = asked_that_stand(interest)?;
     let again = every && asks_tokens_again(interest);
-    let stand =
-        !every && kinds == InterestKinds::TOKENS.bits() && of_group_ask(interest.interest_id);
+    // It may ask for the keys there too.
+    let tokens = kinds & !InterestKinds::KEYEXPRS.bits() == InterestKinds::TOKENS.bits();
+    let stand = !every && tokens && of_group_ask(interest.interest_id);
     let id = crate::wire_id::InterestId::try_from(interest.interest_id).ok()?;
     (again || stand).then_some((id, stand))
 }
@@ -1802,6 +1803,12 @@ mod tests {
         let on = Some((crate::wire_id::ExprId::MAX, None));
         let stands = InterestAsk::tokens(true, false);
         assert_eq!(read(id.into(), stands, on), Some((id, true)));
+        let with_keys = InterestAsk {
+            kinds: InterestKinds::TOKENS | InterestKinds::KEYEXPRS,
+            ..stands
+        };
+        assert_eq!(read(id.into(), with_keys, on), Some((id, true)));
+        assert_eq!(read(id.into(), with_keys, None), None);
         assert_eq!(read(id.into(), TOKENS_AGAIN, None), Some((id, false)));
         assert_eq!(read(id.into(), stands, None), None);
         for (ask, key) in [(stands, on), (TOKENS_AGAIN, None)] {

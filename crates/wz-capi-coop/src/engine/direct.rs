@@ -3956,14 +3956,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let tokens = wz_session_core::interest_build::InterestKinds::TOKENS.bits();
             let (kinds, _) = kinds.filter(|(_, every)| *every && asked.c())?;
             let asker = wz_session_core::multicast_dispatch::group_asker(asked.interest_id);
-            let keyexprs = wz_session_core::interest_build::InterestKinds::KEYEXPRS.bits();
-            asker.map(|_| {
-                (
-                    asked.interest_id,
-                    stand || kinds & tokens != 0,
-                    kinds & keyexprs != 0,
-                )
-            })
+            asker.map(|_| (asked.interest_id, stand || kinds & tokens != 0))
         });
         joins |= awaits && !KEEPS_ASKS;
         #[cfg(feature = "threads")]
@@ -3989,10 +3982,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         tx.join_ahead();
                     }
                     if let Some(mut held) = session.live() {
-                        if let Some((id, tokens, keyexprs)) = in_every_key {
+                        if let Some((id, tokens)) = in_every_key {
                             let id = id as wz_session_core::wire_id::InterestId;
-                            held.0
-                                .hear_ask(notes.at(), tx, id, (tokens, again, keyexprs));
+                            held.0.hear_ask(notes.at(), tx, id, (tokens, again));
                         }
                         // Those kept ahead of a JOIN that left are not this one's to wait with.
                         answer_awaited(&mut held.0, notes, tx, true);

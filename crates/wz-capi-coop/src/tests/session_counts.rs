@@ -396,13 +396,12 @@ mod of_a_group {
         });
     }
 
-    /// Each frame and each fragment of a node the group's table turned away is counted, also once a
-    /// row is free and until the node is a member; a JOIN is none, nor is a frame of a node whose JOIN
-    /// did not come while the table turns nobody away. Turned red by a count of the nodes turned
-    /// away or of their JOINs, or by one that ends as a member leaves
-    /// (`MulticastDispatcher::turns_away`).
+    /// Each frame and each fragment of a node that is no member is counted: before its JOIN, as the
+    /// group's table turns it away, once a row is free and until it takes one, and after its Close; a
+    /// JOIN is none. Turned red by a count of the nodes turned away or of their JOINs, or by one that
+    /// passes over a node not met yet (`MulticastDispatcher::turned_away_head`).
     #[test]
-    fn each_frame_of_a_node_turned_away_is_counted_until_it_is_a_member() {
+    fn each_frame_of_a_node_that_is_no_member_is_counted() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let member = member(&sim, GroupJoinRule::Pico, 2);
@@ -420,30 +419,30 @@ mod of_a_group {
                 says(node, &join, 0, "a node with a row");
                 says(node, &frame(0, true), 0, "its frame");
             }
-            says(&mut third, &frame(0, true), 0, "one not met yet");
+            says(&mut third, &frame(0, true), 1, "one not met yet");
             let join = third.join(0, 0);
-            says(&mut third, &join, 0, "one turned away");
-            says(&mut third, &frame(0, true), 1, "its frame");
-            says(&mut third, &part, 2, "its fragment");
-            says(&mut third, &join, 2, "turned away again");
-            says(&mut first, close, 2, "a member that leaves");
+            says(&mut third, &join, 1, "one turned away");
+            says(&mut third, &frame(0, true), 2, "its frame");
+            says(&mut third, &part, 3, "its fragment");
+            says(&mut third, &join, 3, "turned away again");
+            says(&mut first, close, 3, "a member that leaves");
             says(
                 &mut third,
                 &frame(2, true),
-                3,
+                4,
                 "a row is free, and it is no member",
             );
             let join = third.join(3, 0);
-            says(&mut third, &join, 3, "it takes the row");
-            says(&mut third, &frame(3, true), 3, "its frame is read");
-            says(&mut second, close, 3, "a member that leaves");
-            says(&mut third, close, 3, "the other leaves");
+            says(&mut third, &join, 4, "it takes the row");
+            says(&mut third, &frame(3, true), 4, "its frame is read");
+            says(&mut second, close, 4, "a member that leaves");
+            says(&mut third, close, 4, "the other leaves");
             let join = second.join(1, 0);
-            says(&mut second, &join, 3, "one back, and room for another");
+            says(&mut second, &join, 4, "one back, and room for another");
             says(
                 &mut first,
                 &frame(1, true),
-                3,
+                5,
                 "one that left, and not met since",
             );
             SessionDrive::close(&*member);
@@ -658,8 +657,8 @@ mod of_a_group {
     }
 
     /// Each frame and each fragment of a node the session let go of as its lease ran out is counted
-    /// until its next JOIN, whichever node came meanwhile. The CONTROL is the frame of a node never
-    /// met. Turned red by frames counted of a node the table turned away alone
+    /// until its next JOIN, whichever node came meanwhile, as is that of a node not met yet. Turned red
+    /// by frames counted of a node the table turned away alone
     /// (`MulticastDispatcher::turned_away_head`).
     #[test]
     fn each_frame_of_a_node_let_go_of_by_its_lease_is_counted_until_its_join() {
@@ -684,13 +683,13 @@ mod of_a_group {
             );
             says(&mut silent, &frame(1, true), 1, "its frame");
             says(&mut silent, &part, 2, "its fragment");
-            says(&mut other, &frame(0, true), 2, "CONTROL: one not met yet");
+            says(&mut other, &frame(0, true), 3, "one not met yet");
             let join = other.join(0, 0);
-            says(&mut other, &join, 2, "another node takes a row");
-            says(&mut silent, &frame(3, true), 3, "one more of its frames");
+            says(&mut other, &join, 3, "another node takes a row");
+            says(&mut silent, &frame(3, true), 4, "one more of its frames");
             let join = silent.join(4, 0);
-            says(&mut silent, &join, 3, "it is back");
-            says(&mut silent, &frame(4, true), 3, "its frame is read");
+            says(&mut silent, &join, 4, "it is back");
+            says(&mut silent, &frame(4, true), 4, "its frame is read");
             SessionDrive::close(&*member);
         });
     }

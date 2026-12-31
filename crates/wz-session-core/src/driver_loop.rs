@@ -613,9 +613,8 @@ pub enum IterationEvent<'a, 'f> {
     /// anew. Numbers a sender says it left out itself are not among them. `Copy`.
     #[cfg(feature = "received-loss-count")]
     FramesMissed(u32),
-    /// A `Frame` or a `Fragment` came from an address no member holds while the group's table turns
-    /// nodes away for want of room (`MulticastDispatcher::turns_away`), or from that of a member let go
-    /// of with no Close said, and was not read. `Copy`.
+    /// A `Frame` or a `Fragment` came from an address no member of the group holds, and was not read, but
+    /// for what it declares where that is kept for the node's JOIN (`crate::unmet`). `Copy`.
     #[cfg(feature = "received-loss-count")]
     FrameTurnedAway,
 }
