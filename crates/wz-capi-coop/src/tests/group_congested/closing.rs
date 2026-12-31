@@ -64,6 +64,8 @@ fn a_kept_put_beside_a_close_leaves_on_its_group_or_is_told_the_close() {
     use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite};
     use wz_session_core::publish_options::{QosLevels, WriteOwn};
 
+    use crate::tests::DoorPut;
+
     let levels = || {
         let params = PublishOptions::put()
             .with_congestion_control(CongestionControl::Block)
