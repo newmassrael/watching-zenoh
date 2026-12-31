@@ -10,7 +10,7 @@
 (* end_of): the program's close, an open it refused and a send it answered *)
 (* closed as the peer's close; a send it failed, or a datagram it cut, as  *)
 (* a failure with no number; a close the program made with a cause         *)
-(* (zext_transport_failed, which states and closes in one step) as that    *)
+(* (zext_transport_closed, which states and closes in one step) as that    *)
 (* cause. The session's own close decides none: the session knows why it  *)
 (* closed, and no reach of a link it let go reads the table. Every reach    *)
 (* reads the one decided cause (AppLinkTable::end_cause), so what is told  *)

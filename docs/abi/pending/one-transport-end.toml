@@ -1,0 +1,9 @@
+summary = '''
+`zext_transport_closed` says that a link of the program's transport is gone, for the cause it is handed, or by
+its peer where the cause is NULL. It takes the place of `zext_transport_failed`, whose cause was required, and
+of the event `ZEXT_LINK_EVENT_CLOSED`: `zext_transport_event` is handed what happens to a link that stands,
+and answers `Z_EINVAL` for 1, which names no event now. `ZEXT_LINK_EVENT_WRITABLE` keeps its number.
+'''
+change = "break"
+reason = '''the owner approved this function on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

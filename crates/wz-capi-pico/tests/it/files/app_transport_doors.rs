@@ -46,13 +46,14 @@ use wz_host_test_support::program_storage::ProgramStorage;
 use crate::group_peers::{members, pico_join};
 use crate::program_transports::ProgramTransports;
 use wz_capi_pico::app_transport::{
-    zext_config_set_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
-    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
-    zext_transport_event, zext_transport_loan, zext_transport_new_in, zext_transport_received,
+    zext_config_set_transport, zext_datagram_meta_t, zext_internal_transport_check,
+    zext_link_kind_t, zext_link_result_t, zext_link_t, zext_loaned_transport_t,
+    zext_owned_transport_t, zext_transport_accepted, zext_transport_closed, zext_transport_event,
+    zext_transport_loan, zext_transport_new_in, zext_transport_received,
     zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM,
-    ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED,
-    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
-    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE,
+    ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
+    ZEXT_LINK_WOULD_BLOCK,
 };
 #[cfg(feature = "app-transport-lend")]
 use wz_capi_pico::receive_place::{
@@ -114,6 +115,16 @@ fn member_source(side: Side) -> &'static CStr {
     match side {
         Side::Listening => c"udp/192.0.2.1:7447",
         Side::Dialling => c"udp/192.0.2.2:7447",
+    }
+}
+
+/// What a program that knows only where a datagram came from states of it.
+fn datagram_from(source: &CStr) -> zext_datagram_meta_t {
+    zext_datagram_meta_t {
+        struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+        source: source.as_ptr(),
+        destination: core::ptr::null(),
+        iface: core::ptr::null(),
     }
 }
 
@@ -347,14 +358,9 @@ unsafe extern "C" fn on_send(
     };
     if let Some(other) = member {
         if let Some(other) = other {
+            let meta = datagram_from(member_source(ctx.side));
             pipe.took(pipe.through(ctx.side.other(), |transport| {
-                zext_transport_received(
-                    transport,
-                    other,
-                    data,
-                    len,
-                    member_source(ctx.side).as_ptr(),
-                )
+                zext_transport_received(transport, other, data, len, &meta)
             }));
         }
         *written = len;
@@ -373,8 +379,9 @@ unsafe extern "C" fn on_send(
             Side::Dialling => CString::new(DATAGRAM_REMOTE).unwrap(),
             Side::Listening => CString::new(DATAGRAM_LISTEN).unwrap(),
         };
+        let meta = datagram_from(&source);
         if !pipe.took(pipe.through(ctx.side.other(), |transport| {
-            zext_transport_received(transport, peer, data, len, source.as_ptr())
+            zext_transport_received(transport, peer, data, len, &meta)
         })) {
             return ZEXT_LINK_CLOSED;
         }
@@ -448,7 +455,7 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
     // The other end hears the close, from inside this close.
     if let Some(peer) = peer {
         let _ = pipe.through(ctx.side.other(), |transport| {
-            zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+            zext_transport_closed(transport, peer, core::ptr::null())
         });
         // No close of a link whose end the program told need come, so its place goes back here.
         #[cfg(feature = "app-transport-lend")]
@@ -955,7 +962,7 @@ fn two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_qu
             let cut: Vec<((Side, u64), u64)> = pipe.peers.lock().unwrap().drain().collect();
             for ((side, link), _) in &cut {
                 let _ = pipe.through(*side, |transport| {
-                    zext_transport_event(transport, *link, ZEXT_LINK_EVENT_CLOSED)
+                    zext_transport_closed(transport, *link, core::ptr::null())
                 });
             }
             wait_until(
@@ -1636,9 +1643,10 @@ unsafe fn members_after_joins(
         .expect("the session joined the group");
     for &(zid, batch, source) in joins {
         let join = pico_join(zid, batch, sn_res);
+        let meta = datagram_from(source);
         assert_eq!(
             pipe.through(Side::Listening, |transport| {
-                zext_transport_received(transport, link, join.as_ptr(), join.len(), source.as_ptr())
+                zext_transport_received(transport, link, join.as_ptr(), join.len(), &meta)
             }),
             Z_OK,
             "the transport takes the Join of a peer built at {batch}"
@@ -1955,13 +1963,12 @@ mod living {
 }
 
 /// Why a link went, through the program's transport: the program fails one end of a link with a
-/// cause (`zext_transport_failed`) and closes the other end with no cause, and each session's
+/// cause (`zext_transport_closed`) and closes the other end with no cause, and each session's
 /// link events listener of wz's door (`zext_declare_link_events_listener`) reads, in its
 /// `DELETE`, the cause its link went for (`zext_link_event_get_cause`).
 #[cfg(feature = "link-event-cause")]
 mod link_cause {
     use super::*;
-    use wz_capi_pico::app_transport::zext_transport_failed;
     use wz_capi_pico::closures::{
         zext_closure_link_event_with_cause, zext_closure_link_event_with_cause_move,
         zext_loaned_link_event_with_cause_t, zext_owned_closure_link_event_with_cause_t,
@@ -2112,7 +2119,7 @@ mod link_cause {
             return;
         }
         let closed = pipe.through(Side::Listening, |transport| {
-            zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+            zext_transport_closed(transport, peer, core::ptr::null())
         });
         assert_eq!(closed, Z_OK);
     }
@@ -2203,7 +2210,7 @@ mod link_cause {
             };
             assert_eq!(
                 pipe.through(Side::Dialling, |transport| {
-                    zext_transport_failed(transport, link, &cause)
+                    zext_transport_closed(transport, link, &cause)
                 }),
                 Z_OK
             );

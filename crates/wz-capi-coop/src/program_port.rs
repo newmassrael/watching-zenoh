@@ -19,8 +19,6 @@ pub use wz_session_core::app_transport::{
 
 /// The program says the link the session asked to open is up.
 pub const EVENT_CONNECTED: u8 = 0;
-/// The program says the link is gone, or its open failed.
-pub const EVENT_CLOSED: u8 = 1;
 /// The program says a link whose send would block takes bytes again.
 pub const EVENT_WRITABLE: u8 = 2;
 
@@ -59,11 +57,11 @@ fn table_of(facts: DatagramFacts) -> AppLinkTable {
     table
 }
 
-/// What the program says of a link, by its number; `None` for a number that names no event.
+/// What the program says of a link that stands, by its number; `None` for a number that names no
+/// event. A link's end is no event of these: it is told with its cause (`AppTransport::closed`).
 pub fn event_of(event: u8) -> Option<ProgramEvent> {
     match event {
         EVENT_CONNECTED => Some(ProgramEvent::Connected),
-        EVENT_CLOSED => Some(ProgramEvent::Closed),
         EVENT_WRITABLE => Some(ProgramEvent::Writable),
         _ => None,
     }
@@ -76,14 +74,13 @@ mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::app_link_table::{AppLinkKind, LinkHandle, ProgramOpen, ProgramSend};
 
-    /// Each event number names its event and no other number names one. Turned red by a number
-    /// moved, which every C ABI's header states.
+    /// Each event number names its event and no other number names one, the 1 that named a link's end
+    /// with them. Turned red by a number moved, which every C ABI's header states.
     #[test]
     fn each_event_number_names_its_event() {
         assert_eq!(event_of(EVENT_CONNECTED), Some(ProgramEvent::Connected));
-        assert_eq!(event_of(EVENT_CLOSED), Some(ProgramEvent::Closed));
         assert_eq!(event_of(EVENT_WRITABLE), Some(ProgramEvent::Writable));
-        for other in [3, 7, u8::MAX] {
+        for other in [1, 3, 7, u8::MAX] {
             assert_eq!(event_of(other), None, "{other}");
         }
     }

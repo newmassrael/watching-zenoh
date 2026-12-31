@@ -128,7 +128,7 @@ typedef struct zext_link_cause_t {
 } zext_link_cause_t;
 ```
 
-**From the program's transport:** `zext_transport_failed(transport, link, const zext_link_cause_t *)`
+**From the program's transport:** `zext_transport_closed(transport, link, const zext_link_cause_t *)`
 states the cause of the link's failure. Called from inside `open` or `send` before it answers
 `FAILED` or `CLOSED`, or before `zext_transport_event(..., CLOSED)`, it is the cause the session
 records for that close; a second call before the close replaces the first; on a link that is not

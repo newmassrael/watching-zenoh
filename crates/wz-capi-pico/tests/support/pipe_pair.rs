@@ -37,12 +37,12 @@ mod program_transports;
 use program_transports::ProgramTransports;
 
 use wz_capi_pico::app_transport::{
-    zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
-    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_event,
-    zext_transport_loan, zext_transport_received, zext_transport_storage_size, zext_transport_t,
-    ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE,
-    ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
-    ZEXT_LINK_WOULD_BLOCK,
+    zext_config_set_transport, zext_datagram_meta_t, zext_link_kind_t, zext_link_result_t,
+    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
+    zext_transport_closed, zext_transport_event, zext_transport_loan, zext_transport_received,
+    zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CONNECTED,
+    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
+    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
@@ -888,7 +888,7 @@ impl Pipe {
                 .is_ok()
             {
                 let _ = self.through(Side::Dialling, |transport| unsafe {
-                    zext_transport_event(transport, link, ZEXT_LINK_EVENT_CLOSED)
+                    zext_transport_closed(transport, link, core::ptr::null())
                 });
             }
         }
@@ -1005,7 +1005,7 @@ impl Pipe {
                 self.report_connected(&mut connecting);
             }
             let _ = self.through(side.other(), |transport| unsafe {
-                zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+                zext_transport_closed(transport, peer, core::ptr::null())
             });
         }
     }
@@ -1859,14 +1859,14 @@ unsafe extern "C" fn group_send(
     let other = 1 - ctx.member;
     let peer = ctx.group.links[other][place].load(Ordering::SeqCst);
     if peer != 0 {
+        let meta = zext_datagram_meta_t {
+            struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+            source: MEMBER_SOURCES[ctx.member].as_ptr(),
+            destination: core::ptr::null(),
+            iface: core::ptr::null(),
+        };
         let _ = ctx.group.transports.call(other, |transport| {
-            zext_transport_received(
-                transport,
-                peer,
-                data,
-                len,
-                MEMBER_SOURCES[ctx.member].as_ptr(),
-            )
+            zext_transport_received(transport, peer, data, len, &meta)
         });
     }
     ctx.group.carried[place].fetch_add(1, Ordering::SeqCst);

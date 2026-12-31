@@ -33,7 +33,7 @@ typedef uint8_t zext_link_kind_t;
 /* What the program's open and send, and no function of the library, answer
  * (WHAT THE PROGRAM'S ANSWERS DO). A closed link is ZEXT_LINK_CLOSED there;
  * ZEXT_ERR_LINK_CLOSED (errors.h) is what the library's zext_transport_event,
- * zext_transport_failed, zext_transport_received and the other calls that name
+ * zext_transport_closed, zext_transport_received and the other calls that name
  * a link answer, and as an answer of the program's it reads as
  * ZEXT_LINK_FAILED. */
 typedef int8_t zext_link_result_t;
@@ -42,10 +42,10 @@ typedef int8_t zext_link_result_t;
 #define ZEXT_LINK_CLOSED ((zext_link_result_t)2)
 #define ZEXT_LINK_FAILED ((zext_link_result_t)3)
 
-/* What the program tells of a link (zext_transport_event). */
+/* What the program tells of a link that stands (zext_transport_event); a link
+ * that is gone is told with zext_transport_closed. */
 typedef uint8_t zext_link_event_t;
 #define ZEXT_LINK_EVENT_CONNECTED ((zext_link_event_t)0)
-#define ZEXT_LINK_EVENT_CLOSED ((zext_link_event_t)1)
 #define ZEXT_LINK_EVENT_WRITABLE ((zext_link_event_t)2)
 
 /* Why something failed: one table for a link that ended (zext_link_cause_t),
@@ -199,7 +199,7 @@ typedef uint8_t zext_link_address_family_t;
  * A transport the program supplies: a program with a network stack of its
  * own (its TCP/IP and UDP) gives the session that stack in place of the
  * system's sockets. The session calls the program's open, send and close; the
- * program calls zext_transport_received, _event and _accepted when its stack
+ * program calls zext_transport_received, _event, _closed and _accepted when its stack
  * has something to say.
  *
  * WHAT IT CARRIES. A config given a transport (zext_config_set_transport) opens
@@ -242,8 +242,8 @@ typedef uint8_t zext_link_address_family_t;
  * ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31). One that does may share a port
  * among groups: its table states ZEXT_DATAGRAM_FACT_DESTINATION (and
  * ZEXT_DATAGRAM_FACT_INTERFACE for one group on two interfaces), and it hands
- * every group datagram with zext_transport_received_meta, naming the address
- * it was sent to. Such a datagram goes to every open group link of the
+ * every group datagram with a meta (zext_transport_received) that names the
+ * address it was sent to. Such a datagram goes to every open group link of the
  * transport that keeps its destination, whichever group link it is handed
  * on, so a program that reads one socket per port need not know which group
  * a datagram is for. A link keeps "udp/<group>:<port>" of its group and of
@@ -298,8 +298,7 @@ typedef uint8_t zext_link_address_family_t;
  * ZEXT_ERR_LINK_UNKNOWN. A program whose receive runs on a thread of its own
  * can meet either while its close runs, and reads both as the end of the link.
  * The session calls close once for every link it lets go, but for a link whose
- * end it had heard before that: a CLOSED event, zext_transport_failed, or an
- * open or a send answered CLOSED, FAILED or anything else that ends the link.
+ * end it had heard before that: zext_transport_closed, or an open or a send answered CLOSED, FAILED or anything else that ends the link.
  * The program cannot tell which came first: the session may be letting the
  * link go while the program tells the end, or before it has heard what a send
  * answered, and it then calls close all the same. So after the program tells a
@@ -318,7 +317,8 @@ typedef uint8_t zext_link_address_family_t;
  *
  * WHAT THE PROGRAM'S ANSWERS DO.
  *   open  OK           the link is up now
- *         WOULD_BLOCK  under way: report CONNECTED, or CLOSED if it fails
+ *         WOULD_BLOCK  under way: report CONNECTED, or call
+ *                      zext_transport_closed if it fails
  *                      (a session the library drives waits for the report
  *                      inside the open; one the application drives returns
  *                      and hears it at a step, see THE DRIVE OF A SESSION
@@ -341,10 +341,11 @@ typedef uint8_t zext_link_address_family_t;
  *                      the link has failed and is closed, as CLOSED
  * The program's events:
  *   CONNECTED          the link the session asked to open is up
- *   CLOSED             the link is gone (or its open failed); bytes already
+ *   WRITABLE           a link whose send would block takes bytes again
+ *   zext_transport_closed
+ *                      the link is gone (or its open failed); bytes already
  *                      handed in are still read, and every later call on it
  *                      is refused
- *   WRITABLE           a link whose send would block takes bytes again
  * A WRITABLE that arrives between a send's WOULD_BLOCK and the session hearing
  * it is not lost: that send is made again at once.
  *
@@ -356,7 +357,7 @@ typedef uint8_t zext_link_address_family_t;
  * work, those of several sessions or of one the library drives, has calls for
  * two different links made at once, on two threads: what the program keeps
  * for more than one link it guards itself. A call may call back into the transport (report
- * CLOSED from inside close, hand bytes to another link from inside send). It
+ * a link closed from inside close, hand bytes to another link from inside send). It
  * may call any function of the session whose link it is on as well, and none
  * of them waits there for the call to return: the session's locks may be held
  * below it, so one that would send, declare, ask or close is refused with
@@ -491,39 +492,27 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_transport(z_loaned_config_t *config,
                           const zext_loaned_transport_t *transport);
 
-/* Bytes that arrived on link, copied before this returns; source is the
- * locator a datagram came from, or NULL (a group's datagrams need one). Z_OK;
- * ZEXT_ERR_NULL for a NULL transport, NULL data with a length, or a group's
- * datagram with no source; Z_EINVAL for a source that is not UTF-8, or for
- * more than the link could ever hold at once (THE RECEIVE BOUND);
- * ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN, _CLOSED or _KIND; ZEXT_ERR_LINK_FULL
- * past the receive bound, nothing taken. */
+/* Bytes that arrived on link, copied before this returns, and in meta (read no
+ * further than its struct_size) what the program knows of the datagram they
+ * are; NULL where it knows nothing of them, as of a stream's. On a group link
+ * a datagram with a destination goes to every open group link of the transport
+ * that keeps it, on the interface it arrived on where both name one, whichever
+ * group link it is handed on, and one that none keeps is dropped and answered
+ * Z_OK (SEVERAL GROUPS); on any other link destination and interface are not
+ * read. Z_OK; ZEXT_ERR_NULL for a NULL transport, NULL data with a length, or
+ * a group's datagram with no source; Z_EINVAL for a struct_size short of
+ * source, a string that is not UTF-8, a group's datagram without a fact the
+ * table's datagram_facts states, or more than a link could ever hold at once
+ * (THE RECEIVE BOUND); ZEXT_ERR_UNSUPPORTED for a longer struct with a byte
+ * set past this library's; ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN, _CLOSED or _KIND
+ * for the link it is handed on; ZEXT_ERR_LINK_FULL when a link that keeps it
+ * is past its receive bound, nothing taken by any. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_received(const zext_loaned_transport_t *transport,
                         zext_link_t link, const uint8_t *data, size_t len,
-                        const char *source);
+                        const zext_datagram_meta_t *meta);
 
-/* zext_transport_received with what meta (read no further than its
- * struct_size) hands beside the bytes. On a group link a datagram with a
- * destination goes to every open group link of the transport that keeps it,
- * on the interface it arrived on where both name one, whichever group link
- * it is handed on, and one that none keeps is dropped and answered Z_OK
- * (SEVERAL GROUPS); on any other link destination and interface are not
- * read. Z_OK; ZEXT_ERR_NULL for a NULL transport or meta, NULL data with a
- * length, or a group's datagram with no source; Z_EINVAL for a struct_size
- * short of source, a string that is not UTF-8, a group's datagram without a
- * fact the table's datagram_facts states, or more than a link could ever hold
- * at once; ZEXT_ERR_UNSUPPORTED for a longer struct with a byte set past this
- * library's; ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN, _CLOSED or _KIND for the link
- * it is handed on; ZEXT_ERR_LINK_FULL when a link that keeps it is past its
- * receive bound, nothing taken by any. zext_transport_received on a group
- * link of a table that states a fact is refused with Z_EINVAL. */
-ZEXT_API z_result_t ZEXT_CALL
-zext_transport_received_meta(const zext_loaned_transport_t *transport,
-                             zext_link_t link, const uint8_t *data, size_t len,
-                             const zext_datagram_meta_t *meta);
-
-/* What happened to link: ZEXT_LINK_EVENT_CONNECTED, _CLOSED or _WRITABLE.
+/* What happened to link: ZEXT_LINK_EVENT_CONNECTED or _WRITABLE.
  * Z_OK; ZEXT_ERR_NULL for a NULL transport; Z_EINVAL for another event;
  * ZEXT_ERR_LINK_UNKNOWN, or ZEXT_ERR_LINK_CLOSED for a link already
  * closed. */
@@ -544,12 +533,11 @@ typedef struct zext_link_cause_t {
   uint8_t reserved[3];         /* zero */
 } zext_link_cause_t;
 
-/* link failed, for cause (read no further than its struct_size): the link is
- * closed as zext_transport_event(.., ZEXT_LINK_EVENT_CLOSED) closes it, the
- * bytes the session has not read still read first, and the session tells
- * cause of the link's end (zext_link_event_get_cause). A link closed with
- * ZEXT_LINK_EVENT_CLOSED alone ends as closed by its peer. Z_OK; ZEXT_ERR_NULL
- * for a NULL transport or cause; Z_EINVAL for a struct_size short of the
+/* link is gone, or its open failed, for cause (read no further than its
+ * struct_size): the bytes the session has not read are still read first, and
+ * the session tells cause of the link's end (zext_link_event_get_cause). NULL
+ * for a link its peer closed, which is told as ZEXT_LINK_CAUSE_CLOSED_BY_PEER.
+ * Z_OK; ZEXT_ERR_NULL for a NULL transport; Z_EINVAL for a struct_size short of the
  * base, a kind no ZEXT_LINK_CAUSE_* names, or one of 8 to 127 but
  * _NAME_NOT_FOUND, _SECURE and _NO_SOCKET: the others are the library's own
  * findings, or a call's; ZEXT_ERR_UNSUPPORTED for a reserved byte set and for a
@@ -557,7 +545,7 @@ typedef struct zext_link_cause_t {
  * or ZEXT_ERR_LINK_CLOSED for a link already closed, its cause not taken. */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
-zext_transport_failed(const zext_loaned_transport_t *transport,
+zext_transport_closed(const zext_loaned_transport_t *transport,
                       zext_link_t link, const zext_link_cause_t *cause);
 
 /* A stream the program accepted on listener, whose remote end it names remote
@@ -610,11 +598,11 @@ zext_internal_transport_check(const zext_owned_transport_t *this_);
  * its own.
  *
  * HOW A LOAN ENDS. By its commit, whatever that answers, and by nothing else:
- * not by the link's close, a CLOSED event, zext_transport_failed, or the
+ * not by the link's close, zext_transport_closed, or the
  * session's close or drop. None of these waits for the commit, and the stack
  * may write the whole place until then. A commit of len 0 gives the place
  * back, for a receive that was cancelled, that found the stream's end (which
- * zext_transport_event tells, as without a place), or whose completion will
+ * zext_transport_closed tells, as without a place), or whose completion will
  * not come because the program closed its socket. It answers Z_OK with data
  * NULL, and no drained follows it, whether the link is up, closing or gone
  * and whether its session still stands; on a link that is up the program
@@ -747,11 +735,11 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_transport_t)(
     z_loaned_config_t *config, const zext_loaned_transport_t *transport);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transport_received_t)(
     const zext_loaned_transport_t *transport, zext_link_t link,
-    const uint8_t *data, size_t len, const char *source);
+    const uint8_t *data, size_t len, const zext_datagram_meta_t *meta);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transport_event_t)(
     const zext_loaned_transport_t *transport, zext_link_t link,
     zext_link_event_t event);
-typedef z_result_t (ZEXT_CALL *zext_pfn_transport_failed_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_transport_closed_t)(
     const zext_loaned_transport_t *transport, zext_link_t link,
     const zext_link_cause_t *cause);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transport_accepted_t)(

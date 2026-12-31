@@ -80,12 +80,11 @@ pub const WZ_CAPI_C_LINK_CLOSED: wz_capi_c_link_result_t = program_port::LINK_CL
 /// The open or the send failed.
 pub const WZ_CAPI_C_LINK_FAILED: wz_capi_c_link_result_t = program_port::LINK_FAILED;
 
-/// What the program tells the session of a link.
+/// What the program tells the session of a link that stands; its end is
+/// `wz_capi_c_transport_closed`'s.
 pub type wz_capi_c_link_event_t = u8;
 /// The link the session asked to open is up.
 pub const WZ_CAPI_C_LINK_EVENT_CONNECTED: wz_capi_c_link_event_t = program_port::EVENT_CONNECTED;
-/// The link is gone, or its open failed.
-pub const WZ_CAPI_C_LINK_EVENT_CLOSED: wz_capi_c_link_event_t = program_port::EVENT_CLOSED;
 /// A link whose send would block takes bytes again.
 pub const WZ_CAPI_C_LINK_EVENT_WRITABLE: wz_capi_c_link_event_t = program_port::EVENT_WRITABLE;
 
@@ -179,7 +178,7 @@ pub const WZ_CAPI_C_LINK_CAUSE_NO_SOCKET: wz_capi_c_link_cause_kind_t = 17;
 /// Another failure; its number says which.
 pub const WZ_CAPI_C_LINK_CAUSE_OTHER: wz_capi_c_link_cause_kind_t = 255;
 
-/// Why a link went, as the program states it of a link it ends (`wz_capi_c_transport_failed`),
+/// Why a link went, as the program states it of a link it ends (`wz_capi_c_transport_closed`),
 /// sized by the program (`crate::sized_in`). 16 bytes on a 64-bit target, 12 on a 32-bit one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -422,67 +421,29 @@ unsafe fn text_of<'a>(text: *const c_char) -> Result<Option<&'a str>, core::str:
     unsafe { CStr::from_ptr(text) }.to_str().map(Some)
 }
 
-/// The program hands in `len` bytes that arrived on `link`; `source` is the locator a datagram
-/// came from, NUL-terminated, or NULL. The bytes are copied before this returns.
+/// The program hands in `len` bytes that arrived on `link`, and in `meta` (read no further than its
+/// `struct_size`) what it knows of the datagram they are: the locator it came from, the address it
+/// was sent to and the interface it arrived on. NULL states none of them, as a stream has none. The
+/// bytes are copied before this returns. On a group link a datagram with a destination goes to every
+/// open group link of the transport that keeps it, on the interface it arrived on where both name
+/// one, whichever group link it is handed on; one that no open group link keeps is dropped and the
+/// call answers `Z_OK`. On any other link the destination and interface are not read.
 ///
-/// `Z_OK`; `Z_ENULL` for a NULL transport, or NULL data with a length; `Z_EINVAL` for a source
-/// that is not UTF-8, or for more than the link could ever hold at once (more bytes than its bound,
-/// a datagram past 65,535 bytes, a locator past 254); `WZ_CAPI_C_E_LINK_UNKNOWN` for a link the
-/// transport does not hold; `WZ_CAPI_C_E_LINK_NOT_OPEN` before the link is up;
-/// `WZ_CAPI_C_E_LINK_CLOSED` once it is closing or closed and still held; `WZ_CAPI_C_E_LINK_KIND`
-/// for a listener; `WZ_CAPI_C_E_LINK_FULL` for a queue that cannot take them now.
-///
-/// # Safety
-/// `transport` is null or a loan of a live transport; `data` is null or `len` readable bytes;
-/// `source` is null or a C string.
-#[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_transport_received(
-    transport: *const wz_capi_c_loaned_transport_t,
-    link: wz_capi_c_link_t,
-    data: *const u8,
-    len: usize,
-    source: *const c_char,
-) -> ZResult {
-    guarded(|| {
-        // SAFETY: the caller's contract.
-        let Some(transport) = (unsafe { transport_of(transport) }) else {
-            return Z_ENULL;
-        };
-        // SAFETY: as above.
-        let bytes = match unsafe { bytes_of(data, len) } {
-            Ok(bytes) => bytes,
-            Err(code) => return code,
-        };
-        // SAFETY: as above.
-        let Ok(source) = (unsafe { text_of(source) }) else {
-            return Z_EINVAL;
-        };
-        match transport.received(link, bytes, source) {
-            Ok(()) => Z_OK,
-            Err(refusal) => refusal_code(refusal),
-        }
-    })
-}
-
-/// `wz_capi_c_transport_received` with what the program hands with the datagram in `meta` (read
-/// no further than its `struct_size`): the locator it came from, the address it was sent to and the
-/// interface it arrived on. On a group link a datagram with a destination goes to every open group
-/// link of the transport that keeps it, on the interface it arrived on where both name one,
-/// whichever group link it is handed on; one that no open group link keeps is dropped and the call
-/// answers `Z_OK`. On any other link the destination and interface are not read.
-///
-/// `Z_OK`; `Z_ENULL` for a NULL transport or meta, NULL data with a length, or a group datagram
-/// with no source; `Z_EINVAL` for a `struct_size` short of `source`, a string that is not UTF-8,
-/// a group datagram without a fact the transport's `datagram_facts` states, or more than a link
-/// could ever hold at once; `WZ_CAPI_C_E_UNSUPPORTED` for a longer struct with a byte set past this
-/// build's; and the codes of `wz_capi_c_transport_received` for the link it is handed on, or, with
-/// a destination, for a link that keeps it.
+/// `Z_OK`; `Z_ENULL` for a NULL transport, NULL data with a length, or a group datagram with no
+/// source; `Z_EINVAL` for a `struct_size` short of `source`, a string that is not UTF-8, a group
+/// datagram without a fact the transport's `datagram_facts` states, or more than a link could ever
+/// hold at once (more bytes than its bound, a datagram past 65,535 bytes, a locator past 254);
+/// `WZ_CAPI_C_E_UNSUPPORTED` for a longer struct with a byte set past this build's;
+/// `WZ_CAPI_C_E_LINK_UNKNOWN` for a link the transport does not hold; `WZ_CAPI_C_E_LINK_NOT_OPEN`
+/// before the link is up; `WZ_CAPI_C_E_LINK_CLOSED` once it is closing or closed and still held;
+/// `WZ_CAPI_C_E_LINK_KIND` for a listener; `WZ_CAPI_C_E_LINK_FULL` when a link that keeps the bytes
+/// cannot take them now, nothing taken by any.
 ///
 /// # Safety
 /// `transport` is null or a loan of a live transport; `data` is null or `len` readable bytes;
 /// `meta` is null or holds `struct_size` readable bytes, each string of it null or a C string.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_transport_received_meta(
+pub unsafe extern "C" fn wz_capi_c_transport_received(
     transport: *const wz_capi_c_loaned_transport_t,
     link: wz_capi_c_link_t,
     data: *const u8,
@@ -495,35 +456,48 @@ pub unsafe extern "C" fn wz_capi_c_transport_received_meta(
             return Z_ENULL;
         };
         // SAFETY: as above.
-        let meta = match unsafe { read_in(meta) } {
-            Ok(meta) => meta,
-            Err(code) => return code,
-        };
-        // SAFETY: as above.
         let bytes = match unsafe { bytes_of(data, len) } {
             Ok(bytes) => bytes,
             Err(code) => return code,
         };
-        // SAFETY: as above.
-        let texts = unsafe {
-            (
-                text_of(meta.source),
-                text_of(meta.destination),
-                text_of(meta.iface),
-            )
-        };
-        let (Ok(source), Ok(destination), Ok(interface)) = texts else {
-            return Z_EINVAL;
-        };
-        let meta = DatagramMeta {
-            source,
-            destination,
-            interface,
+        let meta = if meta.is_null() {
+            DatagramMeta::default()
+        } else {
+            // SAFETY: as above.
+            match unsafe { meta_of(meta) } {
+                Ok(meta) => meta,
+                Err(code) => return code,
+            }
         };
         match transport.received_meta(link, bytes, meta) {
             Ok(()) => Z_OK,
             Err(refusal) => refusal_code(refusal),
         }
+    })
+}
+
+/// What the struct at `meta` states of a datagram; else the code of what it cannot be read for.
+///
+/// # Safety
+/// `meta` holds `struct_size` readable bytes, each string of it null or a C string, alive for `'a`.
+unsafe fn meta_of<'a>(meta: *const wz_capi_c_datagram_meta_t) -> Result<DatagramMeta<'a>, ZResult> {
+    // SAFETY: the caller's contract.
+    let meta = unsafe { read_in(meta) }?;
+    // SAFETY: as above.
+    let texts = unsafe {
+        (
+            text_of(meta.source),
+            text_of(meta.destination),
+            text_of(meta.iface),
+        )
+    };
+    let (Ok(source), Ok(destination), Ok(interface)) = texts else {
+        return Err(Z_EINVAL);
+    };
+    Ok(DatagramMeta {
+        source,
+        destination,
+        interface,
     })
 }
 
@@ -556,11 +530,11 @@ pub unsafe extern "C" fn wz_capi_c_transport_event(
     })
 }
 
-/// The program says `link` failed, and why: `cause` (no further than its `struct_size`), which
-/// the session tells of the link's end. The link is closed, as `wz_capi_c_transport_event` with
-/// `WZ_CAPI_C_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
+/// The program says `link` is gone, or its open failed, and why: `cause` (read no further than its
+/// `struct_size`), which the session tells of the link's end; NULL for a link its peer closed. The
+/// bytes the session has not read are still read first.
 ///
-/// `Z_OK`; `Z_ENULL` for a NULL transport or cause; `Z_EINVAL` for a `struct_size` short of the
+/// `Z_OK`; `Z_ENULL` for a NULL transport; `Z_EINVAL` for a `struct_size` short of the
 /// base or a kind no `WZ_CAPI_C_LINK_CAUSE_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a
 /// reserved byte set, and for a longer struct with a byte set past this build's;
 /// `WZ_CAPI_C_E_LINK_UNKNOWN` for a link the transport does not hold; `WZ_CAPI_C_E_LINK_CLOSED` for a link already closed and still held, whose cause
@@ -570,7 +544,7 @@ pub unsafe extern "C" fn wz_capi_c_transport_event(
 /// `transport` is null or a loan of a live transport; `cause` is null or holds `struct_size`
 /// readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_transport_failed(
+pub unsafe extern "C" fn wz_capi_c_transport_closed(
     transport: *const wz_capi_c_loaned_transport_t,
     link: wz_capi_c_link_t,
     cause: *const wz_capi_c_link_cause_t,
@@ -580,18 +554,23 @@ pub unsafe extern "C" fn wz_capi_c_transport_failed(
         let Some(transport) = (unsafe { transport_of(transport) }) else {
             return Z_ENULL;
         };
-        // SAFETY: as above.
-        let cause = match unsafe { read_in(cause) } {
-            Ok(cause) => cause,
-            Err(code) => return code,
+        let cause = if cause.is_null() {
+            None
+        } else {
+            // SAFETY: as above.
+            let cause = match unsafe { read_in(cause) } {
+                Ok(cause) => cause,
+                Err(code) => return code,
+            };
+            if cause.reserved != [0; 3] {
+                return WZ_CAPI_C_E_UNSUPPORTED;
+            }
+            let Some(cause) = cause.cause() else {
+                return Z_EINVAL;
+            };
+            Some(cause)
         };
-        if cause.reserved != [0; 3] {
-            return WZ_CAPI_C_E_UNSUPPORTED;
-        }
-        let Some(cause) = cause.cause() else {
-            return Z_EINVAL;
-        };
-        match transport.failed(link, cause) {
+        match transport.closed(link, cause) {
             Ok(()) => Z_OK,
             Err(refusal) => refusal_code(refusal),
         }
@@ -1006,9 +985,32 @@ mod tests {
                 wz_capi_c_transport_received(loan, 99, core::ptr::null(), 1, core::ptr::null()),
                 Z_ENULL
             );
-            assert_eq!(wz_capi_c_transport_event(loan, 99, 9), Z_EINVAL);
+            let meta = wz_capi_c_datagram_meta_t {
+                struct_size: core::mem::size_of::<wz_capi_c_datagram_meta_t>(),
+                source: c"udp/192.0.2.9:7000".as_ptr(),
+                destination: core::ptr::null(),
+                iface: core::ptr::null(),
+            };
+            crate::sized_in::the_size_rule_holds::<wz_capi_c_datagram_meta_t>(
+                &meta,
+                WZ_CAPI_C_E_LINK_UNKNOWN,
+                |meta| wz_capi_c_transport_received(loan, 99, byte.as_ptr(), 1, meta),
+            );
+            let not_text = [0xFFu8, 0];
+            let unread = wz_capi_c_datagram_meta_t {
+                source: not_text.as_ptr().cast(),
+                ..meta
+            };
             assert_eq!(
-                wz_capi_c_transport_event(loan, 99, WZ_CAPI_C_LINK_EVENT_CLOSED),
+                wz_capi_c_transport_received(loan, 99, byte.as_ptr(), 1, &unread),
+                Z_EINVAL
+            );
+            // 1 named a link's end, which is `wz_capi_c_transport_closed`'s to tell.
+            for unnamed in [1, 9] {
+                assert_eq!(wz_capi_c_transport_event(loan, 99, unnamed), Z_EINVAL);
+            }
+            assert_eq!(
+                wz_capi_c_transport_event(loan, 99, WZ_CAPI_C_LINK_EVENT_CONNECTED),
                 WZ_CAPI_C_E_LINK_UNKNOWN
             );
             let cause = |kind| wz_capi_c_link_cause_t {
@@ -1017,18 +1019,23 @@ mod tests {
                 kind,
                 reserved: [0; 3],
             };
-            assert_eq!(wz_capi_c_transport_failed(loan, 99, &cause(77)), Z_EINVAL);
+            assert_eq!(wz_capi_c_transport_closed(loan, 99, &cause(77)), Z_EINVAL);
             crate::sized_in::the_size_rule_holds::<wz_capi_c_link_cause_t>(
                 &cause(WZ_CAPI_C_LINK_CAUSE_RESET),
                 WZ_CAPI_C_E_LINK_UNKNOWN,
-                |cause| wz_capi_c_transport_failed(loan, 99, cause),
+                |cause| wz_capi_c_transport_closed(loan, 99, cause),
             );
             assert_eq!(
-                wz_capi_c_transport_failed(loan, 99, &cause(WZ_CAPI_C_LINK_CAUSE_RESET)),
+                wz_capi_c_transport_closed(loan, 99, &cause(WZ_CAPI_C_LINK_CAUSE_RESET)),
+                WZ_CAPI_C_E_LINK_UNKNOWN
+            );
+            // No cause is a link its peer closed, not a refusal of its own.
+            assert_eq!(
+                wz_capi_c_transport_closed(loan, 99, core::ptr::null()),
                 WZ_CAPI_C_E_LINK_UNKNOWN
             );
             assert_eq!(
-                wz_capi_c_transport_failed(loan, 99, core::ptr::null()),
+                wz_capi_c_transport_closed(core::ptr::null(), 99, core::ptr::null()),
                 Z_ENULL
             );
             let mut link = 5;
@@ -1070,10 +1077,9 @@ mod tests {
         assert_eq!(
             [
                 WZ_CAPI_C_LINK_EVENT_CONNECTED,
-                WZ_CAPI_C_LINK_EVENT_CLOSED,
                 WZ_CAPI_C_LINK_EVENT_WRITABLE
             ],
-            [0, 1, 2]
+            [0, 2]
         );
         assert_eq!(
             [

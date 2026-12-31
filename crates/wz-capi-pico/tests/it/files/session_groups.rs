@@ -36,10 +36,11 @@ use crate::program_transports::ProgramTransports;
 use crate::streams::Streams;
 use crate::world::{Node, World};
 use wz_capi_pico::app_transport::{
-    zext_config_set_transport, zext_datagram_facts_t, zext_internal_transport_check,
-    zext_link_kind_t, zext_link_result_t, zext_link_t, zext_owned_transport_t, zext_transport_loan,
-    zext_transport_received, zext_transport_storage_size, zext_transport_t,
-    ZEXT_DATAGRAM_FACT_DESTINATION, ZEXT_LINK_CLOSED, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
+    zext_config_set_transport, zext_datagram_facts_t, zext_datagram_meta_t,
+    zext_internal_transport_check, zext_link_kind_t, zext_link_result_t, zext_link_t,
+    zext_owned_transport_t, zext_transport_loan, zext_transport_received,
+    zext_transport_storage_size, zext_transport_t, ZEXT_DATAGRAM_FACT_DESTINATION,
+    ZEXT_LINK_CLOSED, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
 };
 #[cfg(feature = "config-limits")]
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
@@ -109,9 +110,15 @@ impl Net {
     fn hand_join(&self, link: zext_link_t, zid: [u8; 16], batch: u16, source: &CStr) {
         let sn_res = wz_session_core::policy::SessionPolicy::from_build().sn_resolution() as u8;
         let join = pico_join(zid, batch, sn_res);
+        let meta = zext_datagram_meta_t {
+            struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+            source: source.as_ptr(),
+            destination: core::ptr::null(),
+            iface: core::ptr::null(),
+        };
         assert_eq!(
             self.transports.call(0, |transport| unsafe {
-                zext_transport_received(transport, link, join.as_ptr(), join.len(), source.as_ptr())
+                zext_transport_received(transport, link, join.as_ptr(), join.len(), &meta)
             }),
             Z_OK,
             "the transport takes the Join"

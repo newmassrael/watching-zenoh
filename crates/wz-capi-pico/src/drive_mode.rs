@@ -964,7 +964,7 @@ mod world_tests {
     }
 
     /// An application-driven client whose dial the program answers as under way and then reports
-    /// refused (`zext_transport_failed`), and that states its endpoints are dialled once
+    /// refused (`zext_transport_closed`), and that states its endpoints are dialled once
     /// (`Z_CONFIG_CONNECT_TIMEOUT_KEY`): the open tries none again, so the step that hears
     /// the refusal ends the session and answers zenoh-pico's code for a closed session, as every
     /// step after it does, and the program opens again. The CONTROL is the step before the

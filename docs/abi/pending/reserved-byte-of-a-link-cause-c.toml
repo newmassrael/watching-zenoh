@@ -1,6 +1,6 @@
 summary = '''
-`wz_capi_c_transport_failed` answers `WZ_CAPI_C_E_UNSUPPORTED` for a cause with a reserved byte set. It
-passed over the byte before.
+`wz_capi_c_transport_closed`, which states the cause a link ended for, answers `WZ_CAPI_C_E_UNSUPPORTED`
+for a cause with a reserved byte set. The call it takes the place of passed over the byte.
 '''
 change = "meaning"
 family = "capi-c"

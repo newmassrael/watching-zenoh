@@ -2036,8 +2036,8 @@ bool wz_capi_c_internal_time_base_check(
  * THE TRANSPORT. A program with a network stack of its own gives the
  * session that stack in place of the system's sockets: the session calls
  * open, send and close; the program hands in what arrives
- * (wz_capi_c_transport_received, _received_meta), what happens to a link
- * (wz_capi_c_transport_event, _failed) and the streams it accepts
+ * (wz_capi_c_transport_received), what happens to a link
+ * (wz_capi_c_transport_event, _closed) and the streams it accepts
  * (wz_capi_c_transport_accepted). The session names every link: open is
  * handed the handle of the link it opens, which the transport holds
  * before open is called. A handle is never reused; 0 names none.
@@ -2127,9 +2127,10 @@ typedef int8_t wz_capi_c_link_result_t;
 #define WZ_CAPI_C_LINK_CLOSED ((wz_capi_c_link_result_t)2)
 #define WZ_CAPI_C_LINK_FAILED ((wz_capi_c_link_result_t)3)
 
+/* What the program tells of a link that stands (wz_capi_c_transport_event);
+ * a link that is gone is told with wz_capi_c_transport_closed. */
 typedef uint8_t wz_capi_c_link_event_t;
 #define WZ_CAPI_C_LINK_EVENT_CONNECTED ((wz_capi_c_link_event_t)0)
-#define WZ_CAPI_C_LINK_EVENT_CLOSED ((wz_capi_c_link_event_t)1)
 #define WZ_CAPI_C_LINK_EVENT_WRITABLE ((wz_capi_c_link_event_t)2)
 
 typedef uint32_t wz_capi_c_datagram_facts_t;
@@ -2187,7 +2188,7 @@ typedef uint8_t wz_capi_c_link_cause_kind_t;
                                              memory for it */
 #define WZ_CAPI_C_LINK_CAUSE_OTHER ((wz_capi_c_link_cause_kind_t)255)
 
-/* Why a link went (wz_capi_c_transport_failed): a kind, and the stack's
+/* Why a link went (wz_capi_c_transport_closed): a kind, and the stack's
  * own number (errno, a Winsock code), 0 for none. reserved is 0; a byte of it
  * set is WZ_CAPI_C_E_UNSUPPORTED. */
 typedef struct wz_capi_c_link_cause_t {
@@ -2222,15 +2223,10 @@ z_result_t wz_capi_c_config_transport(
     z_loaned_config_t *config,
     const wz_capi_c_loaned_transport_t *transport);
 
-/* len bytes arrived on link; source is the locator a datagram came from,
- * or NULL. The bytes are copied before this returns. */
+/* len bytes arrived on link, copied before this returns; meta is what the
+ * program knows of the datagram they are, or NULL where it knows nothing of
+ * them, as of a stream's. */
 z_result_t wz_capi_c_transport_received(
-    const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
-    const uint8_t *data, size_t len, const char *source);
-
-/* wz_capi_c_transport_received with what the program hands with the
- * datagram in meta. */
-z_result_t wz_capi_c_transport_received_meta(
     const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
     const uint8_t *data, size_t len, const wz_capi_c_datagram_meta_t *meta);
 
@@ -2239,9 +2235,9 @@ z_result_t wz_capi_c_transport_event(
     const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
     wz_capi_c_link_event_t event);
 
-/* link failed for cause; it is closed as WZ_CAPI_C_LINK_EVENT_CLOSED
- * closes it, the bytes not yet read still read first. */
-z_result_t wz_capi_c_transport_failed(
+/* link is gone, or its open failed, for cause; NULL for a link its peer
+ * closed. The bytes not yet read are still read first. */
+z_result_t wz_capi_c_transport_closed(
     const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
     const wz_capi_c_link_cause_t *cause);
 

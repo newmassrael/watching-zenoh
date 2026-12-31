@@ -1,0 +1,16 @@
+family = "capi-c"
+summary = '''
+`wz_capi_c_transport_closed` says that a link of the program's transport is gone, for the cause it is handed,
+or by its peer where the cause is NULL. It takes the place of `wz_capi_c_transport_failed`, whose cause was
+required, and of the event of the number 1, a link's close: `wz_capi_c_transport_event` answers `Z_EINVAL` for 1,
+which names no event now. `WZ_CAPI_C_LINK_EVENT_WRITABLE` keeps its number.
+'''
+change = "break"
+reason = '''the owner approved this function on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"
+retires = [
+    "wz_capi_c_transport_failed",
+]
+adds = [
+    "wz_capi_c_transport_closed",
+]

@@ -268,7 +268,7 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                connect key has it dialled again without end, a client's as
  *                a peer's, since the open returned before it could fail;
  *                otherwise it is passed over and never dialled again. A group
- *                reported CLOSED while the open is under way fails the open
+ *                reported closed while the open is under way fails the open
  *                as a group whose link did not open. A step that ends the
  *                session so answers ZEXT_ERR_SESSION_CLOSED, as every step after
  *                it does. Where Z_CONFIG_LISTEN_TIMEOUT_KEY is -1 the tries

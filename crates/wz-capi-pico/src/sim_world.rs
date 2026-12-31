@@ -51,11 +51,12 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use crate::abi::z_moved_config_t;
 use crate::app_transport::{
     transport_of, zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
-    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
-    zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new_in,
-    zext_transport_received, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED,
-    ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK,
-    ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
+    zext_transport_closed, zext_transport_drop, zext_transport_event, zext_transport_loan,
+    zext_transport_move, zext_transport_new_in, zext_transport_received,
+    zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CONNECTED,
+    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
+    ZEXT_LINK_WOULD_BLOCK,
 };
 use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use crate::result::{ZResult, ZEXT_ERR_LINK_FULL, Z_OK};
@@ -784,14 +785,16 @@ impl World {
     /// when on every dial of the world reaches it, or failed.
     pub(crate) fn report_listen(&self, up: bool) {
         let late = self.state().late.take().expect("a listener under way");
-        let event = if up {
-            ZEXT_LINK_EVENT_CONNECTED
-        } else {
-            ZEXT_LINK_EVENT_CLOSED
-        };
+        let loan = self.loan(late.transport);
         // SAFETY: a loan of the world's transport, made with the world's lock let go, as a report
         // may run the session's own code.
-        let told = unsafe { zext_transport_event(self.loan(late.transport), late.link, event) };
+        let told = unsafe {
+            if up {
+                zext_transport_event(loan, late.link, ZEXT_LINK_EVENT_CONNECTED)
+            } else {
+                zext_transport_closed(loan, late.link, core::ptr::null())
+            }
+        };
         assert_eq!(told, Z_OK, "the transport takes the report");
         if up {
             self.state().listener = Some(late);
@@ -916,7 +919,7 @@ impl World {
     }
 
     /// The program reports the dial it answered as under way refused, as a program whose connect
-    /// the network refused does (`zext_transport_failed`).
+    /// the network refused does (`zext_transport_closed`).
     pub(crate) fn report_dial_refused(&self) {
         use crate::link_cause::{zext_link_cause_t, ZEXT_LINK_CAUSE_REFUSED};
         let late = self.state().late_dial.take().expect("a dial under way");
@@ -928,13 +931,7 @@ impl World {
         };
         // SAFETY: a loan of the world's transport, made with the world's lock let go, and a whole
         // cause of this frame.
-        let told = unsafe {
-            crate::app_transport::zext_transport_failed(
-                self.loan(late.transport),
-                late.link,
-                &cause,
-            )
-        };
+        let told = unsafe { zext_transport_closed(self.loan(late.transport), late.link, &cause) };
         assert_eq!(told, Z_OK, "the transport takes the report");
     }
 
@@ -1185,22 +1182,15 @@ impl World {
                         reserved: [0; 3],
                         native: 104,
                     };
-                    crate::app_transport::zext_transport_failed(
-                        self.loan(end.transport),
-                        end.link,
-                        &cause,
-                    )
+                    zext_transport_closed(self.loan(end.transport), end.link, &cause)
                 }
                 Fault::Closed => {
-                    zext_transport_event(self.loan(end.transport), end.link, ZEXT_LINK_EVENT_CLOSED)
+                    zext_transport_closed(self.loan(end.transport), end.link, core::ptr::null())
                 }
             };
             if let Some(peer) = peer {
-                let _ = zext_transport_event(
-                    self.loan(peer.transport),
-                    peer.link,
-                    ZEXT_LINK_EVENT_CLOSED,
-                );
+                let _ =
+                    zext_transport_closed(self.loan(peer.transport), peer.link, core::ptr::null());
             }
         }
     }
@@ -1648,7 +1638,7 @@ impl World {
         if let Some(peer) = peer {
             // SAFETY: a loan of the world's transport; a link it no longer holds is refused.
             let _ = unsafe {
-                zext_transport_event(self.loan(peer.transport), peer.link, ZEXT_LINK_EVENT_CLOSED)
+                zext_transport_closed(self.loan(peer.transport), peer.link, core::ptr::null())
             };
         }
     }

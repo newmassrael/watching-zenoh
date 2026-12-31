@@ -365,7 +365,7 @@ session another group's datagrams, the preset does not.
                                  reads #iface=, or NULL */
   } zext_datagram_meta_t;
 
-  z_result_t zext_transport_received_meta(const zext_loaned_transport_t *transport,
+  z_result_t zext_transport_received(const zext_loaned_transport_t *transport,
                                           zext_link_t link, const uint8_t *data,
                                           size_t len, const zext_datagram_meta_t *meta);
   ```
@@ -376,7 +376,7 @@ session another group's datagrams, the preset does not.
   `ZEXT_DATAGRAM_FACT_INTERFACE` (2). Zero, what a program built before it passes, is today's
   transport. With a fact stated, a group datagram handed without it is refused with `Z_EINVAL`
   (group links only: a unicast or stream link's datagram has no destination to state);
-  `zext_transport_received` stays as it is, the door with no meta. The refusal code
+  A stream's bytes are handed in with a NULL meta. The refusal code
   `ZEXT_ERR_GROUP_DESTINATION_UNKNOWN` (-31: main holds -2 to -8 and -20 to -29, an open lane then
   in flight -30; checked again against the lanes in flight before it lands) is added beside the other `ZEXT_ERR_` codes. Order: these land after the size rule's item 1
   is on main, which rewrites `zext_transport_t` and every program that builds one.

@@ -45,11 +45,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::app_transport::{
-    zext_config_set_transport, zext_link_event_t, zext_link_kind_t, zext_link_result_t,
-    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
-    zext_transport_event, zext_transport_loan, zext_transport_received,
-    zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM,
-    ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED,
+    zext_config_set_transport, zext_datagram_meta_t, zext_link_event_t, zext_link_kind_t,
+    zext_link_result_t, zext_link_t, zext_loaned_transport_t, zext_owned_transport_t,
+    zext_transport_accepted, zext_transport_closed, zext_transport_event, zext_transport_loan,
+    zext_transport_received, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED,
+    ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CONNECTED,
     ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
     ZEXT_LINK_WOULD_BLOCK,
 };
@@ -917,7 +917,7 @@ impl Pipe {
         }
         if let Some(peer) = peer {
             let _ = self.through(side.other(), |transport| unsafe {
-                zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+                zext_transport_closed(transport, peer, core::ptr::null())
             });
         }
     }
@@ -940,7 +940,7 @@ impl Pipe {
         for (side, link) in ends {
             self.cuts.fetch_add(1, Ordering::SeqCst);
             let _ = self.through(side, |transport| unsafe {
-                zext_transport_event(transport, link, ZEXT_LINK_EVENT_CLOSED)
+                zext_transport_closed(transport, link, core::ptr::null())
             });
         }
         cut
@@ -1133,6 +1133,12 @@ unsafe extern "C" fn on_send(
     } else {
         None
     };
+    let meta = source.as_ref().map(|source| zext_datagram_meta_t {
+        struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+        source: source.as_ptr(),
+        destination: core::ptr::null(),
+        iface: core::ptr::null(),
+    });
     // Registered before the bytes are handed over, so a drain that follows a full refusal at
     // once finds the sender waiting.
     pipe.waiting
@@ -1145,9 +1151,7 @@ unsafe extern "C" fn on_send(
             peer,
             data,
             take,
-            source
-                .as_ref()
-                .map_or(std::ptr::null(), |source| source.as_ptr()),
+            meta.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
         )
     });
     if rc == ZEXT_ERR_LINK_FULL && !datagram {

@@ -45,12 +45,11 @@ use crate::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_
 use crate::app_transport::{
     transport_of, wz_capi_c_config_transport, wz_capi_c_link_kind_t, wz_capi_c_link_result_t,
     wz_capi_c_link_t, wz_capi_c_loaned_transport_t, wz_capi_c_owned_transport_t,
-    wz_capi_c_transport_accepted, wz_capi_c_transport_drop, wz_capi_c_transport_event,
-    wz_capi_c_transport_loan, wz_capi_c_transport_move, wz_capi_c_transport_new_in,
-    wz_capi_c_transport_received, wz_capi_c_transport_storage_size, wz_capi_c_transport_t,
-    WZ_CAPI_C_LINK_CLOSED, WZ_CAPI_C_LINK_EVENT_CLOSED, WZ_CAPI_C_LINK_EVENT_WRITABLE,
-    WZ_CAPI_C_LINK_OK, WZ_CAPI_C_LINK_STREAM_DIAL, WZ_CAPI_C_LINK_STREAM_LISTEN,
-    WZ_CAPI_C_LINK_WOULD_BLOCK,
+    wz_capi_c_transport_accepted, wz_capi_c_transport_closed, wz_capi_c_transport_drop,
+    wz_capi_c_transport_event, wz_capi_c_transport_loan, wz_capi_c_transport_move,
+    wz_capi_c_transport_new_in, wz_capi_c_transport_received, wz_capi_c_transport_storage_size,
+    wz_capi_c_transport_t, WZ_CAPI_C_LINK_CLOSED, WZ_CAPI_C_LINK_EVENT_WRITABLE, WZ_CAPI_C_LINK_OK,
+    WZ_CAPI_C_LINK_STREAM_DIAL, WZ_CAPI_C_LINK_STREAM_LISTEN, WZ_CAPI_C_LINK_WOULD_BLOCK,
 };
 use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use crate::drive_mode::{
@@ -842,11 +841,7 @@ impl World {
         if let Some(peer) = peer {
             // SAFETY: a loan of the world's transport; a link it no longer holds is refused.
             let _ = unsafe {
-                wz_capi_c_transport_event(
-                    self.loan(peer.transport),
-                    peer.link,
-                    WZ_CAPI_C_LINK_EVENT_CLOSED,
-                )
+                wz_capi_c_transport_closed(self.loan(peer.transport), peer.link, core::ptr::null())
             };
         }
     }

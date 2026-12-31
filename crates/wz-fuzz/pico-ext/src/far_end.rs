@@ -17,7 +17,7 @@
 //! What the far end holds whatever the input: the handshake opens the session (a failure is the
 //! harness's, and every input shows it); every call of the program's answers a code its
 //! documentation states; every link the session opens on the program ends there exactly once,
-//! closed on it by the session or ended by the program (`zext_transport_failed`), and one the
+//! closed on it by the session or ended by the program (`zext_transport_closed`), and one the
 //! program ended is never closed on it (`NoCloseOnGone` in `docs/formal/app-transport`); no call
 //! reaches the program after its `drop(context)`, and that drop runs once, once the session and the
 //! program let the transport go.
@@ -134,7 +134,7 @@ impl Far {
 }
 
 /// The links the session dialled on the program, and how each ended there: closed by the session
-/// (the program's `close`) or ended by the program (`zext_transport_failed` answered `Z_OK`). The
+/// (the program's `close`) or ended by the program (`zext_transport_closed` answered `Z_OK`). The
 /// transport lets a link the program ended go without a close, and closes every other link it
 /// lets go once, so each link dialled ends in exactly one of the two ways.
 #[derive(Default)]
@@ -532,9 +532,9 @@ impl FarEnd {
     pub fn fail(&mut self, cause: &zext_link_cause_t) -> ZResult {
         let link = self.far.link.load(Ordering::SeqCst);
         // SAFETY: the program's live transport; `cause` is readable for its `struct_size`.
-        let rc = unsafe { zext_transport_failed(self.far.loan(), link, cause) };
+        let rc = unsafe { zext_transport_closed(self.far.loan(), link, cause) };
         stated(
-            "transport_failed",
+            "transport_closed",
             rc,
             &[
                 Z_OK,
@@ -548,7 +548,7 @@ impl FarEnd {
             Z_OK => self.far.ledger().gone(link),
             ZEXT_ERR_LINK_UNKNOWN => assert!(
                 self.far.ledger().ended(link),
-                "transport_failed: link {link} is unknown and has not ended on the program"
+                "transport_closed: link {link} is unknown and has not ended on the program"
             ),
             _ => {}
         }

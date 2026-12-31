@@ -1,0 +1,12 @@
+family = "capi-c"
+summary = '''
+`wz_capi_c_transport_received` takes a `wz_capi_c_datagram_meta_t` in place of the locator a datagram came from,
+and is the one function a program hands in what arrived with: `wz_capi_c_transport_received_meta` is gone. NULL
+states nothing of the bytes, as a stream has nothing to state.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"
+retires = [
+    "wz_capi_c_transport_received_meta",
+]

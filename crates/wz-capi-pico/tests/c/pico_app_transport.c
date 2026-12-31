@@ -161,7 +161,8 @@ static zext_link_result_t on_send(void *context, zext_link_t link, const uint8_t
     if (pipe_state.group[side] == link && link != 0) {
         zext_link_t other = pipe_state.group[1 - side];
         pipe_unlock();
-        if (other != 0) zext_transport_received(loan_of(1 - side), other, data, len, MEMBER_SOURCE[side]);
+        zext_datagram_meta_t meta = {.struct_size = sizeof meta, .source = MEMBER_SOURCE[side]};
+        if (other != 0) zext_transport_received(loan_of(1 - side), other, data, len, &meta);
         *written = len;
         return ZEXT_LINK_OK;
     }
@@ -188,8 +189,9 @@ static zext_link_result_t on_send(void *context, zext_link_t link, const uint8_t
     }
     if (fault == 2) take = len / 2;
     /* A datagram crosses whole, with the address the other side knows this one by. */
-    const char *source = datagram ? DATAGRAM_SOURCE[side] : NULL;
-    if (zext_transport_received(loan_of(1 - side), peer, data, take, source) != Z_OK) {
+    zext_datagram_meta_t meta = {.struct_size = sizeof meta, .source = DATAGRAM_SOURCE[side]};
+    if (zext_transport_received(loan_of(1 - side), peer, data, take, datagram ? &meta : NULL) !=
+        Z_OK) {
         return ZEXT_LINK_CLOSED;
     }
     *written = take;
@@ -209,7 +211,7 @@ static void on_close(void *context, zext_link_t link) {
     }
     pipe_unlock();
     /* The other end hears the close, from inside this close. */
-    if (peer != 0) zext_transport_event(loan_of(1 - side), peer, ZEXT_LINK_EVENT_CLOSED);
+    if (peer != 0) zext_transport_closed(loan_of(1 - side), peer, NULL);
 }
 
 static void on_drained(void *context, zext_link_t link) {

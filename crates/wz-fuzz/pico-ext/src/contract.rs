@@ -236,7 +236,7 @@ pub fn invalid(refused: bool) -> Option<ZResult> {
 }
 
 /// Whether a program's stack may state `kind` as why its link went (`transport.h`,
-/// `zext_transport_failed`). Of 8 to 127, which are what a session finds itself and why a call failed,
+/// `zext_transport_closed`). Of 8 to 127, which are what a session finds itself and why a call failed,
 /// a stack states only the three that it finds too.
 pub fn stack_states(kind: zext_cause_kind_t) -> bool {
     matches!(

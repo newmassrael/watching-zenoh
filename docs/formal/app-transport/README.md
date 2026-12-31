@@ -155,7 +155,7 @@ red on the table before the fix.
 Blocked, left for Closing or Closed) decides the cause, once (`Decide`): the program's close
 (`ProgramClosed`), an open it refused (`OpenHeard`) and a send it answered closed as the peer's
 close; a send it failed, or a datagram it cut short, as a failure with no number; a close the
-program made with a cause (`zext_transport_failed`, which states the cause and closes in one step)
+program made with a cause (`zext_transport_closed`, which states the cause and closes in one step)
 as that cause. The session's own close (`Release`) decides none: no reach of a link the session let
 go reads the table. Every other step of `Next` decides nothing (`NotEnding`), and
 `EndDecidedWhileHeld` is the check that no step that ends a link was left out of `Ending`.
