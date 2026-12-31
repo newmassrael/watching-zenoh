@@ -295,28 +295,29 @@ def regen_writes(script: str, xtask: str) -> Writes:
     return writes([(f"{m.group(1)}/**", WHOLE)])
 
 
-def _set_in(script: str, name: str) -> str:
-    """What 'script', the text of TRANSPORT_MODELS, sets 'name' to."""
-    m = re.search(rf'^{name}="([^"$]+)"$', script, re.M)
-    if m is None:
-        raise Unreadable(f"{TRANSPORT_MODELS}: its `{name}` cannot be read")
-    return m.group(1)
+def _charts(script: str) -> list[tuple[str, str, str]]:
+    """The charts 'script', the text of TRANSPORT_MODELS, writes: of each, the directory, the module and
+    the document its call of `write_chart` names."""
+    calls = re.findall(r"^write_chart (.*)$", script, re.M)
+    charts = [tuple(words[:3]) for words in (call.split() for call in calls)
+              if len(words) >= 3 and all(re.fullmatch(r"[\w./-]+", word) for word in words[:3])]
+    if not charts or len(charts) != len(calls):
+        raise Unreadable(f"{TRANSPORT_MODELS}: the calls of `write_chart` cannot be read")
+    return charts
 
 
 def transport_models_writes(script: str) -> Writes:
-    """What TRANSPORT_MODELS, whose text is 'script', writes: the modules `write_variant` makes of each
-    variant the script names."""
-    made = re.findall(r'^    write_module "\$tmp/\$\{?module\}?(\w*)\.tla"', script, re.M)
-    variants = re.findall(r"^write_variant (\w+) ", script, re.M)
-    if not made or not variants:
-        raise Unreadable(f"{TRANSPORT_MODELS}: the modules `write_variant` makes, or its calls, cannot be read")
-    out = _set_in(script, "out")
-    return writes([(f"{out}/{variant}{part}.tla", WHOLE) for variant in variants for part in made])
+    """What TRANSPORT_MODELS, whose text is 'script', writes: the modules `write_chart` makes of each
+    chart the script names."""
+    made = re.findall(r'^    write_module "\$tmp/\$out/\$\{?module\}?(\w*)\.tla"', script, re.M)
+    if not made:
+        raise Unreadable(f"{TRANSPORT_MODELS}: the modules `write_chart` makes cannot be read")
+    return writes([(f"{out}/{module}{part}.tla", WHOLE) for out, module, _ in _charts(script) for part in made])
 
 
 def transport_document_reads(script: str, read: Read) -> list[str]:
-    """The documents a run of TRANSPORT_MODELS reads: the chart, and what it and its imports import."""
-    pending, found = [_set_in(script, "doc")], []
+    """The documents a run of TRANSPORT_MODELS reads: the charts, and what they and their imports import."""
+    pending, found = [document for _, _, document in _charts(script)], []
     while pending:
         document = pending.pop()
         if document in found:
@@ -923,22 +924,27 @@ def selftest() -> int:
     chart = tree_read(ROOT)(Path(TRANSPORT_MODELS))
     variants = transport_models_writes(chart)
     # Red if a module the script writes has no output, or a file beside them written by hand is one.
-    expect("the transport chart's action writes three modules of each variant, by their paths",
-           variants == {f"docs/formal/transport/TransportChart{v}{part}.tla": WHOLE
-                        for v in ("", "LeaseClose") for part in ("", "Flat", "Assumptions")}, variants)
-    try:
-        transport_models_writes(chart.replace("write_variant ", "write_other "))
-        expect("a script whose variants cannot be read is refused", False)
-    except Unreadable:
-        expect("a script whose variants cannot be read is refused", True)
+    expect("the charts' action writes three modules of each chart, by their paths",
+           variants == {f"docs/formal/{module}{part}.tla": WHOLE
+                        for module in ("transport/TransportChart", "transport/TransportChartLeaseClose",
+                                       "group-tokens/MemberChart")
+                        for part in ("", "Flat", "Assumptions")}, variants)
+    # Red if a call whose chart is named by a variable is passed over: its modules would have no output.
+    for what, other in (("no call", chart.replace("write_chart ", "write_other ")),
+                        ("a call that names no document", chart + 'write_chart docs/formal/a B "$doc"\n')):
+        try:
+            transport_models_writes(other)
+            expect(f"a script with {what} is refused", False)
+        except Unreadable:
+            expect(f"a script with {what} is refused", True)
     texts = {Path("s/a.scxml"): '<sce:import kind="k"\n src="../f/b.scxml"/>', Path("f/b.scxml"): "<scxml/>"}
-    documents = transport_document_reads('doc="s/a.scxml"\n', texts.__getitem__)
+    documents = transport_document_reads("write_chart d A s/a.scxml\n", texts.__getitem__)
     expect("a document is read with what it imports", documents == ["s/a.scxml", "f/b.scxml"], documents)
     inputs = [tree_decl["actions"][name]["inputs"] for name in tree_decl["land"]["derive"]
               if tree_decl["actions"][name].get("run", "").strip() == TRANSPORT_MODELS_RUN]
-    # Red if the landing leaves the chart's modules behind its source, or a document the chart comes to
+    # Red if the landing leaves a chart's modules behind its source, or a document a chart comes to
     # import is no input: the action would then end for want of it.
-    expect("the landing writes the chart's modules from the chart and what it imports", len(inputs) == 1 and all(
+    expect("the landing writes the charts' modules from the charts and what they import", len(inputs) == 1 and all(
         any(covers(i, d) for i in inputs[0]) for d in transport_document_reads(chart, tree_read(ROOT))), inputs)
     view = writes_of(SIZE_VIEW_RUN, read)
     # Red if the view is read as a file an item edits the rest of: it is the register rendered,

@@ -627,12 +627,16 @@ fn a_snapshot_is_handed_a_key_its_session_answered_once() {
 /// A peer's answer another thread reads while the issue runs is handed after every token of the
 /// session's own the snapshot is answered with, and each key once: read before the issue knows what
 /// its links made of the request, and read between two of the session's own tokens as the issue
-/// hands them. The CONTROL is the peer's other token, read inside the issue each time. Turned red by
+/// hands them. The CONTROL is that answer read inside the issue each time: the peer's other token
+/// handed there, or, where the issue holds the get's call from one of its tokens to the next, the
+/// session's own all let through before it. Turned red by
 /// a peer's answer handed ahead of the session's own (`Session::hand_token`), by a token both
 /// threads hand, or by one neither does (`GetRow::own_tokens_ahead`).
 #[cfg(all(feature = "liveliness-to-self", feature = "std"))]
 #[test]
 fn a_peers_answer_read_inside_the_issue_comes_after_the_own_tokens_once() {
+    /// The reads that bring the peer's answer at most.
+    const READS: usize = 64;
     for between_own_tokens in [false, true] {
         each_seed(|seed| {
             let case = format!("seed {seed:#x}, between two own tokens: {between_own_tokens}");
@@ -660,20 +664,29 @@ fn a_peers_answer_read_inside_the_issue_comes_after_the_own_tokens_once() {
             let handed =
                 |engine: &Session<_, _>| engine.takes.pinned_replies.load(Ordering::SeqCst);
             let before = handed(&engine);
+            let read = move |engine: &Session<_, _>| {
+                handed(engine) > before
+                    || between_own_tokens
+                        && engine.read_tables(|tables| {
+                            // The snapshot's id is the last one given.
+                            tables
+                                .snapshot_get(tables.last_entity_id())
+                                .and_then(|asked| tables.kept_pending_get(asked))
+                                .is_some_and(|snapshot| snapshot.own_tokens_handed())
+                        })
+            };
             let session = crate::EngineHold::downgrade(&engine);
             let read_inside = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let told = read_inside.clone();
             let reads = Box::new(move || {
-                /// The reads that bring the peer's answer at most.
-                const READS: usize = 64;
                 let engine = session.upgrade().expect("the test holds the session");
                 for _ in 0..READS {
-                    if handed(&engine) > before {
+                    if read(&engine) {
                         break;
                     }
                     let _ = SessionDrive::read(&*engine, false);
                 }
-                told.store(handed(&engine) > before, Ordering::SeqCst);
+                told.store(read(&engine), Ordering::SeqCst);
             });
             if between_own_tokens {
                 engine.takes.mid_known_tokens.set(reads);
@@ -2090,5 +2103,106 @@ mod searches {
             left.load(Ordering::SeqCst) > 0,
             "CONTROL: a peer's answer left where its link holds it"
         );
+    }
+
+    /// The session's own tokens that find no room to wait in while a call of their get stands on
+    /// another thread are handed as that call ends, and the get is told of none lost. The call stands
+    /// from before the issue hands the first of them till the issue returned, so of the three it is left
+    /// all but one find the one place taken. CONTROL: a call stood so. Turned red by a walk moved past a token its get did not take, by tokens left to nobody
+    /// (`Session::hand_own_tokens`), or by the leg they are owed on ended by the issue
+    /// (`Session::hand_known_tokens`).
+    #[test]
+    fn own_tokens_with_no_room_beside_a_standing_call_are_handed_as_it_ends() {
+        const OWN: [&str; 4] = ["demo/snap/a", "demo/snap/b", "demo/snap/c", "demo/snap/d"];
+        const PEER: &str = "demo/snap/peer";
+        /// How far the two threads are.
+        #[derive(Default)]
+        struct Turns {
+            /// The links were asked, and the issue waits for a call of the other thread's.
+            asked: bool,
+            /// That call stands.
+            stands: bool,
+            /// The issue returned.
+            issued: bool,
+        }
+        #[derive(Default)]
+        struct Met(Mutex<Turns>, wz_host_sync::Condvar);
+        impl Met {
+            fn wait(&self, so: impl Fn(&Turns) -> bool) {
+                let mut turns = self.0.lock();
+                while !so(&turns) {
+                    turns = self.1.wait(turns);
+                }
+            }
+            fn note(&self, note: impl FnOnce(&mut Turns)) {
+                note(&mut self.0.lock());
+                self.1.notify_all();
+            }
+        }
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let limits = super::super::entity_tables::lowered(|l| {
+                l.select_max_pending_replies(Quota::at_most(1))
+            });
+            let config = sim.config().under(limits).with(|config| CoopConfig {
+                liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
+                ..config
+            });
+            let engine = sim.open_ip(config);
+            for key in OWN {
+                engine
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+            }
+            router.send(Command::HoldToken(10, PEER));
+            sim.reads_until(&engine, "the router to hold its token", || {
+                router.seen(|s| s.held == 1)
+            });
+            let met = Arc::<Met>::default();
+            let hook = met.clone();
+            engine.takes.mid_issue.set(Box::new(move || {
+                hook.note(|turns| turns.asked = true);
+                hook.wait(|turns| turns.stands);
+            }));
+            let session: &IpEngine = &engine;
+            let leg = scope(|threads| {
+                let (inside, over) = (met.clone(), met.clone());
+                let asking = threads.spawn(move || {
+                    let (issued, leg) =
+                        ask_running(session, "demo/snap/**", GetOf::tokens(0), None, move || {
+                            let first = {
+                                let turns = inside.0.lock();
+                                turns.asked && !turns.stands
+                            };
+                            if first {
+                                inside.note(|turns| turns.stands = true);
+                                inside.wait(|turns| turns.issued);
+                            }
+                        });
+                    over.note(|turns| turns.issued = true);
+                    assert_eq!(issued, Ok(2), "the peer and the session itself");
+                    leg
+                });
+                // Read only from here on, so the peer's answer is not there before the call that stands.
+                met.wait(|turns| turns.asked);
+                sim.reads_until(&engine, "the issue to return", || met.0.lock().issued);
+                asking.join()
+            });
+            sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
+            assert!(met.0.lock().stands, "CONTROL");
+            let leg = leg.lock();
+            let counts = wz_capi_port::SessionApi::session_counts(&*engine);
+            let dropped = counts.map_or(0, |counts| counts.messages_dropped);
+            let mut handed: Vec<_> = leg.replies.iter().map(|(_, key, _)| &**key).collect();
+            assert_eq!(dropped, 0, "none let go of: {handed:?}");
+            // In no set order: the one that waited is behind those the standing call goes on with.
+            handed.sort_unstable();
+            assert_eq!(handed, [OWN[0], OWN[1], OWN[2], OWN[3], PEER]);
+        });
     }
 }

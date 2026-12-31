@@ -55,6 +55,13 @@ impl zext_limit_violation_t {
     };
 }
 
+// A plan holds an array of it, so a member more would move what a program reads after it.
+const _: () = assert!(
+    size_of::<zext_limit_violation_t>() == 48 + 2 * size_of::<usize>()
+        && ZEXT_CONFIG_PLAN_VIOLATIONS == 10,
+    "the header fixes the size of a violation and how many a plan holds"
+);
+
 /// What an open of a config takes, and the limits that refuse it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

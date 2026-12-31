@@ -35,7 +35,7 @@ the engine, which is the state this ends.
 | `sample_judge` | moved into the engine's own place for it, read with no lock held |
 | `namespace` | moved into the session's keys, no longer copied |
 | `node_clock`, `clock_moves` | the node's clock, and the watch the engine is woken from |
-| `process_rows` | the links' bounds on interfaces; a build with access rules on groups keeps those two bounds alone |
+| `interfaces` | the links' bounds on interfaces, two numbers of what the process's runtime lends; a build with access rules on groups keeps them |
 | `compression`, `max_links`, `scout_answer` | the handshake's offer, the multilink key, the scout answerer's socket |
 
 ## 3. What stays as it was
@@ -49,6 +49,11 @@ before, so the fields the prepare writes are let go of by the engine's one drop.
 The engine's config is smaller by these fields and the open's input is larger by them. A build whose
 links lend their buffers lays the input in the session's first buffer, which is zeroed once the open
 is done. A build that lends none holds it in the frame of the open.
+
+An input too long for that buffer would send the whole room, the config and the limits with it, back
+into a frame of every open, and say nothing. So what the C ABI's open holds there is held to one batch
+when the build is compiled (`OpenRoom::MOST`), and the engine prepared takes the bytes of what it was
+prepared from, which is over by then.
 
 ## 5. The claims and what holds each
 

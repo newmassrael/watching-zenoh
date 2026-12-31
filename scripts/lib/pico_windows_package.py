@@ -22,6 +22,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --type-check-release
     pico_windows_package.py --type-check-shipped PLATFORM
     pico_windows_package.py --dll-check-release [--plans DIR]
+    pico_windows_package.py --dll-check-shipped x64|x86
     pico_windows_package.py --dll-repro ID [ID ...] [--arch x64|x86]
     pico_windows_package.py --compare-builds A B
     pico_windows_package.py --check [--notes DIR]
@@ -117,9 +118,13 @@ package's headers declare, as the package test does, the headers read by this ho
 (`build_header_doors`), and does the same for each arm of a profile that has one zenoh-pico switch
 at 0 and declares other doors for it (`switch_arm_symbols`), a build no host profile is. The
 native libraries a Linux host cannot compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side)
-are stood in for and their symbols left unresolved, so what is read is the DLL less their objects,
-which the Windows package job reads. Layer C1pd runs it. One verdict line each; exit 1 when any
-failed.
+are stood in for by an object with the names the Rust calls and no code (`pico_windows_c_names.stand_in`),
+so any other name nothing defines stops the link, and what is read is the DLL less their objects,
+which the Windows package job reads. What the C itself calls is seen where it is compiled, on Windows.
+Layer C1pd runs it. One verdict line each; exit 1 when any failed.
+
+`--dll-check-shipped x64|x86` is the same check of the profile that ships alone, for one width, with no
+switch arm: what a landing that can break that link waits for (`land_compiles.py`, `WINDOWS_LINK`).
 
 `--dll-repro ID [ID ...] [--arch x64|x86]` builds the link `--dll-check-release` makes of each
 registered profile for each width `--arch` names (both when it names none) twice, each from
@@ -551,6 +556,7 @@ import instrumentation  # noqa: E402  (what an image shows of a build that is no
 import pe_facts  # noqa: E402  (the one reader of a PE image's section table)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
+import pico_windows_c_names  # noqa: E402  (what stands in the DLL's link for the C no Linux host compiles)
 from pico_windows_c_names import RUNTIME_LABELS as MSVC_RUNTIME_LABELS, runtime_labels  # noqa: E402
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each ABI revision says, which no packaged text holds)
@@ -6040,11 +6046,18 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped
 # The directory under cargo's target directory the DLL checks link in, apart from the builds and the
 # type checks.
 DLL_CHECK_DIR = "pico-dll-check"
-# What a DLL check gives the linker beside the build's own arguments (`LINK_ARGS`): a native library
-# it does not build (`UNBUILT_LINKS`) leaves the symbols of its objects undefined, and the linker
-# writes the DLL with them unresolved. The check reads what the rest of the DLL carries; whether the
-# whole DLL links is the Windows package job's.
-DLL_CHECK_LINK_ARGS = ("-C", "link-arg=/FORCE:UNRESOLVED")
+
+
+def dll_check_stand_in(target: str, target_root: pathlib.Path) -> tuple[pathlib.Path, bytes]:
+    """The object a DLL check hands the linker for the C it does not build (`UNBUILT_LINKS`), and where it stands: it
+    defines what the Rust of the library calls of that C, so the linker refuses every other name nothing defines. It is
+    named by its bytes, since cargo links again for another argument and not for another file."""
+    try:
+        data = pico_windows_c_names.stand_in(target, pico_windows_c_names.declared_names())
+    except pico_windows_c_names.Refusal as err:
+        raise Refusal(str(err)) from err
+    return (target_root / DLL_CHECK_DIR
+            / f"{pico_windows_c_names.CRATE}-{hashlib.sha256(data).hexdigest()[:16]}.obj"), data
 
 
 # The link of a DLL whose bytes name no directory of the build (`wz_cdylib_build::stable_link`): the
@@ -6139,12 +6152,13 @@ def dll_check_commands(features: list[str], patches: list[str], env: dict[str, s
     """The links `--dll-check-release` runs of a profile's one library for `target`: the package's
     links (`release_link_commands`) with the packaging rule's `ship_config`, through the linker
     `stable` as a package's are, in a target directory of its own, with the native libraries of
-    `UNBUILT_LINKS` stood in for (`unbuilt_config`) and `DLL_CHECK_LINK_ARGS`, and the map written
+    `UNBUILT_LINKS` stood in for (`unbuilt_config`, `dll_check_stand_in`), and the map written
     to `link_map` as a package's first link writes it."""
     return release_link_commands(features, {**env, **stable.env()}, target, target_root / DLL_CHECK_DIR,
                                  (ship_config, stable.config(target),
                                   *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)),
-                                 (*capi_library_build.first_link_args(link_map), *DLL_CHECK_LINK_ARGS), patches=patches)
+                                 (*capi_library_build.first_link_args(link_map),
+                                  "-C", f"link-arg={dll_check_stand_in(target, target_root)[0]}"), patches=patches)
 
 
 def release_image_refusal(features: list[str], where: str, image: bytes, file: str) -> list[str]:
@@ -6278,6 +6292,9 @@ def dll_check_link(plan: dict, features: list[str], target: str, target_root: pa
     made: list[build_inputs.CargoRun] = []
 
     def link(directory: pathlib.Path) -> str:
+        placed, data = dll_check_stand_in(target, target_root)
+        placed.parent.mkdir(parents=True, exist_ok=True)
+        placed.write_bytes(data)
         _, cmd, link_env = dll_check_commands(features, plan["patches"], plan["env"], target, target_root, ship_config,
                                               directory / FIRST_LINK_MAP, stable)[at]
         run_env = {**os.environ, **link_env}
@@ -6289,7 +6306,14 @@ def dll_check_link(plan: dict, features: list[str], target: str, target_root: pa
     return reported_link(report, LIBRARY, f"{where} build"), place, made[-1]
 
 
-def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None = None) -> int:
+def shipped_dll_check(width: str) -> tuple[list[str], list[str]]:
+    """What `--dll-check-shipped` links, as `dll_check` takes it: the profile that ships, for `width`."""
+    if width not in RELEASE_DLL_CHECK_ARCHES:
+        raise Refusal(f"--dll-check-shipped takes one of {', '.join(RELEASE_DLL_CHECK_ARCHES)}, not {width!r}")
+    return [SHIPPED_PROFILE], [width]
+
+
+def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None = None, *, arms: bool = True) -> int:
     """`--dll-check-release`: each link `dll_check_commands` composes of each registered profile
     of `profiles` for each width of `arches`, on any host the target's standard library is
     installed on, the DLL and its import library held to `linked_findings` under the packaging rule
@@ -6303,7 +6327,7 @@ def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None
     of another check, is not linked, and says so; one that does not resolve with no row is a
     failure. Each link has its verdict line, an arm's with the seconds its link took; 1 when any
     failed. With `plans`, each host profile's links are held to its plan there (`<ID>.json`, `ordered_link`) and
-    what it places is said. A link that fails is refused (exit 2). The profile is resolved as `build` resolves it, and an environment
+    what it places is said. Without `arms` no switch arm is linked. A link that fails is refused (exit 2). The profile is resolved as `build` resolves it, and an environment
     that states a limit or a policy is refused as there. Each link of a host profile is a build
     the input digest is held to: one that leaves out a file the link's units or build scripts name
     is a failure of that link (`input_record`)."""
@@ -6370,7 +6394,7 @@ def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None
                     print(f"  pico-dll-check: {finding}", file=sys.stderr)
                 failed += bool(found)
                 say(f"pico-dll-check: {name} {arch} {where}: {'FAIL' if found else 'OK'}")
-        if arch not in SWITCH_ARM_ARCHES:
+        if not arms or arch not in SWITCH_ARM_ARCHES:
             continue
         off = wz_config.header_off_switches(decl, platform)
         for name in profiles:
@@ -12248,8 +12272,10 @@ def selftest() -> int:
     expect("the DLL check links the one library once for each build",
            [where for where, _, _ in links] == [where for where, _ in NOSTD_BUILDS])
     linked_cmd = {where: (cmd, env) for where, cmd, env in links}
+    x64_stand_in, x64_names = dll_check_stand_in("x86_64-pc-windows-msvc", pathlib.Path("/t"))
+    # Red where the linker is told to write a DLL whose names it did not find.
     expect("the DLL check's link is the package's, the packaging rule's configuration and the stand-ins "
-           "among its configuration, and the unresolved symbols of what it stands in for allowed",
+           "among its configuration, and the object that stands for the C its one input more",
            linked_cmd["release"][0] == capi_library_build.cargo_command(
                ROOT / "Cargo.toml", LIB_CRATE, "x86_64-pc-windows-msvc",
                [capi_library_build.NOSTD_CONFIG, ship,
@@ -12258,24 +12284,38 @@ def selftest() -> int:
                library_args(["os-host", "door"], patches=slot), profile=NOSTD_PROFILE, tool="rustc",
                target_dir=pathlib.Path("/t") / DLL_CHECK_DIR, message_format="json-render-diagnostics",
                rustc_args=(*LINK_ARGS, "-C", f"link-arg=/lldmap:{pathlib.Path('/t/x.map')}", "-C",
-                           "link-arg=/demangle:no", *DLL_CHECK_LINK_ARGS)))
+                           "link-arg=/demangle:no", "-C", f"link-arg={x64_stand_in}"))
+           and not any("FORCE" in word for word in linked_cmd["release"][0]))
+    x86_stand_in, _ = dll_check_stand_in("i686-pc-windows-msvc", pathlib.Path("/t"))
+    expect("the object is one for each width, defines the C the Rust calls and asks for nothing",
+           x86_stand_in != x64_stand_in and x64_stand_in.parent == pathlib.Path("/t") / DLL_CHECK_DIR
+           and pico_windows_c_names.object_symbols(x64_names, 0x8664) == (pico_windows_c_names.declared_names(), set()))
     expect("the DLL check's link carries the profile's environment, the package's debug information and the "
            "packaging rule's argument file the linker reads",
            linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", LINK_ROOTS_ENV: "/t/ship.args", **DEBUG_INFO_ENV})
     # Red where a link of the check takes another build's patches, or none.
     ran: list[list[str]] = []
-    replaced = {"run": lambda cmd, *_: ran.append(cmd) or "", "reported_link": lambda *_: None,
-                "linked_with": lambda link, *_: (link(pathlib.Path("/t/first")), pathlib.Path("/t/first"))}
-    kept_doors = {name: globals()[name] for name in replaced}
-    globals().update(replaced)
-    try:
-        dll_check_link({"patches": slot, "env": {"WZ_LIMIT_X": "3"}}, ["os-host", "door"], "x86_64-pc-windows-msvc",
-                       pathlib.Path("/t"), ship, stable, 0, NOSTD_BUILDS[0][0])
-    finally:
-        globals().update(kept_doors)
-    expect("a link of the DLL check is made with the patches of the build it is of",
-           ran == [dll_check_commands(["os-host", "door"], slot, {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
-                                      pathlib.Path("/t"), ship, pathlib.Path("/t/first") / FIRST_LINK_MAP, stable)[0][1]])
+    placed: list[list[bytes]] = []
+    kept_doors = {name: globals()[name] for name in ("run", "reported_link", "linked_with")}
+    with tempfile.TemporaryDirectory() as tmp:
+        link_root = pathlib.Path(tmp)
+
+        def ran_link(cmd: list[str], *_: object) -> str:
+            ran.append(cmd)
+            placed.append([path.read_bytes() for path in (link_root / DLL_CHECK_DIR).glob("*.obj")])
+            return ""
+
+        globals().update({"run": ran_link, "reported_link": lambda *_: None,
+                          "linked_with": lambda link, *_: (link(link_root / "first"), link_root / "first")})
+        try:
+            dll_check_link({"patches": slot, "env": {"WZ_LIMIT_X": "3"}}, ["os-host", "door"], "x86_64-pc-windows-msvc",
+                           link_root, ship, stable, 0, NOSTD_BUILDS[0][0])
+        finally:
+            globals().update(kept_doors)
+        expect("a link of the DLL check is made with the patches of the build it is of",
+               ran == [dll_check_commands(["os-host", "door"], slot, {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
+                                          link_root, ship, link_root / "first" / FIRST_LINK_MAP, stable)[0][1]])
+        expect("the object that stands for the C is written before the link that reads it", placed == [[x64_names]])
     released = release_link_commands(["os-host"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
                                      pathlib.Path("/t/s"), ("a=b",), ("-C", "x"), patches=[])
     expect("the package's link takes the configuration a caller adds after the profile's own, and the "
@@ -12289,6 +12329,13 @@ def selftest() -> int:
     expect("the DLL check links every host profile for every width a package is made for",
            release_dll_checks() == (list(RELEASE_PROFILES), ["x64", "x86"])
            and set(RELEASE_DLL_CHECK_ARCHES) == set(ARCHES) and RELEASE_FORMS == ("single",))
+    try:
+        told = str(shipped_dll_check("arm"))
+    except Refusal as err:
+        told = str(err)
+    expect("a landing's link is the shipped profile's alone, for the width it names, and another word is refused",
+           [shipped_dll_check(width) for width in RELEASE_DLL_CHECK_ARCHES]
+           == [([SHIPPED_PROFILE], ["x64"]), ([SHIPPED_PROFILE], ["x86"])] and "not 'arm'" in told)
     expect("an x86 image (PE32) is read as an x64 one is",
            library_findings(pe_with_tables(system, ["z_open"], pe32=True)) == []
            and pe_imports(pe_with_tables(["bcrypt.dll"], [], pe32=True)) == ["bcrypt.dll"])
@@ -14492,6 +14539,8 @@ def main(argv: list[str]) -> int:
             return type_check([SHIPPED_PROFILE], [], list(RELEASE_FORMS), argv[2])
         if len(argv) in (2, 4) and argv[1] == "--dll-check-release" and argv[2:3] in ([], [PLANS_OPTION]):
             return dll_check(*release_dll_checks(), pathlib.Path(argv[3]).resolve() if len(argv) == 4 else None)
+        if len(argv) == 3 and argv[1] == "--dll-check-shipped":
+            return dll_check(*shipped_dll_check(argv[2]), arms=False)
         if len(argv) >= 3 and argv[1] == "--dll-repro":
             return dll_repro(*dll_repro_selection(argv[2:]))
         if len(argv) == 4 and argv[1] == "--compare-builds":
