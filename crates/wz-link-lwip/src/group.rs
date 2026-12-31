@@ -9,9 +9,10 @@ use core::borrow::BorrowMut;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ops::Deref;
 
-use wz_runtime_coop::group_transport::GroupTransport;
+use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
 use wz_session_core::group_locator::sent_by_own;
 
+use crate::datagram::LOSS_ROWS;
 use crate::rx_sockets::{SessionMulticastRxSocket, SESSION_MULTICAST_RX_SLOT_SIZE};
 use crate::{Datagram, LwipLink};
 
@@ -45,7 +46,15 @@ impl LwipMulticastDriver {
     /// JOIN / data emit (a failed send is non-fatal — the next cadence
     /// retries); the `LinkError` is dropped.
     pub fn send_to_group(&mut self, bytes: &[u8]) {
-        let _ = self.socket.send_to(self.group, self.port, bytes);
+        let _ = self.offer(bytes);
+    }
+
+    /// Multicast one datagram to the group, and what lwIP made of it.
+    fn offer(&mut self, bytes: &[u8]) -> GroupSend {
+        match self.socket.send_to(self.group, self.port, bytes) {
+            Ok(()) => GroupSend::Sent,
+            Err(refused) => GroupSend::from(LOSS_ROWS.lost(refused)),
+        }
     }
 
     /// Non-blocking dequeue of one inbound multicast datagram (the caller must
@@ -132,8 +141,13 @@ impl<L: Deref<Target = LwipLink>, D: BorrowMut<LwipMulticastDriver>> GroupTransp
     }
 
     fn send_to_group(&mut self, datagram: &[u8]) {
-        if let Some(driver) = &mut self.driver {
-            driver.borrow_mut().send_to_group(datagram);
+        let _ = self.try_send_to_group(datagram);
+    }
+
+    fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
+        match &mut self.driver {
+            Some(driver) => driver.borrow_mut().offer(datagram),
+            None => GroupSend::Failed,
         }
     }
 
@@ -225,6 +239,31 @@ mod tests {
             !transport.recv_with(&mut |_, _| panic!("our own datagram was dropped")),
             "nothing else is queued"
         );
+
+        drop(transport);
+        link.leave_multicast_group(group).expect("leave group");
+    }
+
+    /// A group tells its sender what lwIP made of each datagram: one lwIP took is sent, one longer
+    /// than the socket sends is lost and the next leaves, and one offered once the group's socket is
+    /// gone is lost too. Turned red by the provided form, which answers that every datagram left
+    /// (`GroupTransport::try_send_to_group`). A distinct port (7465).
+    #[test]
+    fn a_group_link_says_what_lwip_made_of_each_datagram() {
+        let (_serial, link) = lwip_test_link();
+        let group = SESSION_MULTICAST_GROUP_DEFAULT;
+        let port: u16 = 7465;
+        let socket = bind_session_multicast_rx(&link, group, port).expect("bind + join group");
+        let mut transport =
+            LwipGroupTransport::new(&link, LwipMulticastDriver::new(socket, group, port));
+        let past = std::vec![0x5A_u8; SESSION_MULTICAST_RX_SLOT_SIZE + 1];
+
+        std::assert_eq!(transport.try_send_to_group(b"first"), GroupSend::Sent);
+        std::assert_eq!(transport.try_send_to_group(&past), GroupSend::Failed);
+        std::assert_eq!(transport.try_send_to_group(b"next"), GroupSend::Sent);
+        link.poll_loopback();
+        transport.close();
+        std::assert_eq!(transport.try_send_to_group(b"late"), GroupSend::Failed);
 
         drop(transport);
         link.leave_multicast_group(group).expect("leave group");
