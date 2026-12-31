@@ -206,22 +206,12 @@ const _: () = {
 // gated. A program built before the gate ends its struct where `link_history_ms` begins, and asks
 // none.
 #[cfg(feature = "advanced-lent-storage")]
-unsafe impl crate::sized_in::SizedIn for zext_advanced_publisher_options_t {
-    #[cfg(feature = "link-history-gate")]
-    const BASE: usize = core::mem::offset_of!(Self, link_history_ms);
-    #[cfg(not(feature = "link-history-gate"))]
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_advanced_publisher_options_t);
 
 // SAFETY: as above; a zero `link_history` gates no link. A program built before the gate ends its
 // struct where `link_history` begins, and asks none.
 #[cfg(feature = "advanced-lent-storage")]
-unsafe impl crate::sized_in::SizedIn for zext_advanced_subscriber_options_t {
-    #[cfg(feature = "link-history-gate")]
-    const BASE: usize = core::mem::offset_of!(Self, link_history);
-    #[cfg(not(feature = "link-history-gate"))]
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_advanced_subscriber_options_t);
 
 /// Bytes a program lent, read from its storage bundle and checked, and what gives them back.
 #[cfg(feature = "advanced-lent-storage")]
@@ -316,7 +306,7 @@ const ADVANCED_PUBLISHER_DEFAULTS: crate::option_defaults::Defaults = crate::opt
 );
 
 /// Fill `options` with no lent bytes, no further than its `struct_size`, which is kept; nothing
-/// for a null one or a `struct_size` short of the struct.
+/// for a null one or a `struct_size` short of the base.
 ///
 /// # Safety
 /// `options` is null or holds `struct_size` writable bytes.
@@ -361,7 +351,7 @@ pub unsafe extern "C" fn zext_advanced_subscriber_options_default(
 /// when it refuses, and during the publisher's undeclare otherwise.
 ///
 /// `Z_OK`; every code `ze_declare_advanced_publisher` answers; `Z_EINVAL` for an `ext` whose
-/// `struct_size` is short of the struct, a storage with no bytes and another member set, an
+/// `struct_size` is short of the base, a storage with no bytes and another member set, an
 /// unknown overflow, bytes off `ZEXT_HISTORY_STORAGE_ALIGN` or too few, or
 /// options that enable no cache, or a link gate asked of options that enable no cache;
 /// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte
@@ -494,7 +484,7 @@ pub unsafe extern "C" fn zext_history_storage_size(
 /// when it refuses, and as the subscriber is undeclared otherwise, once no sample it held is read.
 ///
 /// `Z_OK`; every code `ze_declare_advanced_subscriber` answers; `Z_EINVAL` for an `ext` whose
-/// `struct_size` is short of the struct, a storage with no bytes and another member set, an
+/// `struct_size` is short of the base, a storage with no bytes and another member set, an
 /// unknown overflow, bytes off `ZEXT_HISTORY_STORAGE_ALIGN` or fewer than
 /// `zext_advanced_subscriber_storage_size` answers for one sample of no bytes, a `link_history`
 /// other than 0 and 1, or a link gate asked of options that ask no history;
@@ -879,7 +869,7 @@ mod tests {
         );
 
         let older = zext_advanced_subscriber_options_t {
-            struct_size: <zext_advanced_subscriber_options_t as crate::sized_in::SizedIn>::BASE,
+            struct_size: crate::struct_bases::zext_advanced_subscriber_options_t,
             storage: zext_history_storage_t::NONE,
             ..gated
         };
@@ -968,7 +958,7 @@ mod tests {
         );
 
         let older = zext_advanced_publisher_options_t {
-            struct_size: <zext_advanced_publisher_options_t as crate::sized_in::SizedIn>::BASE,
+            struct_size: crate::struct_bases::zext_advanced_publisher_options_t,
             storage: zext_history_storage_t::NONE,
             ..gated
         };

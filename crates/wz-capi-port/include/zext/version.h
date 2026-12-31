@@ -178,7 +178,7 @@ typedef struct zext_version_info_t {
  * declares it.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a struct_size short of
- * the struct, nothing written. */
+ * the base, nothing written. */
 ZEXT_API z_result_t ZEXT_CALL zext_version_info(zext_version_info_t *out);
 
 /* Whether the library was built with the capability cap (a ZEXT_CAP_*). An

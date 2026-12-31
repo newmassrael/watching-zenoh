@@ -11,7 +11,7 @@ use crate::link_cause::zext_cause_kind_t;
 use crate::refusal::{refusal_code, Door};
 use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use wz_capi_port::{EndpointFacts, SessionApi};
 use wz_session_core::link_restriction::LinkSlot;
 
@@ -69,14 +69,12 @@ impl zext_endpoint_facts_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
 // before any of its fields.
-unsafe impl SizedOut for zext_endpoint_facts_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_endpoint_facts_t);
 
 /// Write what came of the endpoint of `session` that `slot` numbers the links of into `out`, as it
 /// stands now, with no callback: nothing is sent and nothing waits.
 ///
-/// `Z_ERR_NULL` for a NULL `session` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// `Z_ERR_NULL` for a NULL `session` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `ZEXT_ERR_NOT_FOUND` for a `slot` the session has no endpoint in; `Z_ERR_SESSION_CLOSED` for a
 /// session its program closed. One that closed by itself, its links over, answers what came of each
 /// endpoint until its program closes it. `out` is written only with `Z_OK`.

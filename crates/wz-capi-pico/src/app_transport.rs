@@ -142,10 +142,7 @@ pub struct zext_transport_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call, no fact).
-unsafe impl crate::sized_in::SizedIn for zext_transport_t {
-    /// The table up to its last required call, `close`: `drained` and `drop` may be absent.
-    const BASE: usize = core::mem::offset_of!(zext_transport_t, drained);
-}
+crate::sized_in::sized_in!(unsafe zext_transport_t);
 
 /// What the program hands with one datagram (`zext_transport_received_meta`): the locator it came
 /// from, the address it was sent to and the interface it arrived on, each NUL-terminated or NULL.
@@ -162,10 +159,7 @@ pub struct zext_datagram_meta_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a NULL
 // string).
-unsafe impl crate::sized_in::SizedIn for zext_datagram_meta_t {
-    /// The struct up to `source`, which a group's datagram requires.
-    const BASE: usize = core::mem::offset_of!(zext_datagram_meta_t, destination);
-}
+crate::sized_in::sized_in!(unsafe zext_datagram_meta_t);
 
 /// An owned transport: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -491,7 +485,7 @@ pub unsafe extern "C" fn zext_transport_event(
 /// `ZEXT_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL transport or cause; Z_EINVAL for a `struct_size` short of the
-/// struct or a kind no `ZEXT_LINK_CAUSE_*` names; ZEXT_ERR_UNSUPPORTED for a reserved byte set, and
+/// base or a kind no `ZEXT_LINK_CAUSE_*` names; ZEXT_ERR_UNSUPPORTED for a reserved byte set, and
 /// for a longer struct with a byte set past this build's; ZEXT_ERR_LINK_UNKNOWN for a link the transport does not hold;
 /// ZEXT_ERR_LINK_CLOSED for a link already closed and still held, whose cause is not taken.
 ///
@@ -994,9 +988,8 @@ mod tests {
     /// The table's base ends after its last required call.
     #[test]
     fn the_tables_base_ends_after_close() {
-        use crate::sized_in::SizedIn;
         assert_eq!(
-            zext_transport_t::BASE,
+            crate::struct_bases::zext_transport_t,
             core::mem::offset_of!(zext_transport_t, close)
                 + core::mem::size_of::<Option<zext_transport_close_fn>>()
         );

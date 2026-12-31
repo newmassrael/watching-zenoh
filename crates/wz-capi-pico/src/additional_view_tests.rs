@@ -549,7 +549,7 @@ fn the_put_of_a_piece_has_the_core_s_signature_and_layout() {
         )
     );
     // The struct the core takes from a program ends no earlier than its base.
-    let base = <crate::publication::zext_publisher_put_options_t as crate::sized_in::SizedIn>::BASE;
+    let base = crate::struct_bases::zext_publisher_put_options_t;
     assert!(size_of::<view::publication::zext_publisher_put_options_t>() >= base);
     assert_eq!(
         view::publication::zext_publisher_put_options_t::default().struct_size,

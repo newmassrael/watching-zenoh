@@ -133,9 +133,7 @@ impl Default for zext_e2e_cell_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct: a cell that
 // states no part.
 #[cfg(any(feature = "e2e-sender", feature = "e2e-receiver"))]
-unsafe impl crate::sized_in::SizedIn for zext_e2e_cell_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_e2e_cell_t);
 
 /// The cell values the program's struct at `cell` states, none for no struct: the sender's and
 /// the receiver's doors read a frame's cell through this one body. Refused as

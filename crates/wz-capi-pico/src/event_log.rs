@@ -30,7 +30,7 @@
 use crate::result::{
     ZResult, ZEXT_ERR_PROCESS_NOT_OPEN, ZEXT_ERR_PROCESS_RELEASED, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use wz_node_time::observation::events::{self, LogRefusal, Read};
 
 /// The code of a refusal of the log: its state's by name, a full log's `Z_ERR_OVERFLOW`.
@@ -131,9 +131,7 @@ impl Default for zext_event_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_event_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_event_t);
 
 /// Write an event: `args` is `arg_count` integers (null when it is 0), of which the log keeps as
 /// many as the build's `EVENT_RECORD_ARGS`. The time is the clock's now: the clocks the program
@@ -172,7 +170,7 @@ pub unsafe extern "C" fn zext_event_emit(
 /// next, 0 at the start; it moves past the event read, or past the events that were lost. `out`
 /// receives the result; the event's integers go to `args`, up to `args_capacity` of them (`args`
 /// may be null when the capacity is 0). `Z_ERR_NULL` for a null `cursor` or `out`, or a null `args`
-/// with a capacity; `Z_EINVAL` for a `struct_size` short of the struct, nothing read or written
+/// with a capacity; `Z_EINVAL` for a `struct_size` short of the base, nothing read or written
 /// and the cursor where it was; `ZEXT_ERR_PROCESS_NOT_OPEN` or `ZEXT_ERR_PROCESS_RELEASED` when
 /// there is no log to read, nothing written and the cursor where it was.
 ///

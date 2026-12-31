@@ -11,8 +11,6 @@
 
 use wz_app_frame::e2e_receiver::{Status, Unslotted, Verdict};
 
-use crate::sized::SizedOut;
-
 /// What a verdict's `status` says.
 pub type zext_e2e_status_t = u8;
 /// Intact, and the next frame of its stream.
@@ -147,9 +145,7 @@ impl Default for zext_e2e_verdict_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_e2e_verdict_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_e2e_verdict_t);
 
 /// The C form of a verdict.
 pub(crate) fn to_c(verdict: &Verdict) -> zext_e2e_verdict_t {

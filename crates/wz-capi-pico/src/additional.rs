@@ -20,7 +20,8 @@ use crate::ext_interface::{
     ZEXT_INTERFACE_MINOR,
 };
 use crate::ffi::guarded;
-use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_OK};
+use crate::sized::Out;
 
 /// Write the version of the extension interface the doors of the additional features were built
 /// against into `out`, whose `struct_size` the caller has set, and compare it with the core's.
@@ -28,26 +29,24 @@ use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
 /// Returns `Z_OK` when the core answers the same major version and the same or a later minor
 /// one; `ZEXT_ERR_UNSUPPORTED` when it does not, with `out` written all the same, so the
 /// program can say which version was needed. `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when
-/// `struct_size` is smaller than the struct of this version, and nothing is written.
+/// `struct_size` is short of the struct's base, and nothing is written.
 ///
 /// # Safety
 /// `out` is null or valid and writable for `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_additional_interface(out: *mut zext_interface_version_t) -> ZResult {
     guarded(|| {
-        if out.is_null() {
-            return Z_ERR_NULL;
-        }
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(refused) => return refused,
+        };
         let size = size_of::<zext_interface_version_t>();
-        if (*out).struct_size < size {
-            return Z_EINVAL;
-        }
-        *out = zext_interface_version_t {
+        out.put(&zext_interface_version_t {
             struct_size: size,
             major: ZEXT_INTERFACE_MAJOR,
             minor: ZEXT_INTERFACE_MINOR,
             reserved: 0,
-        };
+        });
         let mut answered = zext_interface_version_t {
             struct_size: size,
             major: 0,
@@ -77,6 +76,7 @@ fn runs_on(needed: (u16, u16), answered: (u16, u16)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::result::{Z_EINVAL, Z_ERR_NULL};
 
     #[test]
     #[cfg_attr(

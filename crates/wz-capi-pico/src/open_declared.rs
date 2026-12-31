@@ -177,6 +177,10 @@ const _: () = {
     assert!(offset_of!(zext_declaration_t, data) == 20 && size_of::<zext_declaration_t>() == 32);
 };
 
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are one: a subscriber of no key, its
+// closure, options and handle null, which every door refuses by name.
+crate::sized_in::sized_in!(unsafe zext_declaration_t);
+
 /// When `zext_open` opens the session's links (`ZEXT_OPEN_START_*`).
 pub type zext_open_start_t = u32;
 /// With the open, as `z_open` does.
@@ -462,22 +466,18 @@ impl CloseWay {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no declaration and the open
 // of `z_open`. The base is the struct before `start`, which a program compiled before it sized.
-unsafe impl crate::sized_in::SizedIn for zext_open_options_t {
-    const BASE: usize = core::mem::offset_of!(Self, start);
-}
+crate::sized_in::sized_in!(unsafe zext_open_options_t);
 
 // SAFETY: as above; all-zero members past the base are `z_close`'s behaviour. The base is the
 // struct before `on_failure`, which a program compiled before it sized.
-unsafe impl crate::sized_in::SizedIn for zext_close_options_t {
-    const BASE: usize = core::mem::offset_of!(Self, on_failure);
-}
+crate::sized_in::sized_in!(unsafe zext_close_options_t);
 
 /// The defaults [`zext_open_options_default`] writes.
 const OPEN_DEFAULTS: crate::option_defaults::Defaults =
     crate::option_defaults::defaults!(sized zext_open_options_t);
 
 /// Fill `options` with no declaration, no further than its `struct_size`, which is kept; nothing
-/// for a null one or a `struct_size` short of the struct.
+/// for a null one or a `struct_size` short of the base.
 ///
 /// # Safety
 /// `options` is null or holds `struct_size` writable bytes.
@@ -596,8 +596,8 @@ impl Parts {
 }
 
 /// The elements of the program's array, read at the stride its first element states: `Z_ERR_NULL`
-/// for a null array of a count, `Z_EINVAL` for a `struct_size` short of the struct, not a stride
-/// of it, or not the same in every element. Nothing of an array refused here is taken.
+/// for a null array of a count, `Z_EINVAL` for a `struct_size` short of the base, not a stride
+/// of the struct, or not the same in every element. Nothing of an array refused here is taken.
 ///
 /// # Safety
 /// `declarations` is null or an array of `count` elements of the size its first states.
@@ -616,8 +616,7 @@ unsafe fn elements(
         return Err(Z_ERR_NULL);
     }
     let stride = (*declarations).struct_size;
-    let base_size = core::mem::size_of::<zext_declaration_t>();
-    if stride < base_size
+    if stride < crate::struct_bases::zext_declaration_t
         || stride.checked_rem(core::mem::align_of::<zext_declaration_t>()) != Some(0)
     {
         return Err(Z_EINVAL);
@@ -628,7 +627,7 @@ unsafe fn elements(
         count,
     };
     for at in 0..count {
-        if (*elements.at(at)).struct_size != stride {
+        if elements.at(at).struct_size != stride {
             return Err(Z_EINVAL);
         }
     }
@@ -643,9 +642,25 @@ struct Elements {
 }
 
 impl Elements {
-    /// The element at `at`, below the count.
-    fn at(&self, at: usize) -> *mut zext_declaration_t {
-        self.base.wrapping_add(at.wrapping_mul(self.stride)).cast()
+    /// The element at `at`, below the count, as far as the program's struct goes: a field past it
+    /// is zero, its absent value.
+    ///
+    /// # Safety
+    /// The array is the program's, as [`elements`] judged its sizes.
+    unsafe fn at(&self, at: usize) -> zext_declaration_t {
+        let mut element = core::mem::MaybeUninit::<zext_declaration_t>::zeroed();
+        // SAFETY: the element is `stride` bytes of the program's, which its `struct_size` states and
+        // is no less than the base; all-zero bytes are an element (`SizedIn`), and the bytes read
+        // over them are the program's.
+        unsafe {
+            crate::sized_in::read_judged(
+                self.base.wrapping_add(at.wrapping_mul(self.stride)),
+                element.as_mut_ptr().cast::<u8>(),
+                core::mem::size_of::<zext_declaration_t>(),
+                crate::struct_bases::zext_declaration_t,
+            );
+            element.assume_init()
+        }
     }
 
     /// What every element states, judged before anything is taken: its kind known and built, its
@@ -655,7 +670,7 @@ impl Elements {
     /// The array is the program's, as [`elements`] read it.
     unsafe fn judged(&self) -> Result<(), ZResult> {
         for at in 0..self.count {
-            let element = *self.at(at);
+            let element = self.at(at);
             let parts = Parts::of(&element)?;
             if element.reserved_kind != [0; 7] || element.reserved_size.iter().any(|b| *b != 0) {
                 return Err(ZEXT_ERR_UNSUPPORTED);
@@ -679,7 +694,7 @@ impl Elements {
     /// to its declaration.
     unsafe fn forgo(&self, from: usize) {
         for at in from..self.count {
-            let Ok(parts) = Parts::of(&*self.at(at)) else {
+            let Ok(parts) = Parts::of(&self.at(at)) else {
                 continue;
             };
             null_entity(parts.kind, parts.entity);
@@ -807,7 +822,7 @@ impl BeforeLinks for Declaring<'_> {
     unsafe fn declare(&mut self, handle: &crate::session::PicoSessionHandle) -> ZResult {
         let into = crate::door::PreparedSession::of(handle);
         for at in 0..self.elements.count {
-            let Ok(element) = Parts::of(&*self.elements.at(at)) else {
+            let Ok(element) = Parts::of(&self.elements.at(at)) else {
                 return Z_EINVAL;
             };
             // The declaration consumes the closure whatever it answers.
@@ -822,7 +837,7 @@ impl BeforeLinks for Declaring<'_> {
 
     unsafe fn undo(&mut self) {
         for at in (0..self.declared).rev() {
-            if let Ok(element) = Parts::of(&*self.elements.at(at)) {
+            if let Ok(element) = Parts::of(&self.elements.at(at)) {
                 let _ = crate::ffi::aside(|| undeclare_one(element.kind, element.entity));
             }
         }
@@ -838,10 +853,10 @@ impl BeforeLinks for Declaring<'_> {
 /// A step that fails undoes every step before it, in reverse, and the session is not opened: every
 /// handle is left null, every closure dropped and the config consumed, and the door answers the
 /// failed step's code (`z_open`'s, or the kind's declare door's). Before anything is taken, the
-/// config consumed: `Z_EINVAL` for an `ext` whose `struct_size` is short of the struct, and
+/// config consumed: `Z_EINVAL` for an `ext` whose `struct_size` is short of the base, and
 /// `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this build's; `Z_ERR_NULL` for a
 /// null session, array (with a count), key, handle, or closure of a subscriber or queryable;
-/// `Z_EINVAL` for an element's `struct_size` short of the struct or not the same in every
+/// `Z_EINVAL` for an element's `struct_size` short of the base or not the same in every
 /// element, a start no `ZEXT_OPEN_START_*` names, or a kind no `ZEXT_DECLARE_*` names; an array
 /// refused for its sizes, or a null array, is left as it was. `ZEXT_ERR_UNSUPPORTED` for a reserved
 /// byte set, a kind this build does not declare, and for declarations on the tokio engine.
@@ -968,7 +983,7 @@ unsafe fn consume_config(config: *mut z_moved_config_t) {
 ///
 /// `ext` NULL, or a count of 0 with no member set, is `z_close`. `Z_ERR_NULL` for a null
 /// session, or a null array of a count; `Z_EINVAL` for an `ext` whose `struct_size` is short of
-/// the struct, or a member as `CloseWay::of` refuses it, or an array whose sizes `zext_open`
+/// the base, or a member as `CloseWay::of` refuses it, or an array whose sizes `zext_open`
 /// refuses; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, a longer `ext` with a byte set past
 /// this build's, and for
 /// a close that waits for the session's threads in a build without `close-keep-closing`;
@@ -1044,7 +1059,7 @@ pub unsafe extern "C" fn zext_close(
         crate::session::begin_close_undeclarations(session, true);
         let mut first = Z_OK;
         for at in (0..elements.count).rev() {
-            let Ok(element) = Parts::of(&*elements.at(at)) else {
+            let Ok(element) = Parts::of(&elements.at(at)) else {
                 continue;
             };
             // A null pointer, or a block an earlier step left null: how a close stopped at a failed
@@ -1218,7 +1233,6 @@ pub(crate) mod tests {
     /// value read as a start, or a base that takes in the new members.
     #[test]
     fn a_start_is_named_by_its_member_and_an_unknown_one_is_refused() {
-        use crate::sized_in::SizedIn;
         let with = |start, reserved_start| zext_open_options_t {
             start,
             reserved_start,
@@ -1232,7 +1246,7 @@ pub(crate) mod tests {
             Err(ZEXT_ERR_UNSUPPORTED)
         );
         assert_eq!(
-            zext_open_options_t::BASE,
+            crate::struct_bases::zext_open_options_t,
             3 * core::mem::size_of::<usize>(),
             "a program sized before the start member states none"
         );
@@ -1384,7 +1398,6 @@ pub(crate) mod tests {
     /// without, or a base that takes in the new members.
     #[test]
     fn a_close_way_is_named_by_its_members_and_an_unknown_one_is_refused() {
-        use crate::sized_in::SizedIn;
         let with = |on_failure, pending| zext_close_options_t {
             on_failure,
             pending,
@@ -1406,7 +1419,7 @@ pub(crate) mod tests {
             waits: None,
         };
         assert_eq!(
-            <zext_close_options_t as SizedIn>::BASE,
+            crate::struct_bases::zext_close_options_t,
             core::mem::size_of::<[usize; 3]>(),
             "the struct a program compiled before the members"
         );
@@ -1542,7 +1555,7 @@ pub(crate) mod tests {
     }
 
     /// The array is read at the stride its first element states: an empty array of no pointer is
-    /// none, a null array of a count is `Z_ERR_NULL`, a size short of the struct, not a stride of
+    /// none, a null array of a count is `Z_ERR_NULL`, a size short of the base, not a stride of
     /// it, or not the same in every element is `Z_EINVAL`, and a larger struct a later program
     /// was compiled with is read at its own stride. Turned red by an element read at the library's
     /// size instead of the program's, or a size that differs between elements taken.
@@ -1587,7 +1600,7 @@ pub(crate) mod tests {
             let read = elements(wider.as_mut_ptr().cast(), 2).expect("a wider struct");
             assert_eq!(read.stride, core::mem::size_of::<Wider>());
             assert_eq!(
-                (*read.at(1)).kind,
+                read.at(1).kind,
                 ZEXT_DECLARE_SUBSCRIBER,
                 "the second element, at the program's stride"
             );
@@ -1735,7 +1748,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The options structs are read by their size: one short of the struct is `Z_EINVAL` and one
+    /// The options structs are read by their size: one short of the base is `Z_EINVAL` and one
     /// longer with a byte set past this build's is `ZEXT_ERR_UNSUPPORTED`, the open's config
     /// consumed and its session left null, nothing closed; the defaults write no further than the
     /// program's size. Turned red by a door that reads an options struct past its size, or keeps

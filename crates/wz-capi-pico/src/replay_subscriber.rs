@@ -129,7 +129,7 @@ use crate::result::{
     Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::z_loaned_session_t;
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
 // The peer a get is addressed to is the zenoh id the watch named, in the layout of `z_id_t`.
@@ -290,9 +290,7 @@ impl Default for zext_replay_subscriber_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no table, no
 // time base), which the door refuses or reads as it reads a program's.
-unsafe impl crate::sized_in::SizedIn for zext_replay_subscriber_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_replay_subscriber_options_t);
 
 /// What a subscriber counted, written into a struct the program sized (`crate::sized`).
 #[repr(C)]
@@ -388,9 +386,7 @@ impl Default for zext_replay_subscriber_counts_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The whole struct: a shorter one is of a program that
 // reads other counts where the causes lie.
-unsafe impl SizedOut for zext_replay_subscriber_counts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_replay_subscriber_counts_t);
 
 /// An owned subscriber: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -1466,7 +1462,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_get_phase(
 }
 
 /// What the subscriber counted, written to `out`. `Z_ERR_NULL` for a null subscriber, the
-/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing written
+/// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the base, nothing written
 /// then.
 ///
 /// # Safety
@@ -1697,7 +1693,7 @@ mod tests {
 
     /// The struct of a program that has no count of a cause, 88 bytes, holds other counts where the
     /// causes lie: it is refused, untouched, and not written up to its size. Turned red by a base that
-    /// ends short of the struct.
+    /// ends short of the base.
     #[test]
     fn a_counts_struct_with_no_causes_is_refused_untouched() {
         let mut out = zext_replay_subscriber_counts_t {

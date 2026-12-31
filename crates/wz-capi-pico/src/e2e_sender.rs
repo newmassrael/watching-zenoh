@@ -100,9 +100,7 @@ impl Default for zext_e2e_sender_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no stream, the
 // refusing rollover, no cache), which the door refuses or reads as it reads a program's.
-unsafe impl crate::sized_in::SizedIn for zext_e2e_sender_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_e2e_sender_options_t);
 
 /// The handle word of a loaned sender.
 fn word(this_: *const zext_loaned_e2e_sender_t) -> *const *mut c_void {
@@ -306,7 +304,7 @@ pub unsafe extern "C" fn zext_e2e_sender_protect(
 /// the frame takes the stream's next value whichever cell it carries.
 ///
 /// Returns what `zext_e2e_sender_protect` returns, and also `Z_ERR_NULL` for a null `cell`;
-/// `Z_EINVAL` for a `struct_size` of `cell` short of its struct, and for a cell part the frame
+/// `Z_EINVAL` for a `struct_size` of `cell` short of its base, and for a cell part the frame
 /// cannot state (a part the profile's cell does not name, a part derived from the node's address, a
 /// value that does not fit its part), `refusal` saying why; `ZEXT_ERR_UNSUPPORTED` for a reserved
 /// byte of `cell` set. A call that does not return `Z_OK` writes nothing to `out` and consumes no

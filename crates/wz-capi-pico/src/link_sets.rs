@@ -128,8 +128,9 @@ struct StatedHead {
     reserved_rule: [u8; 7],
 }
 
-/// The bytes of the head every program of a declaring door's options has: the size and the set.
-const STATED_BASE: usize = core::mem::offset_of!(StatedHead, link_rule);
+/// The bytes of the head every program of a declaring door's options has, the size and the set: the
+/// one base of them all, which `declare_options!` holds each to.
+const STATED_BASE: usize = crate::struct_bases::zext_subscriber_options_t;
 
 /// How a declaring door's options are read as the head ([`StatedHead`]).
 #[derive(Clone, Copy)]
@@ -168,7 +169,9 @@ macro_rules! declare_options {
         declare_options!(@shape $options, $hears);
     };
     ($options:ty, plain) => {
-        const _: () = assert!(core::mem::size_of::<$options>() == STATED_BASE);
+        const _: () = assert!(
+            core::mem::size_of::<$options>() == core::mem::offset_of!(StatedHead, link_rule)
+        );
         declare_options!(@shape $options, false);
     };
     (@shape $options:ty, $hears:expr) => {
@@ -342,9 +345,7 @@ impl Default for zext_subscriber_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
 // rule. `link_rule` was added past the struct as it was made, so a program built before it hands
 // the base and is read with no rule.
-unsafe impl SizedIn for zext_subscriber_options_t {
-    const BASE: usize = core::mem::offset_of!(Self, link_rule);
-}
+crate::sized_in::sized_in!(unsafe zext_subscriber_options_t);
 
 declare_options!(zext_subscriber_options_t, ruled, hears: true);
 
@@ -393,9 +394,7 @@ impl Default for zext_queryable_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
 // rule. `link_rule` was added past the struct as it was made, so a program built before it hands
 // the base and is read with no rule.
-unsafe impl SizedIn for zext_queryable_options_t {
-    const BASE: usize = core::mem::offset_of!(Self, link_rule);
-}
+crate::sized_in::sized_in!(unsafe zext_queryable_options_t);
 
 declare_options!(zext_queryable_options_t, ruled, hears: false);
 
@@ -444,9 +443,7 @@ impl Default for zext_querier_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
 // rule. `link_rule` was added past the struct as it was made, so a program built before it hands
 // the base and is read with no rule.
-unsafe impl SizedIn for zext_querier_options_t {
-    const BASE: usize = core::mem::offset_of!(Self, link_rule);
-}
+crate::sized_in::sized_in!(unsafe zext_querier_options_t);
 
 declare_options!(zext_querier_options_t, ruled, hears: false);
 
@@ -495,9 +492,7 @@ impl Default for zext_liveliness_token_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
 // rule. `link_rule` was added past the struct as it was made, so a program built before it hands
 // the base and is read with no rule.
-unsafe impl SizedIn for zext_liveliness_token_options_t {
-    const BASE: usize = core::mem::offset_of!(Self, link_rule);
-}
+crate::sized_in::sized_in!(unsafe zext_liveliness_token_options_t);
 
 declare_options!(zext_liveliness_token_options_t, ruled, hears: false);
 
@@ -538,9 +533,7 @@ impl Default for zext_liveliness_subscriber_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set.
-unsafe impl SizedIn for zext_liveliness_subscriber_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_liveliness_subscriber_options_t);
 
 declare_options!(zext_liveliness_subscriber_options_t, plain);
 
@@ -584,9 +577,7 @@ impl Default for zext_keyexpr_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set.
 #[cfg(feature = "keyexpr-on-links")]
-unsafe impl SizedIn for zext_keyexpr_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_keyexpr_options_t);
 
 #[cfg(feature = "keyexpr-on-links")]
 declare_options!(zext_keyexpr_options_t, plain);
@@ -1102,7 +1093,7 @@ pub(crate) mod tests {
             ..zext_liveliness_token_options_t::default()
         });
         assert_eq!(
-            zext_subscriber_options_t::BASE,
+            crate::struct_bases::zext_subscriber_options_t,
             core::mem::offset_of!(zext_subscriber_options_t, link_rule),
             "the base ends where the rule starts"
         );

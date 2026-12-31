@@ -98,7 +98,7 @@ use crate::result::Z_ERR_NULL;
 ))]
 use crate::result::Z_OK;
 #[cfg(feature = "publication-options")]
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -280,9 +280,7 @@ pub struct zext_send_report_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 #[cfg(feature = "publication-options")]
-unsafe impl SizedOut for zext_send_report_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_send_report_t);
 
 /// The QoS one write states, a bundle of the options of every write door (rule N1): no
 /// `struct_size` of its own, it grows only by a member of the structs that hold it. The members
@@ -502,6 +500,12 @@ pub struct zext_publisher_put_options_t {
 /// [`zext_publisher_put_options_t`] states it of a put, an attachment among them.
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 pub type zext_publisher_delete_options_t = zext_publisher_put_options_t;
+
+// The header declares the two apart, each with its own base, and one type is read by one.
+const _: () = assert!(
+    crate::struct_bases::zext_publisher_delete_options_t
+        == crate::struct_bases::zext_publisher_put_options_t
+);
 
 /// The QoS members of a struct a program sized, as the bytes it holds them in: the values of
 /// zenoh-pico's enums, and a byte for a `bool`.
@@ -884,12 +888,7 @@ impl Default for zext_put_options_t {
     feature = "publish-retry",
     feature = "switch-doors"
 ))]
-unsafe impl SizedIn for zext_put_options_t {
-    #[cfg(feature = "publication-targets")]
-    const BASE: usize = core::mem::offset_of!(Self, targets);
-    #[cfg(not(feature = "publication-targets"))]
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_put_options_t);
 
 #[cfg(any(
     feature = "publication-options",
@@ -964,12 +963,7 @@ impl Default for zext_publisher_put_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values.
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
-unsafe impl SizedIn for zext_publisher_put_options_t {
-    #[cfg(feature = "publication-targets")]
-    const BASE: usize = core::mem::offset_of!(Self, targets);
-    #[cfg(not(feature = "publication-targets"))]
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_publisher_put_options_t);
 
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 impl WriteOptions for zext_publisher_put_options_t {
@@ -1035,9 +1029,7 @@ impl Default for zext_delete_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values.
 #[cfg(feature = "publication-reached-targets")]
-unsafe impl SizedIn for zext_delete_options_t {
-    const BASE: usize = core::mem::offset_of!(Self, targets);
-}
+crate::sized_in::sized_in!(unsafe zext_delete_options_t);
 
 #[cfg(feature = "publication-reached-targets")]
 impl WriteOptions for zext_delete_options_t {
@@ -1289,17 +1281,17 @@ impl WriteStatements {
         let (own, base) = match form {
             WriteForm::Put => (
                 core::mem::size_of::<zext_put_options_t>(),
-                <zext_put_options_t as SizedIn>::BASE,
+                crate::struct_bases::zext_put_options_t,
             ),
             #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
             WriteForm::Publisher => (
                 core::mem::size_of::<zext_publisher_put_options_t>(),
-                <zext_publisher_put_options_t as SizedIn>::BASE,
+                crate::struct_bases::zext_publisher_put_options_t,
             ),
             #[cfg(feature = "publication-reached-targets")]
             WriteForm::Delete => (
                 core::mem::size_of::<zext_delete_options_t>(),
-                <zext_delete_options_t as SizedIn>::BASE,
+                crate::struct_bases::zext_delete_options_t,
             ),
         };
         // SAFETY: the caller's.
@@ -2247,9 +2239,7 @@ impl Default for zext_publisher_options_t {
     feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
-unsafe impl crate::sized_in::SizedIn for zext_publisher_options_t {
-    const BASE: usize = core::mem::offset_of!(Self, schema_capacity);
-}
+crate::sized_in::sized_in!(unsafe zext_publisher_options_t);
 
 /// The node `destination` names, admitted by `policy`, the snapshot of the session the
 /// publisher is declared on: `None` for no destination, whatever the policy; `Z_EINVAL` for
@@ -2694,7 +2684,7 @@ mod publisher_options {
                 where_built(cfg!(feature = "publisher-metadata"), Z_OK)
             );
             let older = zext_publisher_options_t {
-                struct_size: <zext_publisher_options_t as crate::sized_in::SizedIn>::BASE,
+                struct_size: crate::struct_bases::zext_publisher_options_t,
                 ..roomy
             };
             assert_eq!(
@@ -2774,10 +2764,7 @@ mod publisher_options {
         assert_eq!(offset_of!(zext_publisher_options_t, link_rule), 40);
         assert_eq!(offset_of!(zext_publisher_options_t, reserved_rule), 41);
         assert_eq!(size_of::<zext_publisher_options_t>(), 48);
-        assert_eq!(
-            <zext_publisher_options_t as crate::sized_in::SizedIn>::BASE,
-            24
-        );
+        assert_eq!(crate::struct_bases::zext_publisher_options_t, 24);
     }
 }
 
@@ -3092,7 +3079,7 @@ mod members {
             ..zext_put_options_t::default()
         };
         const OWN: usize = size_of::<zext_put_options_t>();
-        const BASE: usize = <zext_put_options_t as SizedIn>::BASE;
+        const BASE: usize = crate::struct_bases::zext_put_options_t;
         #[repr(C, align(8))]
         struct Room([u8; OWN + 1]);
         for (at, size) in [(0, OWN), (1, OWN), (0, BASE), (1, BASE)] {
@@ -3841,19 +3828,19 @@ mod tests {
     fn a_struct_built_before_a_set_of_nodes_is_read_whole() {
         use core::mem::offset_of;
         assert_eq!(
-            <zext_put_options_t as SizedIn>::BASE,
+            crate::struct_bases::zext_put_options_t,
             offset_of!(zext_put_options_t, targets)
         );
         assert_eq!(
-            <zext_delete_options_t as SizedIn>::BASE,
+            crate::struct_bases::zext_delete_options_t,
             offset_of!(zext_delete_options_t, targets)
         );
         assert_eq!(
-            <zext_publisher_put_options_t as SizedIn>::BASE,
+            crate::struct_bases::zext_publisher_put_options_t,
             offset_of!(zext_publisher_put_options_t, targets)
         );
         assert_eq!(
-            <zext_publisher_delete_options_t as SizedIn>::BASE,
+            crate::struct_bases::zext_publisher_put_options_t,
             offset_of!(zext_publisher_delete_options_t, targets)
         );
         let set = [z_id_t { id: [0xa1; 16] }];

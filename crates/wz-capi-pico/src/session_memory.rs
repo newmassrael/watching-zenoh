@@ -43,7 +43,7 @@ use wz_session_core::session_memory::{MemoryRow, MemoryTotal};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{session_handle, z_loaned_session_t, PicoSessionHandle};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The most memory a session holds, as `zext_session_get_memory` reports it, into a struct the
 /// program sized (`crate::sized`).
@@ -234,14 +234,10 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_session_memory_t {
-    const BASE: usize = core::mem::offset_of!(Self, committed_bytes);
-}
+crate::sized::sized_out!(unsafe zext_session_memory_t);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_session_memory_row_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_session_memory_row_t);
 
 /// `row` as the C door hands it over.
 fn row_of(row: &MemoryRow) -> zext_session_memory_row_t {
@@ -264,7 +260,7 @@ fn row_of(row: &MemoryRow) -> zext_session_memory_row_t {
 /// session reports what it held while open.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, a null session or one with no handle;
-/// `Z_EINVAL` for a `struct_size` short of the struct, nothing written then.
+/// `Z_EINVAL` for a `struct_size` short of the base, nothing written then.
 ///
 /// # Safety
 /// `session` is null or a loaned session of this library; `out` is null or a struct of
@@ -301,7 +297,7 @@ pub unsafe extern "C" fn zext_session_get_memory(
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, a null session or one with no handle;
 /// `Z_EINVAL` for an index past the last row, leaving `*out` as it was, and for a `struct_size`
-/// short of the struct, nothing written then.
+/// short of the base, nothing written then.
 ///
 /// # Safety
 /// `session` is null or a loaned session of this library; `out` is null or a struct of

@@ -16,7 +16,7 @@
 use crate::connectivity::{facts_of_link, z_loaned_link_t};
 use crate::result::{ZResult, ZEXT_ERR_LINK_UNKNOWN, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t, PicoSessionHandle};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 pub use wz_capi_port::SessionLinkCounts;
 use wz_capi_port::{LinkFacts, LinkRole};
 
@@ -125,9 +125,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_link_facts_t {
-    const BASE: usize = crate::struct_bases::zext_link_facts_t;
-}
+crate::sized::sized_out!(unsafe zext_link_facts_t);
 
 /// The session's unicast links counted by the end that opened each and by whether its
 /// declarations are synced, with the frames they did not write summed, and the messages its links
@@ -168,9 +166,7 @@ impl zext_session_links_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_session_links_t {
-    const BASE: usize = crate::struct_bases::zext_session_links_t;
-}
+crate::sized::sized_out!(unsafe zext_session_links_t);
 
 /// The session `session` names, while it is open: `Z_ERR_NULL` for a null one,
 /// `Z_ERR_SESSION_CLOSED` for one closed.
@@ -194,7 +190,7 @@ unsafe fn open_session<'a>(
 /// the session's links by its peer and its two ends.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`; `Z_ERR_NULL` for a NULL
-/// `session`, `link` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// `session`, `link` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `ZEXT_ERR_LINK_UNKNOWN` when no link of the
 /// session is `link` (it went since, or its ends were taken out of the value);
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room to write a link's ends to compare
@@ -239,7 +235,7 @@ pub unsafe extern "C" fn zext_link_get_facts(
 /// that routes counts them one peer at a time.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`; `Z_ERR_NULL` for a NULL
-/// `session` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// `session` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `Z_ERR_SESSION_CLOSED` for a closed session. `out` is written only with `Z_OK`.
 ///
 /// # Safety
@@ -333,11 +329,14 @@ mod tests {
 
     /// A struct that ends before any of its counts is refused untouched, a link's facts as the links'
     /// counts, and one a later build grew is written this build's fields alone. Turned red by a base
-    /// short of the struct, or a write past this build's.
+    /// short of the base, or a write past this build's.
     #[test]
     fn a_program_is_written_every_count_of_a_link_or_nothing() {
         assert_eq!(
-            [zext_link_facts_t::BASE, zext_session_links_t::BASE],
+            [
+                crate::struct_bases::zext_link_facts_t,
+                crate::struct_bases::zext_session_links_t
+            ],
             [
                 core::mem::size_of::<zext_link_facts_t>(),
                 core::mem::size_of::<zext_session_links_t>()

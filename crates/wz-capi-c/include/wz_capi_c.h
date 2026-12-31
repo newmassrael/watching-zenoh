@@ -1796,7 +1796,7 @@ typedef struct wz_capi_c_advanced_publisher_ext_t {
 
 /* ze_declare_advanced_publisher with a statement (`ext`, NULL for none).
  * Every code ze_declare_advanced_publisher answers; Z_EINVAL for an `ext`
- * whose struct_size is short of the struct, or a gate asked of options
+ * whose struct_size is short of the base, or a gate asked of options
  * whose cache is not enabled; WZ_CAPI_C_E_UNSUPPORTED for a longer `ext`
  * with a member this build lacks, a reserved byte set, a gate asked of a
  * build without `link-history-gate`, or a gate the library does not
@@ -2298,7 +2298,7 @@ typedef struct wz_capi_c_session_step_report_t {
  * WZ_CAPI_C_E_NOT_DRIVE_THREAD off its drive thread;
  * WZ_CAPI_C_E_STEP_REENTERED from inside a step or a call into the
  * transport; Z_ESESSION_CLOSED for a closed session; Z_EINVAL for a
- * report short of its struct. */
+ * report short of its base. */
 z_result_t wz_capi_c_session_step(const z_loaned_session_t *session,
                                   uint32_t timeout_ms,
                                   wz_capi_c_session_step_report_t *report);
@@ -2682,7 +2682,7 @@ typedef struct wz_capi_c_transfer_endpoint_counts_t {
 
 /* The bytes of storage an endpoint of shape takes: places times
  * place_bytes. Z_OK; Z_ENULL for a NULL shape or out; Z_EINVAL for a
- * struct_size short of the struct, a size past what one object may span, or
+ * struct_size short of the base, a size past what one object may span, or
  * more places or messages than a 32-bit number counts. */
 z_result_t wz_capi_c_transfer_endpoint_storage_size(
     const wz_capi_c_transfer_endpoint_shape_t *shape, size_t *out);
@@ -2704,7 +2704,7 @@ void wz_capi_c_transfer_endpoint_options_default(
  *
  * Z_OK; Z_ENULL for a NULL this_ or protocol_json, or a NULL storage
  * where the shape takes some; Z_EINVAL for text that is not UTF-8, a
- * struct_size short of its struct, a shape
+ * struct_size short of its base, a shape
  * wz_capi_c_transfer_endpoint_storage_size refuses, or a storage shorter than
  * it says; WZ_CAPI_C_E_UNSUPPORTED for a reserved byte of the options set;
  * Z_EPARSE for a protocol refused, one with no piece, a piece_bytes longer than a
@@ -2823,7 +2823,7 @@ z_result_t wz_capi_c_transfer_endpoint_get_next_due(
  * wz_capi_c_transfer_endpoint_settle says what came of it, or what was received
  * meanwhile makes it needless. Z_OK; WZ_CAPI_C_E_NOT_FOUND when there is none,
  * out holding no sample; Z_ENULL for a NULL or dropped endpoint or a
- * NULL out; Z_EINVAL for a struct_size short of the struct, nothing written
+ * NULL out; Z_EINVAL for a struct_size short of the base, nothing written
  * then. */
 z_result_t wz_capi_c_transfer_endpoint_next_put(
     const wz_capi_c_loaned_transfer_endpoint_t *this_, wz_capi_c_transfer_put_t *out);
@@ -2838,7 +2838,7 @@ z_result_t wz_capi_c_transfer_endpoint_settle(
 
 /* Write what the endpoint counted since it was made into out. Z_OK;
  * Z_ENULL for a NULL or dropped endpoint or a NULL out; Z_EINVAL for a
- * struct_size short of the struct; nothing is written on an error. */
+ * struct_size short of the base; nothing is written on an error. */
 z_result_t wz_capi_c_transfer_endpoint_get_counts(
     const wz_capi_c_loaned_transfer_endpoint_t *this_,
     wz_capi_c_transfer_endpoint_counts_t *out);
@@ -2846,7 +2846,7 @@ z_result_t wz_capi_c_transfer_endpoint_get_counts(
 /* Write what came of a message since the last event into out. Z_OK;
  * WZ_CAPI_C_E_NOT_FOUND when there is none, out holding
  * WZ_CAPI_C_TRANSFER_EVENT_NONE; Z_ENULL for a NULL or dropped endpoint or a NULL out; Z_EINVAL
- * for a struct_size short of the struct, nothing written then. */
+ * for a struct_size short of the base, nothing written then. */
 z_result_t wz_capi_c_transfer_endpoint_next_event(
     const wz_capi_c_loaned_transfer_endpoint_t *this_,
     wz_capi_c_transfer_endpoint_event_t *out);
@@ -2959,7 +2959,7 @@ void wz_capi_c_transfer_binding_options_default(
  * keys NULL with a count, a NULL key, or a dropped time base; Z_EINVAL for
  * an endpoint bound already, a count that is not the protocol's number of
  * channels, a key that is not UTF-8 or that no put names (empty, or with a
- * wildcard), or a struct_size short of the options, refusal saying why;
+ * wildcard), or a struct_size short of the base, refusal saying why;
  * WZ_CAPI_C_E_UNSUPPORTED for a reserved byte of the options set, and a
  * time base in a build without the time base; WZ_CAPI_C_E_POLICY_OFF for a
  * protocol that puts to one node on a session whose targeted-publication

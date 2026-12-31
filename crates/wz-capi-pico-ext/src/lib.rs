@@ -259,7 +259,9 @@ pub mod replay_publisher;
 #[path = "../../wz-capi-pico/src/replay_subscriber.rs"]
 pub mod replay_subscriber;
 #[cfg(any(
+    feature = "e2e-sender",
     feature = "e2e-receiver",
+    feature = "e2e-supervision",
     feature = "instance-key",
     feature = "message-catalog",
     feature = "replay-cache",

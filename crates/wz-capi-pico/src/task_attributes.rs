@@ -97,9 +97,7 @@ pub struct zext_task_attributes_t {
 
 // SAFETY: `#[repr(C)]`, its first field `struct_size`, and all-zero bytes the host's default for
 // every member. A program built before `name` sizes the struct to it, and states no name.
-unsafe impl crate::sized_in::SizedIn for zext_task_attributes_t {
-    const BASE: usize = core::mem::offset_of!(Self, name);
-}
+crate::sized_in::sized_in!(unsafe zext_task_attributes_t);
 
 /// The name `raw` holds, or `Z_EINVAL` for one with no NUL in its room or holding a byte that is
 /// not printable ASCII.
@@ -298,8 +296,7 @@ mod tests {
     /// is that size, so it is not refused as short. Turned red by a base moved past `stop_ms`.
     #[test]
     fn a_struct_without_the_name_is_read_with_none() {
-        use crate::sized_in::SizedIn;
-        assert_eq!(zext_task_attributes_t::BASE, 40);
+        assert_eq!(crate::struct_bases::zext_task_attributes_t, 40);
         let stated = zext_task_attributes_t {
             affinity: 0b1,
             name: name_room(b"wz-read"),

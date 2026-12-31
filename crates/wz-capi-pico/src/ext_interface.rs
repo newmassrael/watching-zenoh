@@ -49,6 +49,7 @@ use crate::ffi::{guarded, InCallback};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 #[cfg(wz_session_facts)]
 use crate::session::{session_handle, z_loaned_session_t};
+use crate::sized::{sized_out, Out};
 #[cfg(feature = "query")]
 use wz_session_core::limit_binding::Quota;
 
@@ -202,38 +203,34 @@ fn count_of_quota(quota: Quota) -> usize {
     quota.most().unwrap_or(0)
 }
 
-/// Whether a caller's struct of `stated` bytes holds every field this version writes into `T`.
-fn holds<T>(stated: usize) -> bool {
-    stated >= size_of::<T>()
-}
-
-/// The size this version writes of `T`, as its `struct_size` says it.
-fn written<T>() -> usize {
-    size_of::<T>()
-}
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+sized_out!(unsafe zext_interface_version_t);
+// SAFETY: as above.
+sized_out!(unsafe zext_runtime_facts_t);
+// SAFETY: as above.
+#[cfg(wz_session_facts)]
+sized_out!(unsafe zext_session_facts_t);
 
 /// Write the version of this interface into `out`, whose `struct_size` the caller has set.
 ///
-/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when `struct_size` is smaller than
-/// the struct of this version, and nothing is written.
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when `struct_size` is short of
+/// the struct's base, and nothing is written.
 ///
 /// # Safety
 /// `out` is null or valid and writable for `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_interface_version(out: *mut zext_interface_version_t) -> ZResult {
     guarded(|| {
-        if out.is_null() {
-            return Z_ERR_NULL;
-        }
-        if !holds::<zext_interface_version_t>((*out).struct_size) {
-            return Z_EINVAL;
-        }
-        *out = zext_interface_version_t {
-            struct_size: written::<zext_interface_version_t>(),
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(refused) => return refused,
+        };
+        out.put(&zext_interface_version_t {
+            struct_size: size_of::<zext_interface_version_t>(),
             major: ZEXT_INTERFACE_MAJOR,
             minor: ZEXT_INTERFACE_MINOR,
             reserved: 0,
-        };
+        });
         Z_OK
     })
 }
@@ -250,7 +247,7 @@ pub extern "C" fn zext_interface_major_2() -> u16 {
 /// query, which every door that reads it has.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, a null session or the gravestone; `Z_EINVAL`
-/// when `struct_size` is smaller than the struct of this version. Nothing is written on a refusal.
+/// when `struct_size` is short of the struct's base. Nothing is written on a refusal.
 ///
 /// # Safety
 /// `session` is null or a loaned session of this library; `out` is null or valid and writable for
@@ -264,18 +261,16 @@ pub unsafe extern "C" fn zext_interface_session_facts(
     use wz_session_core::policy::{ReplayLiveBeforeAnswer, ReplayReplyShape};
 
     guarded(|| {
-        if out.is_null() {
-            return Z_ERR_NULL;
-        }
-        if !holds::<zext_session_facts_t>((*out).struct_size) {
-            return Z_EINVAL;
-        }
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(refused) => return refused,
+        };
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
         let policy = &handle.ext.policy;
-        *out = zext_session_facts_t {
-            struct_size: written::<zext_session_facts_t>(),
+        out.put(&zext_session_facts_t {
+            struct_size: size_of::<zext_session_facts_t>(),
             #[cfg(feature = "query")]
             querier_max_pending_queries: count_of_quota(
                 handle.ext.limits.querier_max_pending_queries,
@@ -307,7 +302,7 @@ pub unsafe extern "C" fn zext_interface_session_facts(
             publisher_admission_retry: RETRY_CARRIED && policy.publisher_admission_retry(),
             link_peer_carried: LINK_PEER_CARRIED,
             reserved_tail: [0; 7],
-        };
+        });
         Z_OK
     })
 }
@@ -316,30 +311,28 @@ pub unsafe extern "C" fn zext_interface_session_facts(
 /// set. A door asks it when it makes a machine, so the process's limits are taken from then on: the
 /// door that states them (`zext_runtime_limits_apply_document`) refuses a statement after it.
 ///
-/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when `struct_size` is smaller than
-/// the struct of this version. Nothing is written, and nothing taken, on a refusal.
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when `struct_size` is short of
+/// the struct's base. Nothing is written, and nothing taken, on a refusal.
 ///
 /// # Safety
 /// `out` is null or valid and writable for `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_interface_runtime_facts(out: *mut zext_runtime_facts_t) -> ZResult {
     guarded(|| {
-        if out.is_null() {
-            return Z_ERR_NULL;
-        }
-        if !holds::<zext_runtime_facts_t>((*out).struct_size) {
-            return Z_EINVAL;
-        }
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(refused) => return refused,
+        };
         let rows = wz_session_core::process_limits::taken_rows();
-        *out = zext_runtime_facts_t {
-            struct_size: written::<zext_runtime_facts_t>(),
+        out.put(&zext_runtime_facts_t {
+            struct_size: size_of::<zext_runtime_facts_t>(),
             message_catalog_entries: rows.message_catalog_entries,
             e2e_supervised_streams: rows.e2e_supervised_streams,
             e2e_sender_slots: rows.e2e_sender_slots(),
             instance_key_fields: rows.instance_key_fields(),
             instances_per_message: rows.instances_per_message(),
             catalog_replay_depth_max: rows.catalog_replay_depth_max,
-        };
+        });
         Z_OK
     })
 }
@@ -889,7 +882,7 @@ pub unsafe extern "C" fn zext_interface_bytes_view(
         };
         // A chain lies in no one view, as the contiguous view refuses it.
         let Some(view) = buf.flat() else {
-            return crate::result::Z_EINVAL;
+            return Z_EINVAL;
         };
         *data = view.as_ptr();
         *len = view.len();

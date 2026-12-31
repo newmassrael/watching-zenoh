@@ -276,7 +276,7 @@ typedef struct zext_matching_links_t {
 
 /* z_publisher_get_matching_status and z_querier_get_matching_status link by
  * link. Z_OK; ZEXT_ERR_NULL for a NULL entity or out; Z_EINVAL for a
- * struct_size short of the struct; ZEXT_ERR_SESSION_CLOSED once the entity's
+ * struct_size short of the base; ZEXT_ERR_SESSION_CLOSED once the entity's
  * session is closed; ZEXT_ERR_UNSUPPORTED for a library that answers no
  * link apart. A refusal writes nothing.
  * Requires: matching-links, Z_FEATURE_QUERY. Stable. */
@@ -309,7 +309,7 @@ typedef struct zext_entity_links_t {
 
 /* One function per kind; a liveliness subscriber is read by the subscriber's.
  * Z_OK; ZEXT_ERR_NULL for a NULL entity or out; Z_EINVAL for a struct_size short
- * of the struct; ZEXT_ERR_SESSION_CLOSED once the entity's session is closed;
+ * of the base; ZEXT_ERR_SESSION_CLOSED once the entity's session is closed;
  * ZEXT_ERR_UNSUPPORTED for a library that keeps no set. A refusal writes
  * nothing.
  * Requires: link-set-reads, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE,
@@ -339,7 +339,7 @@ zext_liveliness_token_get_link_set(const z_loaned_liveliness_token_t *token,
  * read off the key itself, so a copy reads
  * the same and so does a key of a closed session: restricted is false for one
  * declared with no set. Z_OK; ZEXT_ERR_NULL for a NULL key or out; Z_EINVAL for a
- * struct_size short of the struct; Z_EINVAL for a key that holds no
+ * struct_size short of the base; Z_EINVAL for a key that holds no
  * declaration (a view, a key made with no session, an entity's key). A
  * refusal writes nothing.
  * Requires: keyexpr-on-links. Stable. */
@@ -992,7 +992,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_link_events_listener(
 
 /* Why the link of event left, written to out no further than its
  * struct_size. Z_OK; ZEXT_ERR_NULL for a NULL event or out; Z_EINVAL for a
- * struct_size of out short of its struct, nothing written. */
+ * struct_size of out short of its base, nothing written. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_link_event_get_cause(const zext_loaned_link_event_with_cause_t *event,
                           zext_link_cause_t *out);
@@ -1137,7 +1137,7 @@ typedef struct zext_session_links_t {
  * program (or a clone of one), found among the session's links by its peer
  * and its two ends, written to out no further than its struct_size. Z_OK;
  * ZEXT_ERR_NULL for a NULL session, link or out; Z_EINVAL for a struct_size short
- * of the struct; ZEXT_ERR_SESSION_CLOSED for a closed session;
+ * of the base; ZEXT_ERR_SESSION_CLOSED for a closed session;
  * ZEXT_ERR_LINK_UNKNOWN when no link of the session is link (it went since,
  * or its ends were taken out of the value); ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when
  * the heap has no room to write a link's ends to compare them, as z_info_links
@@ -1153,7 +1153,7 @@ zext_link_get_facts(const z_loaned_session_t *session,
  * moment; a session that routes counts them one peer at a time, so a link
  * that comes up or goes down meanwhile may be left out or counted. Written to
  * out no further than its struct_size. Z_OK; ZEXT_ERR_NULL for a NULL session or out;
- * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_SESSION_CLOSED for a
+ * Z_EINVAL for a struct_size short of the base; ZEXT_ERR_SESSION_CLOSED for a
  * closed session. out is written only with Z_OK.
  * Requires: link-facts, Z_FEATURE_CONNECTIVITY. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
@@ -1328,7 +1328,7 @@ typedef struct zext_session_counts_t {
 #if defined(ZEXT_FEATURE_SESSION_COUNTS) && ZEXT_FEATURE_SESSION_COUNTS == 1
 /* What session counted since it opened, written to out no further than its
  * struct_size. Z_OK; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a
- * struct_size short of the struct; ZEXT_ERR_SESSION_CLOSED for a closed
+ * struct_size short of the base; ZEXT_ERR_SESSION_CLOSED for a closed
  * session. out is written only with Z_OK.
  * Since revision @abi-revision(session-counts-in-one-place).
  * Requires: session-counts. Stable. */
@@ -1385,7 +1385,7 @@ typedef struct zext_call_cause_t {
 /* Why the last call that failed on this thread failed, written to out no
  * further than its struct_size. Z_OK, also where none has failed, which reads
  * result 0; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a struct_size short of
- * the struct, nothing written. Since revision @abi-revision(call-cause).
+ * the base, nothing written. Since revision @abi-revision(call-cause).
  * Requires: call-cause. Stable. */
 #if defined(ZEXT_FEATURE_CALL_CAUSE) && ZEXT_FEATURE_CALL_CAUSE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_call_get_cause(zext_call_cause_t *out);
@@ -1423,7 +1423,7 @@ typedef struct zext_endpoint_facts_t {
  * kind stays once the endpoint comes up, so a program reads up first. A link
  * that was up and went is told by its own event and counts as no failed try.
  * Z_OK; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
- * short of the struct; ZEXT_ERR_NOT_FOUND for a slot the session has no
+ * short of the base; ZEXT_ERR_NOT_FOUND for a slot the session has no
  * endpoint in, or one past the endpoints of its kind the library keeps this of
  * (MAX_STATIC_CONNECT, MAX_ADMIN_LOCATORS, MAX_SESSION_GROUPS); ZEXT_ERR_SESSION_CLOSED for a session the program closed. A
  * session that closed by itself, as a client does whose endpoints came to no

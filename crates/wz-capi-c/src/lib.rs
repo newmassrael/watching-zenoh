@@ -440,6 +440,25 @@ mod sized;
     )
 ))]
 mod sized_in;
+// The base of each struct of either, the port's table, by the path the door files the pico ABI
+// shares name.
+#[cfg(any(
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "transfer-endpoint",
+    feature = "segment-sender",
+    feature = "event-ring",
+    feature = "lifecycle-doors",
+    feature = "switch-doors",
+    feature = "rx-callback-offload",
+    feature = "time-base",
+    all(feature = "identity-make", unix),
+    all(
+        any(feature = "advanced", feature = "group"),
+        not(feature = "zenoh-c-no-unstable-api")
+    )
+))]
+use wz_capi_port::struct_bases;
 // R311y573 — zenoh-ext's DEPRECATED standalone families
 // (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH
 // behind `#if defined(Z_FEATURE_UNSTABLE_API)` (`zenoh_commons.h:6083,6101,

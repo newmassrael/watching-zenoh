@@ -16,7 +16,7 @@ use core::mem::size_of;
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_OK};
 use crate::revision::{LAYOUT_SWITCHES, WZ_CAPI_PICO_ABI_MAJOR, WZ_CAPI_PICO_ABI_REVISION};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The layout bits of a library: one per switch of `LAYOUT_SWITCHES`, and a 64-bit pointer.
 pub type zext_layout_t = u32;
@@ -55,9 +55,7 @@ pub struct zext_version_info_t {
 const _: () = assert!(size_of::<zext_version_info_t>() == size_of::<usize>() + 16);
 
 // SAFETY: `#[repr(C)]`, and `struct_size: usize` is its first field.
-unsafe impl SizedOut for zext_version_info_t {
-    const BASE: usize = size_of::<zext_version_info_t>();
-}
+crate::sized::sized_out!(unsafe zext_version_info_t);
 
 /// `bit` when `on`, else none.
 const fn bit_if(on: bool, bit: zext_layout_t) -> zext_layout_t {
@@ -80,7 +78,7 @@ pub const LAYOUT: zext_layout_t = bit_if(LAYOUT_SWITCHES[0].1, ZEXT_LAYOUT_MULTI
 /// major, the revision and the layout bits, its reserved word zero. In every build.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` (`ZEXT_ERR_NULL`) for a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct, nothing written.
+/// `struct_size` short of the base, nothing written.
 ///
 /// # Safety
 /// `out` is null or valid and writable for `struct_size` bytes.

@@ -24,7 +24,7 @@ use crate::result::{
     Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The parts of a record: its number, the links it failed on, the system's number, and the code, the kind
 /// and the slot in one.
@@ -206,9 +206,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
 // before any of its fields.
-unsafe impl SizedOut for zext_call_cause_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_call_cause_t);
 
 impl zext_call_cause_t {
     /// `failure` in a struct of this build's size.
@@ -231,7 +229,7 @@ impl zext_call_cause_t {
 /// Write why the last call that failed on the calling thread failed into `out`.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`, also where no call failed, which reads
-/// `result` 0; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `struct_size` short of the struct.
+/// `result` 0; `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `struct_size` short of the base.
 /// None of its answers is written to the record.
 ///
 /// # Safety

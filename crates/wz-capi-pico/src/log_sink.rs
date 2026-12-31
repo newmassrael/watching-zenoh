@@ -42,7 +42,7 @@ use crate::result::{
     ZResult, ZEXT_ERR_LOG_REENTERED, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized_in::read_in;
 
 /// How serious a record is, one of the `ZEXT_LOG_LEVEL_*` values below.
 pub type zext_log_level_t = u8;
@@ -120,10 +120,7 @@ pub struct zext_log_sink_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every member's zero is its absent value (a null
 // context, a NULL call).
-unsafe impl SizedIn for zext_log_sink_t {
-    /// The table up to its required call, `write`: `drop` may be absent.
-    const BASE: usize = core::mem::offset_of!(zext_log_sink_t, drop);
-}
+crate::sized_in::sized_in!(unsafe zext_log_sink_t);
 
 /// The sink the process holds: the program's calls and its context.
 #[derive(Clone, Copy)]

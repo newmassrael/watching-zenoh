@@ -45,7 +45,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::refusal_slot::{refuse_document, refuse_told};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// What one frame did.
 pub type zext_transfer_outcome_t = u8;
@@ -158,9 +158,7 @@ impl Default for zext_transfer_shape_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct, which the door
 // refuses as it refuses a program's.
-unsafe impl crate::sized_in::SizedIn for zext_transfer_shape_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_shape_t);
 
 /// How a receiver lets an open transfer go, sized by the program (`crate::sized_options`); 0 states
 /// no limit.
@@ -195,9 +193,7 @@ impl Default for zext_transfer_receiver_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
-unsafe impl crate::sized_in::SizedIn for zext_transfer_receiver_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_receiver_options_t);
 
 /// The answer to one frame, as C reads it, written into a struct the program sized
 /// (`crate::sized`). A number that does not apply is 0.
@@ -275,9 +271,7 @@ impl Default for zext_transfer_receipt_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_receipt_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_transfer_receipt_t);
 
 /// What a receiver has done since it was made, across its streams, written into a struct the
 /// program sized (`crate::sized`). Each count stops at its largest value.
@@ -321,9 +315,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_counts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_transfer_counts_t);
 
 /// One transfer completed or let go, as the closure reads it: 56 bytes on a 64-bit target, 40 on
 /// a 32-bit one. Sized by its first field, as every struct a callback is handed is.
@@ -700,7 +692,7 @@ fn one_stream(shape: &zext_transfer_shape_t, unit: OffsetUnit) -> Option<(Transf
 /// bit per segment of it.
 ///
 /// Returns `Z_ERR_NULL` for a null `shape` or `out`; `Z_EINVAL` for a `struct_size` short of the
-/// struct, a `total_max` or `segment_bytes` of 0, or a size past what one object may span;
+/// base, a `total_max` or `segment_bytes` of 0, or a size past what one object may span;
 /// `Z_OK` otherwise.
 ///
 /// # Safety
@@ -757,7 +749,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_options_default(
 /// Returns `Z_ERR_NULL` for a null `this_`, `storage`, `shape` or `segment_profile_json`, a null protection
 /// or its gravestone, or the gravestone of a time base; `ZEXT_ERR_UNSUPPORTED` for a time base in a
 /// build without the time base's doors; `Z_EINVAL` for text that is not UTF-8, a `struct_size`
-/// short of its struct, a shape `zext_transfer_receiver_storage_size` refuses, or a storage shorter
+/// short of its base, a shape `zext_transfer_receiver_storage_size` refuses, or a storage shorter
 /// than `streams` times one stream's; `_Z_ERR_CONFIG_INVALID_VALUE` for a segment profile refused,
 /// a shape whose `streams` is not the protection's, or a `segment_bytes` that is not the profile's;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the receiver; `Z_OK` otherwise.
@@ -892,7 +884,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
 /// verdict. The closure is told first of a transfer the frame let go, then of the one it completed.
 ///
 /// Returns `Z_OK` with the receipt, whatever its outcome; `Z_EINVAL` for a stream the protection does
-/// not have (the receipt zeroed, nothing moved), and for a `struct_size` short of its struct, nothing
+/// not have (the receipt zeroed, nothing moved), and for a `struct_size` short of its base, nothing
 /// written then; `Z_ERR_NULL` for a null receiver or receipt, the gravestone, or a null frame with a
 /// length.
 ///
@@ -1022,7 +1014,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_get_phase(
 /// What the receiver has done since it was made, across its streams, written to `out`.
 ///
 /// Returns `Z_ERR_NULL` for a null receiver, the gravestone or a null `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct, nothing written then; `Z_OK` otherwise.
+/// `struct_size` short of the base, nothing written then; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned receiver; `out` is null or a struct of `struct_size` writable bytes.

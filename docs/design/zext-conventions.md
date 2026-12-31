@@ -130,8 +130,11 @@ program ask a question it cannot act on.
 **Rule.** Every sized struct's first member is `size_t struct_size`, which
 the program sets to `sizeof` the struct it compiled with. A door reads no
 further than `struct_size` and writes no further than it. A
-`struct_size` short of the struct's revision-1 form is refused with
-`Z_EINVAL`. A longer one whose tail beyond the library's struct holds a
+`struct_size` short of the struct's base is refused with `Z_EINVAL`: the
+bytes the struct had when it took its size, or fewer where its text says so,
+a number written once for each struct
+(`crates/wz-capi-port/src/struct_bases.rs`) and never read from the layout,
+which a new member moves. A longer one whose tail beyond the library's struct holds a
 non-zero byte is refused too: that tail is a member the library does not
 know. This is the rule of `zext.h`'s SIZED STRUCTS preamble
 (`docs/design/zext-abi-extensibility.md`, `crates/wz-capi-pico/src/sized.rs`),

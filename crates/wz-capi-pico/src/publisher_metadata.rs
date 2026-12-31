@@ -18,7 +18,7 @@ use crate::encoding::{encoding_view, z_loaned_encoding_t};
 use crate::publisher_record::{MetadataAt, MetadataChange, MetadataRoom};
 use crate::pubsub::{publisher_on, z_loaned_publisher_t, z_source_info_t};
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The bits of [`zext_publisher_metadata_t::stated`] and of a capacity's `metadata`
 /// (`ZEXT_METADATA_*`).
@@ -79,15 +79,11 @@ impl Default for zext_publisher_metadata_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_publisher_metadata_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_publisher_metadata_t as zext_publisher_metadata_written);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: nothing
 // stated.
-unsafe impl crate::sized_in::SizedIn for zext_publisher_metadata_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_publisher_metadata_t);
 
 /// What a publisher's declaration reserved for it for its life, in a struct the program sized:
 /// what its metadata may be, and how many matching listeners are its own.
@@ -114,9 +110,7 @@ pub struct zext_publisher_capacity_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The members from `matching_listeners` on were added
 // past the struct as it was made.
-unsafe impl SizedOut for zext_publisher_capacity_t {
-    const BASE: usize = core::mem::offset_of!(Self, matching_listeners);
-}
+crate::sized::sized_out!(unsafe zext_publisher_capacity_t);
 
 /// What a publisher with `room` may hold and `matching_listeners` reserved.
 fn capacity_of(room: MetadataRoom, matching_listeners: u32) -> zext_publisher_capacity_t {
@@ -251,7 +245,7 @@ pub unsafe extern "C" fn zext_publisher_set_metadata(
 /// is undeclared; the encoding it was declared with is not among them
 /// (`zext_publisher_get_encoding`). Handed back to a change whole, it changes nothing. `Z_OK`;
 /// `Z_ERR_NULL` for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the
-/// struct; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is written when refused.
+/// base; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
@@ -284,7 +278,7 @@ pub unsafe extern "C" fn zext_publisher_get_metadata(
 /// Write what `publisher`'s declaration reserved for it into `out` (`zext_publisher_options_t`):
 /// the members a change of its metadata may state, the most bytes of an encoding's schema and of
 /// an attachment, and the matching listeners, 0 for a publisher declared with none. `Z_OK`; `Z_ERR_NULL` for a
-/// null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone.
+/// null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the base; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone.
 /// Nothing is written when refused.
 ///
 /// # Safety
@@ -333,7 +327,7 @@ mod tests {
             size_of::<usize>() + 24
         );
         assert_eq!(
-            <zext_publisher_capacity_t as SizedOut>::BASE,
+            crate::struct_bases::zext_publisher_capacity_t,
             size_of::<usize>() + 16,
             "a program built before `matching_listeners` has the members before it"
         );

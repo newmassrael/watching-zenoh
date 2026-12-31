@@ -11,7 +11,6 @@
 //! so the program may drop its own hold with a receive still out.
 
 use core::ffi::c_void;
-use core::mem::size_of;
 
 use wz_session_core::app_link_table::LentPlace;
 use wz_session_core::app_transport::{AppTransport, TransportHold};
@@ -19,8 +18,8 @@ use wz_session_core::app_transport::{AppTransport, TransportHold};
 use crate::app_transport::{refusal_code, transport_of, zext_link_t, zext_loaned_transport_t};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
-use crate::sized::{Out, SizedOut};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized::Out;
+use crate::sized_in::read_in;
 
 /// A place of the session's that the program's stack receives into. `struct_size` is the program's
 /// `sizeof` of the struct (`crate::sized`). `data` and `len` are where the stack writes and the
@@ -39,14 +38,10 @@ pub struct zext_receive_place_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the place that names none.
-unsafe impl SizedIn for zext_receive_place_t {
-    const BASE: usize = size_of::<zext_receive_place_t>();
-}
+crate::sized_in::sized_in!(unsafe zext_receive_place_t);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_receive_place_t {
-    const BASE: usize = size_of::<zext_receive_place_t>();
-}
+crate::sized::sized_out!(unsafe zext_receive_place_t as zext_receive_place_written);
 
 impl zext_receive_place_t {
     /// The place `lent` on `link`, whose hold of the transport is the word `hold`.
@@ -79,7 +74,7 @@ impl zext_receive_place_t {
 /// No call of the program's is made.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL transport or place; Z_EINVAL for a `struct_size` short of the
-/// struct, or while a place of the link is lent; ZEXT_ERR_LINK_FULL where none is free,
+/// base, or while a place of the link is lent; ZEXT_ERR_LINK_FULL where none is free,
 /// the program's `drained` following once one has; ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_LINK_NOT_OPEN and
 /// ZEXT_ERR_LINK_CLOSED as `zext_transport_received` answers them; ZEXT_ERR_LINK_KIND for a link
 /// that is no stream.
@@ -119,7 +114,7 @@ pub unsafe extern "C" fn zext_transport_receive_lend(
 /// Z_OK, with `data` NULL where none is free, the program's `drained` following once one
 /// has; Z_OK with `data` NULL and no `drained` for a `len` of 0, whatever became of the link and
 /// its session: the place is given back. Z_ERR_NULL for a NULL place or one whose `data` is NULL;
-/// Z_EINVAL for a `struct_size` short of the struct, a place whose loan ended before, a `link` that
+/// Z_EINVAL for a `struct_size` short of the base, a place whose loan ended before, a `link` that
 /// is not the one lent on, or a `len` past the place, which fails the link; ZEXT_ERR_LINK_CLOSED for
 /// a link closing or closed and ZEXT_ERR_LINK_UNKNOWN for one whose close returned, its bytes not
 /// taken.

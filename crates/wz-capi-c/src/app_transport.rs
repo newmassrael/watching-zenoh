@@ -51,7 +51,7 @@ use crate::result::{
     WZ_CAPI_C_E_LINK_KIND, WZ_CAPI_C_E_LINK_NOT_OPEN, WZ_CAPI_C_E_LINK_UNKNOWN,
     WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_ENULL, Z_OK,
 };
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized_in::read_in;
 
 /// A link of a transport the program supplies. 0 never names one.
 pub type wz_capi_c_link_t = u64;
@@ -136,10 +136,7 @@ pub struct wz_capi_c_transport_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call, no fact).
-unsafe impl SizedIn for wz_capi_c_transport_t {
-    /// The table up to its last required call, `close`: `drained` and `drop` may be absent.
-    const BASE: usize = core::mem::offset_of!(wz_capi_c_transport_t, drained);
-}
+crate::sized::sized_in!(unsafe wz_capi_c_transport_t);
 
 /// What the program hands with one datagram (`wz_capi_c_transport_received_meta`): the locator it
 /// came from, the address it was sent to and the interface it arrived on, each NUL-terminated or
@@ -155,10 +152,7 @@ pub struct wz_capi_c_datagram_meta_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a NULL
 // string).
-unsafe impl SizedIn for wz_capi_c_datagram_meta_t {
-    /// The struct up to `source`, which a group's datagram requires.
-    const BASE: usize = core::mem::offset_of!(wz_capi_c_datagram_meta_t, destination);
-}
+crate::sized::sized_in!(unsafe wz_capi_c_datagram_meta_t);
 
 /// The kind of a link's cause (`WZ_CAPI_C_LINK_CAUSE_*`), the numbers of the one table every engine
 /// reads a socket's failure through (`wz_session_core::link::LinkCauseKind`).
@@ -210,9 +204,7 @@ impl wz_capi_c_link_cause_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are an unstated cause.
-unsafe impl SizedIn for wz_capi_c_link_cause_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_in!(unsafe wz_capi_c_link_cause_t);
 
 /// The bytes of a transport's storage, which the program gives `wz_capi_c_transport_new`.
 pub const WZ_CAPI_C_TRANSPORT_STORAGE_SIZE: usize = TRANSPORT_STORAGE_BYTES;
@@ -558,7 +550,7 @@ pub unsafe extern "C" fn wz_capi_c_transport_event(
 /// `WZ_CAPI_C_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
 ///
 /// `Z_OK`; `Z_ENULL` for a NULL transport or cause; `Z_EINVAL` for a `struct_size` short of the
-/// struct or a kind no `WZ_CAPI_C_LINK_CAUSE_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a
+/// base or a kind no `WZ_CAPI_C_LINK_CAUSE_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a
 /// reserved byte set, and for a longer struct with a byte set past this build's;
 /// `WZ_CAPI_C_E_LINK_UNKNOWN` for a link the transport does not hold; `WZ_CAPI_C_E_LINK_CLOSED` for a link already closed and still held, whose cause
 /// is not taken.
@@ -1094,7 +1086,7 @@ mod tests {
         let word = size_of::<usize>();
         assert_eq!(offset_of!(wz_capi_c_transport_t, close), 4 * word);
         assert_eq!(
-            <wz_capi_c_transport_t as SizedIn>::BASE,
+            crate::struct_bases::wz_capi_c_transport_t,
             offset_of!(wz_capi_c_transport_t, drained)
         );
         assert_eq!(offset_of!(wz_capi_c_transport_t, datagram_facts), 7 * word);

@@ -23,9 +23,40 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL};
 /// The implementor is `#[repr(C)]` and its first field is `struct_size: usize`.
 pub(crate) unsafe trait SizedOut: Copy {
     /// The bytes of the fields every program of this struct has: its size when it took
-    /// `struct_size`. A field added later lies past them, and leaves this as it is.
+    /// `struct_size`, or as far as its row says. A field added later lies past them, and leaves
+    /// this as it is: `sized_out!` reads it from the table.
     const BASE: usize;
 }
+
+/// State that a door writes the struct named into memory the program sized, by the base its row of
+/// `crate::struct_bases` holds, with the check that a program of that base is written. The check
+/// has the struct's name, or the one after `as` where the module reads the struct too.
+#[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
+#[allow(unused_macros)]
+macro_rules! sized_out {
+    (unsafe $name:ident) => {
+        $crate::sized::sized_out!(unsafe $name as $name);
+    };
+    (unsafe $name:ident as $check:ident) => {
+        // SAFETY: the invocation's, which spells `unsafe`.
+        unsafe impl $crate::sized::SizedOut for $name {
+            const BASE: usize = $crate::struct_bases::$name;
+        }
+        const _: () = assert!(
+            core::mem::offset_of!($name, struct_size) == 0
+                && $crate::struct_bases::$name >= core::mem::size_of::<usize>()
+                && $crate::struct_bases::$name <= core::mem::size_of::<$name>()
+        );
+        #[cfg(test)]
+        #[test]
+        fn $check() {
+            $crate::sized::a_struct_of_the_base_is_taken::<$name>();
+        }
+    };
+}
+#[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
+#[allow(unused_imports)]
+pub(crate) use sized_out;
 
 /// The program's struct a door writes, its `struct_size` read and found long enough.
 pub(crate) struct Out<T> {

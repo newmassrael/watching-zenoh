@@ -42,7 +42,7 @@ use crate::refusal_slot::{clear_refusal, refuse_document, refuse_told};
 use crate::result::{
     ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 #[cfg(any(
     feature = "e2e-sender",
@@ -156,9 +156,7 @@ impl Default for zext_message_entry_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_message_entry_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_message_entry_t);
 
 /// What a catalog handle holds: the catalog, and each message's key as a C string.
 struct Held {
@@ -373,7 +371,7 @@ pub unsafe extern "C" fn zext_message_catalog_find_node(
 /// The entry of message `index`, written to `out`, which is zeroed on every error but a short one.
 ///
 /// Returns `Z_OK`; `Z_EINVAL` for a message the catalog does not have; `Z_ERR_NULL` for a
-/// null argument or the gravestone; `Z_EINVAL` for a `struct_size` short of the struct, nothing
+/// null argument or the gravestone; `Z_EINVAL` for a `struct_size` short of the base, nothing
 /// written then.
 ///
 /// # Safety

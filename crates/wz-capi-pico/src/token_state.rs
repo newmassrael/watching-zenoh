@@ -12,7 +12,7 @@
 use crate::entity_handle::{entity_of, EntityHandle};
 pub use crate::link_slots::zext_link_set_t;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// A liveliness token's phase, as `zext_liveliness_token_get_state` writes it. A later release may add
 /// a phase: a program reads one it does not know as not `ZEXT_TOKEN_ACTIVE`.
@@ -65,9 +65,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_liveliness_token_state_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_liveliness_token_state_t);
 
 /// A state of nothing told, its reserved bytes zero, which a door's answer is built on.
 const UNTOLD: zext_liveliness_token_state_t = zext_liveliness_token_state_t {
@@ -169,7 +167,7 @@ unsafe fn token_state(
 /// this reads through, and a session's close holds its lock until its links are gone.
 ///
 /// `Z_OK` and the state; `Z_ERR_NULL` for a NULL `out` or token; `Z_EINVAL` for a
-/// `struct_size` short of the struct; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no such
+/// `struct_size` short of the base; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no such
 /// record. A refusal writes nothing.
 ///
 /// # Safety
@@ -226,7 +224,7 @@ mod tests {
         assert_eq!(token_state_of(held).told.slots, 1 << 2);
     }
 
-    /// The token state door refuses a struct short of the struct `Z_EINVAL` and one of no token
+    /// The token state door refuses a struct short of the base `Z_EINVAL` and one of no token
     /// `Z_ERR_NULL`, writing nothing. Turned red by a door that reads the token first.
     #[test]
     fn the_token_state_door_refuses_a_short_struct_or_no_token() {

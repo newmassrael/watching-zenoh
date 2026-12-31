@@ -18,7 +18,6 @@ use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
 };
 use crate::session::{z_open_options_t, z_owned_session_t};
-use crate::sized_in::SizedIn;
 use crate::zid::z_id_t;
 
 /// What a table's head says of it (`ZEXT_OPEN_TABLE_*`).
@@ -125,9 +124,7 @@ impl zext_open_device_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero brings nothing.
-unsafe impl SizedIn for zext_open_device_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_open_device_t);
 
 /// `code` as an answer.
 fn answered(code: ZResult) -> Result<(), ZResult> {
@@ -289,7 +286,7 @@ pub(super) unsafe fn state_open(
 /// states what this library does not have, the log naming it, for what `device` brings and this
 /// library takes no such thing, for a reserved byte set, and for a 16-byte own address. `Z_EINVAL` for
 /// a table that is not at a multiple of 4, for bytes that are no table, a table whose length is not
-/// `len` among them, a `device` whose `struct_size` is short of the struct, or an own address of
+/// `len` among them, a `device` whose `struct_size` is short of the base, or an own address of
 /// another length than 0, 4 and 16. `Z_ERR_CONFIG_INVALID_VALUE` for a value the table names and
 /// `device` does not bring, one it does not name and one brought twice, and for a table that asks a
 /// transport and is handed none. Every other answer is `zext_open`'s for the config the table was made

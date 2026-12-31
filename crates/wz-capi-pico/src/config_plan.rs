@@ -25,7 +25,7 @@ use crate::ffi::guarded;
 use crate::open_purpose::OpenOf;
 use crate::process_pool::{Held, HELD};
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The violations a plan holds the words of; it counts every one.
 pub const ZEXT_CONFIG_PLAN_VIOLATIONS: usize = 10;
@@ -86,9 +86,7 @@ pub struct zext_config_plan_t {
 }
 
 // SAFETY: `#[repr(C)]` with `struct_size` first.
-unsafe impl SizedOut for zext_config_plan_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_config_plan_t);
 
 impl zext_config_plan_t {
     const NONE: Self = Self {
@@ -222,7 +220,7 @@ impl ArenaMemory for OpenMeasure {
 /// `out`: the config is read as `z_open` reads it and is neither consumed nor changed, and nothing
 /// is opened, bound, joined or dialled. `Z_OK` with the plan, whose `violations` is not 0 where a
 /// limit refuses the open; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a `struct_size` short
-/// of the struct; the code `z_open` answers for a config it refuses for anything else. A refusal
+/// of the base; the code `z_open` answers for a config it refuses for anything else. A refusal
 /// writes nothing.
 ///
 /// # Safety

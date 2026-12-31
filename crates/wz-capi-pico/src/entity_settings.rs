@@ -21,7 +21,7 @@ use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use wz_capi_port::{ChangeRefusal, EntitySettings, SessionApi, SettingsChange};
 use wz_session_core::locality::Locality;
 
@@ -61,19 +61,12 @@ pub struct zext_entity_settings_t {
     pub reserved: [u8; 2],
 }
 
-/// The bytes every program's settings have: the whole of this struct.
-const SETTINGS_BASE: usize = core::mem::size_of::<zext_entity_settings_t>();
-
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_entity_settings_t {
-    const BASE: usize = SETTINGS_BASE;
-}
+crate::sized::sized_out!(unsafe zext_entity_settings_t as zext_entity_settings_written);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: nothing
 // stated.
-unsafe impl crate::sized_in::SizedIn for zext_entity_settings_t {
-    const BASE: usize = SETTINGS_BASE;
-}
+crate::sized_in::sized_in!(unsafe zext_entity_settings_t);
 
 /// What a kind of entity has of the settings, which its doors read and change it by.
 #[derive(Clone, Copy, Debug)]
@@ -231,7 +224,7 @@ unsafe fn set_settings(
 
 /// Write the settings of `subscriber` into `out`: its allowed origin, as a change last left it,
 /// stated alone. `Z_OK`; `Z_ERR_NULL` for a null `subscriber` or `out`; `Z_EINVAL` for a
-/// `struct_size` short of the struct and for a liveliness subscriber, which has no such settings;
+/// `struct_size` short of the base and for a liveliness subscriber, which has no such settings;
 /// `Z_ERR_ENTITY_UNKNOWN` for a subscriber whose declaration no longer stands;
 /// `Z_ERR_SESSION_CLOSED` for one of a closed session; `ZEXT_ERR_UNSUPPORTED` from an engine that
 /// reads no standing entity's settings. Nothing is written when refused.
@@ -253,7 +246,7 @@ pub unsafe extern "C" fn zext_subscriber_get_settings(
 /// subscriber from every peer it was declared to, under its id, and it hears its session alone; one
 /// that admits them again declares it to them under the same id. Refused, the subscriber left as
 /// it was: `Z_ERR_NULL` for a null `subscriber` or `settings`; `Z_EINVAL` for a `struct_size`
-/// short of the struct, a completeness stated, an origin `z_locality_t` does not name, and a
+/// short of the base, a completeness stated, an origin `z_locality_t` does not name, and a
 /// liveliness subscriber; `ZEXT_ERR_UNSUPPORTED` for a member this library does not have (a bit of
 /// `stated`, a reserved byte or a byte past its struct that is not zero), for an origin admitting
 /// the session's own samples alone in a build that delivers none (`local-subscriber`), which takes
@@ -693,7 +686,7 @@ mod tests {
                 Z_EINVAL
             );
             let mut short = remote;
-            short.struct_size = SETTINGS_BASE - 1;
+            short.struct_size = crate::struct_bases::zext_entity_settings_t - 1;
             assert_eq!(zext_subscriber_set_settings(sub, &short), Z_EINVAL);
 
             let mut read = stating(0);

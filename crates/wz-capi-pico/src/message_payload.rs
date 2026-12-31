@@ -144,9 +144,7 @@ impl Default for zext_message_payload_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the defaults.
-unsafe impl crate::sized_in::SizedIn for zext_message_payload_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_message_payload_options_t);
 
 /// The storage a payload of `fields` values and `bytes` bytes takes wherever the program's
 /// storage begins: its slots, with the room to align the first, then its bytes. `None` past the

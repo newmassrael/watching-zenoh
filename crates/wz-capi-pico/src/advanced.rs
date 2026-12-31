@@ -2289,9 +2289,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_advanced_subscriber_losses_t);
 
 /// The samples an advanced subscriber lost that no miss listener was told of yet: a sample of no
 /// source (a timestamped source's, or one with neither) that it had no room to hold back and no cache
@@ -2305,7 +2303,7 @@ unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
 /// short too is another, and counts one more.
 ///
 /// `Z_OK` and the count; `Z_ERR_NULL` for a NULL `out` or subscriber; `Z_EINVAL` for a
-/// `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a subscriber whose session went,
+/// `struct_size` short of the base; `Z_ERR_SESSION_CLOSED` for a subscriber whose session went,
 /// which retired it. A refusal writes nothing.
 ///
 /// # Safety
@@ -3022,7 +3020,7 @@ mod tests {
         }
     }
 
-    /// The losses door refuses a struct short of the struct `Z_EINVAL` and one of no subscriber
+    /// The losses door refuses a struct short of the base `Z_EINVAL` and one of no subscriber
     /// `Z_ERR_NULL`, writing nothing. Turned red by a door that reads the subscriber first.
     #[test]
     fn the_losses_door_refuses_a_short_struct_or_no_subscriber() {

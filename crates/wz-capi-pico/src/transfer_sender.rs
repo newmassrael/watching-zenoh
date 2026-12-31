@@ -32,7 +32,7 @@ use crate::piece_put::PiecePuts;
 use crate::pubsub::z_loaned_publisher_t;
 use crate::refusal_slot::{refuse_document, tell_refusal};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// What a sender does after the message that carried the largest transfer number its field holds.
 pub type zext_transfer_rollover_t = u8;
@@ -104,9 +104,7 @@ impl Default for zext_transfer_sender_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (the first
 // number 0 on stream 0, refusing), which the door reads as it reads a program's.
-unsafe impl crate::sized_in::SizedIn for zext_transfer_sender_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_sender_options_t);
 
 /// How far one put or split went.
 #[repr(C)]
@@ -147,9 +145,7 @@ impl Default for zext_transfer_result_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_result_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_transfer_result_t);
 
 /// What [`zext_transfer_sender_split`] hands each protected frame to, with the context last: anything
 /// but `Z_OK` stops the transfer, and the split returns it.
@@ -167,7 +163,7 @@ fn word(this_: *const zext_loaned_transfer_sender_t) -> *const *mut c_void {
     this_.cast::<*mut c_void>()
 }
 
-/// The program's result struct, or none for a null pointer; `Z_EINVAL` for one short of its struct.
+/// The program's result struct, or none for a null pointer; `Z_EINVAL` for one short of its base.
 ///
 /// # Safety
 /// `result` is null or a struct of `struct_size` writable bytes.
@@ -371,7 +367,7 @@ pub unsafe extern "C" fn zext_transfer_sender_new(
 /// the transfer started; the code of the put that failed, after `result.sent` frames; the code of the
 /// first frame a peer missed that another took, every frame sent (`crate::piece_put`); `Z_ERR_NULL`
 /// for a null sender or publisher, the gravestone, or a null message with a length. A `result` short
-/// of its struct is refused with `Z_EINVAL` before anything is sent, nothing written to it.
+/// of its base is refused with `Z_EINVAL` before anything is sent, nothing written to it.
 ///
 /// # Safety
 /// `this_` is null or a loaned sender; `publisher` is null or a loaned publisher; `message` is

@@ -349,7 +349,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_event_emit(uint8_t level,
  * args_capacity of them (args may be NULL when that is 0). Any number of
  * programs read the same log, each with a cursor of its own. Z_OK;
  * ZEXT_ERR_NULL for a NULL cursor or out; Z_EINVAL for a struct_size short of
- * the struct, nothing read or written; ZEXT_ERR_PROCESS_NOT_OPEN or
+ * the base, nothing read or written; ZEXT_ERR_PROCESS_NOT_OPEN or
  * ZEXT_ERR_PROCESS_RELEASED with no ring. */
 ZEXT_API z_result_t ZEXT_CALL zext_event_read(uint64_t *cursor,
                                               zext_event_t *out, uint64_t *args,

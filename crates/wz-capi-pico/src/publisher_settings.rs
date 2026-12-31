@@ -23,7 +23,7 @@ use crate::locality::z_locality_t;
 use crate::publication::{zext_qos_stated_t, zext_retry_t, QosBytes, QOS_KNOWN};
 use crate::pubsub::{publisher_on, z_loaned_publisher_t, LiveSettings, QosLevels};
 use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::reliability::Reliability;
@@ -93,12 +93,8 @@ pub struct zext_publisher_settings_t {
     pub retry: zext_retry_t,
 }
 
-/// The bytes every program's settings have: the members from `is_timestamped` on were added past
-/// them.
-const SETTINGS_BASE: usize = core::mem::offset_of!(zext_publisher_settings_t, is_timestamped);
-
 /// The bytes of a struct that holds `is_timestamped` and `is_matching`.
-const HOLDS_FLAGS: usize = SETTINGS_BASE + 2;
+const HOLDS_FLAGS: usize = core::mem::offset_of!(zext_publisher_settings_t, is_matching) + 1;
 
 /// The bytes of a struct that holds `retry`.
 const HOLDS_RETRY: usize =
@@ -128,15 +124,11 @@ struct Fixed {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_publisher_settings_t {
-    const BASE: usize = SETTINGS_BASE;
-}
+crate::sized::sized_out!(unsafe zext_publisher_settings_t as zext_publisher_settings_written);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: nothing
 // stated.
-unsafe impl crate::sized_in::SizedIn for zext_publisher_settings_t {
-    const BASE: usize = SETTINGS_BASE;
-}
+crate::sized_in::sized_in!(unsafe zext_publisher_settings_t);
 
 /// The settings `live` is, every member stated. The bytes are zenoh-pico's values: a
 /// congestion control of `Z_CONGESTION_CONTROL_DROP` (0) or `Z_CONGESTION_CONTROL_BLOCK` (1), or
@@ -257,7 +249,7 @@ fn changed(
 /// control, priority, reliability, express flag, destination, timestamping, whether it takes
 /// matching listeners and, with the `publish-retry` capability, retry, as a change last left them.
 /// `Z_OK`; `Z_ERR_NULL` for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of
-/// the struct; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is written when refused.
+/// the base; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
@@ -299,7 +291,7 @@ pub unsafe extern "C" fn zext_publisher_get_settings(
 /// (`ZEXT_ERR_POLICY_OFF`); those it has are told as before.
 /// Refused, the publisher left as it was: `Z_ERR_NULL` for a null `publisher` or `settings`;
 /// `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone;
-/// `Z_EINVAL` for a `struct_size` short of the struct, a value a member's enum does not name,
+/// `Z_EINVAL` for a `struct_size` short of the base, a value a member's enum does not name,
 /// or a destination admitting the session's own entities on a publisher
 /// declared for one node; `ZEXT_ERR_POLICY_OFF` for a retry while the session's
 /// `publisher-admission-retry` is off; the code of a session with no room to keep a retry in;
@@ -349,7 +341,7 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
 /// (`crate::publisher_metadata`), or the one it was declared with. The text is of its id in the
 /// library's table and the schema lies where the publisher keeps it, valid until its metadata is
 /// changed or it is undeclared. `Z_OK`; `Z_ERR_NULL`
-/// for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
+/// for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the base;
 /// `ZEXT_ERR_NOT_FOUND` for a publisher with no encoding; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is
 /// written when refused.
 ///
@@ -586,7 +578,7 @@ mod tests {
         );
         for bit in [ZEXT_QOS_TIMESTAMP, ZEXT_QOS_MATCHING] {
             let mut short = stating(bit);
-            short.struct_size = SETTINGS_BASE;
+            short.struct_size = crate::struct_bases::zext_publisher_settings_t;
             assert_eq!(
                 changed(&short, base, unaddressed()),
                 Err(Z_EINVAL),
@@ -1387,13 +1379,19 @@ mod sessions {
             // A program built before the member is told nothing of it, and the settings it reads
             // back and hands in leave it as it was.
             let mut older = zext_publisher_settings_t {
-                struct_size: SETTINGS_BASE,
+                struct_size: crate::struct_bases::zext_publisher_settings_t,
                 is_timestamped: 0xA5,
                 ..zext_publisher_settings_t::default()
             };
             assert_eq!(zext_publisher_get_settings(loaned, &mut older), Z_OK);
-            assert_eq!(older.struct_size, SETTINGS_BASE);
-            assert_eq!(older.stated, SETTINGS_KNOWN & !past(SETTINGS_BASE));
+            assert_eq!(
+                older.struct_size,
+                crate::struct_bases::zext_publisher_settings_t
+            );
+            assert_eq!(
+                older.stated,
+                SETTINGS_KNOWN & !past(crate::struct_bases::zext_publisher_settings_t)
+            );
             assert_eq!(
                 older.is_timestamped, 0xA5,
                 "nothing written past its struct"
