@@ -14,11 +14,3 @@ pub(crate) const VERSION_H: &str = include_str!("../../wz-capi-port/include/zext
 /// The text of `zext/revision.h`, which `zext/version.h` includes: the numbers, generated from the
 /// register of the ABI as this crate's are.
 pub(crate) const REVISION_H: &str = include_str!("../../wz-capi-port/include/zext/revision.h");
-
-/// The text of `zext/transport.h`.
-#[cfg(feature = "app-transport")]
-pub(crate) const TRANSPORT_H: &str = include_str!("../../wz-capi-port/include/zext/transport.h");
-
-/// The text of `zext/handles.h`.
-#[cfg(feature = "time-base")]
-pub(crate) const HANDLES_H: &str = include_str!("../../wz-capi-port/include/zext/handles.h");

@@ -1418,9 +1418,10 @@ mod tests {
     fn a_supervisor_judges_by_the_time_base_it_holds() {
         use crate::time_base::{
             zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
-            zext_time_base_new, zext_time_base_t,
+            zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
         };
         use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+        use wz_host_test_support::program_storage::ProgramStorage;
 
         struct Program {
             now_ns: AtomicU64,
@@ -1451,15 +1452,10 @@ mod tests {
         let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 2];
         let mut values = [0u8; 16];
         unsafe {
+            let storage = ProgramStorage::leaked(zext_time_base_storage_size);
             let mut time_base: zext_owned_time_base_t = core::mem::zeroed();
             assert_eq!(
-                zext_time_base_new(
-                    &mut time_base,
-                    crate::prelude::Box::leak(crate::prelude::Box::new(
-                        crate::time_base::zext_time_base_storage_t::new()
-                    )),
-                    &calls
-                ),
+                zext_time_base_new_in(&mut time_base, storage.at(), storage.bytes(), &calls),
                 Z_OK
             );
             let mut owned = made(&mut slots, &mut values, zext_time_base_loan(&time_base));

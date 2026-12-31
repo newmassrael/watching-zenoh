@@ -22,7 +22,7 @@
  *    of two the doors are the additional library's, and the core the other's, so this holds the
  *    pair a package carries.
  * 4. A set of links is the slots it names (zext_link_set_from_slots): the dialled link's slot 0
- *    and the first group's slot 32 name bits 0 and 32, and a slot past 63 is refused, the set left
+ *    and the first node's slot 32 name bits 0 and 32, and a slot past 63 is refused, the set left
  *    as it was.
  * 5. The QoS and locality defaults are zenoh-pico's: the library's default priority and
  *    reliability, what it writes into each options struct a program defaults (the congestion

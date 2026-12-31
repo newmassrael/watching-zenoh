@@ -1940,8 +1940,8 @@ mod shared_transport_tests {
 
         use crate::app_transport::{
             zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
-            zext_loaned_transport_t, zext_owned_transport_t, zext_transport_new,
-            zext_transport_storage_t, zext_transport_t, ZEXT_LINK_OK,
+            zext_loaned_transport_t, zext_owned_transport_t, zext_transport_new_in,
+            zext_transport_storage_size, zext_transport_t, ZEXT_LINK_OK,
         };
         use crate::config::Z_CONFIG_LISTEN_KEY;
         use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
@@ -1951,6 +1951,7 @@ mod shared_transport_tests {
             z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
             z_owned_session_t, z_session_loan, zp_config_insert,
         };
+        use wz_host_test_support::program_storage::ProgramStorage;
 
         unsafe extern "C" fn join(
             _: *mut c_void,
@@ -1996,12 +1997,15 @@ mod shared_transport_tests {
                 datagram_facts: 0,
                 reserved: 0,
             };
-            let storage = Box::leak(Box::new(zext_transport_storage_t::new()));
+            let storage = ProgramStorage::leaked(zext_transport_storage_size);
             // SAFETY: a slot whose zeroes are its null, a storage nothing else is given and a whole
             // table.
             unsafe {
                 let mut this: zext_owned_transport_t = core::mem::zeroed();
-                assert_eq!(zext_transport_new(&mut this, storage, &calls), Z_OK);
+                assert_eq!(
+                    zext_transport_new_in(&mut this, storage.at(), storage.bytes(), &calls),
+                    Z_OK
+                );
                 this
             }
         }

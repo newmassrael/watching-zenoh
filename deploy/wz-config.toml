@@ -2106,7 +2106,7 @@ abis = ["core", "pico"]
 implies = ["unstable-api", "query"]
 help = "A get told how it ended (the ended member of zext_get's options, and zext_liveliness_get, wz-own doors)."
 
-# What became of each send of a get, link by link: the report member of zext_get's options, an
+# What became of each send of a get, link by link: the link_report member of zext_get's options, an
 # array the program owns that the engine fills with one entry per link or group it decided a send
 # for, by the link's slot and the node at its far end. Off by default: zenoh-pico reports no link
 # apart. Its entries hold the write doors' send outcomes and it is a member of the get's options,
@@ -2120,7 +2120,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["get-options", "publication-options"]
-help = "What became of each send of a get, link by link, in an array the program owns (the report member of zext_get's options, zext_link_report_t, wz-own)."
+help = "What became of each send of a get, link by link, in an array the program owns (the link_report member of zext_get's options, zext_link_report_t, wz-own)."
 
 # How many of the program's callbacks the library did not run (zext_callbacks_get_refused): none in
 # every build, as the mark of the threads inside callbacks has no room to fill; the door stays for
@@ -7369,6 +7369,8 @@ kconfig = "WZ_LIMIT_MAX_SESSION_GROUPS"
 kind = "bound"
 open_count = true
 driven = "local"
+# The link slots of the groups a session joins (`link_restriction::GROUP_SLOTS`).
+most = 8
 on_heap = "advisory"
 default = 4
 storage = "both"
@@ -7382,7 +7384,7 @@ The multicast groups a session joins at once: the group its listen key
 names and the rows its config states beside it (the pico ABI's
 zext_config_group, zext/groups and the group entries of listen/endpoints).
 An open whose groups are more is refused before anything is joined. At most
-32, the group slots of a set of links, whatever the build's value.
+8, the group slots of a set of links.
 '''
 
 [limit.pico]
@@ -11678,7 +11680,10 @@ end, a router, a client and every group are sent the write. A get is sent as
 under `session`. It is a value here and not a policy of its own, because one
 rule says where a write goes: what a publisher's filter read of its peers and
 what a link's peer told are the same declarations. The tokio engine routes a
-put so under every value, and reads `peer-told` as `session`.
+put so under every value, and reads `peer-told` as `session`. To replace a
+subscriber and miss no value, declare the new one first and undeclare the old
+one after it: a put made while a peer has no subscriber of the key declared
+may not be sent to it.
 '''
 
 [policy.original_default]

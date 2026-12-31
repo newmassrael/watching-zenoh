@@ -6751,7 +6751,7 @@ sites = [
 ]
 source = "crates/wz-capi-pico/src/entropy.rs"
 register = []
-why = "3 field(s) copied by zext_entropy_new"
+why = "3 field(s) copied by zext_entropy_new_in"
 
 [[second_form]]
 key = "form:wz-capi-pico::get::MovedAt~wz-capi-pico::get::z_get_options_t"

@@ -10,7 +10,7 @@ hold what each door does; this note holds why, and the tests each part is held b
 
 ## 1. Every zext struct carries its size
 
-**The hazard.** `zext_transport_new` and `zext_time_base_new` copy a table of the program's calls
+**The hazard.** `zext_transport_new_in` and `zext_time_base_new_in` copy a table of the program's calls
 (`zext_transport_t`, `zext_time_base_t`). The table has no size, so a member added later is read
 past the end of a table a program built against the earlier header allocated: the library reads
 memory the program never wrote and calls whatever it finds there. The options structs the doors read,

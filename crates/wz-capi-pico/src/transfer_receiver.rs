@@ -1856,9 +1856,10 @@ mod tests {
     fn a_silent_transfer_is_let_go_by_the_poll() {
         use crate::time_base::{
             zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
-            zext_time_base_new, zext_time_base_t,
+            zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
         };
         use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        use wz_host_test_support::program_storage::ProgramStorage;
 
         unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
             (*context.cast_const().cast::<AtomicU64>()).load(SeqCst)
@@ -1882,11 +1883,9 @@ mod tests {
         // SAFETY: as above; the time base is held by the receiver until its drop.
         unsafe {
             let mut time_base: zext_owned_time_base_t = core::mem::zeroed();
-            // All zero, as a C program gives it.
-            let base_storage: &mut crate::time_base::zext_time_base_storage_t =
-                alloc::boxed::Box::leak(alloc::boxed::Box::new(core::mem::zeroed()));
+            let base = ProgramStorage::leaked(zext_time_base_storage_size);
             assert_eq!(
-                zext_time_base_new(&mut time_base, base_storage, &calls),
+                zext_time_base_new_in(&mut time_base, base.at(), base.bytes(), &calls),
                 Z_OK
             );
             let mut judge = protection();

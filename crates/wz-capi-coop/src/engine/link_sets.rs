@@ -25,7 +25,7 @@
 #[cfg(feature = "query")]
 use wz_capi_port::StatementNotHonoured;
 #[cfg(feature = "link-sets")]
-use wz_session_core::link_restriction::{peer_slot_of, LinkSlot, PeerSlotRow, SlotKind};
+use wz_session_core::link_restriction::{peer_slot_of, LinkSlot, PeerSlotRow};
 use wz_session_core::link_restriction::{EntityLinks, FaceLink, LinkRestriction, RowLinks};
 #[cfg(feature = "query")]
 use wz_session_core::query_parts::QueryAsk;
@@ -182,25 +182,6 @@ pub(super) fn may_reach_a_group(links: RowLinks) -> bool {
     {
         let _ = links;
         true
-    }
-}
-
-/// Whether `slot` is one the session numbers a link of its own by: a connect row's of the
-/// `dials` it walks, a port's of the `ports` it listens on, a group's of the `groups` it joins.
-/// A table of peers may give a node no such slot (`CoopConfig::peer_slots`), so that one bit of a
-/// set never names two kinds of link.
-#[cfg(feature = "link-sets")]
-pub(super) fn numbered_by_session(
-    slot: LinkSlot,
-    dials: usize,
-    ports: usize,
-    groups: usize,
-) -> bool {
-    match slot.kind() {
-        SlotKind::Dial(row) => usize::from(row) < dials,
-        SlotKind::Listener(row) => usize::from(row) < ports,
-        SlotKind::Group(row) => usize::from(row) < groups,
-        SlotKind::Unnumbered => false,
     }
 }
 
@@ -414,62 +395,27 @@ mod tests {
     }
 
     /// A face that dialled is the slot of the connect row it reached, a port's faces the slot of
-    /// the port's row, and a row past the build's and a face the program attaches name none.
+    /// the port's row, and a row past its kind's slots and a face the program attaches name none.
     /// Turned red by one slot for every dialled face, or by a numbering of the session's own.
     #[cfg(feature = "listen")]
     #[test]
     fn the_faces_are_numbered_by_the_row_their_link_came_from() {
-        use wz_session_core::caps::{MAX_ADMIN_LOCATORS, MAX_STATIC_CONNECT};
-        assert_eq!(dialled(0).slot(), LinkSlot::dial(0));
-        if MAX_STATIC_CONNECT > 1 {
-            assert_eq!(dialled(1).slot(), LinkSlot::dial(1));
-            assert_ne!(dialled(1).slot(), dialled(0).slot(), "a row of its own");
-        }
+        use wz_session_core::link_restriction::{DIAL_SLOTS, LISTENER_SLOTS};
+        assert_eq!(dialled(0).slot(), slot(DIAL_SLOTS.start));
+        assert_eq!(dialled(1).slot(), slot(DIAL_SLOTS.start + 1));
         assert_eq!(
-            dialled(MAX_STATIC_CONNECT).slot(),
+            dialled(DIAL_SLOTS.len()).slot(),
             None,
             "past the connect rows"
         );
-        assert_eq!(taken(0).slot(), listen_row(0));
+        assert_eq!(taken(0).slot(), slot(LISTENER_SLOTS.start));
         assert_eq!(
-            taken(MAX_ADMIN_LOCATORS).slot(),
+            taken(LISTENER_SLOTS.len()).slot(),
             None,
             "past the listen rows"
         );
         assert_eq!(taken(usize::MAX).slot(), None);
         assert_eq!(attached(), FaceLink::UNNAMED);
-    }
-
-    /// The slots the session numbers its own links by are those of the connect rows it walks, of
-    /// the ports it listens on and of the groups it joins, and no other: a slot past its rows of
-    /// a kind is free for a peer. Turned red by a judge that numbers more rows than the session
-    /// has, or one connect row for every dial.
-    #[cfg(all(feature = "listen", feature = "group"))]
-    #[test]
-    fn the_session_numbers_its_connect_rows_its_ports_and_its_groups_alone() {
-        use wz_session_core::caps::{MAX_ADMIN_LOCATORS, MAX_STATIC_CONNECT};
-        let numbered = |slot: Option<LinkSlot>| {
-            numbered_by_session(slot.expect("a slot of the build"), 1, 1, 1)
-        };
-        assert!(numbered(LinkSlot::dial(0)), "the connect row's");
-        assert!(numbered(listen_row(0)), "the port's");
-        assert!(numbered(LinkSlot::group(0)), "the group's");
-        if MAX_STATIC_CONNECT > 1 {
-            assert!(!numbered(LinkSlot::dial(1)), "past the connect rows");
-        }
-        if MAX_ADMIN_LOCATORS > 1 {
-            assert!(!numbered(listen_row(1)), "past the ports");
-        }
-        assert!(!numbered_by_session(
-            LinkSlot::dial(0).expect("a slot"),
-            0,
-            0,
-            0
-        ));
-        let groups = wz_session_core::link_restriction::GROUP_SLOTS;
-        if let Some(past) = LinkSlot::new(groups.end) {
-            assert!(!numbered_by_session(past, 8, 8, 8), "a slot of no kind");
-        }
     }
 
     /// A face is named by the slot the table gives its peer, and by none for a peer no row names or
@@ -563,26 +509,24 @@ mod tests {
         assert!(!one.admits(FaceLink::of(listen_row(0))));
         assert!(!one.admits(FaceLink::UNNAMED));
         assert!(of_set(LinkRestriction::Any).admits(FaceLink::of(listen_row(0))));
-        if wz_session_core::caps::MAX_STATIC_CONNECT > 1 {
-            let second = LinkSlot::dial(1).expect("a second connect row").get();
-            let second = of_set(LinkRestriction::only([second]).expect("one slot"));
-            assert!(second.admits(dialled(1)), "the endpoint it picked");
-            assert!(!second.admits(dialled(0)), "the other endpoint of the list");
-        }
+        let second = LinkSlot::dial(1).expect("a second connect row").get();
+        let second = of_set(LinkRestriction::only([second]).expect("one slot"));
+        assert!(second.admits(dialled(1)), "the endpoint it picked");
+        assert!(!second.admits(dialled(0)), "the other endpoint of the list");
     }
 
-    /// A group's face is the slot of its row, and a group past the build's groups names none.
+    /// A group's face is the slot of its row, and a group past the groups' slots names none.
     /// Turned red by a numbering of the engine's own.
     #[cfg(feature = "group")]
     #[test]
     fn the_groups_are_numbered_by_their_row() {
-        use wz_session_core::caps::MAX_SESSION_GROUPS;
+        use wz_session_core::link_restriction::GROUP_SLOTS;
         let slot = |row| group(NthGroup::of_config(row)).slot();
-        for row in 0..MAX_SESSION_GROUPS {
+        for row in 0..GROUP_SLOTS.len() {
             assert_eq!(slot(row), LinkSlot::group(row), "group {row}");
         }
         assert_eq!(
-            slot(MAX_SESSION_GROUPS),
+            slot(GROUP_SLOTS.len()),
             None,
             "a group past the slots names none"
         );
@@ -617,20 +561,20 @@ mod tests {
     #[cfg(feature = "group")]
     #[test]
     fn a_set_reaches_the_groups_whose_slots_it_names() {
-        use wz_session_core::caps::MAX_SESSION_GROUPS;
+        use wz_session_core::link_restriction::GROUP_SLOTS;
         let first_slot = LinkSlot::group(0).expect("a group's slot").get();
         let first = of_set(LinkRestriction::only([first_slot]).expect("one slot"));
         let reaches_group = |links, row| reaches_group(links, NthGroup::of_config(row));
         assert!(reaches_group(first, 0));
         assert!(!reaches_group(first, 1));
         assert!(
-            !reaches_group(first, MAX_SESSION_GROUPS),
+            !reaches_group(first, GROUP_SLOTS.len()),
             "a group past the slots"
         );
         let dial = of_set(LinkRestriction::only([0]).expect("one slot"));
         assert!(!reaches_group(dial, 0), "a unicast slot names no group");
         let any = of_set(LinkRestriction::Any);
-        for row in [0, 1, MAX_SESSION_GROUPS, usize::MAX] {
+        for row in [0, 1, GROUP_SLOTS.len(), usize::MAX] {
             assert!(reaches_group(any, row), "row {row}");
         }
     }
@@ -642,16 +586,14 @@ mod tests {
     #[test]
     fn a_get_walks_the_groups_only_where_its_set_names_one() {
         assert!(may_reach_a_group(of_set(LinkRestriction::Any)));
-        use wz_session_core::caps::MAX_SESSION_GROUPS;
         let groups = wz_session_core::link_restriction::GROUP_SLOTS;
         let port = listen_row(0).expect("a port's slot").get();
         let unicast = LinkRestriction::only([0, port]).expect("two slots");
         assert!(!may_reach_a_group(of_set(unicast)));
-        if let Some(past) = LinkSlot::new(groups.end) {
-            let peer = LinkRestriction::only([0, past.get()]).expect("two slots");
-            assert!(!may_reach_a_group(of_set(peer)), "a slot past the groups");
-        }
-        for row in [0, MAX_SESSION_GROUPS - 1] {
+        let node = LinkSlot::node(0).expect("a node's slot").get();
+        let node = LinkRestriction::only([0, node]).expect("two slots");
+        assert!(!may_reach_a_group(of_set(node)), "a node's slot");
+        for row in [0, groups.len() - 1] {
             let named = LinkSlot::group(row).expect("a group's slot").get();
             let set = LinkRestriction::only([0, named]).expect("two slots");
             assert!(may_reach_a_group(of_set(set)), "group {row}");

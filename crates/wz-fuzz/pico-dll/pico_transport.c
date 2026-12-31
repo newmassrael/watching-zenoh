@@ -91,9 +91,8 @@ static struct {
     int samples;
 } peer;
 
-/* Where the transport lies. Apart from `peer`, which each input clears: an input
- * waits for its transport's drop, so the next is given the storage again. */
-static zext_transport_storage_t peer_storage;
+/* Where the transport lies, freed by its drop. */
+static void *peer_storage;
 
 static void peer_lock(void) { z_mutex_lock(z_mutex_loan_mut(&peer.lock)); }
 static void peer_unlock(void) { z_mutex_unlock(z_mutex_loan_mut(&peer.lock)); }
@@ -172,6 +171,7 @@ static void ZEXT_CALL on_close(void *context, zext_link_t link) {
 
 static void ZEXT_CALL on_drop(void *context) {
     (void)context;
+    free(peer_storage);
     peer_lock();
     called("drop");
     peer.drops++;
@@ -295,7 +295,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     calls.send = on_send;
     calls.close = on_close;
     calls.drop = on_drop;
-    if (zext_transport_new(&peer.transport, &peer_storage, &calls) != Z_OK) FAIL("zext_transport_new");
+    size_t storage_len = 0;
+    if (zext_transport_storage_size(&storage_len) != Z_OK) FAIL("zext_transport_storage_size");
+    peer_storage = malloc(storage_len);
+    if (zext_transport_new_in(&peer.transport, peer_storage, storage_len, &calls) != Z_OK) {
+        FAIL("zext_transport_new_in");
+    }
 
     z_owned_config_t config;
     if (z_config_default(&config) != Z_OK) FAIL("z_config_default");

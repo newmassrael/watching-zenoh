@@ -517,8 +517,9 @@ mod supervision {
     use wz_capi_pico::stream_supervision::*;
     use wz_capi_pico::time_base::{
         zext_loaned_time_base_t, zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan,
-        zext_time_base_move, zext_time_base_new, zext_time_base_t,
+        zext_time_base_move, zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
     };
+    use wz_host_test_support::program_storage::ProgramStorage;
 
     /// The program's model time in milliseconds, which its time base hands over as nanoseconds.
     struct ModelClock(AtomicU32);
@@ -536,15 +537,10 @@ mod supervision {
             drop: None,
         };
         unsafe {
+            let storage = ProgramStorage::leaked(zext_time_base_storage_size);
             let mut made: zext_owned_time_base_t = std::mem::zeroed();
             assert_eq!(
-                zext_time_base_new(
-                    &mut made,
-                    Box::leak(Box::new(
-                        wz_capi_pico::time_base::zext_time_base_storage_t::new()
-                    )),
-                    &calls
-                ),
+                zext_time_base_new_in(&mut made, storage.at(), storage.bytes(), &calls),
                 Z_OK
             );
             made

@@ -157,31 +157,30 @@ typedef uint8_t zext_link_role_t;
  * row 0); the port in row n of the list the session listens on is
  * ZEXT_LINK_SLOT_LISTENER(n) (the links that port takes share it); and the
  * multicast group in row k of the list of groups the session joins is
- * ZEXT_LINK_SLOT_GROUP(k). Each kind's slots are as many as the build's limit
- * on its rows (MAX_STATIC_CONNECT, MAX_ADMIN_LOCATORS, MAX_SESSION_GROUPS),
- * one kind after the other from slot 0, so a program names a slot by these
- * macros and never by its number, which moves with the limits. A link no slot
- * names (a row past its kind's limit, a link to an endpoint of no row) is used
- * by an entity that states no set only. The 64 slots are fixed: a set of more
- * links is a new type with functions of its own, as a stream's slot rows are,
- * and this one keeps its size and meaning. The macros read the limits a
- * rendered zenoh-pico config.h states (ZEXT_LIMIT_*).
+ * ZEXT_LINK_SLOT_GROUP(k). ZEXT_LINK_SLOT_NODE(n) is no link's: a config's
+ * table of peers (zext_config_set_peer_slots) gives it to a node. The numbers
+ * are fixed, the same in every library whatever its limits: 0 to 15 for the
+ * endpoints dialled, 16 to 23 for the ports, 24 to 31 for the groups and 32 to
+ * 63 for the nodes. A link no slot names (a row past its kind's slots, a link
+ * to an endpoint of no row) is used by an entity that states no set only. The
+ * 64 slots are fixed too: a set of more links is a new type with functions of
+ * its own, as a stream's slot rows are, and this one keeps its size and
+ * meaning.
  * Since revision @abi-revision(link-slot-rows): the slots by row and the
  * macros; before it the dialled links shared slot 0, a port was slot n + 1
- * and a group slot 32 + k. */
+ * and a group slot 32 + k. Since revision @abi-revision(link-slots-fixed): the
+ * fixed numbers and ZEXT_LINK_SLOT_NODE; before it each kind had as many slots
+ * as the library's limit on its rows, one kind after the other. */
 typedef struct zext_link_set_t {
   uint64_t slots;
 } zext_link_set_t;
 
-#if defined(ZEXT_LIMIT_MAX_STATIC_CONNECT) && defined(ZEXT_LIMIT_MAX_ADMIN_LOCATORS)
-/* The slot of connect row r, of listen row n and of group k, as above. */
+/* The slot of connect row r (below 16), of listen row n (below 8) and of group
+ * k (below 8), and the n-th slot of a node (below 32), as above. */
 #define ZEXT_LINK_SLOT_DIAL(r) ((uint8_t)(r))
-#define ZEXT_LINK_SLOT_LISTENER(n) \
-  ((uint8_t)(ZEXT_LIMIT_MAX_STATIC_CONNECT + (n)))
-#define ZEXT_LINK_SLOT_GROUP(k)                                            \
-  ((uint8_t)(ZEXT_LIMIT_MAX_STATIC_CONNECT + ZEXT_LIMIT_MAX_ADMIN_LOCATORS + \
-             (k)))
-#endif
+#define ZEXT_LINK_SLOT_LISTENER(n) ((uint8_t)(16 + (n)))
+#define ZEXT_LINK_SLOT_GROUP(k) ((uint8_t)(24 + (k)))
+#define ZEXT_LINK_SLOT_NODE(n) ((uint8_t)(32 + (n)))
 
 /* Write into out the set of the count slots slots names; a slot named twice
  * is named once. Z_OK; ZEXT_ERR_NULL for a NULL out, or a NULL slots with a
@@ -422,15 +421,18 @@ zext_config_set_link_sets(z_loaned_config_t *config,
  *
  * A row: zid holds the node's zid in the layout of z_id_t, in its first zid_len
  * bytes (1 to 16, not all zero), compared as the handshake reads it with the
- * rest zero; slot is below 64; reserved is zero, and a byte of it set is
+ * rest zero; slot is one of the nodes' (ZEXT_LINK_SLOT_NODE, 32 to 63), several
+ * nodes sharing one where a set is to name them together; reserved is zero, and
+ * a byte of it set is
  * ZEXT_ERR_UNSUPPORTED. The rows are borrowed, not copied, as
  * zext_config_set_link_sets borrows its sets. A count of 0 takes the table
  * back; a second call replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config
  * or a NULL rows with a count; Z_EINVAL for a row as above that is not one, and
  * for two rows naming one node. A refused call leaves the config as it was.
  * z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config with rows whose
- * session resolves entity-link-restriction off, and rows that give a node a
- * slot the session numbers a link of its own by.
+ * session resolves entity-link-restriction off. Since revision
+ * @abi-revision(link-slots-fixed) a slot below 32 is refused here; before it
+ * z_open refused one the session numbered a link of its own by.
  * A row is 24 bytes and stays so: a later member takes reserved bytes.
  * Since revision @abi-revision(peer-slots).
  * Requires: peer-slots. Stable. */
@@ -578,12 +580,13 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * this link while its peer declared no match. SESSION: as the session's
  * write-filter-scope says. ON: held back from this link by what this link's
  * peer declared, once that peer said it told all it holds. OFF: never held back
- * from this link, whatever its peer declared. The entity's matching status is
- * the same under each. A node's statement may state it, over its endpoint's,
- * and a group's; a group is sent every write under each, as no member of it
- * speaks for the others. z_open refuses one stated in a session that routes for
- * other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose routing tables decide
- * where its writes go.
+ * from this link, whatever its peer declared. To replace a subscriber and miss
+ * no value, declare the new one first and undeclare the old one after it. The
+ * entity's matching status is the same under each. A node's statement may state
+ * it, over its endpoint's, and a group's; a group is sent every write under
+ * each, as no member of it speaks for the others. z_open refuses one stated in
+ * a session that routes for other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose
+ * routing tables decide where its writes go.
  *
  * Since the same revision, max_links says how many links taken on this endpoint
  * the session holds at once, 1 to 65535; a peer past them is refused in place
@@ -1421,7 +1424,8 @@ typedef struct zext_endpoint_facts_t {
  * that was up and went is told by its own event and counts as no failed try.
  * Z_OK; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
  * short of the struct; ZEXT_ERR_NOT_FOUND for a slot the session has no
- * endpoint in; ZEXT_ERR_SESSION_CLOSED for a session the program closed. A
+ * endpoint in, or one past the endpoints of its kind the library keeps this of
+ * (MAX_STATIC_CONNECT, MAX_ADMIN_LOCATORS, MAX_SESSION_GROUPS); ZEXT_ERR_SESSION_CLOSED for a session the program closed. A
  * session that closed by itself, as a client does whose endpoints came to no
  * link, answers until the program closes it. out is written only with Z_OK.
  * Since revision @abi-revision(call-cause).

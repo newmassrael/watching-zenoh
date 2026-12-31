@@ -1,0 +1,9 @@
+summary = '''
+`zext_get_options_t`'s `report` is `link_report`, the name `zext_put_options_t` and the options of the
+other writes give the same report, whose own `report` is the outcome of the whole write; on a 32-bit
+target its `reserved_report` is `reserved_link_report`. The struct is laid out as it was: a built
+program runs as before, and one that states the member writes its name anew.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"

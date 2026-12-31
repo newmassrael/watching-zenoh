@@ -3,14 +3,15 @@
 
 //! A time base the program supplies, made from the calls a C ABI's door is handed: the read of
 //! the program's time and the program's drop of its context. Both C ABIs make theirs here (the
-//! pico ABI's `zext_time_base_new`, the zenoh-c ABI's `wz_capi_c_time_base_new`) and name only
+//! pico ABI's `zext_time_base_new_in`, the zenoh-c ABI's `wz_capi_c_time_base_new`) and name only
 //! their types and result codes; what a time base is and how a session runs on it are the
 //! enclosing module's. The calls are the time base's program as they are, so a reading calls the
 //! program's read and nothing between.
 
 use core::ffi::c_void;
+use core::ptr::NonNull;
 
-use super::{DropCall, Program, ReadCall, TimeBaseHold, TimeBaseStorage};
+use super::{DropCall, Program, ReadCall, TimeBase, TimeBaseHold, TimeBaseStorage};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing.
 pub type NowFn = unsafe extern "C" fn(context: *mut c_void) -> u64;
@@ -33,17 +34,52 @@ pub unsafe fn over_calls(
     drop: Option<DropFn>,
 ) -> Option<TimeBaseHold> {
     let base = storage.base()?;
-    Some(TimeBaseHold::over(
-        base,
-        Program {
-            context,
-            // SAFETY: a call of the C ABI made through a pointer of its `-unwind` form is
-            // ABI-compatible (`fn`, "ABI compatibility"); the signatures are otherwise the same.
-            now_ns: unsafe { core::mem::transmute::<NowFn, ReadCall>(now_ns) },
-            // SAFETY: as above.
-            drop: drop.map(|drop| unsafe { core::mem::transmute::<DropFn, DropCall>(drop) }),
-        },
-    ))
+    // SAFETY: the caller's contract.
+    Some(unsafe { reading(base, context, now_ns, drop) })
+}
+
+/// A time base over the program's calls as [`over_calls`] makes one, lying at `at`, and its first
+/// hold. What `at` held before is not read, and the memory is the program's again, to free or to
+/// give anew, once `drop` was called: nothing of the time base is read or written from that call on.
+///
+/// # Safety
+/// `at` starts writable memory of [`super::TIME_BASE_LAYOUT`], which stays where it is and is used
+/// for nothing else until `drop` is called, or for as long as the program runs where it is `None`;
+/// the calls as [`over_calls`] states.
+pub unsafe fn over_calls_at(
+    at: NonNull<u8>,
+    context: *mut c_void,
+    now_ns: NowFn,
+    drop: Option<DropFn>,
+) -> TimeBaseHold {
+    let at = at.cast::<TimeBase>();
+    // SAFETY: the caller's contract: memory for a time base, which no hold has until the one made
+    // here, and which outlives the last.
+    unsafe {
+        at.write(TimeBase::new());
+        reading(at.as_ref(), context, now_ns, drop)
+    }
+}
+
+/// The first hold of `base`, which no hold has, reading the program's calls.
+///
+/// # Safety
+/// The calls as [`over_calls`] states.
+unsafe fn reading(
+    base: &'static TimeBase,
+    context: *mut c_void,
+    now_ns: NowFn,
+    drop: Option<DropFn>,
+) -> TimeBaseHold {
+    let program = Program {
+        context,
+        // SAFETY: a call of the C ABI made through a pointer of its `-unwind` form is
+        // ABI-compatible (`fn`, "ABI compatibility"); the signatures are otherwise the same.
+        now_ns: unsafe { core::mem::transmute::<NowFn, ReadCall>(now_ns) },
+        // SAFETY: as above.
+        drop: drop.map(|drop| unsafe { core::mem::transmute::<DropFn, DropCall>(drop) }),
+    };
+    TimeBaseHold::over(base, program)
 }
 
 #[cfg(test)]

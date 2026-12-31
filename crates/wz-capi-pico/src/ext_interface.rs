@@ -1838,9 +1838,10 @@ mod tests {
     fn a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds() {
         use crate::time_base::{
             zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
-            zext_time_base_new, zext_time_base_t,
+            zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
         };
         use core::sync::atomic::{AtomicU64, Ordering};
+        use wz_host_test_support::program_storage::ProgramStorage;
 
         unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
             (*context.cast_const().cast::<AtomicU64>()).load(Ordering::SeqCst)
@@ -1855,15 +1856,10 @@ mod tests {
         };
         // SAFETY: locals the doors may write, a time base whose context outlives every hold.
         unsafe {
+            let storage = ProgramStorage::leaked(zext_time_base_storage_size);
             let mut program: zext_owned_time_base_t = core::mem::zeroed();
             assert_eq!(
-                zext_time_base_new(
-                    &mut program,
-                    crate::prelude::Box::leak(crate::prelude::Box::new(
-                        crate::time_base::zext_time_base_storage_t::new()
-                    )),
-                    &calls
-                ),
+                zext_time_base_new_in(&mut program, storage.at(), storage.bytes(), &calls),
                 Z_OK
             );
             let mut held: zext_owned_time_base_t = core::mem::zeroed();
@@ -1916,9 +1912,10 @@ mod tests {
     fn the_time_base_reads_in_whole_milliseconds_of_64_bits() {
         use crate::time_base::{
             zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
-            zext_time_base_new, zext_time_base_t,
+            zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
         };
         use core::sync::atomic::{AtomicU64, Ordering};
+        use wz_host_test_support::program_storage::ProgramStorage;
 
         unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
             (*context.cast_const().cast::<AtomicU64>()).load(Ordering::SeqCst)
@@ -1933,15 +1930,10 @@ mod tests {
         };
         // SAFETY: locals the doors may write, a time base whose context outlives it.
         unsafe {
+            let storage = ProgramStorage::leaked(zext_time_base_storage_size);
             let mut program: zext_owned_time_base_t = core::mem::zeroed();
             assert_eq!(
-                zext_time_base_new(
-                    &mut program,
-                    crate::prelude::Box::leak(crate::prelude::Box::new(
-                        crate::time_base::zext_time_base_storage_t::new()
-                    )),
-                    &calls
-                ),
+                zext_time_base_new_in(&mut program, storage.at(), storage.bytes(), &calls),
                 Z_OK
             );
             let mut ms = 0u64;

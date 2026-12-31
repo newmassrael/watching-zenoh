@@ -132,7 +132,7 @@ cooperative link's `Held::send_once` (`port().send`). It gains a gate:
 
 - The ABI's reader of the calling thread's word (`fn() -> usize`,
   `wz_platform::os::current_word`), given by a builder, `AppTransport::with_thread_reader`, which
-  the pico ABI's `zext_transport_new` (`crates/wz-capi-pico/src/app_transport.rs`) calls.
+  the pico ABI's `zext_transport_new_in` (`crates/wz-capi-pico/src/app_transport.rs`) calls.
   `AppTransport::new` is unchanged, so its other callers (the tokio link, the test transports) are
   untouched, and a session cannot be driven over a transport given no reader. The session core
   stays free of any thread type.
@@ -479,7 +479,7 @@ Each step is one commit that keeps every existing test, with its own tests.
 
 | step | change | files and functions |
 |---|---|---|
-| A1 | the gate in the transport | `crates/wz-session-core/src/app_transport.rs`: `AppTransport::with_thread_reader`, `DriveGate`, `bind_drive`, `release_drive`, `may_call`, `settle`, `perform`, `begin_open`, `call`, `in_program_call`, `waits_are_looks`; `crates/wz-session-core/src/app_link_table.rs`: `next_due_where`, `bind_drive`, the call mark, `sends_not_made`; `crates/wz-capi-pico/src/app_transport.rs` `zext_transport_new` (gives the reader) |
+| A1 | the gate in the transport | `crates/wz-session-core/src/app_transport.rs`: `AppTransport::with_thread_reader`, `DriveGate`, `bind_drive`, `release_drive`, `may_call`, `settle`, `perform`, `begin_open`, `call`, `in_program_call`, `waits_are_looks`; `crates/wz-session-core/src/app_link_table.rs`: `next_due_where`, `bind_drive`, the call mark, `sends_not_made`; `crates/wz-capi-pico/src/app_transport.rs` `zext_transport_new_in` (gives the reader) |
 | A2 | the cooperative link honours it | `crates/wz-runtime-coop/src/app_link.rs`: `Held::send_once` (through `AppTransport::call`), `Held::flush`, `Held::send_all` (wake), the waits of 5.5 (`Held::wait_readable`, `wait_writable`, `wait_room`, `until_writable`, `AppWaits::wait`, `AppWaits::wait_room`, `wait_while_bound`), `AppDatagramSocket::send_to` and the group sends (5.7) |
 | A3 | the mode, the drive thread, the open that does not wait | `crates/wz-capi-coop/src/engine/direct.rs` (`CoopEngine::open_links` stops after the first dial; `CoopConfig` says so, beside `idle_wait_ms` 0), `crates/wz-capi-coop/src/engine.rs` (the round form's `open_links` refuses the mode: the host build is the direct form), `crates/wz-capi-pico/src/config.rs` (`ConfigState::drive`), new `crates/wz-capi-pico/src/drive_mode.rs` (`zext_drive_t`, `zext_config_set_drive`), `crates/wz-capi-pico/src/session.rs` (`open_request`, `PicoSessionHandle`, `z_close`, `zp_start_read_task`, `zp_stop_read_task`, `zp_read_task_is_running`), `crates/wz-capi-pico/src/session_step.rs` (`zext_session_step`), `crates/wz-capi-pico/src/result.rs` (three codes), `crates/wz-capi-pico/src/lib.rs` (the module), `crates/wz-capi-port/include/zext.h` |
 | A4 | the report | `crates/wz-capi-coop/src/engine.rs` (`StepReport`, `CoopEngine::step_reported`, `Core::dues` and `Core::left_ms` split out of `Core::idle_wait`), `crates/wz-capi-coop/src/engine/direct.rs` (`CoopEngine::next_due_ms`), `crates/wz-capi-pico/src/session_step.rs` (`zext_session_step_report_t`, the report of `zext_session_step`), `zext.h` |
