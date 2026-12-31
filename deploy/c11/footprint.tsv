@@ -226,7 +226,6 @@ undecl_token	1090	164	0	0
 unicast_link_sm	5286	1456	0	4
 vle_byte_length	124	0	0	0
 vle_u64_decode	182	0	0	0
-volume_abi_verdict	62	0	0	0
 whatami_v1_valid	14	0	0	0
 wire_expr_ext	310	4	0	0
 wire_expr_ext_body	800	144	0	0
