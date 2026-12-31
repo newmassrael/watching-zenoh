@@ -383,7 +383,7 @@ fn beside_another(beside: Beside, joins: bool, limit_ms: u64, numbered: bool) ->
 /// question: none is counted. Turned red by a group's leg that names nobody
 /// (`Session::tell_legs`) as a question ends that no silence is shorter than, by questions given up for
 /// silent that name nobody, by a question that goes on past the member that left with it
-/// (`SessionTables::lose_member`), by a member that said its Final or came since named as silent, and by one
+/// (`SessionTables::end_left`), by a member that said its Final or came since named as silent, and by one
 /// counted as the node of the numbers that came.
 #[test]
 fn a_member_that_keeps_the_question_is_counted_beside_one_that_answers() {

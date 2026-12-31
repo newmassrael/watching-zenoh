@@ -1077,12 +1077,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 unclear = true;
                 continue;
             };
-            // Its one Final comes from any of its addresses.
+            // It says one Final, for every address it stands at (`ControlParts::member_said`), and is told
+            // of at the first.
             let told_of = !owes_it
                 || row < told.row
-                || (group.iter().flat_map(|group| group.members())).any(|(other, of)| {
-                    of.zid == member.zid && (other < row || owes(other, &of.zid) != Some(true))
-                });
+                || (group.iter().flat_map(|group| group.members()))
+                    .any(|(other, of)| other < row && of.zid == member.zid);
             if !told_of {
                 *told = MembersLeft {
                     row: row.saturating_add(1),

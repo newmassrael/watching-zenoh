@@ -432,6 +432,18 @@ pub(super) const MEMBERS_OVER_BYTES: usize = if cfg!(all(
 impl MembersOver {
     pub(super) const NONE: Self = Self([0; MEMBERS_OVER_BYTES]);
 
+    /// No member owes: what a get asked of a group is before the members it asks are named, so one
+    /// that comes to a row where none stood owes it nothing.
+    pub(super) const ALL: Self = Self([u8::MAX; MEMBERS_OVER_BYTES]);
+
+    /// The member tagged `sender` owes its Final.
+    pub(super) fn owe(&mut self, sender: u64) {
+        let (byte, bit) = Self::at(sender);
+        if let Some(rows) = self.0.get_mut(byte) {
+            *rows &= !bit;
+        }
+    }
+
     /// The member tagged `sender` owes nothing more. Nothing is kept of a link's peer, tagged 0, or
     /// of a row past the bits.
     pub(super) fn note(&mut self, sender: u64) {
@@ -441,20 +453,13 @@ impl MembersOver {
         }
     }
 
-    /// Whether the member tagged `sender` was noted. Gated as its readers
-    /// ([`GetRow::owes_from`], [`MembersAsked::owes`]) are.
-    #[cfg(any(
-        feature = "storage-profile",
-        feature = "reply-loss-marks",
-        all(test, feature = "group-key-form")
-    ))]
+    /// Whether the member tagged `sender` was noted.
     pub(super) fn has(self, sender: u64) -> bool {
         let (byte, bit) = Self::at(sender);
         self.0.get(byte).is_some_and(|rows| rows & bit != 0)
     }
 
     /// Whether the member tagged `sender` has a bit.
-    #[cfg(feature = "reply-loss-marks")]
     fn tells(sender: u64) -> bool {
         Self::at(sender).0 < MEMBERS_OVER_BYTES
     }
@@ -469,16 +474,17 @@ impl MembersOver {
 }
 
 /// Which members of a group a get asked and which of them owe it nothing more, of a get taken out of
-/// its row ([`super::TakenGet::owes_member`]).
-#[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+/// its row ([`super::TakenGet::owes_member`]) or read beside the group's members
+/// (`SessionTables::end_left`).
+#[cfg(feature = "session-multicast")]
 #[derive(Clone, Copy, Default)]
 pub struct MembersAsked {
-    over: MembersOver,
+    pub(super) over: MembersOver,
     #[cfg(feature = "addressed-gets")]
     answerer: Option<crate::session_zid::SessionZid>,
 }
 
-#[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+#[cfg(feature = "session-multicast")]
 impl MembersAsked {
     /// Whether the member `node`, tagged `sender`, owes its Final: `None` for one with no bit.
     pub(super) fn owes(&self, sender: u64, node: &[u8]) -> Option<bool> {
@@ -693,8 +699,8 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         !over && self.owed.owes(at)
     }
 
-    /// What a taker of the get reads of a group's members once the row went.
-    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+    /// Which members of its first group it asked, and which of them owe it nothing more.
+    #[cfg(feature = "session-multicast")]
     pub(super) fn members_asked(&self) -> MembersAsked {
         MembersAsked {
             over: self.members_over,

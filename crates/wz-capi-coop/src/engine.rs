@@ -11173,6 +11173,16 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
             (member.zid == *node && Some(tag) > after).then_some(tag)
         })
     }
+
+    #[cfg(feature = "query")]
+    fn tag_beside(
+        faces: &FaceTable<Self>,
+        at: usize,
+        sender: u64,
+        after: Option<u64>,
+    ) -> Option<u64> {
+        group_at(faces, at)?.tag_beside(sender, after)
+    }
 }
 
 /// See the form that joins groups: a build that joins none has a groups' store of no place.
@@ -28045,10 +28055,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 let rows = tables_mut(&mut core.app);
                                 // Refused of a get cancelled, or past its deadline, since its first hold, which
                                 // the settle below tells.
-                                let owed = rows.owe_leg(
+                                let members = group.iter().flat_map(|group| group.members());
+                                let owed = rows.owe_members(
                                     get,
                                     at,
-                                    wz_session_core::get_legs::LegOwes::Members(finals),
+                                    finals,
+                                    members.filter_map(|(row, _)| group::member_tag(row)),
                                 );
                                 if !owed {
                                     // A group the get's row has no count for: asked nothing, told why when no
