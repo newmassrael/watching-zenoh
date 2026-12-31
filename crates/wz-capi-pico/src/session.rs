@@ -1420,11 +1420,22 @@ unsafe fn release_handle(val: *mut c_void) {
     // The handle is dropped where it lies, in the engine's arena, so the engine is held past it.
     let engine = engine_held(handle).clone();
     SessionPlace::let_go(val as *mut SessionPlace);
-    // The C contexts of the session's connectivity listeners are released no later than the session
-    // is, closed or not, which is when pico clears the session's listener maps.
-    #[cfg(feature = "connectivity")]
-    EngineHold::as_ref(&engine).close_face_watchers();
+    let_go_at_close(&engine);
     drop(engine);
+}
+
+/// Let go of the closures of the program's that end with the session of `engine`, closed or about to
+/// go: its connectivity listeners', which pico clears in `z_close` as a closed session delivers
+/// nothing, and its history clock, as it stamps no sample more. Each `drop(context)` runs here, or in
+/// the last call of its closure where one runs still.
+#[inline(always)]
+fn let_go_at_close(#[allow(unused_variables)] engine: &EngineHold) {
+    #[cfg(feature = "connectivity")]
+    EngineHold::as_ref(engine).close_face_watchers();
+    #[cfg(feature = "advanced")]
+    if let Ok(value) = crate::session_value::SessionValue::of(engine) {
+        value.time().let_go_of_history_clock();
+    }
 }
 
 crate::abi::impl_type_facts!(
@@ -10743,11 +10754,7 @@ unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -
         if !close(&handle.drive) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }
-        // The session was closed: its connectivity listeners are let go of, which runs their
-        // closures' `drop(context)` now and not when the session handle is dropped. A closed session
-        // delivers nothing, and pico clears its listener maps in `z_close`.
-        #[cfg(feature = "connectivity")]
-        engine_ref(handle).close_face_watchers();
+        let_go_at_close(engine_held(handle));
         // What the close told the library's log, the ends of the session's links among it, is
         // handed on as it returns, on the caller's thread.
         wz_session_core::diag::flush();

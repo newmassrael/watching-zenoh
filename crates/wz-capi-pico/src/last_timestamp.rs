@@ -43,6 +43,8 @@
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 use wz_node_time::node_clock::NodeHlcRef;
 #[cfg(feature = "advanced")]
+use wz_node_time::program_closure::{self, Closure, Locked, Place};
+#[cfg(feature = "advanced")]
 use wz_platform::sync::Lock;
 
 #[cfg(all(feature = "advanced", not(all(feature = "model", feature = "os-host"))))]
@@ -87,7 +89,15 @@ pub(crate) struct SessionTime {
     apart: AtomicBool,
     /// The clock the session's history stamps are read from, when the program set one.
     #[cfg(feature = "advanced")]
-    history_clock: Lock<Option<HistoryClock>>,
+    history_clock: Lock<Place<HistoryReadFn>>,
+}
+
+// SAFETY: the lock lends the one place to one caller at a time, and nothing else reaches it.
+#[cfg(feature = "advanced")]
+unsafe impl Locked<Place<HistoryReadFn>> for SessionTime {
+    fn with<R>(&self, f: impl FnOnce(&mut Place<HistoryReadFn>) -> R) -> R {
+        self.history_clock.with(f)
+    }
 }
 
 impl SessionTime {
@@ -100,7 +110,7 @@ impl SessionTime {
             #[cfg(feature = "advanced")]
             apart: AtomicBool::new(false),
             #[cfg(feature = "advanced")]
-            history_clock: Lock::new(None),
+            history_clock: Lock::new(Place::new()),
         }
     }
 
@@ -154,10 +164,15 @@ impl SessionTime {
 
     /// Set the clock the session's advanced publishers stamp their samples with, in place of the
     /// proposal of `node`, the session's node clock; `None` gives the stamps back to the node
-    /// clock. Every reader of the session's time reads the one setting.
+    /// clock. Every reader of the session's time reads the one setting. The clock it replaces is let
+    /// go of with no lock held, by this or by the last read of it (`program_closure`).
     #[cfg(feature = "advanced")]
-    pub(crate) fn set_history_clock(&self, clock: Option<HistoryClock>, node: NodeHlcRef<'_>) {
-        self.history_clock.with(|set| {
+    pub(crate) fn set_history_clock(
+        &self,
+        clock: Option<Closure<HistoryReadFn>>,
+        node: NodeHlcRef<'_>,
+    ) {
+        let let_go = self.history_clock.with(|set| {
             if clock.is_some() && !self.apart.load(Ordering::SeqCst) {
                 self.apart.store(true, Ordering::SeqCst);
                 // Only where the session gave one: a time the node's clock absorbed from another
@@ -168,8 +183,16 @@ impl SessionTime {
                     }
                 }
             }
-            *set = clock;
+            set.put(clock)
         });
+        drop(let_go);
+    }
+
+    /// Let go of the history clock, if one is set: the session closed, and stamps no sample more.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn let_go_of_history_clock(&self) {
+        let let_go = self.history_clock.with(|set| set.put(None));
+        drop(let_go);
     }
 
     /// The time word the next sample of one of the session's advanced publishers carries: the
@@ -185,13 +208,10 @@ impl SessionTime {
         &self,
         clock: NodeHlcRef<'_>,
     ) -> Result<u64, wz_session_core::publish_options::PublishError> {
-        // Copied out, so the program's clock is called with no lock held.
-        let set = self.history_clock.with(|set| *set);
-        let given = match set {
-            Some(history) => {
-                let read = history
-                    .read_ntp64()
-                    .ok_or(wz_session_core::publish_options::PublishError::ClockUntrusted)?;
+        let given = match program_closure::call(self, |_| Some(()), read_ntp64) {
+            Some(read) => {
+                let read =
+                    read.ok_or(wz_session_core::publish_options::PublishError::ClockUntrusted)?;
                 self.give_apart(read, clock)
             }
             None => {
@@ -217,42 +237,17 @@ pub(crate) type HistoryReadFn = unsafe extern "C" fn(
     context: *mut core::ffi::c_void,
 ) -> crate::result::ZResult;
 
-/// A clock a program set for one session's history stamps, and the context it is called with.
+/// The reading of a session's history clock `read`, called with `context`, as an NTP64 word, or `None`
+/// when it cannot say the time: a read that answers non-zero, or one that names a nanosecond past
+/// the second.
 #[cfg(feature = "advanced")]
-#[derive(Clone, Copy)]
-pub(crate) struct HistoryClock {
-    read: HistoryReadFn,
-    context: *mut core::ffi::c_void,
-}
-
-// SAFETY: the program that set the clock answers for its read being callable from any thread and
-// its context staying valid while it is set; the context is only handed back to the read.
-#[cfg(feature = "advanced")]
-unsafe impl Send for HistoryClock {}
-// SAFETY: as `Send`.
-#[cfg(feature = "advanced")]
-unsafe impl Sync for HistoryClock {}
-
-#[cfg(feature = "advanced")]
-impl HistoryClock {
-    /// The clock `read` reads, called with `context`.
-    ///
-    /// # Safety
-    /// `read` is safe to call from any thread with `context` for as long as the clock is set.
-    pub(crate) unsafe fn new(read: HistoryReadFn, context: *mut core::ffi::c_void) -> Self {
-        Self { read, context }
-    }
-
-    /// The clock's reading as an NTP64 word, or `None` when it cannot say the time: a read that
-    /// answers non-zero, or one that names a nanosecond past the second.
-    fn read_ntp64(&self) -> Option<u64> {
-        let (mut secs, mut nanos) = (0u64, 0u32);
-        // SAFETY: the pointers are to locals that outlive the call; the read is the program's,
-        // under the contract `Self::new` took.
-        let code = unsafe { (self.read)(&mut secs, &mut nanos, self.context) };
-        (code == crate::result::Z_OK && nanos < 1_000_000_000)
-            .then(|| wz_session_core::ntp64::Ntp64::from_unix(secs, nanos).as_word())
-    }
+fn read_ntp64(read: HistoryReadFn, context: *mut core::ffi::c_void) -> Option<u64> {
+    let (mut secs, mut nanos) = (0u64, 0u32);
+    // SAFETY: the pointers are to locals that outlive the call; the read is the program's, under
+    // the contract of its closure (`Closure::new`).
+    let code = unsafe { read(&mut secs, &mut nanos, context) };
+    (code == crate::result::Z_OK && nanos < 1_000_000_000)
+        .then(|| wz_session_core::ntp64::Ntp64::from_unix(secs, nanos).as_word())
 }
 
 /// The last time a session gave; see the module doc.
@@ -316,9 +311,10 @@ mod tests {
     #[cfg(feature = "advanced")]
     #[test]
     fn a_history_clock_set_for_a_session_stamps_its_samples_and_no_other_sessions() {
-        use super::HistoryClock;
+        use super::HistoryReadFn;
         use core::ffi::c_void;
         use wz_node_time::node_clock::NodeHlc;
+        use wz_node_time::program_closure::Closure;
         use wz_session_core::ntp64::Ntp64;
         use wz_session_core::publish_options::PublishError;
 
@@ -350,7 +346,8 @@ mod tests {
         let publisher = &program;
         let other = SessionTime::new();
         // SAFETY: the reads touch no context and may be called from any thread.
-        let clock = |read| unsafe { HistoryClock::new(read, core::ptr::null_mut()) };
+        let clock =
+            |read: HistoryReadFn| unsafe { Closure::new(read, None, core::ptr::null_mut()) };
         program.set_history_clock(Some(clock(at_ten)), hlc.view());
         let ten = Ntp64::from_unix(10, 500_000_000).as_word();
         assert_eq!(publisher.history_stamp(hlc.view()), Ok(ten));
@@ -378,6 +375,81 @@ mod tests {
             publisher.history_stamp(hlc.view()).expect("the wall clock") > ten + 1,
             "unset, the node clock proposes again"
         );
+    }
+
+    /// A history clock is dropped once, whichever way it leaves the session: another set in its place,
+    /// a clear, the session's close, the session's times themselves, and a clear made from inside its
+    /// own read, which drops it once that read has returned. Turned red by a way that drops it twice,
+    /// never, or while it is read.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn a_history_clock_is_dropped_once_by_whichever_way_it_leaves() {
+        use super::HistoryReadFn;
+        use core::cell::Cell;
+        use core::ffi::c_void;
+        use wz_node_time::node_clock::NodeHlc;
+        use wz_node_time::program_closure::Closure;
+
+        struct Program<'a> {
+            time: &'a SessionTime,
+            leaves: Cell<bool>,
+            drops: Cell<usize>,
+        }
+        unsafe extern "C" fn read(secs: *mut u64, nanos: *mut u32, context: *mut c_void) -> i8 {
+            // SAFETY: the library hands writable places and the context below, live over the read.
+            let program = unsafe {
+                *secs = 10;
+                *nanos = 0;
+                &*context.cast::<Program<'_>>()
+            };
+            if program.leaves.get() {
+                program.time.let_go_of_history_clock();
+                assert_eq!(program.drops.get(), 0, "its read has not returned");
+            }
+            0
+        }
+        unsafe extern "C" fn dropped(context: *mut c_void) {
+            // SAFETY: as in `read`.
+            let program = unsafe { &*context.cast::<Program<'_>>() };
+            program.drops.set(program.drops.get() + 1);
+        }
+        let hlc = NodeHlc::disabled();
+        let time = SessionTime::new();
+        let program = |leaves| Program {
+            time: &time,
+            leaves: Cell::new(leaves),
+            drops: Cell::new(0),
+        };
+        let clock = |program: &Program<'_>| {
+            let context = core::ptr::from_ref(program).cast_mut().cast();
+            // SAFETY: called and dropped on this thread, while `program` stands.
+            unsafe { Closure::new(read as HistoryReadFn, Some(dropped), context) }
+        };
+        let (first, second, third, inside) = (
+            program(false),
+            program(false),
+            program(false),
+            program(true),
+        );
+        time.set_history_clock(Some(clock(&first)), hlc.view());
+        assert!(time.history_stamp(hlc.view()).is_ok());
+        assert_eq!(first.drops.get(), 0, "CONTROL: held");
+        time.set_history_clock(Some(clock(&second)), hlc.view());
+        assert_eq!(first.drops.get(), 1, "replaced");
+        time.set_history_clock(None, hlc.view());
+        assert_eq!(second.drops.get(), 1, "cleared");
+        time.set_history_clock(Some(clock(&third)), hlc.view());
+        time.let_go_of_history_clock();
+        time.let_go_of_history_clock();
+        assert_eq!(third.drops.get(), 1, "closed");
+        time.set_history_clock(Some(clock(&inside)), hlc.view());
+        assert!(time.history_stamp(hlc.view()).is_ok(), "the read stands");
+        assert_eq!(inside.drops.get(), 1, "cleared from inside its read");
+        let gone = SessionTime::new();
+        let last = program(false);
+        gone.set_history_clock(Some(clock(&last)), hlc.view());
+        drop(gone);
+        assert_eq!(last.drops.get(), 1, "the times went");
     }
 
     /// A session's time is made with the heap full, whatever the build, and gives as the session's

@@ -1874,7 +1874,9 @@ mod one_session_time_tests {
     use wz_session_core::WhatAmI;
 
     use super::{session_timestamp, z_timestamp_t};
-    use crate::last_timestamp::{HistoryClock, Reading, SessionTime};
+    use wz_node_time::program_closure::Closure;
+
+    use crate::last_timestamp::{HistoryReadFn, Reading, SessionTime};
 
     const ZID: [u8; crate::zid::Z_ID_SIZE] = [0x4b; crate::zid::Z_ID_SIZE];
 
@@ -1952,7 +1954,7 @@ mod one_session_time_tests {
     }
 
     /// A history clock that reads the seconds its context is.
-    fn history_at(secs: usize) -> Option<HistoryClock> {
+    fn history_at(secs: usize) -> Option<Closure<HistoryReadFn>> {
         unsafe extern "C" fn read(secs: *mut u64, nanos: *mut u32, at: *mut c_void) -> i8 {
             // SAFETY: the library hands writable places.
             unsafe {
@@ -1962,7 +1964,14 @@ mod one_session_time_tests {
             0
         }
         // SAFETY: the read takes its context as a number and may be called from any thread.
-        Some(unsafe { HistoryClock::new(read, core::ptr::without_provenance_mut(secs)) })
+        let clock = unsafe {
+            Closure::new(
+                read as HistoryReadFn,
+                None,
+                core::ptr::without_provenance_mut(secs),
+            )
+        };
+        Some(clock)
     }
 
     /// The word of the instant a history clock at `secs` reads.

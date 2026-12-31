@@ -31,6 +31,8 @@
 
 use core::ffi::c_void;
 
+use wz_node_time::program_closure::{Closure, DropFn};
+
 #[cfg(feature = "advanced-lent-storage")]
 use crate::lent::{GiveBack, Lent};
 #[cfg(feature = "advanced-lent-storage")]
@@ -623,26 +625,32 @@ pub unsafe extern "C" fn zext_advanced_subscriber_storage_size(
 /// refused with `Z_ERR_TIMESTAMP_GENERATION_FAILED` and nothing is sent. The clock is the
 /// program's choice, so the `trusted-only` policy of `zext_clock_report` does not hold it back.
 ///
+/// The library takes `read`, `drop` and `context` as one closure on every path: `drop`, if any, runs
+/// once, after the last read has returned, when another clock takes its place, it is cleared or the
+/// session closes, or before this returns where it sets no clock. This waits for no read, so a clock
+/// may be replaced or cleared from inside its own.
+///
 /// `Z_OK`; `Z_ERR_NULL` for a null session.
 ///
 /// # Safety
-/// `session` is null or a live loaned session. `read` is safe to call from any thread with
-/// `context` for as long as it is set; once this returns with another clock or none, the library
-/// starts no call of it, though one already under way may still be running.
+/// `session` is null or a live loaned session. `read` and `drop` are safe to call with `context` from
+/// any thread, and `context` valid, until `drop` has run; without one, until no read runs after the
+/// clock was let go of.
 #[no_mangle]
 pub unsafe extern "C" fn zext_session_set_history_clock(
     session: *const crate::session::z_loaned_session_t,
     read: Option<crate::last_timestamp::HistoryReadFn>,
+    drop: Option<DropFn>,
     context: *mut c_void,
 ) -> ZResult {
     crate::ffi::guarded(|| {
+        // SAFETY: the caller's contract is the closure's, set or not.
+        let clock = unsafe { Closure::new(read, drop, context) };
         // SAFETY: the caller's.
         let Some(handle) = (unsafe { crate::session::session_handle(session) }) else {
             return Z_ERR_NULL;
         };
-        // SAFETY: the caller's contract for `read` and `context`.
-        let clock =
-            read.map(|read| unsafe { crate::last_timestamp::HistoryClock::new(read, context) });
+        let clock = clock.with_its_call();
         let node = crate::session::engine_ref(handle).node_clock().view();
         handle.ext.time.set_history_clock(clock, node);
         Z_OK
@@ -1131,16 +1139,95 @@ mod tests {
         }
     }
 
-    /// A null session is refused before any clock is read. Turned red by a door that reads the
-    /// session unchecked.
+    /// A null session is refused before any clock is read, and the clock handed is let go of. Turned
+    /// red by a door that reads the session unchecked, or leaves the clock with its program.
     #[test]
     fn a_history_clock_for_no_session_is_refused() {
+        unsafe extern "C" fn dropped(drops: *mut c_void) {
+            // SAFETY: the counter below, for the call.
+            unsafe { *drops.cast::<usize>() += 1 };
+        }
+        let mut drops = 0usize;
         // SAFETY: a null session is the case under test.
         assert_eq!(
             unsafe {
-                zext_session_set_history_clock(core::ptr::null(), None, core::ptr::null_mut())
+                zext_session_set_history_clock(
+                    core::ptr::null(),
+                    None,
+                    Some(dropped),
+                    core::ptr::addr_of_mut!(drops).cast(),
+                )
             },
             Z_ERR_NULL
         );
+        assert_eq!(drops, 1, "the clock is taken on every path");
+    }
+
+    /// A session's history clock is let go of once, as the session closes: by `z_close`, and by a drop
+    /// of the session with no close before it; one set on a closed session is let go of with the
+    /// session. Turned red by a close that keeps the clock, or by one that lets go of it twice.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "peer",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base",
+        feature = "multi-thread"
+    ))]
+    #[test]
+    fn a_sessions_close_lets_go_of_its_history_clock_once() {
+        use crate::sim_world::{Node, World};
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        unsafe extern "C" fn read(_: *mut u64, _: *mut u32, _: *mut c_void) -> i8 {
+            1
+        }
+        unsafe extern "C" fn dropped(context: *mut c_void) {
+            // SAFETY: a counter of the test's, which outlives the sessions.
+            let drops = unsafe { &*context.cast::<AtomicUsize>() };
+            drops.fetch_add(1, Ordering::SeqCst);
+        }
+        let set = |node: &Node, drops: &AtomicUsize| {
+            // SAFETY: the node's session is live; the counter outlives it.
+            let code = unsafe {
+                zext_session_set_history_clock(
+                    crate::z_session_loan(node.place()),
+                    Some(read),
+                    Some(dropped),
+                    core::ptr::from_ref(drops).cast_mut().cast(),
+                )
+            };
+            assert_eq!(code, Z_OK);
+        };
+        let world = World::new();
+        let (closed, late, let_go) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+
+        let mut node = world.listening();
+        set(&node, &closed);
+        assert_eq!(closed.load(Ordering::SeqCst), 0, "CONTROL: held");
+        assert_eq!(world.close(&mut node), Z_OK);
+        assert_eq!(closed.load(Ordering::SeqCst), 1, "z_close");
+        set(&node, &late);
+        world.let_go(node);
+        assert_eq!(
+            (closed.load(Ordering::SeqCst), late.load(Ordering::SeqCst)),
+            (1, 1),
+            "the session went"
+        );
+
+        let node = world.listening();
+        set(&node, &let_go);
+        world.let_go(node);
+        assert_eq!(
+            let_go.load(Ordering::SeqCst),
+            1,
+            "dropped with no close before it"
+        );
+        world.end([]);
     }
 }
