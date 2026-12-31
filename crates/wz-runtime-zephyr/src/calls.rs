@@ -15,8 +15,12 @@ pub(crate) use zephyr_sys::socket::{close, getsockopt, poll, recv, send, sendto,
 /// `zephyr_sys::errno`.
 #[cfg(not(test))]
 pub(crate) fn errno() -> core::ffi::c_int {
+    extern "C" {
+        /// `errno` is a macro Rust cannot read, so the board answers it from C.
+        fn wz_net_errno() -> core::ffi::c_int;
+    }
     // SAFETY: reads the calling thread's own `errno`.
-    unsafe { crate::net::wz_net_errno() }
+    unsafe { wz_net_errno() }
 }
 
 /// A stack of the test's own: sockets whose bytes and room it sets, and the polls made on them.

@@ -85,10 +85,6 @@ extern "C" {
     /// not know. `errno` is a macro Rust cannot read, so the board answers it from C.
     fn wz_net_socket_family_refused() -> c_int;
 
-    /// The calling thread's `errno`, read right after the call that set it, in the numbers of
-    /// `zephyr_sys::errno`. `errno` is a macro Rust cannot read, so the board answers it from C.
-    pub(crate) fn wz_net_errno() -> c_int;
-
     /// Have the socket `fd` wait in no call (`on` not 0), or wait again (`on` 0): 0 on success,
     /// -1 when the stack refuses. A board serves it from C because `zsock_fcntl` is a syscall
     /// wrapper Rust cannot name.
