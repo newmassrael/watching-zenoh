@@ -1,9 +1,8 @@
 summary = '''
-The key-wire form of a session, a link or a group (`key-wire-form`, `group-key-form`,
-`zext_config_set_key_wire_form`) says how the session names the keys it sends, and nothing of how it reads.
+The key-wire form of a session or a link (`key-wire-form`, `zext_config_set_key_wire_form`) says how the
+session names the keys it sends to a peer of a link, and nothing of how it reads what that peer sends.
 A session that holds a dictionary of key ids reads in it an id that a peer which tells of no dictionary did
-not declare, under every form, until the peer declares another key under one of the ids; so it does of a
-group's member. Where a message of the peer's was lost before it named a key by an id, the id is read only
+not declare, under every form, until the peer declares another key under one of the ids. Where a message of the peer's was lost before it named a key by an id, the id is read only
 under `shared` or where the config states that the peer holds the dictionary. Before, such an id was read
 there alone whatever was lost, and what it named was dropped under `declared`.
 '''

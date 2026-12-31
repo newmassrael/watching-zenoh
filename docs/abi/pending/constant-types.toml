@@ -1,12 +1,15 @@
 summary = '''
-Each family of constants that had a width and no type name has one, of the same width, and the members and
-the parameters that hold it are spelled by it: `zext_link_rule_t`, `zext_write_fallback_t`,
-`zext_destination_by_t`, `zext_targets_mode_t`, `zext_group_entries_t` and `zext_get_fallback_t`
-(`uint8_t`), `zext_event_source_t` (`uint16_t`), and `zext_qos_stated_t`, `zext_metadata_stated_t`,
-`zext_entity_settings_stated_t` and `zext_after_answer_awaits_t` (`uint32_t`). The two state machines
-that shared `zext_replay_phase_t` have a type each, `zext_replay_serving_phase_t` and
-`zext_replay_round_phase_t`, and an endpoint's event kind and end are `zext_transfer_endpoint_event_kind_t`
-and `zext_transfer_endpoint_end_t`. `zext_replay_phase_t`, `zext_transfer_event_kind_t` and
-`zext_transfer_end_t` stay as names of the same types. A program compiles and runs as before.
+Each family of constants has a type of its own, and the members and the parameters that hold it are spelled
+by it: `zext_write_fallback_t`, `zext_destination_by_t`, `zext_targets_mode_t`, `zext_group_entries_t` and
+`zext_get_fallback_t` (`uint8_t`), `zext_link_rule_t` and `zext_event_source_t` (`uint16_t`), and
+`zext_qos_stated_t`, `zext_metadata_stated_t`, `zext_entity_settings_stated_t` and
+`zext_after_answer_awaits_t` (`uint32_t`). Each is of the width the values had, but `zext_link_rule_t`, whose
+bits were `uint8_t`. The two state machines that shared `zext_replay_phase_t` have a type each,
+`zext_replay_serving_phase_t` and `zext_replay_round_phase_t`, an endpoint's event kind and end are
+`zext_transfer_endpoint_event_kind_t` and `zext_transfer_endpoint_end_t`, and the kind of a link's cause is a
+`zext_cause_kind_t`. `zext_replay_phase_t`, `zext_transfer_event_kind_t`, `zext_transfer_end_t` and
+`zext_link_cause_kind_t` are gone: a program spells the type that took the place of each and is built again.
 '''
-change = "addition"
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"
