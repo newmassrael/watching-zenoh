@@ -2686,17 +2686,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 unnamed |= !named;
             }
-            // A link that paces its fragments frees its room at the due of the frame it keeps first, and
-            // a group's at the session's next step, while their sockets take bytes at every ask.
+            // A link that paces its fragments frees its room at the due of the frame it keeps first,
+            // while its socket takes bytes at every ask.
             #[cfg(feature = "fragment-pacing")]
             if core.0.engine.policy.datagram_fragment_pacing() {
                 on.clear();
                 unnamed = true;
             }
             #[cfg(feature = "group")]
-            if self.joins_groups {
-                on.clear();
-                unnamed = true;
+            {
+                unnamed |= self.waits_on_a_group(&core.0.faces, no_room);
+            }
+            // A thread that reads the links on reads the groups as often as it looks at the room, as no
+            // wait names a group's socket.
+            #[cfg(all(wz_reads_on, feature = "group"))]
+            {
+                unnamed |= self.joins_groups && wait.reads_on().is_some();
             }
         }
         #[cfg(not(wz_runtime_link_owes))]
@@ -3194,6 +3199,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.seat.sits_here() || self.deliveries.delivers_here()
     }
 
+    /// Whether a send that waits for room on `waited` waits for a group's. No wait of the stack names
+    /// it: a group's socket refuses what it has no room for, and the frames its link keeps are written
+    /// at the session's next step, so the send looks each millisecond. One that waits for links alone
+    /// sleeps on them, whatever groups its session joins.
+    #[cfg(all(
+        feature = "group",
+        wz_send_waits,
+        not(wz_one_link),
+        any(wz_runtime_link_owes, not(wz_behind_waiters))
+    ))]
+    fn waits_on_a_group(&self, faces: &FaceTable<FaceRec<C, L, Abi>>, waited: &DroppedOn) -> bool {
+        self.joins_groups
+            && (0..crate::arena::MAX_FACE_SETS)
+                .any(|at| waited.contains(at) && faces.kind(at) == Some(FaceKind::Group))
+    }
+
     /// Wait where no other thread sends, with nothing of the session or of any face held, within
     /// `left_us`, on the stack's own waits, whose time is the session's clock: for the links that owe
     /// their stack (`owing`) to take bytes, or, where none owes, for the slot the send lacks. A link's
@@ -3217,13 +3238,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(core) if core.0.engine.policy.datagram_fragment_pacing() => left_us.min(1_000),
             _ => left_us,
         };
-        // Nor does it end at the room of a group's link, whose socket refuses what it has none for
-        // and whose kept frames the session writes at its next step: no wait names it.
+        // Nor does it end at the room of a group's link.
         #[cfg(feature = "group")]
-        let left_us = if self.joins_groups {
-            left_us.min(1_000)
-        } else {
-            left_us
+        let left_us = match self.live() {
+            Some(core) if self.waits_on_a_group(&core.0.faces, waited) => left_us.min(1_000),
+            _ => left_us,
         };
         #[cfg(all(test, feature = "listen", feature = "push"))]
         self.takes.slot_wait(

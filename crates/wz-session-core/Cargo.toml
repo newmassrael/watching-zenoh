@@ -1207,6 +1207,10 @@ datagram-close-tag = [
     "codec-open-body",
     "session-unicast",
 ]
+# How far each receiver of a link or a group lets its sender write (`receiver_ledger`, extension 0x0d
+# of wz's own): the account a sender keeps of its receivers, the share a receiver gives each sender, and
+# the bytes the two say them by. A build without it holds and says none.
+receiver-credit = []
 # The keys of a group named by the list its members share (`group-key-form`): the list a node says it
 # holds in its JOIN, what a member's row keeps of the one that member said, and the reading of a
 # number no declaration names by it. A build without it says and keeps none.
@@ -2588,6 +2592,7 @@ group-key-form = "use: Nodes that hold one list of keys name each key of a messa
 carries-group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
 carries-datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
+receiver-credit = "use: A node that receives from several senders says how much each may write, so what it holds for them stays within the memory it was given and a sender knows what was taken."
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 received-loss-count = "use: A program that misses values reads whether their frames never arrived or came from a node its group had no room for."

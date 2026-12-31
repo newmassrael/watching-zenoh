@@ -42,8 +42,8 @@ use wz_codecs::vle::decode_zint;
 use wz_codecs::wire_const;
 
 use crate::entropy::EntropySource;
-use crate::ext_header::{establishment_ext_id, ext_eid, EXT_ENC_Z64, EXT_FLAG_Z};
-use crate::handshake_sieve::{extension, head, Head, MID_MASK};
+use crate::ext_header::{establishment_ext_id, EXT_ENC_Z64};
+use crate::handshake_sieve::{head, last_said, Head, MID_MASK};
 use crate::lent_layout::{Entry, EntryBody};
 use crate::runtime_cell::WordCell;
 
@@ -75,7 +75,7 @@ pub fn said(unit: &[u8]) -> Option<NonZeroU32> {
     if message & wire_const::FLAG_T_Z == 0 {
         return None;
     }
-    let mut at = if message & MID_MASK == wire_const::T_MID_CLOSE {
+    let at = if message & MID_MASK == wire_const::T_MID_CLOSE {
         crate::close_reason::CLOSE_BYTES
     } else {
         match head(unit) {
@@ -83,21 +83,8 @@ pub fn said(unit: &[u8]) -> Option<NonZeroU32> {
             Head::Short | Head::Not => return None,
         }
     };
-    let mut tag = None;
-    loop {
-        let &header = unit.get(at)?;
-        let after = unit.get(at.checked_add(1)?..)?;
-        let (lead, body) = extension(header, after)?;
-        if ext_eid(header) == ext_eid(LINK_TAG_EXT_HEADER) {
-            tag = decode_zint(after)
-                .and_then(|(value, _)| u32::try_from(value).ok())
-                .and_then(NonZeroU32::new);
-        }
-        at = at.checked_add(lead)?.checked_add(body)?;
-        if header & EXT_FLAG_Z == 0 {
-            return tag.filter(|_| at <= unit.len());
-        }
-    }
+    let (tag, _) = decode_zint(last_said(unit, at, LINK_TAG_EXT_HEADER)?)?;
+    u32::try_from(tag).ok().and_then(NonZeroU32::new)
 }
 
 /// What one end of a link holds of its tag, in one word: the tag, whether this end's messages say it,
@@ -190,6 +177,7 @@ impl<W: WordCell> Default for LinkTag<W> {
 mod tests {
     use super::*;
     use crate::entropy::EntropyUnavailable;
+    use crate::ext_header::EXT_FLAG_Z;
     use core::cell::Cell;
 
     const TAG: Option<NonZeroU32> = NonZeroU32::new(0x1234_5678);
