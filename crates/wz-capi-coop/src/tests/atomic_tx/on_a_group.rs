@@ -447,6 +447,67 @@ fn an_all_or_none_put_before_the_first_join_of_a_group_joined_again_answers_the_
     }
 }
 
+/// An all-or-none put no join of its group carries is counted lost once where it is answered as sent:
+/// before the first JOIN left, which a full stack holds back, once the group's link was lost, and
+/// before the JOIN of the join after that left. CONTROL: nothing leaves. Run under each seed of
+/// `SEEDS`.
+#[cfg(all(feature = "app-transport", feature = "session-counts"))]
+#[test]
+fn an_all_or_none_put_no_join_of_the_group_carries_is_counted_lost() {
+    use std::sync::Arc;
+
+    use wz_session_core::policy::SendWithoutLink;
+
+    use super::super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
+
+    /// The puts made of each state of the group, a turn after each.
+    const PUTS: u64 = 4;
+
+    let lost = |member: &WorldMember| {
+        let counts = member.session_counts();
+        counts.expect("the session is open").messages_lost
+    };
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        network.full.lock().unwrap().push(1);
+        let config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+        let member = turns
+            .open_holding_under(
+                &network,
+                1,
+                config,
+                atomic_stating(SendWithoutLink::Accept),
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the member joins");
+        let puts = |of: &str| {
+            let before = lost(&member);
+            for nth in 1..=PUTS {
+                assert_eq!(
+                    put_all_or_none(&member, "lab/unjoined", b"v"),
+                    Ok(0),
+                    "{of}"
+                );
+                assert_eq!(lost(&member), before + nth, "{of}, put {nth}");
+                turns.turn();
+            }
+        };
+        puts("before the first JOIN left");
+        network.cut(1);
+        puts("once the join was lost");
+        turns.until("the group to be joined again", || network.joins_of(1) > 1);
+        puts("before the JOIN of the next join left");
+        assert_eq!(network.joins_of(1), 2, "CONTROL: in the one join");
+        assert_eq!(
+            network.datagrams.lock().unwrap().len(),
+            0,
+            "CONTROL: nothing left"
+        );
+        wz_capi_port::SessionDrive::close(&*member);
+    });
+}
+
 /// An all-or-none put of a session in two groups, the link of one of which was lost, answers the
 /// loss and is not sent to the other either where the session states `send-without-link = refuse`,
 /// while the lost link's row still stands and once a step let go of it. Under `accept` the lost
