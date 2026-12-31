@@ -133,8 +133,8 @@ pub(in crate::engine) struct Lent<
     /// own.
     #[cfg(wz_rows_handed)]
     pub(in crate::engine) engine_rows: table_rows::EngineTableRows,
-    /// The stores of the replies the links have no room for, one for each place a link may take, written
-    /// by nothing yet.
+    /// The stores of what the links have no room for, one for each place of the faces, written by nothing
+    /// yet.
     #[cfg(wz_replies_by_link)]
     pub(in crate::engine) reply_stores: owed::LinkStores,
     /// The room of the waits the session's read makes at once, which its reader holds for the
