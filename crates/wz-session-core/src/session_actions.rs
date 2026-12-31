@@ -15856,6 +15856,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }))
     }
 
+    /// Whether the link a message of `reliable` and `priority` leaves on has room for a frame of it
+    /// now ([`LinkTx::has_room`](crate::transport_tx::LinkTx)): what a caller that sends later asks, no
+    /// room held for it. None of a session that cannot send.
+    #[cfg(wz_data_send)]
+    #[cfg(feature = "alloc")]
+    pub fn has_room_now(&self, reliable: bool, priority: Priority) -> bool {
+        if self.congestion_close_ordered() || !self.session_send_available() {
+            return false;
+        }
+        #[cfg(feature = "codec-linkstate")]
+        if self.sends_held() {
+            return false;
+        }
+        let priority = self.conduit_priority(priority);
+        let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
+        self.route()
+            .with_conduit_link(reliability, priority, |link| {
+                link.has_room(reliability, priority)
+            })
+    }
+
     /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the express flag and
     /// the band it then leaves with, for a sender that asks the link for room before it sends
     /// (`Self::try_reserve_wire_frames`): the send under that room asks the gate nothing
@@ -21953,15 +21974,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn takes_answer_now(&self) -> bool {
         #[cfg(wz_requests_stay)]
         {
-            use crate::link::{LinkRoom, RoomWait};
-            self.link.tx.hold().is_none_or(|link| {
-                let now = RoomWait::Drop { wait_us: 0 };
-                let (class, priority) = (
-                    crate::reliability::Reliability::Reliable,
-                    crate::qos::Priority::Data,
-                );
-                link.wait_for_room_for(class, priority, now).room != LinkRoom::Congested
-            })
+            self.link.tx.has_room(
+                crate::reliability::Reliability::Reliable,
+                crate::qos::Priority::Data,
+            )
         }
         #[cfg(not(wz_requests_stay))]
         {
@@ -21974,16 +21990,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "transport-keepalive")]
     #[inline(always)]
     fn link_has_room_now(&self) -> bool {
-        use crate::link::{LinkRoom, RoomWait};
         !R::SENDS_END_IN_CALL
-            || self.link.tx.hold().is_none_or(|link| {
-                let now = RoomWait::Drop { wait_us: 0 };
-                let (class, priority) = (
-                    crate::reliability::Reliability::Reliable,
-                    crate::qos::Priority::Control,
-                );
-                link.wait_for_room_for(class, priority, now).room != LinkRoom::Congested
-            })
+            || self.link.tx.has_room(
+                crate::reliability::Reliability::Reliable,
+                crate::qos::Priority::Control,
+            )
     }
 
     /// Whether a KeepAlive whose tick ended while the link had no room for it, or was held, is owed

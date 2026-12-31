@@ -1461,6 +1461,23 @@ impl<R: SessionRuntime> LinkTx<R> {
         R::hold_link(&self.place)
     }
 
+    /// Whether the link has room now for a frame of `class` and `priority`: asked, and neither waited
+    /// for nor promised, so a build whose links promise none (`room-promises`) is told as any other. A
+    /// link that is gone holds nothing back.
+    #[cfg(any(wz_data_send, wz_requests_stay, feature = "transport-keepalive"))]
+    pub(crate) fn has_room(
+        &self,
+        class: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> bool {
+        use crate::link::{BoxedLinkDriver, LinkRoom, RoomWait};
+        self.hold().is_none_or(|link| {
+            let now = RoomWait::Drop { wait_us: 0 };
+            BoxedLinkDriver::wait_for_room_for(&*link, class, priority, now).room
+                != LinkRoom::Congested
+        })
+    }
+
     /// The handle this half keeps on its link.
     pub fn place(&self) -> &R::LinkPlace {
         &self.place

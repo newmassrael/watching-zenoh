@@ -24997,14 +24997,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.note_chain_ahead(face, &session.actions);
             return false;
         }
-        matches!(
-            session.actions.try_reserve_wire_frames(
-                true,
-                wz_session_core::qos::Priority::DEFAULT,
-                1
-            ),
-            Ok(Some(_))
-        )
+        session
+            .actions
+            .has_room_now(true, wz_session_core::qos::Priority::DEFAULT)
     }
 
     /// Have `face`, whose step just armed its pump, stepped again at once where a put waits for its
