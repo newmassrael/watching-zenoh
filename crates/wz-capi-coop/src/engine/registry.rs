@@ -4708,7 +4708,8 @@ unsafe fn said_on<'t>(
 /// Where the node was not met last at the address that says it (`GroupNotes::is_met_last`), the word is
 /// one of the life the node is in or one of a life before that came late, and nothing on the wire tells
 /// which. What it declares is held as said there, it ends nothing, said there or elsewhere, and the answer
-/// of the node tells.
+/// of the node tells; of a token it takes back there, the next JOIN of that address as well, as a node
+/// need not answer for its tokens.
 // Out of line: an entity comes by a name of its own, and is taken back by it.
 #[cfg(feature = "group")]
 #[cold]
@@ -4776,9 +4777,12 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
             let tokens = place.row.peer.tokens();
             let says = |held| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
             let Some(key) = key else {
+                let spent = taken_back && tokens.iter().any(|(held, _)| says(held));
+                let late = alike(&|_, _| true).filter(|_| taken_back && !last);
                 return Named {
-                    asks: taken_back && !last && alike(&|_, _| true).is_some(),
-                    spent: taken_back && tokens.iter().any(|(held, _)| says(held)),
+                    asks: late.is_some(),
+                    spent,
+                    doubts: doubts(faces, at, late.filter(|held| !far(*held))),
                 };
             };
             // One its member holds by another id is another token, till it takes one of them back.
@@ -4805,11 +4809,30 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
     {
         place.row.peer.remote_mut().rename(kind, held, now);
     }
+    #[cfg(feature = "liveliness")]
+    let doubts = {
+        let of_it = |held: &u64| late && taken_back && kind == DeclKind::Token && !far(*held);
+        doubts(faces, at, found.filter(of_it))
+    };
     Named {
         asks: (late && (taken_back || !answer))
             || (asks && ended.is_some() && kind == DeclKind::Token),
         spent: late && taken_back,
+        #[cfg(feature = "liveliness")]
+        doubts,
     }
+}
+
+/// Mark the token held under `held`, of a member whose face is at place `at`, as one its node took back
+/// by a word that may be late (`RemoteDeclPeer::doubt_token`). Whether there is one.
+#[cfg(all(feature = "group", feature = "liveliness"))]
+fn doubts<Rec: RowParts>(faces: &mut FaceTable<Rec>, at: usize, held: Option<u64>) -> bool {
+    let doubted = held.zip(faces.get_mut(at));
+    let doubts = doubted.is_some();
+    if let Some((held, place)) = doubted {
+        place.row.peer.remote_mut().doubt_token(held);
+    }
+    doubts
 }
 
 /// What [`name_entity`] leaves of the Declare it read.
@@ -4821,6 +4844,10 @@ pub(super) struct Named {
     pub(super) asks: bool,
     /// Whether it takes back what no word of its member says it holds, or may be late: nothing ends by it.
     pub(super) spent: bool,
+    /// Whether it may be late and takes back a token said at its own address, which is marked so: the
+    /// next JOIN of that address settles it.
+    #[cfg(feature = "liveliness")]
+    pub(super) doubts: bool,
 }
 
 /// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables

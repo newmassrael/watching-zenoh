@@ -501,7 +501,7 @@ fn a_reply_waiting_in_the_last_owner_looks_at_no_clock() {
                 config.max_faces = 3;
                 config.idle_wait_ms = BOUND_MS;
                 config.lease_ms = 4 * u64::from(BOUND_MS);
-                config.zid = super::config_zid(0xa8);
+                config.asks.zid = super::config_zid(0xa8);
             },
             |config| reading(config, ConcurrentReads::On),
         );

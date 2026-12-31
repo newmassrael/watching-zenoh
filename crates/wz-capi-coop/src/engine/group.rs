@@ -4372,11 +4372,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         (self.steps.wake.reader()).filter(|_| self.read_left())
     }
 
-    /// [`Self::join_if_awaited`], where one is: at once for one asked of the session and for a member
-    /// never met before, and for those
-    /// that open again and again not within `JOIN_APART_MS` of the last that answered a member, so a
-    /// program that sends without end beside them sends one an interval. The beacon and the JOIN the
-    /// session opened with answer none, and hold it back from nothing.
+    /// [`Self::join_if_awaited`], where one is: at once for one asked of the session, and for a
+    /// member met, which drops what goes ahead of it, however often it opens again; and one an ask
+    /// alone waits for not within `JOIN_APART_MS` of the last that answered, so a program that sends
+    /// without end beside asks sends one an interval. The beacon and the JOIN the session opened with
+    /// answer none, and hold it back from nothing.
     #[cold]
     #[inline(never)]
     fn join_met(&self) {
@@ -6599,6 +6599,12 @@ impl<
         self.cells().awaits(JOIN_AWAITED)
     }
 
+    /// Whether a member that was met waits for that JOIN, and what the session says next takes it ahead
+    /// (`GroupTx::join_met`).
+    pub(super) fn joins_ahead(&self) -> bool {
+        self.cells().awaits(JOIN_SOON)
+    }
+
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
@@ -6832,6 +6838,26 @@ impl<
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
             table.note_owed(row);
         }
+    }
+
+    /// The node of the member whose records are handed under the tag `sender` took back a token at an
+    /// address it was not met at last (`MulticastDispatcher::note_doubt`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn note_doubt(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_doubt(row);
+        }
+    }
+
+    /// The tag of the first member past the one tagged `after` whose node went on at its address since it
+    /// took back a token there (`MulticastDispatcher::next_settled`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn next_settled(&self, after: u64) -> Option<u64> {
+        // As `Self::next_overdue` reads a tag.
+        let past = usize::try_from(after).ok()?;
+        member_tag(self.member_table()?.next_settled(past)?)
     }
 
     /// Whether a node had till now to say again what it declares, and, where one had, whether the
