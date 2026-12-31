@@ -1174,17 +1174,45 @@ impl<P: Storage> RemoteDeclPeer<P> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     fn aside(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) {
+        if let Some(free) = self.free_nameless(keys, kind, id) {
+            self.rename(keys, kind, id, free);
+        }
+    }
+
+    /// The id a row of the group's member that says `id` is held under where no name of the member's
+    /// stands ([`NAMELESS`]): [`nameless`] of it where the rows hold none by that, or else another
+    /// free one.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub(super) fn free_nameless(&self, keys: &P::Keys, kind: DeclKind, id: u64) -> Option<u64> {
         let member = crate::wire_id::entity_sender(id);
         let kept = crate::wire_id::sender_entity_id(member, nameless(id));
         let own = crate::wire_id::sender_entity_id(0, kept) < SPARE;
-        let free = if own && self.rows(keys, kind).find(kept).is_none() {
+        if own && self.rows(keys, kind).find(kept).is_none() {
             Some(kept)
         } else {
             self.free_id(keys, kind, member)
-        };
-        if let Some(free) = free {
-            self.rename(keys, kind, id, free);
         }
+    }
+
+    /// The row the token of the group's member `sender` on `keyexpr` is held in, one told there ahead of
+    /// one told gone: `None` where none is held, or its node took it back.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub(super) fn token_on(&self, keys: &P::Keys, sender: u64, keyexpr: &str) -> Option<u64> {
+        let kind = DeclKind::Token;
+        let on = |untold: bool| {
+            let of_key = &mut |row: &PeerDeclaration<P>| {
+                row.said.untold(kind) == untold
+                    && !row.said.taken_back()
+                    && row.keyexpr.as_ref() == keyexpr
+            };
+            (self.rows(keys, kind).least(member_ids(sender), of_key)).map(|(id, _)| id)
+        };
+        on(false).or_else(|| on(true))
     }
 
     /// Hold the row `id` under `now`, which no row is held under: another name its node gave what it
