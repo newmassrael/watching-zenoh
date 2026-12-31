@@ -257,6 +257,8 @@ SET_BY_FEATURE: dict[tuple[str, str], Pred] = {
     # crates/wz-capi-coop/build.rs asks for a host of pages beside it, which the lane's host is.
     ("wz-capi-coop", "wz_open_ahead"): ("feature", "host-pages"),
     ("wz-capi-coop", "wz_path_tasks"): ("any", [("feature", "link-tasks"), ("feature", "lease-beside-read")]),
+    # crates/wz-session-core/build.rs: who asks which rows say a key asks it of a pool of the peers' rows.
+    ("wz-session-core", "wz_token_lists"): ("all", [("feature", "peer-row-pools"), ("feature", "liveliness-subscriber")]),
     # crates/wz-capi-pico-ext/build.rs: the library of the additional doors, whatever its features.
     ("wz-capi-pico-ext", "wz_additional_library"): ("is", True),
 }

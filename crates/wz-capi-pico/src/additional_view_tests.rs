@@ -28,6 +28,25 @@ macro_rules! core_imports {
 #[path = "../../wz-capi-pico-ext/src/core_view.rs"]
 mod view;
 
+// The doors' library's own boundary helpers, over the core of this build.
+#[cfg(feature = "call-cause")]
+#[path = "../../wz-capi-pico-ext/src/ffi/told.rs"]
+mod doors_ffi;
+
+/// The doors built apart count an export of the core with the door that calls it, as the one
+/// library's do: a refused step is told of the door that answers its code, one refused aside of
+/// none, and a door's own refusal is the program's. Turned red by boundary helpers that tell the
+/// core's record nothing.
+#[cfg(feature = "call-cause")]
+#[test]
+fn a_door_built_apart_counts_an_export_with_its_call() {
+    crate::call_cause::tests::an_export_is_counted_with_its_call(
+        |body| doors_ffi::guarded(body),
+        |call| doors_ffi::step(call),
+        |call| doors_ffi::aside(call),
+    );
+}
+
 /// What a type of the view is in the core: the type it stands for, and a compound type (a pointer,
 /// an `Option`, a function pointer) made of the core's types where the view's are.
 trait InCore {
@@ -141,6 +160,9 @@ mod replay_types {
         view::query::z_query_reply_options_t => crate::query::z_query_reply_options_t,
         view::query::z_owned_query_t => crate::query::z_owned_query_t,
         view::query::z_moved_query_t => crate::query::z_moved_query_t,
+        view::cancellation::z_owned_cancellation_token_t => crate::cancellation::z_owned_cancellation_token_t,
+        view::cancellation::z_loaned_cancellation_token_t => crate::cancellation::z_loaned_cancellation_token_t,
+        view::cancellation::z_moved_cancellation_token_t => crate::cancellation::z_moved_cancellation_token_t,
         view::get::z_loaned_reply_t => crate::get::z_loaned_reply_t,
         view::get::z_owned_closure_reply_t => crate::get::z_owned_closure_reply_t,
         view::get::z_moved_closure_reply_t => crate::get::z_moved_closure_reply_t,
@@ -162,7 +184,6 @@ mod replay_types {
     #[cfg(feature = "unstable-api")]
     stands_for!(
         view::get::z_source_info_t => crate::pubsub::z_source_info_t,
-        view::get::z_moved_cancellation_token_t => crate::cancellation::z_moved_cancellation_token_t,
     );
 }
 
@@ -400,6 +421,8 @@ fn every_function_the_view_imports_has_the_core_s_signature() {
     same_fn!(ext_interface::zext_interface_bytes_view(_, _, _));
     same_fn!(ext_interface::zext_interface_runtime_facts(_));
     same_fn!(ext_interface::zext_interface_run_in_callback(_, _));
+    #[cfg(feature = "call-cause")]
+    same_fn!(ext_interface::zext_interface_call(_, _, _));
     #[cfg(wz_session_facts)]
     same_fn!(ext_interface::zext_interface_session_facts(_, _));
     // A block, so the census named above reads a statement and not a possible public item.
@@ -442,6 +465,12 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
         _
     ));
     same_fn!(ext_interface::zext_interface_after_answer(_, _));
+    same_fn!(ext_interface::zext_interface_cancellation_token_new(_));
+    same_fn!(cancellation::z_cancellation_token_clone(_, _));
+    same_fn!(cancellation::z_cancellation_token_cancel(_));
+    same_fn!(cancellation::z_cancellation_token_loan(_));
+    same_fn!(cancellation::z_cancellation_token_move(_));
+    same_fn!(cancellation::z_cancellation_token_drop(_));
     same_fn!(ext_interface::zext_interface_tell_subscriber_first(_));
     same_fn!(get::z_closure_reply(_, _, _, _));
     same_fn!(get::z_closure_reply_move(_));
@@ -917,6 +946,10 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         crate::query::z_owned_queryable_t
     );
     same_size!(
+        view::cancellation::z_owned_cancellation_token_t,
+        crate::cancellation::z_owned_cancellation_token_t
+    );
+    same_size!(
         view::get::z_owned_closure_reply_t,
         crate::get::z_owned_closure_reply_t
     );
@@ -1025,6 +1058,18 @@ fn every_constant_the_view_states_is_the_core_s() {
             core_ext::ZEXT_INTERFACE_MAJOR,
             core_ext::ZEXT_INTERFACE_MINOR
         )
+    );
+    assert_eq!(
+        [
+            view_ext::ZEXT_INTERFACE_CALL_PROGRAM,
+            view_ext::ZEXT_INTERFACE_CALL_STEP,
+            view_ext::ZEXT_INTERFACE_CALL_ASIDE
+        ],
+        [
+            core_ext::ZEXT_INTERFACE_CALL_PROGRAM,
+            core_ext::ZEXT_INTERFACE_CALL_STEP,
+            core_ext::ZEXT_INTERFACE_CALL_ASIDE
+        ]
     );
     assert_eq!(
         view_ext::ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,

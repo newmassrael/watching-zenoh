@@ -4977,9 +4977,11 @@ pub enum ReplyAdmitted<C> {
     Passed(Option<C>),
     /// Held back: by the get's consolidation for its end, or for the end of the call of it that runs.
     Held,
-    /// Not handed on: no standing get of the handle, a key its gate does not take, or a reply
-    /// older than what its key holds.
+    /// Not handed on: no standing get of the handle, or a reply older than what its key holds.
     Dropped,
+    /// Not handed on: the get stands and waits for the face, and does not ask for the reply's key, or
+    /// that is a text no key matches.
+    Refused,
     /// Not handed on, though its get stands and takes it: no room to wait for the call of the get
     /// that runs. The get is told at its end ([`GetFate::Short`]).
     Lost,
@@ -4991,7 +4993,7 @@ impl<C> ReplyAdmitted<C> {
     pub fn call(self) -> Option<C> {
         match self {
             Self::Passed(call) => call,
-            Self::Held | Self::Dropped | Self::Lost => None,
+            Self::Held | Self::Dropped | Self::Refused | Self::Lost => None,
         }
     }
 }
@@ -9413,10 +9415,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !row.is_of(answers)
             || row.fate() != GetFate::Standing
             || !row.owed.owes(at)
-            || !row.admits(reply)
             || !row.answered_by(member)
         {
             return ReplyAdmitted::Dropped;
+        }
+        if !row.admits(reply) {
+            return ReplyAdmitted::Refused;
         }
         row.answered();
         if F::PATIENCE_TICKS != 0 {
@@ -12567,6 +12571,19 @@ impl<'k> PinnedFanOut<'k> {
         }
         #[cfg(not(feature = "link-sets"))]
         self
+    }
+
+    /// Whether it is the first walk of a peer's message: not of one the session itself published, of a
+    /// token, nor of the second copy of a message told by another way.
+    pub fn is_a_peers_first_copy(&self) -> bool {
+        matches!(
+            self.reach,
+            FanReach::Samples {
+                remote: true,
+                #[cfg(feature = "group-link-once")]
+                told: None,
+            }
+        )
     }
 
     /// This walk, of a message or a token that came over the face of `face`: a row whose links

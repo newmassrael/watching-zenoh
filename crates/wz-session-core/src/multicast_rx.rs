@@ -619,11 +619,14 @@ where
                     .then(|| table.row_of(src).map_or(0, |row| table.sender_at(row)));
                     #[cfg(wz_group_counts_loss)]
                     let missed = table.frames_missed_by(&heard);
-                    let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
-                        heard,
-                        &mut *on_evict,
-                        || on_event.room_for_member(),
-                    );
+                    let hold = on_event.hold();
+                    // Asked only where a row is grown, and of one type for every sink, so the table's
+                    // body is one too.
+                    let room: &mut dyn FnMut() -> bool = &mut || on_event.room_for_member();
+                    let met =
+                        dispatcher
+                            .exclusive(hold)
+                            .meet_join_seated(heard, &mut *on_evict, room);
                     // Every JOIN says the list, so no frame of a member is read before its own did.
                     #[cfg(feature = "group-key-form")]
                     if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
@@ -689,7 +692,20 @@ where
         }
         Some(wire_const::T_MID_CLOSE) => {
             stats.transport_message_received();
-            MessageRead::unread(MulticastRxNext::Close)
+            if bytes.get(1) != Some(&crate::handshake_encode::MULTICAST_FORMER_REASON) {
+                return MessageRead::unread(MulticastRxNext::Close);
+            }
+            // The Close a node begins with. Heard behind the JOIN it was sent ahead of, the life it
+            // ends is over by that JOIN, and the one that JOIN began goes on.
+            if !dispatcher.get(on_event.hold()).begins_at(src) {
+                let lost = dispatcher
+                    .exclusive(on_event.hold())
+                    .ends_former(src, &mut *on_evict);
+                if let Some(lost) = lost {
+                    on_event.event(IterationEvent::MulticastPeerLost(lost));
+                }
+            }
+            MessageRead::unread(MulticastRxNext::Done)
         }
         _ => MessageRead::unread(MulticastRxNext::Done),
     }
@@ -1370,7 +1386,7 @@ fn walk_multicast_batch_reassembling<
             #[cfg(feature = "alloc")]
             msg_unit.as_ref(),
             Held::of(on_event),
-            &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
+            &mut chains_let_go(reasm),
             stats,
         );
         match read.next {
@@ -1464,6 +1480,14 @@ fn reassembling_tail<
     }
 }
 
+/// What the member table is handed to let go of the chains of a member that leaves. A closure is of
+/// its function's types, so one written in a walk would make the table's bodies anew for each sink a
+/// walk is made for; this one is of the chains alone.
+#[cfg(feature = "reassembly")]
+fn chains_let_go<X, M: MemberChains<X>>(chains: &mut M) -> impl FnMut(usize, &mut X) + '_ {
+    |member, row| chains.let_go(member, row)
+}
+
 /// The member at `src` announced its departure (a `Close`): its chains in progress die with it
 /// before its row can be issued again (pico's per-entry dbufs), it is let go of, its departure is
 /// handed out. R311y784 — an announced departure is told apart from the sweep's inferred one at
@@ -1488,7 +1512,7 @@ fn member_closed<
     dispatcher.exclusive(on_event.hold()).drop_by_src_evicting(
         src,
         MulticastPeerLostReason::Closed,
-        |idx, chains| reasm.let_go(idx, chains),
+        chains_let_go(reasm),
         |lost| closed = Some(lost),
     );
     if let Some(lost) = closed {
@@ -1803,7 +1827,7 @@ where
                     params,
                     message,
                     &mut held,
-                    &mut |idx: usize, chains: &mut W::Chains| reasm.let_go(idx, chains),
+                    &mut chains_let_go(reasm),
                     stats,
                 );
                 match read.next {
@@ -3413,6 +3437,40 @@ mod batch_walk_tests {
 
         let again = arrivals_of(&mut d, &local, &unit, 3_000);
         assert_eq!(again.len(), 1, "a readmission is an arrival, not a refresh");
+    }
+
+    /// The Close a node begins with ends no life but one before: heard behind the node's first JOIN it
+    /// is stepped over, and once the member sent anything it ends the member, told as a node that says
+    /// it goes is, and the node is met again at its next JOIN. The CONTROLs are the Close of a node that
+    /// goes, which the walk hands back at any time, and either from an address no member is at. Turned
+    /// red by a first Close read as a departure whatever it is heard behind
+    /// (`MulticastDispatcher::begins_at`), or by one that ends nothing
+    /// (`MulticastDispatcher::ends_former`).
+    #[test]
+    fn the_close_a_node_begins_with_ends_no_member_its_join_began() {
+        let local = params(&[0x11; 4]);
+        let former = crate::handshake_encode::multicast_close_of_former();
+        let mut goes = [0u8; 2];
+        crate::handshake_encode::encode_multicast_close_into_slice(&mut goes).expect("it fits");
+        for (joined, sent, ends) in [(false, false, 0), (true, false, 0), (true, true, 1)] {
+            let mut d = running::<4>();
+            if joined {
+                heard_of(&mut d, &local, &peer_join(&[0x22; 4]), 1_000);
+            }
+            if sent {
+                heard_of(&mut d, &local, &frame_at(0, true), 1_000);
+            }
+            let next =
+                dispatch_multicast_inbound(&mut d, &local, &goes, PEER, 1_000, &mut |_| {}, &());
+            assert_eq!(next, MulticastRxNext::Close, "CONTROL: {joined}, {sent}");
+            let heard = heard_of(&mut d, &local, &former, 1_000);
+            let lost = alloc::vec![MulticastPeerLostReason::Closed; ends];
+            assert_eq!(heard.lost, lost, "{joined}, {sent}");
+            let stands = usize::from(joined) - ends;
+            assert_eq!(d.active_peers(), stands, "{joined}, {sent}");
+            let again = heard_of(&mut d, &local, &peer_join(&[0x22; 4]), 1_001);
+            assert_eq!(again.arrived, 1 - stands, "{joined}, {sent}");
+        }
     }
 
     /// One empty `Frame` at `sn` (below 0x80, one byte on the wire) on the reliable or the

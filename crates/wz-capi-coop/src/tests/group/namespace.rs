@@ -230,10 +230,8 @@ fn a_get_of_the_group_asks_and_is_answered_under_the_namespace() {
         let replies = |asker: &EngineHold<WorldMember>, key: &str| {
             let (issued, seen) = ask(asker, key);
             assert_eq!(issued, Ok(1), "one leg: the group");
-            members
-                .turns
-                .until("the leg to end", || seen.lock().unwrap().ended);
-            let replies = seen.lock().unwrap().replies.clone();
+            members.turns.until("the leg to end", || seen.lock().ended);
+            let replies = seen.lock().replies.clone();
             replies
         };
         assert_eq!(

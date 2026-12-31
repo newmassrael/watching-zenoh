@@ -528,8 +528,9 @@ fn a_channel_made_in_place_is_the_one_made_by_value() {
     assert_eq!(in_place.carries_any(), by_value.carries_any());
     let refused = SessionTls {
         session: tls_material(),
+        // Its text alone is read: a channel's making opens nothing.
         endpoints: vec![EndpointTls {
-            endpoint: "tls/127.0.0.1:7447".to_owned(),
+            endpoint: "tls/127.0.0.1:0".to_owned(),
             row: 0,
             role: TlsRole::Dial,
             tls: CapiTlsConfig {
@@ -572,8 +573,9 @@ fn a_channel_is_whole_or_refused_at_each_allocation_refused_alone() {
     use wz_platform::tls_material::{EndpointTls, SessionDial, SessionTls, TlsRole};
 
     type Channel = HostTls<host::TcpDial, host::Clock, crate::tls::MbedTls>;
+    // The endpoint's text alone is read: a channel's making opens nothing.
     let own = |role, tls| EndpointTls {
-        endpoint: "tls/127.0.0.1:7447".to_owned(),
+        endpoint: "tls/127.0.0.1:0".to_owned(),
         row: 0,
         role,
         tls,

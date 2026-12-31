@@ -41,6 +41,17 @@ use super::*;
 /// they were lent in, or left for a later write.
 const MANY: bool = wz_session_core::tx_ring::RING_RECORDS > 1;
 
+/// What a turn of a wait for the stream's room that a close may cut short came to
+/// ([`StreamFlow::wait_turn`]).
+enum Turn {
+    /// What ended it, of a turn that is the wait's last or found input.
+    Woke(WriteWake),
+    /// Its time, the wait having more.
+    More,
+    /// The last of what the session's close had left.
+    CloseSpent,
+}
+
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Whether a published record leads the ring unwritten: the rest of a frame its stream took in
     /// part, one published behind a frame the session still writes, which leaves with that frame, or
@@ -99,27 +110,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 Ok(input) => input,
                 Err(fault) => break Err(fault),
             };
-            let (socket, left) = (self.stream_socket(), wait_us.saturating_sub(took_us));
-            let turn_us = self.turn_us(left);
-            let (woke, waited_us) = match watched {
-                true => socket.wait_to_write(turn_us, input),
+            let woke = match StreamState::<C>::TOLD_BESIDE {
+                true => match self.wait_turn(wait_us, &mut took_us, watched, input) {
+                    Turn::Woke(woke) => woke,
+                    Turn::More => continue,
+                    Turn::CloseSpent => break Err(SocketFault::CLOSE_SPENT),
+                },
+                // No close cuts this wait short, so its one turn is all that is left of it.
                 false => {
-                    let (room, waited_us) = socket.wait_writable(turn_us);
-                    (WriteWake::of_room(room), waited_us)
+                    let left = wait_us.saturating_sub(took_us);
+                    let (woke, waited_us) = self.wait_once(left, watched, input);
+                    took_us = took_us.saturating_add(waited_us);
+                    woke
                 }
             };
-            // A turn that ended for its time took all of it, whatever its clock says.
-            let waited_us = match woke {
-                WriteWake::Spent => waited_us.max(turn_us),
-                _ => waited_us,
-            };
-            took_us = took_us.saturating_add(waited_us);
-            let over = self.close_over(waited_us);
             match woke {
                 WriteWake::Room => break Ok(true),
-                // A question that waits for nothing is answered, and asks no more of the link.
-                WriteWake::Spent if over && wait_us > 0 => break Err(SocketFault::CLOSE_SPENT),
-                WriteWake::Spent if turn_us < left => {}
                 WriteWake::Spent => break Ok(false),
                 WriteWake::PeerLeft => break Err(SocketFault::PEER_LEFT),
                 // Input the link has no room for, or cannot read now, is waited for no more, so
@@ -140,6 +146,47 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // still spends the wait.
         *left_us = wait_us.saturating_sub(took_us.max(SERVICE_WAIT_US));
         (room, took_us)
+    }
+
+    /// One turn of the wait of `wait_us` for the stream's room ([`Self::wait_room`]) that a close of
+    /// the session beside it may cut short, `took_us` of it spent before, which the turn adds its own
+    /// time to: for what [`Self::wait_once`] waits for.
+    // Out of line: what the wait asks of every turn is the same all through it, so the compiler makes
+    // the loop once for each of its answers, the stack's wait in every one.
+    #[inline(never)]
+    fn wait_turn(&self, wait_us: u64, took_us: &mut u64, watched: bool, input: bool) -> Turn {
+        let left = wait_us.saturating_sub(*took_us);
+        let turn_us = self.turn_us(left);
+        let (woke, waited_us) = self.wait_once(turn_us, watched, input);
+        *took_us = took_us.saturating_add(waited_us);
+        let over = self.close_over(waited_us);
+        match woke {
+            // A question that waits for nothing is answered, and asks no more of the link.
+            WriteWake::Spent if over && wait_us > 0 => Turn::CloseSpent,
+            WriteWake::Spent if turn_us < left => Turn::More,
+            woke => Turn::Woke(woke),
+        }
+    }
+
+    /// Wait in the stack for the stream's room, `turn_us` at most: for room alone, or where
+    /// `watched` for the peer's leaving too and, where `input`, for its input. What ended the wait,
+    /// and how long it took.
+    #[inline(always)]
+    fn wait_once(&self, turn_us: u64, watched: bool, input: bool) -> (WriteWake, u64) {
+        let socket = self.stream_socket();
+        let (woke, waited_us) = match watched {
+            true => socket.wait_to_write(turn_us, input),
+            false => {
+                let (room, waited_us) = socket.wait_writable(turn_us);
+                (WriteWake::of_room(room), waited_us)
+            }
+        };
+        // A turn that ended for its time took all of it, whatever its clock says.
+        let waited_us = match woke {
+            WriteWake::Spent => waited_us.max(turn_us),
+            _ => waited_us,
+        };
+        (woke, waited_us)
     }
 
     /// End the wait for room a sender is in, the link's peer gone and its waits told to be none
@@ -491,10 +538,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if answer.room == LinkRoom::Congested {
             return (answer, None);
         }
-        let waits_in_write = lend && matches!(wait, RoomWait::Block { wait_us } if wait_us != 0);
+        // Read of a stream found full alone, which few frames meet.
+        let waits_in_write = || lend && matches!(wait, RoomWait::Block { wait_us } if wait_us != 0);
         let asks = !lend && wait.wait_us() == 0;
-        if !waits_in_write
-            && (asks || self.found().met_full() || !self.stream_socket().writes_now())
+        if (asks || self.found().met_full() || !self.stream_socket().writes_now())
+            && !waits_in_write()
             && !self.unwritable()
         {
             let (room, waited_us) = self.wait_room(&mut wait.wait_us());

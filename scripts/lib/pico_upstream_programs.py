@@ -383,6 +383,7 @@ import ast
 import base64
 import concurrent.futures
 import contextlib
+import ctypes
 import difflib
 import hashlib
 import io
@@ -8596,6 +8597,32 @@ def package_tree_selftest(expect, refused) -> None:
                heard)
 
 
+def let_go_of_freed() -> None:
+    """Give the machine back what this process freed and its C library keeps. The first run after this tool or a
+    module it reads changed compiles it here, and glibc keeps those pages under what the modules hold: that run
+    held 58 MB more than the next one from its start to its end, and went past the tool's budget."""
+    if sys.platform.startswith("linux"):
+        # Another C library than glibc has no such call.
+        with contextlib.suppress(AttributeError):
+            ctypes.CDLL(None).malloc_trim(0)
+
+
+def freed_selftest(expect) -> None:
+    if not sys.platform.startswith("linux") or not hasattr(ctypes.CDLL(None), "malloc_trim"):
+        return
+
+    def held_kb() -> int:
+        return int(re.search(r"^RssAnon:\s+(\d+)", pathlib.Path("/proc/self/status").read_text(), re.M)[1])
+
+    # Red if what was freed under a piece that stands is kept: 16 MB in pieces under what glibc maps apart.
+    pieces = [b"x" * 65536 for _ in range(256)]
+    most = held_kb()
+    del pieces[:-1]
+    let_go_of_freed()
+    expect("what the process freed goes back to the machine", most - held_kb() > 8192 and len(pieces) == 1,
+           (most, held_kb()))
+
+
 def selftest() -> int:
     ok = bad = 0
 
@@ -8606,6 +8633,8 @@ def selftest() -> int:
         else:
             bad += 1
             print(f"  pico-upstream selftest FAIL: {name} {detail}", file=sys.stderr)
+        # An arm may be the first to read a module, compiled here, or to resolve a profile.
+        let_go_of_freed()
 
     def refused(call) -> bool:
         try:
@@ -8616,6 +8645,7 @@ def selftest() -> int:
 
     findings = table_findings(PICO)
     expect("the table holds against the vendored tree", findings == [], findings)
+    freed_selftest(expect)
     addresses_selftest(expect, refused)
     seconds_selftest(expect, refused)
     package_tree_selftest(expect, refused)
@@ -11652,4 +11682,5 @@ if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
+    let_go_of_freed()
     sys.exit(main(sys.argv[1:]))

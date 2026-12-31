@@ -94,3 +94,96 @@ pub(crate) unsafe fn leave<S: Background>(handle: Handle) {
         state.background();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use super::*;
+
+    /// A state that counts how it was let go of: left to its session, and its drop.
+    struct Counted<'c> {
+        left: &'c AtomicUsize,
+        dropped: &'c AtomicUsize,
+    }
+
+    impl Background for Counted<'_> {
+        fn background(self) {
+            self.left.fetch_add(1, SeqCst);
+        }
+    }
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, SeqCst);
+        }
+    }
+
+    /// What an owned value holds is left to its session once and its memory given back, and a
+    /// gravestone leaves nothing. Turned red by a null handle read, or by a state left where it lies.
+    #[test]
+    fn an_owned_values_state_is_left_once_and_a_gravestone_leaves_nothing() {
+        let (left, dropped) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        // SAFETY: a null handle.
+        unsafe { leave::<Counted<'_>>(std::ptr::null_mut()) };
+        assert_eq!((left.load(SeqCst), dropped.load(SeqCst)), (0, 0));
+        let state = Box::new(Counted {
+            left: &left,
+            dropped: &dropped,
+        });
+        // SAFETY: a live box nothing else holds.
+        unsafe { leave::<Counted<'_>>(Box::into_raw(state).cast()) };
+        assert_eq!((left.load(SeqCst), dropped.load(SeqCst)), (1, 1));
+    }
+
+    /// A declaration retracts itself as its holder is dropped and does not where it is left to its
+    /// session, and either gives its count of the engine back, so the engine goes with its session.
+    /// Turned red by a count kept, or given back twice.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step",
+        feature = "peer"
+    ))]
+    #[test]
+    fn a_declaration_left_to_its_session_retracts_nothing_and_keeps_no_engine() {
+        use crate::session::{session_handle, z_session_loan};
+        use crate::sim_world::World;
+
+        /// A row that counts its retractions.
+        #[derive(Clone, Copy)]
+        struct Told<'t>(&'t AtomicUsize);
+
+        impl Row for Told<'_> {
+            fn retract(self, _: &Engine) {
+                self.0.fetch_add(1, SeqCst);
+            }
+        }
+
+        let world = World::new();
+        let session = world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
+            ],
+            "a peer nobody dials opens",
+        );
+        // SAFETY: a live session of the test's.
+        let engine = unsafe { session_handle(z_session_loan(&*session)) }
+            .expect("an open session")
+            .engine();
+        let reach = EngineHold::weak(&engine);
+        let retracted = AtomicUsize::new(0);
+        let declared = || Declared {
+            engine: engine.clone(),
+            row: Told(&retracted),
+        };
+        drop(declared());
+        assert_eq!(retracted.load(SeqCst), 1, "CONTROL: a holder dropped");
+        declared().background();
+        assert_eq!(retracted.load(SeqCst), 1, "left to its session");
+        drop(engine);
+        world.end([session]);
+        assert!(reach.hold().is_none(), "the engine is kept");
+    }
+}

@@ -1094,7 +1094,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         &mut self,
         peer: crate::table_view::TableViewMut<'_, RemoteSubscribers<Q>>,
         local: super::remote::LocalMatch<'_>,
-        asks: &dyn Fn(&str) -> bool,
+        asks: crate::thin_call::Consult<'_, str>,
     ) -> bool {
         let (peer, lent) = peer.into_lent();
         self.0

@@ -49,7 +49,7 @@ use std::{
 };
 
 #[cfg(wz_engine)]
-use wz_admin::adminspace::{AdminPlugin, AdminPluginState, AdminPluginStatusLeaf};
+use wz_admin::adminspace::{AdminPlugin, AdminPluginStatusLeaf, PluginState};
 #[cfg(wz_engine)]
 use zenoh_keyexpr::keyexpr;
 use zenoh_result::{bail, ZResult};
@@ -280,7 +280,7 @@ impl PluginsStatus {
                     &name,
                     &name,
                     Some(plugin.plugin_version()),
-                    AdminPluginState::Started,
+                    PluginState::Started,
                 )
                 .with_long_version(plugin.plugin_long_version());
                 self.told(record, plugin.as_ref(), query.as_ref(), |query, root| {

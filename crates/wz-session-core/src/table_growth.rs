@@ -125,7 +125,7 @@ pub struct InlineRows<T, const N: usize>(ManuallyDrop<[T; N]>);
 
 impl<T, const N: usize> Drop for InlineRows<T, N> {
     fn drop(&mut self) {
-        if core::mem::needs_drop::<T>() {
+        if N != 0 && core::mem::needs_drop::<T>() {
             // SAFETY: each of the `N` rows holds a `T` (`init_in`'s contract), dropped once
             // here, as the array is never dropped otherwise and nothing reads it after.
             unsafe {
@@ -141,7 +141,8 @@ impl<T, const N: usize> Drop for InlineRows<T, N> {
 }
 
 // Every walk reads the rows with their count read as data (`rows_of`), so it is one body whatever
-// the table's `N`, where the array's own is compiled to it.
+// the table's `N`, where the array's own is compiled to it. A table of no fixed row lays its rows out
+// elsewhere: that is its kind and no capacity of it, so nothing here loops over the rows it has not.
 impl<T, const N: usize> InlineRows<T, N> {
     /// Write the rows in `place`, each in its own cell by `init`, in index order.
     ///
@@ -152,6 +153,9 @@ impl<T, const N: usize> InlineRows<T, N> {
         place: &mut MaybeUninit<Self>,
         mut init: impl FnMut(&mut MaybeUninit<T>),
     ) {
+        if N == 0 {
+            return;
+        }
         let rows = place.as_mut_ptr().cast::<MaybeUninit<T>>();
         // SAFETY: `place` is storage for `N` rows side by side, the array's, each written by
         // `init`, the caller's contract; with all written the rows are whole.
@@ -179,13 +183,19 @@ impl<T, const N: usize> InlineRows<T, N> {
     /// The rows, in index order.
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = &T> {
-        rows_of(&self.0).iter()
+        let rows = if N == 0 { &[] } else { rows_of(&self.0) };
+        rows.iter()
     }
 
     /// The rows, in index order, to change.
     #[inline]
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        rows_of_mut(&mut self.0).iter_mut()
+        let rows = if N == 0 {
+            &mut []
+        } else {
+            rows_of_mut(&mut self.0)
+        };
+        rows.iter_mut()
     }
 }
 
@@ -622,6 +632,31 @@ mod spare_tests {
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
+
+    /// A walk of a table's inline rows reads every one of them, to read and to change, and of a table
+    /// that lays none out inline none. Turned red by a walk that reads no row of a table that has some.
+    #[test]
+    fn a_walk_of_the_inline_rows_reads_each_of_them() {
+        fn walked<const N: usize>() -> (usize, u32) {
+            let mut place = MaybeUninit::<InlineRows<u32, N>>::uninit();
+            let mut next = 0;
+            // SAFETY: every row is written by the closure, so the table is whole behind it.
+            let mut rows = unsafe {
+                InlineRows::init_in(&mut place, |row| {
+                    next += 1;
+                    row.write(next);
+                });
+                place.assume_init()
+            };
+            for row in rows.iter_mut() {
+                *row *= 10;
+            }
+            (rows.iter().count(), rows.iter().sum())
+        }
+        assert_eq!(walked::<3>(), (3, 60));
+        assert_eq!(walked::<1>(), (1, 10));
+        assert_eq!(walked::<0>(), (0, 0));
+    }
 
     /// A table that does not grow keeps no index and is told to scan; one that grows answers by
     /// key, through admission, departure and reset.

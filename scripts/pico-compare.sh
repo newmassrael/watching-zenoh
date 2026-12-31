@@ -234,7 +234,8 @@
 # `parity`, not a cell), and PICO_CMP_NODROP_TRIAL_S (3) the seconds of a trial of parity's no-drop search.
 # PICO_CMP_TRANSPORT (`subprofile`, `opprofile`, `opcount`): tcp, the default, or multicast, the transport the pair
 # measured runs on (the transport of subprofile and opprofile, below; A GROUP'S RECORDS, the operations of the
-# latter there). PICO_CMP_WZ_TURN_ON (`subprofile`, `opprofile`): capabilities, comma-separated, the default
+# latter there); program, of `opcount-pair` with a package's profile alone, a transport the program supplies
+# (THE PROGRAM'S TRANSPORT there). PICO_CMP_WZ_TURN_ON (`subprofile`, `opprofile`): capabilities, comma-separated, the default
 # wz arm is built with turned on over its preset (perf_matrix.py preset-arm --turn-on), to read what a build-chosen
 # capability saves, or to count an operation the preset has not (adv-put); both arms of `opcount-pair` are built
 # with them; refused beside the package arm, whose profile states its own. PICO_CMP_WZ_LIMITS (`rtt`, `thr`,
@@ -409,11 +410,11 @@ elif [ "${1:-}" = opcount-pair ]; then
         echo "pico-compare: NOT-MEASURED, opcount-pair pairs this tree with a commit, and '${2:-}' names none"
         exit 2
     fi
-    # Arm B is built as its commit's default build, so a setting that makes arm W another library pairs two things;
-    # PICO_CMP_WZ_TURN_ON is arm B's too (opcount_base_build).
-    for pair_setting in PICO_CMP_PACKAGE_PROFILE PICO_CMP_LEVEL PICO_CMP_STDLIB PICO_CMP_NO_BUILD; do
+    # A setting that makes arm W alone another library pairs two things; PICO_CMP_WZ_TURN_ON and the package's profile
+    # are arm B's too (opcount_base_build).
+    for pair_setting in PICO_CMP_LEVEL PICO_CMP_STDLIB PICO_CMP_NO_BUILD; do
         if [ -n "${!pair_setting:-}" ] && [ "${!pair_setting}" != 0 ]; then
-            echo "pico-compare: NOT-MEASURED, $pair_setting does not go with opcount-pair, whose two arms are default builds made now"
+            echo "pico-compare: NOT-MEASURED, $pair_setting does not go with opcount-pair, whose two arms are built alike and now"
             exit 2
         fi
     done
@@ -917,6 +918,17 @@ build_example() {
         || { echo "pico-compare: NOT-MEASURED, $example against $variant did not build"; exit 2; }
 }
 
+# opcount_over_zext: whether the wz arms' programs are built over zext.h, wz's own functions beside the drop-in ones:
+# those of opcount-pair with a package's profile, whose two arms are both wz's and whose config.h states which of the
+# functions each has. Each arm's zext.h is its own tree's. zext_defines are the words such a build is made with, the
+# program's transport among them where the run is over it.
+zext_defines=()
+opcount_over_zext() {
+    [ -n "$OPPROF_BASE" ] && [ -n "${package_profile:-}" ] || return 1
+    zext_defines=(-DBENCH_ZEXT)
+    [ "${PICO_CMP_TRANSPORT:-tcp}" != program ] || zext_defines+=(-DBENCH_PROGRAM_TRANSPORT)
+}
+
 # build_bench <name> <P|W>: one of scripts/host-bench's programs (not an upstream example), against the library
 # of the variant, with the same flags as the examples.
 build_bench() {
@@ -929,10 +941,12 @@ build_bench() {
         lib="$opcount_base_dir/lib-B"
         libname=wz_capi_pico
         [ ! -d "$opcount_base_dir/include-B" ] || own=(-I"$opcount_base_dir/include-B")
+        ! opcount_over_zext || own+=(${zext_defines[@]+"${zext_defines[@]}"} -I"$opcount_base_dir/include-zext")
     else
         lib="${wz_bench_lib:-$wz_pico_lib}"
         libname=wz_capi_pico
         own=(${wz_include[@]+"${wz_include[@]}"})
+        ! opcount_over_zext || own+=(${zext_defines[@]+"${zext_defines[@]}"} -I"$root/crates/wz-capi-port/include")
     fi
     cc -O2 "$root/scripts/host-bench/$name.c" -DZENOH_LINUX ${own[@]+"${own[@]}"} "${pico_include[@]}" \
         -o "$out/bin/${name}_$variant" \
@@ -956,7 +970,9 @@ build_programs() {
 # toolchain; its programs are this tree's, so the library alone differs between the two. They are compiled over the
 # zenoh-pico headers arm W's are, unless the commit pins another zenoh-pico: then over its own, the ones of its
 # reference build, since a program over another tree's headers allocates the structs of another library.
-# PICO_CMP_WZ_TURN_ON turns its capabilities on in this arm as in W. It is kept
+# PICO_CMP_WZ_TURN_ON turns its capabilities on in this arm as in W. With a package's profile (THE PACKAGE ARM) it is
+# the first link of that profile's package instead, made by the commit's own wz_package.py over its own headers, so a
+# registered profile is read as each tree registers it, and its zext.h is kept beside it in include-zext. It is kept
 # under opcount-base/<commit>/ by what it is made of (opcount_base_key), so the runs of one job build it once.
 opcount_base_dir=""
 if [ -n "$OPPROF_BASE" ]; then
@@ -967,7 +983,7 @@ fi
 
 # opcount_base_key <standard library>: what arm B is made of besides its commit.
 opcount_base_key() {
-    echo "stdlib $1; turned on ${PICO_CMP_WZ_TURN_ON:-nothing}; $(rustc -V 2>/dev/null); $(cc --version 2>/dev/null | sed -n 1p); zenoh-pico $(git rev-parse HEAD:vendor/zenoh-pico 2>/dev/null)"
+    echo "headers zext; stdlib $1; turned on ${PICO_CMP_WZ_TURN_ON:-nothing}; package ${package_said:-none}${package_said:+ for ${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}}; $(rustc -V 2>/dev/null); $(cc --version 2>/dev/null | sed -n 1p); zenoh-pico $(git rev-parse HEAD:vendor/zenoh-pico 2>/dev/null)"
 }
 
 # build_base_arm: arm B in $opcount_base_dir, and the pair's programs against it.
@@ -991,7 +1007,7 @@ build_base_arm() {
 # <dir>/build.txt, the checkout it was built in gone when this ends. The body is a subshell in braces, so that the trap is its own.
 opcount_base_build() {
     (
-        dir="$1"
+        dir="$1" headers=""
         work="$(mktemp -d "${TMPDIR:-/tmp}/opcount-base.XXXXXX")" \
             || { echo "pico-compare: NOT-MEASURED, no directory for the checkout of $OPPROF_BASE"; exit 2; }
         trap 'base_checkout_remove "$root" "$work/tree"; rm -rf -- "$work"' EXIT
@@ -1000,18 +1016,35 @@ opcount_base_build() {
         cd "$work/tree" || exit 2
         # Its products stay in it, not in this tree's mirror under an artifact root.
         unset WZ_ARTIFACT_ROOT
-        python3 -I scripts/host-bench/perf_matrix.py preset-arm --out "$dir" --original zenoh-pico --stdlib "$2" \
-            ${PICO_CMP_WZ_TURN_ON:+--turn-on "$PICO_CMP_WZ_TURN_ON"} >"$dir/build.txt" \
-            || { cat "$dir/build.txt"; grep -m 5 -A 12 -E '^error' "$dir/build-wz.log"
-                 echo "pico-compare: NOT-MEASURED, the library of $OPPROF_BASE did not build (see $dir/build-wz.log)"; exit 2; }
-        mv "$dir/lib-W" "$dir/lib-B" || exit 2
         if ! diff -rq vendor/zenoh-pico/include "$root/vendor/zenoh-pico/include" >/dev/null; then
             mkdir -p "$work/reference"
             resolve_wz_engine
             python3 -I scripts/host-bench/perf_matrix.py reference --out "$work/reference" --engine "$wz_engine" \
                 --stdlib "$2" >"$dir/build-reference.log" 2>&1 \
                 || { echo "pico-compare: NOT-MEASURED, the zenoh-pico headers of $OPPROF_BASE were not had (see $dir/build-reference.log)"; exit 2; }
-            mv "$work/reference/include-P" "$dir/include-B" || exit 2
+            headers="$work/reference/include-P"
+        fi
+        if [ -n "$package_dir" ]; then
+            cp -R "${headers:-$package_dir/include-P}" "$dir/include-P" || exit 2
+            python3 -I scripts/host-bench/perf_matrix.py package-include --out "$dir" "${package_named[@]}" \
+                >"$dir/package-include.log" 2>&1 \
+                || { cat "$dir/package-include.log"
+                     echo "pico-compare: NOT-MEASURED, the headers of the profile $package_profile at $OPPROF_BASE were not had"; exit 2; }
+            python3 scripts/lib/wz_package.py --platform "${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}" \
+                --artifact capi-pico "${package_named[@]}" --first-link "$dir/lib-B" --out "$work/package" \
+                >"$dir/build-package.log" 2>&1 \
+                || { bench_log_errors "$dir/build-package.log"
+                     echo "pico-compare: NOT-MEASURED, the profile $package_profile's package at $OPPROF_BASE did not build (see $dir/build-package.log)"; exit 2; }
+            mv "$dir/include-X" "$dir/include-B" || exit 2
+            cp -R crates/wz-capi-port/include "$dir/include-zext" || exit 2
+            package_arm_said >"$dir/build.txt"
+        else
+            python3 -I scripts/host-bench/perf_matrix.py preset-arm --out "$dir" --original zenoh-pico --stdlib "$2" \
+                ${PICO_CMP_WZ_TURN_ON:+--turn-on "$PICO_CMP_WZ_TURN_ON"} >"$dir/build.txt" \
+                || { cat "$dir/build.txt"; grep -m 5 -A 12 -E '^error' "$dir/build-wz.log"
+                     echo "pico-compare: NOT-MEASURED, the library of $OPPROF_BASE did not build (see $dir/build-wz.log)"; exit 2; }
+            mv "$dir/lib-W" "$dir/lib-B" || exit 2
+            [ -z "$headers" ] || mv "$headers" "$dir/include-B" || exit 2
         fi
     )
 }
@@ -1613,14 +1646,26 @@ tids() {
 # udp/224.0.0.224:<port>#iface=lo as the multicast cells of the performance matrix do (perf_matrix.py
 # endpoint_args), so the counts are of the group's send and receive paths (docs/size/win-budget/ir-multicast.md).
 # The window and the idle run are the same on either.
+#
+# THE PROGRAM'S TRANSPORT (PICO_CMP_TRANSPORT=program). A wz session may run over links the program supplies
+# (zext_transport_*), and what a put pays there is not what it pays on a socket of the library's: the bytes go to a
+# call of the program's. The two sides name tcp/ locators and each gives its session the bench programs' own transport
+# (scripts/host-bench/program_transport.h, an AF_UNIX stream), whose instructions are in the count of both arms alike.
+# zenoh-pico has no such transport, so the pair is wz's two libraries: opcount-pair, with a package's profile that
+# has app-transport.
 bench_transport="${PICO_CMP_TRANSPORT:-tcp}"
 
 # bench_transport_ok: whether PICO_CMP_TRANSPORT names a transport these modes run; says why not, and fails.
 bench_transport_ok() {
     case "$bench_transport" in
         tcp | multicast) return 0 ;;
+        program)
+            opcount_over_zext && return 0
+            echo "pico-compare: NOT-MEASURED, PICO_CMP_TRANSPORT=program is wz's own (zext_transport_*): opcount-pair with a package's profile runs it, and nothing else does"
+            return 1
+            ;;
     esac
-    echo "pico-compare: NOT-MEASURED, PICO_CMP_TRANSPORT=$bench_transport is not tcp or multicast"
+    echo "pico-compare: NOT-MEASURED, PICO_CMP_TRANSPORT=$bench_transport is not tcp, multicast or program"
     return 1
 }
 
@@ -1635,6 +1680,10 @@ bench_ends() {
     else
         LISTEN_END=(-l "tcp/127.0.0.1:$1")
         SEND_END=(-e "tcp/127.0.0.1:$1")
+        if [ "$bench_transport" = program ]; then
+            LISTEN_END+=(-T "wz-bench-$$-$1")
+            SEND_END+=(-T "wz-bench-$$-$1")
+        fi
     fi
 }
 
@@ -2773,6 +2822,15 @@ OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,declare-recv,open,none
 # of an advanced publisher with its cache on (adv-put), which a wz arm has where PICO_CMP_WZ_TURN_ON=advanced is set.
 OPPROF_NAMED_OPS=put-batched,adv-put
 
+# The operations opprofile measures over the program's transport (THE PROGRAM'S TRANSPORT): what a program that
+# steps its session pays for one it sends, the put alone and with the turn after it apart, and the loop both nets are
+# taken from.
+OPPROF_PROGRAM_OPS=put,put-step,step,none
+
+# The turns of a session with nothing to read (op_probe.c, THE STEP), over tcp where [ops] names them and the programs
+# are built over zext.h (opcount_over_zext).
+OPPROF_STEP_OPS=put-step,step
+
 # The operations opprofile measures over multicast (PICO_CMP_TRANSPORT; A GROUP'S RECORDS): the put the multicast
 # cells of the performance matrix carry, the records other than a Push a member is sent (a query, a declaration), and
 # the paced loop the put's net is taken from; [ops] unset there means these.
@@ -2780,21 +2838,27 @@ OPPROF_GROUP_OPS=put,get,declare-recv,none
 
 # opprofile_ops: the operations measured over the transport of the run.
 opprofile_ops() {
-    if [ "$bench_transport" = multicast ]; then
-        echo "$OPPROF_GROUP_OPS"
-    else
-        echo "$OPPROF_OPS"
-    fi
+    case "$bench_transport" in
+        multicast) echo "$OPPROF_GROUP_OPS" ;;
+        program) echo "$OPPROF_PROGRAM_OPS" ;;
+        *) echo "$OPPROF_OPS" ;;
+    esac
 }
 
 # opprofile_measured: every operation [ops] may name over the transport of the run: those, and over TCP the ones
 # measured only where named.
 opprofile_measured() {
-    if [ "$bench_transport" = multicast ]; then
-        opprofile_ops
-    else
-        echo "$(opprofile_ops),$OPPROF_NAMED_OPS"
-    fi
+    case "$bench_transport" in
+        multicast) opprofile_ops ;;
+        program) echo "$(opprofile_ops),put-batched" ;;
+        *)
+            if opcount_over_zext; then
+                echo "$(opprofile_ops),$OPPROF_NAMED_OPS,$OPPROF_STEP_OPS"
+            else
+                echo "$(opprofile_ops),$OPPROF_NAMED_OPS"
+            fi
+            ;;
+    esac
 }
 
 # opprofile_takes <op>: whether <op> is one of them.
@@ -2815,7 +2879,7 @@ opprofile_queryable_alone() {
 # opprofile_relayed <op>: whether get_relay lies between <op>'s two processes: over tcp, for the two whose line would
 # otherwise hold how the host split what the peer sends (THE GET'S LINK IS A RELAY, THE READER AT REST).
 opprofile_relayed() {
-    [ "$bench_transport" != multicast ] && { [ "$1" = get ] || [ "$1" = declare-recv ]; }
+    [ "$bench_transport" = tcp ] && { [ "$1" = get ] || [ "$1" = declare-recv ]; }
 }
 
 # opprofile_get_link: what lies between a get's querier and its queryable, as record.txt says it.
@@ -5136,6 +5200,33 @@ selftest_group_ops() {
             echo "$(opprofile_seconds open)/$(opprofile_seconds put)")" 240/40
     if opprofile_takes ping; then held=taken; else held=refused; fi
     selftest_check "opprofile_takes: an operation op_probe has not is refused" "$held" refused
+    if (OPPROF_BASE="" package_profile=""; opprofile_takes step); then held=taken; else held=refused; fi
+    selftest_check "opprofile_takes: a step is refused where the programs are not built over zext.h" "$held" refused
+    if (OPPROF_BASE=c package_profile=p; opprofile_takes step); then held=taken; else held=refused; fi
+    selftest_check "opprofile_takes: over tcp a pair of a package measures a step" "$held" taken
+    held="$(OPPROF_BASE=c package_profile=p PICO_CMP_TRANSPORT=tcp
+        opcount_over_zext && echo "${zext_defines[*]}"
+        PICO_CMP_TRANSPORT=program
+        opcount_over_zext && echo "${zext_defines[*]}")"
+    selftest_check "opcount_over_zext: only a run over the program's transport builds it in" "$held" \
+        "$(printf '%s\n' -DBENCH_ZEXT "-DBENCH_ZEXT -DBENCH_PROGRAM_TRANSPORT")"
+    bench_transport=program
+    for op in put put-step step none put-batched; do
+        if opprofile_takes "$op"; then held=taken; else held=refused; fi
+        selftest_check "opprofile_takes: over the program's transport $op is measured" "$held" taken
+    done
+    for op in get open declare-recv adv-put; do
+        if opprofile_takes "$op"; then held=taken; else held=refused; fi
+        selftest_check "opprofile_takes: over the program's transport $op is refused" "$held" refused
+    done
+    held="$(bench_ends 7; echo "${LISTEN_END[*]}/${SEND_END[*]}")"
+    selftest_check "bench_ends: over the program's transport both ends name one stream" "$held" \
+        "-l tcp/127.0.0.1:7 -T wz-bench-$$-7/-e tcp/127.0.0.1:7 -T wz-bench-$$-7"
+    if (OPPROF_BASE="" package_profile=p; bench_transport_ok >/dev/null); then held=run; else held=refused; fi
+    selftest_check "bench_transport_ok: the program's transport is refused outside a pair" "$held" refused
+    if (OPPROF_BASE=c package_profile=p; bench_transport_ok >/dev/null); then held=run; else held=refused; fi
+    selftest_check "bench_transport_ok: the program's transport is a package pair's" "$held" run
+    bench_transport=tcp
     if opprofile_queryable_alone get; then held=alone; else held=both; fi
     selftest_check "opprofile_queryable_alone: over tcp a get's two roles are counted" "$held" both
     held="$(unset PICO_CMP_OPPROF_READ_P PICO_CMP_OPPROF_THREAD_TURN_P
