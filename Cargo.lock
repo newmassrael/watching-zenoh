@@ -2811,8 +2811,8 @@ dependencies = [
  "proc-macro2",
  "prost",
  "sce-codegen-build",
- "sce-gen-core",
  "sce-gen-diagram",
+ "sce-gen-emit",
  "sce-gen-formal",
  "sce-gen-ttcn3",
  "sce-view-reference",
@@ -2851,12 +2851,12 @@ name = "sce-gen-core"
 version = "0.1.0"
 dependencies = [
  "minijinja",
- "minijinja-contrib",
  "proc-macro2",
  "quote",
  "regex",
  "roxmltree",
  "sce-decimal",
+ "sce-gen-toolchain",
  "sce-json-text",
  "sce-rust-regexp",
  "sce-tensor-graph-reference",
@@ -2867,16 +2867,32 @@ dependencies = [
  "sha2",
  "syn 2.0.117",
  "thiserror",
- "yaml-rust2",
 ]
 
 [[package]]
 name = "sce-gen-diagram"
 version = "0.1.0"
 dependencies = [
+ "sce-gen-emit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sce-gen-emit"
+version = "0.1.0"
+dependencies = [
+ "minijinja",
+ "minijinja-contrib",
+ "regex",
+ "roxmltree",
  "sce-gen-core",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "thiserror",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -2890,7 +2906,7 @@ dependencies = [
  "quote",
  "regex",
  "rustix",
- "sce-gen-core",
+ "sce-gen-emit",
  "sce-rust-crypto",
  "sce-rust-regexp",
  "sce-rust-runtime",
@@ -2906,12 +2922,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-gen-toolchain"
+version = "0.1.0"
+
+[[package]]
 name = "sce-gen-ttcn3"
 version = "0.1.0"
 dependencies = [
  "minijinja",
- "sce-gen-core",
+ "sce-gen-emit",
  "sce-rust-runtime",
+ "sce-ttcn3-names",
  "serde",
  "serde_json",
 ]
@@ -2979,6 +3000,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
  "heapless",
+ "libc",
  "log",
  "portable-atomic",
  "sce-contract-observer",
@@ -3001,6 +3023,10 @@ dependencies = [
 
 [[package]]
 name = "sce-tensor-graph-reference"
+version = "0.1.0"
+
+[[package]]
+name = "sce-ttcn3-names"
 version = "0.1.0"
 
 [[package]]
