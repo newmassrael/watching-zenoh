@@ -27558,6 +27558,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if unsettled {
                 let settled = in_its_own_frame(|| -> Option<Result<usize, Declined>> {
                     let mut unsettled = true;
+                    // The links that had no room for the request and are asked it no more, counted once it is
+                    // known whether anyone took it.
+                    #[cfg(all(wz_counts_refused, wz_request_waits))]
+                    let full = notes.full();
+                    #[cfg(all(wz_counts_refused, wz_request_waits, wz_asks_again))]
+                    let mut full = full;
                     // Each group in a round of its own, its row's send place taken first and then the session, as
                     // every send on the row takes them. A get addressed to one node falls back to the groups that
                     // hold it only where no link took it: a link that reaches the node is its one leg.
@@ -27683,16 +27689,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(wz_asks_again)]
                         if !(back.is_empty() && routed.is_empty()) && send.stands_for_room() {
                             let mut left = back;
-                            left.owe_links(routed.words());
+                            left.insert_all(routed.words());
                             let left = left.less(&notes.passed());
-                            waited = unasked::leave_unasked(core, get, &left, &routed);
+                            let roomless = left.less(&left.less(&notes.full()));
+                            waited = unasked::leave_unasked(core, get, &roomless, &routed);
                             if !waited.is_empty() {
                                 self.unasked.store(true, Ordering::Release);
                                 issued = issued.saturating_add(1);
                                 back = back.less(&waited);
+                                #[cfg(all(wz_counts_refused, wz_request_waits))]
+                                {
+                                    full = full.less(&waited);
+                                }
                             }
                             // The router's own leg, given back where none took the request, is no link's.
-                            let untold = left.less(&waited).next_owed(0);
+                            let untold = left.less(&waited).next_from(0);
                             if untold.is_some_and(|at| at < registry::LEG_PLACES) {
                                 send.cut_by(GetFate::Unasked);
                             }
@@ -27704,7 +27715,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(any(wz_one_lock, wz_send_lock))]
                         {
                             let mut from = 0;
-                            while let Some(at) = back.next_owed(from) {
+                            while let Some(at) = back.next_from(from) {
                                 from = at.saturating_add(1);
                                 if send.excludes(at) {
                                     core.exclude_refused_now(at);
@@ -27865,7 +27876,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     // Nothing was queued: the leg goes back with the hold's others, and with it
                                     // its members' count on the get's row. One that waits for the group's room
                                     // is owed anew as it is asked again.
-                                    let _ = back.owe(at, wz_session_core::get_legs::LegOwes::Final);
+                                    let _ = back.insert(at);
                                 }
                             }
                             #[cfg(all(wz_send_waits, not(wz_one_link)))]
@@ -27900,7 +27911,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if answers_later {
                             unsettled = true;
                         } else if !unsettled {
-                            back.owe_links(later.words());
+                            back.insert_all(later.words());
                         }
                         #[cfg(not(feature = "group"))]
                         {
@@ -27918,10 +27929,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let holds = holds || send.holds.get();
                         #[cfg(any(feature = "group", wz_issue_waits))]
                         if holds && !unsettled {
-                            let _ = back.owe(
-                                registry::ISSUE_PLACE,
-                                wz_session_core::get_legs::LegOwes::Final,
-                            );
+                            let _ = back.insert(registry::ISSUE_PLACE);
                         }
                         let refused = refuses(&get_outcome(issued, unsent));
                         // A get no link took asks none of the session's own queryables, as zenoh-pico asks
@@ -27930,10 +27938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // refuses the get, with the plane's row of their Final.
                         #[cfg(feature = "local-queryable")]
                         if refused && !unsettled && own.take().is_some() {
-                            let _ = back.owe(
-                                registry::LOCAL_PLACE,
-                                wz_session_core::get_legs::LegOwes::Final,
-                            );
+                            let _ = back.insert(registry::LOCAL_PLACE);
                         }
                         // Cut short of a peer that was not asked, read once every one was tried: the node of a
                         // get that fell back to a group was asked there, whatever its link made of the request.
@@ -27941,6 +27946,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "group")]
                         let cut = cut.filter(|_| issued == 0 || reach.fallback_node().is_none());
                         let stands = self.settle_issue(core, begun, &back, cut, ended, refused);
+                        #[cfg(all(wz_counts_refused, wz_request_waits))]
+                        if !(stands && unsettled) && !full.is_empty() {
+                            let drops = query.is_some_and(|query| self.drops_request(query));
+                            self.count_full_legs(core, &full, drops || !(stands && refused));
+                        }
                         // The wait is over and the get stands: told from here by the sweep, at once where its
                         // deadline passed meanwhile.
                         #[cfg(wz_request_waits)]
@@ -27992,17 +28002,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             )))]
                             let back = given_back;
                             #[cfg(all(feature = "liveliness-get", feature = "group"))]
-                            back.owe_links(later.words());
+                            back.insert_all(later.words());
                             #[cfg(any(feature = "group", wz_issue_waits))]
-                            let _ = back.owe(
-                                registry::ISSUE_PLACE,
-                                wz_session_core::get_legs::LegOwes::Final,
-                            );
+                            let _ = back.insert(registry::ISSUE_PLACE);
                             #[cfg(feature = "local-queryable")]
-                            let _ = back.owe(
-                                registry::LOCAL_PLACE,
-                                wz_session_core::get_legs::LegOwes::Final,
-                            );
+                            let _ = back.insert(registry::LOCAL_PLACE);
                             let cut = send.cut.get().or(Some(GetFate::Lost));
                             let refused = refuses(&answer);
                             if !self.settle_issue(&mut guard.0, begun, &back, cut, ended, refused) {

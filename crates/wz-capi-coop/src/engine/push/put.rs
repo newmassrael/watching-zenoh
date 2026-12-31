@@ -4310,8 +4310,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => offer(reached),
                 Some(passed) => {
                     let by = |at| Leg::Taken(leg).passed_by(at);
-                    let (first, late) = self.send_handing_over(reached, passed, by, offer);
-                    late.map_or(first, |late| first.and(late))
+                    self.judged_at_its_end(&wait, || {
+                        let (first, late) = self.send_handing_over(reached, passed, by, offer);
+                        late.map_or(first, |late| first.and(late))
+                    })
                 }
             };
             #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
