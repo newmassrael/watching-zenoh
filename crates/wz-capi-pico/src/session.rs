@@ -8437,13 +8437,13 @@ pub(crate) mod open_ahead_tests {
 }
 
 /// The first step of the open: the config `placed` read, every refusal of it answered before
-/// anything is acted on, then what the session is made of stated ([`state_open`]), and then the
-/// session assembled of it ([`assemble_stated`]). The
+/// anything is acted on, then the engine's input made ([`state_input`]) and what else the session is
+/// made of stated ([`state_open`]), and then the session assembled of it ([`assemble_stated`]). The
 /// config is read once, by the reading `z_open` shares with the door that describes the open
 /// ([`read_open`]). The limits are written at `places`, where the session keeps them or in its
 /// caller's frame, and what the reading, the statement and the engine's prepare ([`prepare_stated`])
 /// answer in the room beside them ([`OpenRoom`]). So this frame holds little more than their
-/// addresses, and each of the four has returned before the next is made: the step is as deep as the
+/// addresses, and each of the five has returned before the next is made: the step is as deep as the
 /// deepest of them, not as all. What
 /// the steps after it read of the open is the [`AssembledOpen`] it answers, the session's engine made
 /// after it has returned.
@@ -8519,24 +8519,35 @@ unsafe fn place_in<'a>(
     // of which promises a value. Nothing reaches it but through these three until the engine is
     // prepared of them (`prepare_stated`).
     let engine = unsafe { (*engine_at.as_ptr()).assume_init_mut() };
+    let under = OpenUnder {
+        judged: &judged,
+        // The policies and the limits the session runs under, read where the build or the reading
+        // holds them.
+        snapshots: OpenSnapshots::resolved(judged.reading.policy.get(), limits),
+        // Whether the application drives the session, its opening thread its drive thread.
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        app_driven: judged.drive == crate::drive_mode::Drive::Application,
+    };
+    let input = state_input(
+        InputAsk { purpose, under },
+        &mut beside,
+        #[cfg(feature = "session-groups")]
+        &mut listed,
+        #[cfg(feature = "config-e2e")]
+        &mut e2e,
+        (ValuePlace::new(config), ahead),
+        ValuePlace::new(place_within(&mut engine.input)),
+    )?;
     let (making, mut stated) = state_open(
         options,
         OpenStatement {
-            judged: &judged,
+            under,
             purpose,
             #[cfg(feature = "open-declared")]
             start_later,
-            limits,
-            config,
-            input: &mut engine.input,
+            input,
             parts: &mut engine.parts,
-            beside: &mut beside,
-            #[cfg(feature = "session-groups")]
-            listed: &mut listed,
-            ahead,
         },
-        #[cfg(feature = "config-e2e")]
-        &mut e2e,
         (
             ValuePlace::new(place_within(&mut engine.making)),
             ValuePlace::new(place_within(&mut room.stated)),
@@ -8600,22 +8611,14 @@ unsafe fn build_assembled(prepared: ValueWritten<'_, PreparedSession>, handle: &
 
 /// What the statement of an open ([`state_open`]) is made from, each value where the open keeps it,
 /// and the places of the values the statement makes.
-struct OpenStatement<'a, 't, 'cfg> {
-    judged: &'t JudgedOpen<'t, 'cfg>,
+struct OpenStatement<'a, 't: 'a, 'cfg> {
+    under: OpenUnder<'t, 'cfg>,
     purpose: crate::open_purpose::OpenPurpose,
     #[cfg(feature = "open-declared")]
     start_later: bool,
-    /// The limits the session runs under.
-    limits: &'t mut SessionLimits,
-    /// The place of the engine's config.
-    config: &'a mut core::mem::MaybeUninit<wz_capi_coop::CoopConfig>,
-    input: &'a mut core::mem::MaybeUninit<wz_capi_coop::open_source::OpenInput<'static>>,
+    /// The engine's input ([`state_input`]).
+    input: ValueWritten<'a, wz_capi_coop::open_source::OpenInput<'a>>,
     parts: &'a mut core::mem::MaybeUninit<LinkParts<'static>>,
-    /// The groups the engine's input names, held for as long as it does.
-    beside: &'a mut OpenBeside<'t>,
-    #[cfg(feature = "session-groups")]
-    listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
-    ahead: Option<wz_capi_coop::open_ahead::AheadRef<'a>>,
 }
 
 /// What a session's engine is prepared of ([`prepare_stated`]): its input and its links' parts,
@@ -8648,22 +8651,19 @@ struct OpenStated<'t, 'cfg> {
     _region_claim: Option<crate::session_region::RegionClaim>,
 }
 
-/// What the session of the open judged is made of, written at `places`: a scout for a
-/// locator where its config names none, the engine's input, its endpoints' texts read where the
-/// config holds them, the parts of its links, and the table of its `zext/e2e` in `e2e`. Every
-/// refusal but the engine's own is answered here. Never inlined: its frame has returned before the
-/// engine is prepared, whose own is the open's deepest ([`prepare_stated`]).
+/// What the session of the open judged is made of beside its engine's input, written at `places`:
+/// the parts of its links and its memory among it. Every refusal but the input's and the engine's own
+/// is answered here. Never inlined: its frame has returned before the
+/// engine is prepared, whose own is the open's deepest ([`prepare_stated`]), and lies under no
+/// reading of the input's texts.
 ///
 /// # Safety
-/// As [`z_open`]'s for `options`; the config `from.judged` was made of is live and unchanged for
+/// As [`z_open`]'s for `options`; the config `from.under` was judged of is live and unchanged for
 /// as long as what is written.
 #[inline(never)]
 unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
     options: *const z_open_options_t,
     from: OpenStatement<'a, 't, 'cfg>,
-    #[cfg(feature = "config-e2e")] e2e: &mut Option<
-        wz_session_core::kept::Shared<crate::config_e2e::SessionE2e>,
-    >,
     places: (
         ValuePlace<'a, EngineMaking<'a, 't>>,
         ValuePlace<'a, OpenStated<'t, 'cfg>>,
@@ -8677,19 +8677,19 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
 > {
     let (making_at, stated_at) = places;
     let OpenStatement {
-        judged,
+        under,
         purpose,
         #[cfg(feature = "open-declared")]
         start_later,
-        limits: stated_limits,
-        config: config_at,
-        input: input_at,
+        input,
         parts: parts_at,
-        beside,
-        #[cfg(feature = "session-groups")]
-        listed,
-        ahead,
     } = from;
+    let OpenUnder {
+        judged,
+        snapshots,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        app_driven,
+    } = under;
     let reading = judged.reading;
     // pico reads the options only when they are given and otherwise takes
     // `z_open_options_default`, whose read task starts.
@@ -8697,10 +8697,8 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
     let start_read_task = options.is_null() || (*options).auto_start_read_task;
     // A session the application drives starts no read task, whatever the options say: the
     // default options, which start it, are the ones a NULL hands the open.
-    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-    let drive = judged.drive;
     #[cfg(feature = "multi-thread")]
-    let start_read_task = start_read_task && drive == crate::drive_mode::Drive::Library;
+    let start_read_task = start_read_task && judged.drive == crate::drive_mode::Drive::Library;
     // Read only for the admin-space flag, which a build may not have.
     #[cfg(not(feature = "multi-thread"))]
     let _ = options;
@@ -8713,32 +8711,10 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
         #[cfg(feature = "key-wire-forms")]
         reading.take_key_ids(),
     );
-    // The policies and the limits the session runs under, read where the build or the reading
-    // holds them.
-    let snapshots = OpenSnapshots::resolved(reading.policy.get(), stated_limits);
     let (policy, limits) = (snapshots.policy(), snapshots.limits());
     // Read before the engine is assembled, whose own the limits are from then on.
     #[cfg(wz_limits_told)]
     let limits_told = crate::session_ext::LimitsTold::of(limits);
-    // Whether the application drives the session, its opening thread its drive thread.
-    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-    let app_driven = drive == crate::drive_mode::Drive::Application;
-    let under = OpenUnder {
-        judged,
-        snapshots,
-        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-        app_driven,
-    };
-    let input = state_input(
-        InputAsk { purpose, under },
-        beside,
-        #[cfg(feature = "session-groups")]
-        listed,
-        #[cfg(feature = "config-e2e")]
-        e2e,
-        (ValuePlace::new(config_at), ahead),
-        ValuePlace::new(place_within(input_at)),
-    )?;
     // The links of a session the application drives are opened as the opening thread's, its drive
     // thread, over whichever transport the program hands it: the transport may carry the links of
     // other sessions, each called for where its own session is driven. A plan calls the transport
