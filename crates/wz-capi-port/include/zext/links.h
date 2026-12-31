@@ -850,6 +850,13 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * that stood there, which a program that acts on the loss listens to. The
  * tokens of a unicast link go as it ends whatever the policy says.
  *
+ * A liveliness token of a group's node whose end was lost on the way is told gone
+ * once the node ends an answer without it, or with the node. A liveliness
+ * subscriber declared with history before the node's next message or JOIN,
+ * which shows the loss, is told that token as one that stands. A node that never
+ * named a token in an answer, as one made to a fixed list of ids may not, is not
+ * known to leave one out: such a token of it is told gone with the node alone.
+ *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
  * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast
