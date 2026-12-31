@@ -2687,8 +2687,9 @@ impl<P: Storage> RemoteTokens<P> {
                 .row
                 .is_some_and(|row| row.keyexpr.as_ref() != resolved)
             {
+                // A `0` counts nothing: of two keys said by it the one a build holds by it stands.
                 #[cfg(feature = "session-multicast")]
-                if crate::wire_id::entity_sender(id) != 0 {
+                if crate::wire_id::entity_sender(id) != 0 && !super::remote::names_none(id) {
                     return DeclareCame::ID_HELD;
                 }
                 tell_other_key();

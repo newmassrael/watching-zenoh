@@ -7460,8 +7460,9 @@ mod alive {
 
     /// A token a member declares by its key alone, under the id `0`, is that member's as one it numbers
     /// is: another member's on the same key is another, each goes with its own member, and one said
-    /// again at another address of its node is the same token, which its node takes back there. The
-    /// CONTROL is both told alive. Turned red by a token held under no member
+    /// again at another address of its node is the same token, which its node takes back there. A build
+    /// without `sourced-tokens` holds one token by a `0`, as zenoh-pico does, and the first said by it
+    /// stands: another key by it is told of nothing and ends nothing. The CONTROL is each told alive. Turned red by a token held under no member
     /// (`MappingSpaces::sourced`), which stays as its member goes, or by one that stays at the address
     /// it was said at (`registry::name_entity`). Run under each seed of `SEEDS`.
     #[test]
@@ -7479,27 +7480,51 @@ mod alive {
             turns.for_ms(50);
             opens_anew(&network, MOVES, 0, &[(0, SHARED), (0, OF_TWO)]);
             turns.for_ms(50);
-            let both = [(Put, SHARED.to_owned()), (Put, OF_TWO.to_owned())];
-            assert_eq!(taken(&heard), both, "CONTROL");
+            let held = |keys: [&str; 2]| {
+                let held = if cfg!(feature = "sourced-tokens") {
+                    2
+                } else {
+                    1
+                };
+                keys[..held]
+                    .iter()
+                    .map(|key| (Put, key.to_string()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(taken(&heard), held([SHARED, OF_TWO]), "CONTROL");
             opens_anew(&network, LEAVES, 0, &[(0, SHARED), (0, OF_THREE)]);
             turns.for_ms(50);
-            let others = [(Put, SHARED.to_owned()), (Put, OF_THREE.to_owned())];
-            assert_eq!(taken(&heard), others, "the other's too");
+            assert_eq!(taken(&heard), held([SHARED, OF_THREE]), "the other's too");
             opens_anew(&network, MOVES, 1, &[(0, SHARED), (0, OF_TWO)]);
             turns.for_ms(50);
             assert_eq!(taken(&heard), [], "one node's, at whichever address");
             let from = moved_to(MOVES, 1);
-            let back = fx::declare(fx::undecl_token_naming(0, 0, OF_TWO));
+            let (taken_back, ends) = if cfg!(feature = "sourced-tokens") {
+                (
+                    OF_TWO,
+                    [(LEAVES, 0, Some(OF_THREE)), (MOVES, 1, Some(SHARED))],
+                )
+            } else {
+                (SHARED, [(LEAVES, 0, Some(SHARED)), (MOVES, 1, None)])
+            };
+            let back = fx::declare(fx::undecl_token_naming(0, 0, taken_back));
             let back = encode_frame_with_declare(2, fx::stamped(back), true);
             hand_in_from(&network, 1, &from, &back);
             turns.for_ms(50);
-            assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "taken back");
+            assert_eq!(
+                taken(&heard),
+                [(Delete, taken_back.to_owned())],
+                "taken back"
+            );
             let mut close = [0u8; 8];
             let len = encode_multicast_close_into_slice(&mut close).expect("a close");
-            for (member, nth, own) in [(LEAVES, 0, OF_THREE), (MOVES, 1, SHARED)] {
+            for (member, nth, own) in ends {
                 hand_in_from(&network, 1, &moved_to(member, nth), &close[..len]);
                 turns.for_ms(50);
-                let gone = [(Delete, own.to_owned())];
+                let gone: Vec<_> = own
+                    .map(|key| (Delete, key.to_owned()))
+                    .into_iter()
+                    .collect();
                 assert_eq!(taken(&heard), gone, "with member {member}");
             }
             SessionDrive::close(&*session);
