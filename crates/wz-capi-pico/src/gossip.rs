@@ -183,7 +183,7 @@ mod table {
 
         /// A row for each key and role stated, each a number for each of its fields.
         #[cfg(feature = "open-table-tool")]
-        pub(crate) fn each_row(&self, mut write: impl FnMut([u32; 6])) {
+        pub(crate) fn each_row(&self, write: &mut dyn FnMut([u32; 6])) {
             // Destructured whole, so a key added is refused here until a table holds it.
             let Self {
                 enabled,

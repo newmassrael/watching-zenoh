@@ -425,9 +425,8 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_put(
             // payload is moved into the put on every path.
             let put = unsafe {
                 put_answering(publisher, &mut moved, &mut opts, |why, unsent| {
-                    let in_part = matches!(why, wz_capi_port::FanoutError::TookInPart);
                     let code = publish_refusal(why, unsent);
-                    if !in_part {
+                    if !why.is_in_part() {
                         return code;
                     }
                     if missed.get() == Z_OK {

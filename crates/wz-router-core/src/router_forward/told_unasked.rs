@@ -19,7 +19,10 @@ use crate::future_interest::FutureInterestStore;
 /// [`INITIAL_INTEREST_ID`]. The face's row says that it is held so, and no store keeps it.
 pub(super) fn everything() -> FaceAsk {
     FaceAsk {
-        kinds: InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS,
+        kinds: InterestKinds::KEYEXPRS
+            | InterestKinds::SUBSCRIBERS
+            | InterestKinds::QUERYABLES
+            | InterestKinds::TOKENS,
         aggregate: false,
         target: None,
     }

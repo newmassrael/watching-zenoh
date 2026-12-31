@@ -19346,9 +19346,11 @@ layer_c1bp_plugin_dynamic_loading() {
     }
     _runci_legs_open C1bp || return 1
     _runci_leg build-plugin-example -- _runci_fixture wz-plugin-example
-    # The ABI contract's own gate: the compatibility check is a pure function, so
-    # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
-    # ABI needs a second plugin built against a different contract.
+    # What every loaded library shares: the entry's gate, a table read by its size, the values that
+    # cross. The gate is a pure function, so it is told each refusal here, which a library built
+    # against another contract would be needed for.
+    _runci_leg test-library-abi -- _runci_guarded_test "C1bp test-library-abi" cargo test -p wz-library-abi --no-fail-fast --quiet
+    # The plugin's own part of the contract.
     _runci_leg test-plugin-abi -- _runci_guarded_test "C1bp test-plugin-abi" cargo test -p wz-plugin-abi --no-fail-fast --quiet
     # The node's plugins manager: the library loader, its ABI gate, the lifecycle
     # and the admin space's record of each plugin. Drives the REAL `.so` built
@@ -23085,10 +23087,11 @@ PY
     # the test makes in a network of its own. With `connectivity`, whose links say which address
     # each member is known by, and `config-policy` and `listen-in-background`, by which a session
     # opens before its group has a device, and `group-interface-auto`, by which one is left to the
-    # host. Serial, for the devices' names.
+    # host, and `log-sink`, by which a host that gives no notices is seen to be said so once.
+    # Serial, for the devices' names.
     wz_test_args wz-capi-pico group_device_returns
     _runci_leg a-pico-c-abi-session-follows-its-group-s-device -- _runci_guarded_test "M a pico C ABI session follows its group's device" \
-        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,listen-in-background "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connectivity,config-policy,group-interface-auto,link-settings,listen-in-background,log-sink "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     # A scout by a device the host has not, has down, or gives no descriptor to ask by: a link that
     # did not open, its cause in the thread's record (`call-cause`), and not a wrong locator; and one
@@ -28578,15 +28581,12 @@ layer_c1bv_dynamic_volume_loading() {
     # the two ABIs having distinct entry symbols.
     _runci_leg example-volume -- _runci_fixture wz-volume-example
     _runci_leg example-plugin -- _runci_fixture wz-plugin-example
-    # The ABI contract's own gate: the compatibility check is a pure function, so
-    # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
-    # ABI needs a volume built against a different contract. It checks TWO layout
-    # fingerprints (vtable AND StoredEntry), unlike the plugin ABI, because this
-    # one passes a struct BY POINTER.
+    # The volume's part of the contract; what every loaded library shares is judged in C1bp.
     _runci_leg volume-abi-tests -- _runci_guarded_test "C1bv volume-abi-tests" cargo test -p wz-volume-abi --no-fail-fast --quiet
-    # The host: dlopen, the gate, the mirror rebuild, put/delete/entries across the
-    # boundary, and the out-of-band counters that establish the host really called
-    # THROUGH the vtable. Drives the REAL `.so` built above.
+    # The host's side of any loaded library: opened, judged, begun, ended once.
+    _runci_leg library-host -- _runci_guarded_test "C1bv library-host" cargo test -p wz-library-host --no-fail-fast --quiet
+    # The volume a library runs: its stores, the mirror, what it holds across a restart. Drives the
+    # REAL `.so` built above.
     _runci_leg host --after example-volume,example-plugin -- _runci_guarded_test "C1bv host" \
         cargo test -p wz-storage-volumes \
         --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume::
@@ -28599,7 +28599,7 @@ layer_c1bv_dynamic_volume_loading() {
         --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings
     _runci_leg runtime-tokio-clippy -- _c1bv_cargo clippy -p wz-runtime-tokio --no-default-features \
         --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings
-    _runci_leg volume-abi-clippy -- _c1bv_cargo clippy -p wz-volume-abi -p wz-volume-example --all-targets \
+    _runci_leg volume-abi-clippy -- _c1bv_cargo clippy -p wz-volume-abi -p wz-volume-example -p wz-library-host --all-targets \
         -- -D warnings
     _runci_legs_close
 }
@@ -28674,19 +28674,19 @@ layer_e13_apfull_storage_plane_pico() {
 # ─── Layer E13c — the storage plane on the cooperative engine against a real zenoh-pico ───
 #
 # Layer E13's legs 1 to 4 on the storage host of the zenoh API over the cooperative engine
-# (`--coop-engine --storage-host`), the storage manager a plugin of its node. The demo is built
-# here with what the legs read and no more, `engine-coop` and the filesystem volume legs 2 and 3
-# discriminate on, over the same shared demo path, and each leg asserts that build first.
+# (`--coop-engine --storage-host`), the storage manager a plugin of its node. The demo is the test
+# fixture of the features the legs name, `engine-coop` and the filesystem volume legs 2 and 3
+# discriminate on, and each leg asserts that build first.
 # Leg 5 (the garbage collection flags) stays E13's: the cooperative host takes a storage's
 # collection from its document and refuses the flags by name.
 layer_e13c_storage_plane_coop_pico() {
     _runci_fixture zenoh-pico || return 1
-    _e13c_cargo() {
-        (cd crates && cargo "$@")
+    # The build of the demo this lane's tests name (`wz_ap_demo_binary_with`).
+    _e13c_demo() {
+        WZ_FIXTURE_FEATURES=engine-coop,storage-backend-filesystem _runci_fixture wz-ap-demo
     }
     _runci_legs_open E13c || return 1
-    _runci_leg demo -- _e13c_cargo build -p wz-ap-demo \
-        --features engine-coop,storage-backend-filesystem --quiet
+    _runci_leg demo -- _e13c_demo
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
         _runci_leg pico-cli -- _pico_fixture_lacks "Layer E13c"
     else

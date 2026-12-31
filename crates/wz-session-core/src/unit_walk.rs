@@ -240,6 +240,37 @@ mod tests {
         assert!(!begins_with_end(&[], None));
     }
 
+    /// A Declare is an end by its body, whatever stands ahead of it: no Interest, one numbered past a
+    /// byte, and extensions of each encoding. One of another body is none, though its number and an
+    /// extension's bytes are an end's, nor is one cut anywhere. Turned red by a look that takes for the
+    /// body what an extension carries, or that steps over one short.
+    #[test]
+    fn a_declare_is_an_end_by_its_body_behind_all_it_says_ahead() {
+        use crate::ext_header::{EXT_ENC_Z64, EXT_ENC_ZBUF, EXT_FLAG_Z};
+        use wz_codecs::wire_const::{D_MID_SUBSCRIBER, FLAG_N_Z};
+        let chain = [
+            EXT_FLAG_Z | EXT_ENC_Z64 | 1,
+            0x9a,
+            D_MID_FINAL,
+            EXT_FLAG_Z | 2,
+            EXT_ENC_ZBUF | 3,
+            2,
+            D_MID_FINAL,
+            D_MID_FINAL,
+        ];
+        let numbered = [N_MID_DECLARE | FLAG_N_DECLARE_I, 0x9a, D_MID_FINAL];
+        let extended = [&[N_MID_DECLARE | FLAG_N_Z][..], &chain].concat();
+        let both = [&[numbered[0] | FLAG_N_Z][..], &numbered[1..], &chain].concat();
+        for head in [&[N_MID_DECLARE][..], &numbered, &extended, &both] {
+            let end = [head, &[D_MID_FINAL]].concat();
+            assert!(begins_with_end(&end, None), "{end:?}");
+            let other = [head, &[D_MID_SUBSCRIBER, D_MID_FINAL, D_MID_FINAL]].concat();
+            assert!(!begins_with_end(&other, None), "{other:?}");
+            assert!(!begins_with_end(head, None), "{head:?} and no body");
+        }
+        assert!(!begins_with_end(&both[..5], None), "cut in its chain");
+    }
+
     /// A batch walked for its ends is read message by message for as long as each begins with one. The
     /// CONTROL is a host handed all. Turned red by a walk that asks its host alone between two messages.
     #[test]

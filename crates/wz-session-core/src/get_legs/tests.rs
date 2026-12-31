@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-use super::{first_bit_from, LegColumn, LegNote, LegNotes, LegOwes, OwedLegs};
+use super::{first_bit_from, LegColumn, LegNote, LegNotes, LegOwes, LegPlaces, OwedLegs};
 
 /// Each group's count is kept by its place: a member's Final takes from its own group's, the bit
 /// clearing at the last, a group's loss ends its own count alone, and a group past the column's
@@ -81,23 +81,41 @@ fn a_place_of_the_last_word_is_owed_and_the_first_past_it_is_refused() {
     );
 }
 
-/// A column less another keeps the places the other does not owe at, across the words, and counts
-/// the places that owe. CONTROL: the two columns share a place of each word. Turned red by a word
-/// left unread, or by a place of the other alone counted or kept.
+/// The set of `places`, each put in it once.
+fn set_of<const WORDS: usize>(places: &[usize]) -> LegPlaces<WORDS> {
+    let mut set = LegPlaces::NONE;
+    for &at in places {
+        assert!(set.insert(at), "a place of its own");
+    }
+    set
+}
+
+/// A set holds the places put in it and no other, one of its last word as one of its first; it
+/// refuses a place it holds and the first place past its words, with nothing changed, and takes the
+/// places of its words alone of a longer set put in it. Turned red by a walk held to the first word,
+/// by a place told put in twice, or by a place past the words taken.
+#[test]
+fn a_set_holds_the_places_put_in_it_and_no_other() {
+    let mut set = set_of::<2>(&[3, 127]);
+    assert!(set.contains(3) && set.contains(127));
+    assert!(!set.contains(4), "CONTROL: a place not put in");
+    assert!(!set.insert(3), "in it already");
+    assert!(!set.insert(128) && !set.contains(128), "past its words");
+    assert_eq!((set.len(), set.words()), (2, &[1 << 3, 1 << 63][..]));
+    set.insert_all(&[1 << 3 | 1 << 9, 0, 1]);
+    assert_eq!(set, set_of(&[3, 9, 127]));
+}
+
+/// A set less another keeps the places the other does not hold, across the words, and counts its
+/// places. CONTROL: the two sets share a place of each word. Turned red by a word left unread, or
+/// by a place of the other alone counted or kept.
 #[test]
 fn a_column_less_another_keeps_the_places_the_other_does_not_owe_at() {
-    let column = |places: &[usize]| {
-        let mut owed = OwedLegs::<2, 1>::NONE;
-        for at in places {
-            assert_eq!(owed.owe(*at, LegOwes::Final), Some(1));
-        }
-        owed
-    };
-    let planned = column(&[0, 3, 64, 70]);
-    let took = column(&[3, 70, 100]);
-    assert_eq!(planned.less(&took), column(&[0, 64]));
-    assert_eq!(planned.places_owing(), 4);
-    assert_eq!(planned.less(&planned).places_owing(), 0);
+    let planned = set_of::<2>(&[0, 3, 64, 70]);
+    let took = set_of(&[3, 70, 100]);
+    assert_eq!(planned.less(&took), set_of(&[0, 64]));
+    assert_eq!(planned.len(), 4);
+    assert_eq!(planned.less(&planned).len(), 0);
     assert!(planned.less(&planned).is_empty());
 }
 
@@ -171,12 +189,9 @@ fn the_first_bit_from_a_place_is_found_across_the_words() {
 /// which leaves the get waiting on a Final no peer sends, or that gives back a leg its link took.
 #[test]
 fn a_gets_notes_fold_once_into_what_it_owes() {
-    let mut planned = OwedLegs::<2, 0>::NONE;
-    for at in [1, 2, 3, 70] {
-        let _ = planned.owe(at, LegOwes::Final);
-    }
+    let planned = set_of(&[1, 2, 3, 70]);
     let notes = LegNotes::<2>::NONE;
-    assert!(!notes.any() && notes.given_back(&planned) == OwedLegs::NONE);
+    assert!(!notes.any() && notes.given_back(&planned) == LegPlaces::NONE);
     assert_eq!(
         notes.taken(&planned),
         planned,
@@ -184,48 +199,91 @@ fn a_gets_notes_fold_once_into_what_it_owes() {
     );
     // 1 had no room at first and then took it; 2 took it and its gate answered; 3 ended under the
     // send; 70 refused it.
-    assert!(!LegNotes::<2>::lost(&[0]).any(), "no place named");
-    let mut notes = LegNotes::<2>::lost(&[1 << 1]);
+    assert!(!LegNotes::<2>::unasked(&[0]).any(), "no place named");
+    let mut notes = LegNotes::<2>::unasked(&[1 << 1]);
     assert!(notes.any());
-    assert!(notes.given_back(&planned).owes(1), "not taken so far");
+    assert!(notes.given_back(&planned).contains(1), "not taken so far");
     notes.took(1);
-    notes.note(LegNote::Gone, 2);
-    notes.note(LegNote::Lost, 3);
-    notes.note(LegNote::Gone, 3);
-    notes.note(LegNote::Lost, 70);
-    notes.note(LegNote::Lost, 200);
+    notes.note(LegNote::Answered, 2);
+    notes.note(LegNote::Ended, 3);
+    notes.note(LegNote::Refused, 70);
+    notes.note(LegNote::Refused, 200);
     assert!(notes.any());
     let taken = notes.taken(&planned);
-    assert!(taken.owes(1) && taken.owes(2) && taken.places_owing() == 2);
+    assert!(taken.contains(1) && taken.contains(2) && taken.len() == 2);
     let back = notes.given_back(&planned);
-    assert!(!back.owes(1), "a leg its link took stays owed");
+    assert!(!back.contains(1), "a leg its link took stays owed");
     assert!(
-        back.owes(2) && back.owes(3) && back.owes(70),
+        back.contains(2) && back.contains(3) && back.contains(70),
         "answered, passed over and refused legs are given back"
     );
     let refused = back.less(&notes.passed());
-    assert_eq!(refused.places_owing(), 1, "only the refusal is the get's");
-    assert!(refused.owes(70));
-    assert!(
-        notes.ended(3) && !notes.ended(2),
-        "a gate's answer is no end of the link"
-    );
-    assert!(
-        !notes.has(LegNote::Lost, 200),
+    assert_eq!(refused.len(), 1, "only the refusal is the get's");
+    assert!(refused.contains(70));
+    assert_eq!(
+        [1, 2, 3, 70, 200].map(|at| notes.noted(at)),
+        [
+            None,
+            Some(LegNote::Answered),
+            Some(LegNote::Ended),
+            Some(LegNote::Refused),
+            None,
+        ],
         "a place past the table is noted nowhere"
     );
 }
 
-/// A column names several places where two of its bits are set, in one word or in two, and not where
+/// A face has the last note alone, whatever its earlier sends came to, and each note says what the
+/// issue reads of it: whether the leg goes back to the get's row, whether that is a refusal of the
+/// get's, whether its link has no room for the request, and whether it leaves the view. The CONTROL
+/// is the face whose link took the request since. Turned red by a note that keeps a bit of the one
+/// before, or by a link with no room that leaves the view.
+#[test]
+fn a_faces_last_note_says_what_became_of_its_leg() {
+    // The place of a face in the second word.
+    const AT: usize = 65;
+    let mut planned = LegPlaces::<2>::NONE;
+    let _ = planned.insert(AT);
+    let each = [
+        (LegNote::Full, [true, true, true, false]),
+        (LegNote::Refused, [true, true, false, true]),
+        (LegNote::Left, [true, true, false, false]),
+        (LegNote::Ended, [true, false, false, true]),
+        (LegNote::Passed, [true, false, false, false]),
+        (LegNote::Answered, [true, false, false, false]),
+    ];
+    for (before, _) in each {
+        for (note, says) in each {
+            let mut notes = LegNotes::<2>::NONE;
+            notes.note(before, AT);
+            notes.note(note, AT);
+            assert_eq!(notes.noted(AT), Some(note), "{note:?} after {before:?}");
+            let back = notes.given_back(&planned);
+            let read = [
+                back.contains(AT),
+                back.less(&notes.passed()).contains(AT),
+                notes.full().contains(AT),
+                notes.leaves_view(AT),
+            ];
+            assert_eq!(read, says, "{note:?} after {before:?}");
+            assert_eq!(
+                notes.taken(&planned).is_empty(),
+                note != LegNote::Answered,
+                "{note:?}: a leg its gate answered went out"
+            );
+            notes.took(AT);
+            assert_eq!(notes.noted(AT), None, "CONTROL: taken after {note:?}");
+            assert!(notes.given_back(&planned).is_empty(), "CONTROL: {note:?}");
+        }
+    }
+}
+
+/// A set names several places where two of its bits are set, in one word or in two, and not where
 /// one is or none, whichever word holds it. Turned red by a reading of the first word alone.
 #[test]
 fn a_column_names_several_places_from_its_second_on() {
     fn several<const WORDS: usize>(places: &[usize]) -> bool {
-        let mut owed = OwedLegs::<WORDS, 0>::NONE;
-        for at in places {
-            assert_eq!(owed.owe(*at, LegOwes::Final), Some(1));
-        }
-        owed.names_several()
+        set_of::<WORDS>(places).names_several()
     }
     for (places, expected) in [
         (&[][..], false),
@@ -246,13 +304,7 @@ fn a_column_names_several_places_from_its_second_on() {
 /// by one that empties a set it chose nothing of.
 #[test]
 fn a_set_is_narrowed_to_the_places_kept_or_to_the_first_alone() {
-    let all = {
-        let mut all = OwedLegs::<2, 0>::NONE;
-        for at in [1, 5, 63, 64, 90] {
-            assert_eq!(all.owe(at, LegOwes::Final), Some(1));
-        }
-        all
-    };
+    let all = set_of::<2>(&[1, 5, 63, 64, 90]);
     for (first, kept, chosen, left) in [
         (false, &[5, 64][..], false, &[5, 64][..]),
         (false, &[], false, &[]),
@@ -263,7 +315,7 @@ fn a_set_is_narrowed_to_the_places_kept_or_to_the_first_alone() {
         let mut set = all;
         assert_eq!(set.narrow(first, |at| kept.contains(&at)), chosen);
         assert!(
-            core::iter::successors(set.next_owed(0), |at| set.next_owed(at + 1))
+            core::iter::successors(set.next_from(0), |at| set.next_from(at + 1))
                 .eq(left.iter().copied()),
             "first {first}, kept {kept:?}: {:?}",
             set.words()

@@ -13,6 +13,8 @@ use wz_session_core::locality::Locality;
 use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
+#[cfg(wz_face_places)]
+use wz_session_core::session_init_params::HeldDrop;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
 
@@ -253,9 +255,10 @@ mod searches {
     }
 
     /// A droppable put whose turn comes after its holder found the link full is dropped behind that
-    /// send's wait for room, and answers while the wait goes on: on the full link alone under
-    /// `held-faces`, and on every link under `every-face`. Its holder waits until the put
-    /// answered, so a put that waited for that room would leave the two waiting for each other.
+    /// send's wait for room, where its queue drops at once there (`HeldDrop::DropAtOnce`), and answers
+    /// while the wait goes on: on the full link alone under `held-faces`, and on every link under
+    /// `every-face`. Its holder waits until the put answered, so a put that waited for that room would
+    /// spend its whole wait, which here no run of the search is long enough for.
     /// CONTROL: a schedule in which the put found the place held, and one in which it was dropped.
     /// Turned red by a turn taken without a second look at the link's line (`LinkRooms::behind` in
     /// `Session::place_in_turn`). Where the faces share a send lock the put's passes read each line
@@ -267,7 +270,9 @@ mod searches {
             let (held, seen) = counted();
             let (missed, lost) = counted();
             drawn_schedules(move |sim| {
-                let world = Linked::up(sim, 3, drop, None);
+                let world = Linked::up_under(sim, 3, drop, |queue| {
+                    queue.held_drop = HeldDrop::DropAtOnce;
+                });
                 let listener: &IpEngine = &world.listener;
                 let answered = Parker::new();
                 let own = scope(|threads| {
@@ -317,8 +322,6 @@ mod searches {
     #[cfg(all(feature = "link-facts", wz_face_places))]
     #[test]
     fn a_droppable_put_beside_a_wait_for_room_is_heard_or_counted() {
-        use wz_session_core::session_init_params::HeldDrop;
-
         const ROOM_AFTER_NS: u64 = 10_000_000;
         for held_drop in [HeldDrop::WaitThenTell, HeldDrop::DropAtOnce] {
             let (missed, counts) = counted();

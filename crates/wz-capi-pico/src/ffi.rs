@@ -472,6 +472,25 @@ impl InCallback {
             return unsafe { Self::call_inside_write(call, argument, context) };
         }
         let before = wz_session_core::write_failure::record_aside();
+        // SAFETY: the caller's.
+        unsafe { Self::call_before_record(call, argument, context, before) };
+    }
+
+    /// The call of [`Self::call_beside_failure`], and `before`, the thread's record, back after it.
+    ///
+    /// # Safety
+    /// [`Self::call`]'s.
+    // The last call of its caller, whose frame is gone by then: the record alone lies under the
+    // callback, not what was kept over the call that took it.
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    unsafe fn call_before_record(
+        call: wz_capi_port::CCall,
+        argument: *const core::ffi::c_void,
+        context: *mut core::ffi::c_void,
+        before: [usize; wz_session_core::write_failure::RECORD_WORDS],
+    ) {
         // SAFETY: the caller's, inside the mark.
         Self::mark(|| unsafe { Self::call_marked(call, argument, context) });
         wz_session_core::write_failure::record_back(before);

@@ -237,7 +237,7 @@ A step that did not wait reads it once and one that waited twice, from step 2 on
 Step 1 of section 6, over the transport lane's `AppWaits::wait_ready`. A wait that found nothing,
 with nothing owed when it was gathered and nothing come due since, ends the read there
 (`Session::pump_wait`). What is owed and no entry of a wait brings is read off the entry each row
-gives as the wait gathers it (`Session::face_entries`, `owes`): none from a row that does not rest,
+gives as the wait gathers it (`Session::walk_faces`, `owes`): none from a row that does not rest,
 its link not established or waiting for another link's buffer; one waited on for its room, its link
 owing its stack a write; and `Session::look_unwaited` (an end that is over, a placing left to its
 place). Whether the wait ended for nothing is the read's own bound against the dues it gathered, one
@@ -585,7 +585,7 @@ earliest due of what it turned, so a step after a message does not look again.
 | `asks_after`, `look_after` | `Session::leaves_look`, which reads no row |
 | `stand_up`, `stands_up` | the end of the one read a program makes |
 | `session_came`, `ReaderOwn::others` | `session_due_us`; what `links_tell` answers of an entry that is no row's |
-| the walk of the dues in `rows_due_us` | `Session::look_rows`, the walk `seat_wait` makes |
+| the walk of the dues in `rows_due_us` | `Session::walk_faces`, the walk `seat_wait` makes |
 
 The four images hold neither body: their links are the kernel's, which never tell
 (`LinkWaits::TELLS`), and the code of a look that stands is left out of them. What moved there is the
@@ -778,6 +778,24 @@ of a link's step.
 
 The four images hold neither the look nor its marks, so 5e to 5i4 owe them what 5a and 5d left from
 `row_step`, `walk_read` and the take alone.
+
+**5i6** reads the faces of a wait by one body (`Session::walk_faces`). A wait read its rows by two: the look
+(`Session::look_rows`), which asks whether each row told what it told before, and the walk that put the
+entries (`Session::face_entries`), which read again of each row all that the look does. The one walk is
+handed the wait's rows where it puts (`FacesPut`), and nothing where it looks; `gather_faces` calls it in one
+place, in a loop that goes round again only where a look found that a row told another entry. What each way
+answers of held input, of the earliest due and of a turn owed is one reading, so the two cannot come to
+differ.
+
+| deleted by 5i6 | what does its work | held by |
+|---|---|---|
+| `Session::look_rows` | `Session::walk_faces` with nothing to put in | `a_wait_whose_rows_told_the_same_reads_no_entry` |
+| `Session::face_entries`, its iterator of `EntryRead` | `Session::walk_faces` with the wait's rows | `held_input_ends_a_gather_whichever_walk_finds_it` |
+| the loop of `put_face_entries`, its held length and its bounds | `FacesPut`, which the one-face read puts by too | `the_faces_entries_stop_at_held_input_and_never_grow_the_rows` |
+
+Expected of it: in bytes, at most 0 in nostd and about 400 fewer in pdef and in api, what the size verdict
+read of the same change over main `e8df055e824`; RAM and the frame of `seat_wait` not larger; a step whose
+rows told the same, no instruction more than a test of the handed rows for each row.
 
 ## 7. Risks
 

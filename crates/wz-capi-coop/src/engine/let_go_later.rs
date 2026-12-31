@@ -99,7 +99,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.rooms
             .waits()
-            .between_calls(&mut || self.standing.0.leave());
+            .between_calls(&mut |still| self.standing.0.leave(still));
         #[cfg(any(feature = "listen", feature = "group"))]
         self.look_moved();
         #[cfg(feature = "threads")]
@@ -121,7 +121,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn do_left(&self) {
         self.rooms
             .waits()
-            .between_calls(&mut || self.standing.0.take_left());
+            .between_calls(&mut |still| self.standing.0.take_left(still));
         let left = lock(&self.let_go_later).take();
         self.deliveries.within(|| {
             for one in left {

@@ -31,9 +31,9 @@ pub(crate) fn filetime_intervals(low: u32, high: u32) -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
-/// The bytes of the smallest segment a TCP is made for (RFC 9293, section 3.7.1: the maximum segment
-/// size of a peer that states none).
-const SMALLEST_SEGMENT: u32 = 536;
+/// The fewest bytes a shut window opens by, of a peer whose receive buffer holds 128 or more: half the
+/// buffer or a segment, whichever is less (RFC 9293, section 3.8.6.2.2).
+const SMALLEST_OPENING: u32 = 64;
 /// Set in [`TakenByPeer`] while the peer's window was shut as its count was last read.
 const SHUT: u32 = 1 << 31;
 
@@ -45,10 +45,11 @@ const SHUT: u32 = 1 << 31;
 /// of them, so the count of a peer that stopped grows by one at each probe, the first some 300 ms
 /// after the window shut and each twice as long after the one before. So where the window is shut
 /// at a reading and was at the one before, what the count grew by is probes, and the count told
-/// stands. A window that opened and shut again in between is told by how much went: a peer opens it
-/// by a segment, or by half its buffer, at the least (RFC 9293, section 3.8.6.2.2), and probes come
-/// to the bytes of one after hours alone. A window that is open is one the peer read for, so what the
-/// stack counts is told as it is.
+/// stands. A window that opened and shut again in between is told by how much went: each probe is one
+/// byte, and an opening is [`SMALLEST_OPENING`] at the least. The stack says of neither whether the
+/// peer acknowledged it, so the two are told apart by that number alone, which the probes come to as
+/// well once they went on for so long that so many were sent. A window that is open is one the peer
+/// read for, so what the stack counts is told as it is.
 pub(crate) struct TakenByPeer(AtomicU32);
 
 impl TakenByPeer {
@@ -63,7 +64,7 @@ impl TakenByPeer {
         // tell the count that stands, and what else moves it is the peer's taking.
         let told = self.0.load(Ordering::Relaxed);
         let grew = count.wrapping_sub(told) & !SHUT;
-        if shut && told & SHUT != 0 && grew < SMALLEST_SEGMENT {
+        if shut && told & SHUT != 0 && grew < SMALLEST_OPENING {
             return count.wrapping_sub(grew);
         }
         let mark = if shut { SHUT } else { 0 };
@@ -136,9 +137,27 @@ mod tests {
         assert_eq!(told, [FROM, FROM, FILLED, FILLED, FILLED, FILLED, FILLED]);
     }
 
-    /// A window that opened and shut again between two readings let a segment go at the least, which
-    /// the peer took; one found open tells the count as the stack has it, the bytes probed among it;
-    /// and the probes after either are left out again. So over the wrap of the count, and of the bits
+    /// Three peers whose window is shut at every reading: one that reads nothing, and one each that
+    /// opened a window of 768 and of 300 bytes between two readings and took all of it. What the first
+    /// is said to have taken stands from its first reading, and what the other two are said to have
+    /// taken moves by those bytes at the reading after them and by none of the probes. Turned red by a
+    /// rule that takes an opening smaller than a segment for probes, or a probe for bytes taken.
+    #[test]
+    fn a_small_window_filled_between_two_readings_was_taken_and_a_probe_was_not() {
+        const FROM: u32 = 65_536;
+        for opened in [0, 768, 300] {
+            let taken = TakenByPeer::new();
+            // One probe, the opening filled, and two probes more.
+            let counts = [0, 1, 1 + opened, 2 + opened, 3 + opened];
+            let told = counts.map(|count| taken.of(FROM + count, true) - FROM);
+            let after = if opened == 0 { 0 } else { 1 + opened };
+            assert_eq!(told, [0, 0, after, after, after], "a window of {opened}");
+        }
+    }
+
+    /// A window that opened and shut again between two readings let its smallest opening go at the
+    /// least, which the peer took; one found open tells the count as the stack has it, the bytes probed
+    /// among it; and the probes after either are left out again. So over the wrap of the count, and of the bits
     /// it is kept in. Turned red by a rule that takes all a shut window grew by for probes.
     #[test]
     fn a_window_that_opened_between_two_readings_was_read_for() {
@@ -148,11 +167,11 @@ mod tests {
             let readings = [
                 (at(0), true, at(0)),
                 (at(2), true, at(0)),
-                (at(2 + SMALLEST_SEGMENT), true, at(2 + SMALLEST_SEGMENT)),
-                (at(3 + SMALLEST_SEGMENT), true, at(2 + SMALLEST_SEGMENT)),
-                (at(3 + SMALLEST_SEGMENT), false, at(3 + SMALLEST_SEGMENT)),
-                (at(4 + SMALLEST_SEGMENT), true, at(4 + SMALLEST_SEGMENT)),
-                (at(5 + SMALLEST_SEGMENT), true, at(4 + SMALLEST_SEGMENT)),
+                (at(2 + SMALLEST_OPENING), true, at(2 + SMALLEST_OPENING)),
+                (at(3 + SMALLEST_OPENING), true, at(2 + SMALLEST_OPENING)),
+                (at(3 + SMALLEST_OPENING), false, at(3 + SMALLEST_OPENING)),
+                (at(4 + SMALLEST_OPENING), true, at(4 + SMALLEST_OPENING)),
+                (at(5 + SMALLEST_OPENING), true, at(4 + SMALLEST_OPENING)),
             ];
             for (count, shut, told) in readings {
                 assert_eq!(taken.of(count, shut), told, "{from:#x}: {count:#x}");

@@ -82,7 +82,7 @@ use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::PortsFound;
 #[cfg(any(feature = "listen", feature = "group"))]
-pub use wait::{gather_faces, EntryRead, FacesNamed, QuietKept};
+pub use wait::{gather_faces, EntryRead, FacesNamed, FacesPut, QuietKept};
 pub use wait::{
     put_face_entries, wait_bound, wait_rows, FaceEntry, LentRows, NoRowsLent, RowsLent, WaitRows,
     WaitedFaces,
@@ -950,6 +950,19 @@ const NEXT_TELL: u8 = 1 << 2;
 /// ([`FaceSession::tell_end`]). No bit in a build that ends no link so.
 const NEXT_END: u8 = if cfg!(feature = "listen") { 1 << 3 } else { 0 };
 
+/// A link not told its end ([`SiteFacts::told_end`]).
+#[cfg(feature = "listen")]
+const NOT_TOLD: u8 = 0;
+
+/// A link told its end: its peer is told by whoever told it, or by the place's holder.
+#[cfg(feature = "listen")]
+const TOLD: u8 = 1;
+
+/// A link told its end, whose peer the program's step is to tell ([`SiteSend::write_left`]): the
+/// place was reached on a thread that writes nothing to the program.
+#[cfg(all(feature = "listen", feature = "app-link"))]
+const TELL_LEFT: u8 = 2;
+
 /// The bits of a site's next change.
 const NEXT_CARRIED: u8 = NEXT_CLOSE | NEXT_EMPTY | NEXT_TELL | NEXT_END;
 
@@ -1752,6 +1765,25 @@ impl<K: LockKind, P: WireParts> SiteSend<'_, K, P> {
             InPlace::Gone(_) => None,
         }
     }
+
+    /// Write what other threads left the program's step, on the thread that makes it, and behind it
+    /// the link's end where that was left it too (`close_held`).
+    #[cfg(feature = "app-link")]
+    pub fn write_left(&self) {
+        let Some(link) = self.link() else {
+            return;
+        };
+        link.session.step_writes();
+        #[cfg(feature = "listen")]
+        {
+            let told_end = &self.site.facts.told_end;
+            if told_end.load(Ordering::Relaxed) == TELL_LEFT {
+                told_end.store(TOLD, Ordering::Relaxed);
+                link.tell_close();
+                link.session.offer_kept();
+            }
+        }
+    }
 }
 
 impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
@@ -1781,8 +1813,9 @@ impl<K: LockKind, P: WireParts> Drop for SiteSend<'_, K, P> {
 }
 
 /// Close the link of `parts` ([`FaceSite::carry_out`]), or, but for `whole`, tell its peer it
-/// ends and leave it read. A close a thread makes whose sends wait for the program's step is left to
-/// the program's own thread ([`SitePlacing::close_left`]), which alone writes what the link holds.
+/// ends and leave it read. What a thread makes whose sends wait for the program's step is left to
+/// the program's own thread, which alone writes what the link holds: a close to the session's
+/// ([`SitePlacing::close_left`]), a tell to the link's next step ([`SiteSend::write_left`]).
 // Out of line and cold: a close is left only where the place was found held, so every hold of a
 // site keeps inline only its look at the word.
 #[cold]
@@ -1793,12 +1826,18 @@ fn close_held<P: WireParts>(parts: &P, facts: &SiteFacts, whole: bool) {
     #[cfg(wz_link_owes)]
     let mark = facts.write_mark();
     if let Some(link) = parts.link() {
+        #[cfg(feature = "app-link")]
+        let left = link.session.left_to_step();
+        #[cfg(not(feature = "app-link"))]
+        let left = false;
         if whole {
-            #[cfg(feature = "app-link")]
-            if link.session.left_to_step() {
+            if left {
                 return;
             }
             link.close();
+        } else if left {
+            #[cfg(all(feature = "listen", feature = "app-link"))]
+            facts.told_end.store(TELL_LEFT, Ordering::Relaxed);
         } else {
             link.tell_close();
             link.session.offer_kept();
@@ -2186,10 +2225,11 @@ pub struct SiteFacts {
     /// value's index among [`CrossingLinks`]'s.
     #[cfg(all(feature = "listen", feature = "link-settings"))]
     crossing: crate::atomic::AtomicU8,
-    /// Whether the link was told its end by the session ([`FaceSession::told_end`]): written and
-    /// read under the session's lock, where the link's place may be another thread's.
+    /// Whether the link was told its end by the session ([`FaceSession::told_end`]), one of
+    /// [`NOT_TOLD`], [`TOLD`] and [`TELL_LEFT`]: told and read under the session's lock, where the
+    /// link's place may be another thread's, and left by a holder of that place.
     #[cfg(feature = "listen")]
-    told_end: crate::atomic::AtomicBool,
+    told_end: crate::atomic::AtomicU8,
     /// Whether what the link's read owes waits for the end of a chain the link keeps
     /// ([`FaceSite::stands_behind_chain`]): written under the face's place, read by the read.
     #[cfg(any(feature = "listen", feature = "std"))]
@@ -2236,7 +2276,7 @@ impl SiteFacts {
             #[cfg(all(feature = "listen", feature = "link-settings"))]
             crossing: crate::atomic::AtomicU8::new(0),
             #[cfg(feature = "listen")]
-            told_end: crate::atomic::AtomicBool::new(false),
+            told_end: crate::atomic::AtomicU8::new(NOT_TOLD),
             #[cfg(any(feature = "listen", feature = "std"))]
             behind_chain: crate::atomic::AtomicBool::new(false),
             #[cfg(feature = "link-times")]
@@ -2354,7 +2394,7 @@ impl SiteFacts {
     /// one's. Under the session's lock, as [`FaceSession::tell_end`].
     #[cfg(all(feature = "listen", feature = "udp-listen"))]
     pub fn tell_left(&self) {
-        self.told_end.store(true, Ordering::Relaxed);
+        self.told_end.store(TOLD, Ordering::Relaxed);
     }
 
     /// A receive buffer came back, given by another face's read or found by this one's after it
@@ -2612,7 +2652,7 @@ impl SiteFacts {
         debug_assert!(!self.has_node(), "a link's node is told once");
         // Named anew, as a tell made while the place's last link went may stand yet.
         #[cfg(feature = "listen")]
-        self.told_end.store(false, Ordering::Relaxed);
+        self.told_end.store(NOT_TOLD, Ordering::Relaxed);
         #[cfg(feature = "listen")]
         self.dialled.store(dialled, Ordering::Relaxed);
         #[cfg(not(feature = "listen"))]
@@ -2786,6 +2826,14 @@ impl SiteFacts {
         self.drained.load(Ordering::Acquire) != self.written.load(Ordering::Acquire)
     }
 
+    /// Whether every write counted by `mark` was drained since ([`Self::write_mark`]). The writes of a
+    /// place given another link were all drained as the one before went.
+    #[inline]
+    #[cfg(wz_link_owes)]
+    pub fn drained_to(&self, mark: WriteMark) -> bool {
+        self.drained.load(Ordering::Acquire).wrapping_sub(mark.0) <= u32::MAX / 2
+    }
+
     /// The facts of no link, as the place is given a link or emptied of one under a hold the
     /// holder of the face's read took: the read's, and the write counts.
     fn clear(&self) {
@@ -2810,7 +2858,7 @@ impl SiteFacts {
             self.write_wait(0);
         }
         #[cfg(feature = "listen")]
-        self.told_end.store(false, Ordering::Relaxed);
+        self.told_end.store(NOT_TOLD, Ordering::Relaxed);
         #[cfg(feature = "listen")]
         self.dialled.store(false, Ordering::Relaxed);
         #[cfg(all(feature = "listen", feature = "transport-multilink"))]
@@ -3035,6 +3083,13 @@ impl<'a, K: LockKind, P: WireParts> WrittenLink<'a, K, P> {
     #[inline(always)]
     pub fn link(&self) -> Option<LentLink<'_, P::Session>> {
         self.send.link()
+    }
+
+    /// [`SiteSend::write_left`].
+    #[cfg(feature = "app-link")]
+    #[inline(always)]
+    pub fn write_left(&self) {
+        self.send.write_left();
     }
 
     /// The hold of the row's place alone, of a link that joined no face; `None`, both let go of,
@@ -3464,7 +3519,7 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
 
     #[cfg(feature = "listen")]
     fn told_end(&self) -> bool {
-        self.row().site().facts().told_end.load(Ordering::Relaxed)
+        self.row().site().facts().told_end.load(Ordering::Relaxed) != NOT_TOLD
     }
 
     /// Told as [`Self::end`] is, the place's holder telling it as it lets go where another thread
@@ -3476,7 +3531,7 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
             .site()
             .facts()
             .told_end
-            .store(true, Ordering::Relaxed);
+            .store(TOLD, Ordering::Relaxed);
         self.close_or_leave(NEXT_END);
     }
 
@@ -11529,6 +11584,130 @@ mod tests {
         assert_eq!(site.lend(|parts| counts(parts)), Some((Some(2), 0)));
     }
 
+    /// What a link its program steps was asked to write, in order.
+    #[cfg(all(feature = "listen", feature = "app-link"))]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Wrote {
+        Left,
+        End,
+        Close,
+    }
+
+    /// The session's half of an established link its program steps, asked by another thread than the
+    /// step's while `elsewhere`.
+    #[cfg(all(feature = "listen", feature = "app-link"))]
+    #[derive(Clone, Default)]
+    struct SteppedSession {
+        elsewhere: Rc<Cell<bool>>,
+        wrote: Rc<core::cell::RefCell<alloc::vec::Vec<Wrote>>>,
+    }
+
+    #[cfg(all(feature = "listen", feature = "app-link"))]
+    impl FaceSession for SteppedSession {
+        fn established(&self) -> bool {
+            true
+        }
+
+        fn node(&self) -> Option<SessionZid> {
+            None
+        }
+
+        fn dialled(&self) -> bool {
+            false
+        }
+
+        fn end(&self) {
+            self.wrote.borrow_mut().push(Wrote::Close);
+        }
+
+        fn tell_end(&self) {
+            self.wrote.borrow_mut().push(Wrote::End);
+        }
+
+        fn left_to_step(&self) -> bool {
+            self.elsewhere.get()
+        }
+
+        fn step_writes(&self) {
+            self.wrote.borrow_mut().push(Wrote::Left);
+        }
+
+        fn close_reason(&self) -> Option<CloseReason> {
+            None
+        }
+
+        #[cfg(feature = "resource-snapshot")]
+        fn message_reading(&self) -> BuildMessageReading {
+            BuildMessageReading::empty()
+        }
+    }
+
+    /// The parts of a link its program steps: the link's facts are an [`ApartWire`]'s.
+    #[cfg(all(feature = "listen", feature = "app-link"))]
+    struct SteppedParts(SteppedSession, ApartParts);
+
+    // SAFETY: the one thread of the test that made them reaches the parts.
+    #[cfg(all(feature = "listen", feature = "app-link"))]
+    unsafe impl FaceParts for SteppedParts {}
+
+    #[cfg(all(feature = "listen", feature = "app-link"))]
+    impl WireParts for SteppedParts {
+        type Session = SteppedSession;
+
+        #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
+        type Count = Ended;
+
+        fn link(&self) -> Option<LentLink<'_, SteppedSession>> {
+            let facts = self.1.link()?.facts;
+            Some(LentLink {
+                session: &self.0,
+                facts,
+            })
+        }
+    }
+
+    /// The end of a link its program steps, reached by another thread, is left to the program's step,
+    /// which writes what was left before it first and then tells it once. An end reached on the step's
+    /// own thread is told at once, and a step after it tells nothing. Turned red by an end told on the
+    /// thread that holds the place (`close_held`), where the program takes nothing, or by a step that
+    /// tells none (`SiteSend::write_left`).
+    #[cfg(all(feature = "listen", feature = "app-link"))]
+    #[test]
+    fn an_end_reached_off_the_programs_step_is_told_by_the_step_behind_what_was_left_it() {
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, SteppedParts>::empty();
+        let session = SteppedSession::default();
+        let apart = held_parts(&Rc::new(Cell::new(0)), &Ended::default());
+        assert!(site.hold(SteppedParts(session.clone(), apart)).is_none());
+        let tell_end = || {
+            site.facts().told_end.store(TOLD, Ordering::Relaxed);
+            site.leave(NEXT_END);
+        };
+        let step = || {
+            let send = site.hold_send().expect("the place holds the link");
+            send.write_left();
+        };
+        let wrote = || core::mem::take(&mut *session.wrote.borrow_mut());
+
+        session.elsewhere.set(true);
+        let send = site.hold_send().expect("the place holds the link");
+        tell_end();
+        drop(send);
+        assert!(wrote().is_empty(), "left by the holder");
+        tell_end();
+        assert!(wrote().is_empty(), "and by a teller that finds it free");
+
+        session.elsewhere.set(false);
+        step();
+        assert_eq!(wrote(), [Wrote::Left, Wrote::End]);
+        step();
+        assert_eq!(wrote(), [Wrote::Left], "told once");
+
+        tell_end();
+        assert_eq!(wrote(), [Wrote::End], "at once on the step's own thread");
+        step();
+        assert_eq!(wrote(), [Wrote::Left], "and not again");
+    }
+
     /// A link reads as told its end from the tell on, whoever holds its place, until the place's
     /// next link names its node, though the tell came as the place's last link had gone. Turned
     /// red by a tell marked by whoever writes the Close alone (`SiteWire::tell_end`), or a mark
@@ -18636,26 +18815,33 @@ mod tests {
             /// told others.
             fn gather(&mut self, facts: &[SiteFacts], reach: &AtomicUsize, at: fn(usize) -> usize) {
                 let reached = || facts.iter().take(reach.load(Ordering::Acquire)).enumerate();
-                let named = reached().fold(FacesNamed::NO_ROW, |named, (row, facts)| {
-                    named.and(at(row), facts.look_row().told)
-                });
-                let put = gather_faces(&mut self.rows, &mut self.kept, Some(named), || {
-                    reached().map(|(row, facts)| {
-                        facts.read_counted(at(row), || {
-                            let on = match facts.placed_wait() {
-                                PlacedWait::None => return None,
-                                PlacedWait::OwnLoop => None,
-                                PlacedWait::On(on) => Some(on),
-                            };
-                            Some(FaceEntry::of(
-                                row,
-                                look_of(facts, false),
-                                on,
-                                #[cfg(wz_link_steps)]
-                                None,
-                            ))
-                        })
-                    })
+                let put = gather_faces(&mut self.rows, &mut self.kept, true, |mut put| {
+                    let mut named = FacesNamed::NO_ROW;
+                    for (row, facts) in reached() {
+                        let look = facts.look_row();
+                        let told = if let Some(put) = put.as_deref_mut() {
+                            let read = facts.read_counted(at(row), || {
+                                let on = match facts.placed_wait() {
+                                    PlacedWait::None => return None,
+                                    PlacedWait::OwnLoop => None,
+                                    PlacedWait::On(on) => Some(on),
+                                };
+                                Some(FaceEntry::of(
+                                    row,
+                                    look_of(facts, false),
+                                    on,
+                                    #[cfg(wz_link_steps)]
+                                    None,
+                                ))
+                            });
+                            assert!(put.put(read.entry), "no face holds input");
+                            read.told
+                        } else {
+                            look.told
+                        };
+                        named = named.and(at(row), told);
+                    }
+                    Some(named)
                 });
                 assert!(put.is_some(), "no face holds input");
             }

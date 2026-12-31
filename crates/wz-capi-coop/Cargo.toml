@@ -1579,6 +1579,12 @@ session-counts = [
     "wz-runtime-coop/lifetime-counts",
     "wz-session-core/received-loss-count",
 ]
+# A program's wait until what it had the session send so far was written to the links' sockets
+# (`Session::send_wait`), and what the session lost of it by then: a look at each link and group in
+# turn, made by the call alone, so a session no call of it waits on does and keeps nothing more. Off,
+# which is pico's build, a program learns of neither: `zp_batch_flush` waits for the open batch.
+# It asks the process's table of engines whether the thread is inside a call of any session.
+send-wait = ["session-counts", "engine-rows"]
 # Where a session is in its life (`Session::phase`: prepared, starting, open, closing, closed)
 # and a close begun with nothing closed (`Session::begin_closing`), which a close that stops at a
 # failed step or at what is still owed leaves the session in. Upstream reads only whether a
@@ -1632,17 +1638,31 @@ liveliness = [
 # The liveliness get: a snapshot of the tokens alive on a key, asked as an Interest and answered
 # with token declarations and a DeclFinal, ended by its deadline as a query is. It is a get of
 # the requesting end (the one plane that delivers and ends a get's legs), so it brings `query`.
-liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
+# A snapshot the session's own tokens answer too is handed each key once, read from the key's list of
+# rows, which names the peers' in the pools (`peer-row-pools`); a feature cannot name two others, so
+# the core's list stands beside a snapshot no own token answers too, and is read by none.
+liveliness-get = [
+    "liveliness",
+    "query",
+    "wz-session-core/liveliness-get",
+    "wz-session-core/peer-row-pools",
+]
 # The session's own tokens told to its own liveliness subscribers and answering its own liveliness
 # gets, where the ABI states it (`CoopConfig::liveliness_to_self`): with `liveliness-get`, a snapshot
 # holds a leg on the session beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`).
-# Whose tokens stand on a key, the session's own or a peer's, is read from the key's list of rows, which
-# names the peers' in the pools (`peer-row-pools`).
-liveliness-to-self = ["liveliness", "wz-session-core/peer-row-pools"]
+# Telling each token reads no other row, so a session of the dial role's face alone keeps what its
+# peer declares in the face's own tables.
+liveliness-to-self = ["liveliness"]
 # The liveliness subscribers of such a session told of keys, as zenoh's tables tell a session, where
 # the ABI states it (`LivelinessToSelf::EachKey`): a key's `Put` as the first token on it comes and
 # its `Delete` as the last goes. zenoh-pico's session tells each token, so the pico ABI names none.
-liveliness-by-key = ["liveliness-to-self", "wz-session-core/liveliness-by-key"]
+# Whether another token stands on a key is read from the key's list of rows, which names the peers' in
+# the pools (`peer-row-pools`).
+liveliness-by-key = [
+    "liveliness-to-self",
+    "wz-session-core/liveliness-by-key",
+    "wz-session-core/peer-row-pools",
+]
 # The Declare: what the session tells its peers of its entities and its keys and hears of theirs,
 # the Interests that ask for it and the Final that ends an answer. A build without it only puts, or
 # only listens and holds its links: it refuses a declared key, an entity, a write filter and a
@@ -2202,6 +2222,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+send-wait = "use: A door that waits for what a program sent asks the engine what its links hold, in one form for every link and group."
 lost-declarations-asked = "use: A subscriber whose link lost the one message that said the key of a number goes on hearing that key, in place of nothing until the link ends."
 paced-window = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"

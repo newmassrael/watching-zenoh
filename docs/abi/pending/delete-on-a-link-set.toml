@@ -1,0 +1,6 @@
+summary = '''
+`zext_delete_options_t` ends in `links`: the links a delete is sent on, as a put's `links` states a put's,
+so a delete can be kept to the links its put went to. No slot states every link, which is what a struct of a
+program built before it reads as.
+'''
+change = "addition"

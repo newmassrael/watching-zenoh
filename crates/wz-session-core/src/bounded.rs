@@ -487,7 +487,6 @@ unsafe impl<T> ZeroEmpty for Option<NonNull<T>> {}
 unsafe impl<T: ?Sized> ZeroEmpty for PhantomData<T> {}
 
 // SAFETY: an `AtomicBool` has the layout of a `bool`, whose zero byte is `false`.
-#[cfg(target_has_atomic = "8")]
 unsafe impl ZeroEmpty for core::sync::atomic::AtomicBool {}
 // SAFETY: the core's word, or a `u64` in a cell, each in a wrapper of its layout, whose zero is
 // valid and holds nothing to give back.
@@ -501,17 +500,25 @@ unsafe impl ZeroEmpty for wz_host_sync::atomic::AtomicBool {}
 unsafe impl ZeroEmpty for wz_host_sync::atomic::AtomicU32 {}
 
 macro_rules! zero_empty_atomics {
-    ($($width:literal $ty:ident),* $(,)?) => {
+    ($($(#[$has:meta])? $ty:ident),* $(,)?) => {
         $(
             // SAFETY: an atomic has the layout of its integer, whose zero is valid and holds
             // nothing to give back.
-            #[cfg(target_has_atomic = $width)]
+            $(#[$has])?
             unsafe impl ZeroEmpty for core::sync::atomic::$ty {}
         )*
     };
 }
 
-zero_empty_atomics!("8" AtomicU8, "32" AtomicU32, "64" AtomicU64, "ptr" AtomicUsize);
+// Every target the crate builds for loads and stores a word of its width or below, one with no
+// compare-and-swap (`thumbv6m`), which has no `target_has_atomic`, among them.
+zero_empty_atomics!(
+    AtomicU8,
+    AtomicU32,
+    #[cfg(target_has_atomic = "64")]
+    AtomicU64,
+    AtomicUsize
+);
 
 // SAFETY: a word of portable-atomic has the size and the bytes of its integer, whose zero is valid
 // and holds nothing to give back.
@@ -6845,7 +6852,6 @@ mod tests {
             assert!(none.claim().is_none());
         }
         claims_each_cell_once::<Cell<bool>>();
-        #[cfg(target_has_atomic = "8")]
         claims_each_cell_once::<core::sync::atomic::AtomicBool>();
     }
 

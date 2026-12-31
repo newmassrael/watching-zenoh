@@ -18,11 +18,14 @@ use crate::sample_miss::{ze_miss_t, ze_moved_closure_miss_t, ze_owned_closure_mi
 const LATE: &CStr = c"demo/unanswered";
 /// The samples the cache keeps from before the subscriber came.
 const OLD: usize = 10;
+/// The samples put once every get is over.
+const AFTER: usize = 2;
 /// The bytes of a sample, one message of the build's: the subscriber's own hold-back has room for two
 /// hundred and some.
 const LONG: usize = 3_900;
-/// More than it has room for twice.
-const PUT: usize = 600;
+/// How many are put while the history is out: more than it has room for twice, and a few it holds.
+const MANY: usize = 600;
+const FEW: usize = 12;
 /// What a simulated stream takes while its reader's node takes no step, the answer behind it.
 const BEHIND: usize = 1;
 const TIMEOUT_MS: u64 = 2_000;
@@ -36,14 +39,30 @@ enum Before {
     Kept,
 }
 
+/// A subscriber behind `before`, of a publisher whose samples are `numbered` and that puts so many (`put`)
+/// meanwhile, asking for its history once more by its token where it `detects` publishers.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    before: Before,
+    numbered: bool,
+    detects: bool,
+    put: usize,
+}
+
 unsafe extern "C" fn on_miss(miss: *const ze_miss_t, context: *mut c_void) {
     let told = &*context.cast_const().cast::<AtomicUsize>();
     told.fetch_add((*miss).nb as usize, Ordering::SeqCst);
 }
 
-/// What a subscriber heard behind `before`, by their numbers in the order they came; the most that waited
+/// What a subscriber of `run` heard, by their numbers in the order they came; the most that waited
 /// in it at once; and how many it says it lost, told and counted.
-unsafe fn heard_behind(before: Before, numbered: bool) -> (Vec<usize>, usize, usize) {
+unsafe fn heard_behind(run: Run) -> (Vec<usize>, usize, usize) {
+    let Run {
+        before,
+        numbered,
+        detects,
+        put,
+    } = run;
     let world = World::moving(STEP_MS);
     let serving = world.listening();
     let (told, queries) = (AtomicUsize::new(0), Queries::default());
@@ -51,10 +70,11 @@ unsafe fn heard_behind(before: Before, numbered: bool) -> (Vec<usize>, usize, us
     let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
     ze_advanced_publisher_options_default(&mut options);
     options.cache.is_enabled = before != Before::Kept;
-    options.cache.max_samples = OLD + PUT;
+    options.cache.max_samples = OLD + put;
     options.cache.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
     options.publisher_options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
     options.sample_miss_detection.is_enabled = numbered;
+    options.publisher_detection = detects;
     let key = view(LATE);
     let mut publisher: ze_owned_advanced_publisher_t = core::mem::zeroed();
     let declared = ze_declare_advanced_publisher(
@@ -90,6 +110,7 @@ unsafe fn heard_behind(before: Before, numbered: bool) -> (Vec<usize>, usize, us
     let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
     ze_advanced_subscriber_options_default(&mut options);
     options.history.is_enabled = true;
+    options.history.detect_late_publishers = detects;
     options.query_timeout_ms = TIMEOUT_MS;
     let mut closure = z_moved_closure_sample_t {
         _this: z_owned_closure_sample_t {
@@ -133,14 +154,18 @@ unsafe fn heard_behind(before: Before, numbered: bool) -> (Vec<usize>, usize, us
     }
     world.turns_to_rest();
     let mut waited = 0;
-    for at in OLD + behind..OLD + PUT {
-        assert_eq!(put_on(&publisher, at, LONG), Z_OK, "{before:?}, {at}");
+    for at in OLD + behind..OLD + put {
+        assert_eq!(put_on(&publisher, at, LONG), Z_OK, "{run:?}, {at}");
         world.turns_to_rest();
         let live = numbers().iter().filter(|&&of| of >= OLD).count();
         waited = waited.max(at + 1 - OLD - live);
     }
     let over = world.now_ms() + 3 * TIMEOUT_MS;
     let _ = world.turn_until(|| world.now_ms() > over);
+    for at in OLD + put..OLD + put + AFTER {
+        assert_eq!(put_on(&publisher, at, LONG), Z_OK, "{run:?}, {at}");
+        world.turns_to_rest();
+    }
 
     let mut losses = zext_advanced_subscriber_losses_t {
         struct_size: size_of::<zext_advanced_subscriber_losses_t>(),
@@ -165,23 +190,35 @@ unsafe fn heard_behind(before: Before, numbered: bool) -> (Vec<usize>, usize, us
 /// What a publisher puts while its history is out waits for the history where that only lies behind it,
 /// in the queues of the link, and is heard whole and behind all of it. Where no answer comes, what is live
 /// is heard whole and in order, waiting for no more than there is room for, and the history is told of as
-/// lost. Turned red by a wait that ends with its get
-/// alone, or by one a few samples end.
+/// lost, once however often it was asked for and whatever is put after it. Turned red by a wait that ends
+/// with its get alone, or by one a few samples end, or by the number of a live sample taken for one that
+/// tells of what was before the first (`SourceState::TELLS`).
 #[test]
 fn live_samples_wait_for_a_history_behind_them_and_for_no_answer_that_does_not_come() {
-    let every: Vec<usize> = (0..OLD + PUT).collect();
-    for numbered in [false, true] {
-        // SAFETY: the handles are of that frame, over sessions of its world's.
-        let (heard, _, lost) = unsafe { heard_behind(Before::Queued, numbered) };
-        assert_eq!(heard, every, "numbered {numbered}");
-        assert_eq!(lost, 0, "numbered {numbered}");
-        // SAFETY: as above.
-        let (heard, waited, lost) = unsafe { heard_behind(Before::Kept, numbered) };
-        assert_eq!(heard, every[OLD..], "numbered {numbered}");
-        assert!(
-            waited <= 1024 * 1024 / LONG,
-            "numbered {numbered}: {waited}"
-        );
-        assert_eq!(lost, 1, "numbered {numbered}");
+    let mut wrong = Vec::new();
+    for (numbered, detects, put) in [
+        (false, false, MANY),
+        (true, false, MANY),
+        (false, true, FEW),
+        (true, true, FEW),
+        (true, false, FEW),
+        (true, true, MANY),
+    ] {
+        let every: Vec<usize> = (0..OLD + put + AFTER).collect();
+        for (before, from, short) in [(Before::Queued, 0, 0), (Before::Kept, OLD, 1)] {
+            let run = Run {
+                before,
+                numbered,
+                detects,
+                put,
+            };
+            // SAFETY: the handles are of that frame, over sessions of its world's.
+            let (heard, waited, lost) = unsafe { heard_behind(run) };
+            assert_eq!(heard, every[from..], "{run:?}");
+            let bounded = before == Before::Queued || waited <= 1024 * 1024 / LONG;
+            assert!(bounded, "{run:?}: {waited}");
+            wrong.extend((lost != short).then(|| format!("{run:?}: {lost} not {short}")));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
