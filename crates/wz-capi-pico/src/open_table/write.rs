@@ -11,7 +11,7 @@
 use alloc::vec::Vec;
 
 use super::frame::{Out, Part, Put, ASKS_TRANSPORT, ASKS_VALUES};
-use super::values::is_a_value;
+use super::values::{is_a_value, place_of};
 use crate::config::{
     ConfigState, MULTICAST_LOCATOR_KEY, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
     Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY,
@@ -96,7 +96,7 @@ pub(super) fn secret_of(key: Option<u8>, text: &str) -> Secret {
         ) => !is_a_value(text),
         // The path of a file, where a program may have written the key itself.
         Some(Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY | Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY) => {
-            text.contains("-----BEGIN")
+            place_of(text, "-----BEGIN").is_some()
         }
         Some(Z_CONFIG_CONNECT_KEY | Z_CONFIG_LISTEN_KEY | MULTICAST_LOCATOR_KEY) | None => {
             let mut hidden = ShownEndpoint(text).hidden_values();
@@ -193,7 +193,7 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         #[cfg(feature = "session-groups")]
         listed_groups,
     } = state.beside().unwrap_or(&nothing_beside);
-    let stated = policies.view().ok_or(NO_ROOM)?;
+    let stated = policies.view();
     #[cfg(feature = "key-wire-forms")]
     let key_ids = {
         let document = stated.key_ids.try_copy().map_err(|_| NO_ROOM)?;
@@ -207,19 +207,17 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         out.ask(ASKS_TRANSPORT);
     }
 
-    out.part(Part::Profile, |out| {
+    out.part(Part::Profile, &|out| {
         if let Some(profile) = stated.profile {
             out.row(&[Put::Text(profile)]);
         }
     });
-    out.part(Part::Policies, |out| {
-        for (id, value) in &stated.policies {
-            out.row(&[Put::Text(id), Put::Text(value)]);
-        }
+    out.part(Part::Policies, &|out| {
+        policies.each_policy(&mut |id, value| out.row(&[Put::Text(id), Put::Text(value)]));
     });
-    out.part(Part::Limits, |out| {
-        for (id, value) in &stated.limits {
-            let (unbounded, number) = match *value {
+    out.part(Part::Limits, &|out| {
+        for (id, value) in stated.limits.statements() {
+            let (unbounded, number) = match value {
                 LimitValue::Integer(number) => (0, number as u64),
                 LimitValue::Unbounded => (1, 0),
             };
@@ -231,24 +229,24 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
             no_secret(Some(key), value)?;
         }
     }
-    out.part(Part::Keys, |out| {
+    out.part(Part::Keys, &|out| {
         for key in 0..=u8::MAX {
             for value in state.values(key).iter() {
                 out.row(&[Put::Word(key.into()), Put::Filled(value)]);
             }
         }
     });
-    out.part(Part::Transport, |out| {
+    out.part(Part::Transport, &|out| {
         if let Some(transport) = stated.transport {
             out.row(&[Put::Text(transport.id())]);
         }
     });
-    out.part(Part::OwnedAddress, |out| {
+    out.part(Part::OwnedAddress, &|out| {
         if let Some(address) = &stated.owned_address {
             out.row(&[Put::Raw(address)]);
         }
     });
-    out.part(Part::Waits, |out| {
+    out.part(Part::Waits, &|out| {
         let crate::session::StatedWaits {
             before_drop_us,
             drop_fragments_us,
@@ -265,24 +263,26 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         }
     });
     #[cfg(feature = "gossip")]
-    out.part(Part::Gossip, |out| {
-        stated.gossip.each_row(|row| out.row(&row.map(Put::Word)));
+    out.part(Part::Gossip, &|out| {
+        stated
+            .gossip
+            .each_row(&mut |row| out.row(&row.map(Put::Word)));
     });
-    out.part(Part::Protections, |out| {
-        stated.protections.each_row(|what, within, name| {
+    out.part(Part::Protections, &|out| {
+        stated.protections.each_row(&mut |what, within, name| {
             out.row(&[Put::Word(what), Put::Joined(within, name)]);
         });
     });
     #[cfg(feature = "key-wire-forms")]
     {
         #[cfg(feature = "shared-key-ids")]
-        out.part(Part::KeyIds, |out| {
+        out.part(Part::KeyIds, &|out| {
             for (id, key) in key_ids.ids.iter().flat_map(|ids| ids.iter()) {
                 out.row(&[Put::Word(id.into()), Put::Text(key)]);
             }
         });
         #[cfg(feature = "group-key-form")]
-        out.part(Part::KeyHolders, |out| {
+        out.part(Part::KeyHolders, &|out| {
             for zid in key_ids.holders.zids() {
                 out.row(&[Put::Raw(&zid.to_le_bytes())]);
             }
@@ -290,7 +290,7 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         for (locator, _) in &key_ids.links {
             no_secret(None, locator)?;
         }
-        out.part(Part::KeyForms, |out| {
+        out.part(Part::KeyForms, &|out| {
             for (locator, form) in &key_ids.links {
                 out.row(&[Put::Filled(locator), Put::Text(form.id())]);
             }
@@ -306,7 +306,7 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
                 .iter()
                 .try_for_each(|link| no_secret(None, link))?;
         }
-        out.part(Part::Links, |out| {
+        out.part(Part::Links, &|out| {
             for (locator, settings) in link_settings.links() {
                 out.row(&[
                     Put::Filled(locator),
@@ -314,12 +314,12 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
                 ]);
             }
         });
-        out.part(Part::Nodes, |out| {
+        out.part(Part::Nodes, &|out| {
             for (zid, settings) in link_settings.nodes() {
                 out.row(&[Put::Raw(zid), Put::Rows(&|out| members(out, settings))]);
             }
         });
-        out.part(Part::Paths, |out| {
+        out.part(Part::Paths, &|out| {
             for path in link_settings.paths() {
                 write_path(out, path);
             }
@@ -336,7 +336,7 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         for group in rows.iter().flat_map(|(_, rows)| *rows) {
             no_secret(None, &group.endpoint)?;
         }
-        out.part(Part::Groups, |out| {
+        out.part(Part::Groups, &|out| {
             for (from, rows) in rows {
                 for crate::session_groups::GroupRow {
                     id,
@@ -364,7 +364,7 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         });
     }
     #[cfg(feature = "entity-link-table")]
-    out.part(Part::LinkSets, |out| {
+    out.part(Part::LinkSets, &|out| {
         // The sets the program lent replace the document's.
         if !link_sets.is_empty() {
             for set in link_sets.rows() {
@@ -391,7 +391,7 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         if cfg!(target_endian = "big") {
             return Err(super::frame::absent_part(Part::KeySet));
         }
-        out.part(Part::KeySet, |out| {
+        out.part(Part::KeySet, &|out| {
             let (text, ends, offsets, members, entities) = set.arrays();
             // SAFETY (each): a `u16`, a `u16` by another name, and a row of two bytes and a `u16` at
             // 2, none with a byte of no member's.
@@ -408,27 +408,27 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
         });
     }
     #[cfg(feature = "peer-slots")]
-    out.part(Part::PeerSlots, |out| {
+    out.part(Part::PeerSlots, &|out| {
         if !peer_slots.is_empty() {
             // SAFETY: a row is bytes alone.
             out.row(&[Put::Raw(unsafe { bytes_of(peer_slots) })]);
         }
     });
     #[cfg(feature = "config-e2e")]
-    out.part(Part::E2e, |out| {
+    out.part(Part::E2e, &|out| {
         if let Some(e2e) = stated.e2e {
             let (node, catalog) = e2e.stated();
             out.row(&[Put::Text(node), Put::Text(catalog)]);
         }
     });
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-    out.part(Part::Drive, |out| {
+    out.part(Part::Drive, &|out| {
         if *drive == crate::drive_mode::Drive::Application {
             out.row(&[Put::Word(crate::drive_mode::ZEXT_DRIVE_APPLICATION.into())]);
         }
     });
     #[cfg(feature = "listen-set")]
-    out.part(Part::ListenShares, |out| {
+    out.part(Part::ListenShares, &|out| {
         if !listen_shares.states_any() {
             return;
         }
@@ -442,7 +442,7 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
             out.row(&[Put::Word(entry), Put::Word(share.accept_pending.into())]);
         }
     });
-    out.part(Part::MadeOfNull, |out| {
+    out.part(Part::MadeOfNull, &|out| {
         if *made_of_null {
             out.row(&[Put::Word(1)]);
         }

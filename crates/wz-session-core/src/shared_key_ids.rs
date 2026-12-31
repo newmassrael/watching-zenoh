@@ -941,17 +941,19 @@ impl KeyIds {
             given.try_reserve(1).map_err(|_| KeyIdsRefused::NoRoom)?;
             given.push((at, id, key));
         }
-        if let Some(ids) = Self::of_given(&given) {
-            return Ok(ids);
-        }
+        Self::of_given(&given).ok_or_else(|| Self::refusal_of(&given))
+    }
+
+    /// Why no dictionary is made of `given`: its first fault, or the heap's. Not generic, as
+    /// [`Self::of_given`] is not.
+    #[cold]
+    fn refusal_of(given: &[(usize, ExprId, &str)]) -> KeyIdsRefused {
         let mut first = None;
-        let judged = dictionary_faults(&given, |fault| {
+        // A heap that fails the reading of the faults is the refusal where none was found before.
+        let _ = dictionary_faults(given, |fault| {
             first.get_or_insert(fault);
         });
-        Err(match (first, judged) {
-            (Some(fault), _) => fault.refused(),
-            (None, _) => KeyIdsRefused::NoRoom,
-        })
+        first.map_or(KeyIdsRefused::NoRoom, Fault::refused)
     }
 
     /// The dictionary of `given`, each with its place, or `None` for entries with a fault. Not
@@ -2679,7 +2681,11 @@ impl LinkKeys {
 
     /// Whether the deployment said, by the link's form or by the peer's zid, that the peer holds the
     /// dictionary: the log is told of a peer that shows otherwise.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
     pub(crate) fn is_vouched_for(&self) -> bool {
         self.stated_shared() || self.is_stated_holder()
     }

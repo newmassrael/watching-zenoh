@@ -6912,7 +6912,7 @@ pub(super) struct SessionDue<L: CoopLinks + 'static, C: ClockSource + 'static, A
     clock_reads: crate::atomic::AtomicUsize,
     /// What a hold writes as it lets go, bound by the open, whose bounds of the session's types
     /// the reading needs and a hold's drop does not have.
-    due_of: fn(&EngineState<L, C, Abi>) -> u64,
+    due_of: fn(&EngineState<L, C, Abi>, super::JobsHanded) -> u64,
 }
 
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -6921,7 +6921,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     pub(super) fn new(
         clock: C,
         #[cfg(wz_keeps_between)] kept_beside: bool,
-        due_of: fn(&EngineState<L, C, Abi>) -> u64,
+        due_of: fn(&EngineState<L, C, Abi>, super::JobsHanded) -> u64,
     ) -> Self {
         Self {
             word: RowWord(<LinkWord as wz_session_core::runtime_cell::WordCell>::new(
@@ -7031,14 +7031,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
         self.clock_reads.load(Ordering::Relaxed)
     }
 
-    /// Write the due and the links up `core` leaves, under the hold that lets it go.
+    /// Write the due and the links up `core` leaves, under the hold that lets it go, the due without
+    /// the jobs `handed` on.
     #[inline]
-    pub(super) fn leave(&self, core: &EngineState<L, C, Abi>) {
+    pub(super) fn leave(&self, core: &EngineState<L, C, Abi>, handed: super::JobsHanded) {
         #[cfg(test)]
         core.engine
             .due_readings
             .set(core.engine.due_readings.get() + 1);
-        wz_session_core::due_word::hold_own(&self.word.0, (self.due_of)(core));
+        wz_session_core::due_word::hold_own(&self.word.0, (self.due_of)(core, handed));
         self.links
             .store(core.engine.standing.count() as u16, Ordering::Release);
     }
@@ -7046,11 +7047,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     /// Whether the word and the links up hold what a hold that lets `core` go would write now
     /// ([`Self::leave`]): what a let-go that writes nothing must leave, which the tests check.
     #[cfg(all(test, feature = "std"))]
-    pub(super) fn holds_left_by(&self, core: &EngineState<L, C, Abi>) -> bool {
+    pub(super) fn holds_left_by(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        handed: super::JobsHanded,
+    ) -> bool {
         use core::sync::atomic::Ordering;
         use wz_session_core::runtime_cell::WordCell;
         let left = <LinkWord as WordCell>::new(0);
-        wz_session_core::due_word::hold_own(&left, (self.due_of)(core));
+        wz_session_core::due_word::hold_own(&left, (self.due_of)(core, handed));
         WordCell::load(&left, Ordering::Relaxed) == WordCell::load(&self.word.0, Ordering::Acquire)
             && usize::from(self.links.load(Ordering::Acquire)) == core.engine.standing.count()
     }
@@ -12850,14 +12855,19 @@ where
 }
 
 /// Let go of the join the group's row `face` holds, `slot` its read slot, in the row and in the
-/// group's face, under `placing` as `DirectFace::drop_join` lets go of its link.
+/// group's face, under `placing` as `DirectFace::drop_join` lets go of its link. One that did not
+/// open, whose session wrote no end to read, leaves the session what it counted here.
 #[cfg(feature = "group")]
 fn let_go_join<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    state: &EngineState<L, C, Abi>,
+    state: &mut EngineState<L, C, Abi>,
     face: &DirectFace<L, C, Abi>,
     slot: &mut RowRead<L, C, Abi>,
     #[cfg(wz_place_waits)] placing: Option<&mut DirectPlacing<'_, L, C, Abi>>,
 ) {
+    #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+    if super::group_at(&state.faces, face.at()).is_some_and(super::group::GroupFace::give_up) {
+        state.retire_join(face.at());
+    }
     #[cfg(any(feature = "link-facts", feature = "transport-stats"))]
     if let Some(group) = super::group_at(&state.faces, face.at()) {
         group.let_go_link();
@@ -14574,7 +14584,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Let go of the join the row holds.
-    fn drop_join(&mut self, state: &EngineState<L, C, Abi>) {
+    fn drop_join(&mut self, state: &mut EngineState<L, C, Abi>) {
         let_go_join(
             state,
             self.face,
@@ -16935,18 +16945,73 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The calls `calls` a pass left that this thread makes: none where an owner of the pool takes
-    /// them (`Self::give_calls`); else these, with any the session's record notes still, left by
-    /// an owe whose entry a stop took back (`OwnerPool::reclaim`) or by a give an owner refused.
+    /// them (`Self::give_calls`), and with them any the session's record notes still; else these and
+    /// those noted. The jobs among several calls an owner makes go to the first owner free of a turn,
+    /// which may be this one after its own: a call made before them may last.
     #[cfg(wz_owners)]
     fn owe_calls(&self, calls: SeatCalls) -> SeatCalls {
-        if !calls.is_empty() {
-            if self.give_calls(calls) {
-                return SeatCalls::default();
-            }
-        } else if !self.owners.owes() {
-            return calls;
+        if (calls.is_empty() && !self.owners.owes()) || self.give_calls(calls) {
+            return SeatCalls::default();
         }
-        calls.with(self.owners.take_owed())
+        let calls = calls.with(self.owners.take_owed());
+        let beside = SeatCalls {
+            jobs_due_ms: None,
+            ..calls
+        };
+        if calls.jobs_due_ms.is_some() && !beside.is_empty() && self.owner_turns_here() {
+            let _ = self.jobs_noted(calls);
+            if self.owe_to_pool(SeatCalls::default()) {
+                return beside;
+            }
+        }
+        calls
+    }
+
+    /// `calls` with the periodic jobs among them noted as handed on, under the session's lock, so
+    /// from the let-go on they bound no wait of the seat's (`Timing::own_timers_us`): the calls left
+    /// to note.
+    #[cfg(wz_owners)]
+    fn jobs_noted(&self, calls: SeatCalls) -> SeatCalls {
+        #[cfg(feature = "ticker")]
+        if calls.jobs_due_ms.is_some() {
+            if let Some(mut core) = self.live() {
+                self.owners.owe(SeatCalls {
+                    jobs_due_ms: calls.jobs_due_ms,
+                    ..SeatCalls::default()
+                });
+                core.0.engine.tickers.dues_read_anew();
+            }
+        }
+        SeatCalls {
+            jobs_due_ms: None,
+            ..calls
+        }
+    }
+
+    /// The session's periodic jobs handed on that no thread runs yet.
+    #[inline(always)]
+    pub(super) fn jobs_handed(&self) -> super::JobsHanded {
+        super::JobsHanded {
+            #[cfg(all(wz_owners, feature = "ticker"))]
+            due_by_ms: self.owners.jobs_handed_ms(),
+        }
+    }
+
+    /// What the seat left noted for an owner is the session's again, a stop having taken it back
+    /// (`OwnerPool::reclaim`): the jobs are due as any other, and the session is owed a turn, which
+    /// makes the other calls.
+    #[cfg(wz_owners)]
+    fn take_back_owed(&self) {
+        if !self.owners.owes() {
+            return;
+        }
+        if let Some(mut core) = self.live() {
+            #[cfg(feature = "ticker")]
+            if self.owners.take_jobs() {
+                core.0.engine.tickers.dues_read_anew();
+            }
+            core.0.engine.ledger.owe();
+        }
     }
 
     /// Note `calls` in the session's record and have an owner of the pool make them
@@ -16963,6 +17028,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.team_follows() {
             return false;
         }
+        let calls = self.jobs_noted(calls);
         let reader = super::lock(&self.reader);
         let run = self.run_now();
         if !reader.as_ref().is_some_and(|task| task.gives_faces(run)) || self.shut().is_some() {
@@ -17180,6 +17246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .pool()
             .reclaim(self.pooled_at(), run, &self.owners, waits);
         self.back_owned(back);
+        self.take_back_owed();
     }
 
     /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
@@ -17198,7 +17265,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .pool()
             .reclaim(self.pooled_at(), run, &self.owners, waits, by);
         self.back_owned(back);
+        self.take_back_owed();
         ended
+    }
+
+    /// Take back what the session left to the pool's owners, as a stop of its read does, with no
+    /// wait for an owner in a turn.
+    // Called by the owned faces' tests alone (`tests::owned_faces`), built where they are.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_owners,
+        feature = "driven-reader",
+        feature = "ticker",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn take_back_from_owners(&self) {
+        #[cfg(not(feature = "task-deadlines"))]
+        self.reclaim_owned(None, false);
+        #[cfg(feature = "task-deadlines")]
+        let _ = self.reclaim_owned(None, false, None);
     }
 
     /// How many owners hold a face of the session now.
@@ -19305,7 +19394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 matching: core.matching.take_owed(),
                 #[cfg(all(feature = "advanced", feature = "query"))]
                 get_room,
-                jobs_due_ms: core.jobs_due_at(now_us),
+                jobs_due_ms: core.jobs_due_at(now_us, self.jobs_handed()),
             },
             // A port whose time to be listened on again came is listened on where ports are asked.
             #[cfg(feature = "listen")]
@@ -19365,7 +19454,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.serve_ledger(core, now_us);
         let matching = core.matching.take_owed();
         let gets_ended = self.ended_gets(core);
-        let jobs_due_ms = core.jobs_due_at(now_us);
+        let jobs_due_ms = core.jobs_due_at(now_us, self.jobs_handed());
         drop(held);
         self.end_gets(gets_ended);
         self.tell_matching(matching);
@@ -21354,7 +21443,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             held.0.engine.ledger.owes(now_us, held.0.links_moves())
                 || held.0.matching.owed()
-                || held.0.jobs_due_at(now_us).is_some()
+                || held.0.jobs_due_at(now_us, self.jobs_handed()).is_some()
         }
     }
 
@@ -28477,10 +28566,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Tell every face whose link is up everything the session holds again, as a link that has
     /// just come up is told: each face's replay begun under one take of the session's lock, then
     /// each face's first turn made as a look's is (`Self::replay_face`). The count of faces whose
-    /// first turn did not give their replay up. `None` once the session is closed.
+    /// first turn did not give their replay up. `None` once the session is closed, and where its close
+    /// came before a face was told (`Self::overtaken`).
     #[cfg(wz_plans)]
     pub(super) fn redeclare_faces(&self) -> Option<usize> {
-        let (now_us, begun) = {
+        let (now_us, begun, owing) = {
             let mut live = self.live()?;
             let core = &mut live.0;
             let now_us = core.engine.clock.now_us();
@@ -28495,12 +28585,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     begun = begun.saturating_add(1);
                 }
             }
-            (now_us, begun)
+            // Noted under the hold that began them, so a close that comes before a face's turn finds
+            // what the face is owed.
+            (now_us, begun, self.note_owing(core))
         };
         let given_up = (0..self.direct.slots().len())
             .filter(|&at| self.replay_face(at, now_us) == Some(TurnEnd::EndsLink))
             .count();
-        Some(begun.saturating_sub(given_up))
+        (!self.overtaken(owing)).then(|| begun.saturating_sub(given_up))
     }
 
     /// `decide` on the session's state under its lock, into the plan of a slot of the session's
@@ -28578,10 +28670,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the session's lock let go of, then its legs written (`Self::write_plan`), then its slot
     /// given back: what those writes came to, a refusal being that of the change whose refusal is the
     /// operation's answer (`Made::whole`).
-    ///
-    /// The close tells the faces what they are owed once, as it begins (`Self::write_rows_left`), and
-    /// from its mark on no write tells them more. So a face owed something still, read after the
-    /// writes and with a close under way, hears of it no more; and with none, the close to come tells it.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn finish_plan(
@@ -28622,13 +28710,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for at in waits.places() {
             refused |= self.write_told_of(at, true, whole);
         }
-        let untold = |at| {
-            let face = self.direct.get(at);
-            face.is_some_and(|face| face.words.owes.owes_told())
-        };
         let written = if refused {
             super::AtWrite::Refused
-        } else if !owing.is_empty() && self.is_closing() && owing.places().any(untold) {
+        } else if self.overtaken(owing) {
             super::AtWrite::Closed
         } else {
             super::AtWrite::Told
@@ -28638,6 +28722,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.write_plan(PlanWrite::Plan(&slot), own);
         }
         written
+    }
+
+    /// Whether the session's close came before one of the faces `owing` was told what it is owed, asked
+    /// by an operation once its writes are made.
+    ///
+    /// The close tells the faces what they are owed once, as it begins (`Self::write_rows_left`), and
+    /// from its mark on no write tells them more. So a face owed something still, read after the
+    /// writes and with a close under way, hears of it no more; and with none, the close to come tells it.
+    #[cfg(wz_plans)]
+    #[inline(always)]
+    fn overtaken(&self, owing: super::ToldFaces) -> bool {
+        let untold = |at| {
+            let face = self.direct.get(at);
+            face.is_some_and(|face| face.words.owes.owes_told())
+        };
+        !owing.is_empty() && self.is_closing() && owing.places().any(untold)
     }
 
     /// Write the legs of the plan in `slot` to each face: each under that face's own send place,
@@ -29799,7 +29899,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A look for the room of a link, for an answer kept past the table, that is under way until what this
     /// gives goes.
-    #[cfg(all(test, feature = "replay-cache", wz_owes_answers))]
+    #[cfg(all(test, feature = "replay-cache", feature = "listen", wz_owes_answers))]
     pub(crate) fn looks_for_room<'a>(&'a self, went_on: &'a dyn Fn()) -> impl Drop + 'a {
         self.answered.takes_room(went_on)
     }
@@ -30687,7 +30787,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while let Some(at) = refused.next_from(from) {
             from = at.saturating_add(1);
             #[cfg(wz_write_reports)]
-            Self::note_group(put, at, Some(&leg));
+            Self::note_group(put, at, &leg);
             #[cfg(feature = "call-cause")]
             self.note_unsent_at(at, why);
         }
@@ -30709,24 +30809,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Count one message lost on each group of `refused`.
+    /// Count one message lost on each group of `refused`, which may name faces of links too.
     #[cfg(all(
-        wz_face_places,
-        wz_send_waits,
         feature = "group",
-        feature = "link-facts"
+        feature = "link-facts",
+        any(all(wz_face_places, wz_send_waits), wz_atomic_tx)
     ))]
     #[cold]
     #[inline(never)]
-    fn count_on_groups(&self, refused: &DroppedOn) {
+    pub(super) fn count_on_groups(&self, refused: &DroppedOn) {
         let Some(core) = self.live() else {
             return;
         };
         let mut from = 0;
         while let Some(at) = refused.next_from(from) {
             from = at.saturating_add(1);
-            if let Some(group) = group_at(&core.0.faces, at) {
-                group.count_dropped();
+            let row = self.direct.get(at);
+            if row.is_some_and(|row| row.words.read.marks.kind() == RowKind::Group) {
+                super::room_wait::count_missed_in(&core.0, at);
             }
         }
     }
@@ -30881,7 +30981,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(row) = row
             else {
                 #[cfg(wz_write_reports)]
-                Self::note_group(legs.put, at, None);
+                Self::note_group(legs.put, at, &GroupsSent::MISSED);
+                #[cfg(feature = "link-facts")]
+                self.count_missed_on(at);
                 continue;
             };
             let leg = match self.group_leg_place(row, at, drops) {
@@ -30891,16 +30993,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(wz_put_marks)]
                     let _put = group.map(|_| PutOnRow::enter(&row.words.put_holds));
                     match group {
-                        None => None,
+                        None => GroupsSent::MISSED,
                         Some(group) => {
                             #[cfg(wz_send_waits)]
                             let leg = self.group_leg(group, row, at, legs, ask, pass);
                             #[cfg(not(wz_send_waits))]
                             let leg = self.group_leg_held(group, row, at, legs.put, ask);
-                            if leg.is_none() {
+                            let Some(leg) = leg else {
                                 no_room.insert(at);
                                 continue;
-                            }
+                            };
                             leg
                         }
                     }
@@ -30908,16 +31010,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(answer) => answer,
             };
             #[cfg(wz_write_reports)]
-            Self::note_group(legs.put, at, leg.as_ref());
-            if let Some(leg) = leg {
-                #[cfg(wz_send_waits)]
-                if let Some(refused) = refused.as_deref_mut().filter(|_| leg.is_refused()) {
-                    refused.insert(at);
-                }
-                #[cfg(wz_send_waits)]
-                pass.settled(&leg);
-                sent.and_row(leg);
+            Self::note_group(legs.put, at, &leg);
+            #[cfg(feature = "link-facts")]
+            if leg.is_missed() {
+                self.count_missed_on(at);
             }
+            #[cfg(wz_send_waits)]
+            if let Some(refused) = refused.as_deref_mut().filter(|_| leg.is_refused()) {
+                refused.insert(at);
+            }
+            #[cfg(wz_send_waits)]
+            pass.settled(&leg);
+            sent.and_row(leg);
         }
         sent
     }
@@ -30965,16 +31069,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: &'f DirectFace<L, C, Abi>,
         at: usize,
         drops: Drops<'_>,
-    ) -> Result<DirectSend<'f, L, C, Abi>, Option<GroupsSent>> {
+    ) -> Result<DirectSend<'f, L, C, Abi>, GroupsSent> {
         match self.leg_place_of(row, at, drops) {
             Ok(Some(send)) => Ok(send),
-            Ok(None) => Err(self.lost_group(row)),
+            Ok(None) => Err(self.lost_group(row).unwrap_or(GroupsSent::MISSED)),
             Err(told) => {
                 let sent = self.dropped_on_face(at, told).map_or(Ok(0), Err);
                 let sent = GroupsSent::row(sent, false);
                 #[cfg(wz_write_reports)]
                 let sent = sent.dropped_where(true);
-                Err(Some(sent))
+                Err(sent)
             }
         }
     }
@@ -30983,7 +31087,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// group's link, told by every put until the group is joined again, its first JOIN left, where the
     /// session tells of a write its link failed (`Self::answers_unsent`), as zenoh-pico's put
     /// answers a send its multicast link failed. `None` where it does not, for a group no join of
-    /// which had a link before, which lost nothing, and for a closed session.
+    /// which had a link before, which lost nothing, and for a closed session: the caller, told
+    /// nothing, is answered as one whose put went, and the put counted lost (`GroupsSent::MISSED`).
     // Out of line: no put on a joined group enters it.
     #[cfg(feature = "group")]
     #[cold]
@@ -31031,7 +31136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
         if self.shut().is_some() {
-            return Some(GroupsSent::NONE);
+            return Some(GroupsSent::MISSED);
         }
         let _sending = SendingOn::enter(
             &self.sending_on,
@@ -31082,25 +31187,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if reached.is_some_and(|reached| !reached.contains(at)) {
                 continue;
             }
-            let Some(mut send) = row.site.hold_send(Waiter::Program) else {
-                let lost = self.lost_group(row);
-                #[cfg(wz_write_reports)]
-                Self::note_group(&put, at, lost.as_ref());
-                if let Some(lost) = lost {
-                    sent.and_row(lost);
-                }
-                continue;
+            let leg = match row.site.hold_send(Waiter::Program) {
+                None => self.lost_group(row).unwrap_or(GroupsSent::MISSED),
+                Some(mut send) => match send.tx().and_then(|tx| tx.group()) {
+                    None => GroupsSent::MISSED,
+                    // An ask that waits, or whose wait is spent, is answered in its call.
+                    Some(group) => self
+                        .group_leg_held(group, row, at, &put, self.group_ask())
+                        .unwrap_or(GroupsSent::MISSED),
+                },
             };
-            let Some(group) = send.tx().and_then(|tx| tx.group()) else {
-                #[cfg(wz_write_reports)]
-                Self::note_group(&put, at, None);
-                continue;
-            };
-            // An ask that waits, or whose wait is spent, is answered in its call.
-            let leg = self.group_leg_held(group, row, at, &put, self.group_ask());
             #[cfg(wz_write_reports)]
-            Self::note_group(&put, at, leg.as_ref());
-            sent.and_row(leg.unwrap_or(GroupsSent::NONE));
+            Self::note_group(&put, at, &leg);
+            // The send lock is taken before the session's, as here.
+            #[cfg(feature = "link-facts")]
+            if leg.is_missed() {
+                self.count_missed_on(at);
+            }
+            sent.and_row(leg);
         }
         sent
     }
@@ -31186,8 +31290,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|row| (super::GROUP_PLACE, row))
             .into_iter();
         for (at, row) in rows {
-            if group_at(&core.faces, at).is_none()
-                || reached.is_some_and(|reached| !reached.contains(at))
+            if reached.is_some_and(|reached| !reached.contains(at))
                 || of.is_some_and(|of| !of.contains(at))
             {
                 continue;
@@ -31241,16 +31344,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leg `sent` came to: a group whose place held no send part yet took nothing of it, as a link
     /// that is down takes nothing.
     #[cfg(all(feature = "group", wz_write_reports))]
-    fn note_group(put: &GroupPut<'_>, at: usize, sent: Option<&GroupsSent>) {
+    fn note_group(put: &GroupPut<'_>, at: usize, sent: &GroupsSent) {
         if let Some(report) = put.report {
-            report.note_group(
-                at,
-                super::link_sets::group_at(at),
-                sent.map_or(
-                    super::link_report::LinkOutcome::NoRoute,
-                    GroupsSent::link_outcome,
-                ),
-            );
+            report.note_group(at, super::link_sets::group_at(at), sent.link_outcome());
         }
     }
 
@@ -31349,9 +31445,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: Option<super::filter_scope::GroupPlaces>,
         skip: Option<&DroppedOn>,
     ) -> GroupsSent {
-        if group_at(&core.faces, at).is_none()
-            || reached.is_some_and(|reached| !reached.contains(at))
-        {
+        if reached.is_some_and(|reached| !reached.contains(at)) {
             return GroupsSent::NONE;
         }
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -31370,11 +31464,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
             self.publish_on_group(group, row, &put, self.group_ask())
         });
-        match lent {
+        let sent = match lent {
             Lend::Lent(Some(sent)) => sent,
-            Lend::Empty => self.lost_group(row).unwrap_or(GroupsSent::NONE),
-            _ => GroupsSent::NONE,
+            Lend::Empty => self.lost_group(row).unwrap_or(GroupsSent::MISSED),
+            // No group's send part, or a place this thread itself holds in a call of its stack.
+            _ => GroupsSent::MISSED,
+        };
+        #[cfg(feature = "link-facts")]
+        if sent.is_missed() {
+            super::room_wait::count_missed_in(core, at);
         }
+        sent
     }
 
     /// How many times a send reached a group's send part through its row's send place
@@ -32629,7 +32729,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left_us = {
             let held = self.lock();
             let core = &held.0;
-            core.engine.ledger.next_due_us().min(core.own_timers_us())
+            core.engine
+                .ledger
+                .next_due_us()
+                .min(core.own_timers_us(self.jobs_handed()))
         };
         (left_us, self.due.due_us(self.epoch_us), self.epoch_us)
     }

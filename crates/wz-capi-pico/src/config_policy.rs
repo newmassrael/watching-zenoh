@@ -90,7 +90,7 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "config-document")]
 use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT};
 use wz_session_core::policy::SessionPolicy;
-#[cfg(any(all(test, feature = "config-policy"), feature = "open-table-tool"))]
+#[cfg(all(test, feature = "config-policy"))]
 use wz_session_core::policy::POLICIES;
 #[cfg(feature = "config-policy")]
 use wz_session_core::policy::PROFILE_COUNT;
@@ -1620,18 +1620,6 @@ fn file_unread(code: ZResult, native: i32) -> ZResult {
     code
 }
 
-/// Hands on what the log was told while a door took a document or refused it, as it is dropped at the
-/// door's end, when the config is let go of: the program waits for no later call to read why.
-#[cfg(feature = "config-document")]
-struct HandsOn;
-
-#[cfg(feature = "config-document")]
-impl Drop for HandsOn {
-    fn drop(&mut self) {
-        wz_session_core::diag::flush();
-    }
-}
-
 /// The mark an editor may write before a document's text.
 #[cfg(feature = "config-document")]
 const BYTE_ORDER_MARK: char = '\u{feff}';
@@ -1945,7 +1933,7 @@ pub unsafe extern "C" fn zext_config_apply_document(
     config: *mut z_loaned_config_t,
     json5: *const c_char,
 ) -> ZResult {
-    let _told = HandsOn;
+    let _told = crate::ffi::HandsOn;
     stating(config, |state| apply_document(state, bytes_of(json5)?))
 }
 
@@ -2094,7 +2082,7 @@ fn write_document(state: &mut ConfigState, keys: &DocumentKeys<'_>) -> ZResult {
     // The shares of the listen addresses are kept with them, all or none.
     #[cfg(feature = "listen-set")]
     let shares = written.listen_shares();
-    let code = state.insert_each(values.iter().copied());
+    let code = state.insert_each(&values.iter().copied());
     #[cfg(feature = "listen-set")]
     if let Some(shares) = shares.filter(|_| code == Z_OK) {
         state.listen_shares = shares;
@@ -2154,7 +2142,7 @@ pub unsafe extern "C" fn zext_config_apply_file(
 ) -> ZResult {
     use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY};
     use wz_platform::file::ReadRefused;
-    let _told = HandsOn;
+    let _told = crate::ffi::HandsOn;
     stating(config, |state| {
         if path.is_null() {
             return Err(Z_ERR_NULL);
@@ -2244,10 +2232,8 @@ pub unsafe extern "C" fn zext_runtime_limits_apply_document(json5: *const c_char
     use wz_session_core::process_limits::snapshot::{self, StateRefused};
 
     guarded(|| {
-        let limits = text_of(json5).and_then(runtime_limits_of);
-        // Handed on on the caller's thread, which holds nothing of the library's.
-        wz_session_core::diag::flush();
-        let limits = match limits {
+        let _told = crate::ffi::HandsOn;
+        let limits = match text_of(json5).and_then(runtime_limits_of) {
             Ok(limits) => limits,
             Err(code) => return code,
         };

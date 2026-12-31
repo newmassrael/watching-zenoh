@@ -446,14 +446,8 @@ pub(crate) struct PublisherState {
     /// The row's loan words ([`RowLoan`]), the row's facts beside them
     /// ([`FilterFacts::beside_loan`]).
     loan: NonNull<[usize; KEY_LOAN_WORDS]>,
-    /// The background matching listener this publisher declared, if any.
-    ///
-    /// Behind a `Mutex` rather than reached through a `&mut`, because the C side
-    /// declares a listener through a `const z_loaned_publisher_t*`: upstream's
-    /// signature takes a shared borrow, so the mutation has to be interior. It
-    /// also makes the attach thread-safe without any argument about which thread
-    /// a C program declares from.
-    matching: wz_host_sync::Mutex<Option<crate::matching::MatchingHold>>,
+    /// The matching listeners declared in the background on this publisher.
+    pub(crate) matching: crate::matching::MatchingHolds,
     /// What the session copies a large put into its provider by, kept from the declaration
     /// because a put on the publisher is made without the session handle; `None` for a session
     /// opened without a provider.
@@ -628,17 +622,6 @@ impl PublisherState {
             FilteredPut::Suppressed => Some(Ok(0)),
             FilteredPut::NotPlain => None,
         }
-    }
-
-    /// Record a background matching listener, retiring any previous one.
-    ///
-    /// Replacing rather than appending is upstream's shape: a second background
-    /// declaration on one publisher supersedes the first, and the old
-    /// `MatchingHold`'s `Drop` is what undeclares it. The old value is released
-    /// OUTSIDE the mutex — a retraction can re-enter the session.
-    pub(crate) fn attach_matching(&self, hold: crate::matching::MatchingHold) {
-        let previous = self.matching.lock().replace(hold);
-        drop(previous);
     }
 }
 
@@ -1078,7 +1061,7 @@ pub(crate) unsafe fn declare_publisher_stated(
             engine,
             filter,
             loan,
-            matching: wz_host_sync::Mutex::new(None),
+            matching: crate::matching::MatchingHolds::new(),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")

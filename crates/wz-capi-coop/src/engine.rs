@@ -6034,7 +6034,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(any(feature = "listen", feature = "group"))]
         {
             core.engine.due_at.set(Some(core.due_inputs()));
-            lock.due.leave(core);
+            lock.due.leave(core, lock.jobs_handed());
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = (core, lock);
@@ -6059,7 +6059,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         #[cfg(any(feature = "listen", feature = "group"))]
         assert!(
-            lock.due.holds_left_by(core),
+            lock.due.holds_left_by(core, lock.jobs_handed()),
             "a let-go that read its inputs unmoved left the session's due unwritten"
         );
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -8855,6 +8855,16 @@ impl AtWrite {
         #[cfg(not(wz_plans))]
         false
     }
+
+    /// What an operation that tells rows already declared answers, `told` being what it came to
+    /// (`Session::planned_whole`): `closed` where the close came first, whatever was decided.
+    fn answer<T, E>(told: Option<(Result<T, E>, Self)>, closed: E) -> Result<T, E> {
+        match told {
+            Some((Ok(_), at_write)) if at_write.is_closed() => Err(closed),
+            Some((decided, _)) => decided,
+            None => Err(closed),
+        }
+    }
 }
 
 /// A subscriber's row of the session's tables, as they tell it to the engine's lists (`published`).
@@ -10107,6 +10117,32 @@ struct PlanInputs {
     links: u64,
     written: u64,
     subscribers: u64,
+}
+
+/// The periodic jobs the session's seat handed to an owner of the pool (`Session::give_calls`) and
+/// no thread runs yet, read off the one note of them (`owners::Owners::jobs_handed_ms`): none in a
+/// build with no owners, whose reads run the jobs themselves.
+#[derive(Clone, Copy)]
+struct JobsHanded {
+    /// The reading they are due by, 0 for none.
+    #[cfg(all(wz_owners, feature = "ticker"))]
+    due_by_ms: u64,
+}
+
+#[cfg(feature = "ticker")]
+impl JobsHanded {
+    /// When the earliest job of `tickers` not handed on is next due.
+    #[inline(always)]
+    fn next_due_ms(self, tickers: &Tickers) -> Option<u64> {
+        #[cfg(wz_owners)]
+        {
+            tickers.next_due_after(self.due_by_ms)
+        }
+        #[cfg(not(wz_owners))]
+        {
+            tickers.next_due_ms()
+        }
+    }
 }
 
 /// What the session's own due (`Timing::quiet_due_us`) is read off, as one hold leaves it: for each
@@ -12961,7 +12997,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for PlannedRequ
 struct RequestLeg<'r, 'a> {
     send: &'r GetSend<'a>,
     /// The request's wait, which says when it is over (`SendWait::is_over`).
-    #[cfg(all(wz_request_waits, wz_owes_answers))]
+    #[cfg(wz_request_waits)]
     wait: &'r SendWait,
     /// What the get's issue does before the request waits for a link's room
     /// (`Session::hold_for_the_wait`).
@@ -12999,7 +13035,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
         }
         let fate = self.send.offer_to(actions, how, sender);
         // Nobody comes back for what the link keeps of a request its get ended before it left whole.
-        #[cfg(all(wz_request_waits, wz_owes_answers))]
+        #[cfg(wz_request_waits)]
         if fate == LegFate::NoRoom && self.wait.is_over() {
             cold_path();
             actions.give_chain(&|kept| kept == sender, 0);
@@ -15679,6 +15715,12 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
+    /// Keep what the join of the group at place `at` received and counted with what the links that
+    /// ended had, for every reader, once for each join: a join of the group again places its cells in
+    /// the group's row, the ended join's own let go of.
+    #[cfg(feature = "group")]
+    fn retire_join(&mut self, at: usize);
+
     /// Whether a group took a datagram its next step reads: the input the session holds beside
     /// what each face's read told its row (`Session::faces_hold_input`), which makes a read's
     /// wait none (`Session::seat_wait`).
@@ -16090,30 +16132,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             return;
         }
         let id = group.id();
-        // What the join received is retired as its end is read: a join of the group again
-        // places its cells in the group's row, the ended join's own let go of.
-        #[cfg(feature = "resource-snapshot")]
-        self.engine
-            .transport
-            .links
-            .retire_reading(&group.ended_reading());
-        // The messages it lost are kept with those of the links that ended, for every reader.
-        #[cfg(feature = "link-facts")]
-        self.engine
-            .transport
-            .links
-            .retire_lost(group.messages_lost_this_life());
-        #[cfg(feature = "session-counts")]
-        self.engine
-            .transport
-            .links
-            .retire_totals(&group.ended_totals());
+        self.retire_join(at);
         // The join's transports in the session's registry close with what it last counted,
         // read before a join again places fresh counters in the group's row.
         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
-        if let (Some(stats), Some(last)) =
-            (self.engine.face_stats.as_mut(), group.registry_partitions())
-        {
+        if let (Some(stats), Some(last)) = (
+            self.engine.face_stats.as_mut(),
+            group_at(&self.faces, at).and_then(|group| group.registry_partitions()),
+        ) {
             stats.group_closed(at, last, now_us / 1000);
         }
         #[cfg(not(all(feature = "transport-stats", feature = "admin-space")))]
@@ -16124,6 +16150,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         if let Some(group) = group_at(&self.faces, at) {
             group.members_went(&self.watchers, at);
         }
+    }
+
+    #[cfg(feature = "group")]
+    fn retire_join(&mut self, at: usize) {
+        #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+        if let Some(group) = group_at(&self.faces, at) {
+            let links = &mut self.engine.transport.links;
+            #[cfg(feature = "resource-snapshot")]
+            links.retire_reading(&group.ended_reading());
+            #[cfg(feature = "link-facts")]
+            links.retire_lost(group.messages_lost_this_life());
+            #[cfg(feature = "session-counts")]
+            links.retire_totals(&group.ended_totals());
+        }
+        #[cfg(not(any(feature = "resource-snapshot", feature = "link-facts")))]
+        let _ = at;
     }
 
     #[cfg(feature = "group")]
@@ -17159,11 +17201,11 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// The milliseconds of `now_us`, a step's reading of the clock, when a periodic job is due
     /// by it: what the read runs its jobs against once its delivery is done.
     #[cfg(feature = "ticker")]
-    fn jobs_due_at(&self, now_us: u64) -> Option<u64>;
+    fn jobs_due_at(&self, now_us: u64, handed: JobsHanded) -> Option<u64>;
 
     /// A build without periodic jobs has none due.
     #[cfg(not(feature = "ticker"))]
-    fn jobs_due_at(&self, _now_us: u64) -> Option<u64>;
+    fn jobs_due_at(&self, _now_us: u64, _handed: JobsHanded) -> Option<u64>;
 
     /// The session's own due, in microseconds from the session's epoch, in the one form a face
     /// row's due word holds its link's (`wz_session_core::due_word`), for the word every hold
@@ -17179,9 +17221,11 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// When the session's own timers are next due: a periodic job, a port refused after the open
     /// and the router's tick, in microseconds of the session's clock, `u64::MAX` for none. Read
-    /// as they stand, for the session's word (`Self::left_due_us`).
+    /// as they stand, for the session's word (`Self::left_due_us`), but the jobs `handed` to an owner
+    /// of the pool, which are its to run: counted here, each wait of the seat's would be none for as
+    /// long as the host gives that owner no processor.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn own_timers_us(&self) -> u64;
+    fn own_timers_us(&self, handed: JobsHanded) -> u64;
 
     /// What the session's own due is read off as this hold leaves it (`DueInputs`).
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -17199,7 +17243,7 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// nothing the due depends on (a sample's dispatch, a put's decision) reads no due, as
     /// zenoh-pico's read task reads no timer of its session per message.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn left_due_us(&self) -> u64;
+    fn left_due_us(&self, handed: JobsHanded) -> u64;
 
     /// How long from `now_us`, its clock as the caller read it, the session can go unstepped before
     /// something other than input is due, in microseconds: `u64::MAX` for nothing due. What a program that steps the
@@ -17267,31 +17311,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "ticker")]
-    fn jobs_due_at(&self, now_us: u64) -> Option<u64> {
+    fn jobs_due_at(&self, now_us: u64, handed: JobsHanded) -> Option<u64> {
         let now_ms = now_us / 1000;
-        self.engine
-            .tickers
-            .next_due_ms()
+        handed
+            .next_due_ms(&self.engine.tickers)
             .is_some_and(|due_ms| due_ms <= now_ms)
             .then_some(now_ms)
     }
 
     #[cfg(not(feature = "ticker"))]
-    fn jobs_due_at(&self, _now_us: u64) -> Option<u64> {
+    fn jobs_due_at(&self, _now_us: u64, _handed: JobsHanded) -> Option<u64> {
         None
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn own_timers_us(&self) -> u64 {
+    fn own_timers_us(&self, handed: JobsHanded) -> u64 {
         let timers_us = u64::MAX;
         #[cfg(feature = "ticker")]
-        let timers_us = self
-            .engine
-            .tickers
-            .next_due_ms()
+        let timers_us = handed
+            .next_due_ms(&self.engine.tickers)
             .map_or(timers_us, |due_ms| {
                 timers_us.min(due_ms.saturating_mul(1000))
             });
+        #[cfg(not(feature = "ticker"))]
+        let _ = handed;
         // A port refused after the open is listened on again at its time; listening on it again
         // moves the links' count, which has the due read anew.
         #[cfg(feature = "listen-in-background")]
@@ -17373,8 +17416,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn left_due_us(&self) -> u64 {
-        self.quiet_due_us(self.own_timers_us())
+    fn left_due_us(&self, handed: JobsHanded) -> u64 {
+        self.quiet_due_us(self.own_timers_us(handed))
     }
 
     #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -22525,7 +22568,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let left_us = {
             let core = &mut held.0;
-            let due_us = core.engine.ledger.next_due_us().min(core.own_timers_us());
+            let timers_us = core.own_timers_us(self.jobs_handed());
+            let due_us = core.engine.ledger.next_due_us().min(timers_us);
             due_us.saturating_sub(core.now_us())
         };
         wz_runtime_coop::session_drive::wait_ms(left_us)
@@ -23566,23 +23610,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// [`Self::planned_with`] of an operation that declares rows and fails for no link's refusal: told
-    /// straight to the faces owed nothing, where the tables keep what each face was told.
-    #[inline(always)]
-    fn planned_rows<U>(
-        &self,
-        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
-    ) -> Option<U> {
-        #[cfg(wz_told_at_once)]
-        {
-            self.planned_with(None, decide)
-        }
-        #[cfg(not(wz_told_at_once))]
-        {
-            self.planned_whole("", decide).map(|(decided, _)| decided)
-        }
-    }
-
     /// Count a publish dropped before it reached a link (`transport-stats`): once, whatever the
     /// faces it was dropped on, and only once its write filter let it through (`Self::way_of`),
     /// as a put its filter holds back is dropped by nothing.
@@ -23843,8 +23870,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The job that ran last, and whether it goes on.
         let mut ran = None;
         loop {
+            #[cfg(wz_owners)]
+            let mut wakes = false;
             let (done, next) = match self.live() {
                 Some(mut core) => {
+                    // Handed on no more: one this thread does not come to is due as any other.
+                    #[cfg(wz_owners)]
+                    if ran.is_none() && self.owners.take_jobs() {
+                        core.0.engine.tickers.dues_read_anew();
+                    }
                     let done = ran.and_then(|(id, tick, goes_on)| {
                         let now_ms = core.0.engine.clock.now_us() / 1000;
                         let done = core.0.engine.tickers.rearm(id, tick, goes_on, now_ms);
@@ -23858,11 +23892,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     } else {
                         core.0.engine.tickers.take_next_due(started_ms)
                     };
+                    #[cfg(wz_owners)]
+                    {
+                        wakes = self.jobs_end_the_seats_wait(&core.0);
+                    }
                     (done, next)
                 }
                 // The session closed during the run: the job is its runner's to let go of.
                 None => (ran.map(|(id, tick, _)| (id, tick)), None),
             };
+            #[cfg(wz_owners)]
+            if let Some(waker) = self.reader_wake.as_ref().filter(|_| wakes) {
+                waker.wake_by_ref();
+            }
             // Let go of with no lock held: what a job holds may take the session's lock as it goes.
             // Its row stands until then, which is what a stop made on another thread waits on.
             if let Some((id, done)) = done {
@@ -23886,6 +23928,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let goes_on = self.deliveries.within(|| tick.call());
             ran = Some((id, tick, goes_on));
         }
+    }
+
+    /// Whether the seat is to be woken for a job due before its wait is over, read as an owner lets
+    /// go of the session `core`: the seat waits by the dues as they stood without the jobs handed to
+    /// this owner, for the config's bound at most, so a later due is read as that wait ends. On any
+    /// other thread the seat is the caller, which reads the dues before it waits. A runner that
+    /// keeps the hold of every link leaves the jobs to the read after its let go, and wakes none.
+    #[cfg(all(feature = "ticker", wz_owners))]
+    fn jobs_end_the_seats_wait(&self, core: &EngineState<L, C, Abi>) -> bool {
+        if !self.owner_turns_here() || self.keeps_transmit() {
+            return false;
+        }
+        let bound_us = u64::from(self.idle_wait_ms).saturating_mul(1_000);
+        self.jobs_handed()
+            .next_due_ms(&core.engine.tickers)
+            .is_some_and(|due_ms| {
+                due_ms.saturating_mul(1_000) < core.now_us().saturating_add(bound_us)
+            })
     }
 
     /// A build without periodic jobs has none due ([`Timing::jobs_due_at`]).
@@ -24166,7 +24226,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // it by its id.
         let held = if held.0.key_awaits_telling() {
             drop(held);
-            let _ = self.planned_rows(|core, legs| core.tell_matched_keys(legs));
+            // No call answers for these: a key the close came before is told to no one after it.
+            let _ = self.planned_whole("", |core, legs| core.tell_matched_keys(legs));
             let Some(held) = self.live() else {
                 return;
             };
@@ -24882,7 +24943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = SendWait::of(false).of_an_ask();
         let leg = RequestLeg {
             send,
-            #[cfg(all(wz_request_waits, wz_owes_answers))]
+            #[cfg(wz_request_waits)]
             wait: &wait,
             #[cfg(wz_send_waits)]
             on_wait: &|| {
@@ -24922,7 +24983,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = SendWait::of(false).of_an_ask();
         let leg = RequestLeg {
             send,
-            #[cfg(all(wz_request_waits, wz_owes_answers))]
+            #[cfg(wz_request_waits)]
             wait: &wait,
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
@@ -25105,7 +25166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.bound_by_the_get(send.send, wait);
         let leg = RequestLeg {
             send: send.send,
-            #[cfg(all(wz_request_waits, wz_owes_answers))]
+            #[cfg(wz_request_waits)]
             wait,
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
@@ -27919,7 +27980,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                             && room == RoomAsk::Tries
                                         {
                                             if over {
-                                                #[cfg(wz_owes_answers)]
                                                 tx.asks_no_more(sender);
                                                 return asked;
                                             }
@@ -29462,7 +29522,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first call of the listener, begun under the hold and made after it.
         let mut first = None;
         let mut moved = false;
-        let declared = self.planned_rows(|core, legs| -> Result<MatchId, Declined> {
+        let declared = self.planned_whole("", |core, legs| -> Result<_, Declined> {
             let on = match on {
                 MatchingOn::Key {
                     plane,
@@ -29493,26 +29553,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             first = tables(&core.app).begin_owed(watching.handle);
             // One on a filter is named by its word, as an entity is (`SessionTables::entity_word`),
             // so the one undeclaration of every entity retracts it; one on a key by its handle's.
-            Ok(if on_filter {
-                tables(&core.app)
-                    .entity_word(DeclaredRow::of(watching.handle))
-                    .unwrap_or(0)
+            let row = DeclaredRow::of(watching.handle);
+            let id = if on_filter {
+                tables(&core.app).entity_word(row).unwrap_or(0)
             } else {
                 watching.handle.to_word()
-            })
+            };
+            Ok((row, id))
         });
         drop(refused_call);
-        match declared {
-            Some(Ok(id)) => {
-                match first {
-                    Some((call, matching)) => self.call_listener(call, matching, moved),
-                    None => self.tell_matching(moved),
-                }
-                Ok(id)
+        let (declared, at_write) = declared.ok_or(Declined::Closed)?;
+        let (row, id) = declared?;
+        // The close came before its Interest was asked: taken back as a declaration is, its first
+        // call ended unmade, which the undeclaration would wait for.
+        if at_write.is_closed() {
+            cold_path();
+            if let Some((call, _)) = first {
+                // SAFETY: the call was begun on its row by the hold above and is ended once, here,
+                // with no lock held.
+                let end = unsafe { finish(call) };
+                self.entity_call_ended(end);
             }
-            Some(Err(why)) => Err(why),
-            None => Err(Declined::Closed),
+            self.undeclare_row(row);
+            return Err(Declined::Closed);
         }
+        match first {
+            Some((call, matching)) => self.call_listener(call, matching, moved),
+            None => self.tell_matching(moved),
+        }
+        Ok(id)
     }
 
     /// Judge the filters by what the peers and the session itself declare now, the status of each
@@ -30833,7 +30902,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     wz_capi_port::KeyHolds for Session<L, C, Abi>
 {
     #[inline(always)]
-    fn release_keyexpr(&self, row: KeyexprHandle) -> bool {
+    fn release_keyexpr(&self, row: KeyexprHandle) -> wz_capi_port::Retraction {
         Session::release_keyexpr(self, row)
     }
 
@@ -31474,6 +31543,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.standing.stage() != Standing::OPEN
     }
 
+    /// Whether a close of the session has ended ([`SessionDrive::close`]): a call made from here on
+    /// is beside none.
+    pub fn close_is_over(&self) -> bool {
+        self.standing.over()
+    }
+
     /// Whether what the session reads and answers came to its end, by its close or with its links:
     /// its rows may be let go of from here on. A session closed to its program whose close waits
     /// still ([`Self::is_closed`]) has not: what of it runs goes on to its end.
@@ -31693,8 +31768,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_capi_port::RedeclareRefusal;
         // Every kind is a row of the one table of entities; a word no row writes names none, and
         // one of a session closed before names that session's close.
-        self.planned_rows(|core, legs| core.reannounce(Self::told_row(core, row)?, legs))
-            .unwrap_or(Err(RedeclareRefusal::Closed))
+        AtWrite::answer(
+            self.planned_whole("", |core, legs| {
+                core.reannounce(Self::told_row(core, row)?, legs)
+            }),
+            RedeclareRefusal::Closed,
+        )
     }
 
     /// The row `row` names in the tables of `core`, for a telling of its declaration.
@@ -31793,149 +31872,146 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut retired: Vec<DeclaredRow> = Vec::new();
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
-        let changed = self
-            .planned_rows(|core, legs| -> Result<(), ChangeRefusal> {
-                // The word names the row at its whole generation, which the row read off its low
-                // half above may not be.
-                tables(&core.app)
-                    .row_of_entity_word(row.bits())
-                    .map_err(change_refusal)?;
-                // A subscriber moved off every origin a peer's traffic comes from leaves the aggregate
-                // it stood on; one moved onto such an origin stands on the aggregate its key falls
-                // under, made now where none stands, as its declaration would (`declare_row`).
-                #[cfg(feature = "open-plan")]
-                let mut leaves = false;
-                #[cfg(feature = "open-plan")]
-                let mut stands_on: Option<String> = None;
-                #[cfg(feature = "open-plan")]
-                if let (Some(origin), DeclaredTable::Subscribers) = (change.origin, declared.table)
-                {
-                    let tables = tables(&core.app);
-                    let Some(found) =
-                        wz_session_core::session_tables::SubscriberHandle::from_bits(declared.row)
-                            .and_then(|handle| tables.subscriber(handle))
-                            .filter(|found| found.callback().kind() == ListenerKind::Samples)
-                    else {
-                        return Err(ChangeRefusal::Undeclared);
-                    };
-                    if found.untold() && !origin.allows_remote() {
-                        leaves = true;
-                    } else if !found.untold() && !found.origin().allows_remote() {
-                        stands_on = core
-                            .engine
-                            .aggregation
-                            .subscriber_aggregate(origin, found.key().as_str())
-                            .map(String::from);
-                    }
-                }
-                #[cfg(feature = "open-plan")]
-                if let Some(aggregate) = &stands_on {
-                    match core.stand_on_aggregate(
-                        aggregation::Side::Subscribers,
-                        aggregate,
-                        declared,
-                        legs,
-                    ) {
-                        // A node's router hosts the aggregate's row and not the subscriber on it.
-                        #[cfg(feature = "router")]
-                        Ok(made_now) => {
-                            host_aggregate = made_now.map(|made_now| (made_now, aggregate.clone()));
-                        }
-                        #[cfg(not(feature = "router"))]
-                        Ok(_) => {}
-                        Err(_) => return Err(ChangeRefusal::NoRoom),
-                    }
-                }
-                #[cfg(feature = "open-plan")]
-                let untold = if leaves {
-                    Some(false)
-                } else {
-                    stands_on.as_ref().map(|_| true)
+        let told = self.planned_whole("", |core, legs| -> Result<(), ChangeRefusal> {
+            // The word names the row at its whole generation, which the row read off its low
+            // half above may not be.
+            tables(&core.app)
+                .row_of_entity_word(row.bits())
+                .map_err(change_refusal)?;
+            // A subscriber moved off every origin a peer's traffic comes from leaves the aggregate
+            // it stood on; one moved onto such an origin stands on the aggregate its key falls
+            // under, made now where none stands, as its declaration would (`declare_row`).
+            #[cfg(feature = "open-plan")]
+            let mut leaves = false;
+            #[cfg(feature = "open-plan")]
+            let mut stands_on: Option<String> = None;
+            #[cfg(feature = "open-plan")]
+            if let (Some(origin), DeclaredTable::Subscribers) = (change.origin, declared.table) {
+                let tables = tables(&core.app);
+                let Some(found) =
+                    wz_session_core::session_tables::SubscriberHandle::from_bits(declared.row)
+                        .and_then(|handle| tables.subscriber(handle))
+                        .filter(|found| found.callback().kind() == ListenerKind::Samples)
+                else {
+                    return Err(ChangeRefusal::Undeclared);
                 };
-                let ask = EntityChange::NONE
-                    .with_origin(change.origin)
-                    .with_complete(change.complete);
-                #[cfg(feature = "open-plan")]
-                let ask = ask.with_untold(untold);
-                let changed = tables_mut(&mut core.app)
-                    .change_entity(declared, ask)
-                    .map_err(|why| match why {
-                        ChangeRefused::Undeclared => ChangeRefusal::Undeclared,
-                        ChangeRefused::NotOfKind => ChangeRefusal::NotOfKind,
-                    })?;
-                match changed.told {
-                    ToldChange::Same => {}
-                    // Told as a key step tells a declaration again (`Replays::announce_again`).
-                    ToldChange::Again => {
-                        core.announce_again(declared, false, legs);
-                    }
-                    ToldChange::Withdrawn(facts) => {
-                        #[cfg(wz_told_at_once)]
-                        {
-                            let gone = retraction_of(declared.table, changed.id, Some(&facts));
-                            core.retract(declared, gone, changed.links.into(), legs);
-                        }
-                        // The faces' writer finds the retraction each face it was told to is owed,
-                        // and so does a group's; the router speaks for the session on the faces
-                        // where it is made, and on no group.
-                        #[cfg(feature = "router")]
-                        let tells = core.engine.speaks_on_faces()
-                            || cfg!(feature = "group") && replay::joins_a_group(&core.faces);
-                        #[cfg(not(feature = "router"))]
-                        let tells = true;
-                        #[cfg(all(feature = "group", not(wz_told_at_once)))]
-                        core.hold_answered(declared, None);
-                        if tells {
-                            tables_mut(&mut core.app).owe_withdrawals();
-                        }
-                        // One of the session's keys, let go of under the lock.
-                        drop(facts);
-                    }
+                if found.untold() && !origin.allows_remote() {
+                    leaves = true;
+                } else if !found.untold() && !found.origin().allows_remote() {
+                    stands_on = core
+                        .engine
+                        .aggregation
+                        .subscriber_aggregate(origin, found.key().as_str())
+                        .map(String::from);
                 }
-                #[cfg(feature = "open-plan")]
-                if leaves {
-                    if let aggregation::Left::Last(aggregate) =
-                        core.engine.aggregation.leave(declared)
-                    {
-                        // Its row calls nothing, so nothing of it is handed back.
-                        let _ = core.undo(aggregate, None, Going::Told, false, &mut None, legs);
-                    }
+            }
+            #[cfg(feature = "open-plan")]
+            if let Some(aggregate) = &stands_on {
+                match core.stand_on_aggregate(
+                    aggregation::Side::Subscribers,
+                    aggregate,
+                    declared,
+                    legs,
+                ) {
+                    // A node's router hosts the aggregate's row and not the subscriber on it.
                     #[cfg(feature = "router")]
-                    retired.extend(core.engine.aggregation.take_retired());
+                    Ok(made_now) => {
+                        host_aggregate = made_now.map(|made_now| (made_now, aggregate.clone()));
+                    }
+                    #[cfg(not(feature = "router"))]
+                    Ok(_) => {}
+                    Err(_) => return Err(ChangeRefusal::NoRoom),
+                }
+            }
+            #[cfg(feature = "open-plan")]
+            let untold = if leaves {
+                Some(false)
+            } else {
+                stands_on.as_ref().map(|_| true)
+            };
+            let ask = EntityChange::NONE
+                .with_origin(change.origin)
+                .with_complete(change.complete);
+            #[cfg(feature = "open-plan")]
+            let ask = ask.with_untold(untold);
+            let changed = tables_mut(&mut core.app)
+                .change_entity(declared, ask)
+                .map_err(|why| match why {
+                    ChangeRefused::Undeclared => ChangeRefusal::Undeclared,
+                    ChangeRefused::NotOfKind => ChangeRefusal::NotOfKind,
+                })?;
+            match changed.told {
+                ToldChange::Same => {}
+                // Told as a key step tells a declaration again (`Replays::announce_again`).
+                ToldChange::Again => {
+                    core.announce_again(declared, false, legs);
+                }
+                ToldChange::Withdrawn(facts) => {
+                    #[cfg(wz_told_at_once)]
+                    {
+                        let gone = retraction_of(declared.table, changed.id, Some(&facts));
+                        core.retract(declared, gone, changed.links.into(), legs);
+                    }
+                    // The faces' writer finds the retraction each face it was told to is owed,
+                    // and so does a group's; the router speaks for the session on the faces
+                    // where it is made, and on no group.
+                    #[cfg(feature = "router")]
+                    let tells = core.engine.speaks_on_faces()
+                        || cfg!(feature = "group") && replay::joins_a_group(&core.faces);
+                    #[cfg(not(feature = "router"))]
+                    let tells = true;
+                    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+                    core.hold_answered(declared, None);
+                    if tells {
+                        tables_mut(&mut core.app).owe_withdrawals();
+                    }
+                    // One of the session's keys, let go of under the lock.
+                    drop(facts);
+                }
+            }
+            #[cfg(feature = "open-plan")]
+            if leaves {
+                if let aggregation::Left::Last(aggregate) = core.engine.aggregation.leave(declared)
+                {
+                    // Its row calls nothing, so nothing of it is handed back.
+                    let _ = core.undo(aggregate, None, Going::Told, false, &mut None, legs);
                 }
                 #[cfg(feature = "router")]
+                retired.extend(core.engine.aggregation.take_retired());
+            }
+            #[cfg(feature = "router")]
+            {
+                let tables = tables(&core.app);
+                if let Some(found) =
+                    wz_session_core::session_tables::SubscriberHandle::from_bits(declared.row)
+                        .and_then(|handle| tables.subscriber(handle))
                 {
-                    let tables = tables(&core.app);
-                    if let Some(found) =
-                        wz_session_core::session_tables::SubscriberHandle::from_bits(declared.row)
-                            .and_then(|handle| tables.subscriber(handle))
-                    {
-                        #[cfg(feature = "open-plan")]
-                        let untold = found.untold();
-                        #[cfg(not(feature = "open-plan"))]
-                        let untold = false;
-                        let kind = match found.callback().kind() {
-                            #[cfg(feature = "queryable")]
-                            ListenerKind::Queries => router_role::HostAs::Queryable {
-                                complete: found.complete(),
-                            },
-                            _ => router_role::HostAs::Subscriber,
-                        };
-                        let hosted = (found.origin().allows_remote() && !untold)
-                            .then(|| (found.origin(), kind));
-                        rehost = Some(Rehost {
-                            id: found.id(),
-                            keyexpr: String::from(found.key().as_str()),
-                            hosted,
-                        });
-                    }
+                    #[cfg(feature = "open-plan")]
+                    let untold = found.untold();
+                    #[cfg(not(feature = "open-plan"))]
+                    let untold = false;
+                    let kind = match found.callback().kind() {
+                        #[cfg(feature = "queryable")]
+                        ListenerKind::Queries => router_role::HostAs::Queryable {
+                            complete: found.complete(),
+                        },
+                        _ => router_role::HostAs::Subscriber,
+                    };
+                    let hosted =
+                        (found.origin().allows_remote() && !untold).then(|| (found.origin(), kind));
+                    rehost = Some(Rehost {
+                        id: found.id(),
+                        keyexpr: String::from(found.key().as_str()),
+                        hosted,
+                    });
                 }
-                if self.counted_locally(declared.table) {
-                    matched = self.matching_moved(core);
-                }
-                Ok(())
-            })
-            .unwrap_or(Err(ChangeRefusal::Closed));
+            }
+            if self.counted_locally(declared.table) {
+                matched = self.matching_moved(core);
+            }
+            Ok(())
+        });
+        let changed = AtWrite::answer(told, ChangeRefusal::Closed);
         #[cfg(all(feature = "router", feature = "open-plan"))]
         for aggregate in retired {
             self.unhost_in_router(aggregate);
@@ -33910,6 +33986,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The session's [`SessionApi::one_answers`]. Of a client's session alone: upstream's peer ends its
+    /// initial declarations to a peer, whom it tells two queryables on one key as one
+    /// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`), and to no client; the
+    /// peer that ends them to a client is zenoh-pico's or this engine's, which tells each by its own id
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `_Z_RETURN_IF_ERR(_z_interest_send_decl_queryable(zn, 0, peer, NULL));`).
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
+        self.live().is_some_and(|held| {
+            let core = &held.0;
+            core.engine.config.whatami == WhatAmI::Client
+                && core.faces.placed().any(|(at, face)| {
+                    let peer = FaceRec::identity(face);
+                    peer.is_some_and(|peer| {
+                        wz_session_core::peer_target::names_node(node, peer.zid.as_slice())
+                    }) && registry::face_told_all(
+                        &face.row,
+                        at,
+                        wz_session_core::session_tables::told::ToldAll::Initial,
+                    ) && face.row.peer.remote_queryables().answers_alone(keyexpr)
+                })
+        })
+    }
+
     /// The session's [`SessionApi::cancel_gets_of`].
     // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
     // left to its call's end is let go of by the session's walk of its tables.
@@ -34648,8 +34750,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `z_result_t ret = _z_unregister_resource(zn, rid, NULL);`).
     #[inline(always)]
-    pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) -> bool {
-        self.undeclare_row(DeclaredRow::of(row)) == wz_capi_port::Retraction::Unsent
+    pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) -> wz_capi_port::Retraction {
+        self.undeclare_row(DeclaredRow::of(row))
     }
 
     /// The session's [`wz_capi_port::KeyHolds::declared_prefix`].
@@ -35410,6 +35512,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         Session::may_declare(self, node, since)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[inline(always)]
+    fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
+        Session::one_answers(self, node, keyexpr)
     }
 
     #[cfg(feature = "query")]
