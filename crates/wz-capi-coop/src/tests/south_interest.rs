@@ -411,7 +411,7 @@ fn a_snapshot_addressed_to_the_session_itself_is_handed_its_own_tokens_alone() {
 /// answers from the set of the keys its tables hold
 /// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `.collect::<HashSet<_>>();`). The CONTROL is
 /// a session told none of its own, which is handed each client's. Turned red by a walk that hands
-/// every token (`registry::first_on_its_key` answering `true`), or one that passes over a key's
+/// every token (`registry::read_before` answering `false`), or one that passes over a key's
 /// first.
 #[cfg(all(feature = "liveliness-get", feature = "liveliness-to-self"))]
 #[test]
@@ -515,7 +515,7 @@ fn a_snapshot_whose_token_closes_the_session_is_answered_closed() {
 /// is no token, and another node says the same tokens beside it, under the same ids. So the rows read
 /// do not grow with the square of the tokens. Turned red by a key taken for shared because a number
 /// names it (`KeyRef::said_by_one`), or by a walk of the rows for a token (`still_said`,
-/// `registry::first_on_its_key`).
+/// `registry::read_before`).
 #[cfg(all(
     feature = "std",
     feature = "push",

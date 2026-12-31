@@ -159,13 +159,14 @@ pub trait FaceSession {
     }
 
     /// What the link's session asked its peer ahead of its Close as it told the link its end
-    /// ([`Self::tell_end`], `SessionLinkActions::end_question`): the turns of its close write it where
-    /// the link kept it (`SessionDatagramLink::asking_turn`). The provided form asked nothing.
+    /// ([`Self::tell_end`], `SessionLinkActions::end_question`), asked for by a turn of its close that
+    /// the link answered [`CloseTurn::Asks`]: it writes it where the link kept it
+    /// (`SessionDatagramLink::asking_turn`). The provided form asked nothing.
     fn end_question(&self) -> Option<CloseQuestion> {
         None
     }
 
-    /// What the peer answers it by, for the turns that read the peer
+    /// What the peer answers it by, asked for as [`Self::end_question`] by a turn that reads the peer
     /// (`SessionLinkActions::answer_awaited`). The provided form asked nothing.
     fn answer_awaited(&self) -> Option<CloseAnswer> {
         None
@@ -895,12 +896,9 @@ impl<S: FaceSession> LentLink<'_, S> {
         {
             self.session.tell_end();
             self.session.offer_kept();
-            match self.session.end_question() {
-                Some(question) => {
-                    let writes = CloseAsks::Writes(&question);
-                    self.facts.fact_asking_turn(writes, now_us)
-                }
-                None => self.facts.fact_close_turn(now_us),
+            match self.facts.fact_close_turn(now_us) {
+                CloseTurn::Asks if CloseQuestion::MAY_ASK => self.write_asked(now_us),
+                turn => turn,
             }
         }
         // A build whose every table holds one face drains none beside another: the link's own end
@@ -919,13 +917,37 @@ impl<S: FaceSession> LentLink<'_, S> {
         if !self.session.established() {
             return CloseTurn::Ended;
         }
-        match self.session.answer_awaited() {
-            Some(answer) => {
+        match self.facts.fact_read_out_turn(now_us) {
+            CloseTurn::Asks if CloseQuestion::MAY_ASK => self.hear_asked(now_us),
+            turn => turn,
+        }
+    }
+
+    /// The turn of [`Self::close_turn`] that writes what the session asked through the link.
+    // Out of line, as the one below: no close of a session that only waits comes here.
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    fn write_asked(&self, now_us: u64) -> CloseTurn {
+        self.session
+            .end_question()
+            .map_or(CloseTurn::Held, |question| {
+                let writes = CloseAsks::Writes(&question);
+                self.facts.fact_asking_turn(writes, now_us)
+            })
+    }
+
+    /// The turn of [`Self::read_out_turn`] that hears the answer to it.
+    #[cfg(any(test, feature = "listen", feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    fn hear_asked(&self, now_us: u64) -> CloseTurn {
+        self.session
+            .answer_awaited()
+            .map_or(CloseTurn::Held, |answer| {
                 let hears = CloseAsks::Hears(&answer);
                 self.facts.fact_asking_turn(hears, now_us)
-            }
-            None => self.facts.fact_read_out_turn(now_us),
-        }
+            })
     }
 
     /// [`FaceWire::step_due_ms`].
@@ -7017,7 +7039,7 @@ impl<
                     }
                 }
                 CloseTurn::Reads { due_us } => read_by = read_by.max(due_us),
-                CloseTurn::Held | CloseTurn::Ended => {}
+                CloseTurn::Held | CloseTurn::Ended | CloseTurn::Asks => {}
             }
         }
         if first_due == u64::MAX {
@@ -10218,6 +10240,163 @@ mod tests {
         #[cfg(wz_link_steps)]
         fn fact_keeps_timer(&self) -> bool {
             false
+        }
+    }
+
+    /// A link whose close's turns say that its session asked through it, where it did (`asked`), and
+    /// that session: what turns the link was given, and how often the session was asked for what it
+    /// asked or is answered by.
+    struct AskedWire {
+        asked: bool,
+        turns: core::cell::RefCell<alloc::vec::Vec<&'static str>>,
+        made: Cell<u32>,
+    }
+
+    impl AskedWire {
+        fn turn(&self, name: &'static str) -> CloseTurn {
+            self.turns.borrow_mut().push(name);
+            if self.asked {
+                CloseTurn::Asks
+            } else {
+                CloseTurn::Reads { due_us: 9 }
+            }
+        }
+
+        fn answer(&self) -> Option<CloseAnswer> {
+            self.made.set(self.made.get() + 1);
+            CloseAnswer::of(&[0xa1; 16])
+        }
+    }
+
+    impl FaceSession for AskedWire {
+        fn established(&self) -> bool {
+            true
+        }
+
+        fn node(&self) -> Option<SessionZid> {
+            None
+        }
+
+        #[cfg(feature = "listen")]
+        fn dialled(&self) -> bool {
+            false
+        }
+
+        fn end(&self) {}
+
+        fn tell_end(&self) {}
+
+        fn end_question(&self) -> Option<CloseQuestion> {
+            self.answer().map(|answer| CloseQuestion::of(answer, 0))
+        }
+
+        fn answer_awaited(&self) -> Option<CloseAnswer> {
+            self.answer()
+        }
+
+        fn close_reason(&self) -> Option<CloseReason> {
+            None
+        }
+
+        #[cfg(feature = "resource-snapshot")]
+        fn message_reading(&self) -> BuildMessageReading {
+            BuildMessageReading::empty()
+        }
+    }
+
+    impl LinkReadiness for AskedWire {
+        #[cfg(wz_link_owes)]
+        fn fact_owes_write_if_free(&self) -> Option<bool> {
+            Some(false)
+        }
+
+        #[cfg(wz_link_owes)]
+        fn fact_write_owed_now(&self) -> Result<(), LostCause> {
+            Ok(())
+        }
+
+        #[cfg(wz_link_owes)]
+        fn fact_read_ahead(&self, _by: ReadBy<'_>) -> Option<bool> {
+            Some(false)
+        }
+
+        #[cfg(wz_link_owes)]
+        fn fact_take_back(&self, _store: &dyn InputStore) -> bool {
+            true
+        }
+
+        #[cfg(any(wz_link_owes, wz_waits_in_call))]
+        fn fact_holds_input(&self) -> bool {
+            false
+        }
+
+        #[cfg(wz_link_owes)]
+        fn fact_peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+            None
+        }
+
+        fn fact_close_turn(&self, _now_us: u64) -> CloseTurn {
+            self.turn("writes")
+        }
+
+        fn fact_read_out_turn(&self, _now_us: u64) -> CloseTurn {
+            self.turn("reads")
+        }
+
+        fn fact_asking_turn(&self, asks: CloseAsks<'_>, _now_us: u64) -> CloseTurn {
+            self.turns.borrow_mut().push(match asks {
+                CloseAsks::Writes(_) => "writes what was asked",
+                CloseAsks::Hears(_) => "hears the answer",
+            });
+            CloseTurn::Ended
+        }
+
+        #[cfg(wz_link_steps)]
+        fn fact_step_due_ms(&self) -> Option<u64> {
+            None
+        }
+
+        #[cfg(wz_link_steps)]
+        fn fact_keeps_timer(&self) -> bool {
+            false
+        }
+    }
+
+    /// The turns of a close ask the session for nothing of a question where the link was asked none
+    /// through: a close that only waits makes neither the question nor its answer. Where it was, each
+    /// turn the link names it in is taken again with it. Turned red by a turn that asks the session
+    /// before the link names one (`LentLink::close_turn`, `LentLink::read_out_turn`).
+    #[test]
+    fn a_close_asks_its_session_for_nothing_the_link_does_not_name() {
+        // A build that asks nothing has no value of a question to say.
+        let asks = CloseQuestion::MAY_ASK && CloseAnswer::of(&[0xa1; 16]).is_some();
+        for asked in [false, true].into_iter().take(1 + usize::from(asks)) {
+            let wire = AskedWire {
+                asked,
+                turns: core::cell::RefCell::default(),
+                made: Cell::new(0),
+            };
+            let link = LentLink {
+                session: &wire,
+                facts: &wire,
+            };
+            let ends = [link.close_turn(5), link.read_out_turn(5)];
+            let turns = wire.turns.borrow().clone();
+            if asked {
+                assert_eq!(ends, [CloseTurn::Ended; 2]);
+                let each = [
+                    "writes",
+                    "writes what was asked",
+                    "reads",
+                    "hears the answer",
+                ];
+                assert_eq!(turns, each);
+                assert_eq!(wire.made.get(), 2);
+            } else {
+                assert_eq!(ends, [CloseTurn::Reads { due_us: 9 }; 2]);
+                assert_eq!(turns, ["writes", "reads"]);
+                assert_eq!(wire.made.get(), 0, "asked for nothing");
+            }
         }
     }
 
@@ -18866,7 +19045,7 @@ mod tests {
             /// told others.
             fn gather(&mut self, facts: &[SiteFacts], reach: &AtomicUsize, at: fn(usize) -> usize) {
                 let reached = || facts.iter().take(reach.load(Ordering::Acquire)).enumerate();
-                let put = gather_faces(&mut self.rows, &mut self.kept, true, |mut put| {
+                let walk = |mut put: Option<&mut FacesPut<'_>>| {
                     let mut named = FacesNamed::NO_ROW;
                     for (row, facts) in reached() {
                         let look = facts.look_row();
@@ -18893,6 +19072,10 @@ mod tests {
                         named = named.and(at(row), told);
                     }
                     Some(named)
+                };
+                let look = walk(None);
+                let put = gather_faces(&mut self.rows, &mut self.kept, Some(look), |put| {
+                    walk(Some(put))
                 });
                 assert!(put.is_some(), "no face holds input");
             }
@@ -19469,6 +19652,7 @@ mod tests {
         /// write exactly when the last drain began before the last write left owed. Turned red by a
         /// count of the writes moved by a load and a store (a lost write), or a drain that stores
         /// what it reads as it ends.
+        #[cfg(wz_link_owes)]
         #[test]
         fn two_writers_of_a_link_end_with_its_last_owed_write_kept() {
             check(|| {

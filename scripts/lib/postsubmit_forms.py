@@ -74,7 +74,7 @@ is found here, and one never judged is to be waited for behind no more than the 
 landings move most lanes, so an order by how short a lane is would ask the same short ones again: with one day's landings
 (2026-12-26) replayed, it answered the median lane 26 hours after it moved, and this one 18. A red of one waits its turn as a pass does.
 
-A turn ends with its last unit and the next waits for it, so the units of over an hour (`LONG`) have a set of their own
+A turn ends with its last unit and the next waits for it, so the units of over an hour, and the parts of a lane that takes hours (`LONG`), have a set of their own
 (`--plan-long`): on 2026-12-26 parts of one lane held a turn of the other lanes, and every landing behind it, for over five hours.
 Each is asked once it moved, no sooner than a day after its last answer, red or not.
 
@@ -279,9 +279,10 @@ REST_FIRST = {
 #: what its first turns take: the jobs of those lanes took some 17 hours of hosted machines together (2026-12-24), five
 #: minutes a unit, so eight are a turn of some twenty minutes on two machines.
 REST = 8
-#: The units of those lanes that take over an hour, which `LONG_SET` judges, each with the seconds its hosted job took, the median of its runs from 2026-12-12
-#: to 2026-12-26: a machine of the fleet took 2.3 times that of the one it was read beside.
-LONG = {"Z": 3813, "Cmut:session-core-establishment": 10280, "Cmut:session-core-liveness": 3644, "Cmut:session-core-sequence": 3371}
+#: What holds a turn of those lanes for over an hour, which `LONG_SET` judges: a unit, or a lane for each of its units, with the seconds
+#: its hosted jobs took, the median of the runs from 2026-12-12 to 2026-12-26: a machine of the fleet took 2.3 times that of the one it was
+#: read beside. The parts of Cmut are each made to end within the hour and a half, and one turn asks for all of them.
+LONG = {"Z": 3813, "Cmut": 17295}
 #: How many units of the packages that waited longest a landing's turns take, so that what no landing asks for is judged too. A first
 #: value, to be moved by the age of the oldest answer after ten landings. What it was set by, on 2026-12-25: 1,073 forms,
 #: 1,150 legs of C1bnl and about 1,190 parts of C1bzr, so 86 turns answer each once where every one of them moved; main
@@ -663,15 +664,20 @@ def rest_here() -> dict[str, str]:
     return rest_of(declared, runci_plan.hosted_runs(yaml.safe_load((ROOT / runci_plan.NIGHTLY_YML).read_text(encoding="utf-8"))))
 
 
+def is_long(unit: str) -> bool:
+    """Whether `LONG_SET` judges `unit`: it is named in `LONG`, or its lane is."""
+    return unit in LONG or ledger.split_id(unit)[0] in LONG
+
+
 def plan_long(tip: str, known: dict[str, Last], lanes: Callable[[list[str]], list[dict]], tell: Callable[[str], None] = lambda _: None,
               now: float = math.inf) -> list[dict]:
     """The units of a turn of the set of `LONG` at `tip`, made at `now`, as the lines of a bx plan: those that moved since their last
     answer and had none for a day. The others are left out, a red one too, which is asked for sooner by its name."""
-    due = [unit for unit in LONG if now - known.get(unit, Last()).at >= DAY_SECS]
-    if len(due) < len(LONG):
-        tell(f"{len(LONG) - len(due)} of {len(LONG)} unit(s) of over an hour were answered within the day")
-    return [lane_line(row, str(row["digest"])) for row in (rows_of(lanes, due, tip) if due else [])
-            if row["digest"] != known.get(row["id"], Last()).stamp]
+    rows = rows_of(lanes, list(LONG), tip)
+    due = [row for row in rows if now - known.get(row["id"], Last()).at >= DAY_SECS]
+    if len(due) < len(rows):
+        tell(f"{len(rows) - len(due)} of {len(rows)} unit(s) of the long lanes were answered within the day")
+    return [lane_line(row, str(row["digest"])) for row in due if row["digest"] != known.get(row["id"], Last()).stamp]
 
 
 def plan_rest(tip: str, known: dict[str, Last], rest: dict[str, str], lanes: Callable[[list[str]], list[dict]], places: int,
@@ -699,7 +705,7 @@ def plan_rest(tip: str, known: dict[str, Last], rest: dict[str, str], lanes: Cal
             unread = [lane for lane in batch if lane not in moved]
             moved.update({lane: [] for lane in unread})
             for row in rows_of(lanes, unread, tip) if unread else []:
-                if row["digest"] != known.get(row["id"], Last()).stamp and row["id"] not in LONG:
+                if row["digest"] != known.get(row["id"], Last()).stamp and not is_long(row["id"]):
                     moved[ledger.split_id(row["id"])[0]].append(lane_line(row, str(row["digest"])))
             for lane in batch:
                 if len(out) < most:
@@ -1028,18 +1034,21 @@ def print_rest(root: Path, env: dict[str, str], lanes: Callable[[list[str]], lis
 
     return print_units(REST_SET, env,
                        lambda tip, known, tell: plan_rest(tip, known, rest(), lanes or lanes_at(root, tip), places_of(REST_SET, now), tell),
-                       lambda known: units_in(known, rest(), parts) - set(LONG), alone, lambda: by_hand(root, names, alone,
+                       lambda known: {u for u in units_in(known, rest(), parts) if not is_long(u)}, alone, lambda: by_hand(root, names, alone,
                                               lambda tip: plan_rest(tip, {}, rest(), lanes or lanes_at(root, tip), sys.maxsize)))
 
 
 def print_long(root: Path, env: dict[str, str], lanes: Callable[[list[str]], list[dict]] | None = None, names: Iterable[str] = (),
-               now: float = 0.0) -> int:
+               now: float = 0.0, parts: Callable[[str], list[str]] = parts_here) -> int:
     """The plan of the set of `LONG`, as `print_plan` prints the forms'."""
     def alone(tip: str, unit: str) -> list[dict]:
-        return line_alone(tip, unit, lanes or lanes_at(root, tip)) if unit in LONG else []
+        return line_alone(tip, unit, lanes or lanes_at(root, tip)) if long_of([unit]) else []
+
+    def long_of(units: Iterable[str]) -> set[str]:
+        return {u for u in units_in(units, {ledger.split_id(name)[0] for name in LONG}, parts) if is_long(u)}
 
     return print_units(LONG_SET, env, lambda tip, known, tell: plan_long(tip, known, lanes or lanes_at(root, tip), tell, now),
-                       lambda _names: LONG, alone,
+                       long_of, alone,
                        lambda: by_hand(root, names, alone, lambda tip: plan_long(tip, {}, lanes or lanes_at(root, tip))))
 
 
@@ -1179,7 +1188,7 @@ def dropped(root: Path, red: dict, main: str, answered: frozenset[str] = frozens
     """Whether no turn of its set asks for a red unit any more: a lane another set judges now, a leg the legs' set has given an
     answer of (`answered`), or a form or a leg no row of main names."""
     lane, part = ledger.split_id(red["unit"])
-    if red["unit"] in LONG:
+    if is_long(red["unit"]):
         return red["set"] == REST_SET
     if lane in LANES:
         return red["set"] == SET
@@ -2167,11 +2176,18 @@ def selftest() -> int:
             expect("and not at the stamp it was answered at", long_turn(line("R4", **pass_at(9, "dR4"))) == (["R2:b"], []))
             again, long_asked = line("R4", **pass_at(9, "older"), red_since="x"), {TIP_ENV: tip, KNOWN_ENV: os.devnull}
             expect("nor within a day of its answer, red or not, which is said", (long_turn(again), long_turn(again, 8 + DAY_SECS))
-                   == ((["R2:b", "R4"], []), (["R2:b"], ["1 of 2 unit(s) of over an hour were answered within the day"])), long_turn(again))
+                   == ((["R2:b", "R4"], []), (["R2:b"], ["1 of 2 unit(s) of the long lanes were answered within the day"])), long_turn(again))
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
                 codes = [print_long(root, env, rest_rows, now=9.0 + DAY_SECS) for env in (long_asked, {**long_asked, UNIT_ENV: "R4"}, {})]
             expect("its plan is printed as the forms' is, of one unit too, and by hand", codes == [EXIT_OK] * 3
                    and [json.loads(text)["name"] for text in out.getvalue().splitlines()] == ["R2:b", "R4", "R4", "R2:b", "R4"], out.getvalue())
+            # Red if a lane named whole is judged by both sets, or by its own under the lane's name alone, which no unit has.
+            LONG.pop("R2:b")
+            LONG["R2"] = 7200
+            expect("a lane named whole is asked for part by part, each by its own answer",
+                   long_turn(line("R2:a", **pass_at(9, "older")), 8 + DAY_SECS)
+                   == (["R2:b", "R2:c", "R4"], ["1 of 4 unit(s) of the long lanes were answered within the day"]), long_turn(""))
+            expect("and the other lanes' set has none of them", rest_turn("", 8)[0] == ["R1", "R3"], rest_turn("", 8))
             expect("a red of it that the other lanes' set answered is no longer that set's",
                    [dropped(root, {"set": name, "unit": "R4"}, tip) for name in (REST_SET, LONG_SET)] == [True, False])
         finally:
@@ -2188,10 +2204,10 @@ def selftest() -> int:
         # Red if a lane named here is no lane of the tree, so that a name says nothing.
         expect("of this tree there are some, the ones named here among them", len(here) > len(LANES) and {*NIGHT_LEAVES, *REST_FIRST} <= set(here), here)
 
-        # Red if a unit of over an hour changes its name, so that no set judges the one of the new name apart.
+        # Red if a unit of over an hour, or a lane of them, changes its name, so that no set judges the one of the new name apart.
         every_id = {lane.id for lane in lane_decl.parse((ROOT / lane_decl.DECL_PATH).read_text(encoding="utf-8"))[0]}
-        expect("the long units are units of this tree, and a lane of one of them is none of the others",
-               units_in(LONG, every_id, parts_here) == set(LONG) and not set(LONG) & set(here), LONG)
+        expect("the long units are units or lanes of this tree, and a lane of one of them is none of the others",
+               units_in(LONG, every_id, parts_here) | (every_id & set(LONG)) == set(LONG) and not set(LONG) & set(here), LONG)
 
         def script_here(path: str) -> str | None:
             return (ROOT / path).read_text(encoding="utf-8") if (ROOT / path).is_file() else None

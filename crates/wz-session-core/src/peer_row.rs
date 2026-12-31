@@ -86,8 +86,9 @@ pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>, N = ()> {
     zid: Option<SessionZid>,
     /// The peer's role, as its Init or JOIN stated it; `None` while the row holds no peer.
     whatami: Option<WhatAmI>,
-    /// What the peer's table notes of it beside what every transport keeps: up to four bytes, which
-    /// lie in those the id and the role leave ahead of the words. Nothing of a link's peer.
+    /// What the peer's table notes of it beside what every transport keeps: up to six bytes, aligned
+    /// to two at most, which lie in those the id and the role leave ahead of words aligned to eight,
+    /// and end as such words begin where they are aligned to four. Nothing of a link's peer.
     noted: N,
     /// The millisecond the peer was last heard in, on the session's monotonic clock; of one the row
     /// remembers, where it stood and till when it is kept ([`Self::remember`]).
@@ -102,9 +103,9 @@ pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>, N = ()> {
     gates: RxConduitWords<W>,
 }
 
-// The id, the role and a noted number end where the words of a 64-bit alignment begin.
+// The id, the role and what is noted end where the words begin, whatever a word is aligned to.
 const _: () = assert!(
-    core::mem::offset_of!(PeerCommon<core::cell::Cell<u64>, u32>, heard_ms) == 24,
+    core::mem::offset_of!(PeerCommon<core::cell::Cell<u64>, [u8; 6]>, heard_ms) == 24,
     "what a table notes of a peer takes bytes of its own"
 );
 
@@ -118,7 +119,7 @@ const KEPT_LEASES: u64 = 6;
 /// How long of a remembered peer's address `PeerCommon::heard_ms` holds in its low bits.
 const REMEMBERED_AT_BITS: u32 = 32;
 
-impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
+impl<W: WordCell, N: Default> PeerCommon<W, N> {
     /// A row that holds no peer, its gates on the ring of `mask`.
     pub fn new(mask: Sn) -> Self {
         let mut row = MaybeUninit::uninit();
@@ -169,14 +170,16 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
         self.remember(0);
     }
 
-    /// Note `noted` of the peer the row holds.
-    pub fn note(&mut self, noted: N) {
-        self.noted = noted;
+    /// What the peer's table notes of it, the default before any.
+    #[inline]
+    pub fn noted(&self) -> &N {
+        &self.noted
     }
 
-    /// What [`Self::note`] was given last, the default before any.
-    pub fn noted(&self) -> N {
-        self.noted
+    /// [`Self::noted`], to be written.
+    #[inline]
+    pub fn noted_mut(&mut self) -> &mut N {
+        &mut self.noted
     }
 
     /// Hold the peer no more and remember it: one let go of while it may still stand, which its table

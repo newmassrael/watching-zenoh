@@ -233,6 +233,11 @@ text stays and the preflight refuses it (`--check --new-round`), since this bran
 commit, and left out here the round would be gone from what that item lands. Where the commit of an
 open item cannot be read, or an item ended between the two reads of the queue, the refusal stands too.
 
+An item that lands with no round, and brings a gate whose header leaves the round to its landing
+(`R<landing>`, `gate_provenance_lint.py`), is refused before it is submitted (`rounds_owed`): the filing gives
+such a gate the round it files, and files none. Pre-push gate 1d refuses the same on the candidate, whose turn
+the first such item had waited 27 minutes for (2027-01-01).
+
 **The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
 without a conflict may not compile together: on 2026-12-24 one item had taken away a method another
 called, one added an import main had gained at another line of the same file, and two had added one dependency to

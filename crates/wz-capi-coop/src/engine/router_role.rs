@@ -244,11 +244,12 @@ pub(super) enum HostAs {
 fn heard_before<Abi: EngineCallbacks>(
     app: &registry::App<Abi>,
     faces: &impl registry::FaceSets,
+    keys: &LentKeys,
     known: registry::KnownTokens<'_>,
 ) -> HeardTokens {
     let mut heard = HeardTokens::default();
     let mut cursor = registry::HistoryCursor::START;
-    while let Some((key, _)) = registry::next_known_token(app, faces, known, &mut cursor) {
+    while let Some(key) = registry::next_known_token(app, faces, keys, known, &mut cursor) {
         heard.hear(key, cursor.token_id());
     }
     heard
@@ -1826,6 +1827,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         role: &RouterRole<L, C, Abi>,
         app: &registry::App<Abi>,
         faces: &impl registry::FaceSets,
+        keys: &LentKeys,
         #[cfg(feature = "liveliness-to-self")] tells_own: bool,
     ) {
         let mut tokens = role.local.tokens();
@@ -1851,6 +1853,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 heard_before(
                     app,
                     faces,
+                    keys,
                     registry::KnownTokens::of_faces(row.key().asked(), row.links()),
                 ),
             );
