@@ -93,12 +93,22 @@ impl Linked {
         drop: HeldPublishDrop,
         queue: impl FnOnce(&mut TxQueueConf),
     ) -> Self {
+        Self::up_with(sim, clients, drop, |config| queue(&mut config.tx_queue))
+    }
+
+    /// [`Self::up`], the listener's configuration as `configure` leaves it.
+    fn up_with(
+        sim: &Sim,
+        clients: u8,
+        drop: HeldPublishDrop,
+        configure: impl FnOnce(&mut super::Stated),
+    ) -> Self {
         let (engine, endpoint) = world_listener_under(
             sim,
             SESSION_HOST,
             |config| {
                 config.max_faces = clients.into();
-                queue(&mut config.tx_queue);
+                configure(config);
             },
             |config| {
                 let mut policy = crate::engine::resolve_policy(config);
@@ -563,11 +573,20 @@ mod searches {
     fn a_long_put_under_way_goes_on_ahead_of_one_laid_beside_it() {
         use wz_runtime_coop::ClockSource;
 
-        static LONG: [u8; 20_000] = [b'l'; 20_000];
+        /// The longest message the client's session rejoins, its key and headers counted.
+        const REJOINED: usize = if wz_session_core::caps::PICO_FRAG_MAX_BYTES < 20_000 {
+            wz_session_core::caps::PICO_FRAG_MAX_BYTES
+        } else {
+            20_000
+        };
+        static LONG: [u8; REJOINED - 1_024] = [b'l'; REJOINED - 1_024];
+        /// Two of these, the link's room, hold a part of the put.
+        const BATCH: usize = LONG.len() / 8;
         drawn_schedules(|sim| {
-            let world = Linked::up_under(sim, 1, HeldPublishDrop::HeldFaces, |queue| {
-                queue.wait_before_drop_us = 1_000;
-                queue.sizes = [2; wz_session_core::qos::Priority::NUM];
+            let world = Linked::up_with(sim, 1, HeldPublishDrop::HeldFaces, |config| {
+                config.batch_size = u16::try_from(BATCH).expect("a batch a wire length holds");
+                config.tx_queue.wait_before_drop_us = 1_000;
+                config.tx_queue.sizes = [2; wz_session_core::qos::Priority::NUM];
             });
             let listener: &IpEngine = &world.listener;
             let order = order_heard(&world.clients[0]);
