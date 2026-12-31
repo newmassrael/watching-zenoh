@@ -7587,10 +7587,10 @@ impl<
     /// lacks it has the group named every key in full. Under the session's lock.
     #[cfg(feature = "group-key-form")]
     pub(super) fn hear_shown(&self, record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
-        let Some((row, table)) = Some(record.sender())
-            .filter(|_| self.slot.row().facts().list.is_some())
-            .and_then(|sender| self.member_of(sender))
-        else {
+        if self.slot.row().facts().list.is_none() {
+            return;
+        }
+        let Some((row, table)) = self.member_of(record.sender()) else {
             return;
         };
         if table.hear_shown(row, record) {
