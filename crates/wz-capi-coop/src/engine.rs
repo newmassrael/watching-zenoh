@@ -9070,6 +9070,12 @@ struct LiveCore<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     send: core::mem::ManuallyDrop<Option<SendHeld<'a>>>,
 }
 
+/// Who a record goes on to once its key is said whole (`Session::hand_under_key`), with the hold it
+/// was read under.
+#[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
+type KeyedHand<'a, 'h, 'f, L, C, Abi> =
+    dyn FnMut(LiveCore<'h, L, C, Abi>, &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>) + 'a;
+
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     LiveCore<'a, L, C, Abi>
 {
@@ -34151,10 +34157,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: LiveCore<'h, L, C, Abi>,
         key: wz_session_core::key_arena::LongKey,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
-        hand: &mut dyn FnMut(
-            LiveCore<'h, L, C, Abi>,
-            &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
-        ),
+        hand: &mut KeyedHand<'_, 'h, 'f, L, C, Abi>,
     ) -> Option<LiveCore<'h, L, C, Abi>> {
         // SAFETY: the text is written by nothing and stands until `key` is given back below, which is
         // after the hand returned; what a hand is lent it keeps no longer than its call, as the frame's
