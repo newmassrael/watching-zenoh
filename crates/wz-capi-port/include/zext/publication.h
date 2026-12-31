@@ -316,8 +316,11 @@ typedef uint8_t zext_send_outcome_t;
  * messages_lost_this_life; and of any write that waited for a link, one that
  * may be dropped among them, where that link was lost, or the session closed,
  * before it took the write. The code is then ZEXT_ERR_TRANSPORT_TX_FAILED, from
- * the upstream twin and with no report given too. The peers that took the write
- * have it: one who sends the same write again to all sends it to them twice.
+ * the upstream twin and with no report given too. A session whose
+ * send-without-link accepts answers a write that a link lost as sent
+ * (ZEXT_SEND_SENT and Z_OK), whether another link took it or none did, and
+ * link_report alone names that link; a link with no room is told of under
+ * either value. The peers that took the write have it: one who sends the same write again to all sends it to them twice.
  * link_report names the node at the end of each link that did not take it (an
  * entry that reads ZEXT_SEND_DROPPED where the link had no room for it to the
  * end, and ZEXT_SEND_NO_ROUTE where the link was lost, or the session closed,
@@ -699,11 +702,12 @@ typedef struct zext_publisher_options_t {
  * is once its wait for room ends. Once begun it goes on to its end on every
  * link, however long that takes. Where a link it waits for is lost on the way,
  * the others have the write whole and the node at that link's end may have
- * received none of it: ZEXT_SEND_PARTIAL. One lost with a short write still in
- * its stack is not told. Where a link of the set, or the session, is lost as the
- * write waits to begin, or every link that began it is lost, no node has the
- * write whole: ZEXT_SEND_REFUSED and ZEXT_ERR_TRANSPORT_TX_FAILED, or
- * ZEXT_SEND_NO_ROUTE and Z_OK in a session whose send-without-link accepts.
+ * received none of it: ZEXT_SEND_PARTIAL (ZEXT_SEND_SENT where send-without-link
+ * accepts). One lost with a short write still in its stack is not told. Where a
+ * link of the set, or the session, is lost as the write waits to begin, or every
+ * link that began it is lost, no node has the write whole: ZEXT_SEND_REFUSED and
+ * ZEXT_ERR_TRANSPORT_TX_FAILED, or ZEXT_SEND_NO_ROUTE and Z_OK in a session whose
+ * send-without-link accepts.
  * The payload, the attachment and the options' moved values are
  * consumed on every path that read the struct, as the upstream call consumes
  * them; each refusal sends nothing. In this order:

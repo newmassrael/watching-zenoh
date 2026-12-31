@@ -1630,7 +1630,7 @@ impl WriteStatements {
             }
             Ok(_) => ZEXT_SEND_SENT,
             Err(FanoutError::HeldConduit) => ZEXT_SEND_DROPPED,
-            Err(FanoutError::TookInPart) => ZEXT_SEND_PARTIAL,
+            Err(FanoutError::TookInPart | FanoutError::LostInPart) => ZEXT_SEND_PARTIAL,
             // Its retry ended with no link having had room for it.
             #[cfg(feature = "publish-retry")]
             Err(FanoutError::RetrySpent) => ZEXT_SEND_DROPPED,
@@ -3514,12 +3514,16 @@ mod tests {
             report.outcome
         };
         use LinkOutcome::{Dropped, NoRoute, Sent};
-        let missed = Err(FanoutError::TookInPart);
-        assert_eq!(
-            outcome(true, &[Sent, Dropped], missed),
-            ZEXT_SEND_PARTIAL,
-            "owed to each and taken by one"
-        );
+        for (other, missed) in [
+            (Dropped, FanoutError::TookInPart),
+            (LinkOutcome::Aborted, FanoutError::LostInPart),
+        ] {
+            assert_eq!(
+                outcome(true, &[Sent, other], Err(missed)),
+                ZEXT_SEND_PARTIAL,
+                "{missed:?}: owed to each and taken by one"
+            );
+        }
         for reported in [true, false] {
             let outcome = |noted, sent| outcome(reported, noted, sent);
             assert_eq!(outcome(&[], Ok(0)), ZEXT_SEND_NO_ROUTE);

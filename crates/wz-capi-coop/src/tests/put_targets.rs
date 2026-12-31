@@ -681,7 +681,7 @@ fn a_long_put_to_a_set_goes_on_to_the_others_when_a_link_is_lost_in_its_chain() 
                 CongestionControl::Block,
                 &super::longer_than_a_ring()
             ),
-            Err(FanoutError::TookInPart)
+            Err(FanoutError::LostInPart)
         );
         assert_eq!(
             in_the_put.load(Ordering::Relaxed),
@@ -1407,7 +1407,7 @@ fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset()
             if left == 0 {
                 assert_eq!(sent, Err(FanoutError::LinkLost), "no link took it");
             } else {
-                assert_eq!(sent, Err(FanoutError::TookInPart), "one link took it");
+                assert_eq!(sent, Err(FanoutError::LostInPart), "one link took it");
                 sim.turns_until("the client left to hear the put", || {
                     world.heard() == [1, 0]
                 });
@@ -1501,7 +1501,7 @@ fn a_put_that_loses_one_of_the_links_it_waits_for_tells_that_link_and_its_end() 
             );
             assert_eq!(
                 refused,
-                Some(Err(FanoutError::TookInPart)),
+                Some(Err(FanoutError::LostInPart)),
                 "lost {lost:?}, told first {told_first}"
             );
             let told = told.expect("the put tells the link that failed");
