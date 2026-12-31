@@ -687,6 +687,9 @@ impl TimeBase {
     /// held while its own drop runs. No watch is linked: each is a hold, unlinked before it lets go.
     /// The program's drop is the last of the retirement, so a program that gives the storage to a
     /// later lease once it ran finds the time base touched by this one no more.
+    // Out of line: once a lease, where every drop of a hold inlined it.
+    #[cold]
+    #[inline(never)]
     fn retire(&self) {
         // Every reading of the lease was made before the last hold's drop, which this is; one made
         // after the drop returns finds the epoch moved and reads nothing.
