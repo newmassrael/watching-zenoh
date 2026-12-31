@@ -42,6 +42,8 @@ struct Face {
     handle: usize,
     room: bool,
     asked: Vec<u64>,
+    /// How many sleeps named it.
+    slept_on: usize,
 }
 
 /// The waits of a test stack: its faces' handles.
@@ -57,6 +59,7 @@ impl Answers {
             handle,
             room,
             asked: Vec::new(),
+            slept_on: 0,
         });
         WaitOn::Socket(handle)
     }
@@ -70,13 +73,96 @@ impl Answers {
             .map(|face| face.asked.clone())
             .unwrap_or_default()
     }
+
+    /// How long the first ask of `handle` was for.
+    #[cfg(wz_held_waits)]
+    fn first_ask(&self, handle: usize) -> Option<u64> {
+        self.asked(handle).first().copied()
+    }
+
+    /// How many sleeps named `handle`.
+    #[cfg(all(wz_held_waits, wz_waits_beside, wz_behind_waiters))]
+    fn slept_on(&self, handle: usize) -> usize {
+        let faces = self.0.lock();
+        let face = faces.iter().find(|face| face.handle == handle);
+        face.map_or(0, |face| face.slept_on)
+    }
+}
+
+/// How long a wait of `wait_us` asks a link for first: nothing where another thread may end the link,
+/// as the wait then sleeps between its looks, and all of it in a build of one thread.
+#[cfg(wz_held_waits)]
+const fn look(wait_us: u64) -> u64 {
+    if cfg!(feature = "threads") {
+        0
+    } else {
+        wait_us
+    }
+}
+
+/// The links of a test's rooms as their session holds them for a wait: how many holds were given and
+/// let go of, and a clock that each reading moves on.
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
+#[derive(Default)]
+struct Links {
+    #[cfg(wz_waits_beside)]
+    refuses: bool,
+    #[cfg(wz_waits_beside)]
+    holds: core::cell::Cell<usize>,
+    #[cfg(wz_waits_beside)]
+    lets_go: core::cell::Cell<usize>,
+    #[cfg(all(wz_waits_beside, wz_behind_waiters))]
+    now_us: core::cell::Cell<u64>,
+}
+
+#[cfg(all(wz_held_waits, wz_waits_beside, wz_behind_waiters))]
+impl Links {
+    /// Links a wait may hold, or none of which it may.
+    fn refusing(refuses: bool) -> Self {
+        Self {
+            refuses,
+            ..Self::default()
+        }
+    }
+
+    /// How many holds were given, and how many let go of.
+    fn counts(&self) -> (usize, usize) {
+        (self.holds.get(), self.lets_go.get())
+    }
+}
+
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
+impl crate::engine::LinkHolds for Links {
+    #[cfg(wz_waits_beside)]
+    fn hold_link(&self, _at: usize) -> bool {
+        if !self.refuses {
+            self.holds.set(self.holds.get() + 1);
+        }
+        !self.refuses
+    }
+
+    #[cfg(wz_waits_beside)]
+    fn let_go_link(&self, _at: usize) {
+        self.lets_go.set(self.lets_go.get() + 1);
+    }
+
+    #[cfg(all(wz_waits_beside, wz_behind_waiters))]
+    fn clock_us(&self) -> Option<u64> {
+        self.now_us.set(self.now_us.get() + 250);
+        Some(self.now_us.get())
+    }
 }
 
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 impl LinkWaits for Answers {
     type Wake = wz_runtime_coop::session_drive::StackWake;
 
-    fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
+    fn wait(&self, on: &[LinkWait], _timeout_us: u64) {
+        for face in self.0.lock().iter_mut() {
+            let named = |wait: &LinkWait| wait.on == WaitOn::Socket(face.handle);
+            face.slept_on += usize::from(on.iter().any(named));
+        }
+    }
 
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         let WaitOn::Socket(handle) = on else {
@@ -181,7 +267,10 @@ fn congested(room: Room) -> Option<Vec<usize>> {
 #[cfg(wz_held_waits)]
 #[test]
 fn a_session_whose_links_give_no_wait_is_not_asked() {
-    assert_eq!(rooms(&Answers::default()).within(1_000), Room::Unasked);
+    assert_eq!(
+        rooms(&Answers::default()).within(1_000, &Links::default()),
+        Room::Unasked
+    );
 }
 
 /// Each link that is up is asked, for the wait it is handed, and one that takes no bytes within it
@@ -191,22 +280,26 @@ fn a_session_whose_links_give_no_wait_is_not_asked() {
 #[test]
 fn each_link_is_asked_and_one_without_room_is_congestion() {
     let answers = Answers::default();
-    let rooms = rooms(&answers);
+    let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, true));
     assert_eq!(
-        rooms.within(1_234),
+        rooms.within(1_234, &links),
         Room::Free,
         "CONTROL: one link with room"
     );
-    assert_eq!(answers.asked(10), [1_234]);
+    assert_eq!(answers.first_ask(10), Some(look(1_234)));
 
     rooms.hold(1, answers.face(20, false));
     assert_eq!(
-        congested(rooms.within(1_234)),
+        congested(rooms.within(1_234, &links)),
         Some(vec![1]),
         "the second face's place"
     );
-    assert_eq!(answers.asked(20), [1_234], "the full link was asked");
+    assert_eq!(
+        answers.first_ask(20),
+        Some(look(1_234)),
+        "the full link was asked"
+    );
 }
 
 /// The congestion is the faces without room and no other: a face with room beside a full one is
@@ -217,18 +310,64 @@ fn each_link_is_asked_and_one_without_room_is_congestion() {
 #[test]
 fn only_the_faces_without_room_are_the_congestion() {
     let answers = Answers::default();
-    let rooms = rooms(&answers);
+    let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, false));
     rooms.hold(1, answers.face(20, true));
     rooms.hold(2, answers.face(30, false));
-    assert_eq!(congested(rooms.within(1_000)), Some(vec![0, 2]));
-    assert_eq!(answers.asked(10), [1_000], "the first spends the wait");
+    assert_eq!(congested(rooms.within(1_000, &links)), Some(vec![0, 2]));
+    assert_eq!(
+        answers.first_ask(10),
+        Some(look(1_000)),
+        "the first spends the wait"
+    );
     assert_eq!(
         answers.asked(20),
         [0],
         "a face asked after the wait was spent is asked without one"
     );
     assert_eq!(answers.asked(30), [0]);
+}
+
+/// A wait behind a full link holds it from its first look to its last, naming its socket in each sleep,
+/// and lets go of it once: the end of the link meanwhile closes the socket after the wait
+/// (`HeldLinks`). One that cannot be held is asked while its end cannot come, and no sleep names it.
+/// Turned red by a sleep that names a socket the wait does not hold, or by a hold kept or let go of twice.
+#[cfg(all(wz_held_waits, wz_waits_beside, wz_behind_waiters))]
+#[test]
+fn a_wait_names_a_links_socket_only_while_it_holds_the_link() {
+    for refuses in [false, true] {
+        let answers = Answers::default();
+        let (rooms, links) = (rooms(&answers), Links::refusing(refuses));
+        rooms.hold(0, answers.face(10, false));
+        assert_eq!(
+            congested(rooms.within_face(0, 1_000, &links)),
+            Some(vec![0])
+        );
+        assert_eq!(answers.slept_on(10) > 0, !refuses, "refused: {refuses}");
+        assert!(answers.asked(10).len() > 1, "CONTROL: looked at again");
+        assert!(
+            answers.asked(10).iter().all(|&us| us == 0),
+            "asked without a wait"
+        );
+        let (holds, lets_go) = links.counts();
+        assert_eq!((holds, lets_go), if refuses { (0, 0) } else { (1, 1) });
+    }
+}
+
+/// A group between two joins names nothing: the socket of the join it left is not asked, and the next
+/// join's is. Turned red by a place that keeps the name of a socket closed (`LinkRooms::unname`).
+#[cfg(all(feature = "group", feature = "threads", wz_held_waits))]
+#[test]
+fn a_group_between_two_joins_is_asked_for_nothing() {
+    let answers = Answers::default();
+    let (rooms, links) = (rooms(&answers), Links::default());
+    rooms.hold(0, answers.face(10, false));
+    rooms.unname(0);
+    assert_eq!(rooms.within_face(0, 1_000, &links), Room::Unasked);
+    assert_eq!(rooms.within(1_000, &links), Room::Unasked);
+    assert!(answers.asked(10).is_empty(), "the socket it left was asked");
+    rooms.hold(0, answers.face(11, true));
+    assert_eq!(rooms.within_face(0, 1_000, &links), Room::Free);
 }
 
 /// Under the pico profile a publish that finds the session held by another publish sending on a
@@ -242,29 +381,35 @@ fn only_the_faces_without_room_are_the_congestion() {
 fn under_the_pico_profile_a_held_session_drops_without_asking() {
     use wz_session_core::session_init_params::HeldDrop;
     let answers = Answers::default();
-    let rooms = rooms(&answers);
+    let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, true));
     assert_eq!(
-        rooms.for_held(HeldDrop::DropAtOnce, Holder::Sending(7), 1_000, None),
+        rooms.for_held(
+            HeldDrop::DropAtOnce,
+            Holder::Sending(7),
+            1_000,
+            None,
+            &links
+        ),
         Room::Held(7)
     );
     assert_eq!(
-        rooms.for_held(HeldDrop::DropAtOnce, Holder::Publish, 1_000, None),
+        rooms.for_held(HeldDrop::DropAtOnce, Holder::Publish, 1_000, None, &links),
         Room::Free,
         "a publish between its sends is tried again"
     );
     assert_eq!(
-        rooms.for_held(HeldDrop::DropAtOnce, Holder::Step, 1_000, None),
+        rooms.for_held(HeldDrop::DropAtOnce, Holder::Step, 1_000, None, &links),
         Room::Stepping,
         "a holder that is not a publish is waited for"
     );
     assert!(answers.asked(10).is_empty(), "the link was asked for room");
     assert_eq!(
-        rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, None),
+        rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, None, &links),
         Room::Free,
         "CONTROL: zenoh's profile asks the link"
     );
-    assert_eq!(answers.asked(10), [1_000]);
+    assert_eq!(answers.first_ask(10), Some(look(1_000)));
 }
 
 /// A session held by a read working out its wait is tried again at once under either profile,
@@ -276,23 +421,23 @@ fn under_the_pico_profile_a_held_session_drops_without_asking() {
 fn a_session_held_by_a_read_working_out_its_wait_is_tried_again_without_asking() {
     use wz_session_core::session_init_params::HeldDrop;
     let answers = Answers::default();
-    let rooms = rooms(&answers);
+    let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, true));
     for profile in [HeldDrop::DropAtOnce, HeldDrop::WaitForRoom] {
         assert_eq!(
-            rooms.for_held(profile, Holder::Waiting, 1_000, None),
+            rooms.for_held(profile, Holder::Waiting, 1_000, None, &links),
             Room::Free,
             "{profile:?} tries the session again"
         );
     }
     assert!(answers.asked(10).is_empty(), "no link was asked for room");
     assert_eq!(
-        rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, None),
+        rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, None, &links),
         Room::Free
     );
     assert_eq!(
-        answers.asked(10),
-        [1_000],
+        answers.first_ask(10),
+        Some(look(1_000)),
         "CONTROL: behind a read step zenoh's profile asks the link"
     );
 }
@@ -309,11 +454,11 @@ fn a_session_held_by_a_read_working_out_its_wait_is_tried_again_without_asking()
 fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
     use wz_session_core::session_init_params::HeldDrop;
     let answers = Answers::default();
-    let rooms = rooms(&answers);
+    let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, false));
     rooms.hold(1, answers.face(11, true));
     assert_eq!(
-        rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, Some(1)),
+        rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, Some(1), &links),
         Room::Free,
         "the leg's own face has room"
     );
@@ -321,24 +466,36 @@ fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
         answers.asked(10).is_empty(),
         "the full face the leg is not sent on was asked"
     );
-    assert_eq!(answers.asked(11), [1_000]);
+    assert_eq!(answers.first_ask(11), Some(look(1_000)));
     assert_eq!(
-        congested(rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, Some(0))),
+        congested(rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, Some(0), &links)),
         Some(vec![0]),
         "the leg's own face took no bytes"
     );
     assert_eq!(
-        congested(rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, None)),
+        congested(rooms.for_held(HeldDrop::WaitForRoom, Holder::Step, 1_000, None, &links)),
         Some(vec![0]),
         "CONTROL: a publish that holds no face asks every face"
     );
     assert_eq!(
-        rooms.for_held(HeldDrop::DropAtOnce, Holder::Sending(0), 1_000, Some(1)),
+        rooms.for_held(
+            HeldDrop::DropAtOnce,
+            Holder::Sending(0),
+            1_000,
+            Some(1),
+            &links
+        ),
         Room::Free,
         "behind a send on another face the leg tries the session again"
     );
     assert_eq!(
-        rooms.for_held(HeldDrop::DropAtOnce, Holder::Sending(1), 1_000, Some(1)),
+        rooms.for_held(
+            HeldDrop::DropAtOnce,
+            Holder::Sending(1),
+            1_000,
+            Some(1),
+            &links
+        ),
         Room::Held(1),
         "behind a send on its own face the leg is dropped at once"
     );
@@ -356,11 +513,11 @@ fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
 fn a_held_face_place_answers_as_a_send_on_that_face() {
     use wz_session_core::session_init_params::HeldDrop;
     let answers = Answers::default();
-    let rooms = rooms(&answers);
+    let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, false));
     rooms.hold(1, answers.face(11, true));
     assert_eq!(
-        rooms.for_held_place(HeldDrop::DropAtOnce, 1, 1_000),
+        rooms.for_held_place(HeldDrop::DropAtOnce, 1, 1_000, &links),
         Room::Held(1),
         "pico's profile drops on the held face at once"
     );
@@ -369,22 +526,22 @@ fn a_held_face_place_answers_as_a_send_on_that_face() {
         "pico's profile asked the held face for room"
     );
     assert_eq!(
-        rooms.for_held_place(HeldDrop::WaitForRoom, 1, 1_000),
+        rooms.for_held_place(HeldDrop::WaitForRoom, 1, 1_000, &links),
         Room::Free,
         "the held face has room"
     );
-    assert_eq!(answers.asked(11), [1_000]);
+    assert_eq!(answers.first_ask(11), Some(look(1_000)));
     assert!(
         answers.asked(10).is_empty(),
         "a full face the publish is not sent on was asked"
     );
     assert_eq!(
-        congested(rooms.for_held_place(HeldDrop::WaitForRoom, 0, 1_000)),
+        congested(rooms.for_held_place(HeldDrop::WaitForRoom, 0, 1_000, &links)),
         Some(vec![0]),
         "the held face took no bytes"
     );
     assert_eq!(
-        rooms.for_held_place(HeldDrop::WaitForRoom, 2, 1_000),
+        rooms.for_held_place(HeldDrop::WaitForRoom, 2, 1_000, &links),
         Room::Unasked,
         "a place no face holds names no wait"
     );
@@ -402,37 +559,37 @@ fn a_held_face_place_answers_as_a_send_on_that_face() {
 fn without_the_held_wait_every_profile_answers_as_pico() {
     use wz_session_core::session_init_params::HeldDrop;
     let answers = Answers::default();
-    let rooms = rooms(&answers);
+    let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, false));
     rooms.hold(1, answers.face(11, true));
     for profile in [HeldDrop::DropAtOnce, HeldDrop::WaitForRoom] {
         assert_eq!(
-            rooms.for_held(profile, Holder::Sending(7), 1_000, None),
+            rooms.for_held(profile, Holder::Sending(7), 1_000, None, &links),
             Room::Held(7),
             "{profile:?} behind a send"
         );
         assert_eq!(
-            rooms.for_held(profile, Holder::Publish, 1_000, None),
+            rooms.for_held(profile, Holder::Publish, 1_000, None, &links),
             Room::Free,
             "{profile:?} behind a publish between its sends"
         );
         assert_eq!(
-            rooms.for_held(profile, Holder::Step, 1_000, None),
+            rooms.for_held(profile, Holder::Step, 1_000, None, &links),
             Room::Stepping,
             "{profile:?} behind a step"
         );
         assert_eq!(
-            rooms.for_held(profile, Holder::Waiting, 1_000, None),
+            rooms.for_held(profile, Holder::Waiting, 1_000, None, &links),
             Room::Free,
             "{profile:?} behind a read working out its wait"
         );
         assert_eq!(
-            rooms.for_held(profile, Holder::Sending(0), 1_000, Some(1)),
+            rooms.for_held(profile, Holder::Sending(0), 1_000, Some(1), &links),
             Room::Free,
             "{profile:?} behind a send on another face"
         );
         assert_eq!(
-            rooms.for_held(profile, Holder::Sending(1), 1_000, Some(1)),
+            rooms.for_held(profile, Holder::Sending(1), 1_000, Some(1), &links),
             Room::Held(1),
             "{profile:?} behind a send on its own face"
         );
@@ -488,24 +645,24 @@ fn without_the_held_wait_a_held_face_place_drops_at_once() {
 #[test]
 fn a_link_that_has_gone_is_not_asked() {
     let answers = Answers::default();
-    let rooms = rooms(&answers);
+    let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, false));
     assert_eq!(
-        congested(rooms.within(1_000)),
+        congested(rooms.within(1_000, &links)),
         Some(vec![0]),
         "CONTROL: while it is up"
     );
     rooms.forget(0);
-    assert_eq!(rooms.within(1_000), Room::Unasked);
+    assert_eq!(rooms.within(1_000, &links), Room::Unasked);
     rooms.hold(0, answers.face(11, false));
     rooms.hold(0, answers.face(12, true));
     assert_eq!(
-        rooms.within(1_000),
+        rooms.within(1_000, &links),
         Room::Free,
         "the face's last link alone"
     );
     rooms.forget(0);
-    assert_eq!(rooms.within(1_000), Room::Unasked);
+    assert_eq!(rooms.within(1_000, &links), Room::Unasked);
 }
 
 /// A face's room lies at the face's own place, which its tables and its link keep, whatever
@@ -516,12 +673,12 @@ fn a_link_that_has_gone_is_not_asked() {
 #[test]
 fn a_faces_room_lies_at_its_own_place() {
     let answers = Answers::default();
-    let rooms = rooms(&answers);
+    let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(2, answers.face(20, false));
-    assert_eq!(congested(rooms.within(1_000)), Some(vec![2]));
+    assert_eq!(congested(rooms.within(1_000, &links)), Some(vec![2]));
     rooms.hold(9, answers.face(90, false));
     assert_eq!(
-        congested(rooms.within(1_000)),
+        congested(rooms.within(1_000, &links)),
         Some(vec![2]),
         "a place past the table holds no room"
     );
@@ -538,10 +695,10 @@ fn a_faces_room_lies_at_its_own_place() {
 #[test]
 fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
     let answers = Answers::default();
-    let rooms = rooms(&answers);
+    let (rooms, links) = (rooms(&answers), Links::default());
     rooms.hold(0, answers.face(10, false));
     rooms.hold(1, answers.face(20, true));
-    let Room::Congested(dropped) = rooms.within(1_000) else {
+    let Room::Congested(dropped) = rooms.within(1_000, &links) else {
         panic!("the first face is congested");
     };
     assert!(rooms.skips(&dropped, 0), "the face it was dropped on");

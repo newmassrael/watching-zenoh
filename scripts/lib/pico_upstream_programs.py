@@ -278,7 +278,9 @@ its arguments in their order, with the variables that change what they make (INC
 LINK, _LINK_ and CMake's). The commands are made anew for the comparison and never read of TREE; in
 them the build's temporary directory, the package's in it and the checkout stand by set names, which the
 materials' `schema` states, and a build that is about to run a command its materials do not state ends
-there. Any field that differs refuses TREE, the field named with both values, as does a
+there. What CMake made of them is stated beside them (`generated`: each header by its name and digest): two whole
+builds of equal materials that made other headers show materials that leave something out (`generated_apart`).
+Any field of the materials that differs refuses TREE, the field named with both values, as does a
 TREE whose files are not as its manifest states. DIR's manifest states as its inputs what it is played for, and
 in `built_at` the build that compiled its programs, the first one through any number of such copies; of a
 tree built whole the two are one. A run of such a DIR says so in its first line. `--package ZIP
@@ -3053,6 +3055,8 @@ class Library:
     # relative to the program (`run_path_words`), so a tree of programs and libraries moved whole
     # still runs.
     run_from: list[pathlib.Path] = field(default_factory=list)
+    # zenoh-pico's: the headers its CMake made, by the path a program includes each by, with their digests.
+    generated: dict[str, str] = field(default_factory=dict)
 
 
 def run_path_words(lib: Library, work: pathlib.Path) -> list[str]:
@@ -3069,6 +3073,8 @@ class Crypto:
 
     includes: list[pathlib.Path]
     link: list[str]
+    # The headers its build made, as `Library.generated`.
+    generated: dict[str, str] = field(default_factory=dict)
 
 
 def header_tls(header: str) -> bool:
@@ -4293,6 +4299,8 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
     switches = reference_switches(features, target)
     tls_prefix = tls() if switches.get("Z_FEATURE_LINK_TLS") == 1 else None
     src = export_pico(scratch / "pico-src")
+    # Read before its configure, which writes into this tree too.
+    pinned = digests_under(src / "include")
     build = scratch / "pico-build"
     configure = reference_configure(scratch, switches, values)
     if host.name == "windows":
@@ -4319,6 +4327,7 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
     include = scratch / "include-P"
     shutil.copytree(src / "include", include)
     shutil.copytree(build / "include", include, dirs_exist_ok=True)
+    generated = {name: digest for name, digest in digests_under(include).items() if pinned.get(name) != digest}
     label = "zenoh-pico (control)" + "".join(f" {name}={value}" for name, value in sorted(values.items()))
     tls = header_tls(header)
     crypto = (Crypto([tls_prefix / "include"], [str(tls_prefix / "lib" / "libmbedcrypto.a")])
@@ -4334,7 +4343,7 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
         link.parent.mkdir()
         for kept in (link, dll):
             shutil.copy2(one(kept.name), kept)
-        return control_library(label, includes, [str(link)], [dll], header, crypto)
+        return control_library(label, includes, [str(link)], [dll], header, crypto, generated=generated)
     built_lib = build / "lib"
     if not (built_lib / "libzenohpico.so").exists():
         raise Refusal(f"the reference build left no libzenohpico.so in {built_lib}")
@@ -4344,16 +4353,19 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
     libdir.mkdir(parents=True)
     for so in sorted(built_lib.glob("libzenohpico.so*")):
         shutil.copy2(so, libdir / so.name, follow_symlinks=False)
-    return control_library(label, includes, ["-L", str(libdir), "-lzenohpico"], [], header, crypto, [libdir])
+    return control_library(label, includes, ["-L", str(libdir), "-lzenohpico"], [], header, crypto, [libdir],
+                           generated)
 
 
 def control_library(label: str, includes: list[pathlib.Path], link: list[str], runtime: list[pathlib.Path],
-                    header: str, crypto: Crypto | None, run_from: list[pathlib.Path] | None = None) -> Library:
+                    header: str, crypto: Crypto | None, run_from: list[pathlib.Path] | None = None,
+                    generated: dict[str, str] | None = None) -> Library:
     """The control as the programs are built against it: its tls/ link and its threading arm as the
     config.h its build generated (`header`) states them; on Linux its shared library is loaded from
-    `run_from`."""
+    `run_from`; `generated` the headers its build made."""
     return Library(REFERENCE, label, includes, link, runtime, header_tls(header), crypto=crypto,
-                   multi=header_multi_thread(header, "zenoh-pico's config.h"), run_from=list(run_from or []))
+                   multi=header_multi_thread(header, "zenoh-pico's config.h"), run_from=list(run_from or []),
+                   generated=dict(generated or {}))
 
 
 def provide_crypto(lib: Library, build: Callable[[], Crypto], where: str) -> None:
@@ -4416,6 +4428,9 @@ def vendored_crypto(host, scratch: pathlib.Path) -> Crypto:
         raise Refusal(f"the vendored Mbed TLS installed {len(hits)} {kept.name} under {prefix}, not one")
     kept.parent.mkdir()
     shutil.copy2(hits[0], kept)
+    vendored = {file_digest(path) for tree in (VENDORED_MBEDTLS, VENDORED_CRYPTO) for path in tree.rglob("*.h")}
+    crypto.generated = {name: digest for name, digest in digests_under(crypto.includes[0]).items()
+                        if digest not in vendored}
     return crypto
 
 
@@ -6951,6 +6966,19 @@ def file_digest(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def generated_apart(one: dict, other: dict) -> list[str]:
+    """What tells two trees of a package apart, by their manifests, that their materials do not: where the
+    materials are equal, each header CMake made of them (`generated`) that is another or in one tree alone,
+    named with both. None where they are the same, and none where the materials differ, whose headers may;
+    one tree of equal materials that states no headers cannot be told from the other, and is named. Anything
+    here says the materials leave out what a build is made of."""
+    if "materials" not in one or one["materials"] != other.get("materials"):
+        return []
+    if "generated" not in one or "generated" not in other:
+        return ["generated (a tree states none, so what its build made cannot be compared)"]
+    return materials_differ(one["generated"], other["generated"])
+
+
 def digests_under(top: pathlib.Path) -> dict[str, str]:
     """The digest of every file under `top`, by its path from `top`."""
     return {path.relative_to(top).as_posix(): file_digest(path) for path in sorted(top.rglob("*")) if path.is_file()}
@@ -7048,7 +7076,8 @@ def build_dir_refusal(top: pathlib.Path, root: pathlib.Path = ROOT,
 def prebuilt_manifest(scratch: pathlib.Path, inputs: dict, sets: list[str], libs: dict[str, Library],
                       built: dict[tuple[str, str], Built], materials: dict | None = None) -> dict:
     """The manifest of the tree built in `scratch`, every path named from the tree's top: the inputs it
-    is a build of (`named_by`), of a package's its materials (`package_materials`) with their digest, the sets it was built for, each library as a run reads it (its label,
+    is a build of (`named_by`), of a package's its materials (`package_materials`) with their digest and the headers
+    CMake made of them (`generated_apart`), the sets it was built for, each library as a run reads it (its label,
     its header directory, the shared libraries the programs load, what its header states, what it
     was built under and why its Mbed TLS crypto library is missing), and each build, its executable and the DLLs beside
     it (`Library.runtime`), or why there is none. `place_prebuilt` adds the digest of every file."""
@@ -7061,7 +7090,12 @@ def prebuilt_manifest(scratch: pathlib.Path, inputs: dict, sets: list[str], libs
                           "instrumentation": lib.instrumentation.word,
                           "crypto_missing": lib.crypto_missing}
                  for letter, lib in sorted(libs.items())}
-    stated = {} if materials is None else {"materials": materials, "materials_digest": json_digest(materials)}
+    stated = {}
+    if materials is not None:
+        crypto = libs[LIBRARY].crypto
+        stated = {"materials": materials, "materials_digest": json_digest(materials),
+                  "generated": {"zenoh-pico": libs[REFERENCE].generated}
+                  | ({"mbedtls": crypto.generated} if crypto is not None else {})}
     return {"schema": PREBUILT_SCHEMA, **named_by(inputs, built_at(inputs)), **stated, "sets": list(sets),
             "libraries": libraries,
             "built": [{"path": path, "letter": letter, **b.to_json(scratch),
@@ -11306,6 +11340,22 @@ def kept_tree_selftest(expect, refused) -> None:
         expect("a tree laid in from one laid in names the build that compiled its programs",
                again["built_at"] == one["built_at"] and again["inputs"] == inputs_of("three", "3"), again["built_at"])
 
+        # Red when two builds of equal materials that made another header are taken for one.
+        def made(**changed) -> dict:
+            return {**one, "generated": {"zenoh-pico": {"zenoh-pico/config.h": "1" * 64}, **changed}}
+
+        other = made(**{"zenoh-pico": {"zenoh-pico/config.h": "2" * 64}})
+        silent = {name: value for name, value in one.items() if name != "generated"}
+        expect("two trees of equal materials whose builds made another header are told apart by its name and both "
+               "digests, one that states none is named, and nothing is said of the same or of other materials",
+               generated_apart(made(), made()) == [] == generated_apart(laid, one)
+               and generated_apart(made(), other)
+               == [f"zenoh-pico zenoh-pico/config.h (built with {'1' * 64}, now {'2' * 64})"]
+               and len(generated_apart(made(), made(mbedtls={"mbedtls/x.h": "3"}))) == 1
+               and len(generated_apart(made(), silent)) == len(generated_apart(silent, made())) == 1
+               and generated_apart(made(), {**other, "materials": {**one["materials"], "pico": "e"}}) == [],
+               generated_apart(made(), other))
+
         # Red when a program compiled of anything else is taken for the package's.
         harness = base / "harness"
         shutil.copytree(HARNESS, harness)
@@ -11442,10 +11492,13 @@ def planned_build_selftest(expect) -> None:
             ran.append(bat.read_text(encoding="ascii", errors="replace").replace("\n", "\r\n"))
             made = {"pico-reference": ("pico-build/include/zenoh-pico/config.h", "pico-build/lib/zenohpico.lib",
                                        "pico-build/bin/zenohpico.dll"),
-                    "mbedtls": ("mbedtls/lib64/tfpsacrypto.lib",)}.get(bat.stem, ())
+                    "mbedtls": ("mbedtls/lib64/tfpsacrypto.lib", "mbedtls/include/mbedtls/made.h")}.get(bat.stem, ())
             for name in made:
                 (bat.parent / name).parent.mkdir(parents=True, exist_ok=True)
                 (bat.parent / name).write_text(header, encoding="utf-8")
+            if bat.stem == "mbedtls":
+                shutil.copy2(next((VENDORED_MBEDTLS / "include" / "mbedtls").glob("*.h")),
+                             bat.parent / "mbedtls/include/mbedtls")
             if bat.stem == "imports":
                 calls = " ".join(sorted({program.body for program in PROGRAMS.values() if program.body}))
                 (bat.parent / "imports.txt").write_text(
@@ -11481,6 +11534,12 @@ def planned_build_selftest(expect) -> None:
                    and [script for script in ran if script in plan["build/W/tests/z_client_test"]]
                    == plan["build/W/tests/z_client_test"] and "mbedtls-build" in plan,
                    (len(ran), len(stated), sorted(set(ran) ^ set(stated))[:2]))
+            expect("the headers a build's CMake made are stated by the paths they are included by, and those of the pin and "
+                   "of the vendored Mbed TLS are not",
+                   control.generated == {"zenoh-pico/config.h": hashlib.sha256(header.encode()).hexdigest()}
+                   and subject.crypto is not None
+                   and subject.crypto.generated == {"mbedtls/made.h": hashlib.sha256(header.encode()).hexdigest()},
+                   (control.generated, subject.crypto))
             unstated = []
             for run in (lambda: host.cl(scratch, "x", "/O1"), lambda: host.run_in_vs(scratch, "x", ["cmake -N"]),
                         lambda: provide_crypto(subject, lambda: host.run_in_vs(scratch, "x", ["cmake -N"]), "w")):

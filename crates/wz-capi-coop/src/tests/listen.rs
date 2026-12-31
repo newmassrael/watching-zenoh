@@ -3259,12 +3259,16 @@ pub(super) fn full(links: u16) -> wz_session_core::write_failure::WriteFailure {
     }
 }
 
-/// A datagram the stack refuses, for want of room, as too long, or for any reason that does not
-/// say its socket ended, is lost alone on a `udp/` link of a session that listens on `udp/` too,
-/// whichever end sends it: a dialled link's own socket (the client's) and a port's share (the
-/// listener's). The client's put is answered dropped, and not its link lost, and the listener's goes
-/// on as sent: the link stands, and the next put is heard. The CONTROL is the put before the refusal, and that the refusal met a datagram.
-/// Turned red by a table of refused sends that reads a code it does not name as the socket's end
+/// A datagram the stack refuses, as too long, or for any reason that says neither that its socket
+/// ended nor that it has no room now, is lost alone on a `udp/` link of a session that listens on
+/// `udp/` too, whichever end sends it: a dialled link's own socket (the client's) and a port's share
+/// (the listener's). The client's put is answered dropped, and not its link lost, and the listener's
+/// goes on as sent: the link stands, and the next put is heard. One refused for want of room is
+/// offered again within its put's wait, and the put, answered sent, is heard once and counted lost by
+/// no one (a socket with no room for the whole wait is `datagram_congested`'s). The CONTROL is the
+/// put before the refusal, and that the refusal met a datagram.
+/// Turned red by a put answered sent whose datagram the socket had no room for and no one offered
+/// again, by one heard twice, by a table of refused sends that reads a code it does not name as the socket's end
 /// (`LossRows::lost`), by a link socket that does not tell what its socket's refusal lost
 /// (`LinkSocket::lost_datagram`), whose link ends its writer there, or by a leg that reads every
 /// failure of a write as its link's end (`leg_failure_on`), or by an end told as the other is
@@ -3277,9 +3281,11 @@ pub(super) fn full(links: u16) -> wz_session_core::write_failure::WriteFailure {
 fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
     use wz_capi_port::FanoutError;
 
-    /// EAGAIN, ENOBUFS, EMSGSIZE, EPERM, EACCES, ENETDOWN, ENETUNREACH, EHOSTUNREACH and
-    /// ECONNREFUSED, as Linux numbers them.
-    const REFUSALS: [i32; 9] = [11, 105, 90, 1, 13, 100, 101, 113, 111];
+    /// EAGAIN and ENOBUFS, as Linux numbers them, which say the socket has no room now.
+    const NO_ROOM: [i32; 2] = [11, 105];
+    /// EMSGSIZE, EPERM, EACCES, ENETDOWN, ENETUNREACH, EHOSTUNREACH and ECONNREFUSED, as Linux
+    /// numbers them.
+    const LOST: [i32; 7] = [90, 1, 13, 100, 101, 113, 111];
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -3317,8 +3323,10 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
             } else {
                 Err(FanoutError::HeldConduit)
             };
+            let mut sent = vec![b"before".to_vec()];
             put(sender, key, b"before");
-            for errno in REFUSALS {
+            for errno in NO_ROOM.into_iter().chain(LOST) {
+                let left = NO_ROOM.contains(&errno);
                 sim.refuse_next_datagram_of(from, 0, errno);
                 #[cfg(feature = "call-cause")]
                 wz_session_core::write_failure::forget();
@@ -3332,14 +3340,19 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
                     !sim.owes_a_refusal(from),
                     "CONTROL: the put met the refusal"
                 );
-                assert_eq!(told, answer, "{key}: errno {errno}");
+                let expected = if left { Ok(0) } else { answer };
+                assert_eq!(told, expected, "{key}: errno {errno}");
                 #[cfg(feature = "call-cause")]
                 assert_eq!(
                     wz_session_core::write_failure::take(),
-                    (!goes_on).then(|| refused_by(errno, slot)),
+                    (!goes_on && !left).then(|| refused_by(errno, slot)),
                     "{key}: errno {errno}: told of the link that lost it"
                 );
+                if left {
+                    sent.push(b"refused".to_vec());
+                }
                 put(sender, key, b"after");
+                sent.push(b"after".to_vec());
                 #[cfg(feature = "call-cause")]
                 assert_eq!(
                     wz_session_core::write_failure::take(),
@@ -3347,8 +3360,6 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
                     "{key}: a put its link took notes nothing"
                 );
             }
-            let mut sent = vec![b"after".to_vec(); 1 + REFUSALS.len()];
-            sent[0] = b"before".to_vec();
             sim.turns_until("the puts to be heard", || {
                 heard.lock().unwrap().len() >= sent.len()
             });
@@ -3356,15 +3367,15 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
             assert_eq!(
                 *heard.lock().unwrap(),
                 sent,
-                "{key}: each refused put is lost alone"
+                "{key}: each put answered lost is lost alone, and each other is heard once"
             );
             #[cfg(feature = "link-facts")]
             assert_eq!(
                 sender
                     .face_link_facts_at(0)
                     .and_then(|(_, _, facts)| facts.messages_lost_this_life),
-                Some(REFUSALS.len() as u64),
-                "{key}: each refused put is counted lost, and no other"
+                Some(LOST.len() as u64),
+                "{key}: each put answered lost is counted so, and no other"
             );
             assert_eq!(
                 (client.faces_up(), listener.faces_up()),

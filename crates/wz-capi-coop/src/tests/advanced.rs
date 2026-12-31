@@ -1854,8 +1854,9 @@ fn a_value_its_own_stack_refuses_is_brought_back_by_its_publishers_number() {
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
     const PUBLISHER: [u8; 4] = [7; 4];
-    /// ENOBUFS and EMSGSIZE, as Linux numbers them, by the value whose datagram meets each.
-    const REFUSED: [(u8, i32); 2] = [(1, 105), (3, 90)];
+    /// EPERM and EMSGSIZE, as Linux numbers them, by the value whose datagram meets each: a socket
+    /// that says it has no room would have the put offer the datagram again within its wait.
+    const REFUSED: [(u8, i32); 2] = [(1, 1), (3, 90)];
     const VALUES: [u8; 5] = [0, 1, 2, 3, 4];
 
     each_seed(|seed| {
