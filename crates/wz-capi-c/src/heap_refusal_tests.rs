@@ -696,7 +696,8 @@ mod declared {
     }
 
     /// A get of data, with a selector, a value and an attachment another payload shares, and a get
-    /// of the tokens: a refused one lets its closure go within the call.
+    /// of the tokens, on a session of no peer: the engine keeps the closure's words themselves, so
+    /// neither asks the heap for anything, and a full one refuses neither.
     #[cfg(feature = "query")]
     #[test]
     #[cfg_attr(
@@ -704,7 +705,7 @@ mod declared {
         ignore = "the test opens a session on the host's network, a free port and its \
                   sockets, which the interpreter does not have"
     )]
-    fn a_full_heap_is_answered_by_the_gets() {
+    fn a_full_heap_refuses_no_get() {
         use crate::abi::{z_moved_closure_reply_t, z_owned_closure_reply_t};
         use crate::get::{z_get, z_get_options_default, z_get_options_t};
 
@@ -758,18 +759,10 @@ mod declared {
                 &of_tokens,
             ];
             for (at, get) in gets.iter().enumerate() {
-                let asked = each_refused(|given| {
-                    let dropped = AtomicUsize::new(0);
-                    let (code, reached) = get(given, &dropped);
-                    assert_eq!(
-                        code,
-                        if reached { Z_EUNAVAILABLE } else { Z_OK },
-                        "get {at}: allocation {given}"
-                    );
-                    assert_eq!(dropped.load(SeqCst), 1, "get {at}: over within the call");
-                    reached
-                });
-                assert!(asked > 0, "get {at}: a get of no memory");
+                let dropped = AtomicUsize::new(0);
+                let (code, reached) = get(0, &dropped);
+                assert_eq!((code, reached), (Z_OK, false), "get {at}");
+                assert_eq!(dropped.load(SeqCst), 1, "get {at}: over within the call");
             }
             drop_payload(source);
         });
