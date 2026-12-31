@@ -15222,6 +15222,33 @@ mod unicast_transport {
         }
     }
 
+    /// A write a standing link had no room for is told as that, whatever a stack refused an earlier
+    /// send of the thread for that no one asked the reason of; one the link failed is told what its
+    /// stack said. Turned red by `note_send_failed` telling a write that lacked room the refusal
+    /// the thread keeps.
+    #[cfg(all(feature = "call-cause", feature = "rx-in-place"))]
+    #[test]
+    fn a_write_a_standing_link_had_no_room_for_is_not_told_an_earlier_sends_refusal() {
+        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::write_failure;
+        let (actions, _link) = bundle();
+        let _engine = engine(&actions, OPEN);
+        assert!(actions.sends_open(), "the link stands");
+        let earlier = LinkCause::new(LinkCauseKind::Reset, 104);
+        let told = |otherwise| {
+            write_failure::forget();
+            write_failure::send_refused(earlier);
+            actions.note_send_failed(otherwise);
+            write_failure::take().map(|failure| failure.cause)
+        };
+        assert_eq!(
+            told(LinkCauseKind::SendRoom),
+            Some(LinkCause::new(LinkCauseKind::SendRoom, 0))
+        );
+        assert_eq!(write_failure::refusal(), None, "and none is left");
+        assert_eq!(told(LinkCauseKind::Other), Some(earlier));
+    }
+
     /// A link this end gave up on, a sender having waited out its time for the link's room, is told
     /// as a time that ran out, and the link is told nothing of its peer, which is still there.
     /// Turned red by an end that names no cause (`drive::check_out_of_band`), or by one noted as the

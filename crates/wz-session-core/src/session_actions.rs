@@ -12972,7 +12972,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cold]
     #[inline(never)]
     pub fn note_send_failed(&self, otherwise: crate::link::LinkCauseKind) {
-        use crate::link::LinkCause;
+        use crate::link::{LinkCause, LinkCauseKind};
+        let lost = self.lost_for();
+        // A link that stands and lacked room alone met no refusal of its own but one for room: any
+        // other the thread keeps is of a send whose sender asked no reason, on whichever link.
+        if matches!(otherwise, LinkCauseKind::SendRoom) && !lost.is_stated() && self.sends_open() {
+            crate::write_failure::no_room(true);
+        }
         // Read first whichever is told, so a later write does not meet this one's.
         let mut refused = crate::write_failure::refusal();
         if !self.sends_open() {
@@ -12981,7 +12987,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 None => refused = LinkCause::from_bits(self.send_ended.load(Ordering::Relaxed)),
             }
         }
-        let lost = self.lost_for();
         self.note_unsent(if lost.is_stated() {
             refused.map_or(lost, |said| lost.met_by_a_send(said))
         } else {
