@@ -927,12 +927,12 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
             world.turn();
         }
     };
+    let mut puts = Vec::new();
     if full {
         for node in [&second, &last] {
             world.stop_reading(node, 0);
         }
         // To the last byte a request would find room in, the first node reading what it is sent.
-        let mut puts = Vec::new();
         for bytes in [4_000, 1_000, 8] {
             turns();
             let since_ms = world.now_ms();
@@ -1006,7 +1006,11 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
     if full {
         for node in [Some(&second), last.as_ref()].into_iter().flatten() {
             let ms = world.now_ms() - from_ms;
-            assert_eq!(faces_up(node), 1, "CONTROL: its link stands after {ms} ms");
+            assert_eq!(
+                faces_up(node),
+                1,
+                "CONTROL: its link stands after {ms} ms: {puts:?}"
+            );
         }
         world.reads_again(&second);
         if leaves == Leaves::AskedLater {
