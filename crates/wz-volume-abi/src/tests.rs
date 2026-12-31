@@ -150,6 +150,7 @@ fn a_field_a_host_needs_is_named_when_it_is_none() {
         store_delete: Some(no_write),
         store_entries: Some(no_entries),
         store_drop: Some(no_end),
+        status: None,
     };
     let without = [
         (
