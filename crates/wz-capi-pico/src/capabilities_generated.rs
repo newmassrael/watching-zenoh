@@ -194,6 +194,12 @@ capabilities! {
     195 "group-link-once"
     196 "link-capacity"
     197 "link-write-filter"
+    198 "datagram-close-tag"
+    199 "group-interface-auto"
+    200 "lost-declarations-asked"
+    201 "open-table"
+    202 "open-table-tool"
+    203 "send-wait"
 }
 
 retired_capabilities! {
