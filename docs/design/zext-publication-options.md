@@ -84,18 +84,26 @@ typedef struct zext_retry_t {   /* a bundle (docs/design/publish-retry-and-group
 typedef struct zext_put_options_t {
   size_t struct_size;           /* set by the program */
   /* uint32_t reserved_size on a 32-bit target */
-  zext_qos_t qos;
-  zext_link_set_t links;        /* switch-doors; no slot for every link */
-  zext_retry_t retry;           /* publish-retry; all zero for none */
   const z_id_t *destination;    /* the one node it is sent to; NULL every node */
   z_moved_bytes_t *attachment;  /* spent whenever the struct is read */
   zext_send_report_t *report;   /* written before the door returns; NULL none */
-  /* uint32_t reserved_tail on a 32-bit target */
+  zext_link_report_t *link_report; /* publication-fallback; NULL none */
+  const z_id_t *targets;        /* publication-targets (section 8) */
+  size_t target_count;
+  zext_link_set_t links;        /* switch-doors; no slot for every link */
+  zext_qos_t qos;
+  zext_retry_t retry;           /* publish-retry; all zero for none */
+  zext_write_fallback_t fallback;
+  zext_targets_mode_t targets_mode;
+  zext_destination_by_t destination_by;
+  uint8_t reserved[5];          /* zero */
 } zext_put_options_t;
 
 /* zext_delete_options_t, zext_publisher_put_options_t and
- * zext_publisher_delete_options_t: struct_size, qos, retry, destination,
- * attachment and report, in that order. */
+ * zext_publisher_delete_options_t have the same members in the same order, and
+ * one body reads the four. A member a write has no use of is
+ * ZEXT_ERR_UNSUPPORTED when it is stated: destination_by of any but a put, and
+ * the links of a publisher's write, which its declaration states. */
 
 void zext_put_options_default(zext_put_options_t *options);
 void zext_delete_options_default(zext_delete_options_t *options);
@@ -181,14 +189,13 @@ every statement of a publish. Whether an established link reaches the node is re
 ```c
 typedef struct zext_publisher_options_t {
   size_t struct_size;              /* set by the program */
-  /* uint32_t reserved_size on a 32-bit target */
-  zext_link_set_t links;           /* switch-doors; no slot for every link */
   const z_id_t *destination;       /* borrowed; NULL for every node */
-  /* uint32_t reserved_tail on a 32-bit target */
-  uint32_t schema_capacity;        /* publisher-settings; past the base */
+  zext_link_set_t links;           /* switch-doors; no slot for every link */
+  uint32_t schema_capacity;        /* publisher-settings */
   uint32_t attachment_capacity;    /* publisher-settings */
   uint32_t matching_listeners;     /* publisher-settings */
-  uint32_t reserved_end;
+  zext_link_rule_t link_rule;      /* entity-link-rules */
+  uint8_t reserved[2];             /* zero */
 } zext_publisher_options_t;
 
 void zext_publisher_options_default(zext_publisher_options_t *options);
@@ -262,16 +269,15 @@ and changes none of them; zenoh-pico does neither: its publisher keeps what
 typedef struct zext_publisher_settings_t {
   size_t struct_size;
   uint32_t stated;                 /* ZEXT_QOS_* of the members it holds */
+  zext_retry_t retry;              /* publish-retry; no attempts for none */
   uint8_t congestion_control;      /* a z_congestion_control_t value */
   uint8_t priority;                /* a z_priority_t value, 1 to 7 */
   uint8_t reliability;             /* a z_reliability_t value */
   bool is_express;
   uint8_t allowed_destination;     /* a z_locality_t value */
-  uint8_t reserved[7];
-  bool is_timestamped;             /* past the base */
-  bool is_matching;                /* where a reserved byte was */
-  uint8_t reserved_end[6];
-  zext_retry_t retry;              /* publish-retry; no attempts for none */
+  bool is_timestamped;
+  bool is_matching;
+  uint8_t reserved[5];             /* zero */
 } zext_publisher_settings_t;
 
 z_result_t zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
@@ -572,8 +578,7 @@ its table does not name as the default id with the whole text for its schema
 (`vendor/zenoh-pico/src/api/encoding.c` @ `// By default store the string as schema`), so
 `custom/x;v1` is id 0 with the schema `custom/x;v1`, and the parts above read it as `zenoh/bytes`
 with that schema. A program that names its own MIME types wants them back as MIME and schema. Four
-members are appended past the base (the SIZED STRUCTS rule: a program built before them hands a
-struct that ends at `schema_len` and is written no further):
+members say it:
 
 ```c
   const char *text_mime;      /* the MIME of the text the encoding was made from */
@@ -631,8 +636,7 @@ declared with and, once changed, what the next put is sampled with; the locality
 zenoh-pico's table, an unnamed value included, and `zext_locality_is_valid` names the three values
 alone; an encoding's parts are its id, its table text and its
 schema, read where they lie, and an id past the table reads with a NULL text; a text whose MIME the
-table does not name reads back as its MIME and schema split at the first `;`, a struct that ends
-at `schema_len` is written no further, and a table id reads its text members as its parts. A publisher declared
+table does not name reads back as its MIME and schema split at the first `;`, and a table id reads its text members as its parts. A publisher declared
 for one of two nodes that dialled its session writes to that node and not to the other, which hears
 a plain put made after it; its matching status reads nothing on a key only the other node
 subscribes to, and its put there reports `ZEXT_SEND_HELD_BACK`, while a plain publisher on that key
@@ -647,18 +651,17 @@ code (`wz-capi-pico`'s `entity_settings::tests`, `wz-capi-coop`'s `tests::entity
 ## 8. One write to a set of nodes
 
 ```c
-/* appended to zext_put_options_t, zext_delete_options_t, zext_publisher_put_options_t and
- * zext_publisher_delete_options_t, past their base */
+/* members of zext_put_options_t, zext_delete_options_t, zext_publisher_put_options_t and
+ * zext_publisher_delete_options_t */
   const z_id_t *targets; /* borrowed; target_count ids; NULL for none */
   size_t target_count;   /* zero with a NULL targets */
 ```
 
 A write that states `targets` goes to every node of the set or to none. Upstream addresses a write
 to localities, never to nodes, so the parity is its locality rules where they apply and the set is
-wz's own (`publication-targets`, off by default, implying `publication-options`). The members lie
-past each struct's base (`SizedIn::BASE` ends at `targets`), so a program built before them is read
-whole with no set, and a build without the capability refuses a set past its struct with
-`ZEXT_ERR_UNSUPPORTED` by the sized-struct rule and holds no code of it.
+wz's own (`publication-targets`, off by default, implying `publication-options`). Zero members
+are no set, and a build without the capability refuses a set with `ZEXT_ERR_UNSUPPORTED` and holds
+no other code of it.
 
 **What the door checks.** `ZEXT_ERR_NULL` for a `target_count` with a NULL `targets`; `Z_EINVAL`
 for a set of no id, an all-zero id, an id the set repeats (a repeat is the program's mistake, not
@@ -717,15 +720,13 @@ connection lost and the stalled client read again is unreached and heard by neit
 ### 8.1 One write to the nodes of a list that are reached
 
 ```c
-/* appended to the four options structs, past their link report */
-  uint8_t targets_mode;             /* ZEXT_TARGETS_ALL_OR_NONE or ZEXT_TARGETS_REACHED */
-  uint8_t reserved_targets_mode[7]; /* zero */
+/* a member of the four options structs */
+  zext_targets_mode_t targets_mode; /* ZEXT_TARGETS_ALL_OR_NONE or ZEXT_TARGETS_REACHED */
 ```
 
 `targets_mode` says how the write goes to the nodes `targets` names
 (`publication-reached-targets`, off by default, implying `publication-fallback`, whose link report
-its answer reads). Zero, what a program built before it hands, is the set of section 8, whose
-meaning does not change. `ZEXT_TARGETS_REACHED` makes `targets` a list: the write goes to each node
+its answer reads). Zero is the set of section 8. `ZEXT_TARGETS_REACHED` makes `targets` a list: the write goes to each node
 of it an established link reaches, once, and passes over the others.
 
 **What the door checks.** As for a set, but that a list may name no node, with a NULL `targets` or
