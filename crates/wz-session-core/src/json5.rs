@@ -46,7 +46,9 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::bounded::{heap_text_copy, push_heap_row, push_heap_text, wipe_text, CapacityFull};
+use crate::bounded::{
+    heap_rows, heap_text_copy, push_heap_row, push_heap_text, wipe_text, CapacityFull,
+};
 use crate::text_out::{HeapText, TextOut};
 
 /// A parsed JSON5 document node.
@@ -201,32 +203,47 @@ impl Json5Value {
     /// each sequence of the copy asks the heap for its room, so a heap with no room for it is an
     /// answer, where `clone` would end the program.
     pub fn try_clone(&self) -> Result<Json5Value, CapacityFull<()>> {
+        let mut copy = Json5Value::Null;
+        self.copy_to(&mut copy)?;
+        Ok(copy)
+    }
+
+    /// Writes a copy of this value at `to`, over what lies there. A refusal leaves there what was
+    /// copied before it.
+    // Each part is copied where it stays, so a refusal at any depth lets go of nothing: the one holder
+    // of the whole does, where a copy handed up from each depth was let go of at every step of it.
+    #[inline(never)]
+    fn copy_to(&self, to: &mut Json5Value) -> Result<(), CapacityFull<()>> {
         let text = |text: &str| heap_text_copy(text).ok_or(CapacityFull(()));
-        Ok(match self {
+        *to = match self {
             Json5Value::Null => Json5Value::Null,
             Json5Value::Bool(value) => Json5Value::Bool(*value),
             Json5Value::Number(number) => Json5Value::Number(text(number)?),
             Json5Value::String(string) => Json5Value::String(text(string)?),
-            Json5Value::Array(items) => {
-                let mut copy = Vec::new();
-                copy.try_reserve_exact(items.len())
-                    .map_err(|_| CapacityFull(()))?;
+            Json5Value::Array(items) => Json5Value::Array(heap_rows(items.len())?),
+            Json5Value::Object(entries) => Json5Value::Object(heap_rows(entries.len())?),
+        };
+        match (self, to) {
+            (Json5Value::Array(items), Json5Value::Array(copy)) => {
                 for item in items {
-                    push_heap_row(&mut copy, item.try_clone()?).map_err(|_| CapacityFull(()))?;
+                    push_heap_row(copy, Json5Value::Null).map_err(|_| CapacityFull(()))?;
+                    if let Some(place) = copy.last_mut() {
+                        item.copy_to(place)?;
+                    }
                 }
-                Json5Value::Array(copy)
             }
-            Json5Value::Object(entries) => {
-                let mut copy = Vec::new();
-                copy.try_reserve_exact(entries.len())
-                    .map_err(|_| CapacityFull(()))?;
+            (Json5Value::Object(entries), Json5Value::Object(copy)) => {
                 for (key, value) in entries {
-                    push_heap_row(&mut copy, (text(key)?, value.try_clone()?))
-                        .map_err(|_| CapacityFull(()))?;
+                    let member = (text(key)?, Json5Value::Null);
+                    push_heap_row(copy, member).map_err(|_| CapacityFull(()))?;
+                    if let Some((_, place)) = copy.last_mut() {
+                        value.copy_to(place)?;
+                    }
                 }
-                Json5Value::Object(copy)
             }
-        })
+            _ => {}
+        }
+        Ok(())
     }
 
     fn walk_leaves<'a>(&'a self, prefix: &mut String, out: &mut Vec<(String, &'a Json5Value)>) {
@@ -812,7 +829,15 @@ mod tests {
     #[test]
     fn the_fallible_copy_and_text_agree_with_clone_and_to_json5_text() {
         let doc = parse(r#"{a: [1, 0x1f, "x\ny", true, null, {}], b: {c: 'z', d: []}}"#).unwrap();
-        assert_eq!(doc.try_clone().ok(), Some(doc.clone()));
+        let copy = doc.try_clone().ok();
+        assert_eq!(copy, Some(doc.clone()));
+        // A document that is kept holds no room past its members.
+        let room = |list: Option<&Json5Value>| match list {
+            Some(Json5Value::Array(items)) => Some((items.capacity(), items.len())),
+            _ => None,
+        };
+        let list = copy.as_ref().and_then(|copy| copy.get("a"));
+        assert_eq!(room(list), Some((6, 6)));
         assert_eq!(
             doc.try_to_json5_text().ok(),
             Some(doc.to_json5_text()),
