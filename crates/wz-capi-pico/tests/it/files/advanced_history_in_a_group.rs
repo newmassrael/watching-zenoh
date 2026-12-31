@@ -387,8 +387,8 @@ fn beside_another(beside: Beside, joins: bool, limit_ms: u64, numbered: bool) ->
 /// counted as the node of the numbers that came.
 #[test]
 fn a_member_that_keeps_the_question_is_counted_beside_one_that_answers() {
-    const PAST_LEASE_MS: u64 = 3 * wz_session_core::caps::PICO_LEASE_MS as u64;
     let _program = crate::programs::admit();
+    const PAST_LEASE_MS: u64 = 3 * wz_session_core::caps::PICO_LEASE_MS as u64;
     let mut wrong = Vec::new();
     let sides = [Beside::Ends, Beside::Keeps].into_iter();
     let alone = sides
@@ -421,9 +421,9 @@ fn a_member_that_keeps_the_question_is_counted_beside_one_that_answers() {
 /// did not answer read as an answer that brought nothing (`State::note_ends`).
 #[test]
 fn a_member_that_never_answers_stays_counted_past_the_numbers_it_puts() {
+    let _program = crate::programs::admit();
     // Within a question's silence, and asked again in it for as long as a lease.
     const LIMITS_MS: [u64; 2] = [1_000, wz_session_core::caps::PICO_LEASE_MS as u64];
-    let _program = crate::programs::admit();
     let mut wrong = Vec::new();
     // Whether the values are numbered, the subscriber detects a late publisher, and its member was there
     // before the publisher, whose token it heard as it was declared.
@@ -475,8 +475,8 @@ fn a_member_that_never_answers_stays_counted_past_the_numbers_it_puts() {
 #[cfg(feature = "get-to-peer")]
 #[test]
 fn a_late_publishers_values_wait_for_its_own_answer_alone() {
-    const LIMIT_MS: u64 = 1_000;
     let _program = crate::programs::admit();
+    const LIMIT_MS: u64 = 1_000;
     let mut wrong = Vec::new();
     for numbered in [true, false] {
         let (told, kept) = (Told::default(), Kept::default());
