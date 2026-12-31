@@ -30087,13 +30087,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// rings, within what is left of the put's one wait before a drop (`Self::turn_left_us`). A turn
     /// is no want of room: whatever holds a link's place (another put, a chain, a
     /// declaration, an answer, a read's look) lets go once its write is done, since a send that
-    /// waits for its link's room waits with no place held (`Session::until_room`). A group's send
-    /// alone waits for its socket with the place held, and a leg behind it that got no turn within
-    /// its wait is dropped, as one the group had no room for within that wait is.
+    /// waits for its link's room, or its group's, waits with no place held (`Session::until_room`).
+    /// A leg that got no turn within its wait is dropped, as one with no room within it is.
     ///
     /// What such a send leaves is its stand in the face's line for the room (`LinkRooms::behind`),
     /// read again once the turn comes: a holder that found the link full while this leg waited
-    /// has the leg answered as a droppable send behind a wait is (`BehindWaiters`). One hold
+    /// has the leg answered as a droppable send behind a wait is (`BehindWaiters`), and a group's
+    /// stand behind it in the line for what its wait has left, as one that found the place free
+    /// does (`Self::group_leg`). One hold
     /// outlasts a write, the program's own of every link (`Self::keep_transmit`), and drops the
     /// leg at once. `Ok(None)` while the place holds no parts; `Err` where the leg is dropped on
     /// this row, with whether its caller is told.
@@ -30130,8 +30131,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let held = turn()?;
+        // A group's leg reads its line under the hold (`Self::group_leg`) and stands in it: judged
+        // here too, it would be answered by whether it found the place held for a write.
+        #[cfg(all(wz_behind_waiters, feature = "group", wz_send_waits))]
+        let (held, of_group) = {
+            let mut held = held;
+            let tx = held.as_mut().and_then(|send| send.tx());
+            let of_group = tx.is_some_and(|tx| tx.group().is_some());
+            (held, of_group)
+        };
+        #[cfg(all(wz_behind_waiters, not(all(feature = "group", wz_send_waits))))]
+        let of_group = false;
         #[cfg(wz_behind_waiters)]
-        if held.is_some() && self.rooms.behind(at, None) {
+        if held.is_some() && !of_group && self.rooms.behind(at, None) {
             // Asked with the place let go of, as the wait ahead of this leg takes it for its send.
             drop(held);
             let mut behind = BehindWaiters::new(true, Some(wait));
