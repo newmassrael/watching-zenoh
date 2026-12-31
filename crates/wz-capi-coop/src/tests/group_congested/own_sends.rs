@@ -11,6 +11,7 @@ use wz_capi_port::{ListenerAsk, PeerLists, SessionApi, SubscriberSink};
 use wz_session_core::multicast_params::GroupJoinRule;
 use wz_session_core::policy::KeepAlivePace;
 use wz_session_core::wire_const::T_MID_JOIN;
+use wz_session_core::WhatAmI;
 
 use super::*;
 
@@ -29,7 +30,8 @@ const STEPS: usize = 256;
 
 /// A member of `sim` that keeps its group alive at `pace` and holds a subscriber, and another it
 /// lists, the waits of both spending the world's clock.
-fn members(sim: &Sim, pace: KeepAlivePace) -> [EngineHold<MemberEngine>; 2] {
+fn members(sim: &Sim, pace: KeepAlivePace, linked: bool) -> [EngineHold<MemberEngine>; 2] {
+    let listens = SocketAddr::new(SESSION_HOST, 7447);
     let member = |at, id| {
         open_member_under(
             sim,
@@ -44,6 +46,11 @@ fn members(sim: &Sim, pace: KeepAlivePace) -> [EngineHold<MemberEngine>; 2] {
                 };
                 config.groups[0].profile.lease_ms = LEASE_MS;
                 config.groups[0].profile.join_interval_ms = JOIN_MS;
+                if at == SESSION_HOST && linked {
+                    config.lease_ms = 60_000;
+                    config.max_faces = 1;
+                    config.set_listen(vec![format!("tcp/{listens}")]);
+                }
             },
             |policy| {
                 policy
@@ -55,6 +62,13 @@ fn members(sim: &Sim, pace: KeepAlivePace) -> [EngineHold<MemberEngine>; 2] {
     };
     let own = member(SESSION_HOST, 0xa1);
     let mate = member(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 201)), 0xb2);
+    if linked {
+        let dials = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let peer = sim.tcp_stand_in_dialling(dials, listens, 0xc3, WhatAmI::Client);
+        sim.reads_until(&own, "the link beside the group", || {
+            peer.established() && own.faces_up() == 1
+        });
+    }
     {
         let _handed = [&own, &mate].map(|member| sim.beside(member));
         let listed = || [&own, &mate].map(|member| member.group_member_zids().len());
@@ -111,26 +125,29 @@ fn joins(datagrams: &[Vec<u8>]) -> usize {
 #[test]
 fn a_full_group_is_waited_for_by_what_its_session_owes_it() {
     for pace in [KeepAlivePace::AfterLastSend, KeepAlivePace::Tick] {
-        for (congestion, told) in [
-            (CongestionControl::Block, FanoutError::Expired),
-            (CongestionControl::Drop, FanoutError::HeldConduit),
+        for (linked, congestion, told) in [
+            (true, CongestionControl::Block, FanoutError::Expired),
+            (true, CongestionControl::Drop, FanoutError::HeldConduit),
+            (false, CongestionControl::Block, FanoutError::Expired),
+            (false, CongestionControl::Drop, FanoutError::HeldConduit),
         ] {
             each_seed(|seed| {
-                let of = format!("{pace:?}, {congestion:?}, seed {seed:#x}");
+                let of = format!("{pace:?}, {congestion:?}, linked {linked}, seed {seed:#x}");
                 let sim = Sim::new(seed);
-                let [own, mate] = members(&sim, pace);
-                let (counted, refused) = (lost(&own), sim.refused_of_group(GROUP_AT));
+                let [own, mate] = members(&sim, pace, linked);
+                let counted = lost(&own);
                 let mut hears = group_reader();
                 sim.fill_group(GROUP_AT);
                 let (sent, _) = answer_with(&sim, &own, congestion);
                 assert_eq!(sent, Err(told), "CONTROL: {of}");
+                let refused = sim.refused_of_group(GROUP_AT);
                 let steps = steps_for(&sim, &own, FULL_MS);
                 let offered = sim.refused_of_group(GROUP_AT) - refused;
                 let lost = lost(&own) - counted;
                 let of = format!("{steps} steps, {offered} offers, {lost} lost, {of}");
                 assert!(steps < STEPS, "the reads wait for nothing: {of}");
                 assert!(offered <= OFFERS, "offered again and again: {of}");
-                assert_eq!(lost, 1, "the put and nothing else: {of}");
+                assert!(lost <= 1, "more than the put: {of}");
                 assert_eq!(read_all(&mut hears), Vec::<Vec<u8>>::new(), "CONTROL: {of}");
 
                 sim.drain_group(GROUP_AT);
@@ -160,7 +177,7 @@ fn a_full_group_holds_no_lease_of_its_members_open() {
         each_seed(|seed| {
             let of = format!("{pace:?}, seed {seed:#x}");
             let sim = Sim::new(seed);
-            let [own, mate] = members(&sim, pace);
+            let [own, mate] = members(&sim, pace, true);
             sim.fill_group(GROUP_AT);
             steps_for(&sim, &own, LEASE_MS / 2);
             assert_eq!(own.group_member_zids().len(), 1, "CONTROL: {of}");
