@@ -1273,6 +1273,38 @@ fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
     });
 }
 
+/// A column's get left out of two full links stands on for the one that is left as the other is lost, and
+/// one left out of that one alone hears of no loss. Turned red by a loss that ends every get that waits
+/// for a link's room (`EngineState::lose_face_link`).
+#[cfg(wz_asks_again)]
+#[test]
+fn a_columns_get_hears_of_the_loss_of_a_link_it_was_left_out_of() {
+    each_seed(|seed| {
+        let case = format!("seed {seed:#x}");
+        ENDED.with(|ended| ended.borrow_mut().clear());
+        let world = World::new(seed, true);
+        world.stall(&[1]);
+        assert_eq!(of_a_column(&world.engine, 2, 600_000), Ok(2), "{case}");
+        world.stall(&[0, 1]);
+        assert_eq!(of_a_column(&world.engine, 1, 600_000), Ok(1), "{case}");
+        world.stands_for(100);
+        leave_stream_beside(world.peers[0].1, Leaves::Reset);
+        world
+            .sim
+            .steps_with_time(&world.engine, 10, "the link to go", || {
+                world.engine.faces_up() == 1
+            });
+        world.stands_for(100);
+        assert_eq!((ended(1), ended(2)), (None, None), "{case}: they stand");
+        world.sim.give_room(world.peers[1].1);
+        world
+            .sim
+            .steps_with_time(&world.engine, 1, "the gets to end", || {
+                ended(1).is_some() && ended(2).is_some()
+            });
+    });
+}
+
 /// A get one of whose peers' links ends as the request is sent, the end not read yet, is told that
 /// the link was lost and not that it was full, once, behind the other's answer; one whose link
 /// ended behind a full one was cut by the full one first, and is told that. Turned red by an ended
