@@ -5382,7 +5382,7 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     abandoned: abandoned::Abandoned,
     /// The links that had no room for a get that waits for some ([`Self::wait_for_room`]), a bit each.
     #[cfg(feature = "reply-loss-marks")]
-    unasked: F::GetLegs,
+    unasked: <F::GetLegs as crate::get_legs::LegColumn>::Links,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<P>,
@@ -9861,7 +9861,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "reply-loss-marks")]
     #[cold]
     #[inline(never)]
-    pub fn unasked_links(&mut self) -> F::GetLegs {
+    pub fn unasked_links(&mut self) -> <F::GetLegs as crate::get_legs::LegColumn>::Links {
         use crate::get_legs::LegColumn;
         let mut gone = self.unasked;
         let mut cursor = 0;

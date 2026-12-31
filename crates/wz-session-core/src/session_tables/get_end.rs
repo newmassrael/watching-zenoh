@@ -100,7 +100,7 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     #[cfg(feature = "reply-loss-marks")]
     pub asked: F::GetLegs,
     #[cfg(feature = "reply-loss-marks")]
-    pub unasked: F::GetLegs,
+    pub unasked: <F::GetLegs as crate::get_legs::LegColumn>::Links,
     /// Which members of its first group it asked and which owe it nothing more ([`Self::owes_member`]).
     #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
     pub members: super::get_row::MembersAsked,
@@ -253,13 +253,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         }
                     },
                     #[cfg(feature = "reply-loss-marks")]
-                    unasked => |field: *mut F::GetLegs| {
+                    unasked => |field: *mut <F::GetLegs as LegColumn>::Links| {
                         // SAFETY: as above, and `asked` was written just before.
                         unsafe {
-                            if left.is_empty() {
-                                field.write(F::GetLegs::default());
-                            } else {
-                                field.write(*row.owed());
+                            field.write(Default::default());
+                            if !left.is_empty() {
+                                (*field).owe_links(row.owed().links());
                                 (*field).take_links((*at).asked.links());
                             }
                         }
