@@ -716,6 +716,9 @@ impl<'a> Plan<'a> {
 
     /// Read `cfg` into this unpinned plan as a link's ([`Self::of_link`]), where its caller holds it:
     /// the hop limit of what the link sends, none for the system's.
+    // Out of line, as the joining and the reading of what the link stands on are: what each asks the
+    // host with lies under no socket the link is made of.
+    #[inline(never)]
     fn link_into(&mut self, cfg: &SocketConfig<'a>) -> Result<Option<u8>, PlanError> {
         self.resolve_into(cfg)?;
         // A build without `multicast-locator-keys` states no hop limit and no send address, so the
@@ -879,6 +882,7 @@ enum Laid {
 impl Stands {
     /// What a link of `plan` stands on; `None` for one the system's routing sends, which stands on
     /// no interface, and one whose interface the system named none of.
+    #[inline(never)]
     fn of(plan: &Plan<'_>, cfg: &SocketConfig<'_>) -> Option<Self> {
         let own = plan.local.ip();
         if own.is_unspecified() {
@@ -1557,6 +1561,7 @@ fn bind_link_told<S: MulticastSocket>(
 /// a link's and a scouting window's joined sockets are made by. A link sends nothing on it, so what
 /// shapes a send is a scouting socket's to set ([`scout_joined`]), as zenoh-pico's listening socket
 /// is given no egress.
+#[inline(never)]
 fn joined_on<S: MulticastSocket>(
     plan: &Plan,
     at: SocketAddr,
