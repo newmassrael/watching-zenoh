@@ -483,6 +483,10 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
         !rest.is_empty()
     }
 
+    /// A column of links alone, as wide: it counts no group's Finals, and takes no room for them.
+    #[cfg(feature = "reply-loss-marks")]
+    type Links: LegColumn;
+
     /// The column's places as a bit for each that owes, a group's among them.
     #[cfg(feature = "reply-loss-marks")]
     fn links(&self) -> &[u64];
@@ -534,6 +538,9 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     fn owes(&self, at: usize) -> bool {
         self.owed.contains(at)
     }
+
+    #[cfg(feature = "reply-loss-marks")]
+    type Links = OwedLegs<WORDS, 0>;
 
     #[cfg(feature = "reply-loss-marks")]
     fn links(&self) -> &[u64] {

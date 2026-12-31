@@ -25511,7 +25511,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut cursor = 0;
         loop {
             let tables = tables_mut(&mut core.0.app);
-            let Some(mut taken) = tables.take_get(picked, &mut cursor, &mut ending) else {
+            // Written here by the take: the get's callback runs over this frame, so no second place of
+            // the value may lie in it.
+            let mut place = core::mem::MaybeUninit::uninit();
+            let into = wz_session_core::placed::ValuePlace::new(&mut place);
+            let Some(mut taken) = tables.take_get(picked, &mut cursor, &mut ending, into) else {
                 break;
             };
             let joined = ending.joined.take();
@@ -25563,7 +25567,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // that holds a reply fills its rows.
             // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
             // the session does, and the hand-out read them for the last time.
-            unsafe { taken.held.give_back() };
+            unsafe {
+                core::mem::replace(
+                    &mut taken.held,
+                    wz_session_core::reply_hold::HeldLentChain::none(),
+                )
+                .give_back()
+            };
             if let Some(under_way) = under_way {
                 self.over(under_way);
             }

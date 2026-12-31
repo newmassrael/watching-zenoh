@@ -17,6 +17,7 @@ use super::{
     ShortOf, ENDED_LEFT,
 };
 use crate::bounded::Storage;
+use crate::placed::{ValuePlace, ValueWritten};
 use crate::reply_sink::{
     answer_cut_reply, link_full_reply, link_lost_reply, not_linked_reply, reply_lost_reply,
     timeout_reply, ReplyRef,
@@ -76,8 +77,9 @@ impl GetsPicked {
 
 /// A get taken out of the gets' table ([`SessionTables::take_get`]), for its caller to hand out
 /// once it let the tables go.
-// Not stored: returned once a take and matched at once by its caller, on its stack. It keeps no
-// row: a row let go of leaves its callback alone, so nothing of a get is kept outside its table.
+// It lies in the frame of its taker alone, written there by the take and moved nowhere after: the
+// calls it is handed through run over that frame. It keeps no row: a row let go of leaves its
+// callback alone, so nothing of a get is kept outside its table.
 pub struct TakenGet<F: RowCallbacks, P: Storage> {
     /// The get.
     pub handle: PendingGetHandle,
@@ -98,7 +100,7 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     #[cfg(feature = "reply-loss-marks")]
     pub asked: F::GetLegs,
     #[cfg(feature = "reply-loss-marks")]
-    pub unasked: F::GetLegs,
+    pub unasked: <F::GetLegs as crate::get_legs::LegColumn>::Links,
     /// Which members of its first group it asked and which owe it nothing more ([`Self::owes_member`]).
     #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
     pub members: super::get_row::MembersAsked,
@@ -193,19 +195,20 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Take out of the table the next get at or after `cursor` that `picked` names, under the hold
-    /// its caller took: `ender`'s mark run on it first, then retired, its row handed back by value
-    /// where no call of it runs; of a get no stop ended, the reply that it was cut short and what it
+    /// its caller took, written at `into`: `ender`'s mark run on it first, then retired, its callback
+    /// handed back where no call of it runs; of a get no stop ended, the reply that it was cut short and what it
     /// held back, lent whole. A claim's get a call of which runs is not taken but left to that call
     /// (`Self::left_to_its_call`). `None` once no get is left to take. The cursor moves past the
     /// get, so takes from cursor `0` until `None` take each such get once.
     // Out of line: every end of gets takes them out through this one body.
     #[inline(never)]
-    pub fn take_get(
+    pub fn take_get<'t>(
         &mut self,
         picked: GetsPicked,
         cursor: &mut usize,
         ender: &mut impl EndsGets<F>,
-    ) -> Option<TakenGet<F, P>> {
+        into: ValuePlace<'t, TakenGet<F, P>>,
+    ) -> Option<ValueWritten<'t, TakenGet<F, P>>> {
         let handle = loop {
             let handle = match picked.named() {
                 // Taken once: no row past it is read, for it or for another.
@@ -229,22 +232,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             row.give_fate(stop);
         }
         #[cfg(feature = "reply-loss-marks")]
-        let (asked, unasked, left) = {
+        let left = {
             use crate::get_legs::LegColumn;
-            let (mut asked, mut unasked) = (*row.owed(), F::GetLegs::default());
-            let left = if row.waits_for_room() && asked.owes_one_of(self.unasked.links()) {
+            if row.waits_for_room() && row.owed().owes_one_of(self.unasked.links()) {
                 row.is_short_of(ShortOf::UNASKED);
-                unasked = asked;
-                asked.take_links(self.unasked.links());
-                unasked.take_links(asked.links());
                 self.unasked.links()
             } else {
                 &[][..]
-            };
-            (asked, unasked, left)
+            }
         };
-        #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-        let members = row.members_asked();
         #[cfg(not(feature = "reply-loss-marks"))]
         let left = &[];
         Self::count_abandoned(row, &mut self.abandoned, left);
@@ -260,9 +256,52 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             };
             self.held.lend(held_lend, &self.keys).lend_chain(&mut chain)
         };
+        let write = |at: *mut TakenGet<F, P>| {
+            #[cfg(feature = "reply-loss-marks")]
+            use crate::get_legs::LegColumn;
+            crate::write_fields!(
+                at,
+                TakenGet {
+                    handle: handle,
+                    end: end,
+                    told: told,
+                    callback: None,
+                    expose: expose,
+                    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+                    members: row.members_asked(),
+                    #[cfg(feature = "storage-profile")]
+                    held: held,
+                    #[cfg(not(feature = "storage-profile"))]
+                    held: core::marker::PhantomData,
+                    more: false,
+                } in_place {
+                    #[cfg(feature = "reply-loss-marks")]
+                    asked => |field: *mut F::GetLegs| {
+                        // SAFETY: the address of the value's own field, written before it is
+                        // changed there.
+                        unsafe {
+                            field.write(*row.owed());
+                            (*field).take_links(left);
+                        }
+                    },
+                    #[cfg(feature = "reply-loss-marks")]
+                    unasked => |field: *mut <F::GetLegs as LegColumn>::Links| {
+                        // SAFETY: as above, and `asked` was written just before.
+                        unsafe {
+                            field.write(Default::default());
+                            if !left.is_empty() {
+                                (*field).owe_links(row.owed().links());
+                                (*field).take_links((*at).asked.links());
+                            }
+                        }
+                    },
+                }
+            );
+        };
+        // SAFETY: `write` writes every field of the value.
+        let mut taken = unsafe { into.write_with(write) };
         // The row is let go of here, under the hold, its key the key arena's: only its callback
         // leaves the table, to be handed through and dropped once the session is let go.
-        let mut callback = None;
         Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
@@ -273,29 +312,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                  gate, callback: of, ..
              }| {
                 drop(gate);
-                callback = Some(of);
+                taken.callback = Some(of);
             },
         )?;
         let mut next = *cursor;
-        let more = next != usize::MAX && self.next_to_end(picked, &mut next).is_some();
-        Some(TakenGet {
-            handle,
-            end,
-            told,
-            callback,
-            expose,
-            #[cfg(feature = "reply-loss-marks")]
-            asked,
-            #[cfg(feature = "reply-loss-marks")]
-            unasked,
-            #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-            members,
-            #[cfg(feature = "storage-profile")]
-            held,
-            #[cfg(not(feature = "storage-profile"))]
-            held: core::marker::PhantomData,
-            more,
-        })
+        taken.more = next != usize::MAX && self.next_to_end(picked, &mut next).is_some();
+        Some(taken)
     }
 
     /// Leave the end of the get `handle` names to the call of it that runs, as a taker of what was

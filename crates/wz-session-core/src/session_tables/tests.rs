@@ -6,16 +6,30 @@ use crate::bounded::{BoundedVec, Static};
 use crate::built_tables::{of_build, rows, Built};
 use crate::key_arena::KeySpace;
 use crate::limits::SessionLimits;
+use crate::placed::{ValuePlace, ValueWritten};
 use crate::query_mode::ConsolidationMode;
 use crate::reply_acceptance::ReplyAcceptance;
 use crate::row_callback::{CClosure, RowCall};
 use crate::session_tables::GetsOwner;
 use crate::sink::RowAccess;
 use core::cell::Cell;
+use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 use std::vec::Vec;
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// [`Self::take_get`], its get moved out of the place it was written at: for a test that keeps it.
+    fn taken_get(
+        &mut self,
+        picked: GetsPicked,
+        cursor: &mut usize,
+        ender: &mut impl EndsGets<F>,
+    ) -> Option<TakenGet<F, P>> {
+        let mut place = MaybeUninit::uninit();
+        self.take_get(picked, cursor, ender, ValuePlace::new(&mut place))
+            .map(ValueWritten::into_value)
+    }
+
     /// The next write filter at or after `cursor` whose status moved for its listeners, with the
     /// status it moved to: the filters asked one after another, as a hold that judges them does.
     fn next_matching_change(
@@ -5001,7 +5015,8 @@ fn a_get_cut_short_is_handed_the_reply_that_says_why_and_no_other_is() {
             ..Ender::default()
         };
         let (mut cursor, mut said) = (0, Vec::new());
-        while let Some(taken) = tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
+        while let Some(taken) = tables.taken_get(GetsPicked::Claim(claim), &mut cursor, &mut ender)
+        {
             let rid = request_of(taken.handle);
             let reply = taken.cut_reply(rid).map(|reply| {
                 assert_eq!((reply.rid, reply.encoding), (rid, Some((2, None))));
@@ -5071,7 +5086,7 @@ fn a_get_not_every_peer_was_asked_is_handed_the_word_of_the_full_link_alone() {
             ..Ender::default()
         };
         if let Some(running) = running {
-            let beside = tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
+            let beside = tables.taken_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
             assert!(beside.is_none(), "left to the call that runs");
             // SAFETY: the row stands where the call was begun on it, and the call is ended once.
             let end = unsafe { running.finish() };
@@ -5079,7 +5094,7 @@ fn a_get_not_every_peer_was_asked_is_handed_the_word_of_the_full_link_alone() {
             claim = tables.take_left_gets().expect("the get was left");
         }
         let taken = tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut ender)
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut ender)
             .expect("the get is handed out");
         taken
             .cut_reply(request_of(get))
@@ -6063,7 +6078,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     let mut ender = Ender::default();
     let mut retired = Vec::new();
     let mut cursor = 0;
-    while let Some(get) = tables.take_get(
+    while let Some(get) = tables.taken_get(
         GetsPicked::Owner(GetsOwner::of_filter(7)),
         &mut cursor,
         &mut ender,
@@ -6095,13 +6110,13 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     );
     let mut cursor = 0;
     let one = tables
-        .take_get(GetsPicked::One(other), &mut cursor, &mut Ender::default())
+        .taken_get(GetsPicked::One(other), &mut cursor, &mut Ender::default())
         .expect("a cancel of one get takes it with no walk");
     assert_eq!(one.handle, other);
     assert!(!one.more, "and finds no other");
     assert!(
         tables
-            .take_get(GetsPicked::One(other), &mut cursor, &mut Ender::default())
+            .taken_get(GetsPicked::One(other), &mut cursor, &mut Ender::default())
             .is_none(),
         "nor takes it again"
     );
@@ -6120,7 +6135,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
         .unwrap();
     let call = held.begin_reply(get.handle).unwrap();
     let retired = held
-        .take_get(GetsPicked::Each, &mut 0, &mut Ender::default())
+        .taken_get(GetsPicked::Each, &mut 0, &mut Ender::default())
         .expect("a get a call of which runs is retired, not refused");
     assert_eq!(retired.handle, get.handle);
     assert!(retired.callback.is_none(), "a call runs");
@@ -6430,7 +6445,7 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
     let mut ender = Ender::default();
     let mut cursor = 0;
     let mut taken = Vec::new();
-    while let Some(get) = tables.take_get(picked, &mut cursor, &mut ender) {
+    while let Some(get) = tables.taken_get(picked, &mut cursor, &mut ender) {
         assert!(
             get.callback.is_some(),
             "no call of it runs, so its callback is in hand"
@@ -6879,7 +6894,7 @@ fn a_loss_is_told_by_the_gets_left_out_of_that_link_alone() {
     tables.links_have_room(&[FIRST]);
     let claim = tables.take_ended_gets().expect("each ended");
     let (mut ender, mut cursor, mut ended) = (Ender::default(), 0, Vec::new());
-    while let Some(get) = tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
+    while let Some(get) = tables.taken_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
         ended.push(get.handle);
     }
     let short = |get| {
@@ -6960,7 +6975,7 @@ fn a_loss_is_told_by_the_legs_a_get_ends_with() {
 
         let claim = tables.take_ended_gets().expect("it ended");
         let mut ender = Ender::default();
-        let taken = (tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender))
+        let taken = (tables.taken_get(GetsPicked::Claim(claim), &mut 0, &mut ender))
             .expect("the one that ended");
         assert_eq!(taken.handle, get);
         let (asked, unasked, short) = match goes {
@@ -6981,6 +6996,28 @@ fn a_loss_is_told_by_the_legs_a_get_ends_with() {
     }
 }
 
+/// A get is taken where its taker lent the place, and nothing is written there where none is left to
+/// take. Turned red by a take that makes the get elsewhere and moves it (`SessionTables::take_get`).
+#[test]
+fn a_get_is_taken_at_the_place_its_taker_lent() {
+    let mut tables = keys_open(of_build::<Calls>());
+    let get = begin_owned(&mut tables, 7);
+    let mut ender = Ender::default();
+    let (mut cursor, mut place) = (0, MaybeUninit::uninit());
+    let lent = NonNull::from(&mut place).cast();
+    let into = ValuePlace::new(&mut place);
+    let mut taken = (tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into))
+        .expect("the one that stands");
+    assert_eq!((taken.lies_at(), taken.handle), (lent, get));
+    assert_eq!(taken.end, GetFate::Closed);
+    assert!(!taken.more, "no other stands");
+    assert!(taken.callback.take().is_some(), "no call of it runs");
+    drop(taken);
+    let into = ValuePlace::new(&mut place);
+    let none = tables.take_get(GetsPicked::Each, &mut cursor, &mut ender, into);
+    assert!(none.is_none(), "taken once");
+}
+
 /// A link that had no room for a get's request keeps no narrow id back at the end of that get, as no
 /// Final of it is to come, and one that took it before it filled up keeps it as any other does. Turned red
 /// by the leg of a link never asked counted (`SessionTables::retire_entry`), or by one that was asked
@@ -6999,7 +7036,7 @@ fn a_loss_is_told_by_no_narrow_id_of_a_link_never_asked() {
         assert!(tables.time_out_get(get.handle));
         let claim = tables.take_ended_gets().expect("it ended");
         let mut ender = Ender::default();
-        let taken = tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
+        let taken = tables.taken_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
         assert!(taken.is_some());
         let short = ShortOf::TIMED_OUT.with(ShortOf::UNASKED);
         assert_eq!(ender.short, [short], "a link it was not asked of");
@@ -7094,7 +7131,7 @@ fn a_reply_beside_a_running_call_waits_for_its_end() {
     let claim = tables.take_ended_gets().expect("the get ended");
     assert!(
         tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
             .is_none(),
         "its replies are handed before its end"
     );
@@ -7118,7 +7155,7 @@ fn a_reply_beside_a_running_call_waits_for_its_end() {
     assert_eq!(keys, ["k/1", "k/2", "k/3"]);
     let left = tables.take_left_gets().expect("its end was left");
     let taken = tables
-        .take_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
+        .taken_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
         .expect("nothing is before its end now");
     assert!(taken.callback.is_some());
     assert_eq!(taken.end, GetFate::TimedOut);
@@ -7232,7 +7269,7 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
         assert_eq!(waited, crate::reply_hold::HELD_ROWS, "those that had room");
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
             .expect("no call of it runs");
         taken
             .cut_reply(request_of(get))
@@ -7374,7 +7411,7 @@ fn a_get_is_told_of_a_reply_lost_by_a_face_that_owes_it() {
         tables.lose_reply(named, GetKind::Query, ASKED_AT, None);
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
             .expect("no call of it runs");
         taken
             .cut_reply(request_of(get))
@@ -7424,7 +7461,7 @@ fn each_get_a_face_owes_is_told_of_messages_it_lost() {
         tables.miss_replies(at, None, 0);
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
             .expect("no call of it runs");
         taken
             .cut_reply(request_of(get))
@@ -7735,7 +7772,7 @@ fn a_claims_take_leaves_a_get_to_the_call_of_it_that_runs() {
         .expect("a call begun on the get's row");
     assert!(
         tables
-            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
             .is_none(),
         "a call runs, so the get is left to it"
     );
@@ -7743,7 +7780,7 @@ fn a_claims_take_leaves_a_get_to_the_call_of_it_that_runs() {
     let beside = tables.take_left_gets().expect("the get was left");
     assert!(
         tables
-            .take_get(GetsPicked::Claim(beside), &mut 0, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(beside), &mut 0, &mut Ender::default())
             .is_none(),
         "and left again to a taker that comes while the call runs"
     );
@@ -7752,7 +7789,7 @@ fn a_claims_take_leaves_a_get_to_the_call_of_it_that_runs() {
     assert_eq!(end, crate::row_callback::Finish::Again, "owed its end");
     let left = tables.take_left_gets().expect("the get was left");
     let taken = tables
-        .take_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
+        .taken_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
         .expect("no call of it runs");
     assert!(taken.callback.is_some(), "its callback in hand");
     assert!(
@@ -16431,7 +16468,7 @@ fn a_claim_of_one_get_is_taken_by_its_name() {
         .collect();
     let take = |tables: &mut Tables, claim, cursor: &mut usize| {
         tables
-            .take_get(GetsPicked::Claim(claim), cursor, &mut Ender::default())
+            .taken_get(GetsPicked::Claim(claim), cursor, &mut Ender::default())
             .map(|taken| (taken.handle, taken.end, taken.more))
     };
     assert!(tables.time_out_get(gets[2]));
