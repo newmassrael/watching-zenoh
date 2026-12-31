@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!-- The body of a JOIN's life extension (`0x9`, a ZBuf, not mandatory): the
+     number of the life its node is in, which no other life of the node has and
+     which is never 0, and how many of its declarations the node made or took
+     back in it. The extension is wz's own: a reader that does not know it
+     passes over it. -->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="big" name="join_life">
+  <datamodel>
+    <sce:field id="life" sce:type="uint32" sce:byte="0" sce:bit-size="vle"/>
+    <sce:field id="changes" sce:type="uint32" sce:byte="1" sce:bit-size="vle"/>
+  </datamodel>
+</scxml>

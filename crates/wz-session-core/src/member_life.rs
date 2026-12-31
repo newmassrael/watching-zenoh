@@ -25,7 +25,7 @@ mod generated {
             )*
         };
     }
-    generated!(member_life_verdict, member_life);
+    generated!(member_life_verdict, member_life, member_join);
 }
 
 /// What a number a member states says of the life it is in.
@@ -127,6 +127,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Each event of a member's machine is one region's to answer, and that region answers it in each of
+    /// its states: no state is left in which something the node said or let pass is met by nothing.
+    /// Turned red by a state's transition taken away with no other of its region left for the event.
+    #[test]
+    fn every_state_of_a_member_answers_every_event_of_its_region() {
+        use crate::group_member::{GroupMemberEvent as E, GROUP_MEMBER_TABLES as TABLES};
+        use sce_rust_runtime::{EventId, StateId, TransitionId};
+        let state = |at: usize| StateId(at as u16);
+        let states = || (0..TABLES.states.len()).map(state);
+        let regions = || states().filter(|&at| TABLES.is_compound(at));
+        assert_eq!(regions().count(), 2, "its life, and what is known of it");
+        let rows = TABLES.selection.as_ref().expect("the machine's selection");
+        let answers = |leaf: StateId, event: EventId| {
+            (0..TABLES.transitions.len()).any(|at| {
+                let transition = TransitionId(at as u16);
+                rows.enables(transition, event)
+                    && TABLES
+                        .transition(transition)
+                        .source()
+                        .is_some_and(|from| from == leaf || TABLES.is_descendant(leaf, from))
+            })
+        };
+        let mut pairs = 0;
+        for event in 0..E::ID_Null.0 {
+            let event = EventId(event);
+            let answered: std::vec::Vec<StateId> = regions()
+                .filter(|&region| {
+                    states().any(|leaf| {
+                        TABLES.is_atomic(leaf)
+                            && TABLES.is_descendant(leaf, region)
+                            && answers(leaf, event)
+                    })
+                })
+                .collect();
+            let [region] = answered[..] else {
+                panic!("{event:?} is answered by {answered:?}");
+            };
+            for leaf in states().filter(|&at| TABLES.is_atomic(at)) {
+                if TABLES.is_descendant(leaf, region) {
+                    assert!(answers(leaf, event), "{event:?} in {leaf:?}");
+                    pairs += 1;
+                }
+            }
+        }
+        assert!(pairs > usize::from(E::ID_Null.0), "CONTROL: {pairs}");
+    }
+
+    /// The machine a member's row holds is its document's own transition body, not the tables' walk
+    /// over it, whose engine each row would hold beside what it says of its node. Turned red by a
+    /// document that says something no printed body runs.
+    #[test]
+    fn a_members_machine_is_printed_as_its_own_body() {
+        assert!(matches!(
+            crate::group_member::GROUP_MEMBER_FORM,
+            sce_rust_runtime::MachineForm::Compiled
+        ));
     }
 
     /// A JOIN that states 0 is read as any other: of a member that counts on past its ring's end it is

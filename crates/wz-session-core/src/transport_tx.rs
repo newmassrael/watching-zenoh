@@ -3538,6 +3538,9 @@ impl Outbound {
 pub struct TxCount {
     #[cfg(feature = "transport-stats")]
     class: crate::stats::NetworkStatsClass,
+    /// How many changes of the session's declarations it tells a group of ([`Self::changing`]).
+    #[cfg(feature = "session-multicast")]
+    changes: u8,
 }
 
 #[cfg(wz_data_send)]
@@ -3545,15 +3548,28 @@ impl TxCount {
     /// A message of `class`. A sender of a build without `transport-stats` hands
     /// `NetworkStatsClass::unread`, which is not kept.
     pub fn new(class: crate::stats::NetworkStatsClass) -> Self {
-        #[cfg(feature = "transport-stats")]
-        {
-            Self { class }
-        }
         #[cfg(not(feature = "transport-stats"))]
-        {
-            let _ = class;
-            Self {}
+        let _ = class;
+        Self {
+            #[cfg(feature = "transport-stats")]
+            class,
+            #[cfg(feature = "session-multicast")]
+            changes: 0,
         }
+    }
+
+    /// The same of a message that tells `changes` of the session's declarations: each it makes or
+    /// takes back in an envelope that answers no Interest, which is what a JOIN counts
+    /// (`crate::multicast_join::JoinLife`).
+    #[cfg(feature = "session-multicast")]
+    pub fn changing(self, changes: u8) -> Self {
+        Self { changes, ..self }
+    }
+
+    /// How many changes the message tells ([`Self::changing`]).
+    #[cfg(feature = "session-multicast")]
+    pub fn changes(&self) -> u32 {
+        u32::from(self.changes)
     }
 
     /// The message's class.

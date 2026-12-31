@@ -300,17 +300,19 @@ fn zenoh_pico_reads_join(wire: &[u8]) -> Option<PicoJoin> {
     }
 }
 
-/// zenoh-pico reads a JOIN that says the digest of a list of keys (`group-key-form`) as the same
-/// JOIN that says none, every field alike and nothing left over, so a member of it neither leaves the
-/// group nor meets another node in it. The CONTROL is the same entry marked mandatory, which it
-/// refuses, so it did read the entry. Turned red by a digest written as an extension a reader must
-/// know, or one whose length a reader that passes it over reads otherwise.
+/// zenoh-pico reads a JOIN that says the digest of a list of keys (`group-key-form`), or the life of
+/// its node, as the same JOIN that says neither, every field alike and nothing left over, so a member
+/// of it neither leaves the group nor meets another node in it. The CONTROL is the same entry marked
+/// mandatory, which it refuses, so it did read the entry. Turned red by either written as an extension
+/// a reader must know, or one whose length a reader that passes it over reads otherwise.
 #[test]
-fn a_join_that_says_a_list_is_read_by_zenoh_pico_as_one_that_says_none() {
+fn a_join_that_says_what_is_wzs_own_is_read_by_zenoh_pico_as_one_that_says_none() {
     use wz_codecs::whatami::WhatAmI;
     use wz_session_core::extkeytable::DICTIONARY_EXT_HEADER;
     use wz_session_core::limits::SessionLimits;
-    use wz_session_core::multicast_join::{encode_join_of_list, JOIN_MAX_BYTES};
+    use wz_session_core::multicast_join::{
+        encode_join_saying, JoinLife, JoinSays, JOIN_LIFE_EXT_HEADER, JOIN_MAX_BYTES,
+    };
     use wz_session_core::multicast_params::MulticastParams;
     use wz_session_core::policy::{Original, SessionPolicy};
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
@@ -337,33 +339,46 @@ fn a_join_that_says_a_list_is_read_by_zenoh_pico_as_one_that_says_none() {
             policy,
             limits: SessionLimits::BUILD,
         };
-        let sent = |list| {
+        let sent = |says: &JoinSays| {
             let tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
             let mut out = [0; JOIN_MAX_BYTES];
-            let len = encode_join_of_list(&params, &tx, list, &mut out).expect("wz writes a JOIN");
+            let len = encode_join_saying(&params, &tx, says, &mut out).expect("wz writes a JOIN");
             out[..len].to_vec()
         };
-        let none = zenoh_pico_reads_join(&sent(None));
-        let read = none.as_ref().expect("pico reads the JOIN of no list");
+        let none = zenoh_pico_reads_join(&sent(&JoinSays::default()));
+        let read = none.as_ref().expect("pico reads the JOIN that says none");
         assert_eq!(
             (read.next.len(), read.left),
             (if is_qos { 8 } else { 1 }, 0)
         );
         assert_eq!(read.zid[..3], ZID);
-        for digest in [1, 127, 128, u64::MAX] {
-            let mut wire = sent(Some(digest));
-            assert_eq!(
-                zenoh_pico_reads_join(&wire),
-                none,
-                "{digest:#x}: {wire:02x?}"
-            );
+        let lists = [1, 127, 128, u64::MAX].map(|digest| {
+            let says = JoinSays {
+                list: Some(digest),
+                ..JoinSays::default()
+            };
+            (says, DICTIONARY_EXT_HEADER)
+        });
+        let edges = [1, 127, 128, u32::MAX];
+        let lives = edges.into_iter().flat_map(|life| {
+            edges.map(|changes| {
+                let says = JoinSays {
+                    life: Some(JoinLife { life, changes }),
+                    ..JoinSays::default()
+                };
+                (says, JOIN_LIFE_EXT_HEADER)
+            })
+        });
+        for (says, header) in lists.into_iter().chain(lives) {
+            let mut wire = sent(&says);
+            assert_eq!(zenoh_pico_reads_join(&wire), none, "{wire:02x?}");
             // The last extension of the chain, so its header carries no mark of another.
             let at = wire
                 .iter()
-                .rposition(|&byte| byte == DICTIONARY_EXT_HEADER)
-                .expect("the digest is on the chain");
+                .rposition(|&byte| byte == header)
+                .expect("the entry is on the chain");
             wire[at] |= MANDATORY;
-            assert_eq!(zenoh_pico_reads_join(&wire), None, "CONTROL: {digest:#x}");
+            assert_eq!(zenoh_pico_reads_join(&wire), None, "CONTROL: {wire:02x?}");
         }
     }
 }

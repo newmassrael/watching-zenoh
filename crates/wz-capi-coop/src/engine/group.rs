@@ -56,6 +56,7 @@ use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{KeyexprExt, LentDeclaration, WrittenDeclaration};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
+use wz_session_core::multicast_join::{JoinLife, JoinSays};
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "queryable")]
 use wz_session_core::multicast_reply_sink::MulticastReplySink;
@@ -676,7 +677,7 @@ const _: () = {
         "a join's parameters"
     );
     assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
-    assert!(size_of::<RowCells>() == 48, "a group row's cells");
+    assert!(size_of::<RowCells>() == 56, "a group row's cells");
     // Eight bytes of each of its 32 rows and 40 beside them say what a member's node declared and is
     // still to say again after a loss, and when it is asked: a group with no router holds no other
     // record of it, whatever kinds the build declares.
@@ -1373,6 +1374,12 @@ pub(super) struct RowCells {
     /// word another thread may write while the session steps. What is asked or owed is marked by a holder of the row's send place, as
     /// one that sends the JOIN is; a member met, under the session's lock alone.
     awaits: AtomicU8,
+    /// The number of the life the join is, drawn as it began ([`Self::begin_life`]), and how many of
+    /// its declarations the session made or took back in it: what its JOINs say
+    /// ([`Self::life`]). Written and read by holders of the row's send place, and by the join that
+    /// begins.
+    life: crate::atomic::AtomicU32,
+    changes: crate::atomic::AtomicU32,
     /// How many liveliness subscribers asked the group for the tokens that stand since the session's
     /// last step, which tells its member table (`GroupHost::asked_beside`): counted by a holder of
     /// the row's send place, up to [`HISTORIES_MOST`].
@@ -1462,6 +1469,8 @@ impl RowCells {
             #[cfg(wz_group_senders)]
             sender: InReadSlot::new(Cell::new(None)),
             awaits: AtomicU8::new(0),
+            life: crate::atomic::AtomicU32::new(0),
+            changes: crate::atomic::AtomicU32::new(0),
             #[cfg(feature = "liveliness")]
             histories: AtomicU8::new(0),
             #[cfg(feature = "group-key-form")]
@@ -1503,6 +1512,8 @@ impl RowCells {
         }
         self.end.renew();
         *self.awaits.get_mut() = 0;
+        *self.life.get_mut() = 0;
+        *self.changes.get_mut() = 0;
         #[cfg(feature = "liveliness")]
         {
             *self.histories.get_mut() = 0;
@@ -1623,6 +1634,31 @@ impl RowCells {
         self.drops
             .replies
             .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The join that begins is the life `number` of this node in the group, a number no other life of
+    /// it has: a member met it in tells it by that from the ones before, whatever it heard of their
+    /// ends.
+    fn begin_life(&self, number: u32) {
+        self.life.store(number, Ordering::Relaxed);
+    }
+
+    /// What the JOIN says of the life the join is.
+    fn life(&self) -> JoinLife {
+        JoinLife {
+            life: self.life.load(Ordering::Relaxed),
+            changes: self.changes.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The group was told `changes` of the session's declarations.
+    #[inline(always)]
+    fn count_changes(&self, changes: u32) {
+        if changes != 0 {
+            let told = self.changes.load(Ordering::Relaxed);
+            self.changes
+                .store(told.wrapping_add(changes), Ordering::Relaxed);
+        }
     }
 
     /// Ask the session for its JOIN at its next step, beside its cadence, as zenoh-pico's
@@ -2563,6 +2599,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             },
             key: self.engine.link_key()?,
         };
+        let life = self.engine.life_number()?;
         let transport = halves.transport;
         let receive = halves.receive;
         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
@@ -2584,6 +2621,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // row's send part); a group is joined under the session's lock with no step of it under
         // way, so no reference made through a handle of the join before is live.
         let cells = unsafe { slot.begin() };
+        cells.begin_life(life);
         // The group as the session's rules judge this join, where the session governs its groups:
         // its subject is read off the half that sends before the link takes it.
         #[cfg(feature = "access-acl-multicast")]
@@ -2595,8 +2633,6 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 self.engine.config.link_traffic_policy(),
             );
         }
-        #[cfg(not(feature = "access-acl-multicast"))]
-        let _ = cells;
         #[cfg(feature = "link-times")]
         let keep_alives = plan.stated().group_keep_alive();
         #[cfg(feature = "transport-shm")]
@@ -4257,6 +4293,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn send_on_link(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         self.join_if_awaited();
         let sent = self.actions.send_message(message, ask);
+        // What was written holds its number, or takes it as the next JOIN sends the open frame
+        // ahead of itself: no JOIN says of a change that its members may still be about to hear.
+        if matches!(sent, PushOutcome::Pushed | PushOutcome::Lost) {
+            self.cells().count_changes(message.count.changes());
+        }
         self.arm_if_lost();
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         if self.actions.link_pace_due_ms().is_some() {
@@ -5008,14 +5049,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let asked = self
             .cells()
             .take_awaits(JOIN_AWAITED | JOIN_SOON | JOIN_ASKED);
-        #[cfg(feature = "group-key-form")]
-        let sent = self.actions.send_join_of_list(
-            self.row.params(),
-            self.facts().list.as_ref().and_then(GroupList::said),
-        );
-        #[cfg(not(feature = "group-key-form"))]
-        let sent = self.actions.send_join(self.row.params());
-        if !sent {
+        let says = JoinSays {
+            life: Some(self.cells().life()),
+            #[cfg(feature = "group-key-form")]
+            list: self.facts().list.as_ref().and_then(GroupList::said),
+            #[cfg(not(feature = "group-key-form"))]
+            list: None,
+        };
+        if !self.actions.send_join(self.row.params(), &says) {
             self.cells().await_join(asked);
             return false;
         }

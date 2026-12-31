@@ -2967,6 +2967,28 @@ pub mod multicast_peer {
     ));
 }
 
+/// SCE-generated machine of one member of a multicast group: whether its node is here, and what
+/// this node knows of the tokens it declares, from
+/// `sources/session/proposed/group_member.scxml`, COMMITTED at
+/// `out/wz-session-core/group_member_sm.rs` and `include!`-ed from there.
+#[cfg(feature = "session-multicast")]
+#[allow(non_snake_case)]
+#[allow(unused_imports)]
+#[allow(dead_code)]
+#[allow(unused_variables)]
+#[allow(unused_mut)]
+#[allow(unused_labels)]
+#[allow(unreachable_patterns)]
+#[allow(unreachable_code)]
+#[allow(clippy::all)]
+pub mod group_member {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-session-core",
+        "/group_member_sm.rs"
+    ));
+}
+
 /// SCE-generated per-peer connection statechart (decision D5 of
 /// `docs/session-lifecycle-intent.md`), from
 /// `sources/session/peer_connection.scxml`, COMMITTED at

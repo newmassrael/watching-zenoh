@@ -29,6 +29,7 @@ use sce_forge_runtime::codec::ArraySink;
 use sce_forge_runtime::codec::VecSink;
 use sce_forge_runtime::codec::{BoundedWrite, CodecError, SceSink, Vle};
 use wz_codecs::join::Join;
+pub use wz_codecs::join_life::JoinLife;
 #[cfg(test)]
 use wz_codecs::transport_join::TransportJoinWire;
 use wz_codecs::whatami::WhatAmI;
@@ -66,6 +67,28 @@ const JOIN_QOS_EXT_HEADER: u8 = crate::join_decode::JOIN_QOS_EXT_EID;
 /// `include/zenoh-pico/protocol/ext.h` @ `_Z_MSG_EXT_ID_JOIN_PATCH`, which
 /// spells the identical byte as `(0x07 | _Z_MSG_EXT_ENC_ZINT)`.
 const JOIN_PATCH_EXT_HEADER: u8 = crate::extpatch::PATCH_EXT_ID | crate::ext_header::EXT_ENC_Z64;
+
+/// The header of the extension a JOIN says its node's life in ([`JoinLife`]): wz's own id, a ZBuf.
+/// The mandatory bit is not in it and is never to be: a member that does not know the extension would
+/// refuse the whole JOIN by it, and hold its node for one that never came.
+pub const JOIN_LIFE_EXT_HEADER: u8 = crate::ext_header::ext_identity(
+    crate::ext_header::establishment_ext_id::JOIN_LIFE,
+    false,
+    crate::ext_header::EXT_ENC_ZBUF,
+);
+
+/// What a JOIN says of its node beside its parameters and the numbers it sends next, each where the
+/// node says it.
+#[derive(Debug, Clone, Default)]
+pub struct JoinSays {
+    /// The life the node is in and how many of its declarations it made or took back in it. One of
+    /// the number 0 is said by no node, and is read as none.
+    pub life: Option<JoinLife>,
+    /// The digest of the list the node numbers the group's keys by
+    /// (`crate::shared_key_ids::KeyIds::digest`), said in the extension a link's handshake says it in;
+    /// a build without `group-key-form` says none.
+    pub list: Option<u64>,
+}
 
 /// Frame a multicast JOIN datagram for `params`:
 /// `[T_MID_JOIN][version][cbyte][zid][S: res-cbyte + batch][lease vle]`
@@ -133,15 +156,15 @@ pub fn encode_join_into<S: SceSink>(
     tx_sn: &MulticastTxConduits,
     out: &mut S,
 ) -> Result<(), S::Error> {
-    write_join(params, tx_sn, None, out)
+    write_join(params, tx_sn, &JoinSays::default(), out)
 }
 
-/// The one writer of a beacon: [`encode_join_into`]'s, and, with `list`, that of a node that says the
-/// digest of the list its keys are numbered by (`encode_join_of_list`).
+/// The one writer of a beacon: [`encode_join_into`]'s, which says nothing more, and
+/// [`encode_join_saying`]'s.
 fn write_join<S: SceSink>(
     params: &MulticastParams,
     tx_sn: &MulticastTxConduits,
-    list: Option<u64>,
+    says: &JoinSays,
     out: &mut S,
 ) -> Result<(), S::Error> {
     // R311ku — the unit projection SSOT (`crate::lease`) is shared with
@@ -202,7 +225,9 @@ fn write_join<S: SceSink>(
     let qos: Option<&[u8]> = sns.as_ref().map(ArraySink::as_slice);
     #[cfg(not(feature = "transport-qos"))]
     let qos: Option<&[u8]> = None;
-    let chain = join_chain(qos, patch, list);
+    let mut life = [0u8; JoinLife::MAX_ENCODED_BYTES];
+    let life = says.life.as_ref().map(|said| life_body(said, &mut life));
+    let chain = join_chain(qos, patch, says.list, life);
     let more = chain.iter().flatten().count();
     // `S` follows from the sizes the body states and `Z` from the chain, so a NON-qos beacon
     // that carries only the patch level still announces its chain (pico:
@@ -254,32 +279,20 @@ pub fn encode_join_into_slice(
     tx_sn: &MulticastTxConduits,
     out: &mut [u8],
 ) -> Result<usize, CodecError> {
-    join_in_slice(params, tx_sn, None, out)
+    encode_join_saying(params, tx_sn, &JoinSays::default(), out)
 }
 
-/// [`encode_join_into_slice`] of the beacon of a node whose group names keys by a list
-/// (`group-key-form`): `list` is the digest it says of its own
-/// ([`crate::shared_key_ids::KeyIds::digest`]), in the extension a link's handshake says it in, which a
-/// decoder that does not know it passes over; `None` says none.
-#[cfg(feature = "group-key-form")]
-pub fn encode_join_of_list(
+/// [`encode_join_into_slice`] of the beacon that says `says` too, each in an extension that a decoder
+/// that does not know it passes over.
+pub fn encode_join_saying(
     params: &MulticastParams,
     tx_sn: &MulticastTxConduits,
-    list: Option<u64>,
-    out: &mut [u8],
-) -> Result<usize, CodecError> {
-    join_in_slice(params, tx_sn, list, out)
-}
-
-fn join_in_slice(
-    params: &MulticastParams,
-    tx_sn: &MulticastTxConduits,
-    list: Option<u64>,
+    says: &JoinSays,
     out: &mut [u8],
 ) -> Result<usize, CodecError> {
     let room = out.len();
     let mut layout = crate::lent_layout::Layout::window(out);
-    let Ok(()) = write_join(params, tx_sn, list, &mut layout);
+    let Ok(()) = write_join(params, tx_sn, says, &mut layout);
     // A store past the window leaves no room counted: the datagram did not fit.
     let left = layout.left().ok_or(CodecError::BufferOverflow)?;
     Ok(room.wrapping_sub(left))
@@ -289,10 +302,13 @@ fn join_in_slice(
 /// holds an array for it: the flags byte, the longest base body the codec writes
 /// (`Join::MAX_ENCODED_BYTES`), the QoS extension (header, length and
 /// `Priority::NUM * 2` SNs of at most nine VLE bytes each), the Patch
-/// extension (header and a one-byte level) and, in a build that says a list, that one's
-/// (`LIST_EXT_BYTES`).
+/// extension (header and a one-byte level), the life's (`LIFE_EXT_BYTES`) and, in a build that
+/// says a list, that one's (`LIST_EXT_BYTES`).
 pub const JOIN_MAX_BYTES: usize =
-    1 + Join::MAX_ENCODED_BYTES + 2 + QOS_EXT_BODY_BYTES + 2 + LIST_EXT_BYTES;
+    1 + Join::MAX_ENCODED_BYTES + 2 + QOS_EXT_BODY_BYTES + 2 + LIST_EXT_BYTES + LIFE_EXT_BYTES;
+
+/// The extension that says a node's life, at its widest: its header, its length and its body.
+const LIFE_EXT_BYTES: usize = 2 + JoinLife::MAX_ENCODED_BYTES;
 
 /// The extension that says the digest of a list, at its widest: its header and a 64-bit VLE.
 const LIST_EXT_BYTES: usize = if cfg!(feature = "group-key-form") {
@@ -317,7 +333,8 @@ pub const JOIN_WRITTEN_MAX_BYTES: usize = 1
     } else {
         0
     }
-    + LIST_EXT_BYTES;
+    + LIST_EXT_BYTES
+    + LIFE_EXT_BYTES;
 
 /// The body of the JOIN QoS extension as a write: for each priority its reliable
 /// and its best-effort SN, each a 64-bit VLE.
@@ -360,15 +377,16 @@ fn qos_sns(
 /// feature that makes those markers reach the wire rather than on the one that
 /// reads them.
 ///
-/// `list`, the digest of the list a node names a group's keys by, goes last: an entry neither
-/// upstream knows, without the mandatory bit, which both decoders pass over
-/// (`commons/zenoh-codec/src/transport/join.rs` @
+/// `list`, the digest of the list a node names a group's keys by, and `life`, the body of the life it
+/// is in, go behind them: entries neither upstream knows, without the mandatory bit, which both
+/// decoders pass over (`commons/zenoh-codec/src/transport/join.rs` @
 /// `has_ext = extension::skip(reader, "Join", ext)?;`).
-fn join_chain(
-    qos: Option<&[u8]>,
+fn join_chain<'e>(
+    qos: Option<&'e [u8]>,
     patch: Option<u64>,
     list: Option<u64>,
-) -> [Option<Entry<'_>>; JOIN_ENTRIES] {
+    life: Option<&'e [u8]>,
+) -> [Option<Entry<'e>>; JOIN_ENTRIES] {
     #[cfg(not(feature = "group-key-form"))]
     let _ = list;
     [
@@ -385,15 +403,43 @@ fn join_chain(
             header: crate::extkeytable::DICTIONARY_EXT_HEADER,
             body: EntryBody::Zint(digest),
         }),
+        life.map(|body| Entry {
+            header: JOIN_LIFE_EXT_HEADER,
+            body: EntryBody::Zbuf(body),
+        }),
     ]
 }
 
 /// How many extensions a beacon of this build carries at most.
 const JOIN_ENTRIES: usize = if cfg!(feature = "group-key-form") {
-    3
+    4
 } else {
-    2
+    3
 };
+
+/// The body of the extension that says `said`, written in `room`.
+fn life_body<'r>(said: &JoinLife, room: &'r mut [u8; JoinLife::MAX_ENCODED_BYTES]) -> &'r [u8] {
+    let mut body = crate::lent_layout::Layout::window(room.as_mut_slice());
+    let Ok(()) = said.encode(&mut body);
+    // The room is the widest body's, so every one is stored.
+    let len = body.stored().unwrap_or_default();
+    room.get(..len).unwrap_or_default()
+}
+
+/// The life the announcer of a JOIN says it is in, wherever in the chain it stands, and `None` where it
+/// says none: one that says the number 0, or a body that does not read, says none.
+pub fn join_life(join: &wz_codecs::transport_join::TransportJoinView<'_>) -> Option<JoinLife> {
+    use crate::ext_view::ExtEntryView as _;
+    let said = crate::ext_view::last_by_eid_in(
+        crate::ext_view::walked(join.extensions.as_option()),
+        JOIN_LIFE_EXT_HEADER,
+    )?;
+    JoinLife::decode(&mut sce_forge_runtime::codec::SceCursor::new(
+        said.plain_zbuf()?,
+    ))
+    .ok()
+    .filter(|said| said.life != 0)
+}
 
 /// The digest of the list the announcer of a JOIN names its group's keys by, `None` where its beacon
 /// says none: read by the rule a link's handshake is
@@ -1216,7 +1262,16 @@ mod tests {
             let tx = MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res));
             let said = |list| {
                 let mut out = [0; JOIN_MAX_BYTES];
-                let len = encode_join_of_list(&p, &tx, list, &mut out).expect("fits its bound");
+                let len = encode_join_saying(
+                    &p,
+                    &tx,
+                    &JoinSays {
+                        list,
+                        ..JoinSays::default()
+                    },
+                    &mut out,
+                )
+                .expect("fits its bound");
                 out[..len].to_vec()
             };
             let none = said(None);
@@ -1243,6 +1298,58 @@ mod tests {
             }
             let (join, _) = crate::join_decode::read_join(&none).expect("a JOIN");
             assert_eq!(join_list(&join), None, "CONTROL");
+        }
+    }
+
+    /// The JOIN that says the life of its node, in the bytes that were tried on members that do not
+    /// know the extension: it stands last, the rest of the beacon is the one that says none, and it reads back as said. No number and
+    /// no count sets the mandatory bit, on which every member that does not know the extension refuses
+    /// the JOIN whole, so its node is never met. The CONTROLs: a beacon that says none reads as none,
+    /// and so does one that says the number 0. Turned red by the bit set in `JOIN_LIFE_EXT_HEADER`,
+    /// or by a field of the document moved.
+    #[test]
+    fn a_beacon_says_its_nodes_life_in_an_extension_any_member_may_pass_over() {
+        let edges = [0, 1, 127, 128, 16_383, 16_384, 0x9abc_def0, u32::MAX];
+        for qos in [false, cfg!(feature = "transport-qos")] {
+            let mut p = params(&[0x5a; 16]);
+            p.is_qos = qos;
+            let tx = MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res));
+            let said = |life| {
+                let mut out = [0; JOIN_MAX_BYTES];
+                let says = JoinSays {
+                    life,
+                    ..JoinSays::default()
+                };
+                let len = encode_join_saying(&p, &tx, &says, &mut out).expect("fits its bound");
+                out[..len].to_vec()
+            };
+            let none = said(None);
+            assert_eq!(none, join0(&p), "a node that says none beacons as before");
+            for life in edges {
+                for changes in edges {
+                    let with = said(Some(JoinLife { life, changes }));
+                    let (join, len) = crate::join_decode::read_join(&with).expect("a JOIN");
+                    assert_eq!(len, with.len());
+                    let read = join_life(&join).map(|said| (said.life, said.changes));
+                    assert_eq!(read, (life != 0).then_some((life, changes)));
+                    let last = crate::ext_view::walked(join.extensions.as_option())
+                        .last()
+                        .expect("a chain");
+                    assert_eq!(last.header, 0x49, "0x9, a byte bundle, not mandatory");
+                    assert_eq!(last.header & crate::ext_header::EXT_FLAG_M, 0);
+                    #[cfg(feature = "transport-qos")]
+                    assert_eq!(decode_join_qos(&with), decode_join_qos(&none));
+                }
+            }
+            let (join, _) = crate::join_decode::read_join(&none).expect("a JOIN");
+            assert!(join_life(&join).is_none(), "CONTROL");
+            // As laid out for the members it was tried on.
+            let one = said(Some(JoinLife {
+                life: 0x9abc_def0,
+                changes: 1,
+            }));
+            let tail = [0x49, 0x06, 0xf0, 0xbd, 0xf3, 0xd5, 0x09, 0x01];
+            assert_eq!(one[one.len() - tail.len()..], tail);
         }
     }
 

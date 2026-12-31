@@ -14135,9 +14135,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Err(SendWireError::FeatureDisabled)
     }
 
-    /// Announce the group this binding's link sends to with the JOIN that states `params` and the
-    /// number each conduit takes next, at once and behind what the batch windows hold: whether the
-    /// link took it. A link has no handshake with a group, so its first JOIN taken is what
+    /// Announce the group this binding's link sends to with the JOIN that states `params`, the
+    /// number each conduit takes next and `says`, at once and behind what the batch windows hold:
+    /// whether the link took it. A link has no handshake with a group, so its first JOIN taken is what
     /// establishes it ([`Self::enter_established`], its caller's to make).
     #[cfg(all(
         feature = "session-multicast",
@@ -14146,45 +14146,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "transport-keepalive",
         wz_data_send
     ))]
-    pub fn send_join(&self, params: &crate::multicast_params::MulticastParams) -> bool {
-        self.join_group(
-            params,
-            #[cfg(feature = "group-key-form")]
-            None,
-        )
-    }
-
-    /// [`Self::send_join`] of the JOIN that says `list`, the digest of the list the session names the
-    /// group's keys by, where it names them so.
-    // A door of its own: a crate built without the feature links this one built with it.
-    #[cfg(all(
-        feature = "group-key-form",
-        feature = "codec-join",
-        feature = "storage-profile",
-        feature = "transport-keepalive",
-        wz_data_send
-    ))]
-    pub fn send_join_of_list(
+    pub fn send_join(
         &self,
         params: &crate::multicast_params::MulticastParams,
-        list: Option<u64>,
-    ) -> bool {
-        self.join_group(params, list)
-    }
-
-    /// Both doors' one body ([`Self::send_join`], `Self::send_join_of_list`).
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-join",
-        feature = "storage-profile",
-        feature = "transport-keepalive",
-        wz_data_send
-    ))]
-    #[inline(always)]
-    fn join_group(
-        &self,
-        params: &crate::multicast_params::MulticastParams,
-        #[cfg(feature = "group-key-form")] list: Option<u64>,
+        says: &crate::multicast_join::JoinSays,
     ) -> bool {
         // No handshake offers a group's compression or its conduits: its members read every
         // datagram of the link as the group's parameters say, the JOIN that establishes it among
@@ -14203,10 +14168,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
         route.advertise(self.negotiated_sn_mask(), &mut next);
         let mut beacon = [0u8; crate::multicast_join::JOIN_WRITTEN_MAX_BYTES];
-        #[cfg(feature = "group-key-form")]
-        let written = crate::multicast_join::encode_join_of_list(params, &next, list, &mut beacon);
-        #[cfg(not(feature = "group-key-form"))]
-        let written = crate::multicast_join::encode_join_into_slice(params, &next, &mut beacon);
+        let written = crate::multicast_join::encode_join_saying(params, &next, says, &mut beacon);
         written
             .ok()
             .and_then(|len| beacon.get(..len))

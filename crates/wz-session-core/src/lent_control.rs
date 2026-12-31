@@ -1423,6 +1423,41 @@ impl<'d> WrittenDeclaration<'d, '_> {
         Self { interest, ..self }
     }
 
+    /// Whether it is a change of what its sender declares: a declaration it makes or takes back, in
+    /// an envelope that names no interest, where an answer's names the one it answers. What each end
+    /// of a group counts of a node's life (`crate::multicast_join::JoinLife`), the receiver by the
+    /// envelope it reads.
+    #[cfg(feature = "session-multicast")]
+    pub fn is_change(&self) -> bool {
+        // Where a build answers nothing, no kind is left to name.
+        #[allow(clippy::match_single_binding)]
+        let answers = match self.declaration {
+            #[cfg(any(
+                feature = "liveliness-token",
+                feature = "declare-subscriber",
+                feature = "declare-relay"
+            ))]
+            LentDeclaration::FinalReply { .. } => true,
+            #[cfg(feature = "declare-subscriber")]
+            LentDeclaration::SubscriberReply { .. } => true,
+            #[cfg(all(
+                feature = "declare-queryable",
+                any(feature = "liveliness-token", feature = "declare-subscriber"),
+                feature = "alloc"
+            ))]
+            LentDeclaration::QueryableReply { .. } => true,
+            #[cfg(all(
+                any(feature = "liveliness-token", feature = "declare-subscriber"),
+                all(feature = "session-multicast", feature = "alloc")
+            ))]
+            LentDeclaration::KeyexprReply { .. } => true,
+            #[cfg(feature = "liveliness-token")]
+            LentDeclaration::TokenReply { interest_id, .. } => interest_id.is_some(),
+            _ => false,
+        };
+        !answers && self.interest.is_none()
+    }
+
     /// Write the `Declare` record whole into the front of `into`, a buffer the caller holds:
     /// how many bytes it took, or `BufferOverflow` where they do not fit.
     pub fn write_into(&self, into: &mut [u8]) -> Result<usize, CodecError> {
@@ -1656,6 +1691,13 @@ mod tests {
         let tag = {
             let mut cursor = sce_forge_runtime::codec::SceCursor::new(&bytes);
             let decoded = Declare::decode(&mut cursor).expect("it decodes");
+            // What the receiver counts by, read off the same bytes.
+            #[cfg(feature = "session-multicast")]
+            assert_eq!(
+                declaration.written_as(DeclareQosExt::Stamped).is_change(),
+                decoded.interest_id.is_none(),
+                "a change names no interest"
+            );
             DeclareWire::tag_of(&decoded)
         };
         (bytes, tag)

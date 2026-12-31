@@ -692,6 +692,16 @@ pub mod transport_join {
     ));
 }
 
+// What a JOIN says of the life its node is in: the body of wz's own extension of it.
+#[cfg(feature = "codec-join")]
+pub mod join_life {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/join_life.rs"
+    ));
+}
+
 // The batch of a compressing session: the batch header byte and the payload
 // after it. Ungated: compression is a session feature, not a codec one, and the
 // passive reader takes a batch apart on every build that decompresses.

@@ -18371,6 +18371,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drawn.map_err(|_| TransportRefusal::EntropyUnavailable)
     }
 
+    /// The number of the life a join of a group begins, which no other life of this node has
+    /// (`wz_session_core::multicast_join::JoinLife`): drawn, so a node that starts again and
+    /// remembers nothing says another, and never 0, which says none.
+    /// [`TransportRefusal::EntropyUnavailable`] as [`Self::link_key`] answers it.
+    #[cfg(feature = "group")]
+    fn life_number(&mut self) -> Result<u32, TransportRefusal> {
+        let mut number = [0; 4];
+        self.entropy
+            .try_fill_bytes(&mut number)
+            .map_err(|_| TransportRefusal::EntropyUnavailable)?;
+        Ok(u32::from_le_bytes(number).max(1))
+    }
+
     /// The parameters a link's session is opened with, `cookie_signing_key` its own
     /// ([`Self::link_key`]), written at `place`, the kernel's of the row the link is made in
     /// (`kernel_params`), so they are never a value of the making's frames.

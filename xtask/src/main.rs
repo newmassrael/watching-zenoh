@@ -158,6 +158,7 @@ const CODEC_GATES: &[(&str, &str)] = &[
     ("transport_keep_alive", "codec-keep-alive"),
     ("transport_fragment_header", "codec-fragment"),
     ("transport_join", "codec-join"),
+    ("join_life", "codec-join"),
     ("scouting_scout", "codec-scout"),
     ("scouting_hello", "codec-hello"),
     ("push", "codec-push"),
@@ -263,7 +264,7 @@ const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
 /// Emits the FULL superset (every feature-gated statechart/pool), one
 /// directory per consuming crate, mirroring each build.rs's emits:
 ///   wz-session-core  : reassembly_slot, scouting, session_fsm_unicast,
-///                      session_fsm_multicast, multicast_peer,
+///                      session_fsm_multicast, multicast_peer, group_member,
 ///                      peer_connection, clock_quality, supervision,
 ///                      stream_activation, app_link, replay_round,
 ///                      replay_serving, unicast_link, transfer_peer,
@@ -272,7 +273,7 @@ const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
 ///                      take_generation, capacity_quotient, capacity_liveness_bound,
 ///                      capacity_service_bound, capacity_lateness_limit,
 ///                      capacity_cost_with_margin, capacity_calibrated_emission,
-///                      judge_second_link, link_rival, member_life (algorithms);
+///                      judge_second_link, link_rival, member_life, member_join (algorithms);
 ///                      reset_peer_schema, take_generation_duplicate
 ///                      (event-schemas); take_generation_kind, put_outcome,
 ///                      second_link, link_state, link_rival_verdict,
@@ -347,6 +348,9 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
     ] {
         codegen.emit_statechart(stem, &session, &sc_out);
     }
+    // The member of a multicast group: the life its node is in and what this node knows of the
+    // tokens it declares.
+    codegen.emit_statechart("group_member", &session.join("proposed"), &sc_out);
 
     // wz-session-core algorithms: pure functions of their arguments, written as
     // documents so the arithmetic they state (the wrapping and saturating
@@ -400,8 +404,9 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
         "judge_second_link",
         "link_rival",
         // A group's members (`multicast_dispatch`): whether one goes on in the life it was heard
-        // in last.
+        // in last, by the numbers of its channel and by what its JOIN says of its life.
         "member_life",
+        "member_join",
     ];
     // One set, as the C11 lane generates them: the generator reads which of these call which,
     // and hints `#[inline]` only on the leaves no other document of the set calls
@@ -431,7 +436,7 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
     // SCE's standard library at the pin.
     codegen.emit_enum("take_generation_kind", &algorithms, &sc_out);
     // The answers of the link rules above and the states of a link in a node's link book.
-    // The last is what `member_life` answers.
+    // The last is what `member_life` and `member_join` answer.
     for stem in [
         "second_link",
         "link_state",

@@ -1513,3 +1513,110 @@ mod at_addresses {
         SessionDrive::close(&*world.session);
     }
 }
+
+/// Each JOIN of a session says the life its join of the group is, and how many of its declarations
+/// the group was told in it: those that made one or took it back, as whoever hears its frames counts
+/// them, and none it said to answer an ask. A join after the group was lost is another life, whose
+/// numbers may begin again and which says all it holds over, so its count begins again too. Turned
+/// red by a count that takes in the answers or leaves out what is taken back, by one a join leaves to
+/// the next, or by one number for both joins.
+#[test]
+fn each_join_of_a_session_says_its_life_and_what_it_declared_in_it() {
+    use wz_session_core::frame_encode::encode_frame_with_interest;
+    use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
+    use wz_session_core::join_decode::read_join;
+    use wz_session_core::multicast_join::join_life;
+    use wz_session_core::wire_const::T_MID_JOIN;
+    const ASKED: u64 = 77;
+
+    /// What a member that hears all of the session's datagrams knows of its lives.
+    #[derive(Default)]
+    struct Heard {
+        read: usize,
+        /// The number of each life, and what it was heard to declare in it.
+        lives: Vec<(u32, u32)>,
+        /// How many declarations answered an ask.
+        answers: usize,
+        /// How many JOINs told of a life that declared something.
+        told: usize,
+    }
+    impl Heard {
+        fn hears(&mut self, network: &Network) {
+            let said = network.datagrams.lock().unwrap();
+            for (_, datagram) in &said[self.read..] {
+                if datagram
+                    .first()
+                    .is_some_and(|head| head & 0x1f == T_MID_JOIN)
+                {
+                    let (join, _) = read_join(datagram).expect("a JOIN");
+                    let says = join_life(&join).expect("a JOIN that says its life");
+                    if self.lives.last().is_none_or(|(life, _)| *life != says.life) {
+                        self.lives.push((says.life, 0));
+                    }
+                    let (_, heard) = self.lives.last().expect("one");
+                    assert_eq!(says.changes, *heard, "life {:#x}", says.life);
+                    self.told += usize::from(says.changes != 0);
+                }
+                walk_datagram(datagram, |message| {
+                    let Some(NetworkMessage::Declare(declare)) = message else {
+                        return;
+                    };
+                    if declare.interest_id.is_some() {
+                        self.answers += 1;
+                    } else {
+                        self.lives.last_mut().expect("behind its JOIN").1 += 1;
+                    }
+                });
+            }
+            self.read = said.len();
+        }
+    }
+
+    let turns = Turns::new(1);
+    let network = Arc::new(Network::default());
+    let mut config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+    config.groups[0].profile.join_interval_ms = 50;
+    let session = turns.open(&network, 1, config).expect("the member joins");
+    let mut heard = Heard::default();
+    let declares = |key: &str| {
+        let ask = ListenerAsk::token(());
+        let declared = session.declare_entity_on_wire(key, WireKey::literal(), None, ask);
+        declared.expect("a token").id
+    };
+    turns.until("the first JOIN", || network.beacons_of(1) > 0);
+    let old = declares(OLD);
+    declares(NEW);
+    turns.for_ms(120);
+    let _ = session.undeclare_entity(old);
+    turns.for_ms(120);
+    heard.hears(&network);
+    assert!(
+        matches!(heard.lives[..], [(life, 3..)] if life != 0),
+        "CONTROL: two declared and one taken back: {:x?}",
+        heard.lives
+    );
+    let before = heard.lives[0].1;
+
+    // A member asks for the tokens that stand.
+    hand_in_from(&network, 1, OLD_AT, &join(PICO_LEASE_MS, 0));
+    let asks = build_interest_exact(ASKED, InterestKinds::TOKENS, true, false, None);
+    let asks = encode_frame_with_interest(0, asks.expect("an Interest"), true);
+    hand_in_from(&network, 1, OLD_AT, &asks);
+    turns.for_ms(120);
+    heard.hears(&network);
+    assert!(heard.answers >= 2, "CONTROL: a token and the end");
+    assert_eq!(heard.lives[0].1, before, "CONTROL: nothing else was said");
+
+    network.cut(1);
+    turns.until("the group to be joined again", || network.joins_of(1) > 1);
+    turns.for_ms(200);
+    heard.hears(&network);
+    let [(first, _), (second, declared)] = heard.lives[..] else {
+        panic!("a life for each join: {:x?}", heard.lives);
+    };
+    assert_ne!(first, second);
+    assert_ne!(second, 0, "0 says none");
+    assert!((1..before).contains(&declared), "CONTROL: {declared}");
+    assert!(heard.told >= 4, "CONTROL: {}", heard.told);
+    SessionDrive::close(&*session);
+}

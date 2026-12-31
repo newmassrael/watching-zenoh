@@ -375,12 +375,20 @@ pub fn declare<R>(
     let size = size_hint(|| crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&body)));
     #[cfg(not(feature = "tx-lend-only"))]
     let size = size_hint(|| wz_codecs::declare::DeclareWire::measure(declare).len());
-    f(OutboundMessage::declaration(
+    #[cfg_attr(not(feature = "session-multicast"), allow(unused_mut))]
+    let mut message = OutboundMessage::declaration(
         crate::declare_ext_qos::read_declare_qos(declare, form),
         reliable,
         size,
         crate::tx_buf::WireWriter::new(&body),
-    ))
+    );
+    #[cfg(feature = "session-multicast")]
+    {
+        // A change is told in an envelope that names no interest (`WrittenDeclaration::is_change`).
+        let change = declare.interest_id.is_none();
+        message.count = message.count.changing(u8::from(change));
+    }
+    f(message)
 }
 
 /// `f` handed the owned interest `interest`, by its own QoS on the Control band.

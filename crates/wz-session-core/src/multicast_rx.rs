@@ -3478,7 +3478,15 @@ mod batch_walk_tests {
                 tx.mint(crate::qos::Priority::DEFAULT, true);
             }
             let mut room = [0; 256];
-            let len = crate::multicast_join::encode_join_of_list(&local, &tx, list, &mut room);
+            let len = crate::multicast_join::encode_join_saying(
+                &local,
+                &tx,
+                &crate::multicast_join::JoinSays {
+                    list,
+                    ..Default::default()
+                },
+                &mut room,
+            );
             room[..len.expect("a JOIN in 256 bytes")].to_vec()
         };
         let local = params(&[0x11; 4]);

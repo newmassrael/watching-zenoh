@@ -18,7 +18,7 @@ use wz_capi_port::{
 };
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::locality::Locality;
-use wz_session_core::multicast_join::{encode_join_of_list, JOIN_MAX_BYTES};
+use wz_session_core::multicast_join::{encode_join_saying, JoinSays, JOIN_MAX_BYTES};
 use wz_session_core::policy::{
     DeclarationSyncFinalInBurst, DeclarationSyncPacing, GroupKeyForm, KeyWireForm, SessionPolicy,
 };
@@ -603,7 +603,7 @@ fn what_a_member_says_against_the_list_holds_before_the_next_put() {
                     conduits.mint(wz_session_core::qos::Priority::DEFAULT, true);
                 }
                 let mut out = [0; JOIN_MAX_BYTES];
-                let len = encode_join_of_list(&params, &conduits, None, &mut out)
+                let len = encode_join_saying(&params, &conduits, &JoinSays::default(), &mut out)
                     .expect("the beacon fits");
                 hand_in(&world.network, 1, SPEAKS, &out[..len]);
             };
@@ -824,8 +824,16 @@ fn beacon_of(member: u8, list: Option<u64>) -> Vec<u8> {
     let params = params(member);
     let mask = mask_from_res(params.seq_num_res);
     let mut out = [0; JOIN_MAX_BYTES];
-    let len = encode_join_of_list(&params, &MulticastTxConduits::new(mask), list, &mut out)
-        .expect("the beacon fits");
+    let len = encode_join_saying(
+        &params,
+        &MulticastTxConduits::new(mask),
+        &JoinSays {
+            list,
+            ..JoinSays::default()
+        },
+        &mut out,
+    )
+    .expect("the beacon fits");
     out[..len].to_vec()
 }
 

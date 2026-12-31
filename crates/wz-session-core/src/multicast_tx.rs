@@ -53,13 +53,14 @@ pub fn multicast_tx_declaration_behind<R>(
         written.write_wire(out)
     };
     let body = crate::tx_buf::WireWriter::new(&write);
-    #[cfg_attr(not(feature = "link-loss-count"), allow(unused_mut))]
     let mut message = crate::transport_tx::OutboundMessage::declaration(
         written.qos(),
         true,
         crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(body)),
         body,
     );
+    let changes = ahead.iter().chain([&written]).filter(|one| one.is_change());
+    message.count = message.count.changing(changes.count() as u8);
     #[cfg(feature = "link-loss-count")]
     if ahead.is_some() {
         message.outbound.conduit.rides = crate::send_place::Rides::Pair;
