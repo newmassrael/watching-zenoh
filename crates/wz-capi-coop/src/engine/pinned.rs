@@ -214,7 +214,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// The links a token on `key` is still said over once one was taken out of a face's rows because
 /// the node that declared it was lost, beside the `holders` its caller counts: a face's one peer
 /// lost with its link (`Session::hand_lost_tokens`), a group's member with its lease or its Close
-/// (`DirectSink::retract_member`), or once one was written to them as a member so lost was heard
+/// (`DirectSink::retract_rows`), or once one was written to them as a member so lost was heard
 /// again (`DirectSink::answers_a_return`). The token `news` tells of, of the face at `at`, is none
 /// of them. A key is alive while one node says it, whichever it is, as
 /// zenoh's tables tell a key's end at a face's close only where no face holds a token on it

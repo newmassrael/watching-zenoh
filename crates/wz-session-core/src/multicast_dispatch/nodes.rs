@@ -1894,6 +1894,37 @@ mod tests {
         );
     }
 
+    /// However many nodes had its row since, a node that returns is met as one never met: it is asked for
+    /// its tokens where it said something before, and has the lines of none. The CONTROLs are the nodes
+    /// between, each heard from its first word on and asked for nothing. Turned red by a node known
+    /// first that is told by how many were let go of (`MulticastDispatcher::takes_row`).
+    #[test]
+    fn a_node_whose_row_others_had_is_asked_for_whatever_their_number() {
+        for others in 1..=3u8 {
+            let mut d = table::<1>();
+            d.note_joined(1_000, true);
+            let mut now_ms = 1_000 + LEASE_MS + 1;
+            let mut meets = |id: u8, next| {
+                let zid = SessionZid::from_array([id; 16]);
+                let src = SocketAddr::new(SRC_A.ip(), id.into());
+                let met = joins(&mut d, (zid, src), None, next, now_ms);
+                assert_eq!(met.outcome, JoinOutcome::Admitted);
+                let asked = d.ask_due(now_ms);
+                now_ms += LEASE_MS + 1;
+                assert_eq!(walks(&mut d, now_ms), [(true, vec![Duty::Went])]);
+                (told(met.taken), told(met.duties), asked)
+            };
+            assert_eq!(meets(9, 0), (vec![], vec![Duty::Came], None));
+            for other in 1..=others {
+                let first = (vec![Duty::DropLines], vec![Duty::Came], None);
+                assert_eq!(meets(other, 0), first, "CONTROL: {other} of {others}");
+            }
+            let back = vec![Duty::Came, Duty::LinesUnsure];
+            let asked = (vec![Duty::DropLines], back, Some(true));
+            assert_eq!(meets(9, 3), asked, "past {others}");
+        }
+    }
+
     /// A frame of a member let go of for terms the node does not share is read from nobody, where one of
     /// a member that was only silent is. Turned red by an address that rises by any frame
     /// (`MulticastDispatcher::judge_head`).

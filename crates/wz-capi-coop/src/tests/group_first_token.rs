@@ -111,7 +111,12 @@ impl Group {
     /// Declare the session's liveliness subscriber, which asks for the tokens that stand where
     /// `history`.
     fn hears(&self, history: bool) {
-        let into = Arc::clone(&self.told);
+        self.hears_into(history, &self.told);
+    }
+
+    /// The same, of one that is told into `told`.
+    fn hears_into(&self, history: bool, told: &Arc<Mutex<String>>) {
+        let into = Arc::clone(told);
         let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
             into.lock().unwrap().push(match sample.kind {
                 LivelinessSampleKind::Put => 'P',
@@ -176,7 +181,7 @@ impl Group {
     /// Time passes for `ms`, each node up saying its JOINs and answering what it is asked.
     fn passes(&mut self, ms: u64) {
         for _ in 0..ms / STEP_MS {
-            if self.now_ms % BEAT_MS == 0 {
+            if self.now_ms.is_multiple_of(BEAT_MS) {
                 for at in 0..self.nodes.len() {
                     self.joins(at);
                 }
@@ -376,6 +381,58 @@ fn lost_and_back(
     let told = group.told();
     group.closes();
     told
+}
+
+/// A history says of no token that its node may have taken back where the session did not hear, by the
+/// mark an ask reads (`docs/group-token-knowledge.md`, rule 11): a subscriber that asks for the tokens
+/// that stand hears of one its node confirms since, in answer to that ask too, and of no other. One
+/// declared before the loss shows is told of the token, and of its end with the subscriber that was
+/// there. The CONTROLs are that one and the token that stands on, of a node that says it when asked.
+/// Turned red by a token that is not confirmed read as one that stands (`RowSaid::stands`).
+#[test]
+fn a_history_says_no_token_that_may_have_been_taken_back_unheard() {
+    let mut wrong = Vec::new();
+    for answers in [Answers::Known, Answers::Every, Answers::Ends] {
+        for shown in [false, true] {
+            for stands in [true, false] {
+                let mut group = Group::opens();
+                group.hears(false);
+                let node = group.meets(answers, 0);
+                group.holds(node, (4, HELD));
+                group.passes(3_000);
+                assert_eq!(group.told(), "P", "CONTROL");
+                group.nodes[node].up = false;
+                if stands {
+                    group.nodes[node].next += 1;
+                } else {
+                    group.takes_back(node);
+                }
+                group.nodes[node].up = true;
+                // Its next JOIN shows it.
+                group.passes(if shown { BEAT_MS + 100 } else { 0 });
+                let later = Arc::default();
+                group.hears_into(true, &later);
+                group.passes(3 * LEASE_MS);
+                group.nodes[node].up = false;
+                group.passes(2 * LEASE_MS);
+                let told = (group.told(), later.lock().unwrap().clone());
+                let confirms = stands && answers != Answers::Ends;
+                let right = if shown && !confirms { "" } else { "PD" };
+                if (told.0.as_str(), told.1.as_str()) != ("D", right) {
+                    wrong.push(format!(
+                        "{told:?}, not {right}: {answers:?}, shown {shown}, stands {stands}"
+                    ));
+                }
+                group.closes();
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 /// A token is asked about by none as its node says it, whether something hears it or not, nor as another

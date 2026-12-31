@@ -3292,7 +3292,7 @@ fn a_declaration_is_read_for_a_group_only_where_one_is_joined() {
 
 /// A session whose one transport is a group holds a transport from its open to its close, read from
 /// the kind of the group's place as well as from the face records. Turned red by a reading of the
-/// face records alone (`TransportState::holds_transport` without its kind arm).
+/// face records alone (`Session::has_transport` without its kind arm).
 #[test]
 fn a_session_that_joins_a_group_holds_a_transport() {
     let network = Arc::new(Network::default());
@@ -5025,7 +5025,7 @@ mod asked {
     /// the get unanswered: by its Close, or at its lease's end. The Final of the member that left is lost
     /// on the way, which stands for one it never sent. The CONTROL is the get before that: owed still.
     /// Turned red by a get that waits to its deadline, past the test's wait, for a member that left
-    /// (`DirectSink::retract_member`). Run under each seed of `SEEDS`, every member stepped by the
+    /// (`DirectSink::retract_rows`). Run under each seed of `SEEDS`, every member stepped by the
     /// test's turns.
     #[test]
     fn a_get_of_the_group_ends_without_the_member_that_left_unanswered() {
@@ -5098,7 +5098,7 @@ mod asked {
     /// A get of the group is owed nothing by the life of a member that ended with the get unanswered,
     /// where its node begins again at its address: the get ends with the others' Finals, and one asked
     /// of the new life is owed by it. The CONTROL is each get before: owed still. Turned red by a get
-    /// that waits for the new life to answer what it never heard (`DirectSink::forget_asked_of`), or by
+    /// that waits for the new life to answer what it never heard, or by
     /// a member read as begun again at every JOIN. Run under each seed of `SEEDS`.
     #[cfg(any(
         feature = "threads",
@@ -6440,7 +6440,7 @@ mod alive {
     /// Two members each declare a token under the one id 4, and leave one after the other: the
     /// leaving member's token is told dropped once, and the other's stays until its own member
     /// leaves. The CONTROL is both told alive. Turned red by a departure that hands the session
-    /// nothing of what the member declared (`DirectSink::retract_member`), or that retracts the
+    /// nothing of what the member declared (`DirectSink::retract_rows`), or that retracts the
     /// other member's token of one id. Run under each seed of `SEEDS`, every member stepped by the
     /// test's turns.
     #[test]
@@ -7172,11 +7172,12 @@ mod alive {
         const NUMBER: u16 = 40;
         /// Past the lease of [`member_config`].
         const PAST_LEASE_MS: u64 = 11_000;
+        /// What was lost of it as it was silent past its lease.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         enum Lost {
-            PastALeaseAlone,
-            PastALeaseAndAGap,
-            PastALeaseAndAnew,
+            Nothing,
+            Number,
+            Life,
         }
         /// What the node beside the member said.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7193,23 +7194,19 @@ mod alive {
         let holds =
             |id, number, key| fx::declare_envelope_decl_token(fx::decl_token(id, number, key));
         let turn_ms = 4 * crate::tests::group_stack::TURN_MS;
-        let cases = [
-            Lost::PastALeaseAlone,
-            Lost::PastALeaseAndAGap,
-            Lost::PastALeaseAndAnew,
-        ]
-        .into_iter()
-        .flat_map(|lost| {
-            [
-                Other::Absent,
-                Other::Nothing,
-                Other::HoldsByNumber,
-                Other::Numbers,
-                Other::TookItBack,
-                Other::Spells,
-            ]
-            .map(|other| (lost, other))
-        });
+        let cases = [Lost::Nothing, Lost::Number, Lost::Life]
+            .into_iter()
+            .flat_map(|lost| {
+                [
+                    Other::Absent,
+                    Other::Nothing,
+                    Other::HoldsByNumber,
+                    Other::Numbers,
+                    Other::TookItBack,
+                    Other::Spells,
+                ]
+                .map(|other| (lost, other))
+            });
         let cases: Vec<_> = cases.collect();
         each_seed(|seed| {
             for (lost, other) in cases.iter().copied() {
@@ -7256,13 +7253,13 @@ mod alive {
                 let asked = asks_of(&network, 1, true).len();
 
                 let next = match lost {
-                    Lost::PastALeaseAlone => 1,
-                    Lost::PastALeaseAndAGap => 2,
-                    Lost::PastALeaseAndAnew => 0,
+                    Lost::Nothing => 1,
+                    Lost::Number => 2,
+                    Lost::Life => 0,
                 };
                 hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
-                let goes_on = lost != Lost::PastALeaseAndAnew;
-                let misses = lost == Lost::PastALeaseAndAGap;
+                let goes_on = lost != Lost::Life;
+                let misses = lost == Lost::Number;
                 // A key said by a number of no key heard is a word unread, which asks as a loss does.
                 let unread = matches!(
                     other,
@@ -8279,8 +8276,8 @@ mod alive {
     /// nor by the end of an answer to an ask before the last: the token it took back meanwhile is, by the
     /// answer heard whole (row 7), and the one it declared is told alive then. The CONTROL is the ask at
     /// the return. Turned red by a Final read as the end of a whole answer though a number before it is
-    /// missing (`MulticastDispatcher::note_answered`), or by one that names an ask before the last
-    /// (`GroupNotes::note_answered`). Run under each seed of `SEEDS`.
+    /// missing (`MulticastDispatcher::answer_end`), or by one that names an ask before the last
+    /// (`GroupNotes::answers_ask`). Run under each seed of `SEEDS`.
     #[test]
     fn a_returned_members_answer_with_a_declaration_lost_is_asked_for_again() {
         use LivelinessSampleKind::{Delete, Put};
@@ -8365,7 +8362,7 @@ mod alive {
     /// of the two has the group asked once, and the third is asked for no token that stands as it begins
     /// again: it opens anew once and stands, its token told of no second time
     /// (`docs/group-token-knowledge.md`, rule 6). The CONTROL is that it opened anew at that ask. Turned red
-    /// by a node asked for them as it begins (`MulticastDispatcher::asks_tokens_that_stand`). Run under
+    /// by a node asked for them as it begins (`group_member.scxml`, `known.unknown`). Run under
     /// each seed of `SEEDS`.
     #[test]
     fn a_node_that_opens_anew_at_an_ask_is_not_asked_so_again() {
@@ -9840,7 +9837,7 @@ mod mapped {
     /// that joins behind it, at the most, and none for one it knows, so the answers of members that
     /// open together end. The CONTROL is each member's list of the others. Turned red by a JOIN of
     /// a known member answered (`MulticastDispatcher::take_owed_join`), or by one that calls for
-    /// the next ask (`MulticastDispatcher::asks_returned`). Run under each seed of `SEEDS`.
+    /// the next ask (`MulticastDispatcher::ask_due`). Run under each seed of `SEEDS`.
     #[test]
     fn the_joins_of_members_that_open_together_end() {
         each_seed(|seed| {
@@ -13101,7 +13098,7 @@ mod member_keyexprs {
     /// goes with it, handed to the session as the undeclaration it would have sent, so the write
     /// filter on its key closes again, while the member that stays keeps the filter on its own key
     /// open. Turned red by a departure that hands the session nothing of what the member declared
-    /// (`DirectSink::retract_member`), or that retracts the other member's subscriber of one id.
+    /// (`DirectSink::retract_rows`), or that retracts the other member's subscriber of one id.
     /// Run under each seed of `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_member_that_leaves_takes_its_subscriber_and_the_other_keeps_its_own() {
