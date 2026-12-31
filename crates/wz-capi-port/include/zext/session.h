@@ -865,6 +865,14 @@ zext_session_start(const z_loaned_session_t *session);
  *                           peer, though its program may be reading still.
  * No function reads these numbers once the session is closed. That a message
  * arrived is known by an answer of the peer's alone.
+ * HOW LONG A CLOSE TAKES. A put another thread is waiting in as the close begins
+ * is a part of what it waits for: it ends within the same limit and answers
+ * ZEXT_ERR_SESSION_CLOSED where no link took it. Beside a peer that dialled in
+ * and does not end the stream by itself (a zenoh-pico in mode peer), a close
+ * takes the whole limit even where the peer has read everything: the
+ * close-confirm policy (zext_config_set_policy, "close-confirm") is "wait"
+ * unless stated. With "query" the peer is asked, and the close returns as soon
+ * as it answered; zext/config.h states which peers can be asked.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
  * ext whose struct_size is short of the struct (its base is the struct
  * before on_failure), a member no ZEXT_CLOSE_* of the build reads (in a build

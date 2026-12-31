@@ -1406,7 +1406,7 @@ impl ChainSlots {
     }
 
     /// Where the table's rows lie: the first, the bytes from one to the next, and how many there are.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     pub(crate) fn rows_at(self) -> (NonNull<u8>, i32, u16) {
         self.with(|head| {
             let marks = head.marks_at();
@@ -3055,7 +3055,7 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
 
     /// Where the table's cells lie where its set lends it its rows: the first, the bytes from one to
     /// the next, and how many there are. None where they lie otherwise.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     pub(crate) fn cells_at(
         &mut self,
         lend: SlotsLend<T, N, P, H>,

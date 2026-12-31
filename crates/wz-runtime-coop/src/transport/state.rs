@@ -488,6 +488,10 @@ pub struct PumpPlace<'p, T: TransportFaces> {
     /// whose promises hold nothing.
     #[cfg(wz_room_promises)]
     pub promises: Option<wz_session_core::promise_word::PromiseLend>,
+    /// What is left of the session's close, which a send that waits in the link gives up by
+    /// (`wz_session_core::close_time`); `None`, a link no close is made beside a send of.
+    #[cfg(wz_close_time)]
+    pub close_time: Option<wz_session_core::close_time::CloseTimeLend>,
     /// The gate of the owner's row the link is placed in, which every send of the link's session
     /// resolves through and which the owner retires before it lets the link's bytes go
     /// ([`PlacedWire::held`]).
@@ -508,6 +512,9 @@ pub struct RowLend<'g, T: TransportFaces> {
     /// [`PumpPlace::promises`].
     #[cfg(wz_room_promises)]
     pub promises: Option<wz_session_core::promise_word::PromiseLend>,
+    /// [`PumpPlace::close_time`].
+    #[cfg(wz_close_time)]
+    pub close_time: Option<wz_session_core::close_time::CloseTimeLend>,
     /// [`PumpPlace::session`].
     pub session: NonNull<RowSessionOf<T>>,
     /// [`PumpPlace::gate`].
@@ -866,6 +873,8 @@ impl<T: TransportFaces> TransportState<T> {
             due,
             #[cfg(wz_room_promises)]
             promises,
+            #[cfg(wz_close_time)]
+            close_time,
             session,
             gate,
         } = row;
@@ -873,6 +882,11 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(wz_room_promises)]
         if let Some(word) = promises {
             wz_session_core::link::BoxedLinkDriver::lend_promises(&*sink, word);
+        }
+        // Before any send can wait in the link.
+        #[cfg(wz_close_time)]
+        if let Some(word) = close_time {
+            wz_session_core::link::BoxedLinkDriver::lend_close_time(&*sink, word);
         }
         // SAFETY: the gate lies in the owner's row, which stays where it lies longer than
         // any link it holds; the link lies in the cell the hold keeps, whose drop retires
@@ -1272,6 +1286,8 @@ impl<T: TransportFaces> TransportState<T> {
             due,
             #[cfg(wz_room_promises)]
             promises,
+            #[cfg(wz_close_time)]
+            close_time,
             session,
             gate,
         } = place;
@@ -1279,6 +1295,8 @@ impl<T: TransportFaces> TransportState<T> {
             due,
             #[cfg(wz_room_promises)]
             promises,
+            #[cfg(wz_close_time)]
+            close_time,
             session,
             gate,
         };
