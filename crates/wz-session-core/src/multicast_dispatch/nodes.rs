@@ -1457,11 +1457,7 @@ mod tests {
     /// by such a word read as one of the life held (`is_here`).
     #[test]
     fn a_word_from_an_address_left_is_of_no_life_known() {
-        let says = SaidLife {
-            number: 7,
-            changes: 0,
-        };
-        for life in [None, Some(says)] {
+        for life in [None, Some((7, 0))] {
             let stands = || {
                 let mut d = table::<4>();
                 let _ = joins(&mut d, (ZID_A, SRC_A), life, 0, 1_000);
