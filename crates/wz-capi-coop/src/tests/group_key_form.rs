@@ -709,9 +709,9 @@ fn a_listening_member_stated_to_hold_the_list_leaves_the_group_by_number() {
     });
 }
 
-/// A session that names its group whole reads the numbers of a member that says no list where the
-/// deployment states that it holds this one, until it declares a key of its own. The CONTROL is the
-/// member with nothing stated of it. Turned red by a statement no reader asks for (`PeerList::is_read`),
+/// A session that names its group whole reads the numbers of a member that says no list and whose first
+/// message was lost where the deployment states that it holds this one, until it declares a key of its
+/// own. The CONTROL is the member with nothing stated of it. Turned red by a statement no reader asks for (`PeerList::is_read`),
 /// or by a member not listened to in a group named whole (`MulticastDispatcher::awaits_shown`).
 #[test]
 fn a_member_stated_to_hold_the_list_is_read_where_the_group_is_named_whole() {
@@ -734,17 +734,18 @@ fn a_member_stated_to_hold_the_list_is_read_where_the_group_is_named_whole() {
                 world.turns.for_ms(20);
                 core::mem::take(&mut *heard.lock().unwrap())
             };
-            let own = fx::declare_envelope_decl_token(fx::decl_token(1, 0, Some(KEY)));
-            let own = encode_frame_with_declare(0, fx::stamped(own), true);
-            if reads {
-                assert_eq!(says(0), [of(KEY, b"number")]);
-                let next = fx::declare_envelope_decl_token(fx::decl_token(1, 0, Some(KEY)));
-                let next = encode_frame_with_declare(1, fx::stamped(next), true);
-                hand_in(&world.network, 1, 9, &next);
-                assert_eq!(says(2), [], "it declared a listed key in full");
+            let own = |sn| {
+                let own = fx::declare_envelope_decl_token(fx::decl_token(1, 0, Some(KEY)));
+                encode_frame_with_declare(sn, fx::stamped(own), true)
+            };
+            let expected = if reads {
+                vec![of(KEY, b"number")]
             } else {
-                assert_eq!(says(0), []);
-            }
+                vec![]
+            };
+            assert_eq!(says(1), expected, "past a loss");
+            hand_in(&world.network, 1, 9, &own(2));
+            assert_eq!(says(3), [], "it declared a listed key in full");
             close(&[&session]);
 
             let session = world
@@ -752,7 +753,7 @@ fn a_member_stated_to_hold_the_list_is_read_where_the_group_is_named_whole() {
                 .expect("the member joins");
             let heard = hear(&session, "lab/**");
             hand_in(&world.network, 2, 9, &beacon_of(9, None));
-            hand_in(&world.network, 2, 9, &own);
+            hand_in(&world.network, 2, 9, &own(0));
             let by_number = build_push_aliased(NUMBER, None, b"number").expect("a put");
             hand_in(
                 &world.network,
@@ -832,9 +833,7 @@ fn beacon_of(member: u8, list: Option<u64>) -> Vec<u8> {
 /// A member's number is a key only once its JOIN said the list: one whose JOIN was lost is no member
 /// and nothing of it is read, one that says another list is read by none, one that says none is held to
 /// share it, and a member that says the list again is read again. The CONTROL is the key said whole,
-/// read of every member. So it is in a session that names its groups by the list, and in one that
-/// names them whole and whose group's key-wire form is `shared`; one that names them whole and says
-/// its keys as it declares them reads the member that says its list, and no other. Turned red by a list
+/// read of every member. So it is whatever form the session names its group's keys in. Turned red by a list
 /// read before its member said it, kept past the JOIN that says another
 /// (`MulticastDispatcher::hear_list`), or left unread for a member that says none
 /// (`PeerList::is_read`).
@@ -842,10 +841,10 @@ fn beacon_of(member: u8, list: Option<u64>) -> Vec<u8> {
 fn a_member_is_read_by_the_list_its_last_join_said() {
     use wz_session_core::frame_encode::encode_frame_with_push;
     each_seed(|seed| {
-        for (names, form, reads_silent) in [
-            (GroupKeyForm::Shared, KeyWireForm::Declared, true),
-            (GroupKeyForm::Whole, KeyWireForm::Shared, true),
-            (GroupKeyForm::Whole, KeyWireForm::Declared, false),
+        for (names, form) in [
+            (GroupKeyForm::Shared, KeyWireForm::Declared),
+            (GroupKeyForm::Whole, KeyWireForm::Shared),
+            (GroupKeyForm::Whole, KeyWireForm::Declared),
         ] {
             let world = World::new(seed);
             let links = vec![(GROUP.to_owned(), form)];
@@ -856,8 +855,9 @@ fn a_member_is_read_by_the_list_its_last_join_said() {
             let heard = hear(&session, "lab/**");
             let digest = |holds: Holds| holds.ids().expect("a list").digest();
             assert_ne!(digest(Holds::Same), digest(Holds::Other), "CONTROL");
-            let mut sn = 0;
-            let mut says = |heard: &Heard| {
+            let says = |heard: &Heard| {
+                // Each JOIN says that the member begins, its next number 0.
+                let mut sn = 0;
                 let by_number = build_push_aliased(NUMBER, None, b"number").expect("a put");
                 let whole = build_push_literal(OUTSIDE, b"whole").expect("a put");
                 for push in [by_number, whole] {
@@ -874,7 +874,7 @@ fn a_member_is_read_by_the_list_its_last_join_said() {
             };
             let (number, whole) = (of(KEY, b"number"), of(OUTSIDE, b"whole"));
             assert_eq!(says(&heard), [], "its JOIN was lost");
-            let mut joins = |list: Option<u64>| {
+            let joins = |list: Option<u64>| {
                 hand_in(&world.network, 1, 9, &beacon_of(9, list));
                 says(&heard)
             };
@@ -882,10 +882,7 @@ fn a_member_is_read_by_the_list_its_last_join_said() {
             assert_eq!(joins(digest(Holds::Other)), core::slice::from_ref(&whole));
             assert_eq!(joins(digest(Holds::Same)), [number.clone(), whole.clone()]);
             assert_eq!(joins(digest(Holds::Other)), core::slice::from_ref(&whole));
-            let silent = match reads_silent {
-                true => vec![number, whole.clone()],
-                false => vec![whole.clone()],
-            };
+            let silent = [number, whole.clone()];
             assert_eq!(joins(None), silent, "none said, {names:?}");
             assert_eq!(joins(digest(Holds::Other)), [whole], "{names:?}");
             close(&[&session]);

@@ -3489,7 +3489,7 @@ mod batch_walk_tests {
             assert!(!d.notify_link_ready().release());
             let forms = GroupForms {
                 names: true,
-                reads_silent: true,
+                vouched: true,
                 asks_keys: true,
             };
             let holders = match stated {

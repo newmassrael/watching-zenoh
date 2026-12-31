@@ -17513,15 +17513,11 @@ enum TablesOf {
     Link,
     /// The group of the config's row: it negotiates nothing of shared memory with its members.
     /// The row is read for what the group states apart from a link, which only a build with
-    /// shared memory, the members' keyexprs or the shared key ids holds.
+    /// shared memory or the members' keyexprs holds.
     #[cfg(feature = "group")]
     Group(
         #[cfg_attr(
-            not(any(
-                feature = "transport-shm",
-                feature = "multicast-declarations",
-                feature = "shared-key-ids"
-            )),
+            not(any(feature = "transport-shm", feature = "multicast-declarations")),
             allow(dead_code)
         )]
         usize,
@@ -17733,27 +17729,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .join(at)
                 .is_some_and(|join| join.declarations.keeps_members_keyexprs()),
         };
-        // A group has no handshake to say what its members hold, so the form stated for it says
-        // it as the group is joined; a link's receive tells its own.
+        // A group's members are read by the dictionary the session holds, whatever form names what is
+        // sent them; a link's receive tells its own. A member that says another, or that numbers keys
+        // of its own, is marked so where the build hears it (`GroupList`).
         #[cfg(all(feature = "shared-key-ids", feature = "group"))]
         let group_ids = match of {
             TablesOf::Link => None,
-            TablesOf::Group(at) => {
-                let form = self
-                    .engine
-                    .transport
-                    .key_forms
-                    .form_of(Some(EndpointAt::Group(at)));
-                let holds = tables(&self.app).shared_key_ids().is_some();
-                // Where a member's JOIN says its list, each member is marked with whether its numbers
-                // are read in the session's (`GroupList`), whatever form names the group's keys.
-                let by_member = cfg!(feature = "group-key-form");
-                Some(match (by_member || form == KeyWireForm::Shared) && holds {
-                    true => DictionaryRead::Every,
-                    // An id of its reader's space is of no one member's on a group.
-                    false => DictionaryRead::Unread,
-                })
-            }
+            TablesOf::Group(_) => Some(match tables(&self.app).shared_key_ids() {
+                Some(_) => DictionaryRead::Every,
+                // An id of its reader's space is of no one member's on a group.
+                None => DictionaryRead::Unread,
+            }),
         };
         if let Some(set) = self.faces.set_mut(face) {
             #[cfg(all(feature = "shared-key-ids", feature = "group"))]

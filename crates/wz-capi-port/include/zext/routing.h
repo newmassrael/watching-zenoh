@@ -851,10 +851,19 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * rest, whichever is cheaper than the whole key). Two nodes tell each other in
  * the handshake which dictionary they hold, and read and name keys by it where
  * it is the same; a link to a peer that told of another is of the declared
- * form, but over a link that may lose a message, where every key goes whole. A peer that tells of none, another library's or an earlier build's, is
- * read and named to as its endpoint's form says: shared is the deployment's
- * word that the peer holds the dictionary, which stands until the peer declares
- * another key under one of its ids. Such a peer is sent the declaration of an
+ * form, but over a link that may lose a message, where every key goes whole.
+ *
+ * The key-wire form says how the session names what it sends, and nothing of
+ * how it reads. Of a peer that tells of none, another library's or an earlier
+ * build's, an id it did not declare is read in the dictionary under every form,
+ * over a link and in a group, until the peer declares another key under one of
+ * the ids. Where a message of the peer's was lost before it named a key by an
+ * id, as over a datagram's link or in a group one may be, the declaration of the
+ * id may be what was lost: the id is read there only where the deployment says
+ * that the peer holds the dictionary, by shared for its endpoint or among
+ * zext/key-ids/holders, below.
+ *
+ * Under shared such a peer is sent the declaration of an
  * entry once, before the first message that names a key by it, and of no other
  * key: z_declare_keyexpr succeeds, and a key the dictionary does not name goes
  * whole, as one whose entry the link has no room to declare does. Over a link
@@ -867,9 +876,9 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * declared is upstream's form there too: a declaration lost leaves the peer
  * without the key of its id until the link ends.
  *
- * State declared for the endpoint of a peer that numbers its own keys: a
- * declaration of its lost on the way cannot be told from one it did not need
- * to send, and its id would name the dictionary's key. A count of 0 takes back
+ * State declared, the default, for the endpoint of a peer that numbers its own
+ * keys: under shared a declaration of its lost on the way is taken for one it
+ * did not need to send, and its id names the dictionary's key. A count of 0 takes back
  * a dictionary handed before. The config's document may state the same as
  * zext/key-ids (zext_config_apply_document): a dictionary handed here replaces
  * the document's, a form stated for an endpoint here replaces the document's

@@ -3344,7 +3344,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         // every reader of its keys is handed.
         #[cfg(feature = "group-key-form")]
         if let (Some(list), Some(slot)) = (&self.key_list, self.peers.get(peer_idx)) {
-            if !slot.list.is_read(list.forms().reads_silent) {
+            // A build that hears nothing of what its members show cannot tell a loss that matters.
+            let vouched = list.forms().vouched || cfg!(not(wz_hears_lists));
+            if !slot.list.is_read(vouched) {
                 return sender.map(|sender| sender | crate::wire_id::HOLDS_NO_LIST);
             }
         }
@@ -3409,7 +3411,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ) -> bool {
         use crate::peer_list::Evidence;
         let Some((list, slot)) = (self.key_list.as_ref().zip(self.peers.get(row)))
-            .filter(|(list, slot)| list.forms().names || slot.list.is_stated())
+            .filter(|(list, slot)| list.forms().listens() || slot.list.is_stated())
         else {
             return false;
         };
@@ -3447,7 +3449,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[inline]
     pub(crate) fn awaits_shown(&self, row: usize) -> bool {
         (self.key_list.as_ref().zip(self.peers.get(row))).is_some_and(|(list, slot)| {
-            (list.forms().names || slot.list.is_stated()) && slot.list.awaits()
+            (list.forms().listens() || slot.list.is_stated()) && slot.list.awaits()
         })
     }
 
@@ -3489,12 +3491,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the member at row `row` is held to name its group's keys by the list this session reads
-    /// them by.
+    /// them by, and not only read by it: it showed that it holds the list, or says none and the
+    /// deployment vouches for it.
     #[cfg(feature = "group-key-form")]
     pub fn shares_list(&self, row: usize) -> bool {
         (self.key_list.as_ref())
             .zip(self.standing_at(row))
-            .is_some_and(|(list, peer)| peer.list.is_read(list.forms().reads_silent))
+            .is_some_and(|(list, peer)| {
+                let vouched = list.forms().vouched && peer.list.said() == Said::Silent;
+                vouched || peer.list.shown() == Shown::Holds
+            })
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -6808,9 +6814,8 @@ mod tests {
 
     /// Whether a member's numbers are read by the session's list follows what the last JOIN of the
     /// member said, and is said beside its tag, which stays the row's: the same list is read, whether the
-    /// session names its own keys by it or not, another is not, one that says none is by a session that
-    /// holds its members to share the list alone, and one that was heard say nothing yet is not, the
-    /// next member of its row among them. The CONTROL is the group with no list, whose tags carry no
+    /// session names its own keys by it or not, another is not, one that says none is by either session,
+    /// and one that was heard say nothing yet is not, the next member of its row among them. The CONTROL is the group with no list, whose tags carry no
     /// mark. Turned red by a row that keeps what its last member said
     /// (`PeerSlot::leave`), or by a member read before it said (`Said::Unheard`).
     #[cfg(all(feature = "group-key-form", feature = "alloc", wz_group_frames))]
@@ -6833,7 +6838,7 @@ mod tests {
             assert!(!marked(&d), "CONTROL: a group of no list marks nobody");
             let forms = GroupForms {
                 names,
-                reads_silent: names,
+                vouched: names,
                 asks_keys: false,
             };
             d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
@@ -6841,11 +6846,13 @@ mod tests {
             for (told, reads) in [
                 (Some(digest), true),
                 (Some(digest ^ 1), false),
-                (None, names),
+                (None, true),
                 (Some(digest), true),
             ] {
                 d.hear_list(SRC_A, told);
                 assert_eq!(!marked(&d), reads, "{told:?}");
+                let shares = told == Some(digest) || (told.is_none() && names);
+                assert_eq!(d.shares_list(row), shares, "{told:?}");
                 assert_eq!(d.holds_another_list(row), told == Some(digest ^ 1));
             }
             d.hear_list(SRC_B, Some(digest));
@@ -6876,7 +6883,7 @@ mod tests {
             let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
             let forms = GroupForms {
                 names,
-                reads_silent: false,
+                vouched: false,
                 asks_keys: false,
             };
             d.set_key_list(Some(
