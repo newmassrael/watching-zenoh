@@ -46,10 +46,11 @@
     row.taken    - the table gives the row to another node. It gives none of a node that is there
     ask.due      - the row's beat has an ask left and its time has come
     word.token   - the node says a token of its, of itself or in an answer to anyone
-    word.unshown - behind that one, where the node said it of itself and is not known to answer whole.
-                   A node that names its keys by a list ends its answers alike whether it holds a token
-                   or none, and one that says a token when asked shows by it that its answers are whole:
-                   it is asked while it is known to hold one
+    word.unshown - behind that one, where the node is still not known to answer whole: it said the
+                   token of itself, or in the answer to another's ask or to one of this session's before
+                   the last. A node that names its keys by a list ends its answers alike whether it
+                   holds a token or none, and one that says a token when asked shows by it that its
+                   answers are whole: it is asked while it is known to hold one
     word.end     - the node says one is over
     final.whole  - the end of an answer to the ask that is out, of a node whose answers are known whole
     final.unsure - the same of a node whose answers are not
