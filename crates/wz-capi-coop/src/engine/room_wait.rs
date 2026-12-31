@@ -120,7 +120,7 @@ pub(super) const fn names_one_back(sender: u64) -> bool {
 /// as there is some (`Session::until_room`), which ends its chain whatever the session's reader does:
 /// one the count or a plan's leg named. The names past those are of senders that wait for no room:
 /// the program's of a session it drives, an answer's, the router's, and those that come back.
-#[cfg(wz_place_waits)]
+#[cfg(any(wz_place_waits, all(wz_face_places, wz_send_waits, feature = "group")))]
 pub(super) fn waits_itself(sender: u64) -> bool {
     sender != 0 && sender < PROGRAM_SENDER
 }
