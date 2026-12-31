@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A put on a group beside the close of its session: the order the two meet in is searched by the model
+//! checker (`wz_host_sync::model`), a put that was decided and waits for the group's send place as
+//! the close leaves the group among them.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use wz_host_sync::model::scope;
+
+use super::super::sim::every_schedule;
+use super::*;
+
+/// The datagrams a close sends its group: the session's Close.
+const CLOSE: usize = 1;
+
+/// `put`, with what `ready` made before it, on a member's group beside its close, in every schedule: one
+/// answered as sent leaves on the group ahead of the Close, and any other is told the close. CONTROL:
+/// some schedule gives each.
+fn beside_a_close<R: Sync>(
+    ready: impl Fn(&MemberEngine) -> R + Send + Sync + 'static,
+    put: impl Fn(&SetClock, &MemberEngine, &R) -> Result<usize, FanoutError> + Send + Sync + 'static,
+) {
+    let came_to = Arc::new([const { AtomicUsize::new(0) }; 2]);
+    let seen = Arc::clone(&came_to);
+    every_schedule(move |sim| {
+        let member = filling_member_of(sim, |_| {}, |_| {});
+        let (ready, clock) = (ready(&member), sim.clock());
+        let before = sim.sent_to_group(GROUP_AT);
+        let sent = scope(|threads| {
+            let putting = threads.spawn(|| put(&clock, &member, &ready));
+            SessionDrive::close(&*member);
+            putting.join()
+        });
+        let left = sim.sent_to_group(GROUP_AT) - before - CLOSE;
+        assert_eq!(left, usize::from(sent.is_ok()), "answered {sent:?}");
+        if let Err(told) = sent {
+            assert_eq!(told, FanoutError::SessionClosed);
+        }
+        came_to[usize::from(sent.is_ok())].fetch_add(1, Ordering::Relaxed);
+    });
+    for (sent, seen) in seen.iter().enumerate() {
+        assert!(seen.load(Ordering::Relaxed) > 0, "CONTROL: sent {sent}");
+    }
+}
+
+/// A put that may not be dropped, decided by a take of its own. Turned red by a put answered as sent
+/// whose group the close left first (`Session::answer_of_groups`).
+#[test]
+fn a_put_beside_a_close_leaves_on_its_group_or_is_told_the_close() {
+    beside_a_close(
+        |_| (),
+        |clock, member, ()| answer_on(clock, member, CongestionControl::Block).0,
+    );
+}
+
+/// A bare put of a publisher sent as the one before it was kept, with no take of the session. Turned red
+/// by a kept put answered as sent whose group the close left first (`Session::put_prepared_group`).
+#[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
+#[test]
+fn a_kept_put_beside_a_close_leaves_on_its_group_or_is_told_the_close() {
+    use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite};
+    use wz_session_core::publish_options::{QosLevels, WriteOwn};
+
+    let levels = || {
+        let params = PublishOptions::put()
+            .with_congestion_control(CongestionControl::Block)
+            .plain_put_params();
+        QosLevels::of_plain(&params.expect("a plain put"))
+    };
+    let put = move |member: &MemberEngine, filter| {
+        let bare = FilteredWrite::Bare(crate::tests::facts_of(levels()), WriteOwn::NONE);
+        match member.put_as_door(filter, &PAYLOAD, bare) {
+            FilteredPut::Sent(sent) => sent,
+            FilteredPut::Suppressed => panic!("held back"),
+            FilteredPut::NotPlain => panic!("not plain"),
+        }
+    };
+    beside_a_close(
+        move |member| {
+            let filter = member
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/group/closing",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            member.keep_write_filter_plain(filter, Some((levels(), WireKey::literal().declared())));
+            assert_eq!(put(member, filter), Ok(0), "CONTROL");
+            assert!(member.prepared_stands(filter), "CONTROL: it is kept");
+            filter
+        },
+        move |_, member, filter| put(member, *filter),
+    );
+}

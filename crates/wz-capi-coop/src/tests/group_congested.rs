@@ -53,6 +53,8 @@ use super::sim::{each_seed, SetClock, Sim, SimUdpSocket, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use crate::EngineHold;
 
+#[cfg(all(feature = "model", feature = "push", feature = "threads"))]
+mod closing;
 #[cfg(all(
     feature = "push",
     feature = "listen",

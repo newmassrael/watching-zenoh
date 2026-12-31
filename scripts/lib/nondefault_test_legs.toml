@@ -3765,6 +3765,26 @@
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 listen" = ""
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 std" = ""
 
+# A put on a group beside the close of its session, each order of the two searched (`model`): where each
+# face keeps a send place of its own, and where one send lock is every face's.
+"wz-capi-coop:tests::group_congested::closing:::92e83361" = "wz-capi-coop|hook|tests::group_congested::closing::|"
+"wz-capi-coop:tests::group_congested::closing:::92e83361 app-transport" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 group" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 listen" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 model" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 query" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 queryable" = ""
+"wz-capi-coop:tests::group_congested::closing:::92e83361 transport-stats" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8" = "wz-capi-coop|hook|tests::group_congested::closing::|"
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 -default" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 app-transport" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 group" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 model" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 prepared-group-puts" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 push" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 std" = ""
+"wz-capi-coop:tests::group_congested::closing:::e03264e8 threads" = ""
+
 # A member's answer the group's socket refused part of, without `group-answer-resume` (a default
 # of the crate) and with the send socket's hold, as the zenoh-pico preset builds it: the answer stops
 # at the refused reply with no Final, and what it left out is declared to the group again (`tests::group_congested::owed::`). The crate's other
