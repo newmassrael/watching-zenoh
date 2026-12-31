@@ -9,13 +9,13 @@
 
 use core::ffi::c_void;
 
-use super::frame::{Table, ASKS_TRANSPORT, DIGEST_BYTES, HEAD_BYTES, NO_TABLE};
+use super::frame::{Table, ASKS_TRANSPORT, DIGEST_BYTES, HEAD_BYTES};
 use super::values::{zext_open_value_t, Values};
-use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, z_owned_session_t};
+use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::open_declared::{zext_open, zext_open_options_t};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
-use crate::session::z_open_options_t;
+use crate::session::{z_open_options_t, z_owned_session_t};
 use crate::sized_in::SizedIn;
 use crate::zid::z_id_t;
 
@@ -372,7 +372,7 @@ pub unsafe extern "C" fn zext_open_table_to_text(
         }
         // Longer than any object, which no slice may be.
         if isize::try_from(len).is_err() {
-            return NO_TABLE;
+            return super::frame::NO_TABLE;
         }
         // SAFETY: the caller's: as many readable bytes.
         match super::text::text_of(core::slice::from_raw_parts(table.cast(), len)) {
