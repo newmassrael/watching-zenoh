@@ -1966,16 +1966,15 @@ mod tests {
         assert!(ReplayPublisher::admit(&mut bytes, s, DEPTH_MAX, false).is_ok());
         assert!(bytes.iter().all(|byte| *byte == 0xA5), "judged alone");
         let mut place = MaybeUninit::uninit();
-        ReplayPublisher::admit(&mut bytes, s, DEPTH_MAX, false)
-            .ok()
-            .expect("a shape its storage holds")
-            .write_at(&mut place);
+        let Ok(admitted) = ReplayPublisher::admit(&mut bytes, s, DEPTH_MAX, false) else {
+            panic!("a shape its storage holds");
+        };
+        admitted.write_at(&mut place);
         // SAFETY: written whole just above.
         let mut cache = unsafe { place.assume_init() };
         assert!(cache.stands() && cache.is_empty());
         cache.storage_goes_back();
         assert!(!cache.stands());
-        drop(cache);
         let (rings, past) = bytes.split_at(s.storage_bytes().unwrap());
         assert!(rings.iter().all(|byte| *byte == 0));
         assert!(past.iter().all(|byte| *byte == 0xA5), "past the rings");
