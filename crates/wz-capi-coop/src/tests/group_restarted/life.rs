@@ -7,6 +7,7 @@
 //! numbers and its count, and only a node that starts again is in another.
 
 use super::*;
+use crate::tests::group_wire::saying_life;
 
 #[cfg(feature = "liveliness-get")]
 mod gets;
@@ -34,30 +35,6 @@ struct Living {
     holds: Vec<(u64, &'static str)>,
     /// It reads no ask.
     deaf: bool,
-}
-
-/// `join`, which says no life, saying one: the head of the last thing before the extension says that
-/// one follows.
-fn saying_life(mut join: Vec<u8>, life: u32, changes: u32) -> Vec<u8> {
-    let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
-    let last = if join.ends_with(&level) {
-        join.len() - level.len()
-    } else {
-        0
-    };
-    join[last] |= 0x80;
-    let mut body = Vec::new();
-    for mut number in [life, changes] {
-        while number > 0x7f {
-            body.push(number as u8 | 0x80);
-            number >>= 7;
-        }
-        body.push(number as u8);
-    }
-    join.push(0x49);
-    join.push(u8::try_from(body.len()).expect("a short body"));
-    join.extend(body);
-    join
 }
 
 impl Living {
