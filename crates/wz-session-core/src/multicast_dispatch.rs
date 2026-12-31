@@ -8761,9 +8761,8 @@ mod tests {
             let mut nodes = [Driven::<4>::opens(1, 1), Driven::<4>::opens(2, 1)];
             let mut words = std::collections::VecDeque::new();
             let mut now_ms = 1_000;
-            for at in 0..2 {
-                let said = nodes[at].says_join(now_ms);
-                words.push_back((1 - at, said));
+            for (at, node) in nodes.iter_mut().enumerate() {
+                words.push_back((1 - at, node.says_join(now_ms)));
             }
             let comes = |nodes: &mut [Driven<4>; 2],
                          words: &mut std::collections::VecDeque<(usize, Said)>,
@@ -8883,8 +8882,7 @@ mod tests {
                             words.push((usize::MAX, said));
                         }
                         carry(&mut nodes, &mut words, now_ms);
-                        for at in 0..nodes.len() {
-                            let node = &mut nodes[at];
+                        for (at, node) in nodes.iter_mut().enumerate() {
                             words.extend(node.due(now_ms).map(|said| (at, said)));
                             let says = says_ms.is_some_and(|says_ms| {
                                 ms % says_ms == u64::try_from(at).expect("few") % says_ms
