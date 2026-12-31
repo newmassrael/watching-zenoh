@@ -27268,13 +27268,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(wz_asks_again)]
                         let mut waited = registry::LinkLegs::NONE;
                         #[cfg(wz_asks_again)]
-                        if wz_session_core::session_tables::MAY_TELL_CUT
-                            && !back.is_empty()
-                            && query.is_some_and(|query| {
-                                query.owner.is_some_and(wz_capi_port::GetsOwner::asks_again)
-                            })
-                            && unasked::wanted_room(send.refused.get())
-                        {
+                        if !back.is_empty() && send.stands_for_room() {
                             let left = back.less(&notes.passed());
                             if unasked::leave_unasked(core, get, &left) {
                                 self.unasked.store(true, Ordering::Release);
