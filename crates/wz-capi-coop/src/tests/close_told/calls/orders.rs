@@ -160,7 +160,7 @@ impl Act for InOrder {
                     Stands::BesideAPut(_) => {
                         let other = threads.spawn(|| by_door(&engine, Call::Put, names));
                         let other = other.join();
-                        assert_eq!(other, Told::Taken, "CONTROL: the session stands");
+                        assert_ne!(other, Told::Closed, "CONTROL: the session stands");
                         SessionDrive::close(&*engine);
                         (Some(other), stood_back())
                     }
@@ -200,6 +200,7 @@ impl Act for InOrder {
         };
         sim.turns_to_rest();
         let after = router.seen(|seen| (call.heard(seen), seen.pushes));
+        call.judge_room(over, told, put.unwrap_or(Told::Taken));
         let taken = |told| usize::from(told == Told::Taken);
         let puts = put.map_or(0, taken);
         let expected = if matches!(call, Call::Put | Call::Delete | Call::PublishersPut) {

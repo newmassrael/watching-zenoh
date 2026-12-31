@@ -85,6 +85,8 @@ struct Names {
 enum Told {
     Taken,
     Closed,
+    /// The link had no room for a put, which its door says and its peer does not hear.
+    NoRoom,
 }
 
 /// A call of the session.
@@ -152,6 +154,17 @@ const CALLS: &[Call] = &[
 ];
 
 impl Call {
+    /// Every link has room for this call, which was `told` so, and for a put beside it, told `put`,
+    /// but one of the program's behind everything told again: such a link holds one batch of what
+    /// other threads send, and the frame all of it left in takes no message more.
+    fn judge_room(self, over: Over, told: Told, put: Told) {
+        let filled = matches!(self, Self::RedeclarationOfAll) && over.is_the_programs();
+        assert!(
+            told != Told::NoRoom && (put != Told::NoRoom || filled),
+            "{self:?} told {told:?} over {over:?}, a put {put:?}"
+        );
+    }
+
     fn make<L: CoopLinks + 'static>(self, engine: &Session<L, SetClock>, names: Names) -> Told {
         match self {
             Self::Put => write(engine, PublishOptions::put()),
@@ -339,6 +352,7 @@ fn write_told(sent: FilteredPut) -> Told {
     match sent {
         FilteredPut::Sent(Ok(_)) | FilteredPut::Suppressed => Told::Taken,
         FilteredPut::Sent(Err(FanoutError::SessionClosed)) => Told::Closed,
+        FilteredPut::Sent(Err(FanoutError::NoRoom)) => Told::NoRoom,
         other => panic!("a write beside a close came to {other:?}"),
     }
 }
@@ -399,6 +413,16 @@ enum Over {
     /// Datagrams of the program's transport, stepped so.
     #[cfg(feature = "app-transport")]
     ProgramDatagrams,
+}
+
+impl Over {
+    /// Whether the link is of the program's own transport.
+    fn is_the_programs(self) -> bool {
+        #[cfg(feature = "app-transport")]
+        return matches!(self, Self::Program | Self::ProgramDatagrams);
+        #[cfg(not(feature = "app-transport"))]
+        false
+    }
 }
 
 /// Step `engine` and turn the world, `between` after each, until its link is up.
@@ -524,6 +548,7 @@ fn made_beside_its_close<L: CoopLinks + 'static>(
     });
     sim.turns_to_rest();
     let after = router.seen(|seen| (call.heard(seen), seen.pushes));
+    call.judge_room(over, told.0, told.1);
     let taken = |told| usize::from(told == Told::Taken);
     let pushes = matches!(call, Call::Put | Call::Delete | Call::PublishersPut);
     let both = taken(told.0) + taken(told.1);
@@ -815,6 +840,7 @@ impl Act for BehindAHolder {
             usize::from(told == Told::Taken),
             "{call:?} over {over:?}, told {told:?}"
         );
+        call.judge_room(over, told, Told::Taken);
         let [taken, closed] = &*self.told;
         let count = if told == Told::Taken { taken } else { closed };
         count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
