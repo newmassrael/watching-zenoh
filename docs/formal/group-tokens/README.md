@@ -22,9 +22,9 @@ others of `docs/formal` are.
 | `GroupTokenService.tla` | The promise: a token told alive was declared, and one that stands is told gone only as its whole node comes to be doubted. |
 | `GroupMemberKnowledge.tla` | One member and the row held of it: its lives, the copy of its tokens, the asks and their beat. `Refines` checks it against the promise. Its head says what it takes as given. |
 | `MemberChart.tla`, `MemberChartFlat.tla`, `MemberChartAssumptions.tla` | The chart of a member, `sources/session/proposed/group_member.scxml`, as SCE writes its model; `scripts/formal/regen-transport-models.sh` writes them, never a hand. The code is generated of the same document. |
-| `MemberChart.cfg`, `_without_entry_order`, `_below_queue_cutoff` | The chart keeps SCXML's order and its queue holds what it raises. `ChildrenExitFirst` is not checked: the chart has no final state and each of its transitions leaves a state for one beside it, so none leaves a parent, and the run without `ExitOrder` would hold as this one does. |
-| `GroupMemberAsChart.tla` | Joins the two: at each step of `GroupMemberKnowledge` the chart is given the events of it, and must come to the same row. |
-| `GroupMemberKnowledge_live_named*.cfg` | A member that says the number of its life, alone and among lives of the other classes. |
+| `GroupMemberChart.tla` and its `.cfg`, `_without_entry_order`, `_below_queue_cutoff` | The chart given each event of the engine with each data it may carry. It keeps SCXML's order and its queue holds what it raises. `ChildrenExitFirst` is not checked: the chart has no final state and each of its transitions leaves a state for one beside it, so none leaves a parent, and the run without `ExitOrder` would hold as this one does. |
+| `GroupMemberAsChart.tla` | Joins the two: at each step of `GroupMemberKnowledge` the chart is given the events of it, and must come to the same row and wait for the same time. Two things of the chart are outside it, and only `GroupMemberChart` walks them: a session that hears no tokens, which asks for the rest of what a node declares alone (`partial`, `tokens.heard`), and the end of that rest (`sweep_rest`). |
+| `GroupMemberKnowledge_live_named*.cfg` | A member that says the number of its life, alone and among lives of the other classes; `_lag` one whose JOIN says a count from before its last change. |
 | `GroupMemberKnowledge.cfg`, `_cut`, `_hidden` | What is never to happen, under a loss, a cut, a life that ends, and a token no ask covers. |
 | `GroupMemberKnowledge_live*.cfg` | What is to happen in the end, one bound opened at a time; one without the fairness, which violates. |
 | `GroupMemberKnowledge_alike.cfg`, `_far.cfg`, `_asks_all_lost.cfg` | Violate: the bounds of what is kept (section 3). |
@@ -56,6 +56,7 @@ Of one member (`GroupMemberKnowledge`):
 | `ZeroAsked` | a node met is asked, whatever its number | a token it said before missing for good (`Returns`) |
 | `LateCancels` | a number that follows the one held takes back the doubt of a late JOIN | a token told gone that stands (`NoneCut`) |
 | `OlderKept` | but not the end of the lines of a life before that one | a line of a dead life held as one of the member that is back (`BackAtOnce`) |
+| `FramesProve` | the life a JOIN begins is proved by a frame of it and by no other JOIN, so the numbers held before it are kept till then | a token told gone that stands, behind two JOINs that came late (`NoneCut`) |
 | `BeatEnds` | a member that gives no whole answer is asked no more | asks without end (`Rests`) |
 | `HoleKeepsBeat` | a hole does not set the beat back | more asks than a beat has within its lease (`RestsApart`) |
 | `LeaseRestarts` | the end of its lease does | a member never asked again, its beat used up before the token was declared (`Returns`) |
@@ -95,9 +96,16 @@ Of the chart (`GroupMemberAsChart`): the model above is written by hand and the 
 chart, so a promise of the one says something of the other only as far as they take the same steps. Each
 step is a function of the row and of what is read, and `AsTheChart` compares them at every row reached:
 where it holds, the chart keeps what `GroupMemberKnowledge` keeps at the same constants. Each part of
-that table is taken out of the model alone, and the two must then differ. Between them the runs pass
-every pair of a leaf and an event that can come about but `node.left`, which no member here says.
-`ShownAsked` and the class `named` are not in the chart yet, so its runs have neither.
+that table the asker has a hand in is taken out of the model alone, and the two must then differ; but for
+`LeaseRestarts`, without which the model has no such step to compare. Between them the runs pass every
+pair of a leaf and an event that can come about but two: `node.left`, which no member here says, and
+`node.hole` of a member in doubt, whose every address is silent already.
+
+The chart is not told a number, it is told what the documents beside it make of one. Behind a JOIN that
+came late the next word is a little past the number held, and so near it: it reads as the life held with
+some missing, and only the number held before that JOIN says that it goes on from there. So the model
+gives the chart both readings of such a word, the near one and the far, and it must come to the one row
+by each.
 
 Of the time (`GroupAskBeat`): the four asks of a beat come 0, 1, 3 and 9 eighths of the lease after the
 first. An answer that was swallowed by a cut may have been followed by a word of the member within the

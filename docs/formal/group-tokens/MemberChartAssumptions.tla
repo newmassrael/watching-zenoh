@@ -65,7 +65,7 @@ ASSUME
     /\ CallsComplete \in BOOLEAN
 
 \* The capacity of the external queue, which the internal queue takes too
-\* (docs/adr/0076): 2, declared by sce:capacity; held in the slots s1..s2.
+\* (docs/adr/0076): 3, declared by sce:capacity; held in the slots s1..s3.
 \* The capacity of the delayed sends waiting: 32, the runtime's MAX_SCHEDULED_EVENTS: the document declares no sce:scheduler-capacity; held in the slots s1..s32.
 \* A run chooses each capacity, at most the slots its queue is held in. A
 \* run that reaches every state at a capacity with NoOverflow holding
@@ -77,5 +77,5 @@ CONSTANTS
     \* @type: Int;
     DelayedCapacity
 
-ASSUME QueueCapacity \in 0..2 /\ DelayedCapacity \in 0..32
+ASSUME QueueCapacity \in 0..3 /\ DelayedCapacity \in 0..32
 ====

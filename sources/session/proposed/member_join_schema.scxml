@@ -8,7 +8,7 @@
 
     life   what it says of the life held (../../algorithms/member_join.scxml)
     was    the same, asked with the numbers held before the last JOIN read as unknown, and unknown
-           where none was or a word went on from that JOIN
+           where none are. It is read till a frame goes on from that JOIN (`proved`)
     far    the node stood at more than one address
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

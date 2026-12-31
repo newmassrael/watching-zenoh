@@ -63,7 +63,8 @@
 (*     says its first word, but for what a run gives (Ghosts).             *)
 (*   A node says the number of its life in every JOIN or in none, and no   *)
 (*     two of its lives have the same; it counts a change with the word    *)
-(*     that says it (CountInStep).                                         *)
+(*     that says it, never ahead of it (CountInStep), and a JOIN may say   *)
+(*     the count of one change too few, which the next does not (Lags).    *)
 (*   Of a node that says none, the first number of a new life does not     *)
 (*     follow the last one heard (Alike), and a life that stands is not    *)
 (*     read as another (Fars).                                             *)
@@ -95,6 +96,7 @@ CONSTANTS
     Cuts,           \* the times the link is cut (bounds it)
     Deaths,         \* the lives that end (bounds it)
     Lates,          \* the JOINs that come behind what was said after them (bounds it)
+    Lags,           \* the JOINs that say the count from before the last change (bounds it)
     Fars,           \* the times a life that stands is read as another (bounds it)
     Ghosts,         \* the words of the life before that come behind this one's (bounds it)
     Alike,          \* a new life's first number follows the last one heard
@@ -112,6 +114,7 @@ CONSTANTS
     ZeroAsked,      \* a node met is asked, whatever number its JOIN says
     LateCancels,    \* a number that follows the one held takes back the end of the lines it doubted
     OlderKept,      \* and not of those a JOIN before that one doubted
+    FramesProve,    \* the life a JOIN begins is proved by a frame of it, by no other JOIN
     ShownAsked,     \* a member that says a token, and none in an answer to an ask yet, is asked
     EachBeat,       \* at each such token, not at the first of its life alone
     TokensKeepBeat, \* and it does not set a beat back
@@ -163,7 +166,9 @@ NoAnswer == [part |-> "none", id |-> 0, left |-> {}]
 NoRow == [at |-> "none", state |-> "right", id |-> 0, lines |-> {}, sure |-> {}, told |-> {},
           former |-> {},      \* the lines of a life that may be over
           older |-> {},       \* those of them that were when the life held was doubted last
-          proved |-> FALSE,   \* something followed the JOIN the life held is of
+          proved |-> FALSE,   \* a frame went on from the JOIN the life held is of, or it says its
+                              \* number
+          short |-> FALSE,    \* the number held is one the member had passed: the next misses some
           answers |-> FALSE,  \* the mark: this life said a token in an answer, or that it is whole
           last |-> FALSE,     \* that answer ended, and may not be whole
           late |-> FALSE,     \* the member is in the life held before that JOIN
@@ -198,7 +203,7 @@ Init == /\ alive = TRUE
         /\ cut = FALSE
         /\ rash = FALSE
         /\ spent = [losses |-> 0, early |-> 0, others |-> 0, cuts |-> 0, deaths |-> 0, lates |-> 0,
-                    fars |-> 0, ghosts |-> 0]
+                    fars |-> 0, ghosts |-> 0, lags |-> 0]
 
 Spend(what) == spent' = [spent EXCEPT ![what] = @ + 1]
 
@@ -218,23 +223,24 @@ Back(r) == [r EXCEPT !.at = "in",
                                ELSE IF @ = "no way" /\ r.answers THEN "to ask" ELSE @]
 
 \* A life the asker cannot tell is the one it knows. Read as fresh by its number alone, it would
-\* not be asked (ZeroAsked). The life held stays the one before a JOIN that nothing followed.
+\* not be asked (ZeroAsked). The life held stays the one before a JOIN that no frame followed.
 Unknown(r, asked) == [r EXCEPT !.at = "in", !.state = IF asked THEN "to ask" ELSE "right",
                                !.sure = {}, !.former = r.lines,
                                !.older = IF r.proved THEN r.former ELSE @, !.proved = FALSE,
-                               !.answers = FALSE,
+                               !.answers = FALSE, !.short = FALSE,
                                !.last = FALSE, !.late = FALSE, !.wants = 0, !.once = FALSE,
                                !.used = IF LifeBeats THEN 0 ELSE @,
                                !.since = IF LifeBeats THEN 0 ELSE @]
 
-\* A number that follows the one held, with some missing before it or none.
-Follows(r, missing) ==
+\* The number of a frame, or of a JOIN, that follows the one held, with some missing before it or
+\* none. A JOIN may be one more that came late, so it proves nothing of the life it goes on.
+Follows(r, missing, frame) ==
     LET known == IF r.late THEN [r EXCEPT !.proved = TRUE, !.late = FALSE, !.older = {},
                                           !.former = IF ~LateCancels THEN @
                                                      ELSE IF OlderKept THEN r.older ELSE {}]
-                 ELSE [r EXCEPT !.proved = TRUE]
+                 ELSE [r EXCEPT !.proved = @ \/ frame \/ ~FramesProve, !.short = FALSE]
         stands == IF known.at = "doubt" THEN Back(known) ELSE known
-    IN IF missing THEN Hole(stands) ELSE stands
+    IN IF missing \/ r.short THEN Hole(stands) ELSE stands
 
 Says(r, i) == [r EXCEPT !.lines = @ \cup {i}, !.sure = @ \cup {i}, !.told = @ \cup {i},
                         !.former = @ \ {i}, !.older = @ \ {i},
@@ -287,7 +293,8 @@ Other(r) ==
     LET unsure == (r.recent \cap r.told) \ Hidden
         stays == IF OtherEnds THEN unsure ELSE r.lines
     IN [r EXCEPT !.at = "in", !.state = "to ask", !.lines = stays, !.told = @ \cap stays,
-                 !.sure = {}, !.former = {}, !.older = {}, !.proved = FALSE, !.answers = TRUE,
+                 !.sure = {}, !.former = {}, !.older = {}, !.proved = TRUE, !.short = FALSE,
+                 !.answers = TRUE,
                  !.last = FALSE, !.late = FALSE, !.wants = 0, !.once = FALSE,
                  !.recent = {}, !.kept = unsure, !.before = TRUE, !.adrift = FALSE, !.used = 0,
                  !.since = 0]
@@ -458,7 +465,7 @@ ReadPlain ==
        ELSE IF row.at = "doubt" /\ ~FrameReturns
        THEN same' = TRUE /\ UNCHANGED <<row, other, behind, heard, cut, rash>>
        ELSE /\ other' = (other /\ row.at # "doubt")
-            /\ Takes(Made(Follows(row, Missing(Front.hole))))
+            /\ Takes(Made(Follows(row, Missing(Front.hole), TRUE)))
             /\ same' = TRUE
             /\ heard' = HeardNow
             /\ UNCHANGED behind
@@ -474,9 +481,10 @@ Asked == IF ZeroAsked THEN {TRUE} ELSE BOOLEAN
 \* What a JOIN that says no number of its life makes of a row that has none either.
 JoinPlain ==
     /\ class # "named" /\ ~row.named
+    /\ behind' = FALSE
     /\ UNCHANGED raised
     /\ \/ /\ same \/ (Alike /\ row.at # "none")
-          /\ Takes(Follows(row, Missing(gap /\ chan = <<>>)))
+          /\ Takes(Follows(row, Missing(gap /\ chan = <<>>), FALSE))
           /\ other' = (other /\ row.at # "doubt")
           /\ UNCHANGED spent
        \/ /\ ~same /\ (~Alike \/ row.at = "none")
@@ -488,30 +496,38 @@ JoinPlain ==
           /\ UNCHANGED other
 
 \* What one that says it makes of a row that has one. The count is that of the changes said before
-\* the JOIN, and one past the count held is a hole, whatever else was lost.
+\* the JOIN, and one past the count held is a hole, whatever else was lost. One that says too few is
+\* a hole at the next.
 JoinCounted ==
     /\ class = "named" /\ row.named
-    /\ UNCHANGED spent
     /\ IF same
-       THEN LET stands == IF row.at = "doubt" THEN Back(row) ELSE row
-                changed == behind \/ (missed /\ chan = <<>>) \/ raised = "raised"
+       THEN \E lags \in BOOLEAN :
+            LET stands == IF row.at = "doubt" THEN Back(row) ELSE row
+                owed == behind \/ (missed /\ chan = <<>>)
+                changed == (owed \/ raised = "raised") /\ ~lags
                 lost == (gap /\ chan = <<>>) \/ row.adrift
                 hole == (CountAsked /\ changed) \/ Missing(FALSE)
                            \/ (lost /\ stands.state = "waiting")
-            IN /\ Takes([(IF hole THEN Hole(stands) ELSE stands) EXCEPT
+            IN /\ lags => owed /\ spent.lags < Lags
+               /\ IF lags THEN Spend("lags") ELSE UNCHANGED spent
+               /\ behind' = lags
+               /\ Takes([(IF hole THEN Hole(stands) ELSE stands) EXCEPT
                             !.adrift = FALSE, !.recent = {}])
-               /\ raised' = IF raised = "raised" THEN "said" ELSE raised
+               /\ raised' = IF raised = "raised" /\ ~lags THEN "said" ELSE raised
                /\ other' = (other /\ row.at # "doubt")
        ELSE /\ Takes(Other(row))
-            /\ UNCHANGED <<raised, other>>
+            /\ behind' = FALSE
+            /\ UNCHANGED <<raised, other, spent>>
 
 \* A node says the number of its life in every JOIN of it or in none, so where only the row or only
 \* the JOIN has one it is another life; which lines are its is not known.
 JoinOther ==
     /\ (class = "named") # row.named
-    /\ Takes([Unknown(row, TRUE) EXCEPT !.named = (class = "named"), !.answers = (class = "named"),
-                                        !.recent = {}, !.kept = {}, !.before = FALSE,
-                                        !.adrift = FALSE])
+    /\ behind' = FALSE
+    /\ Takes([Unknown([row EXCEPT !.proved = @ \/ class = "named"], TRUE) EXCEPT
+                 !.named = (class = "named"), !.answers = (class = "named"),
+                 !.proved = (class = "named"), !.recent = {}, !.kept = {}, !.before = FALSE,
+                 !.adrift = FALSE])
     /\ UNCHANGED <<raised, other, spent>>
 
 \* A JOIN may come between any two datagrams. One behind the last says what is missing at the end.
@@ -520,16 +536,21 @@ ReadJoin ==
     /\ gap' = (gap /\ chan # <<>>)
     /\ missed' = (missed /\ chan # <<>>)
     /\ same' = TRUE
-    /\ behind' = FALSE
     /\ JoinPlain \/ JoinCounted \/ JoinOther
     /\ UNCHANGED <<alive, class, fresh, up, ever, answer, link, chan, asks, unheard, heard>>
 
 \* A JOIN the member said before much else comes behind it, and is read as another life's where it
-\* says no number of its own.
+\* says no number of its own. A second may have been said between the first and what came ahead of
+\* both: by the number of the first it goes on.
 LateJoin ==
     /\ alive /\ same /\ ~row.named /\ row.at = "in" /\ spent.lates < Lates
     /\ Spend("lates")
-    /\ Takes([Unknown(row, TRUE) EXCEPT !.late = row.proved \/ row.late])
+    /\ \/ LET late == row.proved \/ row.late
+          IN Takes([Unknown(row, TRUE) EXCEPT !.late = late, !.short = ~late])
+       \/ /\ row.late
+          /\ LET held == IF FramesProve THEN row
+                         ELSE [row EXCEPT !.proved = TRUE, !.late = FALSE, !.short = TRUE]
+             IN Takes(held) \/ Takes(Hole(held))
     /\ UNCHANGED <<Life, answer, Path, asks, same, behind, heard>>
 
 \* What the life before said comes behind the first JOIN of this one: a JOIN, or the end of a token.
