@@ -7,6 +7,8 @@ use core::ptr;
 
 use super::*;
 
+extern crate std;
+
 /// A table's first shape.
 #[repr(C)]
 struct Early {
@@ -45,7 +47,7 @@ unsafe impl Table for Early {
         None
     }
 
-    fn missing(&self) -> Option<&'static str> {
+    unsafe fn missing(&self) -> Option<&'static str> {
         self.call.is_none().then_some("call")
     }
 }
@@ -64,7 +66,7 @@ unsafe impl Table for Late {
         None
     }
 
-    fn missing(&self) -> Option<&'static str> {
+    unsafe fn missing(&self) -> Option<&'static str> {
         self.call.is_none().then_some("call")
     }
 }
@@ -263,6 +265,24 @@ fn the_generated_rule_is_the_one_the_crate_states() {
                 "alignment {host} {library}"
             );
         }
+    }
+}
+
+/// Turned red by bytes that are no UTF-8 read as a text, or by a stated one read as none.
+#[test]
+fn a_text_is_read_only_as_utf8() {
+    let said = std::string::String::from("\u{ac12}");
+    // SAFETY: what each names outlives the reading.
+    unsafe {
+        assert_eq!(Text::lend(&said).as_str(), Some("\u{ac12}"));
+        assert_eq!(Text::lend("").as_str(), Some(""));
+        assert_eq!(Text::NONE.as_str(), None);
+        let cut = Text {
+            ptr: said.as_ptr(),
+            len: 2,
+        };
+        assert_eq!(cut.bytes(), Some(&said.as_bytes()[..2]));
+        assert_eq!(cut.as_str(), None);
     }
 }
 

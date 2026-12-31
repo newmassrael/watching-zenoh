@@ -71,9 +71,10 @@ pub struct Text {
     pub len: usize,
 }
 
-// SAFETY: a `Text` is an address and a count, and sharing them shares no more than two numbers.
-// Reading what the address names is `unsafe` on its own (`Text::bytes`). A library's table is a
-// `static`, which asks for `Sync` of the texts in it.
+// SAFETY: a `Text` is an address and a count, and a thread that has them has no more than two
+// numbers. Reading what the address names is `unsafe` on its own (`Text::bytes`).
+unsafe impl Send for Text {}
+// SAFETY: as `Send`'s. A library's table is a `static`, which asks for it.
 unsafe impl Sync for Text {}
 
 impl Text {
@@ -85,15 +86,30 @@ impl Text {
 
     /// `text`, as a library's table states it.
     pub const fn from_static(text: &'static str) -> Self {
+        Self::lend(text)
+    }
+
+    /// `text`, lent to the other side for one call.
+    pub const fn lend(text: &str) -> Self {
         Self {
             ptr: text.as_ptr(),
             len: text.len(),
         }
     }
 
+    /// The text, or `None` for one that is not stated or is no UTF-8.
+    ///
+    /// # Safety
+    /// As [`Self::bytes`]'s.
+    pub unsafe fn as_str<'a>(self) -> Option<&'a str> {
+        // SAFETY: the caller's contract.
+        let bytes = unsafe { self.bytes() }?;
+        core::str::from_utf8(bytes).ok()
+    }
+
     /// The bytes, or `None` for a text that is not stated.
     ///
-    /// They are what the other side says they are: a reader asks whether they are UTF-8.
+    /// They are what the other side says they are, and need not be UTF-8.
     ///
     /// # Safety
     /// A `ptr` that is not null names `len` bytes that are neither freed nor written for `'a`.
@@ -202,9 +218,13 @@ pub unsafe trait Table {
     /// The call that ends an instance, once for each that began. No call of it runs or follows.
     fn end(&self) -> Option<unsafe extern "C" fn(instance: Instance)>;
 
-    /// The name of a field this host cannot do without and the library leaves none, if there is one.
-    /// Where it answers `None`, [`Self::begin`] and [`Self::end`] answer a call.
-    fn missing(&self) -> Option<&'static str>;
+    /// The name of the first field that keeps a host from using the table, if there is one: one it
+    /// cannot do without that is none, or a text that is no UTF-8. Where it answers `None`,
+    /// [`Self::begin`] and [`Self::end`] answer a call.
+    ///
+    /// # Safety
+    /// The table's texts are a loaded library's, as [`Entry::read`] copied them, or `static`.
+    unsafe fn missing(&self) -> Option<&'static str>;
 }
 
 /// What a library's entry symbol answers. The places of its five fields hold for every major.
