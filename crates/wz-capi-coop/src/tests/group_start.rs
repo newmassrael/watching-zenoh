@@ -1255,7 +1255,8 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
 }
 
 /// Members that open their transports anew at their addresses again and again are answered by JOINs that
-/// come to stand one interval apart, not by one each, where nothing is said to them meanwhile. Beside a
+/// come to stand one interval apart, not by one each, where nothing is said to them meanwhile but what
+/// the session asks of them itself, which takes one ahead. Beside a
 /// program that puts all the while each put takes one ahead, and where each asks the group right behind
 /// its JOIN each ask is answered at once behind one, and whole: the three ask under one id for different
 /// keys. Nor are there more than were met by then. A
@@ -1329,6 +1330,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
 
             // When each JOIN left, by the turns the test took.
             let mut left_ms = Vec::new();
+            let begins = network.datagrams.lock().unwrap().len();
             let mut read = Vec::new();
             for now_ms in (0..lasts_ms).step_by(TURN_MS as usize) {
                 read = STOCKS.map(|_| Stock::opens(&network, reseeds)).into();
@@ -1356,20 +1358,36 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 let apart: Vec<u64> = left_ms.windows(2).map(|two| two[1] - two[0]).collect();
                 // The interval doubles from the shortest to the widest.
                 let widens = (JOIN_APART_MS / JOIN_AGAIN_MS).ilog2() as usize + 2;
-                assert!(
-                    apart
-                        .iter()
-                        .skip(widens)
-                        .all(|apart| *apart >= JOIN_APART_MS),
-                    "JOINs at {left_ms:?}"
-                );
+                // What the session said right behind each JOIN: its own asks of those it met.
+                let mut behind: Vec<Vec<NetworkMessage>> = Vec::new();
+                for (from, datagram) in &network.datagrams.lock().unwrap()[begins..] {
+                    if *from == 1 {
+                        walk_datagram(datagram, |said| match (said, behind.last_mut()) {
+                            (None, _) => behind.push(Vec::new()),
+                            (Some(said), Some(behind)) => behind.push(said),
+                            (Some(_), None) => {}
+                        });
+                    }
+                }
+                assert_eq!(behind.len(), left_ms.len(), "CONTROL: each JOIN");
+                for (nth, apart) in apart.iter().enumerate().skip(widens) {
+                    let asks = behind[nth + 1].first();
+                    assert!(
+                        *apart >= JOIN_APART_MS
+                            || matches!(asks, Some(NetworkMessage::Interest(_))),
+                        "JOINs at {left_ms:?}, {apart} ms ahead of {asks:?}"
+                    );
+                }
             } else {
-                // One for each put, and no more in one turn than there were asks in it.
+                // One for each put, and no more in one turn than there were asks in it. In the first
+                // each node never met before has its own.
                 let most = if asks { STOCKS.len() } else { 1 };
+                let past = left_ms.partition_point(|at_ms| *at_ms == 0);
                 assert!(
-                    left_ms
-                        .windows(most + 1)
-                        .all(|joins| joins[0] < joins[most]),
+                    past <= STOCKS.len()
+                        && left_ms[past..]
+                            .windows(most + 1)
+                            .all(|joins| joins[0] < joins[most]),
                     "JOINs at {left_ms:?}"
                 );
             }
