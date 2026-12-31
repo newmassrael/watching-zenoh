@@ -7621,7 +7621,7 @@ impl wz_capi_port::EngineCallbacks for HoldCallbacks {
 /// places, its last, among them: a part may hold a copy of the clock, which reads the program's
 /// time only while a hold of it stands. The config's hold is the only one the test leaves, so the
 /// program's drop runs as the session's watch goes. Turned red by a drop of the state that lets
-/// the watch go with the config, in the engine's half, its first part, by an open that leaves the
+/// the watch go with the config, in the engine's half, dropped first, by an open that leaves the
 /// hold in the config beside the watch, or by a watch kept past the parts
 /// (`open::let_go_state`).
 #[cfg(all(feature = "connectivity", feature = "time-base"))]
