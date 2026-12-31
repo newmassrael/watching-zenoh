@@ -20,7 +20,7 @@
 use crate::encoding::Split;
 use crate::encoding_parts::{parts_of, zext_encoding_parts_t};
 use crate::locality::z_locality_t;
-use crate::publication::{zext_retry_t, QosBytes, QOS_KNOWN};
+use crate::publication::{zext_qos_stated_t, zext_retry_t, QosBytes, QOS_KNOWN};
 use crate::pubsub::{publisher_on, z_loaned_publisher_t, LiveSettings, QosLevels};
 use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_OK};
 use crate::sized::{Out, SizedOut};
@@ -29,16 +29,16 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::reliability::Reliability;
 
 /// The `allowed_destination` member is stated.
-pub const ZEXT_QOS_DESTINATION: u32 = 1 << 4;
+pub const ZEXT_QOS_DESTINATION: zext_qos_stated_t = 1 << 4;
 
 /// The `is_timestamped` member is stated.
-pub const ZEXT_QOS_TIMESTAMP: u32 = 1 << 5;
+pub const ZEXT_QOS_TIMESTAMP: zext_qos_stated_t = 1 << 5;
 
 /// The `retry` member is stated, in a build with the `publish-retry` capability.
-pub const ZEXT_QOS_RETRY: u32 = 1 << 6;
+pub const ZEXT_QOS_RETRY: zext_qos_stated_t = 1 << 6;
 
 /// The `is_matching` member is stated.
-pub const ZEXT_QOS_MATCHING: u32 = 1 << 7;
+pub const ZEXT_QOS_MATCHING: zext_qos_stated_t = 1 << 7;
 
 /// Every bit of `stated` this library has a member for.
 const SETTINGS_KNOWN: u32 = QOS_KNOWN
@@ -65,7 +65,7 @@ pub struct zext_publisher_settings_t {
     pub struct_size: usize,
     /// The `ZEXT_QOS_*` bits of the members below that are stated: all of them as read, those to
     /// change as handed to the change.
-    pub stated: u32,
+    pub stated: zext_qos_stated_t,
     /// A `z_congestion_control_t` value.
     pub congestion_control: u8,
     /// A `z_priority_t` value.
