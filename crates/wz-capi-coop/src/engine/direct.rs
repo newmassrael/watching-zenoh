@@ -13016,19 +13016,38 @@ pub(super) fn took_nothing(read: Result<Took, StepRefused>) -> Result<Took, Sess
     }
 }
 
+/// What a read of the program's keeps from one of its passes to the next
+/// (`Session::read_what_is_there`).
+struct ReadPasses {
+    /// Until when they go on, on the session's clock in microseconds: 0 where nothing says so yet.
+    until_us: u64,
+    /// How many units more a read that has no time may take past that.
+    may_hold: u32,
+    /// What they came to.
+    took: Took,
+}
+
 /// The rows a pass turns, in the order it comes to them (`Session::pump`): one walk of the two, so
 /// the pump keeps the place of one under the callbacks of its turns.
 #[cfg(any(feature = "listen", feature = "group"))]
 enum PassRows<'e, W> {
     /// Those of the last wait's entries whose links the marks name (`Session::next_named`).
     Marked(core::slice::Iter<'e, LinkWait>, u32),
-    /// Those of the table: `left` more at most, and then, once, its first `again`, which the walk
-    /// began past.
-    Walked {
-        walked: W,
-        left: usize,
-        again: usize,
-    },
+    /// Those of the table.
+    Walked(
+        W,
+        /// Those the walk began past, which it comes to last (`Session::pass_past`).
+        #[cfg(not(feature = "threads"))]
+        BegunPast,
+    ),
+}
+
+/// The rows of the table a walk began past, as it turns them (`PassRows::Walked`): `left` more at
+/// most, and then, once, the table's first `again`.
+#[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+struct BegunPast {
+    left: usize,
+    again: usize,
 }
 
 /// What a read's walk of the rows carries from row to row, and what their turns came to
@@ -14906,59 +14925,76 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: &mut StepRead,
         by: Option<NonZeroUsize>,
     ) -> Result<Took, StepRefused> {
-        // Until when the passes go on, 0 where nothing says so yet. What is kept from pass to pass
-        // lies under every callback of the read, so it is kept in few words.
-        let mut until_us = 0;
+        // What is kept from pass to pass lies under every callback of the read.
+        let mut passes = ReadPasses {
+            until_us: 0,
+            may_hold: 0,
+            took: Took::NONE,
+        };
         #[cfg(any(feature = "listen", feature = "group"))]
         if most_us != 0 {
             at.now_us = self.read_begins();
-            until_us = self.read_until(at.now_us, most_us).unwrap_or(0);
+            passes.until_us = self.read_until(at.now_us, most_us).unwrap_or(0);
         }
-        let mut may_hold = 0;
-        // How long the next pass waits: 0 for each one more of a read that has no time.
         let mut wait_us = most_us;
-        let mut took = Took::NONE;
         loop {
             let last = match self.read_direct(wait_us, at, by) {
                 Ok(last) => last,
                 // Behind a pass that took input: another thread's read took the seat, and reads on.
-                Err(StepRefused::ReadUnderWay) if took.units != 0 => break,
+                Err(StepRefused::ReadUnderWay) if passes.took.units != 0 => break,
                 Err(refused) => return Err(refused),
             };
-            took.and(last);
-            #[cfg(not(feature = "threads"))]
-            if self.deliveries.reads_one() {
-                break;
-            }
-            if last.units == 0 || !last.left || !self.left_input() {
-                break;
-            }
-            // The time of a read of the dial role's face alone runs from its first pass's own reading, and
-            // is asked only where that pass left input.
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            if until_us == 0 && most_us != 0 {
-                until_us = self.read_until(at.began_us, most_us).unwrap_or(0);
-            }
-            let now_us = self.read_begins();
-            if until_us == 0 {
-                (until_us, may_hold) = (now_us.saturating_add(HELD_FOR_US), HELD_AT_LEAST);
-                wait_us = 0;
-            }
-            let left_us = until_us.saturating_sub(now_us);
-            may_hold = may_hold.saturating_sub(last.units);
-            if left_us == 0 && may_hold == 0 {
-                break;
-            }
-            if wait_us != 0 {
-                wait_us = left_us;
-            }
-            *at = StepRead::default();
-            #[cfg(any(feature = "listen", feature = "group"))]
-            {
-                at.now_us = now_us;
+            match self.pass_behind(&mut passes, last, wait_us, at) {
+                Some(next_us) => wait_us = next_us,
+                None => break,
             }
         }
-        Ok(took)
+        Ok(passes.took)
+    }
+
+    /// How long the read whose passes so far are `passes` waits in the one behind the pass that came to
+    /// `last` and waited at most `wait_us` (`Self::read_what_is_there`): 0 in a read that has no time.
+    /// `None` where that pass was its last. `at` is left as the next pass begins.
+    // Out of line: what the next pass is judged by lies under none of the callbacks of either.
+    #[inline(never)]
+    fn pass_behind(
+        &self,
+        passes: &mut ReadPasses,
+        last: Took,
+        wait_us: u64,
+        at: &mut StepRead,
+    ) -> Option<u64> {
+        passes.took.and(last);
+        #[cfg(not(feature = "threads"))]
+        if self.deliveries.reads_one() {
+            return None;
+        }
+        if last.units == 0 || !last.left || !self.left_input() {
+            return None;
+        }
+        // The time of a read of the dial role's face alone runs from its first pass's own reading, and
+        // is asked only where that pass left input.
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        if passes.until_us == 0 && wait_us != 0 {
+            passes.until_us = self.read_until(at.began_us, wait_us).unwrap_or(0);
+        }
+        let now_us = self.read_begins();
+        let timed = passes.until_us != 0 && wait_us != 0;
+        if passes.until_us == 0 {
+            passes.until_us = now_us.saturating_add(HELD_FOR_US);
+            passes.may_hold = HELD_AT_LEAST;
+        }
+        let left_us = passes.until_us.saturating_sub(now_us);
+        passes.may_hold = passes.may_hold.saturating_sub(last.units);
+        if left_us == 0 && passes.may_hold == 0 {
+            return None;
+        }
+        *at = StepRead::default();
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            at.now_us = now_us;
+        }
+        Some(if timed { left_us } else { 0 })
     }
 
     /// When a read of the program's that began at `began_us` and waits at most `most_us` is over: no
@@ -17012,44 +17048,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let past = self.pass_past();
             let mut rows = match named {
                 Some((bits, _)) if past == 0 => PassRows::Marked(own.room.iter(), bits),
+                #[cfg(feature = "threads")]
+                _ => PassRows::Walked(self.direct.walked()),
+                #[cfg(not(feature = "threads"))]
                 _ => {
                     let mut walked = self.direct.walked();
                     if let Some(before) = past.checked_sub(1) {
                         cold_path();
                         let _ = walked.nth(before);
                     }
-                    PassRows::Walked {
-                        walked,
+                    let begun_past = BegunPast {
                         left: usize::MAX,
                         again: past,
-                    }
+                    };
+                    PassRows::Walked(walked, begun_past)
                 }
             };
             while let Some(face) = match &mut rows {
                 PassRows::Marked(entries, bits) => self.next_named(entries, *bits),
-                PassRows::Walked {
-                    walked,
-                    left,
-                    again,
-                } => match walked.next().filter(|_| *left != 0) {
-                    None if *again != 0 => {
-                        cold_path();
-                        *walked = self.direct.walked();
-                        *left = core::mem::take(again) - 1;
-                        walked.next()
+                #[cfg(feature = "threads")]
+                PassRows::Walked(walked) => walked.next(),
+                #[cfg(not(feature = "threads"))]
+                PassRows::Walked(walked, BegunPast { left, again }) => {
+                    match walked.next().filter(|_| *left != 0) {
+                        None if *again != 0 => {
+                            cold_path();
+                            *walked = self.direct.walked();
+                            *left = core::mem::take(again) - 1;
+                            walked.next()
+                        }
+                        face => {
+                            *left = left.saturating_sub(1);
+                            face
+                        }
                     }
-                    face => {
-                        *left = left.saturating_sub(1);
-                        face
-                    }
-                },
+                }
             } {
                 #[cfg(test)]
                 self.takes.face_passes.fetch_add(1, Ordering::Relaxed);
                 // A row that holds no face, a group's in a build without groups, and a face at rest
                 // (`ReadHalf::marks`) are passed over: the session's own bookkeeping is its own
                 // entry's (`Self::end_pass`), not a face's look.
-                if matches!(rows, PassRows::Walked { .. }) {
+                if !matches!(rows, PassRows::Marked(..)) {
                     let marks = &face.words.read.marks;
                     if match marks.kind() {
                         RowKind::Free => true,
