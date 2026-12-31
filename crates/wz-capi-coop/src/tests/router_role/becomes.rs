@@ -287,6 +287,65 @@ fn a_publisher_gated_as_a_peer_is_gated_as_the_node_it_becomes() {
     });
 }
 
+/// What a peer declared behind a query that waits for the room of its link is the node's, as the first
+/// client has the hub become one: what that client puts reaches the peer. The CONTROL is that the query
+/// waits as the client comes. Turned red by a router made while the session keeps the declaration
+/// (`Session::become_node`), which would hand it to itself and never to the router.
+#[cfg(all(feature = "queryable", wz_owes_answers))]
+#[test]
+fn what_a_peer_declared_behind_a_query_that_waits_is_the_nodes() {
+    use super::super::queryable::{declare, reply_own};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    /// The key of every query.
+    const ASKED: &str = "demo/become/asked";
+    /// More queries than any batch of the build holds.
+    const MOST: u32 = 8192;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, at) = becoming_hub(&sim);
+        let a = sim.tcp_stand_in_dialling_with(host(3), at, 0xb2, WhatAmI::Peer, CatchAll::Held);
+        sim.turns_until("the hub to hold A", || {
+            hub.faces_up() == 1 && a.established()
+        });
+        let handed = Arc::new(AtomicU32::new(0));
+        let count = handed.clone();
+        declare(hub.holder(), ASKED, move |engine, query, row| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = reply_own(engine, query, row, b"one");
+        });
+        sim.turns_to_rest();
+        let from = sim.dialled_from(host(3), at).expect("A dialled the hub");
+        sim.withhold_room(from);
+        let mut asked = 0;
+        while handed.load(Ordering::SeqCst) == asked {
+            assert!(asked < MOST, "a link of no room has a query wait");
+            asked += 1;
+            a.send(Command::Query(asked, ASKED));
+            for _ in 0..64 {
+                sim.turn();
+            }
+        }
+        a.send(Command::DeclareSubscriber(1, KEY));
+        for _ in 0..64 {
+            sim.turn();
+        }
+        let c = client_beside(&sim, at);
+        sim.turns_with_time(1, "the hub to become a node", || hub.router_made());
+        assert_eq!(
+            handed.load(Ordering::SeqCst) + 1,
+            asked,
+            "CONTROL: seed {seed:#x}: the query waits"
+        );
+        sim.give_room(from);
+        sim.turns_until("C's session to open", || c.established());
+        sim.turns_to_rest();
+        assert_eq!(handed.load(Ordering::SeqCst), asked, "each is handed");
+        c.push(KEY, b"of a client");
+        sim.turns_to_rest();
+        assert_eq!(times(&a, b"of a client"), 1, "seed {seed:#x}");
+    });
+}
+
 /// The link that has the hub become a node is not read while another read steps a face still: what C
 /// puts by then is the router's to send on, and the hub hears it once it is a node, a while after
 /// that read is over. The CONTROL is a hub that is no node by then, C up on it. Turned red by a link

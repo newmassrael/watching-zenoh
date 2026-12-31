@@ -226,7 +226,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         peer.paced.told_us.set(told_us);
         self.write_due(peer);
         // What the last sender let the frames kept wait is none of a frame's no sender asked for.
-        #[cfg(wz_group_links)]
+        #[cfg(wz_sends_wait)]
         if !peer.paced.keeps_any() {
             peer.let_wait(0);
         }
@@ -328,18 +328,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// write that ends the link's writer is answered to its next send instead.
     fn write_kept(&self, peer: &DatagramPeer, frame: KeptFrame) -> bool {
         let (start, len) = (frame.start as usize, frame.len as usize);
-        let written = self
-            .tx
-            .hold()
-            .region()
-            .read(frame.slot, start, len, |bytes| {
-                self.send_datagram(peer, bytes)
-            });
-        if self.keeps_refused(peer, written) {
+        let written = self.sent_with_room(peer, || {
+            self.tx
+                .hold()
+                .region()
+                .read(frame.slot, start, len, |bytes| {
+                    self.send_datagram(peer, bytes)
+                })
+                .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize))
+        });
+        if self.keeps_refused(peer, Some(written)) {
             return false;
         }
         self.let_go_kept(peer, frame);
-        if written == Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone)) {
+        if written == LinkSendOutcome::Dropped(LinkDropCause::WriterGone) {
             peer.paced.gone.set(true);
         }
         true
@@ -465,12 +467,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let budget_us = most_us(wait);
         let mut waited_us = 0u64;
         let room = loop {
-            // A kept frame of a group's link that holds none for its socket waits in its write, of
-            // the wait asked here.
-            #[cfg(wz_group_links)]
+            // A kept frame of a link that holds none for its socket waits in its write, of the wait
+            // asked here.
+            #[cfg(wz_sends_wait)]
             let let_us = peer.let_wait(budget_us.saturating_sub(waited_us));
             self.write_due(peer);
-            #[cfg(wz_group_links)]
+            #[cfg(wz_sends_wait)]
             {
                 let in_writes_us = let_us.saturating_sub(peer.may_wait_us());
                 waited_us = waited_us.saturating_add(u64::from(in_writes_us));

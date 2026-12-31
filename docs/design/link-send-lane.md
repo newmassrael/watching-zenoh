@@ -65,3 +65,49 @@ Step 1 by its proof, each line a test of `send_place::tests` unless it says othe
 | two channels' ends told to a link that keeps the first | one behind the other | `the_ends_of_two_chains_cut_short_wait_for_each_other` |
 | a JOIN and a KeepAlive while a datagram is kept | each states the number before the datagram's | `a_refused_datagram_is_kept_and_leaves_first`, `a_lanes_last_number_told_ahead_of_a_kept_datagram_is_the_one_before_it` |
 | a stream that took no byte for the whole wait | the next frame carries the number | `session_actions::bundle_tests::room_ask` |
+
+## 5. Step 2, its first part: the lane's memory
+
+`crates/wz-session-core/src/send_lane.rs` (`storage-profile`) is the lane as it stands on its own. No link
+lays in it yet; the bodies of the table in section 3 go in the commit that turns the links to it.
+
+### 5.1 The shape
+
+- A **store** is one run of bytes taken as the session opens and cut into chunks. A lane is a list of
+  them. A **record** lies whole in one chunk: a word, the head its layer and its writer keep, and its
+  bytes, with the room for its frame's head in front of them. A message longer than a chunk is several
+  records.
+- **Laying** goes under the session's one hold, so the messages of two threads lie in one order in every
+  lane. The hold gives the record its place; its bytes are written outside it, and its word last.
+- **Writing** is one thread's turn. The word that gives it counts who asks: the first has it, the others
+  leave their count and go. A turn is given back by one exchange of the count last looked at, which fails
+  where another asked since. It is the combining of a lock whose holder does the work of those that find
+  it taken (Hendler, Incze, Shavit and Tzafrir, SPAA 2010), with the records themselves as the list.
+- A chunk the writer passed goes on a stack by one exchange, and who lays takes the whole stack by one
+  (Treiber, 1986). Nothing is taken off it one at a time, so a chunk that comes back between a read and
+  its exchange changes nothing.
+- A lane written out goes back to the front of its chunk. It moves both ends at once, so who does it has
+  the hold and the turn together; a put that finds its lane empty takes the turn anyway.
+- Each lane has a floor of chunks of its own, and borrows of the rest by the Dynamic Threshold of Choudhury
+  and Hahne (`crates/wz-session-core/src/lent_share.rs`), the one body the receivers' account shares.
+
+A put that finds its lane empty makes four exchanges: the hold's two, the turn taken and given back.
+
+### 5.2 What holds, and what shows it
+
+Each a test of `send_lane::tests`. `schedules` runs two threads under the model checker, in every
+schedule and with every store a load may read; `interpreted` is read by the interpreter of the `miri`
+lane, which sees the bytes.
+
+| promise | test |
+|---|---|
+| each record written once, whole, in the order of the hold, whoever writes it, and none left | `schedules::two_threads_leave_no_record_and_change_no_order` |
+| no byte of a record reached by both ends at once | `interpreted::two_threads_race_on_no_byte` |
+| a writer that goes leaves no record | `who_finds_the_turn_taken_leaves_its_record_to_the_writer`, `schedules::who_asks_as_a_lane_opens_leaves_no_record` |
+| the writer comes to no record before it stands | `a_record_not_filled_holds_what_lies_behind_it` |
+| a chunk is used from its front while the link takes all it is handed | `a_lane_written_out_goes_back_to_the_front_of_its_chunk` |
+| the place of a record is given again once it is passed and not sooner | `what_waits_is_written_in_the_order_it_was_laid`, `a_lane_of_one_chunk_goes_around_it` |
+| a refusal says what it waits for | `what_a_lane_never_takes_is_refused_by_name`, `a_lane_whose_writer_is_leaving_is_not_full` |
+| no lane takes another's floor | `a_lane_borrows_and_leaves_each_other_its_floor` |
+| a lane closed hands over what it held, and its chunks | `a_closed_lane_hands_over_what_it_held` |
+| what a writer wrote in a record stays there to its next look | `a_record_keeps_what_its_writer_wrote_in_it` |

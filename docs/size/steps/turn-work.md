@@ -32,7 +32,7 @@ rxs-U took part of it, so the sums are counted anew on the sha the code is writt
 | 2 | a reply is held for want of room | 11 | 45 | any thread that answers, under the store's lock (`hold`) | the sender, with the row's last, under that lock | `OwesMark`, `REPLIES` |
 | 3 | changes of the declarations are owed | / | | any thread, under the session's lock (`note_owing`) | the same writer, once written | `OwesMark`, `TOLD` |
 | 4 | a Final is left in its query's row | | | whoever left it (`mark_row`) | the sender, before it reads the rows (`take_row`) | `OwesMark`, `ROW` |
-| 5 | Requests are kept undispatched | | | the row's read (`keep_requests`) | the row's read (`kept_none`) | `OwesMark`, `KEPT` |
+| 5 | Requests are kept undispatched | | | the row's read (`keep_record`) | the row's read (`kept_none`) | `OwesMark`, `KEPT` |
 | 6 | any row owes answers, asked twice | 3 | 12 | with 1, 2 and 4 | with them | `OwedAnswers::owing` |
 | 7 | a wait for room began, asked twice | 6 | 24 | the row's read (`mark_owed`) | the row's read (`end_owed_wait`) | `OwesMark`, `WAITS` |
 | 8 | the rest of an Interest's answer is owed, asked twice | 7 | 29 | the row's read, as its answer finds no room | the row's read, as the last part is written | `OwedAnswers::head` of `replay.rs` |

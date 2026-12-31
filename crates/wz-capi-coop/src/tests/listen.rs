@@ -1733,10 +1733,11 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
 /// A key is alive while one link says a token on it: the end of a link tells a liveliness subscriber
 /// nothing of a key another link says, whichever of the two came up first, whether one node or two
 /// are at their far ends, and however each named the key; the key is told gone once, as the last
-/// link that said it ends, in one turn with the others or after them. A token one node says over
-/// both links is told alive once, and two nodes' tokens each. Where the other link says
-/// nothing, or says another key, the end of the one link that said it tells it gone. The CONTROLs
-/// are the faces the listener holds and what was heard before the first end. Turned red by a
+/// link that said it ends, in one turn with the others or after them. A token one session of a node
+/// says over both links is told alive once, and two nodes' tokens each. So are those of a node and of
+/// that node opened again under its zid, whose session numbers its entities apart from the one before
+/// (`wz_session_core::wire_id::RequestNames::entities_from`). Where the other link says nothing,
+/// or says another key, the end of the one link that said it tells it gone. The CONTROLs are the faces the listener holds and what was heard before the first end. Turned red by a
 /// retraction that asks no other face (`still_said`), one that asks whether the far end is
 /// the same node, one that asks whether another link stands and not for its key, one that compares
 /// what the wire named and not the key's text, and one that passes over a lost face whose
@@ -1759,11 +1760,13 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
         /// A token on `KEY`, named by a prefix the node declared and the rest.
         ByPrefix,
     }
-    /// What a run does: the zid of the second node and what it says, whether the first link ends
+    /// What a run does: the zid of the second node, whether its two sessions number their entities
+    /// alike, as the two links of one session do, what the second says, whether the first link ends
     /// before the second comes up, and the links ended after, by the turns they end in.
     struct Run {
         what: &'static str,
         second: u8,
+        one_life: bool,
         says: Says,
         first_ended: bool,
         ends: &'static [&'static [u8]],
@@ -1773,6 +1776,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
         Run {
             what: "the old link ends after the node's new one said the token",
             second: NODE,
+            one_life: true,
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3]],
@@ -1781,6 +1785,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
         Run {
             what: "the new link ends and the old one stays",
             second: NODE,
+            one_life: true,
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[4]],
@@ -1789,6 +1794,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
         Run {
             what: "the old link ends before the new one comes up",
             second: NODE,
+            one_life: false,
             says: Says::Whole(KEY),
             first_ended: true,
             ends: &[],
@@ -1797,6 +1803,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
         Run {
             what: "both links end, one after the other",
             second: NODE,
+            one_life: true,
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3], &[4]],
@@ -1805,6 +1812,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
         Run {
             what: "both links end in one turn",
             second: NODE,
+            one_life: true,
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3, 4]],
@@ -1813,14 +1821,36 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
         Run {
             what: "the node opened again says no token",
             second: NODE,
+            one_life: false,
             says: Says::Nothing,
             first_ended: false,
             ends: &[&[3]],
             told: &[(Put, KEY), (Delete, KEY)],
         },
+        #[cfg(any(feature = "group", feature = "advanced"))]
+        Run {
+            what: "the node opened again says the key before its old link ends",
+            second: NODE,
+            one_life: false,
+            says: Says::Whole(KEY),
+            first_ended: false,
+            ends: &[&[3]],
+            told: &[(Put, KEY), (Put, KEY)],
+        },
+        #[cfg(any(feature = "group", feature = "advanced"))]
+        Run {
+            what: "the node opened again says the key and both its links end",
+            second: NODE,
+            one_life: false,
+            says: Says::Whole(KEY),
+            first_ended: false,
+            ends: &[&[3], &[4]],
+            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+        },
         Run {
             what: "the program started again, another node, says the key",
             second: AGAIN,
+            one_life: false,
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[3]],
@@ -1829,6 +1859,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
         Run {
             what: "two nodes say the key and both go",
             second: AGAIN,
+            one_life: false,
             says: Says::Whole(KEY),
             first_ended: false,
             ends: &[&[4], &[3]],
@@ -1837,6 +1868,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
         Run {
             what: "the other node names the key by a prefix it declared",
             second: AGAIN,
+            one_life: false,
             says: Says::ByPrefix,
             first_ended: false,
             ends: &[&[3], &[4]],
@@ -1845,6 +1877,7 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
         Run {
             what: "the other node says another key",
             second: AGAIN,
+            one_life: false,
             says: Says::Whole(OTHER),
             first_ended: false,
             ends: &[&[3]],
@@ -1878,6 +1911,9 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
                         })
                         .dial(vec![endpoint.clone()]),
                 );
+                if run.one_life {
+                    node.entity_ids_from(Some(1));
+                }
                 let turned = sim.beside(&node);
                 match says {
                     Says::Nothing => {}
@@ -2928,9 +2964,12 @@ fn a_connection_is_let_go_at_the_bound_its_port_states_for_the_exchange_under_wa
 /// The bound a port's statement names for a handshake (`LinkSettings::handshake_ms`) is the bound of
 /// the links taken on that port, shorter than the session's and longer than it: a connection that
 /// never speaks is let go as its port's bound passes. The CONTROL is the session's third port, which
-/// states nothing: a silent connection to it is kept to the session's bound. Turned red by a stated
-/// bound no body reads for a taken link (`TransportState::place_wire`), or by one port's read for
-/// another's. Run under each seed of `SEEDS`, the clock moved 10 ms a turn.
+/// states nothing: a silent connection to it is kept to the session's bound. As many are dialled at
+/// once as the build takes handshakes (`MAX_ACCEPT_PENDING`), each bound counted from the dial: one
+/// past them waits on its port for the others' bounds, which
+/// `a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends` holds. Turned red by a
+/// stated bound no body reads for a taken link (`TransportState::place_wire`), or by one port's read
+/// for another's. Run under each seed of `SEEDS`, the clock moved 10 ms a turn.
 #[cfg(feature = "link-times")]
 #[test]
 fn a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states() {
@@ -2964,25 +3003,33 @@ fn a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states() {
         config.timeouts.accepting_inactivity_ms = SESSION_MS;
         let listener = sim.hand(sim.open_ip_stating(config, statements));
 
-        let since = sim.clock().now_us();
-        let silent = [(&ports[0], 3), (&ports[1], 4), (&ports[2], 5)]
-            .map(|(endpoint, last)| raw_dial(endpoint, last));
-        let mut ended_ms = [None; 3];
-        sim.turns_with_time(10, "every connection to be let go", || {
-            let now_ms = (sim.clock().now_us() - since) / 1_000;
-            for (ended_ms, stream) in ended_ms.iter_mut().zip(&silent) {
-                if ended_ms.is_none() && closed_by_peer(stream) {
-                    *ended_ms = Some(now_ms);
+        let silent = [
+            (&ports[0], 3, SHORTER_MS),
+            (&ports[1], 4, LONGER_MS),
+            (&ports[2], 5, SESSION_MS),
+        ];
+        for at_once in silent.chunks(wz_session_core::caps::MAX_ACCEPT_PENDING) {
+            let since = sim.clock().now_us();
+            let mut dialled: Vec<_> = at_once
+                .iter()
+                .map(|&(endpoint, last, bound_ms)| (raw_dial(endpoint, last), bound_ms, None))
+                .collect();
+            sim.turns_with_time(10, "every connection to be let go", || {
+                let now_ms = (sim.clock().now_us() - since) / 1_000;
+                for (stream, _, ended_ms) in &mut dialled {
+                    if ended_ms.is_none() && closed_by_peer(stream) {
+                        *ended_ms = Some(now_ms);
+                    }
                 }
+                dialled.iter().all(|(.., ended_ms)| ended_ms.is_some())
+            });
+            for (_, bound_ms, ended_ms) in dialled {
+                let ended_ms = ended_ms.expect("let go");
+                assert!(
+                    (bound_ms..bound_ms + SLACK_MS).contains(&ended_ms),
+                    "let go after {ended_ms} ms where the bound is {bound_ms}"
+                );
             }
-            ended_ms.iter().all(Option::is_some)
-        });
-        for (ended_ms, bound_ms) in ended_ms.iter().zip([SHORTER_MS, LONGER_MS, SESSION_MS]) {
-            let ended_ms = ended_ms.expect("let go");
-            assert!(
-                (bound_ms..bound_ms + SLACK_MS).contains(&ended_ms),
-                "let go after {ended_ms} ms where the bound is {bound_ms}"
-            );
         }
         assert_eq!(listener.faces_up(), 0);
     });

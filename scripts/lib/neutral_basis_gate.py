@@ -263,8 +263,8 @@ def decl_items(data: dict) -> list[Item]:
                             if f"{Path(m).parent.name}/{cid}" in maps), None)
         # A capability with no `default` is on (`wz_config.py`).
         on = cap.get("default", "on") == "on"
-        items.append(Item(f"capability {cid}", f"[[capability]] {cid}", cap.get("basis"), derived,
-                          _words(cap), not on or "zenoh-pico" in cap.get("upstream_on", [])))
+        items.append(Item(f"capability {cid}", f"[[capability]] {cid}", cap.get("basis"), derived, _words(cap),
+                          not on or wz_config.DEFECT_KEY in cap or "zenoh-pico" in cap.get("upstream_on", [])))
     for opt in data.get("axis_option", []):
         derived = "upstream_on " + ",".join(opt["upstream_on"]) if opt.get("upstream_on") else None
         on = axis_default.get(opt.get("axis")) == opt["id"]
@@ -560,8 +560,10 @@ def selftest() -> int:
            basis_findings(pico_cite) == [] and basis_findings(zc_cite) == [])
     flagged = {**base, "capability": base["capability"] + [
         {"id": "on-door", "upstream_off": ["zenoh-pico"], "help": "Opens a door."},
+        {"id": "mends", "upstream_off": ["zenoh-pico"], "defect": "z_put 0 scene-lost", "help": "Asks again."},
         {"id": "off-door", "default": "off", "help": "Opens the door our cars ask for."}]}
-    rows = {**owed_now, "capability on-door": CANDIDATE, "capability off-door": CANDIDATE}
+    rows = {**owed_now, "capability on-door": CANDIDATE, "capability off-door": CANDIDATE,
+            "capability mends": CANDIDATE}
     held = candidate_findings(decl_items(flagged), rows)
     expect("a candidate on by default where zenoh-pico is not, or describing a deployment, is "
            "refused", len(held) == 2 and any("on-door` is a candidate and on by default" in f

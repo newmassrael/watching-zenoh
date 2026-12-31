@@ -1,0 +1,17 @@
+title = "what a link brings behind a query that waits is kept in one line with it"
+design = "docs/design/reader-stops-for-room.md"
+section = "5"
+status = "branch"
+branch = "hold-stream-in-order-1231"
+change = "Ia6fce3b4609bd598ba3cd4cc0ede24d483da21bf"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "ROUTER"
+# A defect fix, with the line's body in the place of the one that kept queries alone. Not measured: read off the source, the line's
+# rule, the keep of a record and its hand back to the walk add more than the parts below take away. RAM +0: the store and its place
+# are as they were. An image that owes no answers (wz_owes_answers off) has none of it.
+estimate = [1000, 2500]
+deletes = [
+    "the refusal of a query kept for want of room behind others (DirectSink::keep_request, its Err and its untold drop)",
+    "the store of queries alone (parked::KeptRequests, LentRequest, lend_first)",
+]
