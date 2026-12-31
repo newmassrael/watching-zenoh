@@ -27,7 +27,9 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, SeqsGrow, Storage, Z
 #[cfg(feature = "listen")]
 use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
-use wz_session_core::close_confirm::CloseQuestion;
+#[cfg(any(test, feature = "listen", feature = "group"))]
+use wz_session_core::close_confirm::CloseAsks;
+use wz_session_core::close_confirm::{CloseAnswer, CloseQuestion};
 use wz_session_core::close_reason::CloseReason;
 #[cfg(feature = "link-capacity")]
 use wz_session_core::diag::Doublings;
@@ -158,9 +160,14 @@ pub trait FaceSession {
 
     /// What the link's session asked its peer ahead of its Close as it told the link its end
     /// ([`Self::tell_end`], `SessionLinkActions::end_question`): the turns of its close write it where
-    /// the link kept it, and hear its answer (`SessionDatagramLink::asking_turn`). The provided form
-    /// asked nothing.
+    /// the link kept it (`SessionDatagramLink::asking_turn`). The provided form asked nothing.
     fn end_question(&self) -> Option<CloseQuestion> {
+        None
+    }
+
+    /// What the peer answers it by, for the turns that read the peer
+    /// (`SessionLinkActions::answer_awaited`). The provided form asked nothing.
+    fn answer_awaited(&self) -> Option<CloseAnswer> {
         None
     }
 
@@ -889,7 +896,10 @@ impl<S: FaceSession> LentLink<'_, S> {
             self.session.tell_end();
             self.session.offer_kept();
             match self.session.end_question() {
-                Some(question) => self.facts.fact_asking_turn(&question, false, now_us),
+                Some(question) => {
+                    let writes = CloseAsks::Writes(&question);
+                    self.facts.fact_asking_turn(writes, now_us)
+                }
                 None => self.facts.fact_close_turn(now_us),
             }
         }
@@ -909,8 +919,11 @@ impl<S: FaceSession> LentLink<'_, S> {
         if !self.session.established() {
             return CloseTurn::Ended;
         }
-        match self.session.end_question() {
-            Some(question) => self.facts.fact_asking_turn(&question, true, now_us),
+        match self.session.answer_awaited() {
+            Some(answer) => {
+                let hears = CloseAsks::Hears(&answer);
+                self.facts.fact_asking_turn(hears, now_us)
+            }
             None => self.facts.fact_read_out_turn(now_us),
         }
     }
@@ -10193,7 +10206,7 @@ mod tests {
             CloseTurn::Ended
         }
 
-        fn fact_asking_turn(&self, _asks: &CloseQuestion, _reads: bool, _now_us: u64) -> CloseTurn {
+        fn fact_asking_turn(&self, _asks: CloseAsks<'_>, _now_us: u64) -> CloseTurn {
             CloseTurn::Ended
         }
 

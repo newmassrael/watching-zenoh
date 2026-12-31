@@ -156,6 +156,12 @@ pub trait PlaceWire {
         false
     }
 
+    /// Messages answered as sent were lost with a batch let go for want of room
+    /// ([`Self::loses_let_go`]) as a push sent it, which is answered for its own message alone: for
+    /// the wire to tell whoever opened the window they were sent in. The default tells no one.
+    #[cfg(feature = "transport-batching")]
+    fn lost_ahead(&self) {}
+
     /// Whether a frame's ask for its room may wait ([`Self::frame_room`]): a link that answers at
     /// once is asked with no deadline made for the frame.
     #[cfg(wz_data_send)]
@@ -1844,6 +1850,10 @@ impl PlaceState {
             };
         };
         let given_up = offered.given_up();
+        #[cfg(feature = "transport-batching")]
+        if own != 0 && self.messages > own {
+            self.tell_ahead(io, given_up);
+        }
         #[cfg(all(wz_place_loss, wz_data_send))]
         if own != 0 && given_up {
             self.messages = self.loss.answered(self.messages, own);
@@ -1867,8 +1877,8 @@ impl PlaceState {
 
     /// Whether a batch whose messages were answered as sent was given up (`given_up`), which is that
     /// answer: its sender could offer again a message of its own alone, so where its wire says so
-    /// (`PlaceWire::loses_let_go`) the batch is lost as one the link failed is, and the push or the
-    /// flush that sent it tells the loss.
+    /// (`PlaceWire::loses_let_go`) the batch is lost as one the link failed is, and the flush that
+    /// sent it tells the loss. A push that sent it is refused for want of room (`Self::push_within`).
     #[inline(always)]
     fn answered_given_up<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
         &mut self,
@@ -1879,6 +1889,20 @@ impl PlaceState {
             self.lose(io);
         }
         given_up
+    }
+
+    /// Tell the wire of a batch `given_up` that held messages answered as sent
+    /// ([`PlaceWire::lost_ahead`]).
+    #[cfg(feature = "transport-batching")]
+    #[inline(always)]
+    fn tell_ahead<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &self,
+        io: &IoOf<'_, L, W, S>,
+        given_up: bool,
+    ) {
+        if ROOM_LET_GO && given_up && io.wire.loses_let_go() {
+            io.wire.lost_ahead();
+        }
     }
 
     /// The batch of `lane`, whose frame of `len` bytes holds `messages`, `own` of them the push's
@@ -2278,6 +2302,15 @@ impl PlaceState {
             if ride.in_window {
                 io.wire.filled(lane.priority);
             }
+            // Behind the batch its socket had no room for, given up, the message is not written, as
+            // zenoh-pico's is not behind the flush its socket refused: it found no room itself, and
+            // is its sender's to offer again or to count.
+            if given_up {
+                self.lost = false;
+                #[cfg(feature = "transport-batching")]
+                self.tell_ahead(io, true);
+                return Ok(PushOutcome::Congested);
+            }
             // The message goes no further than the batch its link failed, whose loss is its answer:
             // written all the same, it would be answered as failed and reach the peer
             // (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -2293,9 +2326,7 @@ impl PlaceState {
                 }
                 return Ok(PushOutcome::Lost);
             }
-            // Nor behind the batch its socket had no room for, given up: the message is not
-            // written, as zenoh-pico's is not behind the flush its socket refused.
-            if given_up || !self.room(io, deadline) {
+            if !self.room(io, deadline) {
                 return Ok(PushOutcome::Congested);
             }
         }
@@ -3472,6 +3503,9 @@ mod tests {
         lets_go: Cell<bool>,
         /// What it answers of a batch let go so whose messages were answered as sent.
         loses_let_go: Cell<bool>,
+        /// How many batches let go so it was told of ahead of a push.
+        #[cfg(feature = "transport-batching")]
+        ahead: Cell<usize>,
         closed: Cell<bool>,
         ended: Cell<bool>,
         given_up: Cell<usize>,
@@ -3518,6 +3552,11 @@ mod tests {
     impl PlaceWire for Socket {
         fn loses_let_go(&self) -> bool {
             self.loses_let_go.get()
+        }
+
+        #[cfg(feature = "transport-batching")]
+        fn lost_ahead(&self) {
+            self.ahead.set(self.ahead.get() + 1);
         }
 
         fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
@@ -4229,22 +4268,18 @@ mod tests {
     }
 
     /// A batch let go for want of room whose messages were answered as sent is lost to the flush, and
-    /// to the push behind it, which sent it, where its wire says no one offers them again; a message
-    /// the push itself wrote is congested all the same, its sender's to offer again. CONTROL: a wire
-    /// whose holder counts what the place gave up is told no loss, the push behind it congested.
-    /// Turned red by a batch answered as sent that is given up as its sender's own
-    /// (`PlaceState::answered_given_up`).
+    /// to the wire where a push behind it sent it, where that wire says no one offers them again. The
+    /// push behind it is congested, its message its sender's to offer again or to count and none of
+    /// the batch's loss, as one is whose own frame was let go. CONTROL: a wire whose holder counts
+    /// what the place gave up is told no loss. Turned red by a batch answered as sent that is given
+    /// up as its sender's own (`PlaceState::answered_given_up`), or by the message behind it counted
+    /// lost with it.
     #[cfg(all(wz_room_let_go, feature = "transport-batching"))]
     #[test]
     fn a_batch_answered_as_sent_and_let_go_for_room_is_lost_where_no_one_offers_it_again() {
         for loses in [false, true] {
             let socket = Socket::with_room(8);
             socket.loses_let_go.set(loses);
-            let behind = if loses {
-                PushOutcome::Lost
-            } else {
-                PushOutcome::Congested
-            };
             for flushed in [true, false] {
                 let mut place = place(16, false);
                 place.batch_start();
@@ -4259,9 +4294,16 @@ mod tests {
                     assert_eq!(place.flush(&socket, 0), loses);
                 } else {
                     let past = push(&mut place, &socket, message(true, false), b"past the batch");
-                    assert_eq!(past, behind);
+                    assert_eq!(past, PushOutcome::Congested);
                 }
             }
+            assert_eq!(socket.ahead.get(), usize::from(loses), "the push's");
+            #[cfg(feature = "link-loss-count")]
+            assert_eq!(
+                socket.lost.get(),
+                2,
+                "the message of each batch, and no other"
+            );
             let mut place = place(64, false);
             assert_eq!(
                 push(&mut place, &socket, message(true, false), b"own"),
