@@ -25,11 +25,14 @@ use crate::sized::{Out, SizedOut};
 use wz_capi_port::{ChangeRefusal, EntitySettings, SessionApi, SettingsChange};
 use wz_session_core::locality::Locality;
 
+/// The bits of [`zext_entity_settings_t::stated`] (`ZEXT_ENTITY_SETTINGS_*`).
+pub type zext_entity_settings_stated_t = u32;
+
 /// The `complete` member is stated; a queryable's alone.
-pub const ZEXT_ENTITY_SETTINGS_COMPLETE: u32 = 1 << 0;
+pub const ZEXT_ENTITY_SETTINGS_COMPLETE: zext_entity_settings_stated_t = 1 << 0;
 
 /// The `allowed_origin` member is stated.
-pub const ZEXT_ENTITY_SETTINGS_ORIGIN: u32 = 1 << 1;
+pub const ZEXT_ENTITY_SETTINGS_ORIGIN: zext_entity_settings_stated_t = 1 << 1;
 
 /// Every bit of `stated` this library has a member for.
 const SETTINGS_KNOWN: u32 = ZEXT_ENTITY_SETTINGS_COMPLETE | ZEXT_ENTITY_SETTINGS_ORIGIN;
@@ -48,7 +51,7 @@ pub struct zext_entity_settings_t {
     pub struct_size: usize,
     /// The `ZEXT_ENTITY_SETTINGS_*` bits of the members below that are stated: all the entity's
     /// kind has as read, those to change as handed to the change.
-    pub stated: u32,
+    pub stated: zext_entity_settings_stated_t,
     /// Whether a queryable answers for the whole of its key; not zero is true.
     pub complete: u8,
     /// A `z_locality_t` value: the origins of what a subscriber hears, or of the queries a

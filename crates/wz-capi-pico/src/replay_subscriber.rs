@@ -124,7 +124,6 @@ use crate::pubsub::{
     z_loaned_subscriber_t, z_owned_closure_sample_t, z_owned_subscriber_t, z_sample_payload,
     z_subscriber_loan, z_subscriber_move, z_undeclare_subscriber,
 };
-use crate::replay_publisher::zext_replay_phase_t;
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
@@ -136,19 +135,21 @@ use crate::zid::{z_id_t, Z_ID_SIZE};
 // The peer a get is addressed to is the zenoh id the watch named, in the layout of `z_id_t`.
 const _: () = assert!(Z_ID_SIZE == ZID_MAX);
 
+/// Where a subscriber's round stands.
+pub type zext_replay_round_phase_t = u8;
 /// No publisher has appeared yet.
-pub const ZEXT_REPLAY_ROUND_IDLE: zext_replay_phase_t = 0;
+pub const ZEXT_REPLAY_ROUND_IDLE: zext_replay_round_phase_t = 0;
 /// A round's queries are out and no reply has come yet.
-pub const ZEXT_REPLAY_ROUND_ASKING: zext_replay_phase_t = 1;
+pub const ZEXT_REPLAY_ROUND_ASKING: zext_replay_round_phase_t = 1;
 /// At least one reply of the round came.
-pub const ZEXT_REPLAY_ROUND_ANSWERING: zext_replay_phase_t = 2;
+pub const ZEXT_REPLAY_ROUND_ANSWERING: zext_replay_round_phase_t = 2;
 /// A deadline passed, or the held samples filled their store, before the round was over, or a query of
 /// it was answered with an error.
-pub const ZEXT_REPLAY_ROUND_ABANDONED: zext_replay_phase_t = 3;
+pub const ZEXT_REPLAY_ROUND_ABANDONED: zext_replay_round_phase_t = 3;
 /// The round is over, or no publisher appeared before the round deadline.
-pub const ZEXT_REPLAY_ROUND_LIVE: zext_replay_phase_t = 4;
+pub const ZEXT_REPLAY_ROUND_LIVE: zext_replay_round_phase_t = 4;
 /// What `zext_replay_subscriber_get_phase` answers for a null subscriber or the gravestone.
-pub const ZEXT_REPLAY_NO_SUBSCRIBER: zext_replay_phase_t = 255;
+pub const ZEXT_REPLAY_NO_SUBSCRIBER: zext_replay_round_phase_t = 255;
 
 /// One row of the program's table of publishers: four 64-bit words the subscriber owns.
 #[repr(C)]
@@ -1139,7 +1140,7 @@ pub(crate) fn quota_of_count(count: usize) -> Quota {
 }
 
 /// The C form of a phase.
-fn phase_code(phase: Phase) -> zext_replay_phase_t {
+fn phase_code(phase: Phase) -> zext_replay_round_phase_t {
     match phase {
         Phase::Idle => ZEXT_REPLAY_ROUND_IDLE,
         Phase::Asking => ZEXT_REPLAY_ROUND_ASKING,
@@ -1452,7 +1453,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_poll(
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_subscriber_get_phase(
     this_: *const zext_loaned_replay_subscriber_t,
-) -> zext_replay_phase_t {
+) -> zext_replay_round_phase_t {
     guard_val(|| {
         let Some(handle) = handle_of(this_) else {
             return ZEXT_REPLAY_NO_SUBSCRIBER;

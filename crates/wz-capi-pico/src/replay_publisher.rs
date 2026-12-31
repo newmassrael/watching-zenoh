@@ -150,16 +150,19 @@ pub const ZEXT_REPLAY_DEFERRED: zext_replay_dispatch_t = 3;
 /// The same, and the storage gave up an earlier one for it.
 pub const ZEXT_REPLAY_DEFERRED_OVERWROTE: zext_replay_dispatch_t = 4;
 
-/// Where a publisher's cache, or a subscriber's round (`crate::replay_subscriber`), stands.
+/// The name [`zext_replay_serving_phase_t`] and a round's phase
+/// (`crate::replay_subscriber::zext_replay_round_phase_t`) had first, one for the two.
 pub type zext_replay_phase_t = u8;
+/// Where a publisher's cache stands.
+pub type zext_replay_serving_phase_t = u8;
 /// No answer is in progress, and nothing held is waiting.
-pub const ZEXT_REPLAY_SERVING_IDLE: zext_replay_phase_t = 0;
+pub const ZEXT_REPLAY_SERVING_IDLE: zext_replay_serving_phase_t = 0;
 /// An answer is in progress.
-pub const ZEXT_REPLAY_SERVING_ANSWERING: zext_replay_phase_t = 1;
+pub const ZEXT_REPLAY_SERVING_ANSWERING: zext_replay_serving_phase_t = 1;
 /// The last answer ended and a link is owed frames still.
-pub const ZEXT_REPLAY_SERVING_RELEASING: zext_replay_phase_t = 2;
+pub const ZEXT_REPLAY_SERVING_RELEASING: zext_replay_serving_phase_t = 2;
 /// What `zext_replay_publisher_get_phase` answers for a null cache or the gravestone.
-pub const ZEXT_REPLAY_NO_CACHE: zext_replay_phase_t = 255;
+pub const ZEXT_REPLAY_NO_CACHE: zext_replay_serving_phase_t = 255;
 
 /// How a cache is laid out.
 #[repr(C)]
@@ -831,7 +834,7 @@ fn dispatch_code(dispatch: Dispatch) -> zext_replay_dispatch_t {
 }
 
 /// The C form of a phase.
-fn phase_code(phase: Phase) -> zext_replay_phase_t {
+fn phase_code(phase: Phase) -> zext_replay_serving_phase_t {
     match phase {
         Phase::Idle => ZEXT_REPLAY_SERVING_IDLE,
         Phase::Serving => ZEXT_REPLAY_SERVING_ANSWERING,
@@ -2240,7 +2243,7 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_publisher_get_phase(
     this_: *const zext_loaned_replay_publisher_t,
-) -> zext_replay_phase_t {
+) -> zext_replay_serving_phase_t {
     guard_val(|| {
         let Some(handle) = handle_of(this_) else {
             return ZEXT_REPLAY_NO_CACHE;

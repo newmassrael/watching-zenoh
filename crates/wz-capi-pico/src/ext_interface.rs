@@ -371,41 +371,45 @@ pub unsafe extern "C" fn zext_interface_declare_history_queryable(
     })
 }
 
+/// What a `zext_after_answer_t` waits for (`ZEXT_AFTER_ANSWER_*`).
+#[cfg(feature = "replay-cache")]
+pub type zext_after_answer_awaits_t = u32;
 /// `awaits` of `zext_after_answer_t`: the end of the answer, its final gone.
 #[cfg(feature = "replay-cache")]
-pub const ZEXT_AFTER_ANSWER_OVER: u32 = wz_capi_port::Awaited::Over as u32;
+pub const ZEXT_AFTER_ANSWER_OVER: zext_after_answer_awaits_t = wz_capi_port::Awaited::Over as u32;
 /// `awaits` of `zext_after_answer_t`: room to go on with an answer, once a reply of it was refused
 /// for want of it.
 #[cfg(feature = "replay-cache")]
-pub const ZEXT_AFTER_ANSWER_ROOM: u32 = wz_capi_port::Awaited::Room as u32;
+pub const ZEXT_AFTER_ANSWER_ROOM: zext_after_answer_awaits_t = wz_capi_port::Awaited::Room as u32;
 /// `awaits` of `zext_after_answer_t`: the end of an answer left short, whose requester is told
 /// an error before the final.
 #[cfg(feature = "replay-cache")]
-pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 = wz_capi_port::Awaited::OverShort as u32;
+pub const ZEXT_AFTER_ANSWER_OVER_SHORT: zext_after_answer_awaits_t =
+    wz_capi_port::Awaited::OverShort as u32;
 /// Added to an end of an answer in `awaits` of `zext_after_answer_t`: the run puts what waited for
 /// that end, and comes again for a put a link had no room for.
 #[cfg(feature = "replay-cache")]
-pub const ZEXT_AFTER_ANSWER_PUTS: u32 = wz_capi_port::PUTS;
+pub const ZEXT_AFTER_ANSWER_PUTS: zext_after_answer_awaits_t = wz_capi_port::PUTS;
 /// Set by the library in `awaits` of `zext_after_answer_t` as it runs an end of an answer, where no
 /// final left behind the whole of it, and cleared where one did.
 #[cfg(feature = "replay-cache")]
-pub const ZEXT_AFTER_ANSWER_CUT: u32 = wz_capi_port::CUT;
+pub const ZEXT_AFTER_ANSWER_CUT: zext_after_answer_awaits_t = wz_capi_port::CUT;
 /// Added to an end of an answer with `ZEXT_AFTER_ANSWER_PUTS`: the struct is a
 /// `zext_after_answer_link_t`, which stands for the link the query came by.
 #[cfg(feature = "replay-cache")]
-pub const ZEXT_AFTER_ANSWER_LINK: u32 = wz_capi_port::LINK;
+pub const ZEXT_AFTER_ANSWER_LINK: zext_after_answer_awaits_t = wz_capi_port::LINK;
 /// Set by the library in `awaits` of a struct with `ZEXT_AFTER_ANSWER_LINK` once the answer is over.
 #[cfg(feature = "replay-cache")]
-pub const ZEXT_AFTER_ANSWER_ENDED: u32 = wz_capi_port::ENDED;
+pub const ZEXT_AFTER_ANSWER_ENDED: zext_after_answer_awaits_t = wz_capi_port::ENDED;
 
 /// `awaits` of a `zext_after_answer_link_t` that waits for nothing: the call is a put of its
 /// `publisher` left to the structs that stand for links (`ZEXT_AFTER_ANSWER_LINK`).
 #[cfg(feature = "replay-cache")]
-pub const ZEXT_AFTER_ANSWER_LEFT: u32 = wz_capi_port::LEFT;
+pub const ZEXT_AFTER_ANSWER_LEFT: zext_after_answer_awaits_t = wz_capi_port::LEFT;
 /// `awaits` of a `zext_after_answer_link_t` that waits for nothing: the call asks for one more run of
 /// the struct in its `context` (`ZEXT_AFTER_ANSWER_LINK`).
 #[cfg(feature = "replay-cache")]
-pub const ZEXT_AFTER_ANSWER_AGAIN: u32 = wz_capi_port::AGAIN;
+pub const ZEXT_AFTER_ANSWER_AGAIN: zext_after_answer_awaits_t = wz_capi_port::AGAIN;
 
 /// What runs once an answer is over, and what of it the library keeps while it waits
 /// (`zext_after_answer_t`): the caller sets `run`, `context` and `awaits` and zeroes the rest.
@@ -422,7 +426,7 @@ pub struct zext_after_answer_t {
     /// What it waits for, a `ZEXT_AFTER_ANSWER_*`, an end of the answer with
     /// `ZEXT_AFTER_ANSWER_PUTS` added or not. The library sets and clears
     /// `ZEXT_AFTER_ANSWER_CUT` in it as it runs an end.
-    pub awaits: u32,
+    pub awaits: zext_after_answer_awaits_t,
 }
 
 /// What stands for the link a query came by (`zext_after_answer_link_t`): the caller sets `after` with
