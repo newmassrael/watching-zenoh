@@ -21,7 +21,6 @@ use crate::reply_sink::{
     answer_cut_reply, link_full_reply, link_lost_reply, not_linked_reply, reply_lost_reply,
     timeout_reply, ReplyRef,
 };
-use crate::slot_map::Removal;
 use crate::wire_id::RequestId;
 
 /// Who ends gets: what it marks each it takes with. One value for every take of one end, so each
@@ -204,15 +203,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // The row is let go of here, under the hold, its key the key arena's: only its callback
         // leaves the table, to be handed through and dropped once the session is let go.
-        let callback = match Self::retire_entry(
+        let callback = Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held_lend, &self.keys),
             |callback| ender.mark(callback, end, short),
-        )? {
-            Removal::Taken(GetRow { callback, .. }) => Some(callback),
-            Removal::AfterCalls => None,
-        };
+            |GetRow { callback, .. }| callback,
+        )?
+        .taken();
         let mut next = *cursor;
         let more = next != usize::MAX && self.next_to_end(picked, &mut next).is_some();
         Some(TakenGet {

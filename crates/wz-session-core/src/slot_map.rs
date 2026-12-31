@@ -4140,11 +4140,19 @@ impl<K, T, H> Entry<'_, K, T, H> {
     /// Remove the row, as [`SlotsMut::remove`] does: handed back now, or by its last unpin when it
     /// is pinned.
     pub fn remove(self) -> Option<Removal<T>> {
+        self.remove_for(|row| row)
+    }
+
+    /// [`Self::remove`], what `part` keeps of a row handed back now in place of the row, the rest let
+    /// go of here ([`Removal::map`]).
+    // Compiled into its caller, so what is not kept of a long row is moved through no frame.
+    #[inline(always)]
+    pub fn remove_for<U>(self, part: impl FnOnce(T) -> U) -> Option<Removal<U>> {
         match self.core.retire_at(self.marks, self.at)? {
             // SAFETY: the place of the row whose slot was just freed, which no take reached
             // since; the row is taken out once, leaving the `None` a free slot's row holds.
             Retired::Now(_) => unsafe { RowCell::<H, T>::row_at(self.row).as_ptr().replace(None) }
-                .map(Removal::Taken),
+                .map(|row| Removal::Taken(part(row))),
             Retired::Deferred => Some(Removal::AfterCalls),
         }
     }

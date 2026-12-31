@@ -9596,6 +9596,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "storage-profile")]
             self.held.lend(held, &self.keys),
             mark,
+            |row| row,
         )
     }
 
@@ -9627,14 +9628,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Retire the get of `entry`, `mark` run on its callback first, and let go of what its row
     /// still holds back in `held` ([`Self::cancel_get`]). What its links may still answer is counted
-    /// before ([`Self::count_abandoned`]).
+    /// before ([`Self::count_abandoned`]), and what `part` keeps of a row handed back now is handed
+    /// back in its place.
     // Compiled into the take that found the row (`Self::take_get`), which looks it up once.
     #[inline]
-    fn retire_entry(
+    fn retire_entry<U>(
         mut entry: Entry<'_, kind::PendingGet, PendingGet<F, P>>,
         #[cfg(feature = "storage-profile")] mut held: crate::reply_hold::HeldView<'_, P>,
         mark: impl FnOnce(&ReplyCallback<F>),
-    ) -> Option<Removal<PendingGet<F, P>>> {
+        part: impl FnOnce(PendingGet<F, P>) -> U,
+    ) -> Option<Removal<U>> {
         let row = entry.get()?;
         mark(&row.callback);
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
@@ -9643,7 +9646,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }
-        let removed = entry.remove();
+        let removed = entry.remove_for(part);
         #[cfg(feature = "storage-profile")]
         held.let_go(&mut chain);
         removed
