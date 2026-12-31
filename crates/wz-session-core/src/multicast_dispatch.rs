@@ -5717,9 +5717,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return;
         }
         self.debt_of(slot).has(NodeDebt::DOUBTED, false);
-        // The end of that lease, or of the time the node had to answer, was let by as the doubt stood.
+        // The end of that lease, or of the time the node had to answer, was let by as the doubt stood:
+        // one that owes an answer and has no beat left for it had all of them.
+        let debt = self.debt_of(slot);
         if (slot.standing.former_ms(now_ms)).is_some_and(|ends_ms| now_ms >= ends_ms)
-            || self.debt_of(slot).is(NodeDebt::OVER)
+            || (debt.owed() && debt.left() == 0)
         {
             self.former_over(slot);
         }
@@ -11535,6 +11537,38 @@ mod tests {
             let ends_ms = shown_ms.max(LEASE_MS + 500);
             assert_eq!(over_ms, Some(ends_ms), "shown at {shown_ms}");
         }
+    }
+
+    /// What the life before said ends at the frame that shows it over where the time the node had to
+    /// answer is over by then too, however many beats ago and however long that life's lease is. The
+    /// CONTROLs are that time over as the doubt stands, and nothing told between. Turned red by the end
+    /// of that time read of its last beat alone (`MulticastDispatcher::note_number_again`).
+    #[test]
+    fn a_life_shown_to_be_over_past_the_time_to_answer_ends_at_once() {
+        const LEASE_MS: u64 = 8_000;
+        let mut d = running_dispatcher::<2>(LEASE_MS);
+        let terms = JoinBaseline {
+            lease_ms: 1_000_000,
+            ..sn0()
+        };
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, terms, 0), JoinOutcome::Admitted);
+        let _ = d.admit_member_head(SRC_A, frame_head(true, 0), 0);
+        d.ingest_join(ZID_A, SRC_A, terms, 1_000);
+        let mut overs = 0;
+        for now_ms in (1_000..4 * LEASE_MS).step_by(500) {
+            d.note_joined(now_ms, true);
+            if d.takes_overdue().is_some() {
+                assert_eq!(d.next_overdue(0), Some(0), "at {now_ms}");
+                assert!(d.doubted_at(0), "CONTROL: at {now_ms}");
+                overs += 1;
+            }
+        }
+        assert_eq!(overs, 1, "CONTROL: its time is over, once");
+        assert_eq!(d.next_overdue(0), None, "CONTROL: ahead of the frame");
+        let _ = d.admit_member_head(SRC_A, frame_head(true, 0), 4 * LEASE_MS);
+        assert!(!d.doubted_at(0), "the frame shows it");
+        assert!(d.takes_overdue().is_some(), "the host is told");
+        assert_eq!(d.next_overdue(0), Some(0));
     }
 
     /// A full table hears a node at the address it was met at last, the one it was heard from least
