@@ -1360,7 +1360,8 @@ pub(super) struct RowCells {
     /// Cleared before what is owed is read, and read after what is owed is marked, each in the one
     /// order of every thread: what a send leaves the group either is seen by the read that settles its
     /// due, or finds the mark clear and wakes it (`GroupTx::arm_for_room`).
-    /// Written in the read slot with the session's lock let go of.
+    /// Written in the read slot with the session's lock let go of, and cleared by a holder of the row's
+    /// send place that found the room itself (`GroupTx::keep_beside`).
     for_room: crate::atomic::AtomicBool,
     /// Whether the group's session ended, written by the step that ended it (`GroupPlace::walk_ends`,
     /// or its begin where the member table is gone, `GroupPlace::walk_begins`) and
@@ -5054,6 +5055,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.steps.answered.set(false);
         }
         let join = join || self.steps.let_go.by(now_ms);
+        // A socket that is full yet is offered none of them: the JOIN goes as its room comes, and is
+        // speech as a KeepAlive.
+        if self.cells().waits_for_room() {
+            if join || end_tick.is_some() {
+                self.cells().ask_join();
+            }
+            return;
+        }
         if join {
             let _ = self.join_or_owe();
         }
@@ -5127,7 +5136,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// its keep-alive tick. When the first of them is due next, `u64::MAX` for a group that owes
     /// none.
     #[cfg(wz_group_beside)]
-    pub(super) fn keep_beside(&self, now_ms: u64) -> u64 {
+    pub(super) fn keep_beside(
+        &self,
+        now_ms: u64,
+        has_room: impl FnOnce(Option<WaitOn>) -> bool,
+    ) -> u64 {
         use wz_session_core::dues::next_due;
         let mut kept = self.steps.dues.get();
         // The first JOIN, which begins the group, is its step's.
@@ -5135,6 +5148,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             return u64::MAX;
         }
         if now_ms >= kept.next.join_ms.min(kept.next.alive_ms) {
+            // The step that finds the room is kept by that callback.
+            let cells = self.cells();
+            if cells.waits_for_room() && has_room(self.facts().program_link()) {
+                cells.for_room.store(false, Ordering::SeqCst);
+            }
             self.drive_held();
             let join = now_ms >= kept.next.join_ms;
             if join {
