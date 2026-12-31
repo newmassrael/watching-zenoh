@@ -31979,7 +31979,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is, and on the face's link: a leg the one take of the session decided, its filter asked
     /// there. The dial role's face alone is tried before the session is taken, so its drop is
     /// answered by its caller (`Self::on_faces`).
-    #[cfg(wz_face_writes)]
+    #[cfg(all(
+        wz_face_places,
+        any(
+            feature = "group",
+            all(feature = "push", feature = "admission-retry", feature = "listen")
+        )
+    ))]
     fn dropped_on_face(&self, at: usize, told: bool) -> Option<FanoutError> {
         #[cfg(feature = "transport-stats")]
         self.unsent_drops.fetch_add(1, Ordering::Relaxed);
