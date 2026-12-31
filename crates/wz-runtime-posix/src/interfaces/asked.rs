@@ -32,7 +32,7 @@ impl Socket {
     /// The socket `fd` names, or none where the call that made it failed (`fd` below zero). A
     /// socket is made only of a descriptor that was made: one made of a failure and let go of would
     /// close a descriptor no one owns, and leave `errno` naming that close and not the failure.
-    fn of(fd: libc::c_int) -> Option<Self> {
+    pub(super) fn of(fd: libc::c_int) -> Option<Self> {
         if fd < 0 {
             None
         } else {

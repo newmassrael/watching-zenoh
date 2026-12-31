@@ -1335,6 +1335,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/interfaces.rs` | S9 | |
 | `crates/wz-runtime-posix/src/interfaces/asked.rs` | S9 | |
 | `crates/wz-runtime-posix/src/interfaces/netlink.rs` | S9 | |
+| `crates/wz-runtime-posix/src/interfaces/no_notices.rs` | S9 | |
+| `crates/wz-runtime-posix/src/interfaces/windows_notices.rs` | S9 | |
+| `crates/wz-runtime-posix/src/interfaces/notices.rs` | S9 | |
 | `crates/wz-runtime-posix/src/interfaces/request.rs` | S9 | |
 | `crates/wz-runtime-posix/src/lib.rs` | S9 | |
 | `crates/wz-runtime-posix/src/links.rs` | S9 | |

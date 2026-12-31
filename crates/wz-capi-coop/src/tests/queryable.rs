@@ -6132,11 +6132,14 @@ fn a_put_spent_behind_an_answer_owed_is_reported_dropped_there() {
     });
 }
 
-/// A get whose request had its wait spent on a link that owes an answer is refused where no link took
-/// it, and where another did ends once that one's peer answered, its callback told by one error that
-/// it was not asked of every peer; the request is counted lost either way. Turned red as
+/// A get whose request had its wait spent on a link that owes an answer is told so once, by what its
+/// caller has of it: where no link took it, its call refuses it, its callback told nothing, and it is
+/// lost on no link; where another did, its call answers how many took it, and the peer left out is
+/// counted on its link and told to the callback by one error as the get ends, the other peer having
+/// answered. The links that took it and those that count it lost are all it was sent to. Turned red as
 /// [`each_message_spent_behind_an_answer_owed_is_refused_its_caller`] is: the get ends with nothing
-/// said of the peer left out.
+/// said of the peer left out; or by a refused get counted lost beside its call's word
+/// (`Session::count_full_legs`).
 #[cfg(all(wz_owes_answers, feature = "query", feature = "listen"))]
 #[test]
 fn a_get_spent_behind_an_answer_owed_says_that_a_peer_was_not_asked() {
@@ -6152,7 +6155,16 @@ fn a_get_spent_behind_an_answer_owed_says_that_a_peer_was_not_asked() {
             let at = format!("beside {beside_at:?}, seed {seed:#x}");
             // Read before a step, which ends the link of the peer that hangs, its count with it.
             #[cfg(all(feature = "push", feature = "link-facts"))]
-            assert_eq!(lost_on_links(&engine), 1, "{at}");
+            assert_eq!(
+                lost_on_links(&engine),
+                u64::from(beside_at.is_some()),
+                "{at}"
+            );
+            let answered = match beside_at {
+                Some(_) => Ok(1),
+                None => Err(wz_capi_port::Refusal::Unavailable),
+            };
+            assert_eq!(issued, answered, "{at}");
             sim.steps_until(&engine, 0, "the get to end", || leg.lock().unwrap().ended);
             let leg = leg.lock().unwrap();
             let full: &[&[u8]] = if beside_at.is_some() {
@@ -6161,9 +6173,9 @@ fn a_get_spent_behind_an_answer_owed_says_that_a_peer_was_not_asked() {
                 &[]
             };
             assert_eq!(
-                (issued.is_ok(), super::get::errors_after(&leg.replies)),
-                (beside_at.is_some(), (0, full.to_vec())),
-                "{at}: {issued:?}"
+                super::get::errors_after(&leg.replies),
+                (0, full.to_vec()),
+                "{at}"
             );
         });
     }
