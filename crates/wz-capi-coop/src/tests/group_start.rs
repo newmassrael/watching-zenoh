@@ -4549,3 +4549,181 @@ fn what_a_callback_says_to_a_node_that_opened_anew_goes_behind_a_join() {
         }
     });
 }
+
+/// A node that comes back, started again under its id or joined again, and whose first words a network
+/// drops for a while, with those said to it or alone, is known and heard soon after that: a session's
+/// matching listener stands matched, the node hears each value put, and each get is answered, whenever
+/// the others' beacons fall, whether the row of its life before stands, ends meanwhile or ended long
+/// before, and whether its port may have been another session's. A beacon alone would leave it unknown
+/// for up to the time between two. The CONTROLs are the match ahead of its end, and that none of it is
+/// heard while the words are dropped. Turned red by a JOIN said once as a session opens
+/// (`GroupTx::join_at_once`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_node_whose_first_words_are_lost_is_known_and_heard_soon() {
+    comes_back_soon(&[&[(2, 1)], &[(2, 1), (1, 2)]]);
+}
+
+/// The same of a node that is heard and hears nothing of what it is answered: the JOIN that answers its own
+/// is dropped with the rest.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_node_that_lost_the_answer_to_its_join_hears_the_group_soon() {
+    comes_back_soon(&[&[(1, 2)]]);
+}
+
+/// A node, 2, comes back to a session, 1, the words of each pair of `dropped`, from whom to whom, unheard
+/// for its first 200 ms.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+fn comes_back_soon(dropped: &[&[(u8, u8)]]) {
+    use wz_capi_port::{GetOf, SubscriberSink};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
+    use wz_session_core::reply_sink::ReplyKind;
+    use wz_session_core::sink::SampleRef;
+    const JOIN_MS: u64 = 2_500;
+    const LEASE_MS: u64 = 10_000;
+    /// How long the words are dropped, and when the node is known and heard, from its return on.
+    const LOST_MS: u64 = 200;
+    const KNOWN_MS: u64 = 400;
+    const VALUE: &str = "demo/value";
+    const ASKED: &str = "demo/asked";
+    /// How long the node is down before it starts again, or `None` for one that joins again: within
+    /// its lease, and so that the lease ends as its first words are dropped, or before.
+    const COMES: [Option<u64>; 4] = [None, Some(50), Some(LEASE_MS - 700), Some(LEASE_MS + 500)];
+    let config = |member| {
+        let mut config = member_config(member, GROUP).under(rejoined_after(100));
+        config.groups[0].profile.join_interval_ms = JOIN_MS;
+        config.groups[0].profile.lease_ms = LEASE_MS;
+        config
+    };
+    let hears = |node: &EngineHold<WorldMember>, heard: &Arc<Mutex<Vec<u8>>>| {
+        let into = Arc::clone(heard);
+        let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            into.lock().unwrap().push(sample.payload[0]);
+        });
+        let answer = |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+            let _ = out.send(AnswerParts::keyed(query.keyexpr, b"answer"));
+        };
+        let answer = super::answering(node, answer);
+        for (key, ask) in [
+            (VALUE, ListenerAsk::subscriber(Locality::Any, sink)),
+            (
+                ASKED,
+                ListenerAsk::queryable(Locality::Remote, false, false, answer),
+            ),
+        ] {
+            let declared = node.declare_entity_on_wire(key, WireKey::literal(), None, ask);
+            declared.expect("a row is free");
+        }
+    };
+    each_seed(|seed| {
+        let mut wrong = Vec::new();
+        let of_ports = |(comes, dropped)| [false, true].map(|again| (comes, dropped, again));
+        for (comes, dropped, again) in (COMES.iter())
+            .flat_map(|comes| dropped.iter().map(move |dropped| (*comes, *dropped)))
+            .flat_map(of_ports)
+        {
+            let _again = again.then(crate::engine::seams::ports_again);
+            for past_beacon_ms in (0..JOIN_MS).step_by(500) {
+                let case = format!(
+                    "{comes:?}, {dropped:?}, again {again}, {past_beacon_ms}, seed {seed:#x}"
+                );
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns.open(&network, 1, config(1)).expect("it joins");
+                let mut node = turns.open(&network, 2, config(2)).expect("it joins");
+                let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+                hears(&node, &heard);
+                let matches = watch_matching(&session, VALUE);
+                turns.for_ms(2 * JOIN_MS + past_beacon_ms);
+                assert_eq!(*matches.lock().unwrap(), [true], "CONTROL: {case}");
+                if let Some(down_ms) = comes {
+                    network.unheard.lock().unwrap().push((2, 1));
+                    SessionDrive::close(&*node);
+                    turns.for_ms(down_ms);
+                    *network.unheard.lock().unwrap() = dropped.to_vec();
+                    node = (turns.open_again(&network, 2, config(2))).expect("it joins again");
+                    heard.lock().unwrap().clear();
+                    hears(&node, &heard);
+                } else {
+                    *network.unheard.lock().unwrap() = dropped.to_vec();
+                    network.cut(2);
+                    while network.joins_of(2) == 1 {
+                        turns.turn_of(3, 1);
+                    }
+                    heard.lock().unwrap().clear();
+                }
+                let mut ask = QueryOptions::get();
+                ask.allowed_destination = Locality::Remote;
+                ask.timeout_ms = 300;
+                let options = PublishOptions::put().with_locality(Locality::Remote);
+                let mut gets = Vec::new();
+                for ms in 0..KNOWN_MS + 500 {
+                    if ms == LOST_MS {
+                        let heard = heard.lock().unwrap().clone();
+                        if dropped.contains(&(1, 2)) {
+                            assert_eq!(heard, [0; 0], "CONTROL: dropped, {case}");
+                        }
+                        network.unheard.lock().unwrap().clear();
+                    }
+                    if ms % 100 == 50 {
+                        let value = u8::try_from(ms / 100).expect("a few puts");
+                        session
+                            .publish_on_wire_all(VALUE, &WireKey::literal(), &[value], &options)
+                            .expect("a put the group carries");
+                    }
+                    if ms == KNOWN_MS {
+                        let matched = matches.lock().unwrap().last().copied();
+                        if matched != Some(true) {
+                            wrong.push(format!("unmatched: {case}"));
+                        }
+                    }
+                    if ms >= KNOWN_MS && ms % 100 == 0 {
+                        gets.push(get(&session, ASKED, GetOf::Query(ask.ask())));
+                    }
+                    turns.turn_of(3, 1);
+                }
+                let known = u8::try_from(KNOWN_MS / 100).expect("a few puts");
+                let mut heard = heard.lock().unwrap().clone();
+                heard.retain(|value| *value >= known);
+                if heard != [4, 5, 6, 7, 8] {
+                    wrong.push(format!("heard {heard:?}: {case}"));
+                }
+                turns.for_ms(400);
+                for asked in gets {
+                    let answers = asked.lock().unwrap().0.clone();
+                    if !answers.contains(&(ReplyKind::Put, b"answer".to_vec())) {
+                        wrong.push(format!("answered {answers:?}: {case}"));
+                    }
+                }
+                if *matches.lock().unwrap().last().expect("CONTROL") != true {
+                    wrong.push(format!("unmatched later: {case}"));
+                }
+                SessionDrive::close(&*session);
+                SessionDrive::close(&*node);
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    });
+}
