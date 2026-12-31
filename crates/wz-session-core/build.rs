@@ -778,6 +778,15 @@ fn main() {
         println!("cargo:rustc-cfg=wz_owes_interest");
     }
 
+    // Whether a key of the session's arena lists the rows of the tokens that say it
+    // (`key_arena::postings`). Whoever asks who else says a key asks it of a token and for a
+    // liveliness subscriber's sake, so a session that has none lists no row, and its keys and rows keep
+    // no word of a list.
+    println!("cargo:rustc-check-cfg=cfg(wz_token_lists)");
+    if on("CARGO_FEATURE_PEER_ROW_POOLS") && on("CARGO_FEATURE_LIVELINESS_SUBSCRIBER") {
+        println!("cargo:rustc-cfg=wz_token_lists");
+    }
+
     // The table of key ids the build is made with (`static-key-ids`, `src/static_key_ids.rs`): the
     // one `WZ_STATIC_KEY_IDS` names, which `scripts/lib/wz_config.py --static-key-ids` writes, or
     // the table of no key where it names none, handed to the crate as `WZ_STATIC_KEY_TABLE`. A

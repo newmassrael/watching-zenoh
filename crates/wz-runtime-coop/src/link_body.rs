@@ -276,6 +276,12 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.lend_promises(word))
     }
 
+    // Forwarded, or a close waits out every send that waits in the link.
+    #[cfg(wz_close_time)]
+    fn lend_close_time(&self, word: wz_session_core::close_time::CloseTimeLend) {
+        on_flow!(self, flow => flow.lend_close_time(word))
+    }
+
     #[cfg(wz_room_promises)]
     #[inline(never)]
     fn try_reserve_rooms_for(

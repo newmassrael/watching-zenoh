@@ -7908,11 +7908,15 @@ impl Sim {
     #[cfg(all(
         feature = "group",
         feature = "link-facts",
+        feature = "listen",
+        feature = "multicast-beside-unicast",
         feature = "push",
         feature = "query",
         feature = "queryable",
         feature = "threads",
         feature = "udp-listen",
+        wz_face_places,
+        wz_peer_progress,
         not(feature = "multicast-send-hold")
     ))]
     pub(super) fn refused_of_group(&self, group: SocketAddr) -> usize {
