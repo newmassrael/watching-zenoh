@@ -17,7 +17,6 @@
 //! room comes, and a session the program steps is stepped here.
 
 use super::*;
-use wz_capi_port::StepRefused;
 use wz_runtime_coop::session_drive::{CloseClock, LOOK_US};
 
 /// How much of what a link's stack was handed before a look is to be drained.
@@ -65,10 +64,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let rest = rows.filter(|face| !self.wrote_all(face, &mut None));
                     return Some(rest.count().saturating_add(1));
                 }
-                let rest_us = LOOK_US.min(left_us);
-                if !self.steps_for(rest_us) && !self.wrote_all(face, &mut handed) {
-                    super::super::sleep_idle(rest_us);
+                // A session its program steps is stepped here; one that its read task or another
+                // thread's step serves writes what it holds itself. The step waits for nothing, so
+                // the wait below is the one the time given is counted by.
+                let _ = self.step_once(0);
+                if self.wrote_all(face, &mut handed) {
+                    break;
                 }
+                let rest_us = LOOK_US.min(left_us);
+                super::super::sleep_idle(rest_us);
                 clock.waited(rest_us);
             }
             if row.is_none() {
@@ -114,22 +118,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.window_step(Some(step));
         #[cfg(not(any(wz_face_places, wz_send_lock)))]
         let _ = self.window_step(step);
-    }
-
-    /// Step a session whose program steps it, for at most `rest_us`, as its own step does: whether the
-    /// step waited, which one of a session the application drives never does, and one that its read task
-    /// or another thread's step serves neither.
-    fn steps_for(&self, rest_us: u64) -> bool {
-        let most_ms = u32::try_from(rest_us.div_ceil(1_000)).unwrap_or(u32::MAX);
-        match self.step_once(most_ms) {
-            Ok(()) => !self.program_drives(),
-            Err(
-                StepRefused::ReadUnderWay
-                | StepRefused::ReadTaskRuns
-                | StepRefused::Closed
-                | StepRefused::Unsupported,
-            ) => false,
-        }
     }
 
     /// Whether the link or the group of `face` holds nothing more of what it was handed before the first
