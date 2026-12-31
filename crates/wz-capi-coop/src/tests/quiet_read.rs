@@ -245,7 +245,7 @@ fn a_cause_that_comes_as_a_step_leaves_its_due_has_the_face_turned_at_once() {
         for (puts, comes) in [false, true].into_iter().enumerate() {
             if comes {
                 let beside = listener.clone();
-                crate::engine::hold_debts_with(move || beside.wake_faces_up());
+                crate::engine::hold_debts_with(move || beside.wake_rows_up());
             }
             put(&peers[0], KEY, b"q");
             wz_capi_port::SessionDrive::step_once(&*listener, 0).expect("the session is open");
@@ -298,7 +298,7 @@ fn a_cause_that_comes_as_a_groups_step_leaves_its_due_has_the_row_turned_at_once
             );
             if comes {
                 let beside = member.clone();
-                crate::engine::hold_debts_with(move || beside.wake_faces_up());
+                crate::engine::hold_debts_with(move || beside.wake_rows_up());
             }
             put(&other, KEY, b"q");
             let due_us = step();

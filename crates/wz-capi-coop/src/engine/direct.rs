@@ -31466,11 +31466,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }))
     }
 
-    /// Have each face up due and its reader woken, as a cause of its due on another thread does.
+    /// Have each face up and each group's row due and its reader woken, as a cause of its due on
+    /// another thread does. No fact of a group's row says its group is up
+    /// (`DirectFace::tell_facts` tells a link's), so its row is known by its kind.
     #[cfg(all(test, wz_host_listen_tests))]
-    pub(crate) fn wake_faces_up(&self) {
+    pub(crate) fn wake_rows_up(&self) {
         for face in self.direct.walked() {
-            if face.site.facts().read().established {
+            let up = face.site.facts().read().established;
+            #[cfg(feature = "group")]
+            let up = up || face.words.read.marks.kind() == RowKind::Group;
+            if up {
                 self.wake_face(face);
             }
         }
