@@ -2153,8 +2153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
     /// gone, or says that it takes no more, where others of them took the message or refused it; and
     /// one unknown where none does. The sends of the pass noted `told` of them as they failed: those
-    /// are counted already, whichever they were. What the stack said of the thread's own send is of
-    /// the one place, where it is one.
+    /// are counted already, whichever they were.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
@@ -2170,8 +2169,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let alone = next(from).is_none();
-        // Read whichever is told, so a later write does not meet this one's.
-        let said = wz_session_core::write_failure::refusal().filter(|_| alone);
         let mut unsaid = told == 0;
         let unknown = cause_of_unsent(FanoutError::LinkLost);
         loop {
@@ -2182,9 +2179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let lost = self.lost_at(at);
             if went || lost.is_some() {
                 if told == 0 {
-                    let ended = lost.unwrap_or(unknown);
-                    let met = said.map_or(ended, |said| ended.met_by_a_send(said));
-                    self.note_link_at(at, met);
+                    self.note_link_at(at, lost.unwrap_or(unknown));
                     unsaid = false;
                 } else {
                     told = told.saturating_sub(1);
