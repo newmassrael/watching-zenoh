@@ -1163,6 +1163,8 @@ const JOIN_ASKED: u8 = 128;
 const NO_ROOM: u8 = 1;
 /// The host was asked for the group's interface for the JOIN that is yet to leave.
 const IFACE_ASKED: u8 = 2;
+/// The session began in the group: the Close ahead of its first JOIN left (`GroupTx::begins`).
+const BEGUN: u8 = 4;
 /// The most asks of liveliness subscribers a row counts between two steps: past what the member table
 /// tells apart.
 #[cfg(feature = "liveliness")]
@@ -1408,7 +1410,8 @@ pub(super) struct RowCells {
     /// stack as the room comes, and what is told of it asks the socket once.
     ///
     /// Beside it, in the same word ([`IFACE_ASKED`]), whether the JOIN that waits had the host asked for
-    /// the group's interface (`GroupPump::look_at_interface`), until it leaves.
+    /// the group's interface (`GroupPump::look_at_interface`), until it leaves. And whether the session
+    /// began in the group ([`BEGUN`]), the one mark every join after keeps.
     for_room: AtomicU8,
     /// Whether the group's session ended, written by the step that ended it (`GroupPlace::walk_ends`,
     /// or its begin where the member table is gone, `GroupPlace::walk_begins`) and
@@ -1550,7 +1553,7 @@ impl RowCells {
     /// before left in them goes, and no value of the whole is built to be copied over them.
     fn renew(&mut self) {
         self.took.get_mut().set(false);
-        *self.for_room.get_mut() = 0;
+        *self.for_room.get_mut() &= BEGUN;
         self.end.renew();
         *self.awaits.get_mut() = 0;
         #[cfg(feature = "liveliness")]
@@ -5298,10 +5301,29 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         false
     }
 
+    /// Begin the session in the group, where it did not yet: whether its JOIN may leave. The Close ahead
+    /// of its first JOIN ends the member of a life before at this address
+    /// (`SessionLinkActions::send_close_before_join`). It goes once in the session, and a group joined
+    /// again hears none: behind a JOIN of the session it would end the session's own tokens.
+    fn begins(&self) -> bool {
+        let marks = &self.cells().for_room;
+        if marks.load(Ordering::Relaxed) & BEGUN != 0 {
+            return true;
+        }
+        let left = self.actions.send_close_before_join(self.row.params());
+        if left {
+            marks.fetch_or(BEGUN, Ordering::Relaxed);
+        }
+        left
+    }
+
     /// Send the group its JOIN now, with no wait: whether the link took it. The first one it takes
     /// establishes the link, which a handshake does for a link to one peer, since a member drops
     /// every frame of a node whose JOIN it has not heard.
     fn join_at_once(&self) -> bool {
+        if !self.begins() {
+            return false;
+        }
         // A member met from here on may join the group behind it, and awaits another.
         let asked = self
             .cells()
