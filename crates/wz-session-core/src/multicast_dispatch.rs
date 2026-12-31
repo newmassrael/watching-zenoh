@@ -5829,7 +5829,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[inline(never)]
     fn outlives(&mut self, heard_ms: u64) {
         for peer in self.peers.iter().filter(|peer| !peer.stands()) {
-            if peer.rx.zid().is_some() && peer.rx.remembered_lapse_ms() <= heard_ms {
+            if peer.rx.had_lapsed(heard_ms) {
                 peer.standing.has(Standing::GONE);
             }
         }
