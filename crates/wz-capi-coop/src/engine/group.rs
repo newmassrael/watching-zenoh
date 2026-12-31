@@ -3264,7 +3264,8 @@ impl<
             return Self::ask_shm((push, room), parts, self.query_form(), buffer);
         }
         let writer = RequestWriter::new(parts, self.query_form());
-        let sent = multicast_tx_request(&writer, query.qos, |message| push.push(message, room));
+        let sent =
+            multicast_tx_request(&writer, query.qos, |message| push.push_here(message, room));
         GroupAsked::of(sent)
     }
 
@@ -3299,7 +3300,7 @@ impl<
             parts.query.qos.priority(),
         );
         let sent = with_send(&send, push.declare_form(), |message| {
-            push.push(&message, room)
+            push.push_here(&message, room)
         });
         match sent {
             Some(sent @ (PushOutcome::Pushed | PushOutcome::Lost)) => {
@@ -4330,11 +4331,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// The ends the group owes go first (`Self::send_finals`), whichever thread's send this is: where
     /// they find no room a message that asks once finds none either, so its sender, which offers it
     /// again, does not take the room they wait for.
+    // Out of line: what the session tells and asks the group, and each reply, leave by this one body.
+    #[inline(never)]
     fn send(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         self.send_here(message, ask)
     }
 
-    /// [`Self::send`] in its caller's frame, for a put, the deepest of the group's sends.
+    /// [`Self::send`] in its caller's frame, for a put, the deepest of the group's sends, and for a
+    /// query and what the router relays, which are sent as often.
     #[inline(always)]
     fn send_here(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         #[cfg(wz_owes_answers)]
@@ -4978,7 +4982,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let mut droppable = false;
         match with_send(&send, self.actions.declare_form(), |message| {
             droppable = message.outbound.droppable(&self.actions.params.tx_queue);
-            self.leaving_open(|| self.send(&message, ask))
+            self.leaving_open(|| self.send_here(&message, ask))
         }) {
             // The frame the link lost may be one the message was not in: the reference stays the
             // members', as of one sent.
@@ -5268,7 +5272,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.is_live()
             && matches!(
                 with_send(send, self.actions.declare_form(), |message| self
-                    .push(&message, RoomAsk::Spent)),
+                    .push_here(&message, RoomAsk::Spent)),
                 Some(PushOutcome::Pushed)
             )
     }
@@ -5718,7 +5722,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// All of that holds where `ask` waits. A session whose sends wait with nothing held has each ask
     /// once: one that tries is its sender's to offer again, and counted by none.
     pub(super) fn push(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
-        let sent = self.leaving_open(|| self.send(message, ask));
+        self.told(ask, || self.send(message, ask))
+    }
+
+    /// [`Self::push`] in its caller's frame ([`Self::send_here`]).
+    #[cfg(any(feature = "query", feature = "router"))]
+    #[inline(always)]
+    fn push_here(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
+        self.told(ask, || self.send_here(message, ask))
+    }
+
+    /// What `send`, asking for room as `ask` says, made of a message: its frame left open where the
+    /// group coalesces, and one that waited and found no room counted.
+    #[inline(always)]
+    fn told(&self, ask: RoomAsk, send: impl FnOnce() -> PushOutcome) -> PushOutcome {
+        let sent = self.leaving_open(send);
         if ask != RoomAsk::Tries
             && matches!(sent, PushOutcome::Congested | PushOutcome::ChainExpired)
         {
