@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: dd393f42a65cba69e3089bd1a58b8512a57a69f035c8b0df5247840876b86ac0
+// source-hash: 1645098c9b2da7fd0065ec2d05e6c4dca4195364bbc2ea4d415ffcc137522b2e
 // source: close.scxml
 // source: cobs_decode.scxml
 // source: cobs_encode.scxml
@@ -26,6 +26,7 @@
 // source: interest.scxml
 // source: interest_body.scxml
 // source: join.scxml
+// source: join_life.scxml
 // source: keep_alive.scxml
 // source: linkstate.scxml
 // source: linkstate_link.scxml

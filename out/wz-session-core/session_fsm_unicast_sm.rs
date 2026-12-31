@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 90cd61ee053ab94e2da1f9897c913c060278ecf1cd28df5748bd1c24b511cd3f
+// source-hash: 5c9f4997698fea5328f6c441098e2b0070200e1320e7855bdb08e89ca3173ebb
 // source: session_fsm_unicast.scxml
 
 
@@ -2575,6 +2575,16 @@ compile_error!("feature `codec-push` requires `codec-frame`, which this build le
 compile_error!("feature `codec-request` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-response", not(feature = "codec-frame")))]
 compile_error!("feature `codec-response` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "datagram-close-tag", not(feature = "codec-close")))]
+compile_error!("feature `datagram-close-tag` requires `codec-close`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "datagram-close-tag", not(feature = "codec-frame")))]
+compile_error!("feature `datagram-close-tag` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "datagram-close-tag", not(feature = "codec-init-body")))]
+compile_error!("feature `datagram-close-tag` requires `codec-init-body`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "datagram-close-tag", not(feature = "codec-open-body")))]
+compile_error!("feature `datagram-close-tag` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "datagram-close-tag", not(feature = "session-unicast")))]
+compile_error!("feature `datagram-close-tag` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declaration-repeats-once", not(feature = "alloc")))]
 compile_error!("feature `declaration-repeats-once` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declaration-sync-lose-link", not(feature = "alloc")))]
@@ -2793,6 +2803,8 @@ compile_error!("feature `query-timeout` requires `query-get`, which this build l
 compile_error!("feature `reassembly` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "reply-egress-gate", not(feature = "alloc")))]
 compile_error!("feature `reply-egress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "reply-loss-marks", not(feature = "storage-profile")))]
+compile_error!("feature `reply-loss-marks` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "request-put-del", not(feature = "rx-request")))]
 compile_error!("feature `request-put-del` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "request-query", not(feature = "codec-request")))]

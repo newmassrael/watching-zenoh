@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 094837759858f0d81811e5ef78223771e9c8739e78fdba476565697ec0477efa
+// source-hash: f70c8f8b4eb3997a808163446e790717e78a1258bca54fa902746f42573fffdb
 // source: member_life.scxml
 // SCE-MAP: member_life.scxml:35 :: _forge_body
 
@@ -16,7 +16,7 @@ use super::member_life_verdict;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x094837759858f0d8;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xf70c8f8b4eb3997a;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]

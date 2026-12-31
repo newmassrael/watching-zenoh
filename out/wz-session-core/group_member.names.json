@@ -1,0 +1,43 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "group_member",
+  "source_hash": "2ef5de9d74045b448d0f71d8801dc80e3b5340f96d4194b318609d848375c887",
+  "states": [
+    "Member",
+    "Life",
+    "None",
+    "Here",
+    "Doubt",
+    "Knowledge",
+    "Right",
+    "ToAsk",
+    "Waiting",
+    "NoWay"
+  ],
+  "events": [
+    "answer.end",
+    "ask.due",
+    "beat.over",
+    "former.over",
+    "known.back",
+    "known.former",
+    "known.gone",
+    "known.hole",
+    "known.joined",
+    "known.other",
+    "known.skipped",
+    "known.unknown",
+    "known.unproved",
+    "node.frame",
+    "node.hole",
+    "node.join",
+    "node.left",
+    "node.silent",
+    "row.taken",
+    "window.over",
+    "word.end",
+    "word.token",
+    ""
+  ]
+}
