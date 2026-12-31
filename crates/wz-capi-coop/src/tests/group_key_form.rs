@@ -710,8 +710,8 @@ fn a_listening_member_stated_to_hold_the_list_leaves_the_group_by_number() {
 }
 
 /// A session that names its group whole reads the numbers of a member that says no list and whose first
-/// message was lost where the deployment states that it holds this one, until it declares a key of its
-/// own. The CONTROL is the member with nothing stated of it. Turned red by a statement no reader asks for (`PeerList::is_read`),
+/// message was lost where the deployment states that it holds this one, until it declares an entity on a
+/// listed key in full, which shows nothing where no message was lost. The CONTROL is the member with nothing stated of it. Turned red by a statement no reader asks for (`PeerList::is_read`),
 /// or by a member not listened to in a group named whole (`MulticastDispatcher::awaits_shown`).
 #[test]
 fn a_member_stated_to_hold_the_list_is_read_where_the_group_is_named_whole() {
@@ -764,8 +764,8 @@ fn a_member_stated_to_hold_the_list_is_read_where_the_group_is_named_whole() {
             world.turns.for_ms(20);
             assert_eq!(
                 *heard.lock().unwrap(),
-                [],
-                "it declared a listed key in full before any number"
+                [of(KEY, b"number")],
+                "it declared a listed key in full, and nothing it said was lost"
             );
             close(&[&session]);
         }
@@ -893,16 +893,47 @@ enum Before {
     Stood,
     /// It did, and one it sent since was lost.
     StoodThenLost,
-    /// Its first message was lost.
+    /// Its first message was lost, and it ends no answer.
     Lost,
+    /// It was, and the member ended its answer to the session's next ask, having declared this key in it.
+    LostThenAnswered(Option<(ExprId, &'static str)>),
     /// It named a key by a number, and the next message was lost.
     NumberedThenLost,
+    /// It declared a subscriber, a queryable and a token by a number of the list, and no key.
+    DeclaredByNumber,
+    /// It declared a subscriber on a key of the list in full.
+    DeclaredInFull,
+    /// It did, and the next message was lost.
+    DeclaredInFullThenLost,
     /// It declared a key of its own.
     Declared,
 }
 
+/// The Interests member 1 of `world` asks the group for what stands by, on every key and since the
+/// last look, by their ids in the order they were made, and whether the last is for the key
+/// expressions too.
+fn asked_for(world: &World) -> (Vec<u64>, bool) {
+    let mut datagrams = world.network.datagrams.lock().unwrap();
+    let (mut asks, mut keys) = (Vec::new(), false);
+    for (_, datagram) in datagrams.drain(..).filter(|(by, _)| *by == 1) {
+        walk_datagram(&datagram, |message| {
+            let Some(wz_session_core::network_message::NetworkMessage::Interest(ask)) = message
+            else {
+                return;
+            };
+            let body = wz_session_core::interest_build::interest_body(&ask.header_c_or_f);
+            if let Some(body) = body.filter(|body| ask.c() && body.su()) {
+                asks.push(ask.interest_id);
+                keys = body.ke();
+            }
+        });
+    }
+    (asks, keys)
+}
+
 /// What a session that holds the list and states no form of its keys heard of [`KEY`] from member 9,
-/// which put on it, declared a token on it and asked on it by its number, having done `before`.
+/// which put on it, declared a token on it and asked on it by its number, having done `before`. Each of
+/// the three it did not hear it counted, and the log said so of the member once.
 fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
     use wz_session_core::frame_encode as frames;
     use wz_session_core::request_build::build_request_query;
@@ -932,6 +963,13 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
         let push = build_push_aliased(NUMBER, None, b"number").expect("a put");
         frames::encode_frame_with_push(sn, push, true)
     };
+    let declares = |sn, declare| {
+        says(&frames::encode_frame_with_declare(
+            sn,
+            fx::stamped(declare),
+            true,
+        ));
+    };
     let stood = matches!(before, Before::Stood | Before::StoodThenLost);
     let mut sn = if stood { 5 } else { 0 };
     says(&super::group_wire::beacon_at(
@@ -941,50 +979,116 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
     match before {
         Before::Nothing | Before::Stood => {}
         Before::Lost | Before::StoodThenLost => sn += 1,
+        Before::LostThenAnswered(key) => {
+            let _ = asked_for(&world);
+            // The member's next JOIN says that it sent one the session did not hear.
+            says(&super::group_wire::beacon_at(NODE, 1));
+            sn = 1;
+            let (mut asks, mut keys) = (Vec::new(), false);
+            world.turns.until("the group to be asked", || {
+                (asks, keys) = asked_for(&world);
+                !asks.is_empty()
+            });
+            assert!(keys, "for the keys too (seed {seed:#x})");
+            if let Some((number, key)) = key {
+                let own = fx::declare(fx::decl_kexpr(number.into(), key));
+                declares(sn, fx::answering(own, asks[0]));
+                sn += 1;
+            }
+            for ask in asks {
+                declares(sn, fx::answering(fx::declare(fx::decl_final()), ask));
+                sn += 1;
+            }
+        }
         Before::NumberedThenLost => {
             says(&put(sn));
             sn += 2;
         }
+        Before::DeclaredByNumber => {
+            // As in answer to no Interest at all, and each as it is told unasked.
+            for unasked in [false, true] {
+                for (declare, asked_alone) in [
+                    (fx::declare(fx::decl_subscriber(11, NUMBER, None)), false),
+                    (fx::declare(fx::decl_queryable(12, NUMBER, None)), false),
+                    (fx::declare(fx::decl_token(13, NUMBER, None)), false),
+                    (fx::declare(fx::decl_final()), true),
+                ] {
+                    match unasked {
+                        true if asked_alone => continue,
+                        true => declares(sn, declare),
+                        false => declares(sn, fx::answering(declare, 0)),
+                    }
+                    sn += 1;
+                }
+            }
+        }
+        Before::DeclaredInFull | Before::DeclaredInFullThenLost => {
+            declares(sn, fx::declare(fx::decl_subscriber(11, 0, Some(KEY))));
+            sn += 1;
+            if before == Before::DeclaredInFullThenLost {
+                sn += 1;
+            }
+        }
         Before::Declared => {
-            let own = fx::declare_envelope_decl_kexpr(fx::decl_kexpr(2, ELSE));
-            says(&frames::encode_frame_with_declare(
-                sn,
-                fx::stamped(own),
-                true,
-            ));
+            declares(sn, fx::declare(fx::decl_kexpr(NUMBER.into(), ELSE)));
             sn += 1;
         }
     }
     puts.lock().unwrap().clear();
+    #[cfg(feature = "session-counts")]
+    let unread = || {
+        let counts = SessionApi::session_counts(&*session).expect("the session is open");
+        counts.unread_key_dropped
+    };
+    #[cfg(feature = "session-counts")]
+    let unread_before = unread();
+    super::warnings::keep();
+    drop(super::warnings::take());
     says(&put(sn));
-    let token = fx::declare_envelope_decl_token(fx::decl_token(1, NUMBER, None));
-    says(&frames::encode_frame_with_declare(
-        sn + 1,
-        fx::stamped(token),
-        true,
-    ));
+    let token = fx::declare(fx::decl_token(1, NUMBER, None));
+    declares(sn + 1, token);
     let key = wz_session_core::wire_key::WireKey::from_parts(NUMBER, None).expect("a key");
     let query = build_request_query(5, key).expect("a query");
     says(&frames::encode_frame_with_request(sn + 2, query, true));
 
     let mut heard = Vec::new();
-    let puts = puts.lock().unwrap();
-    heard.extend(puts.iter().map(|(key, _)| ("put", key.clone())));
-    let tokens = tokens.lock().unwrap();
-    heard.extend(tokens.iter().map(|(_, key)| ("token", key.clone())));
-    let asked = asked.lock().unwrap();
-    heard.extend(asked.iter().map(|key| ("query", key.clone())));
+    {
+        let puts = puts.lock().unwrap();
+        heard.extend(puts.iter().map(|(key, _)| ("put", key.clone())));
+        let tokens = tokens.lock().unwrap();
+        heard.extend(tokens.iter().map(|(_, key)| ("token", key.clone())));
+        let asked = asked.lock().unwrap();
+        heard.extend(asked.iter().map(|key| ("query", key.clone())));
+    }
+    let lost = 3 - heard.len();
+    #[cfg(feature = "session-counts")]
+    assert_eq!(
+        unread() - unread_before,
+        lost as u64,
+        "{before:?} (seed {seed:#x})"
+    );
+    let told = super::warnings::take();
+    let told: Vec<_> = (told.iter())
+        .filter(|line| line.contains("a number it names a key by"))
+        .collect();
+    let lines = usize::from(lost != 0 && wz_session_core::dropped::DroppedLog::WRITES);
+    assert_eq!(told.len(), lines, "{before:?} (seed {seed:#x}): {told:?}");
     close(&[&session]);
     heard
 }
 
 /// A session that was handed the list and states no form of its keys hears a member that says no list by
-/// the numbers of it, a put, a token and a query, whether it stood before the session joined or not: how
+/// the numbers of it, a put, a token and a query, whether it stood before the session joined or not, and
+/// whether or not it declared an entity, by a number or in full: how
 /// a node names what it sends says nothing of how it reads. A number the member may have declared as a
-/// key of its own names nothing: of one that declared a key, and of one whose first message was lost
-/// before it named any, while a loss after that takes nothing back. Turned red by a reading that asks
-/// for the form (`MulticastDispatcher::member_sender`), or by one that goes on past the declaration or
-/// the loss (`PeerList::is_read`).
+/// key of its own names nothing: of one that declared the number, and of one whose first message was lost
+/// before it named any, while a loss after that takes nothing back. That one is asked for its keys with
+/// the rest, and read again once it ended its answer, by the keys it said in it; until then what it says
+/// is counted. Turned red by a reading that asks
+/// for the form (`MulticastDispatcher::member_sender`), by one that goes on past the declaration or
+/// the loss or ends at an entity (`PeerList::is_read`), by an ask for anything but the keys
+/// (`GroupFace::asks_keyexprs`), by its answer taken for nothing (`PeerList::heard_whole`), or by a
+/// member told of more than once (`PeerList::tells_unread`).
 #[test]
 fn a_session_that_states_no_form_reads_a_member_by_the_list_it_holds() {
     each_seed(|seed| {
@@ -993,7 +1097,13 @@ fn a_session_that_states_no_form_reads_a_member_by_the_list_it_holds() {
             (Before::Stood, true),
             (Before::StoodThenLost, true),
             (Before::NumberedThenLost, true),
+            (Before::DeclaredByNumber, true),
+            (Before::DeclaredInFull, true),
+            (Before::DeclaredInFullThenLost, false),
             (Before::Lost, false),
+            (Before::LostThenAnswered(None), true),
+            (Before::LostThenAnswered(Some((NUMBER + 1, OUTSIDE))), true),
+            (Before::LostThenAnswered(Some((NUMBER, ELSE))), false),
             (Before::Declared, false),
         ] {
             let expected = match reads {
