@@ -74,14 +74,14 @@
 //! `--features engine-coop,storage-backend-filesystem` (Layer E13c).
 //! `#[ignore]`d binary-dep e2e.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
-    zenoh_pico_cli_binary, ChildGuard, PortReservation,
+    wz_ap_demo_binary_with, zenoh_pico_cli_binary, ChildGuard, PortReservation,
 };
 
 /// The host's per-client terminator. Not unique — every client produces one —
@@ -93,6 +93,10 @@ const STORAGE_NAME: &str = "apfull";
 const MOUNT: &str = "demo/store/**";
 const DATA_KEY: &str = "demo/store/k1";
 const DATA_VALUE: &str = "value-written-by-pico";
+
+/// The features of the cooperative host's binary: the node on the cooperative engine, its storage
+/// manager a plugin of it, and the durable volume legs 2 and 3 discriminate on.
+const DEMO_FEATURES: &[&str] = &["engine-coop", "storage-backend-filesystem"];
 
 /// Which storage host a leg runs: the AP-full binary's, on the tokio engine, or the one on the
 /// zenoh API over the cooperative engine (`--coop-engine`), which the AP-full binary cannot run:
@@ -142,12 +146,16 @@ impl HostEngine {
                 // preset until R311y496.
                 "storage-backend-filesystem",
             ],
-            HostEngine::Coop => &[
-                // The node on the cooperative engine, its storage manager a plugin of it.
-                "engine-coop",
-                // The durable volume legs 2 and 3 discriminate on.
-                "storage-backend-filesystem",
-            ],
+            HostEngine::Coop => DEMO_FEATURES,
+        }
+    }
+
+    /// The binary of this host. The AP-full one is built without the default features, which no
+    /// form of the test fixture is, so it is the one its lane left at the shared path.
+    fn demo(self) -> PathBuf {
+        match self {
+            HostEngine::ApFull => wz_ap_demo_binary(),
+            HostEngine::Coop => wz_ap_demo_binary_with(DEMO_FEATURES),
         }
     }
 }
@@ -284,7 +292,7 @@ fn spawn_storage_host_with(
     let writer = stderr.try_clone().expect("dup storage-host stderr handle");
     let mut reader = stderr;
 
-    let demo = wz_ap_demo_binary();
+    let demo = engine.demo();
     assert_demo_binary_newer_than_sources(&demo);
     let mut cmd = Command::new(&demo);
     cmd.args(engine.argv());
