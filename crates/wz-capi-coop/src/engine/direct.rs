@@ -4050,7 +4050,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "threads")]
         self.let_go();
         if let Some(group) = &self.group {
-            self.engine.answer_owed(self.row, &group.notes);
+            self.engine.answer_owed(
+                #[cfg(wz_read_leaves)]
+                self.row,
+                &group.notes,
+            );
         }
     }
 
@@ -19790,7 +19794,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // query's row, the group's among them.
         let behind = (slot.rx().group())
             .filter(|_| !self.keeps_transmit())
-            .is_some_and(|pump| self.answer_owed(face, &pump.notes()));
+            .is_some_and(|pump| {
+                self.answer_owed(
+                    #[cfg(wz_read_leaves)]
+                    face,
+                    &pump.notes(),
+                )
+            });
         #[cfg(wz_owes_answers)]
         self.send_answers_owed();
         #[cfg(wz_replies_paced)]
@@ -19896,7 +19906,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "group")]
     fn answer_owed(
         &self,
-        face: &DirectFace<L, C, Abi>,
+        #[cfg(wz_read_leaves)] face: &DirectFace<L, C, Abi>,
         notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
     ) -> bool {
         #[cfg(feature = "interest-answer")]
@@ -19923,8 +19933,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             notes.leave();
             face.site.tell_reader_or_next();
         }
-        #[cfg(not(wz_read_leaves))]
-        let _ = face;
         !lent
     }
 
