@@ -9,7 +9,8 @@
 //! answered: a duty is done before the next is, and all of an event's before the next event.
 
 use crate::group_member::{
-    GroupMemberActions, GroupMemberMachine, GroupMemberPolicy, GroupMemberVerdictEnum,
+    GroupMemberActions, GroupMemberDueEnum as Due, GroupMemberMachine, GroupMemberPolicy,
+    GroupMemberVerdictEnum,
 };
 use crate::member_life::MemberLife;
 use core::cell::{Cell, RefCell};
@@ -53,7 +54,7 @@ duties! {
     LinesUnsure = lines_unsure,
     /// The lines, and the numbers held, may be of a life that is over.
     DoubtLife = doubt_life,
-    /// The same, behind a JOIN no word went on from.
+    /// The same, behind a JOIN no frame went on from.
     DoubtLifeAgain = doubt_life_again,
     /// The lines the last doubt gave a lease are the life's that goes on.
     KeepFormer = keep_former,
@@ -69,8 +70,10 @@ duties! {
     StandLine = stand_line,
     /// The line of the token taken back is over.
     EndLine = end_line,
-    /// Each line the ask covered and no word confirmed is over.
+    /// Each line of a token the ask covered and no word confirmed is over.
     SweepUnsure = sweep_unsure,
+    /// The same of the lines of its subscribers and its queryables.
+    SweepRest = sweep_rest,
     /// Each line of the life before that no word confirmed since is over.
     SweepFormer = sweep_former,
     /// The lines are let go of.
@@ -78,7 +81,10 @@ duties! {
 }
 
 /// How many bits of [`Duties`] say one duty.
-const DUTY_BITS: u32 = 4;
+const DUTY_BITS: u32 = 5;
+
+/// How many duties the word of an event holds.
+const DUTIES_HELD: u32 = u64::BITS / DUTY_BITS;
 
 // None of them is said by the value that says there is none.
 const _: () = assert!(Duty::ALL.len() < 1 << DUTY_BITS);
@@ -92,7 +98,10 @@ impl Recorded {
         let told = self.0.get_mut();
         let at = u64::BITS.saturating_sub(told.leading_zeros());
         let at = at.next_multiple_of(DUTY_BITS);
-        debug_assert!(at < u64::BITS, "an event has a node's session do no more");
+        debug_assert!(
+            at < DUTIES_HELD * DUTY_BITS,
+            "an event has a node's session do no more"
+        );
         *told |= (duty as u64).wrapping_add(1).checked_shl(at).unwrap_or(0);
     }
 }
@@ -123,23 +132,9 @@ impl From<MemberLife> for GroupMemberVerdictEnum {
             MemberLife::SameSkipped => Self::SameSkipped,
             MemberLife::Other => Self::Other,
             MemberLife::Before => Self::Before,
-            MemberLife::UnknownAgain => Self::UnknownAgain,
             MemberLife::UnknownNamed => Self::UnknownNamed,
         }
     }
-}
-
-/// Which event of a node's time comes next, if any.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Awaits {
-    /// None: it is asked nothing, or not until it is heard again.
-    Nothing,
-    /// `ask.due`: the next ask of the beat.
-    Ask,
-    /// `window.over`: the time the ask that is out has to be answered in.
-    Window,
-    /// `beat.over`: the lease the beat began in, its last ask waited for.
-    Beat,
 }
 
 /// The parts of a node's lease its asks are counted in.
@@ -179,22 +174,22 @@ impl Hours {
         }
     }
 
-    /// When what the node `awaits` comes, `asks` of the beat's asks made and its lease `lease_ms`: 0
-    /// at once, `None` for never.
-    fn due_ms(&self, awaits: Awaits, asks: u8, lease_ms: u64, now_ms: u64) -> Option<u64> {
-        if awaits == Awaits::Nothing {
+    /// When the event that is `due` next comes, `asks` of the beat's asks made and the node's lease
+    /// `lease_ms`: 0 at once, `None` for never.
+    fn due_ms(&self, due: Due, asks: u8, lease_ms: u64, now_ms: u64) -> Option<u64> {
+        if due == Due::None {
             return None;
         }
         let made = usize::from(asks).min(ASKS_AT.len());
         let Some(last) = made.checked_sub(1).and_then(|nth| ASKS_AT.get(nth)) else {
             return Some(0);
         };
-        let parts = match awaits {
-            Awaits::Nothing => return None,
-            Awaits::Ask => ASKS_AT.get(made)?.saturating_sub(*last),
-            Awaits::Window => 1,
+        let parts = match due {
+            Due::None => return None,
+            Due::Ask => ASKS_AT.get(made)?.saturating_sub(*last),
+            Due::Window => 1,
             // Counted back to the ask the beat began with, and past the time the last one has.
-            Awaits::Beat => PARTS.saturating_sub(*last).max(1),
+            Due::Beat => PARTS.saturating_sub(*last).max(1),
         };
         let after_ms = lease_ms.saturating_mul(parts).div_ceil(PARTS);
         Some(self.asked.get().at_ms(now_ms).saturating_add(after_ms))
@@ -242,11 +237,11 @@ impl MemberNode {
         self.hours.asked.set(Instant::of(now_ms));
     }
 
-    /// When what the node `awaits` comes, as it was asked last ([`Self::asked`]) and its lease is
-    /// `lease_ms`: 0 at once, `None` for never.
-    pub fn due_ms(&self, awaits: Awaits, lease_ms: u64, now_ms: u64) -> Option<u64> {
-        let asks = self.read(|policy| policy.asks());
-        self.hours.due_ms(awaits, asks, lease_ms, now_ms)
+    /// When the event of its time that comes next does, as it was asked last ([`Self::asked`]) and its
+    /// lease is `lease_ms`: 0 at once, `None` for never.
+    pub fn due_ms(&self, lease_ms: u64, now_ms: u64) -> Option<u64> {
+        let (due, asks) = self.read(|policy| (policy.due(), policy.asks()));
+        self.hours.due_ms(due, asks, lease_ms, now_ms)
     }
 
     /// The lines held may be of a life that is over ([`Duty::DoubtLife`]): they end at `ends_ms`, a
@@ -293,8 +288,10 @@ mod tests {
         }
         let both = [Duty::Went, Duty::Came, Duty::Came, Duty::DropLines];
         assert_eq!(told(&both), both);
-        // The first and the last value of a duty, at both ends of the word.
-        let full: std::vec::Vec<Duty> = (Duty::ALL.iter().copied().cycle()).take(16).collect();
+        // As many as the word holds, the last value of a duty at its lower end.
+        let full: std::vec::Vec<Duty> = (Duty::ALL.iter().rev().copied().cycle())
+            .take(DUTIES_HELD as usize)
+            .collect();
         assert_eq!(told(&full), full);
     }
 
@@ -332,14 +329,14 @@ mod tests {
     fn a_beats_asks_go_at_the_parts_of_the_lease_its_document_says() {
         const LEASE_MS: u64 = 8_000;
         let hours = Hours::new();
-        let due = |awaits, asks, now_ms| hours.due_ms(awaits, asks, LEASE_MS, now_ms);
+        let due = |what, asks, now_ms| hours.due_ms(what, asks, LEASE_MS, now_ms);
         let mut now_ms = 50_000;
         let mut at = std::vec::Vec::new();
         for asks in 0..4 {
-            now_ms = due(Awaits::Ask, asks, now_ms).unwrap().max(now_ms);
+            now_ms = due(Due::Ask, asks, now_ms).unwrap().max(now_ms);
             at.push(now_ms);
             hours.asked.set(Instant::of(now_ms));
-            let window = due(Awaits::Window, asks + 1, now_ms);
+            let window = due(Due::Window, asks + 1, now_ms);
             assert_eq!(
                 window,
                 Some(now_ms + 1_000),
@@ -347,7 +344,7 @@ mod tests {
             );
         }
         assert_eq!(at, [50_000, 51_000, 53_000, 59_000]);
-        assert_eq!(due(Awaits::Ask, 4, now_ms), None, "a beat has four");
+        assert_eq!(due(Due::Ask, 4, now_ms), None, "a beat has four");
     }
 
     #[test]
@@ -362,7 +359,7 @@ mod tests {
             (4, 59_000, 60_000),
         ] {
             hours.asked.set(Instant::of(asked_ms));
-            let over = hours.due_ms(Awaits::Beat, asks, LEASE_MS, asked_ms);
+            let over = hours.due_ms(Due::Beat, asks, LEASE_MS, asked_ms);
             assert_eq!(over, Some(over_ms), "of {asks} asks");
         }
     }
@@ -371,14 +368,10 @@ mod tests {
     fn a_node_awaits_nothing_at_no_hour_and_its_first_ask_at_once() {
         let hours = Hours::new();
         for asks in 0..=4 {
-            assert_eq!(hours.due_ms(Awaits::Nothing, asks, 8_000, 50_000), None);
+            assert_eq!(hours.due_ms(Due::None, asks, 8_000, 50_000), None);
         }
-        for awaits in [Awaits::Ask, Awaits::Beat] {
-            assert_eq!(
-                hours.due_ms(awaits, 0, 8_000, 50_000),
-                Some(0),
-                "{awaits:?}"
-            );
+        for due in [Due::Ask, Due::Beat] {
+            assert_eq!(hours.due_ms(due, 0, 8_000, 50_000), Some(0), "{due:?}");
         }
     }
 
