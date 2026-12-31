@@ -501,7 +501,7 @@ fn key_set() -> Vec<u8> {
 /// The bytes of one peer's slot.
 #[cfg(feature = "peer-slots")]
 fn peer_slot() -> Vec<u8> {
-    [[0xa1; 16].as_slice(), &[16, 3, 0, 0, 0, 0, 0, 0]].concat()
+    [[0xa1; 16].as_slice(), &[16, 35, 0, 0, 0, 0, 0, 0]].concat()
 }
 
 /// The rows a config lends are the table's own bytes, which outlive the session, and no copy: the
@@ -521,7 +521,7 @@ fn a_config_borrows_a_tables_rows_where_they_lie() {
     let [slot] = state.peer_slots else {
         panic!("one peer's row: {:?}", state.peer_slots);
     };
-    assert_eq!((slot.zid, slot.zid_len, slot.slot), ([0xa1; 16], 16, 3));
+    assert_eq!((slot.zid, slot.zid_len, slot.slot), ([0xa1; 16], 16, 35));
     assert!(within(core::ptr::from_ref(slot).cast()));
     let (text, ends, _, _, entities) = state.key_set.as_ref().expect("a key set").arrays();
     assert_eq!((text, ends), ("lab/ks/outlab/ks/pub", [10, 20].as_slice()));
