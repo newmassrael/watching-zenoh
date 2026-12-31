@@ -1705,10 +1705,10 @@ fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() 
 /// which holds the send lock the Close is written under, as zenoh-pico's waits for its transmit lock
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `ret = _z_transport_tx_send_t_msg(&ztu->_common, &cm, NULL);`): for what is left of the put's
-/// bound, and the stream the put found full takes its Close at once or not at all. So a program's
-/// close returns within one send's bound and the close's own drain. CONTROL: the put waited its
-/// whole bound. Turned red by a Close written beside the put's frame, or by a close that waits for
-/// the stream's room a second time.
+/// bound. That wait is a part of the close's one time (`LINK_CLOSE_LINGER_US`), which this close
+/// takes whole beside a peer that does not end the stream. CONTROL: the put waited its whole bound.
+/// Turned red by a Close written beside the put's frame, or by a close that counts its time from
+/// the put's end.
 #[cfg(all(
     feature = "queryable",
     wz_in_place,
@@ -1716,8 +1716,8 @@ fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() 
     not(wz_runtime_link_owes)
 ))]
 #[test]
-fn a_close_beside_a_put_that_waits_is_held_no_longer_than_the_puts_bound() {
-    use super::ends_in_the_call::{drain_us, opened, WAIT_US};
+fn a_close_beside_a_put_that_waits_takes_the_puts_wait_off_its_own_time() {
+    use super::ends_in_the_call::{opened, WAIT_US};
     use super::sim::{each_seed, Sim, STAND_IN_AT};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -1769,10 +1769,10 @@ fn a_close_beside_a_put_that_waits_is_held_no_longer_than_the_puts_bound() {
             .expect("CONTROL: the close was made inside the put's wait")
             .join()
             .expect("the close returns");
-        let held_us = closed_at - from;
-        assert!(
-            (WAIT_US..=WAIT_US + drain_us()).contains(&held_us),
-            "the close returned {held_us} us after the put began (seed {seed:#x})"
+        assert_eq!(
+            closed_at - from,
+            u64::from(wz_session_core::caps::LINK_CLOSE_LINGER_US),
+            "the close lasts its one time from where it began (seed {seed:#x})"
         );
     });
 }
