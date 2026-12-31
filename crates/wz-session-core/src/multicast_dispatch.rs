@@ -10378,7 +10378,7 @@ mod tests {
     /// side, is known to say its tokens as it is asked where it showed so before, though nothing says that
     /// it is in the life it was let go of in: a JOIN come late states a number behind. The CONTROLs are one
     /// met far from there, one that begins at 0, one met at another address, and one that showed nothing.
-    /// Turned red by what it showed forgotten there, or read of any number (`PeerSlot::away`).
+    /// Turned red by what it showed forgotten there, or read of any number (`PeerSlot::life_from`).
     #[cfg(feature = "liveliness-subscriber")]
     #[test]
     fn a_member_met_again_is_read_as_it_showed() {
@@ -10467,7 +10467,7 @@ mod tests {
     /// The group is asked for the tokens that stand where a number of a member that stands was lost and it
     /// answers no ask to say them again, but not where the JOIN that says so is further on than a silence
     /// bears: another life of the member may count from there. The CONTROL is the ask to say them again. Turned
-    /// red by a JOIN of any number read as the same life's (`PeerSlot::leaps`).
+    /// red by a JOIN of any number read as the same life's (`PeerSlot::life`).
     #[cfg(feature = "liveliness-subscriber")]
     #[test]
     fn a_member_that_leaps_ahead_is_asked_for_no_token_that_stands() {
