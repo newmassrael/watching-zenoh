@@ -2218,7 +2218,7 @@ impl TransportRows {
 
     /// Where the pool's cells past the first lie, in a plan that lays them past the rings
     /// ([`Self::tx_at`]).
-    #[cfg(all(feature = "host-pages", wz_links_lent))]
+    #[cfg(wz_buffers_apart)]
     const fn rx_rest_at(&self) -> At {
         let links = self.links.get();
         let rings = links
@@ -2354,11 +2354,11 @@ impl TransportRows {
     /// The links' records, made in `laid` ([`LinkRows::laid`]).
     #[cfg(wz_links_lent)]
     pub(crate) fn links_from(&self, laid: &Laid) -> LinkSource {
-        #[cfg(feature = "host-pages")]
+        #[cfg(wz_buffers_apart)]
         {
             self.link_rows().laid_apart(laid, self.rx_rest_at())
         }
-        #[cfg(not(feature = "host-pages"))]
+        #[cfg(not(wz_buffers_apart))]
         {
             self.link_rows().laid(laid)
         }
@@ -3201,9 +3201,9 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         };
         #[cfg(not(wz_peer_pools))]
         let (apart, pools) = (None, None);
-        #[cfg(wz_links_lent)]
+        #[cfg(wz_buffers_apart)]
         let receive = self.receive_waits();
-        #[cfg(not(wz_links_lent))]
+        #[cfg(not(wz_buffers_apart))]
         let receive = None;
         #[cfg(wz_replies_by_link)]
         let replies = self.replies_wait();
@@ -3258,7 +3258,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     /// The receive buffers the links share past the first two, in a plan that lays them past the rows the
     /// open writes: the next one is committed as a link first claims it. They are the table's cells past
     /// the first, which the open commits with the rings beside it.
-    #[cfg(all(wz_rows_late, wz_links_lent))]
+    #[cfg(all(wz_rows_late, wz_buffers_apart))]
     fn receive_waits(&self) -> Option<crate::image::WaitingSlots> {
         /// The buffers an open commits: one read into and one a link keeps a part of a batch in.
         const RX_KEPT: usize = 2;

@@ -4404,6 +4404,20 @@ implies = []
 help = "A peer that declares one subscriber or queryable entity under a second id is told to the application once, and told gone when its last declaration goes, under the id it was told by, as zenoh's session tells it; each declaration and retraction then reads the peer's rows of the kind for the same keyexpr. Off, each id is an entity, told and retracted under its own id, as zenoh-pico's session holds a declaration by its id and kind."
 
 [[capability]]
+id = "lost-declarations-asked"
+kconfig = "WZ_CAP_LOST_DECLARATIONS_ASKED"
+# On in a build that names nothing, though zenoh-pico's session asks nothing: the cell its `defect`
+# names judges what zenoh-pico does without it. A behaviour of the session core and of the engine's
+# links (their features of the same name), not a door, so it implies nothing.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+defect = "z_declare_subscriber 0 scene-a-key-number-never-said"
+abis = ["core", "pico"]
+implies = []
+basis = "use: A subscriber whose link lost the one message that said the key of a number goes on hearing that key, in place of nothing until the link ends."
+help = "A session whose link lost the declaration of a key's number asks its peer for that key, a few times where the peer does not say it, and hears the key again from the answer on; it says the key of a number of its own a peer asks for. Where the reliable-gap-reconnect policy reads gaps, it asks a peer again for what it declares after one (wz-own). Off, nothing is asked and no such ask is answered, as in zenoh-pico: what names the lost number is dropped and counted while the link stands, and a peer whose declarations a gap may have taken is read as one that may have declared any key."
+
+[[capability]]
 id = "sourced-tokens"
 kconfig = "WZ_CAP_SOURCED_TOKENS"
 default = "off"
@@ -10360,7 +10374,8 @@ within DECLARATION_SYNC_FINAL_TIMEOUT_MS of the ask for the key of a number that
 message named and no declaration did, and once it answered whole, what it did not say again is taken as undeclared and it
 is read by what it declares, as before. An ask it does not answer is made again
 after twice the wait, up to the lease, and not after four at that pace; a router
-or a client is not asked. There the peer is read as above while the link
+or a client is not asked, and a build without the lost-declarations-asked
+capability asks nobody. There the peer is read as above while the link
 stands. An answer that names a key by a number the peer never said the key of
 over the link does not count as whole, as zenoh says a key it numbered once: the link is
 closed for a new one, over which the peer says its keys again, and the node that

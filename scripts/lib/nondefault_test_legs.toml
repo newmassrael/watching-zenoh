@@ -1948,6 +1948,7 @@
 "wz-capi-coop:tests:::41155a71 liveliness-get" = ""
 "wz-capi-coop:tests:::41155a71 liveliness-to-self" = ""
 "wz-capi-coop:tests:::41155a71 lookup-walk" = ""
+"wz-capi-coop:tests:::41155a71 lost-declarations-asked" = ""
 "wz-capi-coop:tests:::41155a71 memory-rows" = ""
 "wz-capi-coop:tests:::41155a71 multicast-beside-unicast" = ""
 "wz-capi-coop:tests:::41155a71 multicast-locator-keys" = ""
@@ -2054,6 +2055,7 @@
 "wz-capi-coop:tests:::4982b8b4 liveliness-get" = ""
 "wz-capi-coop:tests:::4982b8b4 liveliness-to-self" = ""
 "wz-capi-coop:tests:::4982b8b4 lookup-walk" = ""
+"wz-capi-coop:tests:::4982b8b4 lost-declarations-asked" = ""
 "wz-capi-coop:tests:::4982b8b4 memory-rows" = ""
 "wz-capi-coop:tests:::4982b8b4 multicast-beside-unicast" = ""
 "wz-capi-coop:tests:::4982b8b4 multicast-locator-keys" = ""
@@ -3954,6 +3956,41 @@
 "wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 read-team" = ""
 "wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 transport-multilink" = ""
 "wz-capi-coop:tests::heard_to_end::a_datagram_that_arrives_twice:3ce6b673 udp-listen" = ""
+
+# A key whose number a link of datagrams lost the only word of, in the build that asks for nothing it
+# lost, as zenoh-pico's does not: its values are dropped and counted, and the link stands.
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d" = "wz-capi-coop|hook|tests::heard_to_end::after_a_loss::|"
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d -default" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d connectivity" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d key-matching-listener" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d liveliness" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d liveliness-get" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d push" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d query" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d queryable" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d shared-key-ids" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d std" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d threads" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::29c7ff6d udp-listen" = ""
+
+# The same losses in the build that asks again for what they took: the keys of the numbers, the tokens
+# and the last word of a link that falls quiet.
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb" = "wz-capi-coop|hook|tests::heard_to_end::after_a_loss::|"
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb -default" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb connectivity" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb interest-answer" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb keep-alive-after-send" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb key-matching-listener" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb liveliness" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb liveliness-get" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb lost-declarations-asked" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb push" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb query" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb queryable" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb shared-key-ids" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb std" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb threads" = ""
+"wz-capi-coop:tests::heard_to_end::after_a_loss:::37d64abb udp-listen" = ""
 
 # Two closes that wait for the session's threads asked at once on two threads (`held-close`): one
 # closes it, and the session is marked closing after both, under each schedule the model checker

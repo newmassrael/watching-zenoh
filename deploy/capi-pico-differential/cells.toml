@@ -1230,6 +1230,11 @@
 "z_declare_queryable 5 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_queryable 5 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 
+# Read by a subscriber: a put on a key the node numbered, the message that said the key of the number
+# lost by the link. zenoh-pico asks for no key and ends the session over the put; wz asks the node for
+# the key, and the subscriber is handed what the node puts by the number after the answer.
+"z_declare_subscriber 0 scene-a-key-number-never-said" = "pico-defect `vendor/zenoh-pico/src/session/subscription.c` @ `_Z_RETURN_IF_ERR(_z_get_keyexpr_from_wireexpr(zn, &out->ke, wireexpr, peer, true));` against `commons/zenoh-protocol/src/core/wire_expr.rs` @ `zenoh will automatically map key expressions to small integers. The mapping is automatic,` by crates/wz-integration-tests/tests/system/files/pico_unsaid_number_twice_and_diff.rs::a_key_whose_number_was_lost_is_asked_for_by_wz_alone switched by `lost-declarations-asked` = `on`"
+
 # Read by a subscriber: the attachment of a delete. zenoh-pico reads the extensions of a delete by the
 # ids of a put's, so it steps over the attachment and hands the delete with none.
 "z_declare_subscriber 0 scene-delete-attachment" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/message.c` @ `case _Z_MSG_EXT_ENC_ZBUF | 0x03: {  // Attachment` against `commons/zenoh-protocol/src/zenoh/del.rs` @ `pub type Attachment = zextzbuf!(0x2, false);` by crates/wz-integration-tests/tests/system/files/pico_misread_messages_twice_and_diff.rs::a_deletes_attachment_is_handed_on_by_wz_alone"
