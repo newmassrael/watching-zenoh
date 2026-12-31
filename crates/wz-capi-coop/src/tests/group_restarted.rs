@@ -728,8 +728,9 @@ enum Read {
 /// told gone, whichever of the datagrams named it. One it ended by what was lost is told gone once, by
 /// the answer to the session's own ask, a beat of the lease after its last at the latest. An ask made
 /// with none ahead of it for the tokens, as by a member that hears none, is not taken by a session that
-/// is owed some. The CONTROLs are the ask read in its turn, whose answer spares the session its own
-/// where it names all the member said, and what the member declared told. Turned red by an answer to
+/// is owed some, and none is by a build that answers no Interest, which always makes its own. The
+/// CONTROLs are the ask read in its turn, whose answer spares the session its own where it names all the
+/// member said, and what the member declared told. Turned red by an answer to
 /// another's ask that lets go of what it did not say (`MulticastDispatcher::note_answered`), by one that
 /// is taken for none where it said all, or by an ask for less taken for the session's own
 /// (`GroupFace::takes_anothers`).
@@ -871,7 +872,8 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
                 } else {
                     told.is_empty()
                 };
-                let spared = of_all && read == Read::Ahead && !ended;
+                let takes = cfg!(feature = "interest-answer") && of_all;
+                let spared = takes && read == Read::Ahead && !ended;
                 if !right || (again == 0) != spared {
                     wrong.push(format!("{case}: asked {again} times: {told:?}"));
                 }
