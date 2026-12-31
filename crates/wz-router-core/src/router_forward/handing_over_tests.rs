@@ -219,6 +219,72 @@ fn what_the_node_sends_goes_to_a_new_gateway_once_the_older_was_told() {
     assert_eq!(said(&two), ["put", "query"]);
 }
 
+/// A query whose request to the older gateway waits for room is looked at for the new one once that
+/// send was made: asked of it too where the older was told of it meanwhile, and of the older alone,
+/// ending with it, where it was not. Turned red by a look made as the query is routed, which the
+/// send that waits comes after, and by a branch to the new one left open past the look
+/// (`OnTables::look_at_left_out`).
+#[test]
+fn a_query_that_waited_for_room_is_looked_at_for_the_new_gateway_after_its_send() {
+    for told_meanwhile in [true, false] {
+        let node = RouterForwarder::peer(zid(0x05));
+        let link = RoomLink::new(false);
+        let first = established_actions(link.clone(), fixture_session_init_params());
+        names(&first, 0xA1, wz_session_core::WhatAmI::Router);
+        node.register(ONE, &first);
+        let (second, two) = router(0xA2);
+        node.register(TWO, &second);
+        let asked = question(&said(&two));
+        let ended = Arc::new(std::sync::Mutex::new(0));
+        let counted = ended.clone();
+        node.attach_local_face(Arc::new(move |event| {
+            if matches!(event, LocalFaceEvent::ReplyFinal { request_id: 6 }) {
+                *counted.lock().unwrap() += 1;
+            }
+        }));
+        let before = link.frames().len();
+        link.set_full(true);
+        let make = |owed: Vec<OwedMessage<TestFace>>, _: &mut PublishSends| {
+            link.set_full(false);
+            for send in owed {
+                send.send(&|| 0).expect("the link has room");
+            }
+            if told_meanwhile {
+                answer(&node, TWO, asked);
+            }
+        };
+        let own = OwnSends {
+            to: None,
+            #[cfg(feature = "link-history-gate")]
+            goes: None,
+            make: Some(&make),
+            apart: false,
+        };
+        let key = wz_session_core::wire_key::WireKey::literal("demo/q").expect("a literal key");
+        let query = wz_session_core::request_build::build_request_query(6, key).expect("request");
+        node.get_own(&query, &own);
+
+        let given = link.frames().split_off(before);
+        let requests = given.iter().flat_map(|frame| read(frame));
+        let mut requests = requests.filter_map(|message| match message {
+            NetworkMessage::Request(request) => Some(request.rid),
+            _ => None,
+        });
+        let rid = requests.next().expect("the older gateway is asked");
+        assert!(requests.next().is_none(), "once");
+        let to_new = said(&two).iter().filter(|word| *word == "query").count();
+        assert_eq!(to_new, usize::from(told_meanwhile));
+        let end = wz_session_core::response_final_build::build_response_final(
+            rid,
+            wz_session_core::sample::QosLevel::DEFAULT,
+        );
+        let end = NetworkMessage::ResponseFinal(end);
+        super::route_frame_lent(&node, ONE, &[end], true, Priority::DEFAULT);
+        assert_eq!(*ended.lock().unwrap(), usize::from(!told_meanwhile));
+        assert_eq!(node.pending_len(), usize::from(told_meanwhile));
+    }
+}
+
 /// A new gateway that never answers costs the older one nothing: it carries on alone however often
 /// the node's clock ticks, and where it goes the new one carries. The CONTROL is the new one going.
 /// Turned red by a gateway left out though no other is there.

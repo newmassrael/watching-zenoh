@@ -424,7 +424,12 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
             .count();
         assert!((1..MOST).contains(&took), "CONTROL {case}: {took} taken");
         let waited_ms = (clock.now_us() - from_us) / 1_000;
-        assert_eq!(waited_ms, PUT_MS, "CONTROL {case}: the last put waited");
+        // A send that waits in its call waits no longer than its session's lease leaves it.
+        let whole = if cfg!(wz_in_place) { 1 } else { PUT_MS };
+        assert!(
+            (whole..=PUT_MS).contains(&waited_ms),
+            "CONTROL {case}: the last put waited {waited_ms} ms"
+        );
         // The session's reader hears the peer as the put gives up, or nothing reads before the close
         // what the peer said in the put's wait but the wait itself.
         let _speaks = speaks_on(&sim, STAND_IN_AT, SPEAKS_EACH_MS);
@@ -454,12 +459,16 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
     }
 }
 
-/// The tokens of scene B: more than a link's batches hold.
-#[cfg(feature = "liveliness")]
+/// The tokens of scene B: more than a link's batches hold. A build that sends each declaration as it is
+/// made (`wz_told_at_once`) refuses one its link has no room for, and holds none.
+#[cfg(all(feature = "liveliness", not(wz_told_at_once)))]
 const TOKENS: usize = 60;
 
 /// The tokens the stand-in was told.
-#[cfg(feature = "liveliness")]
+#[cfg(all(
+    feature = "liveliness",
+    any(feature = "link-facts", not(wz_told_at_once))
+))]
 fn tokens_told(peer: &StandIn) -> usize {
     peer.seen(|seen| {
         let changes = seen.entity_changes.iter();
@@ -471,7 +480,7 @@ fn tokens_told(peer: &StandIn) -> usize {
 /// tokens declared behind it wait in the session, which its program's steps drive where `driven`. A
 /// send waits `wait_ms` for room, short beside every wait of the close. The peer, the session, and the puts the
 /// link took.
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", not(wz_told_at_once)))]
 fn tokens_behind_a_full_link(
     sim: &Sim,
     lease_ms: u64,
@@ -512,7 +521,7 @@ fn tokens_behind_a_full_link(
 /// Turned red by a close that waits for what the session holds as long as a send does
 /// (`Session::close_wait_us`), by one that ends a link the last writes waited for
 /// (`Session::drain_links`), or by one that says it lost what it did not (`Session::leave_unwritten`).
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", not(wz_told_at_once)))]
 #[test]
 fn scene_b_a_close_tells_every_token_behind_a_full_link() {
     // The lease the peer said, the wait of a send, when the peer reads again, and whether it says
@@ -548,7 +557,7 @@ fn scene_b_a_close_tells_every_token_behind_a_full_link() {
 /// left. Turned red by a drain that waits its linger past the last writes (`Session::drain_links`),
 /// by last writes that wait on for a silent peer (`Session::look_at_owed`), or by a drain that counts
 /// that silence anew (`Session::tell_owed_silent`).
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", not(wz_told_at_once)))]
 #[test]
 fn a_close_waits_once_for_what_the_session_and_its_link_hold() {
     const LEASE_MS: u64 = 4_000;
@@ -801,7 +810,7 @@ fn a_close_says_of_a_living_peer_what_its_host_did_not_acknowledge() {
 /// Turned red by a link that ends within a close and says so apart (`Ending::end`), by a declaration
 /// owed that is counted nowhere (`Session::count_what_stays`) or twice, as a stream that ended refused
 /// it as well (`Reach::send`), or by the line said before the last link went.
-#[cfg(all(feature = "link-facts", feature = "liveliness"))]
+#[cfg(all(feature = "link-facts", feature = "liveliness", not(wz_told_at_once)))]
 #[test]
 fn a_close_says_once_what_never_left_however_its_wait_ends() {
     const LEASE_MS: u64 = 4_000;
@@ -871,7 +880,9 @@ fn a_session_closed_three_times_pays_for_its_links_once() {
             &takes.stays_counted,
         ]
         .map(|count| count.load(Ordering::Relaxed));
-        assert_eq!(paid, [1, usize::from(driven), 0, 1], "driven {driven}");
+        // Over the host's links a program's drive changes nothing of a close (`program_drives`).
+        let offers = usize::from(driven && cfg!(feature = "app-transport"));
+        assert_eq!(paid, [1, offers, 0, 1], "driven {driven}");
     }
 }
 

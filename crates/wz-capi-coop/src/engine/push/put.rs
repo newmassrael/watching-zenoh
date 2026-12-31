@@ -683,6 +683,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    #[cfg(wz_write_reports)]
+    fn dropped_at(&mut self, at: usize) {
+        if let Some(report) = self.legs.leg.report() {
+            report.settle(at, link_report::LinkOutcome::Dropped);
+        }
+    }
+
     #[cfg(wz_drops_whole)]
     fn dropped_as_one(&mut self) {
         self.legs.wait.drop_as_one();
@@ -2239,11 +2246,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     keyexpr,
                     put,
                     opts,
-                    droppable,
-                    #[cfg(feature = "publish-target")]
-                    node,
-                    #[cfg(feature = "link-history-gate")]
-                    gate,
+                    &crate::engine::router_role::OwnWay {
+                        droppable,
+                        #[cfg(feature = "publish-target")]
+                        node,
+                        #[cfg(feature = "link-history-gate")]
+                        gate,
+                    },
                 );
                 sent.and_then(|sent| routed.map(|_| sent))
             }

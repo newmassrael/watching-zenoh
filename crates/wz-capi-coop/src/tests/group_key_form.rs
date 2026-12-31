@@ -896,8 +896,8 @@ fn a_member_is_read_by_the_list_its_last_join_said() {
 /// What a member of another list says by its numbers is counted at the member that cannot read it, one a
 /// message, a put, a delete, a query, a reply and a declaration each, in no other count of what it let
 /// go of, and none of it as lost on its way out. The member is written by hand, as one of this build
-/// says no number to a member of another list. The CONTROLs are its key said whole and what a member
-/// of the same list says by its number. Turned red by a count past the turn a group's member takes in
+/// says no number to a member of another list. Its query is answered an Err before its Final. The
+/// CONTROLs are its key said whole and what a member of the same list says by its number. Turned red by a count past the turn a group's member takes in
 /// `Session::number_unread`.
 #[cfg(feature = "session-counts")]
 #[test]
@@ -907,6 +907,7 @@ fn what_a_member_of_another_list_says_by_number_is_counted_unread() {
     use wz_session_core::push_build::build_push_del_aliased;
     use wz_session_core::request_build::build_request_query;
     use wz_session_core::response_build::build_response_reply;
+    use wz_session_core::wire::ResponseOwnedVariant;
     use wz_session_core_test_support as fx;
     const OTHER: u8 = 9;
     let counts = |member: &Member| {
@@ -937,11 +938,27 @@ fn what_a_member_of_another_list_says_by_number_is_counted_unread() {
         says("CONTROL", frames::encode_frame_with_push(0, whole, true), 0);
         says("a put", frames::encode_frame_with_push(1, put, true), 1);
         says("a delete", frames::encode_frame_with_push(2, del, true), 2);
+        world.forget();
         says(
             "a query",
             frames::encode_frame_with_request(3, query, true),
             3,
         );
+        // A group may have lost the declaration of a number, so its asker is told that nobody was asked.
+        let mut answered = Vec::new();
+        for (_, datagram) in world.network.datagrams.lock().unwrap().iter() {
+            walk_datagram(datagram, |message| match message {
+                Some(NetworkMessage::Response(response)) => {
+                    let err = matches!(response.body, ResponseOwnedVariant::CodecZenohErr(_));
+                    answered.push((response.request_id, if err { "err" } else { "reply" }));
+                }
+                Some(NetworkMessage::ResponseFinal(end)) => {
+                    answered.push((end.request_id, "final"))
+                }
+                _ => {}
+            });
+        }
+        assert_eq!(answered, [(5, "err"), (5, "final")], "(seed {seed:#x})");
         let token = frames::encode_frame_with_declare(4, fx::stamped(token), true);
         says("a declaration", token, 4);
         world.forget();
@@ -1237,7 +1254,7 @@ fn a_late_member_of_the_list_is_told_the_tokens_that_stand() {
 /// told of once, and each is gone by itself, whichever list the node says it holds. The CONTROL is the node of the group's list.
 /// Turned red by a member of another list whose node is not known (`RowParts::node_at`), whose token
 /// is told of again at its second address, or read as another address than the one it said its tokens
-/// at (`registry::name_token`), where the last is taken for the one before it said by another id.
+/// at (`registry::name_entity`), where the last is taken for the one before it said by another id.
 #[test]
 fn a_member_of_another_list_keeps_each_of_its_tokens() {
     use wz_session_core::frame_encode::encode_frame_with_declare;

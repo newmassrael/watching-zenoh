@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A put from the node's own session waits for room outside the tables.
+//! A put or a query from the node's own session waits for room outside the tables.
 //!
 //! ## The problem
 //!
@@ -26,11 +26,12 @@
 //!
 //! ## The rule
 //!
-//! The entry points of a local publish open a [`Scope`]. Inside it a push is sent with a probe,
-//! which asks once and does not wait. What finds room leaves. What does not, and a push past the
-//! destination's batch, which leaves as a chain of fragments that waits for room between them, is
-//! owed: the scope keeps it, whole, and the entry point sends it with the waiting send once the
-//! tables are released, in the order the route produced it. The publisher still waits for the
+//! The entry points of a local publish open a [`Scope`], and those of a local query one of their
+//! own. Inside it a push and a request are sent with a probe, which asks once and does not wait.
+//! What finds room leaves. What does not, and a message past the destination's batch, which leaves
+//! as a chain of fragments that waits for room between them, is owed: the scope keeps it, whole,
+//! and the entry point sends it with the waiting send once the tables are released, in the order
+//! the route produced it. The publisher still waits for the
 //! room, for the time its congestion control allows (`wait_before_close` for one that may not be
 //! dropped, `wait_before_drop` for one that may) and with the same end; it waits without the
 //! lock. A droppable push is owed as well: a chain of one waits between its fragments as a
@@ -39,6 +40,10 @@
 //! What each send came to is the publisher's to know ([`PublishSends`]): it is the one that can send
 //! again, and no one else says that a destination never got the push. A publisher whose faces' links
 //! wait in no send of theirs makes the owed sends itself ([`OwnSends::make`]).
+//!
+//! A request goes out under a branch of its query, which waits for its answer. One no link took
+//! will have none, so its branch is let go of as the send ends, its asker told, by the router or by
+//! the one that made the send ([`super::FaceRouter::let_go_of_unsent`]).
 //!
 //! A push whose payload is in shared memory is mapped for its destination as it is routed
 //! (`ShmRelay::map_for`) and sent as any other is from there on: what it names is
@@ -54,7 +59,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::Unsent;
 
-use super::Tables;
+use super::{Branch, Tables};
 use crate::face_io::FaceIo;
 use crate::router_engine::RouterEngine;
 use crate::router_locks::RouterLocks;
@@ -99,16 +104,18 @@ impl PublishSends {
 
 /// What the publisher still owes, in the order the route produced it.
 pub(super) enum Owed<F: FaceIo> {
-    Send(OwedPush<F>),
+    Send(OwedMessage<F>),
     /// A gateway left out of the route, to be looked at once the sends before it were made.
     LeftOut(super::handing_over::PassedGateway),
 }
 
 /// A send the publisher still owes: the destination, and the message that found no room.
-pub struct OwedPush<F: FaceIo> {
-    /// The face the push goes to.
+pub struct OwedMessage<F: FaceIo> {
+    /// The face the message goes to.
     pub face: F,
-    /// The push.
+    /// The id the router holds that face by.
+    pub id: crate::face::FaceId,
+    /// The push, or the request of a query.
     pub msg: NetworkMessage,
     /// Whether it goes on the reliable lane.
     pub reliable: bool,
@@ -122,27 +129,34 @@ pub struct OwedPush<F: FaceIo> {
 }
 
 /// Makes the sends a publisher owes, in their order and with no table held, each until it left or
-/// its wait is spent. What the links made of them it tells there, or keeps.
-pub type MakesSends<'a, F> = dyn Fn(Vec<OwedPush<F>>, &mut PublishSends) + 'a;
+/// its wait is spent. What the links made of them it tells there, or keeps. The branch of a request
+/// no link took is the maker's to have let go of, by its face
+/// ([`super::FaceRouter::let_go_of_unsent`]).
+pub type MakesSends<'a, F> = dyn Fn(Vec<OwedMessage<F>>, &mut PublishSends) + 'a;
 
-/// Where a put of the node's own session goes and how it is sent, beside its key and options
-/// ([`super::FaceRouter::publish_own`]).
+/// Where a put or a query of the node's own session goes and how it is sent, beside its key and
+/// options ([`super::FaceRouter::publish_own`], [`super::FaceRouter::get_own`]).
 pub struct OwnSends<'a, F: FaceIo> {
-    /// The one node the put is addressed to; `None` for one routed by its key.
+    /// The one node it is addressed to; `None` for one routed by its key.
     pub to: Option<&'a [u8]>,
-    /// The faces the put goes to alone, for a publisher whose history gates its links; asked with
-    /// the tables read.
+    /// The faces a put goes to alone, for a publisher whose history gates its links; asked with
+    /// the tables read. A query is asked of its faces whatever this says.
     #[cfg(feature = "link-history-gate")]
     pub goes: Option<&'a dyn Fn(crate::face::FaceId) -> bool>,
     /// Makes the sends that found no room; `None` where each face's own send waits for it.
     pub make: Option<&'a MakesSends<'a, F>>,
     /// Whether a put that may be dropped is offered to each face as one that may not be is
-    /// ([`FaceIo::try_send_own_put`]), and not as the fan-out's shared bytes, which tell its
+    /// ([`FaceIo::try_send_own`]), and not as the fan-out's shared bytes, which tell its
     /// publisher nothing of a face: for a publisher whose caller asks what became of each send.
     pub apart: bool,
 }
 
-impl<F: FaceIo> OwedPush<F> {
+impl<F: FaceIo> OwedMessage<F> {
+    /// The branch of its query a request goes out under; `None` of a push.
+    pub(super) fn branch(&self) -> Option<Branch> {
+        Branch::of(self.id, &self.msg)
+    }
+
     /// Make the send, waiting for room as long as the message's congestion control allows, and
     /// what the link answered; how long it waited is read on `clock`, the router's.
     pub(super) fn send(self, clock: &(dyn Fn() -> u64 + Send + Sync)) -> Result<(), SendWireError> {
@@ -162,7 +176,8 @@ impl<F: FaceIo> OwedPush<F> {
         let took = super::between(began, clock());
         if took >= super::SLOW_TABLES_WAIT || sent.is_err() {
             wz_session_core::diag_debug!(
-                "router: a local put waited {took:?} for room on a destination's link and was {}",
+                "router: a send of the node's own session waited {took:?} for room on a \
+                 destination's link and was {}",
                 if sent.is_ok() { "sent" } else { "refused" }
             );
         }
@@ -325,34 +340,50 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> Drop for DeliveryS
     }
 }
 
-/// The span of one local publish in which a send that would have to wait is owed instead.
+/// The span of one local publish or query in which a send that would have to wait is owed instead.
 pub(super) struct Scope {
-    /// Whether this scope opened the span: a publish made from inside another (a hosted
-    /// subscriber that publishes in its callback) joins the outer one, which sends what is owed.
-    outermost: bool,
+    /// What the thread held as this scope opened the span, put back as the span ends. `None` for a
+    /// scope that opened none: a publish made from inside another (a hosted subscriber that
+    /// publishes in its callback) joins the outer one, which sends what is owed.
+    outer: Option<Outer>,
+}
+
+/// The state of the thread a [`Scope`] replaces: nothing, or the span of the publish whose callback
+/// runs.
+struct Outer {
+    owed: Option<Option<Box<dyn Any>>>,
+    sends: Option<PublishSends>,
+    apart: bool,
 }
 
 impl Scope {
     /// Open the span on this thread, of a put offered to each face `apart` or not, or join the one
     /// that is open.
     pub(super) fn enter(apart: bool) -> Self {
-        OWED.with(|owed| {
-            let mut owed = owed.borrow_mut();
-            let outermost = owed.is_none();
-            if outermost {
-                *owed = Some(None);
-                SENDS.set(Some(PublishSends::default()));
-                APART.set(apart);
-            }
-            Self { outermost }
-        })
+        if OWED.with(|owed| owed.borrow().is_some()) {
+            return Self { outer: None };
+        }
+        Self::enter_alone(apart)
+    }
+
+    /// Open a span on this thread whatever span is open, which goes on once this one ends: of a
+    /// query, whose asker may wait for the answers in the callback it asks from, so its sends are
+    /// owed to no publish that ends after that callback.
+    pub(super) fn enter_alone(apart: bool) -> Self {
+        Self {
+            outer: Some(Outer {
+                owed: OWED.with(|owed| owed.replace(Some(None))),
+                sends: SENDS.replace(Some(PublishSends::default())),
+                apart: APART.replace(apart),
+            }),
+        }
     }
 
     /// Hand over what the span owes so far, to be sent with the tables released, and what the
     /// sends made in it came to, the span left open with neither. A scope that joined another owes
     /// nothing and made nothing: the outer one holds it.
     pub(super) fn take<F: FaceIo>(&self) -> (Vec<Owed<F>>, PublishSends) {
-        if !self.outermost {
+        if self.outer.is_none() {
             return (Vec::new(), PublishSends::default());
         }
         let owed = OWED
@@ -366,20 +397,22 @@ impl Scope {
 }
 
 impl Drop for Scope {
-    /// The span ends with its scope, a publish that unwinds leaving none open on the thread.
+    /// The span ends with its scope, a publish that unwinds leaving the thread as it found it.
     fn drop(&mut self) {
-        if self.outermost {
-            OWED.with(|owed| *owed.borrow_mut() = None);
-            SENDS.set(None);
-            APART.set(false);
+        if let Some(outer) = self.outer.take() {
+            OWED.with(|owed| *owed.borrow_mut() = outer.owed);
+            SENDS.set(outer.sends);
+            APART.set(outer.apart);
         }
     }
 }
 
 /// Whether the span open on this thread defers the send of `msg`: one is open, and `msg` is a
-/// push. Any other send is none that is deferred, and the caller makes it as it always did.
+/// push or a request. Any other send is none that is deferred, and the caller makes it as it always
+/// did.
 pub(super) fn defers(msg: &NetworkMessage) -> bool {
-    matches!(msg, NetworkMessage::Push(_)) && OWED.with(|owed| owed.borrow().is_some())
+    matches!(msg, NetworkMessage::Push(_) | NetworkMessage::Request(_))
+        && OWED.with(|owed| owed.borrow().is_some())
 }
 
 /// Whether the span open on this thread is of a put offered to each face apart
@@ -388,19 +421,21 @@ pub(super) fn sends_apart() -> bool {
     APART.get()
 }
 
-/// A link answered `sent` to a push sent inside the span open on this thread, if one is.
-fn note(sent: Result<(), SendWireError>) {
+/// A link answered `sent` to a send made inside the span open on this thread, if one is.
+pub(super) fn note(sent: Result<(), SendWireError>) {
     if let Some(mut sends) = SENDS.get() {
         sends.note(sent);
         SENDS.set(Some(sends));
     }
 }
 
-/// Send `msg`, a send the span defers ([`defers`]), to `actions` without waiting, owing it when
-/// it finds no room, with the references of the shared memory it names. Whether it was sent or is
-/// owed. A send made here, waiting, is timed on
-/// `clock`, the router's.
+/// Send `msg`, a send the span defers ([`defers`]), to `actions`, the face `id`, without waiting,
+/// owing it when it finds no room, with the references of the shared memory it names. What the link
+/// answered where it was not sent and is not owed. A send made here, waiting, is timed on `clock`,
+/// the router's.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn send_or_owe<F: FaceIo>(
+    id: crate::face::FaceId,
     actions: &F,
     msg: NetworkMessage,
     reliable: bool,
@@ -408,19 +443,20 @@ pub(super) fn send_or_owe<F: FaceIo>(
     priority: Priority,
     #[cfg(feature = "transport-shm")] shm: crate::shm_relay::MappedRefs,
     clock: &(dyn Fn() -> u64 + Send + Sync),
-) -> bool {
-    match actions.try_send_own_put(&msg, reliable, express, priority) {
+) -> Result<(), SendWireError> {
+    match actions.try_send_own(&msg, reliable, express, priority) {
         Ok(()) => {
             #[cfg(feature = "transport-shm")]
             shm.commit();
             note(Ok(()));
-            true
+            Ok(())
         }
         // No room now, or a chain of fragments, which cannot be sent without waiting between
         // them: both are sent by the publisher once the tables are free.
         Err(Unsent::NoRoom | Unsent::Chain) => {
-            let owed = Owed::Send(OwedPush {
+            let owed = Owed::Send(OwedMessage {
                 face: actions.clone(),
+                id,
                 msg,
                 reliable,
                 express,
@@ -430,14 +466,16 @@ pub(super) fn send_or_owe<F: FaceIo>(
             });
             // Given back where the span was opened by a router over faces of another type, whose
             // list cannot hold this send: it is made here, waiting, as before a span owed any.
-            if let Some(Owed::Send(send)) = push_owed(owed) {
-                note(send.send(clock));
-            }
-            true
+            let Some(Owed::Send(send)) = push_owed(owed) else {
+                return Ok(());
+            };
+            let sent = send.send(clock);
+            note(sent);
+            sent
         }
         Err(Unsent::Failed(error)) => {
             note(Err(error));
-            false
+            Err(error)
         }
     }
 }
@@ -468,11 +506,16 @@ pub(super) fn owes_sends() -> bool {
     OWED.with(|owed| matches!(&*owed.borrow(), Some(Some(_))))
 }
 
-/// Owe the look at `left` to the span open on this thread, which owes a send ([`owes_sends`]). One
-/// whose list is of another router's faces owes this router none, so the look would find what the
-/// route did.
-pub(super) fn owe_left_out<F: FaceIo>(left: super::handing_over::PassedGateway) {
-    let _ = push_owed::<F>(Owed::LeftOut(left));
+/// Owe the look at `left` to the span open on this thread, which owes a send ([`owes_sends`]), or
+/// hand it back where the span's list is of another router's faces: that one owes this router
+/// nothing, and the look is the caller's.
+pub(super) fn owe_left_out<F: FaceIo>(
+    left: super::handing_over::PassedGateway,
+) -> Option<super::handing_over::PassedGateway> {
+    match push_owed::<F>(Owed::LeftOut(left)) {
+        Some(Owed::LeftOut(left)) => Some(left),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -495,15 +538,24 @@ mod tests {
         ))
     }
 
-    /// A span defers every put, whatever its congestion control, and nothing else: a message that
-    /// is no put keeps the send it had, as every send does where no span is open. Turned red by a
-    /// span that leaves a droppable put to wait inside the tables, which a chain of one does.
+    fn request() -> NetworkMessage {
+        let key = wz_session_core::wire_key::WireKey::literal("demo/owed").expect("a literal key");
+        NetworkMessage::Request(Box::new(
+            wz_session_core::request_build::build_request_query(1, key).expect("build request"),
+        ))
+    }
+
+    /// A span defers every put, whatever its congestion control, and every request, and nothing
+    /// else: any other message keeps the send it had, as every send does where no span is open.
+    /// Turned red by a span that leaves a request, or a droppable put, to wait inside the tables,
+    /// which a chain of one does.
     #[test]
-    fn a_span_defers_every_put_and_no_other_send() {
+    fn a_span_defers_every_put_and_request_and_no_other_send() {
         let blocking = put_with(CongestionControl::Block);
         let droppable = put_with(CongestionControl::Drop);
         assert!(!defers(&blocking), "no span is open on the thread");
         assert!(!defers(&droppable), "no span is open on the thread");
+        assert!(!defers(&request()), "no span is open on the thread");
 
         let span = Scope::enter(true);
         assert!(sends_apart());
@@ -512,16 +564,43 @@ mod tests {
             defers(&droppable),
             "a put that may be dropped is owed too: its chain waits between its fragments"
         );
+        assert!(defers(&request()));
         let declare = NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id: 1 }
                 .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                 .read_back()
                 .expect("an answer's end"),
         ));
-        assert!(!defers(&declare), "only a put is owed");
+        assert!(!defers(&declare), "neither a put nor a request");
 
         drop(span);
         assert!(!defers(&blocking), "the span ended with its scope");
         assert!(!sends_apart(), "and what it said of its put");
+    }
+
+    /// A query's span opened inside a publish's is its own: what its links answer is told of it and
+    /// not of the publish, whose span goes on as it was once the query's ends. Turned red by a query
+    /// that joins the publish, whose sends are made after the callback the query is asked in.
+    #[test]
+    fn a_span_of_its_own_leaves_the_one_it_was_opened_in_as_it_was() {
+        type Face = super::super::test_session::TestFace;
+        let publish = Scope::enter(true);
+        note(Err(SendWireError::Expired));
+        {
+            let query = Scope::enter_alone(false);
+            assert!(!sends_apart());
+            assert!(!owes_sends());
+            note(Ok(()));
+            let (owed, sends) = query.take::<Face>();
+            assert!(owed.is_empty());
+            assert_eq!((sends.took, sends.failed), (true, None));
+        }
+        assert!(sends_apart());
+        assert!(defers(&request()));
+        let (_, sends) = publish.take::<Face>();
+        let expired = Some(SendWireError::Expired);
+        assert_eq!((sends.took, sends.failed), (false, expired));
+        drop(publish);
+        assert!(!defers(&request()), "no span is open on the thread");
     }
 }

@@ -290,7 +290,7 @@ impl QueryPeer {
         };
         let Some(keyexpr) = keyexpr else {
             if DispatchOutcome::UNRESOLVED.owes_final(self.owes_unresolved_final(&spaces)) {
-                arrival.unread(qos);
+                arrival.unread(qos, spaces.peer().may_miss_an_id());
             } else {
                 arrival.close();
             }

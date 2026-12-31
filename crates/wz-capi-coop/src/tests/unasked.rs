@@ -137,24 +137,9 @@ impl World {
         })
     }
 
-    /// [`Self::new`], the session under the policies `policy` makes of its config.
-    fn under(
-        seed: u64,
-        policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
-    ) -> Self {
-        Self::waiting(seed, WAIT_US, policy)
-    }
-
-    /// [`Self::under`], a message that may be dropped waiting `drop_us` for its link's room.
-    fn waiting(
-        seed: u64,
-        drop_us: u64,
-        policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
-    ) -> Self {
-        Self::between(seed, WhatAmI::Peer, drop_us, policy)
-    }
-
-    /// [`Self::waiting`], both that dial the session in the role `peers`.
+    /// [`Self::new`], both that dial the session in the role `peers`, a message that may be dropped
+    /// waiting `drop_us` for its link's room, the session under the policies `policy` makes of its
+    /// config.
     fn between(
         seed: u64,
         peers: WhatAmI,
@@ -611,7 +596,7 @@ fn a_get_that_may_be_dropped_waits_as_a_droppable_message_does() {
                 (CongestionControl::Block, WAIT_US..WAIT_US + 1_000),
             ] {
                 let case = format!("seed {seed:#x}, {asks:?}, {congestion:?}");
-                let world = World::waiting(seed, DROP_US, |config| {
+                let world = World::between(seed, WhatAmI::Peer, DROP_US, |config| {
                     crate::engine::resolve_policy(config)
                 });
                 world.fill_unwaited(&[0, 1]);
@@ -831,7 +816,7 @@ fn what_a_spent_retry_left_no_room_for_is_lost_on_that_link() {
         for congestion in [CongestionControl::Block, CongestionControl::Drop] {
             for stalled in [&[0][..], &[0, 1]] {
                 let case = format!("seed {seed:#x}, {congestion:?}, full {stalled:?}");
-                let world = World::under(seed, |config| {
+                let world = World::between(seed, WhatAmI::Peer, WAIT_US, |config| {
                     let mut policy = crate::engine::resolve_policy(config);
                     policy
                         .select_publisher_admission_retry(PublisherAdmissionRetry::On)
@@ -951,7 +936,7 @@ fn a_waiting_gets_report_names_the_full_link_by_what_ended_the_wait() {
     ];
     for (ends, full) in ends {
         each_seed(|seed| {
-            let world = World::under(seed, |config| {
+            let world = World::between(seed, WhatAmI::Peer, WAIT_US, |config| {
                 let mut policy = crate::engine::resolve_policy(config);
                 if let Wait::Spent(keeps) = ends {
                     policy
@@ -1098,16 +1083,12 @@ std::thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Ask, tagged `tag` and over in `timeout_ms`, a get a subscriber's column owns, as a machine that
-/// asks again does ([`GetsOwner::of_column`]).
+/// The column of a new subscriber of `engine`'s, which its gets are asked for ([`of_a_column`]).
+/// Taken before a scene fills a link: a declaration such a link has no room for ends the link in a
+/// build that excludes a peer it could not tell (`declaration-refusal-excludes`).
 #[cfg(wz_asks_again)]
-fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Refusal> {
+pub(super) fn a_column(engine: &IpEngine) -> wz_capi_port::column::Column {
     use wz_capi_port::{ListenerAsk, SubscriberSink};
-
-    unsafe fn ends(_: *mut core::ffi::c_void, tag: u64, end: wz_capi_port::GetOutcome) {
-        ENDED.with(|ended| ended.borrow_mut().push((tag, end)));
-    }
-    unsafe fn replies(_: *mut core::ffi::c_void, _: &ReplyRef<'_>) {}
 
     let row = engine
         .declare_entity_on_wire(
@@ -1125,6 +1106,23 @@ fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Re
     // SAFETY: the machine and the let-go are leaked.
     unsafe { engine.attach_column(row, column, life) }
         .expect("a subscriber of the session holds a column");
+    column
+}
+
+/// Ask, tagged `tag` and over in `timeout_ms`, a get `column` owns, as a machine that asks again
+/// does ([`GetsOwner::of_column`]).
+#[cfg(wz_asks_again)]
+pub(super) fn of_a_column(
+    engine: &IpEngine,
+    column: &wz_capi_port::column::Column,
+    tag: u64,
+    timeout_ms: u32,
+) -> Result<usize, Refusal> {
+    unsafe fn ends(_: *mut core::ffi::c_void, tag: u64, end: wz_capi_port::GetOutcome) {
+        ENDED.with(|ended| ended.borrow_mut().push((tag, end)));
+    }
+    unsafe fn replies(_: *mut core::ffi::c_void, _: &ReplyRef<'_>) {}
+
     // SAFETY: neither function reads the owner, the column's place, which is leaked.
     let callback = unsafe { ReplyCallback::of_owner(replies, column.at().cast_mut(), tag, ends) };
     let options = remote_get();
@@ -1140,7 +1138,7 @@ fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Re
 
 /// How the get tagged `tag` ended, if it did.
 #[cfg(wz_asks_again)]
-fn ended(tag: u64) -> Option<wz_capi_port::GetOutcome> {
+pub(super) fn ended(tag: u64) -> Option<wz_capi_port::GetOutcome> {
     ENDED.with(|ended| {
         let ended = ended.borrow();
         let mut of_it = ended.iter().filter(|(of, _)| *of == tag);
@@ -1171,6 +1169,8 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 let case = format!("seed {seed:#x}, driven {driven}, full {stalled:?}");
                 ENDED.with(|ended| ended.borrow_mut().clear());
                 let world = World::new(seed, true);
+                let column = a_column(&world.engine);
+                world.stands_for(100);
                 if !stalled.is_empty() {
                     world.stall(stalled);
                 }
@@ -1181,8 +1181,17 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 let since = world.engine.nodes_came();
                 // The peers asked, and one leg for those that were not.
                 let legs = 2 - stalled.len() + usize::from(!stalled.is_empty());
-                assert_eq!(of_a_column(&world.engine, 1, 600_000), Ok(legs), "{case}");
+                assert_eq!(
+                    of_a_column(&world.engine, &column, 1, 600_000),
+                    Ok(legs),
+                    "{case}"
+                );
                 world.stands_for(1_000);
+                assert_eq!(
+                    world.engine.faces_up(),
+                    2,
+                    "CONTROL: {case}: the links stand"
+                );
                 if stalled.is_empty() {
                     assert_eq!(ended(1), Some(GetOutcome::Answered), "CONTROL: {case}");
                     let next = world.engine.node_after(since, Comers::Roomed);
@@ -1208,7 +1217,8 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 }
                 let mut left: Vec<_> = stalled
                     .iter()
-                    .map(|&n| config_zid([0xc1, 0xc2][n]))
+                    // Named where a get may be asked of one node (`Session::node_after`).
+                    .map(|&n| config_zid([0xc1, 0xc2][n]).filter(|_| cfg!(feature = "get-to-peer")))
                     .collect();
                 came.sort_by_key(|node| node.map(|zid| zid.to_padded()));
                 left.sort_by_key(|node| node.map(|zid| zid.to_padded()));
@@ -1240,8 +1250,9 @@ fn a_columns_get_is_asked_of_clients_that_told_of_no_queryable() {
         };
         let (issued, _told) = Asks::Get.ask(&world.engine);
         assert_eq!(issued, Ok(own), "CONTROL: seed {seed:#x}");
+        let column = a_column(&world.engine);
         assert_eq!(
-            of_a_column(&world.engine, 1, 600_000),
+            of_a_column(&world.engine, &column, 1, 600_000),
             Ok(2),
             "seed {seed:#x}"
         );
@@ -1264,10 +1275,21 @@ fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
             let case = format!("seed {seed:#x}, lost {lost}");
             ENDED.with(|ended| ended.borrow_mut().clear());
             let world = World::new(seed, true);
+            let column = a_column(&world.engine);
+            world.stands_for(100);
             world.stall(&[0]);
             let since = world.engine.nodes_came();
-            assert_eq!(of_a_column(&world.engine, 1, 1_000), Ok(2), "{case}");
+            assert_eq!(
+                of_a_column(&world.engine, &column, 1, 1_000),
+                Ok(2),
+                "{case}"
+            );
             world.stands_for(100);
+            assert_eq!(
+                world.engine.faces_up(),
+                2,
+                "CONTROL: {case}: the links stand"
+            );
             assert_eq!(ended(1), None, "CONTROL: {case}: it stands");
             if lost {
                 leave_stream_beside(world.peers[0].1, Leaves::Reset);

@@ -1879,8 +1879,7 @@ const KEPT: u64 = wz_session_core::row_pool::OWN_ROWS as u64;
 /// The most Interests of one peer a listener that states nothing keeps, where no other peer asks: the
 /// build's bound where its block is the host's pages, and else what a face's own table holds.
 #[cfg(feature = "interest-answer")]
-const MOST_KEPT: u64 = if cfg!(feature = "host-pages") && wz_session_core::peer_tables::SHARES_ROWS
-{
+const MOST_KEPT: u64 = if cfg!(feature = "host-pages") {
     caps::MAX_INBOUND_SUB_INTERESTS as u64
 } else {
     caps::INLINE_SUB_INTERESTS as u64

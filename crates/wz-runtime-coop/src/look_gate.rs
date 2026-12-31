@@ -29,6 +29,10 @@ where
         last
     };
 
+    /// The number the look at [`Self::LAST`] goes back to where it finds nothing: the one behind the
+    /// look before it, so the distance stays `2^MOST - 1`.
+    const BACK: u32 = Self::LAST / 2;
+
     /// The gate at the occasion `number`, none above [`Self::LAST`].
     fn at(number: u32) -> Self {
         Self(N::try_from(number).unwrap_or_default())
@@ -49,7 +53,7 @@ where
         let number: u32 = self.0.into();
         *self = match found {
             true => Self::default(),
-            false if number >= Self::LAST => Self::at((1 << MOST) - 1),
+            false if number >= Self::LAST => Self::at(Self::BACK),
             false => Self::at(number.wrapping_add(1)),
         };
     }

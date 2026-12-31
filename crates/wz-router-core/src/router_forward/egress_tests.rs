@@ -1309,17 +1309,11 @@ fn a_declaration_is_held_behind_the_data_its_destination_holds_and_leaves_after_
     );
 }
 
-/// Phase 5b: a query that may not be dropped, routed from a face to a destination with no room, is
-/// held behind the data the destination holds, as a Put is, and reaches the link after it. It was
-/// sent with a wait for room on the routing face's thread.
-#[test]
-fn a_query_routed_from_a_face_is_held_behind_the_data_its_destination_holds() {
-    use wz_session_core::request_build::build_request_query;
-
-    let rig = Rig::new(false);
+/// `face` declares a queryable of `demo/asked`.
+fn offer_answers(fwd: &RouterForwarder, face: FaceId) {
     forward_frame(
-        &rig.fwd,
-        DEST,
+        fwd,
+        face,
         vec![NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::Queryable {
                 id: 11,
@@ -1332,24 +1326,284 @@ fn a_query_routed_from_a_face_is_held_behind_the_data_its_destination_holds() {
             .expect("declare queryable"),
         ))],
     );
-    rig.link.set_full(true);
-    let baseline = rig.link.sent();
-    let mut request = build_request_query(
-        5,
-        wz_session_core::wire_key::WireKey::literal("demo/asked").expect("a literal key"),
-    )
-    .expect("request");
+}
+
+/// The query `rid` of `demo/asked`, which may not be dropped.
+fn blocking_query(rid: wz_session_core::wire_id::RequestId) -> RequestOwned {
+    let key = wz_session_core::wire_key::WireKey::literal("demo/asked").expect("a literal key");
+    let mut request =
+        wz_session_core::request_build::build_request_query(rid, key).expect("request");
     wz_session_core::declare_ext_qos::set_request_qos(
         &mut request,
         QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
     )
     .expect("within the bound");
+    request
+}
+
+/// `Err rid text` of an error reply and `Reply rid` of any other.
+fn reply_word(response: &ResponseOwned) -> String {
+    let rid = response.request_id;
+    match &response.body {
+        wz_session_core::wire::ResponseOwnedVariant::CodecZenohErr(err) => {
+            format!(
+                "Err {rid} {}",
+                String::from_utf8_lossy(err.payload.as_slice())
+            )
+        }
+        _ => format!("Reply {rid}"),
+    }
+}
+
+/// What an asker whose link was given `frames` was answered, in order: [`reply_word`] of a reply
+/// and `Final rid` of an end.
+fn answers(frames: &[Vec<u8>]) -> Vec<String> {
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    let read = |frame: &Vec<u8>| match parse_inbound(frame) {
+        Ok(InboundFrame::Frame { payload, .. }) => {
+            wz_session_core::network_message::parse_frame_payload(&payload).expect("a frame")
+        }
+        _ => Vec::new(),
+    };
+    let word = |message: NetworkMessage| match message {
+        NetworkMessage::Response(response) => Some(reply_word(&response)),
+        NetworkMessage::ResponseFinal(end) => Some(format!("Final {}", end.request_id)),
+        _ => None,
+    };
+    frames.iter().flat_map(read).filter_map(word).collect()
+}
+
+/// What the node's own session is told from now, in the words of [`answers`].
+fn heard_by_the_node(fwd: &RouterForwarder) -> Arc<std::sync::Mutex<Vec<String>>> {
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = Arc::clone(&heard);
+    fwd.attach_local_face(Arc::new(move |event| {
+        let word = match event {
+            LocalFaceEvent::Reply { response, .. } => reply_word(&response),
+            LocalFaceEvent::ReplyFinal { request_id } => format!("Final {request_id}"),
+            other => panic!("not of a query: {other:?}"),
+        };
+        kept.lock().unwrap().push(word);
+    }));
+    heard
+}
+
+/// A query of the node's own session waits for room without the tables, as a put does
+/// ([`a_local_put_waits_for_room_without_the_tables`]), and reaches the link once it has room.
+/// Turned red by a `defers` that leaves the request its send inside the route.
+#[test]
+fn a_local_query_waits_for_room_without_the_tables() {
+    check(|| {
+        let rig = Rig::new(false);
+        offer_answers(&rig.fwd, DEST);
+        rig.link.set_full(true);
+        rig.link.stall_waits();
+        let baseline = rig.link.sent();
+        let query = blocking_query(77);
+        scope(|threads| {
+            let asker = threads.spawn(|| rig.fwd.local_get(&query));
+            // Until the asker waits: the clock of a run moves only when every thread does.
+            wz_host_sync::sleep_ms(1);
+            assert!(rig.link.is_waiting(), "the asker never waited for room");
+            drop(rig.fwd.tables.write());
+            rig.link.release();
+            asker.join();
+        });
+        assert_eq!(rig.link.sent(), baseline + 1, "asked once there was room");
+        assert_eq!(rig.fwd.pending_len(), 1, "and its answer is awaited");
+    });
+}
+
+/// A query of the node's own session no link took ends at once, an Err ahead of its end saying why,
+/// and one another link took is told the same and waits for that one's answer. Turned red by a
+/// branch left open for its timeout, or an end told alone, which reads as nothing there is
+/// (`OnTables::let_go_unsent`).
+#[test]
+fn a_local_query_is_told_at_once_of_a_link_that_never_took_it() {
+    for beside in [false, true] {
+        let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
+        let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(now));
+        add_blocked(&fwd, FaceId(1), zid(0xCC), offer_answers);
+        if beside {
+            fwd.register(FaceId(2), &client_over(&RoomLink::new(false), zid(0xCD)));
+            offer_answers(&fwd, FaceId(2));
+        }
+        let heard = heard_by_the_node(&fwd);
+        let own = OwnSends {
+            to: None,
+            #[cfg(feature = "link-history-gate")]
+            goes: None,
+            make: None,
+            apart: false,
+        };
+        let sends = fwd.get_own(&blocking_query(77), &own);
+        let expired = Some(wz_session_core::send_wire_error::SendWireError::Expired);
+        assert_eq!((sends.took, sends.failed), (beside, expired));
+        let mut told = vec!["Err 77 Link full"];
+        if !beside {
+            told.push("Final 77");
+        }
+        assert_eq!(*heard.lock().unwrap(), told);
+        assert_eq!(fwd.pending_len(), usize::from(beside));
+    }
+}
+
+/// One that makes the sends itself is handed each request with the face it goes to, whose branch
+/// stays open until it has it let go of, and the query then ends with nothing else told: what to say
+/// is its own. Turned red by a branch the router lets go of beside the one that makes the sends.
+#[test]
+fn the_maker_of_the_sends_lets_go_of_the_branches_no_link_took() {
+    let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
+    let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(now));
+    add_blocked(&fwd, FaceId(1), zid(0xCC), offer_answers);
+    let heard = heard_by_the_node(&fwd);
+    let faces = std::cell::RefCell::new(Vec::new());
+    let make = |owed: Vec<OwedMessage<super::test_session::TestFace>>, _: &mut PublishSends| {
+        faces.borrow_mut().extend(owed.iter().map(|send| send.id));
+    };
+    let own = OwnSends {
+        to: None,
+        #[cfg(feature = "link-history-gate")]
+        goes: None,
+        make: Some(&make),
+        apart: true,
+    };
+    let sends = fwd.get_own(&blocking_query(77), &own);
+    assert_eq!(sends, PublishSends::default(), "told where they are made");
+    let faces = faces.take();
+    assert_eq!(faces, [FaceId(1)]);
+    assert_eq!(fwd.pending_len(), 1);
+    assert!(heard.lock().unwrap().is_empty());
+    fwd.let_go_of_unsent(78, |_| true);
+    assert_eq!(fwd.pending_len(), 1, "another query's");
+    fwd.let_go_of_unsent(77, |face| faces.contains(&face));
+    assert_eq!(*heard.lock().unwrap(), ["Final 77"]);
+    assert_eq!(fwd.pending_len(), 0);
+}
+
+/// A queryable the node hosts takes a query of its own session as a link does, and what it
+/// publishes as it is called is no send of the query. Turned red by a query told to have reached
+/// none, or told what the links made of the put (`FaceRouter::asking`).
+#[test]
+fn a_local_query_its_own_node_answers_was_taken() {
+    let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
+    let fwd = Arc::new(RouterForwarder::with_clock(zid(0x01), clock_at(now)));
+    add_blocked_destination(&fwd, FaceId(1), zid(0xCC));
+    let node = Arc::downgrade(&fwd);
+    let mut options = PublishOptions::put();
+    options.qos = Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block));
+    fwd.register_local_queryable(
+        1,
+        "demo/asked",
+        true,
+        Box::new(move |_, _, _| {
+            let node = node.upgrade().expect("the node calls its queryable");
+            let sends = node.publish_with("demo/x", b"inside", &options);
+            assert!(sends.expect("the put was built").failed.is_some());
+        }),
+    );
+    let own = OwnSends {
+        to: None,
+        #[cfg(feature = "link-history-gate")]
+        goes: None,
+        make: None,
+        apart: false,
+    };
+    let sends = fwd.get_own(&blocking_query(77), &own);
+    assert_eq!((sends.took, sends.failed), (true, None));
+}
+
+/// A rig whose destination has no room and holds the query 5 of a face, and the link that face
+/// asked it over.
+fn a_query_held() -> (Rig, Arc<RoomLink>) {
+    let rig = Rig::new(false);
+    offer_answers(&rig.fwd, DEST);
+    let asker = RoomLink::new(false);
+    let face = FaceId(4);
+    rig.fwd.register(face, &client_over(&asker, zid(0xAC)));
+    rig.link.set_full(true);
+    let query = NetworkMessage::Request(Box::new(blocking_query(5)));
+    forward_frame(&rig.fwd, face, vec![query]);
+    assert_eq!(rig.fwd.egress_held(), 1, "CONTROL: it is held");
+    assert_eq!(answers(&asker.frames()), Vec::<String>::new());
+    (rig, asker)
+}
+
+/// A query held for a destination whose session then refuses it is answered at once with an Err
+/// that says so and its end. Turned red by a held request dropped with its branch left open, which
+/// the asker waits out (`OnTables::drain_queue`).
+#[test]
+fn a_held_query_its_destinations_session_refuses_is_ended_with_an_error() {
+    let (rig, asker) = a_query_held();
+    rig.dest.vacate_link();
+    rig.link.set_full(false);
+    rig.fwd.woken();
+    assert_eq!(rig.fwd.egress_abandoned(), 1);
+    assert_eq!(answers(&asker.frames()), ["Err 5 Link full", "Final 5"]);
+    assert_eq!(rig.fwd.pending_len(), 0);
+}
+
+/// A query dropped with what a destination that takes nothing held is answered the same way, though
+/// its face stays. Turned red by a sweep that drops a held request and no branch
+/// (`OnTables::sweep_egress`).
+#[test]
+fn a_query_swept_with_what_its_destination_held_is_ended_with_an_error() {
+    let (rig, asker) = a_query_held();
+    rig.advance(rig.dest.wait_before_close());
+    rig.fwd.on_tables().sweep_egress();
+    assert_eq!(rig.fwd.egress_held(), 0, "CONTROL: it was dropped");
+    assert_eq!(answers(&asker.frames()), ["Err 5 Link full", "Final 5"]);
+    assert_eq!(rig.fwd.pending_len(), 0);
+}
+
+/// A query past its destination's batch goes as a chain off the router's threads, and one whose
+/// session refuses it there is answered the same way by the pass the chain's end wakes. Turned red
+/// by a chain that takes its branch with it (`FaceRouter::send_chain_off_thread`).
+#[cfg(feature = "transport-fragmentation")]
+#[test]
+fn a_query_lost_as_a_chain_is_ended_with_an_error() {
+    let offloads = super::kept_offloads::KeptOffloads::begin();
+    let rig = Rig::new(false);
+    offer_answers(&rig.fwd, DEST);
+    let asker = RoomLink::new(false);
+    rig.fwd.register(FaceId(4), &client_over(&asker, zid(0xAC)));
+    let key = wz_session_core::wire_key::WireKey::literal("demo/asked").expect("a literal key");
+    let mut query = wz_session_core::request_build::build_request_query_with_attachment(
+        5,
+        key,
+        &vec![0x5A; 200_000],
+    )
+    .expect("request");
+    wz_session_core::declare_ext_qos::set_request_qos(
+        &mut query,
+        QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+    )
+    .expect("within the bound");
+    let query = NetworkMessage::Request(Box::new(query));
+    forward_frame(&rig.fwd, FaceId(4), vec![query]);
+    rig.dest.vacate_link();
+    assert_eq!(offloads.run(), 1, "CONTROL: it went as a chain");
+    assert_eq!(answers(&asker.frames()), Vec::<String>::new());
+    rig.fwd.woken();
+    assert_eq!(answers(&asker.frames()), ["Err 5 Link full", "Final 5"]);
+    assert_eq!(rig.fwd.pending_len(), 0);
+}
+
+/// Phase 5b: a query that may not be dropped, routed from a face to a destination with no room, is
+/// held behind the data the destination holds, as a Put is, and reaches the link after it. It was
+/// sent with a wait for room on the routing face's thread.
+#[test]
+fn a_query_routed_from_a_face_is_held_behind_the_data_its_destination_holds() {
+    let rig = Rig::new(false);
+    offer_answers(&rig.fwd, DEST);
+    rig.link.set_full(true);
+    let baseline = rig.link.sent();
     forward_frame(
         &rig.fwd,
         SOURCE,
         vec![
             blocking_put(b"the-put-that-came-first"),
-            NetworkMessage::Request(Box::new(request)),
+            NetworkMessage::Request(Box::new(blocking_query(5))),
         ],
     );
     assert_eq!(
@@ -1898,17 +2152,27 @@ fn a_blocking_local_put_that_finds_room_leaves_at_once() {
 /// A face of the peer `peer` over a link that has no room and never makes any, its session kept
 /// through a put it could not take, that subscribes to `demo/x`.
 fn add_blocked_destination(fwd: &RouterForwarder, face: FaceId, peer: Zid) {
+    add_blocked(fwd, face, peer, subscribe);
+}
+
+/// [`add_blocked_destination`] of a face that `declares` what it says.
+fn add_blocked(
+    fwd: &RouterForwarder,
+    face: FaceId,
+    peer: Zid,
+    declares: fn(&RouterForwarder, FaceId),
+) {
     let link = RoomLink::new(false);
     let mut params = fixture_session_init_params();
     params.tx_queue.expiry_keeps_session = true;
     fwd.register(face, &established_with(link.clone(), peer, params));
-    subscribe(fwd, face);
+    declares(fwd, face);
     link.set_full(true);
 }
 
 /// What the links of its destinations made of a put that may not be dropped comes back to the
 /// publisher, the sends that waited included: no one else says that one of them never got it.
-/// Turned red by `OwedPush::send` keeping its link's answer to itself, and by the sends that left
+/// Turned red by `OwedMessage::send` keeping its link's answer to itself, and by the sends that left
 /// inside the route left out.
 #[test]
 fn a_blocking_local_put_tells_what_its_destinations_links_made_of_it() {

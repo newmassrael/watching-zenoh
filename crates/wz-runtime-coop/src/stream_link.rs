@@ -14326,13 +14326,7 @@ mod tests {
         let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
         assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent, "published");
         assert_eq!(
-            link.tx_last(
-                &[0; if CloseQuestion::MAX_BYTES > CLOSE_MOST {
-                    CloseQuestion::MAX_BYTES + 1
-                } else {
-                    CLOSE_MOST + 1
-                }]
-            ),
+            link.tx_last(&[0; CLOSE_MOST + CloseQuestion::MAX_BYTES + 1]),
             LinkSendOutcome::Dropped(LinkDropCause::Oversize),
             "longer than a Close and what goes ahead of one"
         );
@@ -14461,17 +14455,7 @@ mod tests {
             .write(&mut room)
             .expect("the room holds it")
             .to_vec();
-        // Its id in five bytes, behind the frame's header and number and the request's header.
-        let answer = [
-            &[
-                bytes[0],
-                1,
-                wz_session_core::wire_const::N_MID_RESPONSE_FINAL,
-            ],
-            &bytes[3..8],
-        ];
-        let answer = answer.concat();
-        Some((question, bytes, answer))
+        Some((question, bytes, question.answer().to_vec()))
     }
 
     /// [`trying`] of an established session: its close waits, and listens to its peer for a lease.

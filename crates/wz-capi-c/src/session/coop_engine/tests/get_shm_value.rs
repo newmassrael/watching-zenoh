@@ -8,18 +8,27 @@
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::pair::alone;
+use super::pair::{alone, lent_as, on_key, undeclare_queryable};
 use crate::abi::{
     z_loaned_query_t, z_loaned_reply_t, z_moved_bytes_t, z_moved_closure_query_t,
-    z_moved_closure_reply_t, z_moved_queryable_t, z_moved_slice_t, z_owned_bytes_t,
-    z_owned_closure_query_t, z_owned_closure_reply_t, z_owned_queryable_t, z_owned_slice_t,
+    z_moved_closure_reply_t, z_moved_fifo_handler_reply_t, z_moved_queryable_t, z_moved_reply_t,
+    z_moved_slice_t, z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t,
+    z_owned_fifo_handler_reply_t, z_owned_queryable_t, z_owned_reply_t, z_owned_slice_t,
     z_view_keyexpr_t,
 };
 use crate::bytes::{z_bytes_copy_from_str, z_bytes_to_slice};
-use crate::get::{z_closure_reply, z_get, z_get_options_default, z_get_options_t};
+use crate::get::{
+    z_closure_reply, z_get, z_get_options_default, z_get_options_t, z_query_consolidation_none,
+    z_reply_drop, z_reply_err_mut, z_reply_err_payload_mut, z_reply_loan_mut, z_reply_ok_mut,
+};
+use crate::handlers::{
+    z_fifo_channel_reply_new, z_fifo_handler_reply_drop, z_fifo_handler_reply_loan,
+    z_fifo_handler_reply_try_recv,
+};
 use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use crate::query::{
-    z_closure_query, z_declare_queryable, z_query_payload, z_query_reply, z_undeclare_queryable,
+    z_closure_query, z_declare_queryable, z_query_payload, z_query_reply, z_query_reply_err,
+    z_undeclare_queryable,
 };
 use crate::result::Z_OK;
 use crate::session::z_session_loan;
@@ -157,6 +166,172 @@ fn a_get_whose_value_is_shared_memory_hands_its_bytes_to_the_sessions_own_querya
             ),
             Z_OK
         );
+        z_shm_provider_drop(
+            (&mut provider as *mut z_owned_shm_provider_t).cast::<z_moved_shm_provider_t>(),
+        );
+    }
+    world.end([session]);
+}
+
+const ANSWERED: &str = "wz/registry-get/shm-answer";
+
+/// What a queryable that answers with chunks is given: the provider they are of.
+struct Answers(*const z_loaned_shm_provider_t);
+
+/// A payload that is a chunk of `provider`'s holding [`CHUNK`].
+///
+/// # Safety
+/// `provider` is a live provider's loan.
+unsafe fn chunk_payload(provider: *const z_loaned_shm_provider_t) -> z_owned_bytes_t {
+    let mut alloc: z_buf_layout_alloc_result_t = std::mem::zeroed();
+    z_shm_provider_alloc(&mut alloc, provider, CHUNK.len());
+    assert_eq!(alloc.status, ZC_BUF_LAYOUT_ALLOC_STATUS_OK);
+    std::ptr::copy_nonoverlapping(
+        CHUNK.as_ptr(),
+        z_shm_mut_data_mut(z_shm_mut_loan_mut(&mut alloc.buf)),
+        CHUNK.len(),
+    );
+    let mut payload: z_owned_bytes_t = std::mem::zeroed();
+    assert_eq!(
+        z_bytes_from_shm_mut(
+            &mut payload,
+            (&mut alloc.buf as *mut z_owned_shm_mut_t).cast::<z_moved_shm_mut_t>(),
+        ),
+        Z_OK
+    );
+    payload
+}
+
+/// Answers a query with a value and then an error, each a chunk the queryable keeps no hold of.
+unsafe extern "C" fn answers_with_chunks(query: *mut z_loaned_query_t, answers: *mut c_void) {
+    let provider = (*answers.cast::<Answers>()).0;
+    let mut value = chunk_payload(provider);
+    let answered = on_key(ANSWERED, |ke| {
+        z_query_reply(
+            query,
+            ke,
+            (&mut value as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+            std::ptr::null_mut(),
+        )
+    });
+    assert_eq!(answered, Z_OK);
+    let mut error = chunk_payload(provider);
+    let answered = z_query_reply_err(
+        query,
+        (&mut error as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+        std::ptr::null_mut(),
+    );
+    assert_eq!(answered, Z_OK);
+}
+
+/// Whether `reply` is a value, and how its payload is lent ([`lent_as`]).
+///
+/// # Safety
+/// `reply` is a live reply's mutable loan.
+unsafe fn answer_lent(reply: *mut z_loaned_reply_t) -> (bool, (bool, bool)) {
+    let sample = z_reply_ok_mut(reply);
+    if sample.is_null() {
+        let error = z_reply_err_mut(reply);
+        (false, lent_as(z_reply_err_payload_mut(error)))
+    } else {
+        (true, lent_as(crate::sample::z_sample_payload_mut(sample)))
+    }
+}
+
+/// The answers a get was handed, each as [`answer_lent`] says.
+type Seen = std::sync::Mutex<Vec<(bool, (bool, bool))>>;
+
+unsafe extern "C" fn sees(reply: *mut z_loaned_reply_t, seen: *mut c_void) {
+    (*seen.cast::<Seen>())
+        .lock()
+        .unwrap()
+        .push(answer_lent(reply));
+}
+
+/// The chunk a queryable answers its own session's get with, as a value or as an error, is held by
+/// the reply alone: it may be written in the get's callback, and by who receives the reply from a
+/// channel. Turned red by a reply that lends the chunk and keeps a hold of it (`query::reply_buffer`),
+/// an error sent as its bytes, or a channel that copies the reply it was handed.
+#[test]
+fn a_chunk_answered_to_the_sessions_own_get_is_the_replys_alone() {
+    let (world, session) = alone();
+    // SAFETY: every owned value is a live local, dropped or moved once; the contexts outlive the
+    // entities they are given to.
+    unsafe {
+        let mut provider: z_owned_shm_provider_t = std::mem::zeroed();
+        assert_eq!(z_shm_provider_default_new(&mut provider, 1 << 16), Z_OK);
+        let mut answers = Answers(z_shm_provider_loan(&provider));
+        let mut qclosure: z_owned_closure_query_t = std::mem::zeroed();
+        z_closure_query(
+            &mut qclosure,
+            Some(answers_with_chunks),
+            None,
+            (&mut answers as *mut Answers).cast(),
+        );
+        let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+        let declared = on_key(ANSWERED, |ke| {
+            z_declare_queryable(
+                z_session_loan(&*session),
+                &mut queryable,
+                ke,
+                (&mut qclosure as *mut z_owned_closure_query_t).cast::<z_moved_closure_query_t>(),
+                std::ptr::null_mut(),
+            )
+        });
+        assert_eq!(declared, Z_OK);
+
+        // Each answer is handed on as it comes, so the two are told apart by their order.
+        let ask = |mut closure: z_owned_closure_reply_t| {
+            let mut options: z_get_options_t = std::mem::zeroed();
+            z_get_options_default(&mut options);
+            options.consolidation = z_query_consolidation_none();
+            let asked = on_key(ANSWERED, |ke| {
+                z_get(
+                    z_session_loan(&*session),
+                    ke,
+                    std::ptr::null(),
+                    (&mut closure as *mut z_owned_closure_reply_t)
+                        .cast::<z_moved_closure_reply_t>(),
+                    &mut options,
+                )
+            });
+            assert_eq!(asked, Z_OK);
+            world.turns_to_rest();
+        };
+        let alone_with_it = [(true, (true, true)), (false, (true, true))];
+
+        let seen: &'static Seen = Box::leak(Box::default());
+        let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
+        z_closure_reply(
+            &mut closure,
+            Some(sees),
+            None,
+            (seen as *const Seen).cast_mut().cast(),
+        );
+        ask(closure);
+        assert_eq!(*seen.lock().unwrap(), alone_with_it, "in the callback");
+
+        let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
+        let mut handler: z_owned_fifo_handler_reply_t = std::mem::zeroed();
+        z_fifo_channel_reply_new(&mut closure, &mut handler, 4);
+        ask(closure);
+        let received = [(); 2].map(|()| {
+            let mut reply: z_owned_reply_t = std::mem::zeroed();
+            assert_eq!(
+                z_fifo_handler_reply_try_recv(z_fifo_handler_reply_loan(&handler), &mut reply),
+                Z_OK
+            );
+            let lent = answer_lent(z_reply_loan_mut(&mut reply));
+            z_reply_drop((&mut reply as *mut z_owned_reply_t).cast::<z_moved_reply_t>());
+            lent
+        });
+        assert_eq!(received, alone_with_it, "from the channel");
+
+        z_fifo_handler_reply_drop(
+            (&mut handler as *mut z_owned_fifo_handler_reply_t)
+                .cast::<z_moved_fifo_handler_reply_t>(),
+        );
+        undeclare_queryable(queryable);
         z_shm_provider_drop(
             (&mut provider as *mut z_owned_shm_provider_t).cast::<z_moved_shm_provider_t>(),
         );

@@ -342,6 +342,7 @@ unsafe fn wrong_beside(
         &world,
         &[(c"local-subscriber", c"on"), (c"local-queryable", c"on")],
     );
+    told_of_drops_next_open(&world);
     let own = world.listening();
     world.peer_next_open();
     let other = world.dialling();
@@ -354,6 +355,7 @@ unsafe fn wrong_beside(
     let later = matches!(whose, Puts::OwnLater | Puts::ElsewhereLater);
     let third = elsewhere.then(|| {
         world.peer_next_open();
+        told_of_drops_next_open(&world);
         world.dialling()
     });
     let of = third.as_ref().unwrap_or(&own);
@@ -495,9 +497,14 @@ unsafe fn wrong_beside(
             } else if loses {
                 lost_on_the_way = Some(nth);
             }
-            // The sessions' own threads run while a call waits for room.
-            if world.now_ms() - from_ms >= WAITED_MS {
-                world.turn();
+            // The sessions' own threads run while a call waits for room, and this one turns none of
+            // them in it: they are given the time it took behind it.
+            let waited_ms = world.now_ms() - from_ms;
+            if waited_ms >= WAITED_MS {
+                let until_ms = world.now_ms() + waited_ms;
+                while world.now_ms() < until_ms {
+                    world.turn();
+                }
             }
         }
         goes_on(from_ms, by_ms);
@@ -688,6 +695,7 @@ unsafe fn heard_past_a_full_link(stands: bool) -> (Vec<usize>, usize, u64) {
     /// More puts than a link that nobody reads has room for.
     const FILL_AT_MOST: usize = 10_000;
     let world = World::moving(STEP_MS);
+    told_of_drops_next_open(&world);
     let own = world.listening();
     world.peer_next_open();
     let other = world.dialling();

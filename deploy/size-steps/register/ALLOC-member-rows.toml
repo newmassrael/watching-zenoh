@@ -1,0 +1,12 @@
+title = "what a group's member declares is its node's: one row for each entity, whichever address says it"
+design = "docs/size/steps/group-face-kind.md"
+section = "10"
+status = "branch"
+branch = "member-rows-by-node-1231"
+change = "I06e0b38355258f56062d95bed0f54f541e8163f2"
+families = ["multicast", "declare", "liveliness"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# A replacement for one rule in one body and not for bytes: the rows of the member table are of the size
+# they were. Not measured yet. A build without groups takes none of it.
+deletes = ["RemoteTokens::rename", "NodeDebt::former, moved as a member's row ends", "MulticastDispatcher::debt_beside", "RemoteDeclPeer::hand_over's meeting of two rows of one entity", "registry::name_token"]

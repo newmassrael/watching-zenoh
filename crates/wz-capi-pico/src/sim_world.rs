@@ -294,8 +294,12 @@ struct State {
     /// block until the next pass reports it writable, as a socket whose send buffer the network
     /// drains between the program's steps; `None` takes every send whole.
     send_cap: Option<usize>,
-    /// The ends whose send took the cap, which the next pass reports writable.
-    blocked: Vec<End>,
+    /// How long an end whose send took the cap would block for, in milliseconds of the world's time:
+    /// 0 until the next pass.
+    send_every_ms: u64,
+    /// The ends whose send took the cap, each with the world's time the first pass from which on
+    /// reports it writable.
+    blocked: Vec<(End, u64)>,
     /// The ends whose far end's program reads nothing more (`World::stop_reading`), and how many
     /// sends of each are still taken before every one would block.
     unread: Vec<(End, usize)>,
@@ -852,7 +856,23 @@ impl World {
     /// then answered as one that would block until the next pass reports it writable
     /// (`ZEXT_LINK_EVENT_WRITABLE`).
     pub(crate) fn cap_sends(&self, most: usize) {
-        self.state().send_cap = Some(most);
+        let mut state = self.state();
+        (state.send_cap, state.send_every_ms) = (Some(most), 0);
+    }
+
+    /// [`Self::cap_sends`] of a link that takes `most` bytes every `every_ms` of the world's time,
+    /// however many passes the world makes meanwhile and however often the sessions read the clock in
+    /// each: how long the link takes over a message is then a fact of the link.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "config-policy",
+        feature = "advanced",
+        feature = "query",
+        feature = "replay-cache"
+    ))]
+    pub(crate) fn pace_sends(&self, most: usize, every_ms: u64) {
+        let mut state = self.state();
+        (state.send_cap, state.send_every_ms) = (Some(most), every_ms);
     }
 
     /// Have the program take every send whole again and block after none, from the next pass on
@@ -1028,7 +1048,9 @@ impl World {
     pub(crate) fn read_again(&self) {
         let mut state = self.state();
         let unread = core::mem::take(&mut state.unread);
-        state.blocked.extend(unread.into_iter().map(|(end, _)| end));
+        state
+            .blocked
+            .extend(unread.into_iter().map(|(end, _)| (end, 0)));
     }
 
     /// [`Self::read_again`] of the one stream `node` dialled, the others read by none still.
@@ -1048,7 +1070,7 @@ impl World {
             .find_map(|[dial, accepted]| (dial.transport == node.transport()).then_some(*accepted));
         let far = far.expect("the session dialled a stream");
         state.unread.retain(|(end, _)| *end != far);
-        state.blocked.push(far);
+        state.blocked.push((far, 0));
     }
 
     /// Make `call` once, from inside the next send of `node`'s session, as a program that calls the
@@ -1142,7 +1164,7 @@ impl World {
             let mut state = self.state();
             let peer = state.peer_of(end);
             state.streams.retain(|stream| !stream.contains(&end));
-            state.blocked.retain(|blocked| *blocked != end);
+            state.blocked.retain(|(blocked, _)| *blocked != end);
             match state.unheard.iter().position(|&t| t == end.transport) {
                 Some(at) => {
                     state.unheard.swap_remove(at);
@@ -1477,7 +1499,7 @@ impl World {
         }
         let most = {
             let mut state = self.state();
-            if state.blocked.contains(&from)
+            if state.blocked.iter().any(|(end, _)| *end == from)
                 || state.failing.contains(&from)
                 || state.unread.contains(&(from, 0))
             {
@@ -1538,9 +1560,14 @@ impl World {
         let taken = bytes.get(..most).unwrap_or(bytes);
         match self.carry(from, taken)? {
             ZEXT_LINK_OK => {
+                let now_ms = self.now_ms();
                 let mut state = self.state();
                 if state.send_cap.is_some() {
-                    state.blocked.push(from);
+                    let until_ms = match state.send_every_ms {
+                        0 => 0,
+                        every_ms => now_ms.saturating_add(every_ms),
+                    };
+                    state.blocked.push((from, until_ms));
                 }
                 #[cfg(feature = "config-limits")]
                 {
@@ -1649,8 +1676,8 @@ impl World {
         ran
     }
 
-    /// One pass: each end whose send took the cap reported writable (`Self::cap_sends`), then each
-    /// session of the world stepped once, waiting for nothing. The soonest a session stepped is
+    /// One pass: each end whose send took the cap and whose time to block is over reported writable
+    /// (`Self::cap_sends`), then each session of the world stepped once, waiting for nothing. The soonest a session stepped is
     /// next due, in milliseconds of the world's time: `u32::MAX` with nothing due.
     fn pass(&self) -> u32 {
         self.time.turned();
@@ -1658,8 +1685,16 @@ impl World {
         for end in failing {
             self.sever(end, Fault::Reset);
         }
-        let writable = core::mem::take(&mut self.state().blocked);
-        for end in writable {
+        let now_ms = self.now_ms();
+        let writable = {
+            let mut state = self.state();
+            let (writable, blocked): (Vec<_>, Vec<_>) = core::mem::take(&mut state.blocked)
+                .into_iter()
+                .partition(|(_, until_ms)| *until_ms <= now_ms);
+            state.blocked = blocked;
+            writable
+        };
+        for (end, _) in writable {
             // SAFETY: a loan of the world's transport, made with the world's lock let go, as a
             // report may run the session's own code; a link it no longer holds is refused.
             let _ = unsafe {
