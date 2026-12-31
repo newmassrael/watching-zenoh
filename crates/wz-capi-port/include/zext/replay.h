@@ -427,7 +427,10 @@ zext_replay_subscriber_options_default(zext_replay_subscriber_options_t *this_);
  * slot_count, held_count and held_cell, whatever the session's
  * replay-live-before-answer policy. *out is 0 on every error. Z_OK; Z_EINVAL
  * for a slot_count of 0; ZEXT_ERR_NULL; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a
- * size past what an object may take.
+ * size past what an object may take. Beside it zext_replay_subscriber_new_in
+ * takes a place for each of slot_count of the library's memory, three pointers
+ * long: the callback of a query under way as zext_replay_subscriber_drop
+ * returns reads its place then, and the places go with the last of them.
  * Since revision @abi-revision(replay-subscriber-storage-told-its-length). */
 ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_storage_size(
     const zext_replay_subscriber_options_t *options, size_t *out);

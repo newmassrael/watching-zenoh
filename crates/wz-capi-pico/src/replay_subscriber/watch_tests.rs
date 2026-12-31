@@ -890,6 +890,11 @@ fn a_subscriber_takes_the_place_of_each_query_of_the_heap_and_no_more() {
     };
     let least = taken(1, 64);
     assert!(least > 0, "CONTROL: the count sees its making");
+    // As `zext/replay.h` tells the program.
+    assert_eq!(
+        core::mem::size_of::<AskPlace>(),
+        3 * core::mem::size_of::<usize>()
+    );
     let places = 511 * core::mem::size_of::<AskPlace>();
     assert_eq!(taken(512, 64), least + places, "of 512 publishers");
     assert_eq!(taken(1, 4096), least, "of held samples of 4096 bytes");

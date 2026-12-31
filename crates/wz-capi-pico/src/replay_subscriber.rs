@@ -522,7 +522,9 @@ impl Drop for OwnToken {
     }
 }
 
-/// The place of each row's query, made with the subscriber, so asking takes no memory for it.
+/// The place of each row's query, made with the subscriber, so asking takes no memory for it. Of the
+/// library's memory and not the program's storage: a callback of a query reads its place without the
+/// lock, and one under way as the subscriber is dropped does so after the drop returned.
 struct AskPlaces(Vec<AskPlace>);
 
 impl AskPlaces {
@@ -1324,7 +1326,9 @@ struct Table {
 
 /// How many bytes of storage a subscriber of `options` takes, wherever they start, written to `out`,
 /// which is 0 on every error: what `slot_count`, `held_count` and `held_cell` say, whatever the
-/// session's `replay-live-before-answer` policy.
+/// session's `replay-live-before-answer` policy. The place of the query of each of
+/// `slot_count` is not of it, and of the library's memory: a query's callback under way reads its own
+/// after the subscriber is dropped, when the storage is the program's again.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `options` or `out`; `Z_EINVAL` for a `slot_count` of 0 or
 /// a `struct_size` short of the options; `ZEXT_ERR_UNSUPPORTED` for longer options with a member this

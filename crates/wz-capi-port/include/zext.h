@@ -126,7 +126,10 @@
  * start at any address and hold anything; as many bytes as the object's
  * zext_*_storage_size answers hold it, and fewer are refused with Z_EINVAL. It
  * is free once the object's zext_*_drop has returned, and at once where the
- * call that was to make the object was refused.
+ * call that was to make the object was refused. A replay subscriber's places
+ * for its queries are of the library's memory, though they grow with its shape
+ * (zext/replay.h): a query's callback under way may read its place after the
+ * drop returned.
  *
  * THREADS THAT END. Two things are not supported: ending a thread from outside
  * while it is in a call of this library (pthread_cancel, TerminateThread), and
