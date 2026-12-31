@@ -2992,14 +2992,14 @@ impl<
         self.facts().generation == generation && !self.has_ended()
     }
 
-    /// How many members the group holds now, each of which owes a get asked of the group one
-    /// Final, as the tokio engine's group counts them (`query`).
+    /// How many members the group holds now, each of which owes a get asked of the group one Final, at
+    /// however many addresses it stands (`MulticastDispatcher::members_met`).
     #[cfg(feature = "query")]
     pub(super) fn member_count(&self) -> u32 {
         if self.has_ended() {
             return 0;
         }
-        let members = self.table().map_or(0, MemberTable::active_peers);
+        let members = self.table().map_or(0, MemberTable::members_met);
         u32::try_from(members).unwrap_or(u32::MAX)
     }
 
