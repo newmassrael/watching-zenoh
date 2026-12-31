@@ -520,7 +520,7 @@ mod registry;
     feature = "liveliness-get",
     feature = "liveliness-to-self"
 ))]
-pub(crate) use {pinned::TOKEN_ROWS_READ, registry::READ_AGAIN};
+pub(crate) use registry::TOKEN_ROWS_READ;
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, reserve_session, LentBeside, OpenPlaces};
@@ -5736,7 +5736,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, feature = "std"))]
         self.sites.note();
         let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
-        let rank = crate::form::rank_waited(HoldRank::Session).naming(self);
+        let rank = crate::form::rank_waited(HoldRank::Session, self);
         let guard = CoreGuard::taken(take(&self.lock), self, held, rank);
         #[cfg(all(test, feature = "std", feature = "threads", feature = "push"))]
         self.takes.held_next();
@@ -5755,7 +5755,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             guard,
             self,
             held,
-            crate::form::rank_tried(HoldRank::Session).naming(self),
+            crate::form::rank_tried(HoldRank::Session, self),
         ))
     }
 
@@ -5796,7 +5796,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a hold of it does, so the state handed back names the lock held, as a take of it names it,
     /// to the lockset check of the values taken through it.
     fn dropping(&mut self) -> Dropping<'_, L, C, Abi> {
-        let rank = crate::form::rank_tried(HoldRank::Session).naming(&*self);
+        let rank = crate::form::rank_tried(HoldRank::Session, &*self);
         // Exclusive with no lock: `&mut self` excludes every guard, each of which borrows the lock.
         let core = &mut self.state.0.get_mut().0;
         core.keys.owner_alone();
@@ -17440,7 +17440,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.faces.take(at, kind, |row, sets| {
                 registry::make_place(
                     row,
-                    held.id(),
+                    held,
                     life,
                     slot,
                     // The face is made in the row by whoever took the place, which holds it then.
@@ -19868,7 +19868,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                  sets: &mut registry::Sets| {
                     registry::make_place(
                         place,
-                        DIAL_FACE,
+                        HeldFace::new(0, DIAL_FACE),
                         dial_life,
                         // Named by the connect row its link reaches, as the link comes up.
                         wz_session_core::link_restriction::FaceLink::UNNAMED,
@@ -22729,7 +22729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_held(&self) -> SendHeld<'_> {
         #[cfg(all(debug_assertions, feature = "std"))]
         let here = SendHere::enter(&self.send_lock);
-        let rank = crate::form::rank_waited(HoldRank::SendLock).naming(&self.send_lock);
+        let rank = crate::form::rank_waited(HoldRank::SendLock, &self.send_lock);
         SendHeld {
             _guard: self.send_lock.lock(),
             _rank: rank,
@@ -22763,7 +22763,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_held_within(&self, wait_ns: u64) -> Option<SendHeld<'_>> {
         #[cfg(all(debug_assertions, feature = "std"))]
         let here = SendHere::enter(&self.send_lock);
-        let rank = crate::form::rank_waited(HoldRank::SendLock).naming(&self.send_lock);
+        let rank = crate::form::rank_waited(HoldRank::SendLock, &self.send_lock);
         Some(SendHeld {
             _guard: self.send_lock.try_lock_for(wait_ns)?,
             _rank: rank,
@@ -22820,7 +22820,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let guard = self.send_lock.try_lock()?;
         Some(SendHeld {
             _guard: guard,
-            _rank: crate::form::rank_tried(HoldRank::SendLock).naming(&self.send_lock),
+            _rank: crate::form::rank_tried(HoldRank::SendLock, &self.send_lock),
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: SendHere::enter(&self.send_lock),
             #[cfg(not(wz_in_place))]

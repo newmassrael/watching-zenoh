@@ -9,5 +9,5 @@ owner = "LC"
 # step, stack no deeper, and an image without liveliness no larger. What it is for is the rows read
 # under the engine's lock when a link is lost, which grow by the square of the tokens two nodes both
 # say; no size is its aim.
-deletes = ["still_said", "first_on_its_key", "first_by_its_id", "said_on", "TOKENS"]
-after = ["token-postings-1"]
+deletes = ["first_on_its_key", "heard_as"]
+after = ["token-postings-3"]

@@ -7,7 +7,7 @@
 //! ([`crate::sync::OwnerHeld`]).
 //!
 //! Each take of a lock the session's order names marks the lock on its thread
-//! ([`crate::sync::RankHeld::naming`]), and each take of a value narrows the value's set of
+//! ([`crate::sync::RankHeld`]), and each take of a value narrows the value's set of
 //! locks to those its thread holds now. The set starts at the first take made by a second thread,
 //! from the locks the first thread held at its last take: a value the first thread last took under
 //! no lock was made there and handed on, as a value is before it is shared, and the set starts
@@ -34,11 +34,11 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 const NEAR_HELD: usize = 8;
 
 std::thread_local! {
-    /// The locks this thread holds, by address, in the order it took them. Dropped as the thread
+    /// The locks this thread holds and the cells it was lent, by address. Dropped as the thread
     /// ends, its list having a heap part, where other storage of the thread's may still take locks
     /// and values in its own drop (a session such storage keeps is closed there): those takes are
     /// left unchecked, with no list of the thread's locks to narrow a set by.
-    static HELD: RefCell<Locks> = const { RefCell::new(Locks::new()) };
+    static HELD: RefCell<Marks> = const { RefCell::new(Marks::new()) };
     /// This thread's name, given at its first take of a value; zero before it.
     #[cfg(feature = "runtime")]
     static THREAD: Cell<usize> = const { Cell::new(0) };
@@ -53,13 +53,24 @@ static NAMED: AtomicUsize = AtomicUsize::new(0);
 /// Mark the lock at `at` held by the calling thread, until [`leave`]: nothing once the thread's
 /// list is gone as it ends ([`HELD`]).
 pub(crate) fn enter(at: usize) {
-    let _ = HELD.try_with(|held| held.borrow_mut().push(at));
+    let _ = HELD.try_with(|held| held.borrow_mut().locks.push(at));
+}
+
+/// Mark the cell at `at` lent to the calling thread, until [`leave_lent`]: whose it is can be told
+/// ([`Marks::iter`]), and no set is narrowed by it, as the lend took no lock.
+pub(crate) fn enter_lent(at: usize) {
+    let _ = HELD.try_with(|held| held.borrow_mut().lent.push(at));
+}
+
+/// Let go of the calling thread's last mark of the cell lent at `at`, as [`leave`] does of a lock's.
+pub(crate) fn leave_lent(at: usize) {
+    let _ = HELD.try_with(|held| held.borrow_mut().lent.remove_last(at));
 }
 
 /// Let go of the calling thread's last mark of the lock at `at`: nothing once the thread's list
 /// is gone as it ends ([`HELD`]).
 pub(crate) fn leave(at: usize) {
-    let _ = HELD.try_with(|held| held.borrow_mut().remove_last(at));
+    let _ = HELD.try_with(|held| held.borrow_mut().locks.remove_last(at));
 }
 
 /// Whether the calling thread's marks name the lock at `at`: never once the thread's list is gone
@@ -70,26 +81,49 @@ pub(crate) fn leave(at: usize) {
 ))]
 pub(crate) fn holds(at: usize) -> bool {
     HELD.try_with(|held| {
-        let held = held.borrow();
+        let held = &held.borrow().locks;
         let near = held.near.get(..held.near_len).unwrap_or(&[]);
         near.contains(&at) || held.far.contains(&at)
     })
     .unwrap_or(false)
 }
 
-/// The locks the calling thread's marks name, in the order it took them.
+/// What the calling thread's marks name.
 #[cfg(feature = "runtime")]
-pub(crate) fn held() -> Locks {
+pub(crate) fn held() -> Marks {
     HELD.try_with(|held| held.borrow().clone())
-        .unwrap_or(const { Locks::new() })
+        .unwrap_or(const { Marks::new() })
 }
 
-/// Leave the calling thread with the locks `held` marked in place of the ones it has, which are
-/// answered.
+/// Leave the calling thread with the marks `held` in place of the ones it has, which are answered.
 #[cfg(feature = "runtime")]
-pub(crate) fn exchange(held: Locks) -> Locks {
+pub(crate) fn exchange(held: Marks) -> Marks {
     HELD.try_with(|own| own.replace(held))
-        .unwrap_or(const { Locks::new() })
+        .unwrap_or(const { Marks::new() })
+}
+
+/// What a thread's marks name: the locks it holds, which the sets are narrowed by, and the cells it
+/// was lent under a guard of its own with their locks not taken, which no set is.
+#[derive(Clone)]
+pub(crate) struct Marks {
+    locks: Locks,
+    lent: Locks,
+}
+
+impl Marks {
+    /// No mark.
+    pub(crate) const fn new() -> Self {
+        Self {
+            locks: Locks::new(),
+            lent: Locks::new(),
+        }
+    }
+
+    /// Where each lies: the locks and then the lent cells, each in the order it was marked in.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.locks.iter().chain(self.lent.iter())
+    }
 }
 
 /// Locks by address, in the order they were taken: the first [`NEAR_HELD`] beside each other, the
@@ -97,7 +131,7 @@ pub(crate) fn exchange(held: Locks) -> Locks {
 /// pass keeps the read slot of each face it claims until it gives them back, as many as the
 /// session has faces, and a list that left one out would fail the values that lock keeps.
 #[derive(Clone)]
-pub(crate) struct Locks {
+struct Locks {
     near: [usize; NEAR_HELD],
     /// How many of `near` are held; `far` holds any only while all are.
     near_len: usize,
@@ -106,7 +140,7 @@ pub(crate) struct Locks {
 
 impl Locks {
     /// No lock.
-    pub(crate) const fn new() -> Self {
+    const fn new() -> Self {
         Self {
             near: [0; NEAR_HELD],
             near_len: 0,
@@ -146,7 +180,7 @@ impl Locks {
 
     /// Its locks, in the order they were taken.
     #[cfg(feature = "runtime")]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.near
             .iter()
             .take(self.near_len)
@@ -255,7 +289,7 @@ impl Lockset {
         let serial = Serial::take(&self.serial);
         let me = this_thread();
         let Ok(empty) = HELD.try_with(|held| {
-            let held = &*held.borrow();
+            let held = &held.borrow().locks;
             while self
                 .busy
                 .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -408,11 +442,67 @@ mod tests {
             Held::with(&value, |count| *count += 1);
         }
         {
-            let _held = RankHeld::tried(HoldRank::Session).naming(&a);
+            let _held = RankHeld::tried(HoldRank::Session, &a);
             Held::with(&value, |count| *count += 1);
         }
         Held::with(&value, |count| *count += 1);
         assert_eq!(Held::with(&value, |count| *count), 5);
+    }
+
+    /// A cell lent under its caller's guard is counted at its rank and named to whoever asks whose
+    /// the holds are, set aside with the rest for a step of another thread's, and keeps no value:
+    /// a value two threads take under a lend alone fails, as under no lock. The CONTROL is the same
+    /// two takes under the lock taken. Turned red by a lend that names nothing, one left on a step
+    /// run as another thread's, or one the lockset check counts as a lock.
+    #[test]
+    fn a_lent_cell_is_named_and_keeps_no_value() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let (cell, lock) = (0_u8, 0_u16);
+        let held = || {
+            let mut at = std::vec::Vec::new();
+            let named = RankHeld::each_lock_held(|one| at.push(one));
+            (at, named)
+        };
+        let cell_at = core::ptr::from_ref(&cell) as usize;
+        let lock_at = core::ptr::from_ref(&lock) as usize;
+        {
+            let _lent = RankHeld::lent(HoldRank::ReadSlot, &cell);
+            assert_eq!(held(), (std::vec![cell_at], true));
+            assert!(RankHeld::later_held(HoldRank::Seat), "counted at its rank");
+            let _taken = RankHeld::waited(HoldRank::SendPlace, &lock);
+            assert_eq!(held(), (std::vec![lock_at, cell_at], true));
+            RankHeld::on_another_thread(|| {
+                assert_eq!(held(), (std::vec::Vec::new(), true));
+                assert!(!RankHeld::later_held(HoldRank::Seat));
+            });
+            assert_eq!(held(), (std::vec![lock_at, cell_at], true));
+        }
+        assert_eq!(held(), (std::vec::Vec::new(), true), "both let go of");
+        for (lends, kept) in [(false, true), (true, false)] {
+            let value = Held::wrap(0_u32);
+            let mark = || match lends {
+                true => RankHeld::lent(HoldRank::ReadSlot, &cell),
+                false => RankHeld::tried(HoldRank::ReadSlot, &cell),
+            };
+            let take = || {
+                let _mark = mark();
+                Held::with(&value, |count| *count += 1);
+            };
+            // Under a lock of its own first, so the second thread's take narrows a set.
+            {
+                let _own = RankHeld::tried(HoldRank::Session, &lock);
+                take();
+            }
+            let second = std::thread::scope(|threads| {
+                threads
+                    .spawn(|| {
+                        let _expected = wz_test_panics::expected();
+                        catch_unwind(AssertUnwindSafe(take)).is_ok()
+                    })
+                    .join()
+            });
+            assert_eq!(second.ok(), Some(kept), "lent: {lends}");
+        }
     }
 
     /// A thread may hold more locks than a list keeps beside each other: a read that leads a pass
@@ -427,12 +517,12 @@ mod tests {
         {
             let _marks: std::vec::Vec<RankHeld> = locks
                 .iter()
-                .map(|lock| RankHeld::tried(HoldRank::Session).naming(lock))
+                .map(|lock| RankHeld::tried(HoldRank::Session, lock))
                 .collect();
             super::HELD.with_borrow(|held| assert_eq!(held.iter().count(), locks.len()));
             Held::with(&value, |count| *count += 1);
         }
-        super::HELD.with_borrow(|held| assert!(held.is_empty(), "every mark let go of"));
+        super::HELD.with_borrow(|held| assert!(held.locks.is_empty(), "every mark let go of"));
         assert_eq!(Held::with(&value, |count| *count), 1);
     }
 
@@ -455,7 +545,7 @@ mod tests {
             let take = || {
                 let _marks: std::vec::Vec<RankHeld> = locks
                     .iter()
-                    .map(|lock| RankHeld::tried(HoldRank::Session).naming(*lock))
+                    .map(|lock| RankHeld::tried(HoldRank::Session, *lock))
                     .collect();
                 take();
             };
@@ -510,7 +600,7 @@ mod tests {
                 assert!(taken_holding(&value, &[&a]));
                 assert!(taken_holding(&value, &[&c, &a]));
                 assert!(taken_holding(&value, &[&a]));
-                let _held = RankHeld::tried(HoldRank::Session).naming(&a);
+                let _held = RankHeld::tried(HoldRank::Session, &a);
                 assert_eq!(Held::with(&value, |count| *count), 4, "every take ran");
             });
         }
@@ -604,7 +694,7 @@ mod thread_end_tests {
                 }
                 let value = Held::wrap(0);
                 let taken = catch_unwind(AssertUnwindSafe(|| {
-                    let _held = RankHeld::tried(HoldRank::Session).naming(&LOCK);
+                    let _held = RankHeld::tried(HoldRank::Session, &LOCK);
                     Held::with(&value, |count| *count += 1);
                 }));
                 if taken.is_err() {
@@ -622,7 +712,7 @@ mod thread_end_tests {
         // of it: one of the two drops runs after the check's storage either way.
         std::thread::spawn(|| {
             BEFORE.with(|_| ());
-            let _held = RankHeld::tried(HoldRank::Session).naming(&LOCK);
+            let _held = RankHeld::tried(HoldRank::Session, &LOCK);
             AFTER.with(|_| ());
         })
         .join()
