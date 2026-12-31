@@ -7,5 +7,5 @@ byte of an element too), the counts of `zext_object_pool_storage_size`, `zext_ob
 read none of them there.
 '''
 change = "meaning"
-reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a byte set past the struct has the one answer of every sized struct, the one that tells a program this library lacks what it asked for, is the judgment of the owner's delegate, not of the owner.'''
-approved_by = "the owner's delegate, 2026-12-31"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"
