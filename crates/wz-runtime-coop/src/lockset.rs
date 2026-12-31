@@ -495,7 +495,10 @@ mod tests {
             }
             let second = std::thread::scope(|threads| {
                 threads
-                    .spawn(|| catch_unwind(AssertUnwindSafe(take)).is_ok())
+                    .spawn(|| {
+                        let _expected = wz_test_panics::expected();
+                        catch_unwind(AssertUnwindSafe(take)).is_ok()
+                    })
                     .join()
             });
             assert_eq!(second.ok(), Some(kept), "lent: {lends}");
