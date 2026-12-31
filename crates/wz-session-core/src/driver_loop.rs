@@ -613,9 +613,8 @@ pub enum IterationEvent<'a, 'f> {
     /// anew. Numbers a sender says it left out itself are not among them. `Copy`.
     #[cfg(feature = "received-loss-count")]
     FramesMissed(u32),
-    /// A `Frame` or a `Fragment` came from an address no member holds while the group's table turns
-    /// nodes away for want of room (`MulticastDispatcher::turns_away`), or from that of a member let go
-    /// of with no Close said, and was not read. `Copy`.
+    /// A `Frame` or a `Fragment` came from an address no member of the group holds, and was not read, but
+    /// for what it declares where that is kept for the node's JOIN (`crate::unmet`). `Copy`.
     #[cfg(feature = "received-loss-count")]
     FrameTurnedAway,
 }
@@ -3443,6 +3442,19 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         Some((crate::wire_id::ExprId::try_from(id).ok()?, declares))
     }
 
+    /// The number it declares a key under or takes one back of ([`Self::numbered_key`]), and that key
+    /// where it declares it whole.
+    #[cfg(feature = "group-key-form")]
+    pub fn numbered_text(self) -> Option<(crate::wire_id::ExprId, Option<&'f str>)> {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let (number, _) = self.numbered_key()?;
+        let V::CodecZenohDeclKexpr(decl) = &self.declare.body else {
+            return Some((number, None));
+        };
+        let parts = crate::wireexpr_resolve::ViewedParts::of(&decl.keyexpr.body);
+        Some((number, parts.suffix.filter(|_| parts.id == 0)))
+    }
+
     /// The parts the subscriber, the queryable or the token it declares names its key by, `None` for
     /// any other declaration.
     pub fn declared_parts(self) -> Option<crate::wireexpr_resolve::ViewedParts<'f>> {
@@ -4813,6 +4825,11 @@ pub(crate) struct ChainFace<'a> {
         feature = "storage-profile"
     ))]
     aliases: Option<&'a core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>>,
+    /// What the records of the rejoined message are shown to ahead of what they are handed to
+    /// (`crate::multicast_rx::show_records`), for what they show of the list of keys the session names
+    /// its group's by; and whether they show that the group is to be named every key in full.
+    #[cfg(wz_hears_lists)]
+    hears: Option<(&'a Look<'a>, &'a core::cell::Cell<bool>)>,
     // The lifetime of the columns, held where the build borrows none of them.
     _columns: core::marker::PhantomData<&'a mut ()>,
 }
@@ -4887,8 +4904,20 @@ impl<'a> ChainFace<'a> {
                 feature = "storage-profile"
             ))]
             aliases: None,
+            #[cfg(wz_hears_lists)]
+            hears: None,
             _columns: core::marker::PhantomData,
         }
+    }
+
+    /// The same face, the records of its rejoined message shown to the first of `hears` ahead of all,
+    /// which has the second say whether the group is to be named every key in full.
+    #[cfg(wz_hears_lists)]
+    pub(crate) fn with_hears(
+        self,
+        hears: Option<(&'a Look<'a>, &'a core::cell::Cell<bool>)>,
+    ) -> Self {
+        Self { hears, ..self }
     }
 
     /// The same face, each record's member alias read in `aliases` (`LentWalk::with_aliases`).
@@ -5151,8 +5180,20 @@ fn walk_rejoined_records<F: EventSink + ?Sized>(
             feature = "storage-profile"
         ))]
         aliases,
+        #[cfg(wz_hears_lists)]
+        hears,
         ..
     } = face;
+    #[cfg(wz_hears_lists)]
+    if let Some((look, lacks)) = hears {
+        crate::multicast_rx::show_records(rules, bytes, (reliable, sn, priority), look, |walk| {
+            // One that does not decode ends the walk that hands them out too, where it is told.
+            let _ = sink.walk_lent(walk);
+        });
+        if lacks.get() {
+            sink.event(IterationEvent::MulticastKeysInFull);
+        }
+    }
     if let Some(sender) = source {
         sink.event(IterationEvent::MulticastSource(sender));
     }
@@ -6103,10 +6144,10 @@ mod repeats_tests {
         fn takes_units(&mut self, _begun: bool) {}
     }
 
-    /// A message that does not decode is told once, after the records before it, with its kind and
-    /// the bytes from it on, where the read goes on past it; a walk whose link ends with it tells
-    /// nothing, and neither does one that lends nothing, and each answers the error. Turned red by a
-    /// walk that ends at it in silence (`pull::hand_records`), or that tells it of a link's `Frame`
+    /// A message that does not decode, or whose id is of neither space, is told once, after the
+    /// records before it, with its kind and the bytes from it on, where the read goes on past it; a
+    /// walk whose link ends with it tells nothing, and neither does one that lends nothing, and each
+    /// answers the error. Turned red by a walk that ends at it in silence (`pull::hand_records`), or that tells it of a link's `Frame`
     /// (`LentWalk::ending_link`).
     #[cfg(any(
         feature = "log",
@@ -6117,12 +6158,21 @@ mod repeats_tests {
     fn a_message_that_does_not_decode_is_told_where_the_read_goes_on() {
         let known = push("demo/known");
         let cut = known.get(..known.len() - 1).expect("a message of bytes");
-        let payload = [known.as_slice(), cut].concat();
-        for (what, tells) in [
+        let of_no_kind = [&[0x08, 0x01], known.as_slice()].concat();
+        let cases = [
             ("goes on", true),
             ("ends its link", false),
             ("unlent", false),
-        ] {
+        ];
+        let tails = [
+            (cut, wz_codecs::wire_const::N_MID_PUSH),
+            (&of_no_kind[..], 0x08),
+        ];
+        for ((what, tells), (tail, kind)) in cases
+            .into_iter()
+            .flat_map(|case| tails.map(|tail| (case, tail)))
+        {
+            let payload = [known.as_slice(), tail].concat();
             #[cfg(feature = "transport-stats")]
             let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
             let walk = LentWalk::new(
@@ -6144,8 +6194,8 @@ mod repeats_tests {
             let answer = super::walk_lent_payload(&mut walk, &mut told);
             assert!(answer.is_err(), "{what}: the error is answered");
             let undecoded = crate::dropped::Undecoded {
-                kind: wz_codecs::wire_const::N_MID_PUSH,
-                bytes: cut.len(),
+                kind,
+                bytes: tail.len(),
                 broken: true,
             };
             let expected = [(1, undecoded)];
@@ -6172,6 +6222,7 @@ mod repeats_tests {
         let push = wz_codecs::wire_const::N_MID_PUSH;
         for (tail, left) in [
             (cut, Some((push, true))),
+            (&[0x18, 0x01][..], Some((0x18, true))),
             (&transport[..], Some((transport[0], false))),
             (known.as_slice(), None),
         ] {
@@ -6214,43 +6265,44 @@ mod repeats_tests {
     /// (`EachRecord::leave_undecoded`), that counts the records before it, or that tells it of a
     /// frame its session dropped, and by a build that counts what it let go of and tells it in its
     /// log alone.
-    #[cfg(any(
-        feature = "log",
-        feature = "received-loss-count",
-        feature = "transport-stats"
+    #[cfg(all(
+        not(feature = "codec-response"),
+        any(
+            feature = "log",
+            feature = "received-loss-count",
+            feature = "transport-stats"
+        )
     ))]
     #[test]
     fn a_message_of_a_kind_not_read_is_told_with_the_bytes_passed_over() {
+        const RESPONSE: u8 = 0x1B;
         let known = push("demo/known");
-        for kind in [0x17, 0x18] {
-            let payload = [known.as_slice(), &[kind, 0x01], known.as_slice()].concat();
-            for lends in [true, false] {
+        let payload = [known.as_slice(), &[RESPONSE, 0x01], known.as_slice()].concat();
+        for lends in [true, false] {
+            #[cfg(feature = "transport-stats")]
+            let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+            let walk = LentWalk::new(
+                crate::ext_admit::ChainRules::BUILD,
+                &payload,
+                true,
+                1,
+                Priority::DataHigh,
+                false,
                 #[cfg(feature = "transport-stats")]
-                let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
-                let walk = LentWalk::new(
-                    crate::ext_admit::ChainRules::BUILD,
-                    &payload,
-                    true,
-                    1,
-                    Priority::DataHigh,
-                    false,
-                    #[cfg(feature = "transport-stats")]
-                    &mut uncounted,
-                );
-                let mut walk = if lends { walk } else { walk.unlent(false) };
-                let mut told = Told(0, Vec::new());
-                let answer = super::walk_lent_payload(&mut walk, &mut told).expect("it walks");
-                assert_eq!(answer, (payload.len(), false), "read to the frame's end");
-                let bytes = 2 + known.len();
-                let undecoded = crate::dropped::Undecoded {
-                    kind,
-                    bytes,
-                    broken: false,
-                };
-                let expected = [(1, undecoded)];
-                assert_eq!(told.1, &expected[..usize::from(lends)], "lends: {lends}");
-                assert_eq!(told.0, usize::from(lends));
-            }
+                &mut uncounted,
+            );
+            let mut walk = if lends { walk } else { walk.unlent(false) };
+            let mut told = Told(0, Vec::new());
+            let answer = super::walk_lent_payload(&mut walk, &mut told).expect("it walks");
+            assert_eq!(answer, (payload.len(), false), "read to the frame's end");
+            let undecoded = crate::dropped::Undecoded {
+                kind: RESPONSE,
+                bytes: 2 + known.len(),
+                broken: false,
+            };
+            let expected = [(1, undecoded)];
+            assert_eq!(told.1, &expected[..usize::from(lends)], "lends: {lends}");
+            assert_eq!(told.0, usize::from(lends));
         }
     }
 
@@ -7246,19 +7298,21 @@ mod line_tests {
         assert_eq!(handed, 5, "CONTROL: every record");
     }
 
-    /// A message behind a kept Request that the build does not read is told of once: one of a kind it
-    /// reads nothing of as it is handed, in its turn, and one that does not decode as it is read, which
-    /// is kept by no one. Turned red by a message told of as it is kept too, or by a broken one behind a
-    /// Request that ends the walk in silence (`pull::hand_records`).
-    #[cfg(any(
-        feature = "log",
-        feature = "received-loss-count",
-        feature = "transport-stats"
+    /// A message behind a kept Request, of a kind the build reads nothing of, is kept, and told of once,
+    /// as it is handed in its turn. Turned red by one told of as it is kept too.
+    #[cfg(all(
+        not(feature = "codec-response"),
+        any(
+            feature = "log",
+            feature = "received-loss-count",
+            feature = "transport-stats"
+        )
     ))]
     #[test]
-    fn a_message_not_read_behind_a_kept_request_is_told_of_once() {
+    fn a_kind_not_read_behind_a_kept_request_is_told_of_in_its_turn() {
         let query = crate::request_build::laid_out::literal(5, "demo/query");
-        let unknown = [0x17, 0x01];
+        // A Response.
+        let unknown = [0x1B, 0x01];
         let mut host = Keeps::default();
         let payload = [&query[..], &unknown].concat();
         assert_eq!(walk(&payload, true, &mut host), (payload.len(), false));
@@ -7273,25 +7327,38 @@ mod line_tests {
         let mut lent = LentWalk::in_line(crate::ext_admit::ChainRules::PICO, kept, true);
         assert!(host.walk_lent(&mut lent).is_ok());
         assert_eq!(host.unread, 1, "told as it is handed");
+    }
 
+    /// A message behind a kept Request that does not decode, or whose id is of neither space, is told of
+    /// once as it is read, and kept by no one. Turned red by one that ends the walk in silence, or that is
+    /// kept (`pull::hand_records`).
+    #[cfg(any(
+        feature = "log",
+        feature = "received-loss-count",
+        feature = "transport-stats"
+    ))]
+    #[test]
+    fn a_broken_message_behind_a_kept_request_is_told_of_once() {
+        let query = crate::request_build::laid_out::literal(5, "demo/query");
         let whole = push("demo/a");
-        let cut = &whole[..whole.len() - 1];
-        let payload = [&query[..], cut].concat();
-        let mut host = Keeps::default();
-        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
-        let mut walk = LentWalk::new(
-            crate::ext_admit::ChainRules::PICO,
-            &payload,
-            true,
-            9,
-            Priority::DataHigh,
-            true,
+        for broken in [&whole[..whole.len() - 1], &[0x17, 0x01]] {
+            let payload = [&query[..], broken].concat();
+            let mut host = Keeps::default();
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-            &mut uncounted,
-        );
-        assert!(host.walk_lent(&mut walk).is_err());
-        assert_eq!((host.kept.len(), host.unread), (0, 1), "broken");
+            let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+            let mut walk = LentWalk::new(
+                crate::ext_admit::ChainRules::PICO,
+                &payload,
+                true,
+                9,
+                Priority::DataHigh,
+                true,
+                #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+                &mut uncounted,
+            );
+            assert!(host.walk_lent(&mut walk).is_err());
+            assert_eq!((host.kept.len(), host.unread), (0, 1), "{broken:02x?}");
+        }
     }
 
     /// A record kept says the number it declares a key under or takes one back of, whatever its key is

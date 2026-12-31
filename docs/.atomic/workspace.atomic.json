@@ -5727,6 +5727,191 @@
         "The reader of a group waits for the send place a large put holds as it answers a member just met; the repair is being made, and a wide buffer covers the wait.",
         "A Linux system whose net.core.rmem_max is 212,992 bytes still loses large values two members put at once: it gives no wider buffer."
       ]
+    },
+    "Round 8547": {
+      "decision_summary": "The release commit moves once more, for four things d9's plays found worse than the first candidate, and one line of an example.\n\nAn advanced subscriber in its publisher's own session held that publisher's values for another node's history: up to two limits of six seconds, or for as long as a slow cache gave, and lost what its room could not hold. An ask of a group for what its members hold carried the ask for what is to come, so a member that ended told its last undeclaration to a session gone and answered an error. An entity that an answer had named while its declaration was owed to a busy group was told no end of when undeclared, and stood at the others for good. And an ask of a group for its members' tokens, made by itself, ended the session of a node whose program has no room for tokens.\n\nA session now asks its group for liveliness tokens of its own accord only where a member it let go of returns with something unheard or in another life; one that returns in the same life with nothing lost has its tokens told alive again at its JOIN, with no ask. What a former life of a node said ends with that life's lease or with the node's answer, whichever is first. What this costs is stated: a token word lost of a member that was not let go of is not recovered, as in the first candidate. A way of asking that harms no node comes after this release.",
+      "changes_bullets": [
+        "crates/wz-ext-pubsub/src/advanced_subscriber: a session's own publisher is asked of in its session alone, and a history's second ask has what the first left",
+        "crates/wz-capi-coop/src/engine/group.rs and engine.rs: a group is asked for what its members hold alone, no end of an ask is told, and an answer marks what it named while owed",
+        "crates/wz-session-core/src/multicast_dispatch.rs: a member back with no gap in its numbers has its tokens stand again unasked; one with a gap is asked as before",
+        "scripts/lib/pico_windows_package.py: an example names the header the package carries, in its comments too"
+      ],
+      "verification_bullets": [
+        "the suites of the shipped form at 6cd3aab53874: engine 3,130 of 3,131 threaded, the one a test that asked the withdrawn recovery and is restated here; C interface 1,852 and 1,609; extension 487; none failing else",
+        "the Windows package's own programs at 82531fed5f95: 37 of 37 on each of x86 and x86_64",
+        "d9's units at 6cd3aab53874: 253 of 257 pass; the four are two scenes in both forms, one the first candidate fails as well, one a token's end told up to two beats of the asks late where a node came back at another address and an answer's end was lost",
+        "d9's plays: a neighbour built without room for tokens keeps its session in 16 of 16, and in 4 of 4 with our node stopped 1.5 s, where the first candidate lost 12 of 12"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A blocking put beside a full group and a full link waits its limit twice; the repair lands after this.",
+        "A session whose open returned before its links may bring its first link up one wait of the reader late; no call that meets it is known.",
+        "A token declared in the moment two nodes meet, between one's JOIN reaching the other and the other reading it, may stay unknown, as in the first candidate; the next version tells it once more.",
+        "A node taking another's ask for its own may let go of a living subscriber where a network brings the answer's start before the ask and its end after; read from the source, never seen, and to be made impossible in the next version.",
+        "An ask that recovers a lost value goes to every node's cache, as in the first candidate, and one that is slow holds what comes after; the next version asks its publisher's node alone."
+      ]
+    },
+    "Round 8548": {
+      "decision_summary": "One start of Winsock is held past the last close\nThe Windows runtime holds one start of Winsock from its first socket to the end of the process. A send that waits for a link's room names the socket by its value and holds nothing of it, so another thread could close that socket, the last of the process, as the wait began, and the WSACleanup paired with it ended Winsock under the call. With one start held the count does not reach zero, and such a call meets a closed handle instead. The start is not let go of as the library is unloaded, where the system allows no WSACleanup, so each load that opened a socket leaves one behind. That the value itself may be closed or given to another socket while it is waited on is unchanged and is the next step.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix/src/windows/mod.rs: startup takes one start more the first time (WINSOCK_KEPT, keep_a_start), told of once it is held, so no thread relies on one that was refused",
+        "crates/wz-runtime-posix/src/windows/mod.rs: the pairs of each socket and of a name's asking stay as they were"
+      ],
+      "verification_bullets": [
+        "cargo check of the library a program is given, multi-threaded, for Windows x86 and x64 (pico_windows_package.py --type-check-shipped): exit 0 each",
+        "cargo check -p wz-runtime-posix --all-features --tests --target i686-pc-windows-msvc: exit 0 at the base with b720eb8f75a (a test of another file) beside it; the new test was not run",
+        "the static gates run locally from the tree: 14, each exit 0",
+        "the_last_close_leaves_winsock_started is new, a test of Windows alone; every_start_of_winsock_is_let_go_of_with_what_took_it is unchanged and counts the callers' starts only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A wait for room still names its socket by value: the value may be closed or name another socket of the process while it is waited on. The wait is to hold the link (port-waits promise 9).",
+        "Where that other socket is another session's, the wait borrows that session's port with no count of its own (Posted::wait_room). Read, not reproduced.",
+        "Winsock's count grows by one with each load of the library that opened a socket.",
+        "That Winsock deletes a critical section as its count reaches zero is not established from a source."
+      ]
+    },
+    "Round 8549": {
+      "decision_summary": "A wait for room holds the port it sleeps on\nOn Windows a send that waits for a link's room finds the socket's slot by the socket's value and slept on the port of the session that slot belongs to, with no count of that port. Another thread that ended the link and closed the session meanwhile could give back the port's last count, or the value could already name another session's socket, and the wait then read memory that was freed. The wait now takes a count of the port of its own. It is taken under the lock the slot is found with, which a socket leaves its slot under before it gives its own count back, so the port always stands as it is counted. The count is a value that gives itself back as the wait returns, whichever way it does. Where the wait is the last holder it ends the port itself, with none of the port's or the slots' locks held. That a wait may still sleep for another socket's room is unchanged and is the next step.",
+      "changes_bullets": [
+        "crates/wz-runtime-posix/src/windows/posted.rs: standing_send answers the slot of a standing send and its session's port, counted (HeldPort), and Posted::wait_room sleeps on that",
+        "crates/wz-runtime-posix/src/windows/posted.rs: find and standing_send look through one body, find_with, which reads the slot with the lock of the slots held",
+        "crates/wz-runtime-posix/src/windows/posted.rs: Slot::away_port tells an owner's port, kept for the process, apart from a session's"
+      ],
+      "verification_bullets": [
+        "cargo check -p wz-runtime-posix --features host-multicast,owner-ports --tests --target i686-pc-windows-msvc: exit 0 on the commit",
+        "the same for x86_64, and --features host-multicast --lib for both targets: exit 0 on the commit before one assertion of a test was rewritten; the library's code is the same",
+        "cargo check --lib --all-features for both targets: exit 0 there too, but that form turns session-slot on and does not compile posted.rs",
+        "a_wait_for_room_gives_its_count_back_on_every_way_out and a_wait_for_room_holds_the_port_past_the_sockets_end_and_the_close are new, tests of Windows alone; they were compiled and not run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A wait for room still names its socket by value: where the system gave the value to another socket whose send stands, the wait sleeps for that one's room, a look of a millisecond for a put that blocks and up to wait_before_close for a flush or a close. Its memory stands. The wait is to hold the link (port-waits promise 9).",
+        "While such a wait lasts, the run of slots of a closed session is not given to the next open, which may map one more.",
+        "finish_return and begin_return, of the owner-ports feature alone, still read a port through a slot found by value, with no count of it. Read, not reproduced.",
+        "The freed port was found by reading the code, not reproduced."
+      ]
+    },
+    "Round 8550": {
+      "decision_summary": "The release commit moves once more, so that a node whose group is laid again says its tokens again.\n\nA listener on the group alone was told that both tokens of a live node were gone and never that they stood: ten of ten where the node's device was removed and made again for 300 ms, measured at 6cd3aab53874. The first candidate had the same scene wrong in seven of ten. The owner asked for the repair in this release. Nothing else enters.",
+      "changes_bullets": [
+        "A node says the tokens it holds behind the first JOIN of a group it joined anew or whose socket it laid again, and once more behind the next beacon.",
+        "The second telling reads the table as it is then: a token let go of between the two is not said, one declared between them is.",
+        "A listener that holds a token hears nothing of either telling.",
+        "The expectation that had taken the loss for right is put back."
+      ],
+      "verification_bullets": [
+        "The restored expectation and the new scenes were run before the repair, in the form customers get with many threads: five of five red, the measured scene among them as told, then told gone.",
+        "With the repair the five pass in that form.",
+        "The shipped library's type check passes for both Windows platforms at ed8018cac1d.",
+        "The whole bundle of the group's scenes in both forms and the scenes played over real sockets had not ended as this was written."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A stretch of lost datagrams longer than a JOIN interval behind the return takes both tellings, and the listener is left with the tokens gone until they are said again.",
+        "A returned node whose first 200 ms of datagrams are lost was once read as holding no subscriber for two seconds; its cause is not known, and it is looked at after this."
+      ]
+    },
+    "Round 8551": {
+      "decision_summary": "The release commit moves once more, so that a node which names the keys of its group by a list it was given is not lost from the group as this node's own link comes back.\n\nAn ask of the group for the tokens that stand is heard by every node of it. One that holds none, and names keys by the numbers of a list alone, falls silent for it and is heard no more. ed8018cac1d3 made that ask as this node's own link came back; the first candidate made it only after a member's lease or a loss. The owner asked for the repair in this release. The rule is the first candidate's where it is not known which node is there, and stricter than it where it is. Nothing else enters: no header, switch or dependency moves.",
+      "changes_bullets": [
+        "No ask for tokens leaves while a node known of the group holds none and declared by numbers it never gave a key, whichever way the loss came.",
+        "Where a node known of the group declared nothing yet, none leaves as this node's own link is back; after a lease or a loss it leaves as before.",
+        "Everywhere else the ask is as it was. What a node said of itself is kept past its loss and past the end of this node's link.",
+        "A row the member table grew stays past the link for the node it remembers, with no buffer of its own, and goes once it remembers none. It turns no new member away.",
+        "The walk of every way of two nodes names the one limit this leaves, and a scene holds that a subscriber with history has the token told alive again there."
+      ],
+      "verification_bullets": [
+        "At 1f027821816, tests chosen by name part: the multicast tests of wz-session-core pass, 301 of 301; the group tests of the engine in the delivered form with many threads pass 436 of 437, and in that with one thread 219 of 220.",
+        "The one red in both is a_word_a_group_lost_is_known_after_the_members_next_join. It is red at ed8018cac1d3 too, with the same list of scenes to the letter.",
+        "The scene of the ask, a_lost_members_tokens_are_asked_for_where_no_node_may_leave_for_it, is red at ed8018cac1d3 and passes here.",
+        "The library's type checks pass at 9327841a2d8 for Windows x86 and x86_64 and Linux x86_64, and the release check of both delivered forms.",
+        "The whole tests of the C ABI in the delivered form with many threads pass at 9327841a2d8 with one lint line added, 1852 of 1852.",
+        "clippy of wz-session-core passes. That of the engine in both delivered forms is red at one line that ed8018cac1d3 brought, group.rs:4142, and passes with that line repaired; its repair is a landing of its own.",
+        "With real sockets a member of this build has its token told again after this node's own link ended, 10 of 10, and no ask for tokens left in 60 runs beside a node that declared nothing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A token of a member that does not say its tokens again as it meets a session that is back, as zenoh-pico's does not, stays unknown to a subscriber without history beside a node that declared nothing. An ask that no node leaves for is to close it in the next version.",
+        "A member remembered as one that names keys by numbers alone holds the ask back until its row is taken by another.",
+        "The ask of a subscriber with history is unchanged, and a node of a fixed list may fall silent at it, as before.",
+        "The size of the image and the instructions of a put were not measured at this commit."
+      ]
+    },
+    "Round 8552": {
+      "decision_summary": "The engine's lint passes again on main in the forms customers get.\n\ned8018cac1d landed before its clippy had ended, and one subtraction in it was red under the arithmetic lint in both forms. Its value was never below zero, so the release stays at ed8018cac1d and does not take this commit.",
+      "changes_bullets": [
+        "The least time between the two tellings of a node's tokens is taken by a saturating subtraction; its value is the same."
+      ],
+      "verification_bullets": [
+        "clippy of wz-capi-coop with all targets and warnings denied passes at f825a8948b7 in the delivered form with many threads and in that with one.",
+        "No test was run at this commit: the value it computes is the one the tests at ed8018cac1d saw."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Whether the machine code of the line changed was not measured."
+      ]
+    },
+    "Round 8553": {
+      "decision_summary": "The hosted reading of the finished runs named 84 recorded tests that no leg of their layer lists any more. Sixty-one of them are held by a test that stands, and each has a row that says which: the sets of links went out of the core crate's defaults with the half that several faces shared, so its restricted rows are tested where that feature is on; threads of three modules run under the model checker; three query tests are of a build that hands a Request on as its ask; the rest were moved, renamed or replaced by the change that ended what they tested. Layer C1bb records the same names and has not run since, so its rows are written too.\n\nThe other twenty-three were run by no leg of a layer and are run again. A test module whose tests all run in the simulated world is run by Layer C1det under fixed seeds twice and under drawn ones, and a module that reaches the host is left out whole: one test of the module of a put on its plain way held a thread of the host beside a put, and the module's twenty-two others left the layer with it. That thread is the model checker's now, as the module's other two are, searched under the session's one lock, under the send lock and where each face has its own send place. One put whose stream takes nothing of it states its QoS, and the legs of its module that turn that feature on named other tests: the leg of the put past its wait runs every put of the module.",
+      "changes_bullets": [
+        "deploy/test-sets/removed.toml: 232 rows, one a layer and test, each naming the test that holds the promise",
+        "crates/wz-capi-coop/src/tests/plain_put.rs: the threaded test moves into `searches`, whose own cfg asks no form of the send place",
+        "scripts/lib/nondefault_test_legs.toml: two legs of `tests::plain_put::searches::`; the filter of one leg of the core crate widened"
+      ],
+      "verification_bullets": [
+        "the module of the plain put in the crate's default form, as Layer C1det runs it: 28 pass, the 22 names among them",
+        "`tests::plain_put::searches::`: 3 pass where each face has its own place, 3 under the send lock, 1 under the one lock",
+        "`session_actions::bundle_tests::room_ask::a_put_` in its leg's form: 5 pass, the put whose stream takes nothing among them",
+        "clippy of wz-capi-coop with -D warnings, its default form, all targets: pass",
+        "fourteen static gates, row_table.py and nondefault_feature_legs_gate.py among them: pass",
+        "each test a row names was found in the tree by its fn",
+        "Not run: Layer C1det itself, the gate that names its modules, the gathering of the hosted runs (test_sets.py --gather)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 8554": {
+      "decision_summary": "A member of a group met again hears what is said next, and no ask of ours silences a node beside it\n\nA member that opened its group link again and again was sent a JOIN only at a distance from the last one. What was said to the group before that JOIN was dropped by the member, which reads nothing of a node it has no JOIN of. A JOIN owed to a member met again is now sent ahead of the next message, the next ask and the answer to its Interest. The distance between two JOINs holds only while nothing else is said, and a member met once is answered by one JOIN at most.\n\nA group is not asked for its tokens where a node that may leave the group for that ask is in it. Two cases read that wrong. A node that had left before the member was lost still held the ask back; it no longer does, and is told by its lease, which ran out before the lost member was heard last. A node its lease let go of before this session's own link ended was read as let go of at its lease alone, and was asked; the end of our link is now marked on it too. A node that had left and whose row another node took is counted as one that may come back, so its tokens are asked for when it does; whether one no row remembers holds an ask back is kept beside the count.",
+      "changes_bullets": [
+        "multicast_dispatch.rs: JoinDebt marks that a member met is owed one",
+        "multicast_dispatch.rs: NodeDebt::GONE and outlives, for a node that had left",
+        "multicast_dispatch.rs: LINK_ENDED on members let go of before the link's end",
+        "peer_row.rs: a remembered member keeps when its lease ran out",
+        "engine::group: a put takes the JOIN owed to a member met ahead of it",
+        "multicast_dispatch.rs: FORGOTTEN_THERE beside the count of members no row remembers"
+      ],
+      "verification_bullets": [
+        "The core's group tests: 305 passed. Among them two nodes over all 161,051 ways of five steps (opening anew, at another address, a word, a JOIN, a loss, one overtaking another): the JOINs come to an end each time, and one on its way calls for three at the most",
+        "The engine's group tests: 440 passed in the many-thread form, 222 in the one-thread form; the C ABI's whole suite in the many-thread form: 1,852 passed",
+        "Clippy of the core and of the engine in both forms, and the type checks of Windows x86, Windows x86_64 and Linux x86_64",
+        "Red before the repairs: a member that opened anew again and again heard 143 of 440 messages, and 434 with them; a node beside a member lost was silent in 10 of 10 runs, and in none with them; a node that came back after a new one took its row was not asked in 4 of 5 runs",
+        "NOT RUN: a test of the row taken by a new node. It was found by reading and shown red on real sockets; its walk over every order comes with the next change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A node whose own path was cut for longer than its lease before the lost member's, and that comes back with it, is read as gone and is asked",
+        "Where a node that declared nothing stands beside it, a member lost at its lease before our link ended is not asked for its tokens; it says them itself",
+        "Where three or more new nodes take rows before a node that was cut comes back, its tokens are not asked for; a get finds them. So it was at c7495f6a393"
+      ]
     }
   },
   "inventory_entries": {

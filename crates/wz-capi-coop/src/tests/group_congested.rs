@@ -53,6 +53,8 @@ use super::sim::{each_seed, SetClock, Sim, SimUdpSocket, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use crate::EngineHold;
 
+#[cfg(all(feature = "model", feature = "push", feature = "threads"))]
+mod closing;
 #[cfg(all(
     feature = "push",
     feature = "listen",
@@ -1163,6 +1165,20 @@ fn open_on_program_socket_under(
     open_on_program_socket_stating(sim, holds, |_| {}, select)
 }
 
+/// [`open_on_program_socket_under`], of a member of `config`.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+fn open_on_program_socket_of(
+    sim: &Sim,
+    holds: bool,
+    config: crate::tests::Stated,
+    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
+) -> OnProgramSocket {
+    open_on_program_socket_from(sim, holds, config, |_| {}, select)
+}
+
 /// [`open_on_program_socket_under`], its config changed by `state` first.
 #[cfg(all(
     feature = "app-transport",
@@ -1174,10 +1190,26 @@ fn open_on_program_socket_stating(
     state: impl FnOnce(&mut crate::tests::Stated),
     select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
 ) -> OnProgramSocket {
+    let config = super::group_stack::member_config(1, super::group_stack::GROUP);
+    open_on_program_socket_from(sim, holds, config, state, select)
+}
+
+/// [`open_on_program_socket_under`], of a member of `config`, changed by `state` first.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+fn open_on_program_socket_from(
+    sim: &Sim,
+    holds: bool,
+    mut config: crate::tests::Stated,
+    state: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
+) -> OnProgramSocket {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
-    use super::group_stack::{member_config, GROUP};
+    use super::group_stack::GROUP;
     use crate::tests::app_links;
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -1221,7 +1253,6 @@ fn open_on_program_socket_stating(
     let socket = Arc::<ProgramSocket>::default();
     let transport =
         AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&socket)), None);
-    let mut config = member_config(1, GROUP);
     config.groups[0].profile.join_interval_ms = 60_000;
     state(&mut config);
     let mut policy = crate::engine::resolve_policy(&config);
@@ -1431,6 +1462,86 @@ fn a_group_lost_in_a_wait_for_its_room_is_joined_again_after_the_wait() {
             answer_on(&sim.clock(), &member, CongestionControl::Drop).0 == Ok(0)
         });
         SessionDrive::close(&*member);
+    });
+}
+
+/// The socket a blocking put waits on for its full group's room is closed by no other thread while the
+/// wait names it: the session closes beside the wait and lets the group go, and the socket goes as the
+/// wait lets go of it. The CONTROL is that the session closed inside the wait. Turned red by a wait that
+/// names the group's socket and holds nothing of it (`Session::sleep_on_what_is_named`), or by one that
+/// leaves the link in its row (`Session::let_go_link`).
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_full_groups_socket_is_open_until_the_put_that_waits_for_it_lets_go_of_it() {
+    each_seed(|seed| {
+        let (sim, member) = open_filling(seed, |_| {});
+        sim.fill_group(GROUP_AT);
+        let sent = sim.sent_to_group(GROUP_AT);
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        sim.beside_withheld_room({
+            let (beside, closed) = (member.clone(), std::rc::Rc::clone(&closed));
+            move || {
+                SessionDrive::close(&*beside);
+                closed.set(true);
+            }
+        });
+        let (told, _) = answer_with(&sim, &member, CongestionControl::Block);
+        assert!(told.is_err(), "CONTROL: no room for it, seed {seed:#x}");
+        assert!(closed.get(), "CONTROL: the put waits, seed {seed:#x}");
+        assert_eq!(sim.sent_to_group(GROUP_AT), sent, "CONTROL, seed {seed:#x}");
+        assert_eq!(
+            super::sim::names_closed(),
+            0,
+            "a name closed in a wait, seed {seed:#x}"
+        );
+        assert_eq!(
+            sim.receivers_of_group(GROUP_AT),
+            0,
+            "the group is left after the wait, seed {seed:#x}"
+        );
+    });
+}
+
+/// The socket a close waits on for its full group's room is closed by no other close while the wait names
+/// it: a second close of the session, made by another thread, ends beside the wait, and the socket goes
+/// as the wait lets go of it. The CONTROL is that the second close ran inside the wait. Turned red by a
+/// close that names the group's socket and holds nothing of it (`Session::rest_for_groups`).
+#[cfg(all(wz_behind_waiters, feature = "liveliness"))]
+#[test]
+fn a_full_groups_socket_is_open_until_the_close_that_waits_for_it_lets_go_of_it() {
+    each_seed(|seed| {
+        let (sim, member) = open_filling(seed, |_| {});
+        sim.waits_block();
+        sim.spend_idle_waits();
+        sim.fill_group(GROUP_AT);
+        member
+            .declare_entity_on_wire(
+                "demo/group/token",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::token(()),
+            )
+            .expect("the token is declared");
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        sim.beside_withheld_room({
+            let (beside, closed) = (member.clone(), std::rc::Rc::clone(&closed));
+            move || {
+                SessionDrive::close(&*beside);
+                closed.set(true);
+            }
+        });
+        SessionDrive::close(&*member);
+        assert!(closed.get(), "CONTROL: the close waits, seed {seed:#x}");
+        assert_eq!(
+            super::sim::names_closed(),
+            0,
+            "a name closed in a wait, seed {seed:#x}"
+        );
+        assert_eq!(
+            sim.receivers_of_group(GROUP_AT),
+            0,
+            "the group is left after the wait, seed {seed:#x}"
+        );
     });
 }
 

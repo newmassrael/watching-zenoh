@@ -3600,6 +3600,10 @@ pub struct OutboundMessage<'a> {
     /// interest's so in a client's session alone; and always a queryable's own reply's. No other
     /// message has a caller that waits for the answer.
     pub told: LossAnswer,
+    /// Whether its keys are written whole under the namespace of its session, which then writes them
+    /// so no more: a body of several messages is, as only one is read back to be decorated.
+    #[cfg(feature = "routing-namespace")]
+    pub under_namespace: bool,
     /// The encoder of the network message the frame carries.
     pub body: crate::tx_buf::WireWriter<'a>,
 }
@@ -3629,6 +3633,8 @@ impl<'a> OutboundMessage<'a> {
             outbound,
             count: TxCount::new(class),
             told,
+            #[cfg(feature = "routing-namespace")]
+            under_namespace: false,
             body,
         }
     }
@@ -4600,6 +4606,10 @@ pub(crate) const REPLIES_LOST: u64 = 1 << 3;
 const WINDOW_TOLD: u64 = 1 << 4;
 #[cfg(wz_told_window)]
 const TOLD_REFUSED: u64 = 1 << 5;
+/// A burst stands whose every frame left as it was sent (`ResponseSink::begin_burst`): no window, a
+/// mark beside its owner's, lowered by a send that let go of a frame of it and read as it ends.
+#[cfg(all(feature = "transport-batching", wz_data_send))]
+const BURST_WHOLE: u64 = 1 << 6;
 /// The windows every message joins.
 #[cfg(all(feature = "transport-batching", wz_data_send))]
 const WINDOWS_OF_ALL: u64 = {
@@ -4612,7 +4622,7 @@ const WINDOWS_OF_ALL: u64 = {
 /// One drain under way of a window just closed, counted above the window bits: while one is, a
 /// frame the window left open may still stand in a conduit the drain has not reached.
 #[cfg(feature = "transport-batching")]
-const WINDOW_DRAINING: u64 = 1 << 6;
+const WINDOW_DRAINING: u64 = 1 << 7;
 
 /// Whether a message joins its conduit's open frame under `windows` (one read of the word):
 /// inside a window every message joins, or, for a reply, as `rides` says, inside the hold of
@@ -5289,9 +5299,31 @@ impl<R: SessionRuntime> TxConduits<R> {
         close_and_drain(&self.window, bit, drain);
     }
 
+    /// Open or close the caller's window: whether this call changed it.
     #[cfg(feature = "transport-batching")]
-    pub(crate) fn set_active(&self, active: bool) {
-        self.set_window(WINDOW_CALLER, active);
+    pub(crate) fn set_active(&self, active: bool) -> bool {
+        self.set_window(WINDOW_CALLER, active)
+    }
+
+    /// Open the caller's window for a burst, whole so far ([`BURST_WHOLE`]).
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
+    pub(crate) fn begin_burst(&self) {
+        // Said of a link that batches nothing too, whose burst loses no frame it held.
+        set_window(&self.window, BURST_WHOLE, true);
+        self.set_active(true);
+    }
+
+    /// A frame of the burst that stands, where one does, was let go with messages answered as sent.
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
+    #[cold]
+    pub(crate) fn lose_burst(&self) {
+        set_window(&self.window, BURST_WHOLE, false);
+    }
+
+    /// End the mark of the burst that stands: whether a send let go of a frame of it.
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
+    pub(crate) fn end_burst(&self) -> bool {
+        !set_window(&self.window, BURST_WHOLE, false)
     }
 
     /// The link pulls the staged frames itself ([`WINDOW_LINK`]). Read where

@@ -129,6 +129,16 @@ pub enum InboundParseError {
     /// [`Self::InvalidZid`] is: the bytes are well-formed and the value they spell is the one the
     /// protocol leaves undefined.
     UndefinedRole,
+    /// A frame holds a record whose id is of neither message space (`0x08` to `0x18`), so nothing says
+    /// what it is or where it ends.
+    ///
+    /// Both references fail the read there and end the link, zenoh with nothing on the wire
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `.map_err(|_| zerror!("{}: decoding error", link.link))?;`).
+    UnassignedId {
+        /// The record's id, the low five bits of its header.
+        id: u8,
+    },
 }
 
 impl InboundParseError {
@@ -175,6 +185,12 @@ impl fmt::Display for InboundParseError {
             ),
             Self::InvalidZid(why) => write!(f, "inbound message names no zid: {why}"),
             Self::UndefinedRole => write!(f, "inbound message names no role the protocol defines"),
+            Self::UnassignedId { id } => {
+                write!(
+                    f,
+                    "inbound frame holds a record of id {id:#04x}, which names no message"
+                )
+            }
         }
     }
 }

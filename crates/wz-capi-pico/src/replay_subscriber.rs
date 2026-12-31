@@ -68,12 +68,12 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use wz_app_frame::e2e_receiver::Receiver;
 use wz_app_frame::replay_admission::{admit, Admission};
 use wz_app_frame::replay_pieces::{Joined, PieceJoiner};
-use wz_session_core::bounded::heap_box;
+use wz_session_core::bounded::{heap_box, heap_rows};
 use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::kept::Shared as Counted;
 use wz_session_core::limit_binding::Quota;
@@ -85,6 +85,7 @@ use wz_session_core::session_zid::ZID_MAX;
 use wz_session_core::{try_sentence, write_fields};
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_view_keyexpr_t};
+use crate::cancellation::OwnToken;
 use crate::closures::{
     zext_closure_replay_sample_call, zext_closure_replay_sample_drop,
     zext_closure_replay_sample_loan, zext_closure_replay_sample_move,
@@ -116,7 +117,8 @@ use crate::get::{
     Z_CONSOLIDATION_MODE_NONE, Z_QUERY_TARGET_ALL,
 };
 use crate::get_end::{
-    zext_get, zext_get_end_t, zext_get_options_default, zext_get_options_t, ZEXT_GET_TIMED_OUT,
+    zext_get, zext_get_end_t, zext_get_options_default, zext_get_options_t, ZEXT_GET_ANSWERED,
+    ZEXT_GET_REFUSED, ZEXT_GET_TIMED_OUT,
 };
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
@@ -325,7 +327,8 @@ pub struct zext_replay_subscriber_counts_t {
     pub abandoned_round_time: u64,
     /// Of `abandoned`, the rounds a live sample came to that the store of held samples had no room for.
     pub abandoned_hold_full: u64,
-    /// Of `abandoned`, the rounds whose queries all ended, one of them answered with an error.
+    /// Of `abandoned`, the rounds whose queries all ended, one of them answered with an error, refused
+    /// by the session (which had no room for it, among others), or ended by the session's close.
     pub abandoned_query_failed: u64,
     /// Under `segmented`, frames given up with a piece missing.
     pub frames_given_up: u64,
@@ -442,16 +445,12 @@ struct State {
     dropped: Dropped,
     /// Under `segmented`, the joining of the pieces; `None` under `frame-per-sample`.
     joiner: Option<PieceJoiner>,
-    /// The number the next query's replies are joined under, a stream of their own.
-    next_request: u64,
 }
 
-/// A publisher to ask: its row, its zenoh id padded as `z_id_t` lays it out, and the number its
-/// query's replies are joined under.
+/// A publisher to ask: its row, and its zenoh id padded as `z_id_t` lays it out.
 struct Ask {
     slot: usize,
     zid: [u8; ZID_MAX],
-    request: u64,
 }
 
 /// What the session's callbacks and the doors share.
@@ -471,6 +470,41 @@ struct Shared {
     watch: ThreadsMutex<Watch>,
     /// How many times a watch told of a loss, wrapping.
     losses: AtomicU32,
+    /// The session had no room for a query: read by the making of the subscriber, which answers for the
+    /// ones asked before it returns.
+    no_room: AtomicBool,
+    /// What every query is asked under, which ends them all as the subscriber goes.
+    queries: OwnToken,
+    places: AskPlaces,
+}
+
+/// The place of each row's query, made with the subscriber, so asking takes no memory for it.
+struct AskPlaces(Vec<AskPlace>);
+
+impl AskPlaces {
+    /// Those of a table of `rows` rows; `None` where the heap has no room for them.
+    fn new(rows: usize) -> Option<Self> {
+        let mut places = heap_rows(rows).ok()?;
+        // Within the room taken above.
+        places.extend((0..rows).map(|slot| AskPlace {
+            share: AtomicPtr::new(core::ptr::null_mut()),
+            slot,
+            calling: AtomicBool::new(false),
+        }));
+        Some(Self(places))
+    }
+}
+
+/// The place of one row's query, the context of its get's reply closure. A row has one query in flight at
+/// most: its publisher is asked again only once the one before ended.
+struct AskPlace {
+    /// The share of [`Shared`], which holds this place, that the get in flight holds; null for none.
+    share: AtomicPtr<c_void>,
+    /// The row.
+    slot: usize,
+    /// The call that asks is under way: a query that ends within it is gone on from by that call
+    /// ([`ask`]) and not further up its own stack.
+    calling: AtomicBool,
 }
 
 /// The declaration watch of a subscriber.
@@ -522,13 +556,6 @@ impl Drop for SampleClosure {
         // SAFETY: the closure this subscriber holds, ended once.
         unsafe { zext_closure_replay_sample_drop(zext_closure_replay_sample_move(&mut self.0)) };
     }
-}
-
-/// The context of one get's reply closure.
-struct ReplyContext {
-    shared: Counted<Shared>,
-    slot: usize,
-    request: u64,
 }
 
 /// One sample on its way to the program's closure.
@@ -642,23 +669,21 @@ impl State {
         Some((padded, zid.len()))
     }
 
-    /// The publisher a row holds, as a get addresses it, under the next query number; `None` for
-    /// a free row.
-    fn ask_of(&mut self, slot: usize) -> Option<Ask> {
+    /// The publisher a row holds, as a get addresses it; `None` for a free row.
+    fn ask_of(&self, slot: usize) -> Option<Ask> {
         let (zid, _) = self.zid_of(slot)?;
-        let request = self.next_request;
-        self.next_request = self.next_request.wrapping_add(1);
-        Some(Ask { slot, zid, request })
+        Some(Ask { slot, zid })
     }
 
     /// The frame a payload makes: the payload itself under `frame-per-sample`; under `segmented`
-    /// the whole frame on the piece that completes one, and `None` for any other piece.
-    fn join(&mut self, request: Option<u64>, payload: &[u8]) -> Option<Joining> {
+    /// the whole frame on the piece that completes one, and `None` for any other piece. A reply's
+    /// pieces are a stream of the query of its row, which has one at a time.
+    fn join(&mut self, slot: Option<usize>, payload: &[u8]) -> Option<Joining> {
         let Some(joiner) = self.joiner.as_mut() else {
             return Some(Joining::Payload);
         };
-        let joined = match request {
-            Some(request) => joiner.reply(request, payload),
+        let joined = match slot {
+            Some(slot) => joiner.reply(slot as u64, payload),
             None => joiner.live(payload),
         };
         match joined {
@@ -705,8 +730,8 @@ impl Shared {
         }
     }
 
-    /// A reply of the query `request` of row `slot` arrived.
-    fn reply(&self, slot: usize, request: u64, payload: &[u8]) {
+    /// A reply of the query of row `slot` arrived.
+    fn reply(&self, slot: usize, payload: &[u8]) {
         let mut guard = locked(&self.state);
         let state = &mut *guard;
         let now = state.clock.now();
@@ -719,7 +744,7 @@ impl Shared {
         let Some((zid, zid_len)) = state.zid_of(slot) else {
             return;
         };
-        let Some(joining) = state.join(Some(request), payload) else {
+        let Some(joining) = state.join(Some(slot), payload) else {
             return;
         };
         let frame = joining.bytes(payload);
@@ -732,7 +757,8 @@ impl Shared {
         }
     }
 
-    /// The query of row `slot` was answered with an error: what it brought is not the whole.
+    /// The query of row `slot` was answered with an error, refused or cut short: what it brought is
+    /// not the whole.
     fn reply_failed(&self, slot: usize) {
         if let Some(round) = locked(&self.state).round.as_mut() {
             round.reply_failed(slot);
@@ -750,13 +776,13 @@ impl Shared {
         }
     }
 
-    /// The query `request` of row `slot` ended; the next publisher to ask, if one waits.
-    fn query_ended(&self, slot: usize, request: u64) -> Option<Ask> {
+    /// The query of row `slot` ended; the next publisher to ask, if one waits.
+    fn query_ended(&self, slot: usize) -> Option<Ask> {
         let mut guard = locked(&self.state);
         let state = &mut *guard;
         let now = state.clock.now();
         if let Some(joiner) = state.joiner.as_mut() {
-            joiner.close(request);
+            joiner.close(slot as u64);
         }
         let next = state.round.as_mut()?.query_ended(slot, now);
         state.release(now);
@@ -927,43 +953,59 @@ unsafe fn declare_watch(
     })
 }
 
-/// Ask the publisher `ask` names, by a get on the replay key; its reply closure tells the
-/// subscriber of each reply and of the end. Called with no lock of the subscriber held: a get the
-/// session cannot send ends inside this call.
+/// Ask the publisher `ask` names, and each that waited for the place of one whose query ended within
+/// the call that asked it: a query the session refuses, having no room for it among others, is one that
+/// failed, which its round is told. Called with no lock of the subscriber held.
 ///
 /// # Safety
 /// `shared.session` is a session the program keeps open while the subscriber lives.
 unsafe fn ask(shared: &Counted<Shared>, mut ask: Ask) {
+    loop {
+        // A round's table and the places are of one length.
+        let Some(place) = shared.places.0.get(ask.slot) else {
+            return;
+        };
+        place.calling.store(true, Ordering::Relaxed);
+        if query(shared, &ask, place) == Z_ERR_SYSTEM_OUT_OF_MEMORY {
+            shared.no_room.store(true, Ordering::Release);
+        }
+        if place.calling.swap(false, Ordering::AcqRel) {
+            // In flight, and gone on from as it ends.
+            return;
+        }
+        match shared.query_ended(ask.slot) {
+            Some(next) => ask = next,
+            None => return,
+        }
+    }
+}
+
+/// Ask the publisher `ask` names by a get on the replay key, whose reply closure, over the row's
+/// `place`, tells the subscriber of each reply and of the end, within this call for a get the session
+/// refuses, as it does once the subscriber was dropped. Answers what the get did.
+///
+/// # Safety
+/// As [`ask`]; no query of the row is in flight.
+unsafe fn query(shared: &Counted<Shared>, ask: &Ask, place: &AskPlace) -> ZResult {
     // The loan is held under its lock for the call, which hands the program nothing. A session that
     // tells nothing ahead tells its declarations as it does, and is asked all the same.
     if let Some(subscriber) = locked(&shared.told_first).as_ref() {
         let _ = crate::ffi::aside(|| zext_interface_tell_subscriber_first(subscriber));
     }
-    let context = loop {
-        let context = heap_box(|| ReplyContext {
-            shared: shared.clone(),
-            slot: ask.slot,
-            request: ask.request,
-        });
-        if let Ok(context) = context {
-            break Box::into_raw(context).cast::<c_void>();
-        }
-        // A query the heap has no room to ask is over, and the publisher that waited for its place
-        // is asked in turn.
-        match shared.query_ended(ask.slot, ask.request) {
-            Some(next) => ask = next,
-            None => return,
-        }
-    };
+    place
+        .share
+        .store(share_out(shared.clone()), Ordering::Release);
+    let context = core::ptr::from_ref(place).cast_mut().cast::<c_void>();
     let mut view: z_view_keyexpr_t = core::mem::zeroed();
     let key = &shared.replay_key;
-    if crate::ffi::aside(|| {
+    let viewed = crate::ffi::aside(|| {
         z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast::<c_char>(), key.len())
-    }) != Z_OK
-    {
-        // The key was checked when the subscriber was made; a query that cannot be asked is over.
+    });
+    if viewed != Z_OK {
+        // The key was checked when the subscriber was made; a query that cannot be asked is refused.
+        on_reply_end(ZEXT_GET_REFUSED, context);
         on_reply_drop(context);
-        return;
+        return viewed;
     }
     let mut callback: z_owned_closure_reply_t = core::mem::zeroed();
     // The closure door refuses only a null closure.
@@ -982,55 +1024,73 @@ unsafe fn ask(shared: &Counted<Shared>, mut ask: Ask) {
     if session_facts(&shared.session).is_ok_and(|facts| facts.targeted_query) {
         ext.destination = &peer;
     }
-    // The callback is consumed on every path: a get refused or never sent runs its drop, which
-    // ends the query.
-    let _ = crate::ffi::aside(|| {
-        zext_get(
-            &shared.session,
-            z_view_keyexpr_loan(&view),
-            core::ptr::null(),
-            z_closure_reply_move(&mut callback),
-            &mut options,
-            &ext,
-        )
-    });
+    // The callback is consumed on every path: a get refused or never sent is told its end and runs
+    // its drop.
+    shared.queries.with(|token| {
+        options.cancellation_token = token;
+        crate::ffi::aside(|| {
+            zext_get(
+                &shared.session,
+                z_view_keyexpr_loan(&view),
+                core::ptr::null(),
+                z_closure_reply_move(&mut callback),
+                &mut options,
+                &ext,
+            )
+        })
+    })
+}
+
+/// The place of the query a reply callback is called for, and what the callbacks share.
+///
+/// # Safety
+/// `context` is the place [`query`] made the closure over, whose drop has not run.
+unsafe fn asked_at<'a>(context: *mut c_void) -> (&'a AskPlace, &'a Shared) {
+    let place = &*context.cast_const().cast::<AskPlace>();
+    let shared = place.share.load(Ordering::Acquire);
+    (place, &*shared.cast_const().cast::<Shared>())
 }
 
 /// A get's reply: a sample of the publisher's ring, or the error that says no whole answer comes.
 unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void) {
-    let reply_context = &*context.cast_const().cast::<ReplyContext>();
+    let (place, shared) = asked_at(context);
     let _ = catch(|| {
         if !z_reply_is_ok(reply) {
-            reply_context.shared.reply_failed(reply_context.slot);
+            shared.reply_failed(place.slot);
             return;
         }
         let Some(payload) = payload_bytes(z_sample_payload(z_reply_ok(reply))) else {
             return;
         };
-        reply_context
-            .shared
-            .reply(reply_context.slot, reply_context.request, payload);
+        shared.reply(place.slot, payload);
     });
 }
 
 /// How a get ended, told before it is over: at its own deadline, which is the round's, and the round
 /// ends by its time; the error reply before it, whose words a publisher may answer too, says less.
+/// One that ended in any way but answered brought a part at most: refused by the session, none, or
+/// cut by its close.
 unsafe extern "C" fn on_reply_end(end: zext_get_end_t, context: *mut c_void) {
-    let reply_context = &*context.cast_const().cast::<ReplyContext>();
-    if end == ZEXT_GET_TIMED_OUT {
-        let _ = catch(|| reply_context.shared.timed_out(reply_context.slot));
-    }
+    let (place, shared) = asked_at(context);
+    let _ = catch(|| match end {
+        ZEXT_GET_ANSWERED => {}
+        ZEXT_GET_TIMED_OUT => shared.timed_out(place.slot),
+        _ => shared.reply_failed(place.slot),
+    });
 }
 
-/// A get is over: tell the round, and ask the publisher that waited for its room.
+/// A get is over: tell the round, and ask the publisher that waited for its room, or leave both to the
+/// call that asked the get where it is still under way.
 unsafe extern "C" fn on_reply_drop(context: *mut c_void) {
-    let reply_context = Box::from_raw(context.cast::<ReplyContext>());
+    let place = &*context.cast_const().cast::<AskPlace>();
+    // Held to the end of this call, as the place lies in what it shares.
+    let shared = share_of::<Shared>(place.share.swap(core::ptr::null_mut(), Ordering::AcqRel));
+    if place.calling.swap(false, Ordering::AcqRel) {
+        return;
+    }
     let _ = catch(|| {
-        if let Some(next) = reply_context
-            .shared
-            .query_ended(reply_context.slot, reply_context.request)
-        {
-            ask(&reply_context.shared, next);
+        if let Some(next) = shared.query_ended(place.slot) {
+            ask(&shared, next);
         }
     });
 }
@@ -1379,7 +1439,8 @@ unsafe fn undeclared(
 /// for no segment profile and `_Z_ERR_CONFIG_INVALID_VALUE` for one refused;
 /// `ZEXT_ERR_UNSUPPORTED` for a session whose replay policy has a value this door does not know
 /// (a core of a later extension interface); `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
-/// for the subscriber; otherwise what declaring the subscriber or the watch answers.
+/// for the subscriber, or the session none for the query of a publisher that stands already and is
+/// asked before this returns; otherwise what declaring the subscriber or the watch answers.
 ///
 /// # Safety
 /// `this_` is writable; `session` and `keyexpr` are null or loans of this library, the session
@@ -1439,6 +1500,11 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         }
         // For a loss it told of while it was being declared.
         Shared::watch_again(shared, false);
+        // A publisher that stood already was asked by the watch, whose answer says nothing of it.
+        if shared.no_room.load(Ordering::Acquire) {
+            free_replay_subscriber(Box::into_raw(handle).cast::<c_void>());
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        }
         (*this_).handle = Box::into_raw(handle).cast::<c_void>();
         Z_OK
     })
@@ -1566,8 +1632,8 @@ pub unsafe extern "C" fn zext_replay_subscriber_move(
 /// Stop the subscriber and leave the gravestone: nothing is handed on once this returns, the
 /// watch and the subscription are undeclared, the program's storage is its own again, as is the
 /// time base's hold once the last of the session's callbacks lets go, and the closure's drop has
-/// run. A get still in flight ends on its own and hands nothing on. A second
-/// drop, and a drop of the gravestone, do nothing.
+/// run. Its queries still in flight are ended; those a library built beside the core asked end at their
+/// deadline, with nothing told. A second drop, and a drop of the gravestone, do nothing.
 ///
 /// # Safety
 /// `this_` is null or a moved subscriber.
@@ -1577,8 +1643,8 @@ pub unsafe extern "C" fn zext_replay_subscriber_drop(this_: *mut zext_moved_repl
     crate::abi::obj_drop(this_.cast(), <zext_owned_replay_subscriber_t>::facts());
 }
 
-/// Let go of the subscriber a live handle holds: its watch and its subscription are undeclared,
-/// and its callback goes after them.
+/// Let go of the subscriber a live handle holds: its watch is undeclared, its queries in flight are
+/// ended, its subscription is undeclared, and its callback goes after them.
 ///
 /// # Safety
 /// `handle` is a live handle of the type, let go of once.
@@ -1592,6 +1658,7 @@ unsafe fn free_replay_subscriber(handle: *mut c_void) {
     };
     undeclare(listener);
     *locked(&handle.shared.told_first) = None;
+    handle.shared.queries.cancel();
     crate::ffi::aside(|| z_undeclare_subscriber(z_subscriber_move(&mut handle.subscriber)));
     drop(callback);
 }
