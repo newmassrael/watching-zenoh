@@ -6,19 +6,23 @@
 //! whatever its JOINs state, so a node that starts again at the address of its life before is heard
 //! once that member ended.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
+use wz_codecs::declare::DeclareVariantIn;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::join_decode::read_join;
 use wz_session_core::locality::Locality;
+use wz_session_core::multicast_dispatch::JOIN_BEGUN_MS;
+use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::SendWithoutLink;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
 
 use super::group_stack::{member_config, Fate, Network, Turns, WorldMember, GROUP};
-use super::group_wire::hand_in;
+use super::group_wire::{hand_in, walk_datagram};
 use super::rejoined_after;
 use super::sim::each_seed;
 use crate::EngineHold;
@@ -42,6 +46,12 @@ struct ZenohNode {
     heard: usize,
     /// How many it dropped for their numbers.
     dropped: usize,
+    /// How many came while the address was no member's.
+    unheard: usize,
+    /// The ids of the tokens the member holds.
+    tokens: BTreeSet<u64>,
+    /// Whether each token a subscriber of the node is told of came alive.
+    told: Vec<bool>,
 }
 
 impl ZenohNode {
@@ -56,9 +66,14 @@ impl ZenohNode {
             return;
         }
         match parse_inbound_consuming(datagram) {
-            Ok((InboundFrame::Close { .. }, _)) => self.member = None,
+            Ok((InboundFrame::Close { .. }, _)) => {
+                self.member = None;
+                let held = core::mem::take(&mut self.tokens).len();
+                self.told.resize(self.told.len() + held, false);
+            }
             Ok((InboundFrame::Frame { reliable, sn, .. }, _)) => {
                 let Some(last) = &mut self.member else {
+                    self.unheard += 1;
                     return;
                 };
                 let last = &mut last[usize::from(!reliable)];
@@ -68,9 +83,22 @@ impl ZenohNode {
                 } else {
                     *last = sn;
                     self.heard += 1;
+                    walk_datagram(datagram, |message| self.hears(message));
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A token it holds is no news, by its id and by its key alike (`zenoh/src/api/session.rs` @
+    /// `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id) {`).
+    fn hears(&mut self, message: Option<NetworkMessage>) {
+        if let Some(NetworkMessage::Declare(declare)) = message {
+            if let DeclareVariantIn::CodecZenohDeclToken(token) = &declare.body {
+                if self.tokens.insert(token.id) {
+                    self.told.push(true);
+                }
+            }
         }
     }
 }
@@ -308,5 +336,120 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
             SessionDrive::close(&*node);
             SessionDrive::close(&*watcher);
         }
+    });
+}
+
+/// A session says its JOIN again soon after its first, and the token it declared behind it: a node
+/// that ends the member at an address at any Close from there, as a zenoh node and a wz node of the
+/// release before do, may read the Close a session begins with behind that JOIN, and then hears the
+/// session, and holds its token, no longer than that. A node that read them in turn is told no token
+/// twice. Turned red by a first beacon an interval of JOINs behind the first
+/// (`GroupHost::write_own`), by no token said behind it (`GroupTx::owe_begun_tokens`), or by one said
+/// behind a JOIN that leaves sooner.
+#[test]
+fn a_node_that_reads_the_first_close_late_hears_the_session_again_soon() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Read {
+        InTurn,
+        BehindJoin,
+        BehindToken,
+    }
+    const EVERY_MS: u64 = 10;
+    const INTERVAL_MS: u32 = 2_500;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let config = || {
+            let mut config = member_config(NODE, GROUP);
+            config.groups[0].profile.join_interval_ms = INTERVAL_MS.into();
+            config
+        };
+        let lives = |session: &WorldMember, ms: u64| {
+            session
+                .declare_entity_on_wire(
+                    "demo/alive/begun",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness");
+            let options = PublishOptions::put().with_locality(Locality::Remote);
+            for _ in 0..ms / EVERY_MS {
+                turns.for_ms(EVERY_MS);
+                session
+                    .publish_on_wire_all("demo/group/begun", &WireKey::literal(), b"v", &options)
+                    .expect("the group takes it");
+            }
+        };
+        let sent = || network.datagrams.lock().unwrap().len();
+        let first = turns.open(&network, NODE, config());
+        let first = first.expect("the node joins");
+        lives(&first, 500);
+        let end = sent();
+        SessionDrive::close(&*first);
+        drop(first);
+        let start = sent();
+        let again = turns.open_again(&network, NODE, config());
+        let again = again.expect("the node starts again");
+        lives(&again, 1_000);
+        let ends = sent();
+        let begun = kinds(&network, start);
+        assert_eq!(begun[..2], [T_MID_CLOSE, T_MID_JOIN], "seed {seed:#x}");
+        let joins = |kinds: &[u8]| kinds.iter().filter(|kind| **kind == T_MID_JOIN).count();
+        assert_eq!(joins(&begun), 2, "seed {seed:#x}");
+
+        let datagrams = network.datagrams.lock().unwrap().clone();
+        let says_token = |datagram: &[u8]| {
+            let mut says = false;
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Declare(declare)) = message {
+                    says |= matches!(declare.body, DeclareVariantIn::CodecZenohDeclToken(_));
+                }
+            });
+            says
+        };
+        let life = &datagrams[start..ends];
+        let said = life.iter().filter(|(_, sent)| says_token(sent)).count();
+        assert_eq!(said, 2, "seed {seed:#x}");
+        for (lived, read) in [false, true].into_iter().flat_map(|lived| {
+            [Read::InTurn, Read::BehindJoin, Read::BehindToken].map(|read| (lived, read))
+        }) {
+            let case = format!("lived {lived}, {read:?}, seed {seed:#x}");
+            let mut node = ZenohNode::default();
+            for (_, datagram) in datagrams[..end].iter().filter(|_| lived) {
+                node.reads(datagram);
+            }
+            assert_eq!(node.told, vec![true; lived.into()], "CONTROL: {case}");
+            assert_eq!(node.unheard, 0, "CONTROL: {case}");
+            let (close, life) = life.split_first().expect("it began with one");
+            let mut late = Some(&close.1);
+            for (at, (_, datagram)) in life.iter().enumerate() {
+                let reads_close = match read {
+                    Read::InTurn => true,
+                    Read::BehindJoin => at == 1,
+                    Read::BehindToken => at > 0 && says_token(&life[at - 1].1),
+                };
+                if let Some(close) = late.take_if(|_| reads_close) {
+                    node.reads(close);
+                }
+                node.reads(datagram);
+            }
+            assert_eq!(late, None, "CONTROL: {case}");
+            let right: &[bool] = match (lived, read) {
+                (false, Read::InTurn | Read::BehindJoin) => &[true],
+                (true, _) | (_, Read::BehindToken) => &[true, false, true],
+            };
+            assert_eq!(node.told, right, "{case}");
+            // What the session said at once behind the JOIN, and a value each time until the next.
+            let most = 2 + (JOIN_BEGUN_MS / EVERY_MS) as usize;
+            let most = if read == Read::InTurn { 0 } else { most };
+            assert!(
+                node.unheard <= most && node.dropped == 0,
+                "{}, {}, {case}",
+                node.unheard,
+                node.dropped
+            );
+        }
+        SessionDrive::close(&*again);
     });
 }

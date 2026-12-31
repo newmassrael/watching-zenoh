@@ -1536,6 +1536,12 @@ pub const JOIN_AGAIN_MS: u64 = 5;
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_JOIN_INTERVAL 2500`).
 pub const JOIN_APART_MS: u64 = 100;
 
+/// How long after a session's first JOIN in its group its next beacon is due, in milliseconds, whatever
+/// interval lies between two others: the Close it began with left right ahead of the first, and a node
+/// that reads them in the other order ends the member that JOIN began, and drops all the session sends
+/// until its next. Ten times [`JOIN_AGAIN_MS`], and a fiftieth of the 2,500 ms between two beacons.
+pub const JOIN_BEGUN_MS: u64 = 50;
+
 /// How many JOINs in a row answer members never met before at once. A node that starts anew with
 /// each open has another id, and mostly another port, each time, which nothing tells from a new
 /// node: past this many with no rest between them, one more is answered as one met again.
