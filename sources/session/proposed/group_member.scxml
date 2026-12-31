@@ -20,15 +20,16 @@
     a snapshot where one is.
 
   Everything that is decided of a node is decided here: an event says what was heard or that a time
-  has come, and carries what it is decided by; the engine does the duties, and reads five values:
+  has come, and carries what it is decided by; the engine does the duties, and reads six values:
     reads   - the frame the last node.frame was of is read. One that is not is dropped whole
     adrift  - no frame of the node is read before its next JOIN
     proved  - a frame went on from the JOIN the life held is of. Till one does, a frame whose number
               is the next one is given as any other is
     due     - which event of the node's time comes next (../../algorithms/member_due.scxml)
     asks    - the asks of the beat that were made, which that time is reckoned by
+    missing - the next ask of the node is for its tokens too
 
-  Words go one way. Life raises what Knowledge is to know, in these eleven:
+  Words go one way. Life raises what Knowledge is to know, in these twelve:
     known.hole    - a number of the node's was not heard, and may have been a declaration's
     known.skipped - one was not heard, and no declaration was it, or the next JOIN will say
     known.back    - the node is heard again in the life it was suspected in
@@ -36,8 +37,10 @@
     known.unknown - the node may be in another life than the one held
     known.unproved - the same, behind a JOIN that no frame went on from
     known.other   - it is in another life than the one held
-    known.awaited - behind known.met: it was there before the session, and a subscriber of the session's
-                    asked the group for the tokens that stand, which it may not have heard
+    known.stood   - behind known.met: it was there before the session, which asked the group as it
+                    joined for what its members declare
+    known.awaited - behind that: a subscriber of the session's asked the group for the tokens that
+                    stand, too
     known.former  - the JOIN the life held is of came late: the node is in the one before it
     known.joined  - a JOIN was heard of the life held: what was said before it is of that life
     known.gone    - the row is given up, or the node said it leaves
@@ -79,15 +82,18 @@
   each that does begins at its first number. So a token of a node not known to answer whole, whose end
   is lost, stands as long as the life that said it.
 
-  Of a node that was there before the session, what it said before is not known (`stood`). A subscriber
-  that asked for no token that stands is to hear of none, so nothing is asked for it. One that did asks
-  the group for its own key as it is declared, and the node owes it the end of an answer: the session
-  asks once that is late.
+  Of a node that was there before the session, what it said before is in the answer to the ask the
+  session made as it joined: the node is met with an ask out. Of its tokens that answer has none where
+  no subscriber heard them then (`partial`), and nothing is asked to come to know those for one that
+  asked for no token that stands: it is to hear of none (stand_old). One that did asks the group for
+  its own key as it is declared, and the node owes it the end of an answer (`owed`): the session asks
+  once that is late.
 
   An ask has two purposes, and an end for each: the tokens, and the rest a node declares, its
   subscribers and its queryables. A session none of whose subscribers hears tokens asks for the rest
-  alone, and that end makes the copy right but for the tokens (`partial`). It is as one begins to hear
-  them (tokens.heard) that a node with a token held so is asked for its tokens.
+  alone, as it does where no word of the tokens of those it asks can be missing (`missing`), and that
+  end makes the copy right but for the tokens (`partial`). It is as one begins to hear them
+  (tokens.heard) that a node with a token held so is asked for its tokens.
 
   A beat is four asks, at 0, 1, 3 and 9 eighths of the lease: the last outlasts any silence no
   suspicion was made of, which would swallow four within a lease. A hole in a beat begins no new
@@ -124,9 +130,12 @@
     say_ask          - the ask goes out, under the next id, and each line it covers is asked for: a
                        line that was sure stays so
     tell_held        - each line told gone by the lease alone is told there again
-    await_end        - the time a node has to answer an ask is counted from now: a subscriber made one
+    await_end        - the time the node has to answer an ask is counted from now: one was made before
+                       it was met, or by a subscriber
     stand_line       - the line of the token said is sure, asked for no more, and told there where it
                        was not
+    stand_old        - the same, but that it may have stood before the session: only a subscriber that
+                       asks for the tokens that stand is told
     end_line         - the line is told gone and let go of
     sweep_asked      - each line of a token that is asked for still is told gone and let go of
     sweep_rest       - the same of the lines of its subscribers and its queryables
@@ -179,11 +188,13 @@
     <data id="recent" sce:type="bool" expr="false"/>
     <!-- A line of a token was held since the row was given to the node. -->
     <data id="said" sce:type="bool" expr="false"/>
-    <!-- The answer the copy is right by was to an ask for no token: nothing heard those then. -->
+    <!-- What it said of its tokens before it was met, or before an ask that was for none of them, is
+         not known. -->
     <data id="partial" sce:type="bool" expr="false"/>
-    <!-- The node was there before the session, and gave no whole answer since: what it said of its
-         tokens before is not known. -->
-    <data id="stood" sce:type="bool" expr="false"/>
+    <!-- A word of its tokens may have gone unheard, and no whole answer came since. -->
+    <data id="missing" sce:type="bool" expr="false" sce:direction="out"/>
+    <!-- It ended no answer to a subscriber's ask for the tokens that stand. -->
+    <data id="owed" sce:type="bool" expr="false"/>
     <!-- The lines were doubted, and no whole answer came since: they are right again only by one,
          should the life they are of go on. -->
     <data id="doubted" sce:type="bool" expr="false"/>
@@ -221,7 +232,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="true"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.met"/>
         </transition>
         <transition event="node.join"
@@ -232,8 +242,8 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="true"/>
-          <assign location="stood" expr="true"/>
           <raise event="known.met"/>
+          <raise event="known.stood"/>
           <raise event="known.awaited"/>
         </transition>
         <transition event="node.join"
@@ -244,8 +254,8 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="true"/>
-          <assign location="stood" expr="true"/>
           <raise event="known.met"/>
+          <raise event="known.stood"/>
         </transition>
         <transition event="node.join"
                     cond="_event.data.life === Verdict.unknown_named"
@@ -254,7 +264,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="true"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.met"/>
           <raise event="known.hole"/>
         </transition>
@@ -265,7 +274,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="false"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.met"/>
         </transition>
         <transition event="node.join"
@@ -275,8 +283,8 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="false"/>
-          <assign location="stood" expr="true"/>
           <raise event="known.met"/>
+          <raise event="known.stood"/>
           <raise event="known.awaited"/>
         </transition>
         <transition event="node.join"
@@ -286,15 +294,14 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="false"/>
-          <assign location="stood" expr="true"/>
           <raise event="known.met"/>
+          <raise event="known.stood"/>
         </transition>
         <transition event="node.join" target="Here">
           <assign location="named" expr="false"/>
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="false"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.met"/>
           <raise event="known.hole"/>
         </transition>
@@ -337,7 +344,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="true"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.unknown"/>
         </transition>
         <transition event="node.join"
@@ -346,7 +352,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="true"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.unknown"/>
           <raise event="known.hole"/>
         </transition>
@@ -354,13 +359,11 @@
                     cond="!proved &amp;&amp; _event.data.life === Verdict.unknown
                           &amp;&amp; _event.data.was === Verdict.unknown
                           &amp;&amp; _event.data.first">
-          <assign location="stood" expr="false"/>
           <raise event="known.unproved"/>
         </transition>
         <transition event="node.join"
                     cond="!proved &amp;&amp; _event.data.life === Verdict.unknown
                           &amp;&amp; _event.data.was === Verdict.unknown">
-          <assign location="stood" expr="false"/>
           <raise event="known.unproved"/>
           <raise event="known.hole"/>
         </transition>
@@ -372,7 +375,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="false"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.unknown"/>
         </transition>
         <transition event="node.join"
@@ -382,7 +384,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="false"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.unknown"/>
           <raise event="known.hole"/>
         </transition>
@@ -499,7 +500,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="true"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.unknown"/>
         </transition>
         <transition event="node.join"
@@ -509,7 +509,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="true"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.unknown"/>
           <raise event="known.hole"/>
         </transition>
@@ -518,14 +517,12 @@
                           &amp;&amp; _event.data.was === Verdict.unknown
                           &amp;&amp; _event.data.first"
                     target="Here">
-          <assign location="stood" expr="false"/>
           <raise event="known.unproved"/>
         </transition>
         <transition event="node.join"
                     cond="!proved &amp;&amp; _event.data.life === Verdict.unknown
                           &amp;&amp; _event.data.was === Verdict.unknown"
                     target="Here">
-          <assign location="stood" expr="false"/>
           <raise event="known.unproved"/>
           <raise event="known.hole"/>
         </transition>
@@ -538,7 +535,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="false"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.unknown"/>
         </transition>
         <transition event="node.join"
@@ -549,7 +545,6 @@
           <assign location="before" expr="false"/>
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="false"/>
-          <assign location="stood" expr="false"/>
           <raise event="known.unknown"/>
           <raise event="known.hole"/>
         </transition>
@@ -660,11 +655,22 @@
       <!-- An ask that was out may have gone into the silence, as may what the node said in it. -->
       <transition event="known.back" target="ToAsk" type="internal">
         <sce:action name="tell_held" effect="duty"/>
+        <assign location="missing" expr="true"/>
       </transition>
       <!-- Of a life that begins nothing is missing. One that says the number of its life answers
            whole. -->
       <transition event="known.met" type="internal">
         <assign location="answers" expr="named"/>
+      </transition>
+      <!-- The session's ask was out before the node was met: the first of a beat, which it goes on
+           with. -->
+      <transition event="known.stood" target="Waiting" type="internal">
+        <sce:action name="await_end" effect="duty"/>
+        <assign location="asks" expr="1"/>
+        <assign location="partial" expr="true"/>
+      </transition>
+      <transition event="known.awaited" type="internal">
+        <assign location="owed" expr="true"/>
       </transition>
       <transition event="known.unknown" target="Right" type="internal">
         <sce:action name="doubt_life" effect="duty"/>
@@ -673,6 +679,8 @@
         <assign location="last" expr="false"/>
         <assign location="recent" expr="false"/>
         <assign location="partial" expr="false"/>
+        <assign location="missing" expr="false"/>
+        <assign location="owed" expr="false"/>
         <assign location="doubted" expr="true"/>
       </transition>
       <transition event="known.unproved" target="Right" type="internal">
@@ -682,17 +690,22 @@
         <assign location="last" expr="false"/>
         <assign location="recent" expr="false"/>
         <assign location="partial" expr="false"/>
+        <assign location="missing" expr="false"/>
+        <assign location="owed" expr="false"/>
         <assign location="doubted" expr="true"/>
       </transition>
       <!-- Which life said the lines since the last JOIN, an ask tells. -->
       <transition event="known.other"
-                  cond="recent" target="ToAsk" type="internal">
+                  cond="recent"
+                  target="ToAsk" type="internal">
         <sce:action name="end_life" effect="duty"/>
         <assign location="answers" expr="true"/>
         <assign location="asks" expr="0"/>
         <assign location="last" expr="false"/>
         <assign location="recent" expr="false"/>
         <assign location="partial" expr="false"/>
+        <assign location="missing" expr="true"/>
+        <assign location="owed" expr="false"/>
         <assign location="doubted" expr="false"/>
       </transition>
       <transition event="known.other" target="Right" type="internal">
@@ -701,18 +714,18 @@
         <assign location="asks" expr="0"/>
         <assign location="last" expr="false"/>
         <assign location="partial" expr="false"/>
+        <assign location="missing" expr="false"/>
+        <assign location="owed" expr="false"/>
         <assign location="doubted" expr="false"/>
-      </transition>
-      <!-- Raised of a node met alone, whose copy is held for right by then. -->
-      <transition event="known.awaited" type="internal">
-        <sce:action name="impossible" effect="duty"/>
       </transition>
       <transition event="known.former" type="internal">
         <sce:action name="keep_former" effect="duty"/>
       </transition>
-      <!-- A line said since the last hole may have ended in this one. -->
-      <transition event="known.hole" type="internal">
+      <!-- A line said since the last hole may have ended in this one, and the answer that is under way
+           may be missing what it took: it is no snapshot. -->
+      <transition event="known.hole" target="ToAsk" type="internal">
         <sce:action name="lines_unsure" effect="duty"/>
+        <assign location="missing" expr="true"/>
       </transition>
       <transition event="known.skipped" type="internal"/>
       <transition event="known.joined"
@@ -729,11 +742,21 @@
         <assign location="recent" expr="false"/>
         <assign location="said" expr="false"/>
         <assign location="partial" expr="false"/>
-        <assign location="stood" expr="false"/>
+        <assign location="missing" expr="false"/>
+        <assign location="owed" expr="false"/>
         <assign location="doubted" expr="false"/>
       </transition>
 
-      <!-- One that says a token when asked shows by it that its answers are whole. -->
+      <!-- One that says a token when asked shows by it that its answers are whole. What it says in an
+           answer to anyone may have stood before the session where no more is known of it. -->
+      <transition event="word.token"
+                  cond="(answers || _event.data.ours)
+                        &amp;&amp; _event.data.asked &amp;&amp; partial &amp;&amp; !missing" type="internal">
+        <sce:action name="stand_old" effect="duty"/>
+        <assign location="answers" expr="true"/>
+        <assign location="recent" expr="named"/>
+        <assign location="said" expr="true"/>
+      </transition>
       <transition event="word.token"
                   cond="answers || _event.data.ours" type="internal">
         <sce:action name="stand_line" effect="duty"/>
@@ -742,6 +765,11 @@
         <assign location="said" expr="true"/>
       </transition>
       <!-- It was heard, so nothing is missing and nothing is asked. -->
+      <transition event="word.token"
+                  cond="_event.data.asked &amp;&amp; partial &amp;&amp; !missing" type="internal">
+        <sce:action name="stand_old" effect="duty"/>
+        <assign location="said" expr="true"/>
+      </transition>
       <transition event="word.token" type="internal">
         <sce:action name="stand_line" effect="duty"/>
         <assign location="said" expr="true"/>
@@ -751,8 +779,14 @@
         <sce:action name="end_line" effect="duty"/>
       </transition>
       <!-- This life may not have said it: it was heard where the node was not met last. -->
-      <transition event="word.end" type="internal">
+      <transition event="word.end" target="ToAsk" type="internal">
         <sce:action name="lines_unsure" effect="duty"/>
+        <assign location="missing" expr="true"/>
+      </transition>
+      <!-- It says nothing of the tokens on other keys, so it ends no line. -->
+      <transition event="answer.end"
+                  cond="_event.data.held" type="internal">
+        <assign location="owed" expr="false"/>
       </transition>
       <!-- Of an answer to another ask than the one that is out, which may have been said ahead of a
            token held since; or one a number is missing behind the ask of. -->
@@ -767,11 +801,15 @@
       <transition event="window.over" type="internal"/>
       <!-- An ask is out, or the beat has one left. -->
       <transition event="beat.over" type="internal"/>
+      <transition event="tokens.heard"
+                  cond="_event.data.stand" type="internal">
+        <assign location="owed" expr="true"/>
+      </transition>
       <!-- The next ask is for them, or the copy has none in question. -->
       <transition event="tokens.heard" type="internal"/>
 
-      <!-- The copy is what the node holds, of its tokens as far as they were asked for (partial), or
-           the row holds no node. -->
+      <!-- The copy is what the node holds, of its tokens as far as it is known (partial), or the row
+           holds no node. -->
       <state id="Right">
         <onentry>
           <assign location="due" expr="Due.none"/>
@@ -779,24 +817,18 @@
         <transition event="known.back">
           <sce:action name="tell_held" effect="duty"/>
         </transition>
-        <transition event="known.hole" target="ToAsk">
-          <sce:action name="lines_unsure" effect="duty"/>
-        </transition>
         <!-- The lines doubted are the node's again, and nothing said since which of them ended. -->
         <transition event="known.former"
                     cond="doubted"
                     target="ToAsk">
           <sce:action name="keep_former" effect="duty"/>
+          <assign location="missing" expr="true"/>
         </transition>
         <!-- No lease ends those of a node that says the number of its life, so an answer does. -->
         <transition event="former.over"
                     cond="named &amp;&amp; doubted"
-                    target="ToAsk"/>
-        <transition event="known.awaited" target="Awaited"/>
-        <transition event="word.end"
-                    cond="!(_event.data.here || named)"
                     target="ToAsk">
-          <sce:action name="lines_unsure" effect="duty"/>
+          <assign location="missing" expr="true"/>
         </transition>
         <!-- The rest of the answer that made the copy right. -->
         <transition event="answer.end"
@@ -804,16 +836,19 @@
           <sce:action name="sweep_rest" effect="duty"/>
         </transition>
         <transition event="tokens.heard"
-                    cond="said &amp;&amp; partial"
+                    cond="said &amp;&amp; partial &amp;&amp; missing"
                     target="ToAsk"/>
-        <!-- All else a node holds is in the copy, which the subscriber is told from. -->
         <transition event="tokens.heard"
-                    cond="_event.data.stand &amp;&amp; (stood || partial)"
-                    target="Awaited"/>
+                    cond="_event.data.stand &amp;&amp; partial"
+                    target="Awaited">
+          <assign location="owed" expr="true"/>
+        </transition>
+        <!-- All it holds is in the copy, which the subscriber is told from. -->
+        <transition event="tokens.heard"/>
       </state>
 
-      <!-- A subscriber asked the group for the tokens that stand on its key, and the node has not ended
-           its answer. That ask is the first of a beat, which the session goes on with. -->
+      <!-- A subscriber's ask is out alone. It is the first of a beat, which the session goes on
+           with. -->
       <state id="Awaited">
         <onentry>
           <assign location="asks" expr="1"/>
@@ -824,33 +859,15 @@
           </if>
           <sce:action name="await_end" effect="duty"/>
         </onentry>
+        <transition event="known.skipped" target="ToAsk"/>
         <transition event="tokens.heard"
                     cond="_event.data.stand"
                     target="Awaited"/>
-        <transition event="known.hole" target="ToAsk">
-          <sce:action name="lines_unsure" effect="duty"/>
-        </transition>
-        <transition event="known.skipped" target="ToAsk"/>
-        <transition event="word.end"
-                    cond="!(_event.data.here || named)"
-                    target="ToAsk">
-          <sce:action name="lines_unsure" effect="duty"/>
-        </transition>
-        <!-- It says nothing of the tokens on other keys, so it ends no line. -->
         <transition event="answer.end"
                     cond="_event.data.held"
                     target="Right">
           <assign location="asks" expr="0"/>
-        </transition>
-        <!-- The session asked for the tokens on every key as it joined. -->
-        <transition event="answer.end"
-                    cond="_event.data.ours &amp;&amp; !_event.data.rest"
-                    target="Right">
-          <assign location="asks" expr="0"/>
-        </transition>
-        <transition event="answer.end"
-                    cond="_event.data.ours">
-          <sce:action name="sweep_rest" effect="duty"/>
+          <assign location="owed" expr="false"/>
         </transition>
         <transition event="window.over"
                     cond="here"
@@ -860,6 +877,10 @@
       <!-- A snapshot is wanted, and goes as the beat says, or as the next one begins. -->
       <state id="ToAsk">
         <onentry>
+          <!-- What a subscriber's ask had no answer to is asked for with it. -->
+          <if cond="owed">
+            <assign location="missing" expr="true"/>
+          </if>
           <if cond="!here">
             <assign location="due" expr="Due.none"/>
           <elseif cond="asks &lt; 4"/>
@@ -887,21 +908,19 @@
         <onentry>
           <assign location="due" expr="Due.window"/>
         </onentry>
-        <!-- The answer may be missing what the hole took: it is no snapshot. -->
-        <transition event="known.hole" target="ToAsk">
-          <sce:action name="lines_unsure" effect="duty"/>
-        </transition>
         <transition event="known.skipped" target="ToAsk"/>
-        <transition event="word.end"
-                    cond="!(_event.data.here || named)"
-                    target="ToAsk">
-          <sce:action name="lines_unsure" effect="duty"/>
-        </transition>
         <!-- The ask that is out may have been for none. -->
         <transition event="tokens.heard"
-                    cond="said || _event.data.stand"
+                    cond="said &amp;&amp; missing"
                     target="ToAsk"/>
         <!-- The ask was for no token, and what it was for the node said to its end. -->
+        <transition event="answer.end"
+                    cond="_event.data.ours &amp;&amp; _event.data.alone &amp;&amp; owed"
+                    target="Awaited">
+          <sce:action name="sweep_rest" effect="duty"/>
+          <assign location="partial" expr="true"/>
+          <assign location="last" expr="false"/>
+        </transition>
         <transition event="answer.end"
                     cond="_event.data.ours &amp;&amp; _event.data.alone"
                     target="Right">
@@ -920,7 +939,8 @@
           <sce:action name="sweep_asked" effect="duty"/>
           <assign location="answers" expr="true"/>
           <assign location="partial" expr="false"/>
-          <assign location="stood" expr="false"/>
+          <assign location="missing" expr="false"/>
+          <assign location="owed" expr="false"/>
           <assign location="doubted" expr="false"/>
           <assign location="asks" expr="0"/>
           <assign location="last" expr="false"/>
@@ -952,6 +972,12 @@
         <!-- A part of the answer to the last ask, late: no hole and no ask came since, as either
              leaves this state. -->
         <transition event="answer.end"
+                    cond="_event.data.ours &amp;&amp; _event.data.alone &amp;&amp; owed"
+                    target="Awaited">
+          <sce:action name="sweep_rest" effect="duty"/>
+          <assign location="partial" expr="true"/>
+        </transition>
+        <transition event="answer.end"
                     cond="_event.data.ours &amp;&amp; _event.data.alone"
                     target="Right">
           <sce:action name="sweep_rest" effect="duty"/>
@@ -968,26 +994,24 @@
           <sce:action name="sweep_asked" effect="duty"/>
           <assign location="answers" expr="true"/>
           <assign location="partial" expr="false"/>
-          <assign location="stood" expr="false"/>
+          <assign location="missing" expr="false"/>
+          <assign location="owed" expr="false"/>
           <assign location="doubted" expr="false"/>
           <assign location="asks" expr="0"/>
           <assign location="last" expr="false"/>
-        </transition>
-        <transition event="known.hole" target="ToAsk">
-          <sce:action name="lines_unsure" effect="duty"/>
-        </transition>
-        <transition event="word.end"
-                    cond="!(_event.data.here || named)"
-                    target="ToAsk">
-          <sce:action name="lines_unsure" effect="duty"/>
         </transition>
         <transition event="beat.over">
           <assign location="asks" expr="0"/>
           <assign location="due" expr="Due.none"/>
         </transition>
         <transition event="tokens.heard"
-                    cond="said || _event.data.stand"
+                    cond="said &amp;&amp; missing"
                     target="ToAsk"/>
+        <transition event="tokens.heard"
+                    cond="_event.data.stand"
+                    target="Awaited">
+          <assign location="owed" expr="true"/>
+        </transition>
       </state>
     </state>
   </parallel>
