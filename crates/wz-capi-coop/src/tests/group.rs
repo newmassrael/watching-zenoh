@@ -6816,6 +6816,114 @@ mod alive {
         });
     }
 
+    /// A node that names keys by numbers alone and left the group for good holds back no ask for the
+    /// tokens of a member lost later: the member's token is told alive again however long the node has
+    /// been gone, whether the member was lost by its lease, by the end of the session's own link, or by
+    /// the one ahead of the other. After both, a member that sent nothing since is asked for too, and
+    /// one that declared nothing leaves the group asked for no token, as after that end alone. The
+    /// CONTROLs are the node lost with the member, beside which the group is asked for no token, the
+    /// one that declared nothing lost by its lease alone, and the token told alive and gone. Turned red
+    /// by a node read as one that stands for as long as its row remembers it
+    /// (`MulticastDispatcher::token_ask`), or by the end of the link marked on the members that stand
+    /// alone (`MulticastDispatcher::session_duties`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_node_gone_for_good_holds_back_no_lost_members_token() {
+        use LivelinessSampleKind::{Delete, Put};
+        const MEMBER: u8 = 9;
+        const LIST: u8 = 8;
+        /// The number of a key in a list, which no member declares.
+        const NUMBER: u16 = 40;
+        /// Past the lease of [`member_config`].
+        const PAST_LEASE_MS: u64 = 11_000;
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Lost {
+            Lease,
+            OwnLink,
+            LeaseThenOwnLink,
+        }
+        // How long the node is gone as the member is lost, where there is one; how it is lost, whether
+        // it holds a token and how many numbers it sent unheard; and whether the group is asked.
+        let cases = [
+            (Some(0), Lost::Lease, true, 1, false),
+            (Some(0), Lost::OwnLink, true, 1, false),
+            (Some(0), Lost::LeaseThenOwnLink, true, 1, false),
+            (Some(30_000), Lost::Lease, true, 1, true),
+            (Some(30_000), Lost::OwnLink, true, 1, true),
+            (Some(30_000), Lost::LeaseThenOwnLink, true, 1, true),
+            (Some(120_000), Lost::Lease, true, 1, true),
+            (None, Lost::LeaseThenOwnLink, true, 0, true),
+            (None, Lost::Lease, false, 1, true),
+            (None, Lost::LeaseThenOwnLink, false, 1, false),
+        ];
+        each_seed(|seed| {
+            for (gone_ms, lost, holds, unheard, asks) in cases {
+                let case = format!(
+                    "gone {gone_ms:?} ms, {lost:?}, holds {holds}, unheard {unheard}, seed {seed:#x}"
+                );
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                turns.until("the ask as the session joins", || {
+                    asks_of(&network, 1, true).len() == 1
+                });
+                let ask = asks_of(&network, 1, true)[0];
+                let tokens: &[(u64, &str)] = if holds { &[(4, SHARED)] } else { &[] };
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                let next = answer(&network, MEMBER, ask, 0, tokens);
+                let next = u8::try_from(next).expect("a few frames");
+                if gone_ms.is_some() {
+                    let listens = fx::declare(fx::decl_subscriber(6, NUMBER, None));
+                    let listens = encode_frame_with_declare(0, fx::stamped(listens), true);
+                    hand_in(&network, 1, LIST, &beacon(LIST));
+                    hand_in(&network, 1, LIST, &listens);
+                }
+                for _ in 0..gone_ms.unwrap_or(0) / BEAT_MS {
+                    turns.for_ms(BEAT_MS);
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
+                }
+                turns.for_ms(BEAT_MS);
+                let of_shared = || {
+                    let told = taken(&heard).into_iter();
+                    let shared = told.filter(|(_, key)| key == SHARED);
+                    shared.map(|(kind, _)| kind).collect::<Vec<_>>()
+                };
+                let once = |kind| if holds { vec![kind] } else { vec![] };
+                assert_eq!(of_shared(), once(Put), "CONTROL: {case}");
+                if lost != Lost::OwnLink {
+                    turns.for_ms(PAST_LEASE_MS);
+                }
+                if lost != Lost::Lease {
+                    let joins = network.joins_of(1);
+                    network.cut(1);
+                    turns.until("the session to join its group again", || {
+                        network.joins_of(1) > joins
+                    });
+                }
+                turns.for_ms(BEAT_MS);
+                assert_eq!(of_shared(), once(Delete), "CONTROL: {case}");
+                assert_eq!(token_asks_of(&network, 1), [], "CONTROL: {case}");
+
+                let next = next + unheard;
+                for _ in 0..3 {
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
+                    turns.for_ms(BEAT_MS);
+                }
+                let of_tokens = token_asks_of(&network, 1);
+                assert_eq!(!of_tokens.is_empty(), asks, "{case}");
+                if let Some(ask) = of_tokens.last() {
+                    answer(&network, MEMBER, *ask, next.into(), tokens);
+                    turns.for_ms(BEAT_MS);
+                }
+                let told = if asks { once(Put) } else { vec![] };
+                assert_eq!(of_shared(), told, "{case}");
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
     /// What a session asks its group leaves a member nothing to hold of it: every Interest is of what
     /// stands alone, whether the member ends its answer or answers none and is asked on and on, and so
     /// none is ended. A member that kept one for what is to come would say its declarations once more

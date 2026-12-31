@@ -8942,6 +8942,177 @@ mod tests {
         }
     }
 
+    /// A node holds back an ask for the tokens of a member that was lost while it may still have stood
+    /// in the group: one whose lease had run out by the time the member was heard last had left, and
+    /// one heard within its lease of that is cut off with the member, whichever of the two states the
+    /// longer lease. That time is the one the last of several lost together was heard at, or the last
+    /// heard before this session's own link ended. A node that left counts for nothing where another
+    /// takes its row, and holds back as before once it is met again. The CONTROLs are the member met
+    /// again behind a loss, and the millisecond at which the lease of the node is not yet out. Turned
+    /// red by a loss that marks no node gone (`MulticastDispatcher::outlives`), by one that marks every
+    /// node, by a mark that outlasts the node's return (`MulticastDispatcher::takes_back`), or by a gone
+    /// one counted among the forgotten (`MulticastDispatcher::meet_join`).
+    #[test]
+    fn a_node_that_left_before_a_loss_holds_back_no_ask() {
+        const LONG: u64 = 10_000;
+        const SHORT: u64 = 1_000;
+        let at = |next, lease_ms| JoinBaseline {
+            next_sn_reliable: next,
+            lease_ms,
+            ..sn0()
+        };
+        // The node is heard at 0 alone. Its lease, when the member is heard last and its lease, when a
+        // third is and whether that one spells its keys, and whether the node had left.
+        for (lease, heard_ms, its_lease, third, gone) in [
+            (LONG, 30_000, LONG, None, true),
+            (LONG, 9_000, LONG, None, false),
+            (LONG, 10_000, LONG, None, false),
+            (LONG, 10_001, LONG, None, true),
+            (SHORT, 900, LONG, None, false),
+            (SHORT, 1_001, LONG, None, true),
+            (LONG, 5_000, SHORT, None, false),
+            (LONG, 12_000, SHORT, None, true),
+            (LONG, 9_000, LONG, Some((12_000, true)), true),
+            (LONG, 9_000, LONG, Some((9_500, true)), false),
+            (LONG, 30_000, LONG, Some((30_000, true)), true),
+            (LONG, 30_000, LONG, Some((30_000, false)), false),
+        ] {
+            for (released, numbers) in [(true, true), (true, false), (false, true), (false, false)]
+            {
+                let case = alloc::format!(
+                    "lease {lease}, heard {heard_ms} of {its_lease}, third {third:?}, \
+                     by its link {released}, numbers {numbers}"
+                );
+                let mut d = running_dispatcher::<3>(5_000);
+                let _ = d.ingest_join(ZID_B, SRC_B, at(5, lease), 0);
+                if numbers {
+                    d.note_named(d.row_of(SRC_B).expect("it stands"), false);
+                }
+                let _ = d.ingest_join(ZID_A, SRC_A, at(5, its_lease), 0);
+                d.note_tokens(d.row_of(SRC_A).expect("it stands"), true);
+                if let Some((_, spelt)) = third {
+                    let _ = d.ingest_join(ZID_C, SRC_C, at(5, LONG), 0);
+                    d.note_named(d.row_of(SRC_C).expect("it stands"), spelt);
+                }
+                let last_ms = third.map_or(heard_ms, |(third_ms, _)| heard_ms.max(third_ms));
+                let end_ms = if released {
+                    last_ms
+                } else {
+                    last_ms + LONG + 1
+                };
+                for now_ms in 1..=end_ms {
+                    if now_ms <= heard_ms {
+                        assert!(d.refresh_by_src(SRC_A, now_ms), "{case}");
+                    }
+                    if third.is_some_and(|(third_ms, _)| now_ms <= third_ms) {
+                        assert!(d.refresh_by_src(SRC_C, now_ms), "{case}");
+                    }
+                    let _ = d.sweep(now_ms);
+                }
+                if released {
+                    link_ends_and_comes_up(&mut d);
+                }
+                assert_eq!(d.active_peers(), 0, "CONTROL: {case}");
+                let _ = d.ingest_join(ZID_A, SRC_A, at(9, its_lease), end_ms);
+                let row = d.row_of(SRC_A).expect("it stands");
+                assert!(d.returned_at(row) && d.gapped_at(row), "CONTROL: {case}");
+                let third_leaves = third.is_some_and(|(_, spelt)| !spelt);
+                let beside = !numbers && !released;
+                let asks = !third_leaves && (gone || beside);
+                assert_eq!(d.owes_tokens(), asks, "{case}");
+
+                // Met again, it is one of the group's as it was, and is lost with the member once more.
+                let _ = d.ingest_join(ZID_B, SRC_B, at(9, LONG), end_ms);
+                let beside = !third_leaves && beside;
+                assert_eq!(d.owes_tokens(), beside, "met again, {case}");
+                let end_ms = end_ms + LONG + 1;
+                let _ = d.sweep(end_ms);
+                assert_eq!(d.active_peers(), 0, "CONTROL: {case}");
+                let _ = d.ingest_join(ZID_A, SRC_A, at(20, its_lease), end_ms);
+                let row = d.row_of(SRC_A).expect("it stands");
+                assert!(d.returned_at(row) && d.gapped_at(row), "CONTROL: {case}");
+                let asks = !numbers && !third_leaves;
+                assert_eq!(d.owes_tokens(), asks, "lost with the member, {case}");
+            }
+        }
+
+        let mut d = running_dispatcher::<2>(5_000);
+        let _ = d.ingest_join(ZID_B, SRC_B, at(5, SHORT), 0);
+        let _ = d.ingest_join(ZID_A, SRC_A, at(5, LONG), 0);
+        d.note_tokens(d.row_of(SRC_A).expect("it stands"), true);
+        assert_eq!(d.sweep(SHORT + 1), 1, "CONTROL: the node left");
+        assert!(d.refresh_by_src(SRC_A, 2 * SHORT));
+        link_ends_and_comes_up(&mut d);
+        let _ = d.ingest_join(ZID_C, SRC_C, at(5, LONG), 2 * SHORT);
+        assert_eq!(d.row_of(SRC_C), Some(0), "CONTROL: in the row of the node");
+        d.note_tokens(0, true);
+        let _ = d.ingest_join(ZID_A, SRC_A, at(9, LONG), 2 * SHORT);
+        assert!(d.owes_tokens(), "the node whose row was taken had left");
+    }
+
+    /// The session's own link ends and comes up again, as a host's network that went and is back.
+    fn link_ends_and_comes_up<const N: usize>(d: &mut MulticastDispatcher<N>) {
+        assert_eq!(d.notify_link_lost(), RELEASE_LINK);
+        d.renew(MulticastConfig::new(5_000));
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+    }
+
+    /// The end of this session's own link is the end of a member its lease let go of before it too: the
+    /// member goes on in no life of before, so one that sent nothing since is owed for as one that did,
+    /// and beside a node that is not known the group is asked for no token of it. So too of one no row
+    /// remembers, forgotten before that end or after it. The CONTROLs are the same with the link up
+    /// throughout. Turned red by that end marked on the members that stand alone
+    /// (`MulticastDispatcher::session_duties`, `FORGOTTEN_BY_LINK`).
+    #[test]
+    fn the_end_of_the_own_link_ends_a_member_its_lease_let_go_of_before() {
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        for ends in [false, true] {
+            for next in [5, 9] {
+                let case = alloc::format!("the link ends {ends}, next {next}");
+                let mut d = running_dispatcher::<2>(5_000);
+                let _ = d.ingest_join(ZID_A, SRC_A, at(5), 0);
+                assert_eq!(d.sweep(5_001), 1, "CONTROL: {case}");
+                if ends {
+                    link_ends_and_comes_up(&mut d);
+                }
+                let _ = d.ingest_join(ZID_A, SRC_A, at(next), 6_000);
+                assert!(d.returned_at(0), "CONTROL: {case}");
+                assert_eq!(d.goes_on(), !ends && next == 5, "{case}");
+                assert_eq!(d.gapped_at(0), ends || next != 5, "{case}");
+                assert_eq!(d.owes_tokens(), !ends && next != 5, "{case}");
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Ends {
+            Never,
+            BeforeItsRowIsTaken,
+            AfterIt,
+        }
+        for ends in [Ends::Never, Ends::BeforeItsRowIsTaken, Ends::AfterIt] {
+            let mut d = running_dispatcher::<2>(5_000);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(5), 0);
+            let _ = d.ingest_join(ZID_B, SRC_B, at(5), 0);
+            assert_eq!(d.sweep(5_001), 2, "CONTROL: {ends:?}");
+            if ends == Ends::BeforeItsRowIsTaken {
+                link_ends_and_comes_up(&mut d);
+            }
+            let _ = d.ingest_join(ZID_C, SRC_C, at(0), 6_000);
+            assert_eq!(d.row_of(SRC_C), Some(0), "CONTROL: {ends:?}");
+            if ends == Ends::AfterIt {
+                link_ends_and_comes_up(&mut d);
+            }
+            let _ = d.ingest_join(ZID_A, SRC_A, at(9), 6_000);
+            let row = d.row_of(SRC_A).expect("it stands");
+            assert!(d.returned_at(row) && d.gapped_at(row), "CONTROL: {ends:?}");
+            assert_eq!(d.owes_tokens(), ends == Ends::Never, "{ends:?}");
+        }
+    }
+
     /// What a life that is over said ends with that life's lease wherever the asks stand, begun again
     /// however late in it, and is let go of once: the walk of the leases tells it, and is due then. The
     /// CONTROLs are the millisecond before, and one that ended its answer, whose life before is over by
