@@ -18,6 +18,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
 
 use super::group_stack::{member_config, Fate, Network, Turns, WorldMember, GROUP};
+use super::group_wire::hand_in;
 use super::rejoined_after;
 use super::sim::each_seed;
 use crate::EngineHold;
@@ -222,11 +223,19 @@ fn the_first_join_waits_for_the_close_which_goes_once() {
 /// What the Close does to the members that hear it: one that knew no node at the address is told
 /// nothing by it, and one that did is told the token of the life before gone and that of the new one
 /// there. Where the Close is heard behind the first JOIN, that token stands, as the new life says it
-/// too. Turned red by a Close read as the
-/// end of a member never met, or by one that ends the life the JOIN ahead of it began
-/// (`MulticastDispatcher::begins_at`).
+/// too. Where it is heard behind what the new life said as well, no watcher can tell the two lives
+/// apart: the token is told gone, and told again as the node's next JOIN has it met again. Turned red by
+/// a Close read as the end of a member never met, by one that ends the life the JOIN ahead of it began
+/// (`MulticastDispatcher::begins_at`), or by a node met behind it held to have stood before the watcher
+/// joined (`MulticastDispatcher::ends_former`).
 #[test]
 fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Heard {
+        InTurn,
+        BehindJoin,
+        BehindToken,
+    }
     const WATCHER: u8 = 2;
     const KEY: &str = "demo/alive/begun";
     let says = |session: &WorldMember| {
@@ -235,8 +244,9 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
             .expect("the engine has liveliness");
     };
     each_seed(|seed| {
-        for (starts_again, late) in [(false, false), (false, true), (true, false), (true, true)] {
-            let case = format!("again {starts_again}, late {late}, seed {seed:#x}");
+        let ways = [Heard::InTurn, Heard::BehindJoin, Heard::BehindToken];
+        for (starts_again, close) in ways.into_iter().flat_map(|way| [(false, way), (true, way)]) {
+            let case = format!("again {starts_again}, {close:?}, seed {seed:#x}");
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             let watcher = turns.open(&network, WATCHER, member_config(WATCHER, GROUP));
@@ -262,26 +272,37 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
                 SessionDrive::close(&*first);
                 network.unheard.lock().unwrap().clear();
             }
-            let mut held_back = false;
+            let first: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
+            let keeps = Arc::clone(&first);
             *network.fate.lock().unwrap() = Some(Box::new(move |from, datagram| {
-                let close = from == NODE && datagram[0] & 0x1f == T_MID_CLOSE;
-                if late && close && !core::mem::replace(&mut held_back, true) {
-                    Fate::Late
-                } else {
-                    Fate::Carried
+                let mut first = keeps.lock().unwrap();
+                if from != NODE || datagram[0] & 0x1f != T_MID_CLOSE || first.is_some() {
+                    return Fate::Carried;
+                }
+                *first = Some(datagram.to_vec());
+                match close {
+                    Heard::InTurn => Fate::Carried,
+                    Heard::BehindJoin => Fate::Late,
+                    Heard::BehindToken => Fate::Lost,
                 }
             }));
             let node = turns.open_again(&network, NODE, member_config(NODE, GROUP));
             let node = node.expect("the node begins");
             says(&node);
+            if close == Heard::BehindToken {
+                turns.for_ms(300);
+                assert_eq!(*told.lock().unwrap(), [true], "CONTROL: {case}");
+                let first = first.lock().unwrap().clone().expect("it began with one");
+                hand_in(&network, WATCHER, NODE, &first);
+            }
             turns.for_ms(12_000);
             let heard = told.lock().unwrap().clone();
             // Behind the JOIN of the new life, what the one before held is told gone by the answer that
             // leaves it out alone.
-            let right: &[bool] = if starts_again && !late {
-                &[true, false, true]
-            } else {
-                &[true]
+            let right: &[bool] = match close {
+                Heard::BehindToken => &[true, false, true],
+                Heard::InTurn if starts_again => &[true, false, true],
+                Heard::InTurn | Heard::BehindJoin => &[true],
             };
             assert_eq!(heard, right, "{case}");
             SessionDrive::close(&*node);
