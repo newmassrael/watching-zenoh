@@ -893,11 +893,12 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * value, a query or a declaration, is let go of: it is counted in
  * unread_key_dropped (zext_session_counts_t, links.h), and the log says so once
  * for the member, with its address and its zid. A node made to a fixed list of
- * ids often begins at any number, declares no key and ends no such answer, and
- * is then never read: state it among zext/key-ids/holders, by which its ids are
- * read from its first message on, whatever number it begins at. So are those of
- * every such member of a group whose policy group-key-form is shared, or whose
- * endpoint's key-wire form is.
+ * ids often begins at any number and declares no key: one that ends an answer
+ * is read from there on, what it sent before being counted, and one that ends
+ * none is never read. State such a node among zext/key-ids/holders, by which
+ * its ids are read from its first message on, whatever number it begins at. So
+ * are those of every such member of a group whose policy group-key-form is
+ * shared, or whose endpoint's key-wire form is.
  *
  * Under shared such a peer is sent the declaration of an
  * entry once, before the first message that names a key by it, and of no other
