@@ -302,9 +302,12 @@ impl<'a> PutOn<'a> {
     }
 
     /// The caller's report of the put's sends, link by link, to be noted as the put is decided and
-    /// sent; `None` for a plain put and for options that state none.
+    /// sent by the legs it is kept by (`ReportedLegs::new`); `None` for a plain put and for options
+    /// that state none.
     #[cfg(wz_write_reports)]
-    pub(in crate::engine) fn reported(&self) -> Option<link_report::ReportedLegs<'a>> {
+    pub(in crate::engine) fn asks_report(
+        &self,
+    ) -> Option<wz_session_core::link_report::ReportRef<'a>> {
         match self.by {
             PutBy::Options(opts) => opts.link_report,
             #[cfg(wz_kept_reports)]
@@ -313,7 +316,6 @@ impl<'a> PutOn<'a> {
             PutBy::Bare(..) => None,
             PutBy::Plain(_) => None,
         }
-        .map(link_report::ReportedLegs::new)
     }
 
     /// The write filter of the publisher whose put this is; `None` for a publish no publisher
@@ -3842,26 +3844,54 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The take's answer to the put, `None` for a put no take decided (no face or group it may
     /// reach, a closed session, a put dropped before the take), with what the last face that failed
     /// came to, else `Ok(0)`.
-    // Out of line: a put's faces are sent through this one body, whatever door the put came by. What
-    // the put was decided in has returned by its first send, and what its faces are sent from lies
-    // under no send to a session's groups alone (`Self::put_to_faces`).
     #[cfg(wz_face_places)]
-    #[inline(never)]
+    #[inline(always)]
     pub(in crate::engine) fn put_on_faces<'p>(
         &self,
         put: &PutOn<'p>,
         droppable: bool,
         #[cfg(feature = "router")] routed: bool,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
-        // The caller's report of the put's sends, which the take notes each face it reaches in and
-        // each leg settles, a group's leg noting its group.
         #[cfg(wz_write_reports)]
-        let reported = put.reported();
+        if let Some(asked) = put.asks_report() {
+            return self.put_reported(
+                put,
+                droppable,
+                asked,
+                #[cfg(feature = "router")]
+                routed,
+            );
+        }
+        self.put_in_two_phases(
+            put,
+            droppable,
+            #[cfg(wz_write_reports)]
+            None,
+            #[cfg(feature = "router")]
+            routed,
+        )
+    }
+
+    /// [`Self::put_on_faces`] by its take and then its sends, `report` being what the caller's report
+    /// of them is kept by, which the take notes each face it reaches in and each leg settles, a
+    /// group's leg noting its group; `None` for a put that asks for none.
+    // Out of line: a put's faces are sent through this one body, whatever door the put came by. What
+    // the put was decided in has returned by its first send, and what its faces are sent from lies
+    // under no send to a session's groups alone (`Self::put_to_faces`).
+    #[cfg(wz_face_places)]
+    #[inline(never)]
+    fn put_in_two_phases<'p>(
+        &self,
+        put: &PutOn<'p>,
+        droppable: bool,
+        #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
+        #[cfg(feature = "router")] routed: bool,
+    ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         let taken = self.take_put(
             put,
             droppable,
             #[cfg(wz_write_reports)]
-            reported.as_ref(),
+            report,
             #[cfg(feature = "router")]
             routed,
         );
@@ -3875,7 +3905,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         record,
                         record.body.send,
                         #[cfg(wz_write_reports)]
-                        reported.as_ref(),
+                        report,
                     ),
                     droppable,
                     *groups_to,
@@ -3891,9 +3921,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 record,
                 faces,
                 #[cfg(wz_write_reports)]
-                reported.as_ref(),
+                report,
             ),
         }
+    }
+
+    /// [`Self::put_on_faces`] of a put whose caller asked for a report of its sends, `asked`: kept
+    /// here for its take and its legs, and over once they are.
+    // Out of line: the entries of a report, one for each place, lie under the sends of the puts that
+    // asked for one alone.
+    #[cfg(all(wz_face_places, wz_write_reports))]
+    #[inline(never)]
+    fn put_reported<'p>(
+        &self,
+        put: &PutOn<'p>,
+        droppable: bool,
+        asked: wz_session_core::link_report::ReportRef<'_>,
+        #[cfg(feature = "router")] routed: bool,
+    ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
+        self.put_in_two_phases(
+            put,
+            droppable,
+            Some(&link_report::ReportedLegs::new(asked)),
+            #[cfg(feature = "router")]
+            routed,
+        )
     }
 
     /// The first phase of a put whose legs are each sent apart (`Self::put_on_faces`), over before
@@ -4383,7 +4435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The caller's report of the put's sends, which the take notes each face it reaches in and
         // each leg settles, a group's leg noting its group.
         #[cfg(wz_write_reports)]
-        let reported = put.reported();
+        let reported = put.asks_report().map(link_report::ReportedLegs::new);
         // The faces the put reaches that are up, read under the take: the set every pass of its
         // legs walks, and the one a bare put is kept for.
         let reach = &publication.body.reach;
