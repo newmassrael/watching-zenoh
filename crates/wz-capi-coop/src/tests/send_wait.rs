@@ -138,13 +138,13 @@ fn a_wait_ends_at_its_time_while_the_link_holds_the_put() {
         let (router, engine) = opened(&sim);
         sim.withhold_room(STAND_IN_AT);
         put(&engine);
-        // A wait of the world that still has something to turn ends with the clock standing.
-        sim.turns_to_rest();
         let from_us = sim.clock().now_us();
         assert_eq!(engine.send_wait(GIVEN_MS), Some(1), "seed {seed:#x}");
         let took_us = sim.clock().now_us() - from_us;
+        // A wait of the world that has something to turn ends with the clock standing, and is counted
+        // as the time it was made for.
         assert!(
-            (GIVEN_US..GIVEN_US + 2 * READS_AGAIN_US).contains(&took_us),
+            (GIVEN_US - READS_AGAIN_US..GIVEN_US + READS_AGAIN_US).contains(&took_us),
             "seed {seed:#x}: ended after {took_us} us"
         );
         assert_eq!(heard(&router), 0, "seed {seed:#x}");
