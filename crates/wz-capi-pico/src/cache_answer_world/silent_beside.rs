@@ -932,9 +932,11 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
             world.stop_reading(node, 0);
         }
         // To the last byte a request would find room in, the first node reading what it is sent.
-        for bytes in [1_000, 1_000, 8, 8] {
+        let mut puts = Vec::new();
+        for bytes in [4_000, 1_000, 8] {
             turns();
-            let filled = (0..FILL_AT_MOST).any(|_| {
+            let since_ms = world.now_ms();
+            let filled = (0..FILL_AT_MOST).position(|_| {
                 let bytes = sample_of(0, bytes);
                 let mut payload: z_owned_bytes_t = core::mem::zeroed();
                 let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
@@ -947,8 +949,13 @@ unsafe fn counted_beside(leaves: Leaves) -> ([usize; 3], u64) {
                 );
                 put != Z_OK
             });
-            assert!(filled, "CONTROL: a link has no room for {bytes} bytes");
+            assert!(
+                filled.is_some(),
+                "CONTROL: a link has no room for {bytes} bytes"
+            );
+            puts.push((bytes, filled, world.now_ms() - since_ms));
         }
+        assert_eq!(faces_up(&own), 3, "CONTROL: the links stand: {puts:?}");
         turns();
     }
     let mut before: z_timestamp_t = core::mem::zeroed();
