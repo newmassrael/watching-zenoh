@@ -182,20 +182,26 @@ fn until_known(from: &Side, to: &Side, key: &str) {
 #[test]
 fn two_sessions_whose_programs_fill_each_others_links_keep_reading_them() {
     let listener = open_with(
-        tuned(client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            ..config
-        }))
+        tuned(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
+                }),
+        )
         .listen(["tcp/127.0.0.1:0"]),
     );
     let endpoint = listened(&*listener).pop().expect("one port is bound");
     let listener = Side::new(listener, "demo/mutual/l");
     let client = Side::new(
         open_with(
-            tuned(client_config().with(|config| CoopConfig {
+            tuned(client_config().asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xc1),
-                ..config
+                ..asks
             }))
             .dial([endpoint]),
         ),

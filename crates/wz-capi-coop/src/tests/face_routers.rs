@@ -33,12 +33,16 @@ fn routed(sim: &Sim, config: crate::tests::Stated) -> EngineHold<SimEngine> {
 fn peer(sim: &Sim) -> EngineHold<SimEngine> {
     let engine = routed(
         sim,
-        sim.config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa6),
-            max_faces: 2,
-            ..config
-        }),
+        sim.config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                max_faces: 2,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa6),
+                ..asks
+            }),
     );
     #[cfg(wz_face_spans)]
     engine.make_every_face();

@@ -812,9 +812,12 @@ fn a_publish_on_one_connect_rows_slot_reaches_that_endpoint_alone() {
         let engine = sim.open_under(
             sim.config()
                 .with(|config| crate::CoopConfig {
-                    dial_set: crate::DialSet::Every,
                     whatami: wz_session_core::WhatAmI::Peer,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial(vec![
                     format!("udp/{STAND_IN_AT}"),
@@ -893,11 +896,14 @@ fn publisher_on_a_row_under(
     let engine = sim.open_ip_under(
         sim.config()
             .with(|config| crate::CoopConfig {
-                dial_set: crate::DialSet::Every,
                 whatami: wz_session_core::WhatAmI::Peer,
                 redial_ms: core::num::NonZeroU64::new(50),
                 open_timeout_ms: 300,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: crate::DialSet::Every,
+                ..asks
             })
             .dial(vec![
                 format!("udp/{STAND_IN_AT}"),
@@ -1530,9 +1536,12 @@ mod world {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(zid),
                 peer_slots: Some(crate::SessionPeerSlots(peers)),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(zid),
+                ..asks
             })
             .dial(endpoints)
             .listen((0..ports).map(|_| format!("tcp/{at}:0")));
@@ -1640,9 +1649,12 @@ mod world {
                 let config = client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa2),
                         peer_slots: Some(crate::SessionPeerSlots(peers)),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xa2),
+                        ..asks
                     })
                     .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
                 sim.open_ip_keyed(
@@ -2743,11 +2755,14 @@ fn a_key_two_nodes_say_goes_for_each_subscriber_with_the_last_link_it_hears() {
                 let engine = sim.open_ip_under(
                     sim.config()
                         .with(|config| crate::CoopConfig {
-                            dial_set: crate::DialSet::Every,
                             whatami: WhatAmI::Peer,
                             redial_ms: core::num::NonZeroU64::new(50),
                             open_timeout_ms: 300,
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            dial_set: crate::DialSet::Every,
+                            ..asks
                         })
                         .dial(vec![
                             format!("udp/{STAND_IN_AT}"),

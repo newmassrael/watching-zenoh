@@ -31,8 +31,11 @@ fn listener_config(tune: impl FnOnce(&mut crate::tests::Stated)) -> crate::tests
     let mut config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("tcp/{LISTENER_AT}")]);
     tune(&mut config);
@@ -48,9 +51,9 @@ fn listening(sim: &Sim, tune: impl FnOnce(&mut crate::tests::Stated)) -> HandedS
 /// otherwise.
 fn dialling(sim: &Sim, id: u8, tune: impl FnOnce(&mut crate::tests::Stated)) -> HandedSession {
     let mut config = client_config()
-        .with(|config| CoopConfig {
+        .asking(|asks| crate::OpenAsks {
             zid: config_zid(id),
-            ..config
+            ..asks
         })
         .dial(vec![format!("tcp/{LISTENER_AT}")]);
     tune(&mut config);

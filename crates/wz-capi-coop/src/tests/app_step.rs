@@ -624,11 +624,14 @@ impl World {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa0),
                 max_faces: room + 1,
-                clock_moves,
                 idle_wait_ms,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa0),
+                clock_moves,
+                ..asks
             })
             .under(limits)
             .listen([at]);
@@ -641,11 +644,14 @@ impl World {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa0),
                 max_faces: peers + 1,
                 idle_wait_ms: READ_MS,
                 node_at_south: Some(super::router_role::node_ask()),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa0),
+                ..asks
             })
             .listen([AT]);
         let mut world = Self::alone(AT, config, policy, true);
@@ -694,10 +700,13 @@ impl World {
             &self.sim,
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1 + peer as u8),
                     redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
-                    clock_moves,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1 + peer as u8),
+                    clock_moves,
+                    ..asks
                 })
                 .under(self.peer_limits)
                 .dial([self.at]),
@@ -2577,9 +2586,12 @@ mod two_stacks {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa0),
                 max_faces: faces + 1,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa0),
+                ..asks
             })
             .listen(at.iter().copied())
     }
@@ -2588,9 +2600,9 @@ mod two_stacks {
     fn dialler(sim: &Sim, peer: u8) -> EngineHold<Engine> {
         let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9 + peer));
         let config = client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xd1 + peer),
-                ..config
+                ..asks
             })
             .dial([ON_SOCKETS]);
         open(sim, config, EitherLinks::Left(sockets(sim, host)))
@@ -2826,9 +2838,9 @@ mod two_stacks {
             &net,
             &sim,
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xc1),
-                    ..config
+                    ..asks
                 })
                 .dial([AT]),
             SessionPolicy::defaults(),

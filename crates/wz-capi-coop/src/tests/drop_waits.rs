@@ -74,7 +74,6 @@ fn listening_told(
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             max_faces: 2,
             tx_queue: TxQueueConf {
                 held_drop,
@@ -82,6 +81,10 @@ fn listening_told(
                 ..config.tx_queue
             },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("tcp/{TO}")]);
     // A put behind a wait on one peer is judged on that peer's link alone.

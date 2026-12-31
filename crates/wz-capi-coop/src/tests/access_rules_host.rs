@@ -123,9 +123,12 @@ fn listening_under(policy: AclPolicy) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             traffic_policy: Some(InterceptorConfig::default().with_acl(policy)),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec!["tcp/127.0.0.1:0".to_owned()])
 }
@@ -146,9 +149,9 @@ fn keys_heard_by(config: crate::tests::Stated) -> Vec<String> {
     let heard = hear(&listener, "lab/**");
     let client = Stepped::new(open_with(
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xc1),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint]),
     ));

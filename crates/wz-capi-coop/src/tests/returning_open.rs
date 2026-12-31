@@ -492,7 +492,6 @@ fn a_dial_behind_an_open_goes_on_past_the_connect_timeout() {
         let config = |sim: &Sim| {
             sim.config()
                 .with(|config| CoopConfig {
-                    dial_set,
                     whatami,
                     open_timeout_ms: 300,
                     persistence: OpenPersistence {
@@ -501,6 +500,7 @@ fn a_dial_behind_an_open_goes_on_past_the_connect_timeout() {
                     },
                     ..config
                 })
+                .asking(|asks| crate::OpenAsks { dial_set, ..asks })
                 .dial(vec![
                     "udp/10.0.0.77:7447".to_owned(),
                     format!("udp/{STAND_IN_AT}"),
@@ -584,11 +584,6 @@ fn dialling_past(
     let before = before.iter().map(|&endpoint| endpoint.to_owned());
     sim.config()
         .with(|config| CoopConfig {
-            dial_set: if whatami == wz_session_core::WhatAmI::Client {
-                crate::DialSet::FirstAnswering
-            } else {
-                crate::DialSet::Every
-            },
             whatami,
             wire_dialect: WireDialect::Pico,
             open_timeout_ms: 10_000,
@@ -598,6 +593,14 @@ fn dialling_past(
                 ..config.persistence
             },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            dial_set: if whatami == wz_session_core::WhatAmI::Client {
+                crate::DialSet::FirstAnswering
+            } else {
+                crate::DialSet::Every
+            },
+            ..asks
         })
         .dial(before.chain(last))
 }
@@ -915,7 +918,6 @@ fn a_required_endpoint_the_steps_do_not_reach_is_partial_connectivity() {
             let config = sim
                 .config()
                 .with(|config| CoopConfig {
-                    dial_set: crate::DialSet::Every,
                     whatami: wz_session_core::WhatAmI::Peer,
                     open_timeout_ms: 300,
                     persistence: OpenPersistence {
@@ -924,6 +926,10 @@ fn a_required_endpoint_the_steps_do_not_reach_is_partial_connectivity() {
                         ..config.persistence
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial(vec![
                     format!("udp/{STAND_IN_AT}"),
@@ -970,7 +976,6 @@ fn a_node_that_comes_while_an_endpoint_is_dialled_is_of_the_opening() {
             let config = sim
                 .config()
                 .with(|config| CoopConfig {
-                    dial_set: crate::DialSet::Every,
                     whatami: wz_session_core::WhatAmI::Peer,
                     open_timeout_ms: 300,
                     persistence: OpenPersistence {
@@ -978,6 +983,10 @@ fn a_node_that_comes_while_an_endpoint_is_dialled_is_of_the_opening() {
                         ..config.persistence
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial(vec![
                     format!("udp/{STAND_IN_AT}"),
@@ -1035,13 +1044,16 @@ fn every_endpoint_of_an_open_that_waits_for_none_is_dialled_past_a_refusal() {
             let config = sim
                 .config()
                 .with(|config| CoopConfig {
-                    dial_set: crate::DialSet::Every,
                     whatami: wz_session_core::WhatAmI::Peer,
                     persistence: OpenPersistence {
                         connect: OpenRetry::For { ms: 200 },
                         ..config.persistence
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial(vec![
                     format!("udp/{STAND_IN_AT}"),
@@ -1307,7 +1319,6 @@ fn a_get_nobody_answers_while_an_endpoint_is_still_dialled_is_told_so() {
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                dial_set: crate::DialSet::Every,
                 whatami: wz_session_core::WhatAmI::Peer,
                 open_timeout_ms: 300,
                 persistence: OpenPersistence {
@@ -1316,6 +1327,10 @@ fn a_get_nobody_answers_while_an_endpoint_is_still_dialled_is_told_so() {
                     ..config.persistence
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: crate::DialSet::Every,
+                ..asks
             })
             .dial(vec![
                 format!("udp/{STAND_IN_AT}"),
@@ -1388,8 +1403,11 @@ fn listening_not_begun(sim: &Sim, dial: Vec<String>) -> EngineHold<super::sim::I
     let config = super::client_config()
         .with(|config| CoopConfig {
             whatami: wz_session_core::WhatAmI::Peer,
-            zid: super::config_zid(0xa1),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: super::config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("tcp/{SESSION_HOST}:0")])
         .dial(dial);
@@ -1503,11 +1521,15 @@ fn ports_standing(
 ) -> EngineHold<super::sim::IpEngine> {
     use super::sim::SESSION_HOST;
 
-    let mut config = config.with(|config| CoopConfig {
-        whatami: wz_session_core::WhatAmI::Peer,
-        zid: super::config_zid(0xa1),
-        ..config
-    });
+    let mut config = config
+        .with(|config| CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: super::config_zid(0xa1),
+            ..asks
+        });
     if listens {
         config = config.listen(vec![format!("tcp/{SESSION_HOST}:0")]);
     }
@@ -1633,8 +1655,11 @@ fn a_driven_sessions_get_is_told_while_its_dial_was_never_up() {
         let config = tried_once(&sim, 100)
             .with(|config| CoopConfig {
                 whatami: wz_session_core::WhatAmI::Peer,
-                zid: super::config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: super::config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{}:0", super::sim::SESSION_HOST)]);
         let engine = sim.assembled_ip(config);
@@ -1786,8 +1811,11 @@ fn a_get_with_no_link_is_told_while_a_dial_never_up_is_tried_again() {
         let config = unanswered(&sim, 60_000)
             .with(|config| CoopConfig {
                 whatami: wz_session_core::WhatAmI::Peer,
-                zid: super::config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: super::config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{}:0", super::sim::SESSION_HOST)]);
         let engine = sim.assembled_ip(config);
@@ -1848,7 +1876,6 @@ fn one_endpoint_of_two_linked(sim: &Sim) -> (super::sim::StandIn, EngineHold<Sim
     let config = sim
         .config()
         .with(|config| CoopConfig {
-            dial_set: crate::DialSet::Every,
             whatami: wz_session_core::WhatAmI::Peer,
             open_timeout_ms: 300,
             persistence: OpenPersistence {
@@ -1857,6 +1884,10 @@ fn one_endpoint_of_two_linked(sim: &Sim) -> (super::sim::StandIn, EngineHold<Sim
                 ..config.persistence
             },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            dial_set: crate::DialSet::Every,
+            ..asks
         })
         .dial(vec![
             format!("udp/{STAND_IN_AT}"),
@@ -1996,8 +2027,11 @@ fn an_open_that_leaves_its_dials_stands_its_port_and_dials_at_the_first_step() {
             sim.config()
                 .with(|config| CoopConfig {
                     whatami: wz_session_core::WhatAmI::Peer,
-                    zid: super::config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{at}")]),
         );

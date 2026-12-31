@@ -29,8 +29,11 @@ fn a_closed_sessions_port_is_bound_again_while_its_engine_is_held() {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0x5c),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0x5c),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
         );

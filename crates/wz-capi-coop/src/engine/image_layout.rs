@@ -504,7 +504,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
 /// the state, which starts inside a page, past the block's count. Turned red by a field laid ahead of
 /// the registry the count of the bytes to its page does not read, or by a page left where the first
 /// holds both.
-#[cfg(wz_rows_apart)]
+#[cfg(all(wz_rows_apart, not(wz_rows_late)))]
 #[test]
 fn the_registry_starts_a_page_of_the_block_or_shares_the_first() {
     let (state_at, _, _) = crate::image::parts_of::<Own, Engine>();
@@ -517,6 +517,23 @@ fn the_registry_starts_a_page_of_the_block_or_shares_the_first() {
     } else {
         assert_eq!(registry_at % PAGE, 0, "at {registry_at} of the block");
     }
+}
+
+/// An open that commits its block in parts commits every page up to the first run that waits, so the
+/// registry follows what lies ahead of it with nothing between but what aligns it, wherever that ends.
+/// Turned red by bytes left between the two, which the open would commit and nothing write.
+#[cfg(all(wz_rows_apart, wz_rows_late))]
+#[test]
+fn the_registry_follows_what_lies_ahead_where_the_block_is_committed_in_parts() {
+    let (state_at, _, _) = crate::image::parts_of::<Own, Engine>();
+    type Places = StatePlaces<FaceRec<Clock, Links, Abi>, Abi>;
+    let ahead = Own::PLACES_AT + size_of::<Places>();
+    let between = Own::REGISTRY_AT - ahead;
+    assert!(
+        between < core::mem::align_of::<Own>(),
+        "{between} bytes between, from {} of the block",
+        state_at + ahead
+    );
 }
 
 /// What an open writes whole ahead of the registry lies on the block's first page, the planes of the

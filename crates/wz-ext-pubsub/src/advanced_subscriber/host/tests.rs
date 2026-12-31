@@ -412,26 +412,26 @@ impl Script {
 
     /// End leg `leg` of get `get`, its last, as its link's end does.
     fn cut_leg(&self, get: usize, leg: usize) {
-        self.calling(get, leg).note_end(GetOutcome::Cut);
+        self.calling(get, leg).note_end(GetOutcome::CUT);
         self.end_leg(get, leg);
     }
 
     /// End leg `leg` of get `get`, its last, as its Final does after a message of the node was lost.
     fn hole_leg(&self, get: usize, leg: usize) {
-        self.calling(get, leg).note_end(GetOutcome::Holed);
+        self.calling(get, leg).note_end(GetOutcome::HOLED);
         self.end_leg(get, leg);
     }
 
     /// End leg `leg` of get `get`, its last, as a node its link had no room to ask does once that
     /// has some.
     fn leave_unasked(&self, get: usize, leg: usize) {
-        self.calling(get, leg).note_end(GetOutcome::Unasked);
+        self.calling(get, leg).note_end(GetOutcome::UNASKED);
         self.end_leg(get, leg);
     }
 
     /// End leg `leg` of get `get`, its last, as the get's time running out does.
     fn time_out_leg(&self, get: usize, leg: usize) {
-        self.calling(get, leg).note_end(GetOutcome::TimedOut);
+        self.calling(get, leg).note_end(GetOutcome::TIMED_OUT);
         self.end_leg(get, leg);
     }
 
@@ -4289,6 +4289,80 @@ fn a_numbered_history_cut_short_is_counted_unless_a_node_comes_to_ask() {
         drop(subscriber);
         drop(script);
     }
+}
+
+/// A history whose answer is short of more than one thing is asked for again for each, none hiding
+/// another: the node that was not asked is asked alone, what may have a hole or was not over in its time
+/// once more, and a node that went is counted once unless another comes to ask, whatever the others
+/// answer to that; one whose link had no room to the end of the time is counted at once. The CONTROLs are
+/// the ends of one thing. Turned red by an end that is read for one of
+/// them alone (`get_ended`).
+#[test]
+fn a_history_short_of_more_than_one_thing_is_asked_and_counted_for_each() {
+    use wz_capi_port::ShortOf;
+    let roomed = SessionZid::new(&[0x04]).unwrap();
+    // Each end, the gets asked for it, whether one of them asks the node with room alone, and what is
+    // counted of it at once.
+    let ends = [
+        (ShortOf::UNASKED, 1, true, 0),
+        (ShortOf::HOLED, 1, false, 0),
+        (ShortOf::TIMED_OUT, 1, false, 0),
+        (ShortOf::UNASKED.with(ShortOf::HOLED), 2, true, 0),
+        (ShortOf::UNASKED.with(ShortOf::TIMED_OUT), 2, true, 0),
+        (ShortOf::UNASKED.with(ShortOf::TIMED_OUT), 1, false, 1),
+        (ShortOf::HOLED.with(ShortOf::TIMED_OUT), 1, false, 0),
+    ];
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let mut wrong = Vec::new();
+    for (short, asked, alone, at_once) in ends {
+        for (went, comes) in [(false, false), (true, false), (true, true)] {
+            let end = if went {
+                short.with(ShortOf::CUT)
+            } else {
+                short
+            };
+            let run = format!("{end:?}, comes {comes}");
+            counting_where_silent((64 * 1024, 0), &options, |script, delivered, losses| {
+                script.time_comes(1_000);
+                script.reply(0, 0, &reply(3, 13));
+                if alone {
+                    script.node_has_room(0x04);
+                }
+                script.calling(0, 0).note_end(GetOutcome::Short(end));
+                script.end_leg(0, 0);
+                let of = script.asked_of(1);
+                let is_asked = of.iter().any(|(_, of)| *of == Some(roomed));
+                let answers = || {
+                    for get in script.gets_out().collect::<Vec<_>>() {
+                        script.reply(get, 0, &reply(3, 13));
+                        script.answer_leg(get, 0);
+                    }
+                };
+                answers();
+                if comes {
+                    script.came.fetch_add(1, Ordering::SeqCst);
+                    tell_room(script, false);
+                    assert_eq!(script.get_count(), 2 + of.len(), "{run}: of the next node");
+                    answers();
+                }
+                let by = 1_000 + get_timeout();
+                script.time_comes(by - 1);
+                tell_room(script, false);
+                let before = losses.load(Ordering::SeqCst);
+                script.time_comes(by);
+                tell_room(script, true);
+                assert!(script.gets_over(), "{run}");
+                assert_eq!(*delivered.lock().unwrap(), [13], "{run}");
+                let said = (of.len(), is_asked, before, losses.load(Ordering::SeqCst));
+                let waited = u64::from(went && !comes);
+                let want = (asked, alone, at_once, waited.max(at_once));
+                if said != want {
+                    wrong.push(format!("{run}: {said:?} for {want:?}"));
+                }
+            });
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A node that came while the get was out may be the one that went, back again: the cut get's
@@ -8170,7 +8244,7 @@ fn a_late_sample_an_answer_lost_is_counted_as_another_brings_it() {
                     } else {
                         (0..cache.len()).for_each(|at| answers(lossy, at));
                     }
-                    script.calling(lossy, 0).note_end(GetOutcome::HoledEarlier);
+                    script.calling(lossy, 0).note_end(GetOutcome::HOLED_EARLIER);
                     script.end_leg(lossy, 0);
                     // What is still out, and what is asked for once more, is given whole.
                     while let Some(get) = script.gets_out().next() {
@@ -8197,14 +8271,16 @@ fn a_late_sample_an_answer_lost_is_counted_as_another_brings_it() {
 /// answer that brought nothing new (`State::asks_barren`).
 #[test]
 fn a_history_is_whole_where_no_place_is_left_that_every_answer_lost() {
-    use GetOutcome::{Answered, Holed, HoledEarlier};
+    use GetOutcome::Answered;
+    const HOLED: GetOutcome = GetOutcome::HOLED;
+    const EARLIER: GetOutcome = GetOutcome::HOLED_EARLIER;
     // Each answer: its samples, those that follow a loss marked, and its end.
     type Answer = (&'static [(u8, bool)], GetOutcome);
-    let hole: Answer = (&[(1, false), (3, true)], HoledEarlier);
+    let hole: Answer = (&[(1, false), (3, true)], EARLIER);
     let cells: [(&str, Vec<Answer>, &[u8], u64); 6] = [
         (
             "what one lost another brought",
-            vec![hole, (&[(1, false), (2, false), (3, false)], Holed)],
+            vec![hole, (&[(1, false), (2, false), (3, false)], HOLED)],
             &[1, 2, 3],
             0,
         ),
@@ -8216,23 +8292,20 @@ fn a_history_is_whole_where_no_place_is_left_that_every_answer_lost() {
         ),
         (
             "nothing was before the first",
-            vec![
-                (&[(1, true), (2, false)], HoledEarlier),
-                (&[(1, false)], Holed),
-            ],
+            vec![(&[(1, true), (2, false)], EARLIER), (&[(1, false)], HOLED)],
             &[1, 2],
             0,
         ),
         ("each lost one place", vec![hole; 4], &[1, 3], 1),
         (
             "each lost its end",
-            vec![(&[(1, false), (2, false)], Holed); 4],
+            vec![(&[(1, false), (2, false)], HOLED); 4],
             &[1, 2],
             1,
         ),
         (
             "a later one closes the place",
-            vec![hole, hole, (&[(1, false), (3, false)], Holed)],
+            vec![hole, hole, (&[(1, false), (3, false)], HOLED)],
             &[1, 3],
             0,
         ),
@@ -8267,7 +8340,7 @@ fn a_history_is_whole_where_no_place_is_left_that_every_answer_lost() {
 fn a_history_nobody_gave_is_counted_once_though_live_samples_went_on() {
     let options = AdvancedSubscriberOptions::new()
         .with_history(HistoryConfig::new().detect_late_publishers());
-    let ends = [GetOutcome::TimedOut, GetOutcome::Cut, GetOutcome::Holed];
+    let ends = [GetOutcome::TIMED_OUT, GetOutcome::CUT, GetOutcome::HOLED];
     let mut wrong = Vec::new();
     let mut cells = Vec::new();
     for end in ends {
@@ -8313,7 +8386,7 @@ fn a_history_nobody_gave_is_counted_once_though_live_samples_went_on() {
             assert_eq!(went, put == 240, "CONTROL: {run}");
             for now in (1_000..=60_000).step_by(500) {
                 for get in script.gets_out().collect::<Vec<_>>() {
-                    if end != GetOutcome::TimedOut {
+                    if end != GetOutcome::TIMED_OUT {
                         script.calling(get, 0).note_end(end);
                         script.end_leg(get, 0);
                     }
@@ -8391,7 +8464,7 @@ fn an_answer_of_a_restarted_publishers_life_before_tells_nothing_of_the_new_one(
         ),
     ];
     let mut wrong = Vec::new();
-    for end in [GetOutcome::TimedOut, GetOutcome::Cut, GetOutcome::Holed] {
+    for end in [GetOutcome::TIMED_OUT, GetOutcome::CUT, GetOutcome::HOLED] {
         for (name, steps, short) in cells {
             let run = format!("{name}, {end:?}");
             counting_in(64 * 1024, &options, |script, delivered, losses| {
@@ -8424,7 +8497,7 @@ fn an_answer_of_a_restarted_publishers_life_before_tells_nothing_of_the_new_one(
                 heard[OLD as usize..].sort_unstable();
                 for now in (1_000..=60_000).step_by(500) {
                     for get in script.gets_out().collect::<Vec<_>>() {
-                        if end != GetOutcome::TimedOut {
+                        if end != GetOutcome::TIMED_OUT {
                             script.calling(get, 0).note_end(end);
                             script.end_leg(get, 0);
                         }
@@ -8549,7 +8622,7 @@ fn a_sample_a_history_lost_is_asked_for_again_where_its_answers_fill_the_room() 
                 let (mut after, mut end) = (false, GetOutcome::Answered);
                 for v in (1..=PUT).filter(|&v| u64::from(v) << 32 >= since) {
                     if lost.contains(&v) {
-                        (after, end) = (true, GetOutcome::HoledEarlier);
+                        (after, end) = (true, GetOutcome::HOLED_EARLIER);
                         continue;
                     }
                     let mut reply = stamped(v);
@@ -8627,7 +8700,7 @@ fn two_histories_at_once_count_one_for_what_neither_brought() {
                         script.reply_after(asked, &stamped(v), after);
                     }
                 }
-                script.calling(asked, 0).note_end(GetOutcome::HoledEarlier);
+                script.calling(asked, 0).note_end(GetOutcome::HOLED_EARLIER);
                 script.end_leg(asked, 0);
                 asked += 1;
             }

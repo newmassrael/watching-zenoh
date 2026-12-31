@@ -162,6 +162,21 @@ impl<P: Storage> PeerTables<P> {
         self.remote.least_unheard(&self.keys, kind, ids)
     }
 
+    /// The least of `ids` a token its node took back by a word that may be late is held under
+    /// ([`crate::declare::remote::RowSaid::in_doubt`]).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn least_in_doubt(&self, ids: core::ops::RangeInclusive<u64>) -> Option<u64> {
+        self.remote.least_in_doubt(&self.keys, ids)
+    }
+
     /// The least of `ids` that is the key of a keyexpr the tables hold.
     #[cfg(all(
         feature = "session-multicast",
@@ -416,6 +431,16 @@ impl<P: Storage> PeerTables<P> {
             queries: &mut self.queries,
         }
     }
+
+    /// Say at which place of its session's table of faces this face lies, before its peer declares
+    /// anything: what a row on a key's list names the face by (`tokens_on`). Nothing in a build whose
+    /// keys keep no list.
+    pub fn set_place(&mut self, at: usize) {
+        #[cfg(feature = "peer-row-pools")]
+        self.remote.set_place(at);
+        #[cfg(not(feature = "peer-row-pools"))]
+        let _ = at;
+    }
 }
 
 #[cfg(feature = "link-sets")]
@@ -426,16 +451,6 @@ impl<P: Storage> PeerTables<P> {
     pub fn set_face_link(&mut self, face: crate::link_restriction::FaceLink) {
         self.subscribers.set_face_link(face);
         self.queries.set_face_link(face);
-    }
-
-    /// Say at which place of its session's table of faces this face lies, before its peer declares
-    /// anything: what a row on a key's list names the face by (`tokens_on`). Nothing in a build whose
-    /// keys keep no list.
-    pub fn set_place(&mut self, at: usize) {
-        #[cfg(feature = "peer-row-pools")]
-        self.remote.set_place(at);
-        #[cfg(not(feature = "peer-row-pools"))]
-        let _ = at;
     }
 }
 

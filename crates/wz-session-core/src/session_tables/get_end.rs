@@ -14,7 +14,7 @@
 use super::GetsOwner;
 use super::{
     EndedGets, GetFate, GetRow, PendingGetHandle, ReplyCallback, RowCallbacks, SessionTables,
-    ENDED_LEFT,
+    ShortOf, ENDED_LEFT,
 };
 use crate::bounded::Storage;
 use crate::reply_sink::{
@@ -27,9 +27,18 @@ use crate::wire_id::RequestId;
 /// Who ends gets: what it marks each it takes with. One value for every take of one end, so each
 /// reads its ender as data and calls nothing through a pointer.
 pub trait EndsGets<F: RowCallbacks> {
-    /// Mark a get as `fate` says, under the hold that retires it and before it leaves, so that no
-    /// call of it made after reads it unmarked: the stop this ender wrote, or how the get ended.
-    fn mark(&mut self, callback: &ReplyCallback<F>, fate: GetFate);
+    /// Mark a get as `fate` says, and `short` of what its answer came short of, under the hold that
+    /// retires it and before it leaves, so that no call of it made after reads it unmarked: the stop this
+    /// ender wrote, or how the get ended.
+    fn mark(&mut self, callback: &ReplyCallback<F>, fate: GetFate, short: ShortOf);
+
+    /// The places of the links with no room for what a get waits to ask them, a bit each: one owes no
+    /// Final of a get that waits for its links' room ([`GetRow::waits_for_room`]). None by default, as
+    /// where no get waits so.
+    #[cfg(feature = "reply-loss-marks")]
+    fn full_links(&self) -> &[u64] {
+        &[]
+    }
 
     /// Whether the session tells a get cut short ([`GetFate::cut_short`]) by an error reply before
     /// its end, its `get-tells-cut-short` policy: read once a take.
@@ -119,7 +128,7 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
             GetFate::TimedOut => timeout_reply(rid),
             GetFate::Unasked => link_full_reply(rid),
             GetFate::Short => reply_lost_reply(rid),
-            GetFate::Holed | GetFate::HoledEarlier => answer_cut_reply(rid),
+            GetFate::Holed => answer_cut_reply(rid),
             GetFate::Unlinked => not_linked_reply(rid),
             _ => link_lost_reply(rid),
         })
@@ -168,7 +177,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(stop) = picked.stops() {
             row.give_fate(stop);
         }
-        let end = row.fate();
+        #[cfg(feature = "reply-loss-marks")]
+        let owed = {
+            use crate::get_legs::LegColumn;
+            let mut owed = *row.owed();
+            if row.waits_for_room() && owed.owes_one_of(ender.full_links()) {
+                row.leave_unasked();
+                owed.take_links(ender.full_links());
+            }
+            owed
+        };
+        let (end, short) = (row.fate(), row.short());
         let expose = row.shows_time();
         let told = end.cut_short() && ender.tells_cut();
         #[cfg(feature = "storage-profile")]
@@ -184,10 +203,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // leaves the table, to be handed through and dropped once the session is let go.
         let callback = match Self::retire_entry(
             entry,
+            #[cfg(feature = "reply-loss-marks")]
+            owed,
             &mut self.abandoned,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held_lend, &self.keys),
-            |callback| ender.mark(callback, end),
+            |callback| ender.mark(callback, end, short),
         )? {
             Removal::Taken(GetRow { callback, .. }) => Some(callback),
             Removal::AfterCalls => None,

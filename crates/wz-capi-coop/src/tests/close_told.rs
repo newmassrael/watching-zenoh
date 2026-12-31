@@ -41,14 +41,6 @@ use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
 use super::sim::{every_schedule, IpEngine, Sim, STAND_IN_AT};
 use super::{CatchAll, ROUTER_ZID};
 use crate::engine::EngineHold;
-#[cfg(all(
-    wz_face_places,
-    wz_close_waits_place,
-    feature = "query",
-    feature = "queryable",
-    debug_assertions
-))]
-use crate::CoopConfig;
 
 /// What each call beside the close is told, against what the peer heard of it.
 #[cfg(all(
@@ -252,9 +244,9 @@ fn closed_under_holds(
     let time = moves.clone();
     let config = sim
         .config()
-        .with(|config| CoopConfig {
+        .asking(|asks| crate::OpenAsks {
             clock_moves: moves,
-            ..config
+            ..asks
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")]);
     let engine = sim.open_ip(config);

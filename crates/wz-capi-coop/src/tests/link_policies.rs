@@ -21,8 +21,6 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{client_config, host_links, HostLinks, LOOPBACK};
-#[cfg(feature = "link-interfaces")]
-use crate::CoopConfig;
 use crate::{LinkCount, OpenError, Session};
 
 /// What a session told its links of each policy, in the order told.
@@ -220,7 +218,7 @@ fn a_session_tells_its_links_to_read_long_handshakes_through_only_under_its_poli
 }
 
 /// A session tells its links, once and before it dials, the bounds the process's runtime lends a
-/// link of the interfaces its stack names (`CoopConfig::process_rows`): the build's for a session
+/// link of the interfaces its stack names (`OpenAsks::process_rows`): the build's for a session
 /// whose process states none, and the lowered ones a process lends. Turned red by an open that
 /// tells its links nothing (the links keep the build's bounds whatever the process lends), or
 /// tells them the build's in place of its rows'.
@@ -239,9 +237,9 @@ fn a_session_tells_its_links_the_interface_bounds_its_process_lends() {
         link_interface_name_bytes: 8,
         ..ProcessRows::BUILD
     };
-    let config = client_config().with(|config| CoopConfig {
+    let config = client_config().asking(|asks| crate::OpenAsks {
         process_rows: lent,
-        ..config
+        ..asks
     });
     assert_eq!(
         told_with(SessionPolicy::defaults(), config).interfaces,

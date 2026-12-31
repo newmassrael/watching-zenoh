@@ -941,7 +941,7 @@ def selftest() -> int:
         expect("what an earlier run left is gone from a directory that is emptied, and one that is not there is made",
                [list(emptied(at).iterdir()) for at in (d, d / "a" / "b")] == [[], []])
     expect("the commit a package is named by is read from what the packager says of the tree",
-           commit_of("a warning\n" + pico_windows_package.Source(here, True, 1, before).word() + "\n") == here)
+           commit_of("a warning\n" + pico_windows_package.Source(here, True, 1, *[before] * 3).word() + "\n") == here)
     try:
         commit_of("REFUSED: no commit\n")
         expect("a tree the packager names no commit of is refused", False)

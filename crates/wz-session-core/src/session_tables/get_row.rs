@@ -136,8 +136,67 @@ pub enum GetFate {
     /// says what it was: a reply to the get it may have been. Its callback is owed that word after what
     /// it held, where nothing cut it before.
     Holed = 10,
-    /// As [`Self::Holed`], and a reply was handed after the last such message: nothing was lost past it.
-    HoledEarlier = 11,
+}
+
+/// What the answer of a get that no caller of its stopped came short of, each thing there is, whichever
+/// came first ([`GetRow::short`]): what one node left out hides nothing of what another did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShortOf(u8);
+
+impl ShortOf {
+    /// Of nothing: each node it was asked of, or was to be, sent its Final and every reply.
+    pub const NONE: Self = Self(0);
+    /// Of a node whose link ended.
+    pub const CUT: Self = Self(0x08);
+    /// Of a node that was not asked, its link still up as the get ended: the link refused the request, or
+    /// had no room for it, which it has since but where the get's time passed first.
+    pub const UNASKED: Self = Self(0x10);
+    /// Of a reply that was lost, or of a message that may have been one.
+    pub const HOLED: Self = Self(0x20);
+    /// Of the Finals that were owed as its deadline passed.
+    pub const TIMED_OUT: Self = Self(0x40);
+    /// [`Self::HOLED`] and nothing else, a reply having been handed after what was lost last.
+    pub const HOLED_EARLIER: Self = Self(Self::HOLED.0 | 0x80);
+
+    /// What a get that ended with `fate` came short of by that alone.
+    const fn of(fate: GetFate) -> Self {
+        match fate {
+            GetFate::TimedOut => Self::TIMED_OUT,
+            GetFate::Lost => Self::CUT,
+            GetFate::Unasked => Self::UNASKED,
+            GetFate::Short | GetFate::Holed => Self::HOLED,
+            _ => Self::NONE,
+        }
+    }
+
+    /// Whether `some` is among it.
+    pub const fn has(self, some: Self) -> bool {
+        self.0 & some.0 == some.0
+    }
+
+    /// This and `other`. Beside anything else nothing says that nothing was lost past the last reply.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        if self.0 == other.0 {
+            self
+        } else {
+            Self((self.0 | other.0) & !(Self::HOLED_EARLIER.0 ^ Self::HOLED.0))
+        }
+    }
+
+    /// The byte it is kept as: none of its three low bits is set.
+    pub const fn byte(self) -> u8 {
+        self.0
+    }
+
+    /// What [`Self::byte`] made `byte` of; `None` for one it makes of nothing.
+    pub const fn of_byte(byte: u8) -> Option<Self> {
+        if byte & 0x07 == 0 {
+            Some(Self(byte))
+        } else {
+            None
+        }
+    }
 }
 
 /// Beside the fate it will end with, the byte of a standing get some peer of which will send no
@@ -145,11 +204,6 @@ pub enum GetFate {
 /// ([`GetFate::Short`]), or may have ([`GetFate::Holed`]): read as standing, so the get goes on for the others, and as that fate once
 /// none is left.
 const CUT: u8 = 0x10;
-
-/// Beside what the byte of a get says of its end, that a face it was to be asked of was not asked, or a
-/// reply of one was lost or may have been, whatever cut it first ([`GetRow::lacks_some`]).
-#[cfg(feature = "storage-profile")]
-const LACKS: u8 = 0x20;
 
 /// In [`RepliesSaid`]: a message of a node that owes the get a Final was lost, a reply it may have been,
 /// and no reply was let through since.
@@ -161,16 +215,22 @@ const LOST_SINCE: u8 = 0x02;
 #[cfg(feature = "reply-loss-marks")]
 const HANDS_AFTER: u8 = 0x04;
 
+/// In [`RepliesSaid`], beside the bytes of what the get is short of ([`ShortOf::CUT`],
+/// [`ShortOf::UNASKED`], [`ShortOf::HOLED`]): the get goes on for the room of links that had none for its
+/// request, whose legs it owes as if they were asked ([`GetRow::waits_for_room`]).
+#[cfg(feature = "reply-loss-marks")]
+const WAITS_ROOM: u8 = 0x40;
+
 /// In [`RepliesSaid`]: the issue of a snapshot left those of the session's own tokens that are ahead of
 /// it to the thread that ends the call of it that ran ([`GetRow::own_tokens_left`]).
 #[cfg(feature = "liveliness-get")]
-const OWN_LEFT: u8 = 0x08;
+const OWN_LEFT: u8 = 0x80;
 
 /// What a get's row says of its replies: whether they are handed with their timestamps
 /// (`entity-timestamp-opt-in`), read once as the get is asked, whether some are left to be handed
-/// ([`OWN_LEFT`]), and in a build a reader of it is in what a
-/// loss says of them ([`LOST_SINCE`], [`HANDS_AFTER`]), written with the session held and read by the call
-/// that runs.
+/// ([`OWN_LEFT`]), and in a build a reader of it is in what a loss says of them ([`LOST_SINCE`],
+/// [`HANDS_AFTER`]) and what the get is short of so far ([`ShortOf`], [`WAITS_ROOM`]), written with the
+/// session held and read by the call that runs.
 pub(super) struct RepliesSaid(AtomicU8);
 
 impl RepliesSaid {
@@ -197,6 +257,19 @@ impl RepliesSaid {
         let mark_now = if on { mark } else { 0 };
         self.0.store(said & !mark | mark_now, Ordering::Relaxed);
         said & mark != 0
+    }
+
+    /// What the get is short of so far, but for the links whose room it waits for.
+    #[cfg(feature = "reply-loss-marks")]
+    fn short(&self) -> ShortOf {
+        let said = self.0.load(Ordering::Relaxed);
+        let facts = ShortOf::CUT.0 | ShortOf::UNASKED.0 | ShortOf::HOLED.0;
+        let short = ShortOf(said & facts);
+        if short == ShortOf::HOLED && said & LOST_SINCE == 0 {
+            ShortOf::HOLED_EARLIER
+        } else {
+            short
+        }
     }
 }
 
@@ -225,7 +298,6 @@ impl GetFate {
             8 => Self::Short,
             9 => Self::Unlinked,
             10 => Self::Holed,
-            11 => Self::HoledEarlier,
             _ => Self::Standing,
         }
     }
@@ -243,7 +315,6 @@ impl GetFate {
                 | Self::Short
                 | Self::Unlinked
                 | Self::Holed
-                | Self::HoledEarlier
         )
     }
 
@@ -259,7 +330,6 @@ impl GetFate {
                 | Self::Short
                 | Self::Unlinked
                 | Self::Holed
-                | Self::HoledEarlier
         )
     }
 
@@ -277,7 +347,6 @@ impl GetFate {
             | Self::Short
             | Self::Unlinked
             | Self::Holed
-            | Self::HoledEarlier
             | Self::Closed => {
                 matches!(self, Self::Standing)
             }
@@ -594,8 +663,8 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     }
 
     /// A peer of the standing get will send it no Final, or a reply of one was lost, for `why`, with
-    /// the session held: what the get reads of its end once its last leg is gone ([`Self::over`]),
-    /// the first such word. That a link was still to be opened gives way to any other, as an answer
+    /// the session held: what the get reads of its end once its last leg is gone, the first such word
+    /// alone ([`Self::over`]), and all of them beside it where the build keeps them ([`Self::short`]). That a link was still to be opened gives way to any other, as an answer
     /// takes it back ([`Self::answered`]) and must take back nothing else.
     pub(super) fn cut(&self, why: GetFate) {
         let fate = &self.fate.0;
@@ -603,11 +672,54 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         if MAY_TELL_CUT && (byte == GetFate::Standing as u8 || byte == UNLINKED) {
             fate.store(CUT | why as u8, Ordering::Relaxed);
         }
-        // The next reply let through comes after it, whatever cut the get first.
         #[cfg(feature = "reply-loss-marks")]
-        if matches!(why, GetFate::Holed | GetFate::Short) {
-            self.replies.set(LOST_SINCE, true);
+        if MAY_TELL_CUT && GetFate::of(byte) == GetFate::Standing {
+            let short = ShortOf::of(why);
+            // The next reply let through comes after it, whatever cut the get first.
+            let lost = if short.has(ShortOf::HOLED) {
+                LOST_SINCE
+            } else {
+                0
+            };
+            self.replies.set(short.0 | lost, true);
         }
+    }
+
+    /// What the answer of the get is short of, all it was cut for among it, whichever cut it first, where
+    /// the build keeps that; nothing for a get its caller or its session stopped. That its links were
+    /// still to be opened takes nothing from what the others answered.
+    pub fn short(&self) -> ShortOf {
+        let fate = self.fate();
+        #[cfg(feature = "reply-loss-marks")]
+        if fate.hands() {
+            let short = self.replies.short();
+            return if fate == GetFate::TimedOut {
+                short.with(ShortOf::TIMED_OUT)
+            } else {
+                short
+            };
+        }
+        ShortOf::of(fate)
+    }
+
+    /// Whether the get goes on for the room of links that had none for its request: the legs it owes them
+    /// are of no Final to come.
+    #[cfg(feature = "reply-loss-marks")]
+    pub fn waits_for_room(&self) -> bool {
+        self.replies.has(WAITS_ROOM)
+    }
+
+    /// The get, over or about to be taken, was asked nothing of a link it waited for the room of, with the
+    /// session held: its answer is short of that node, whatever ended it.
+    #[cfg(feature = "reply-loss-marks")]
+    pub(super) fn leave_unasked(&self) {
+        self.replies.set(ShortOf::UNASKED.0, true);
+    }
+
+    /// Say whether the get does ([`Self::waits_for_room`]), with the session held.
+    #[cfg(feature = "reply-loss-marks")]
+    pub(super) fn wait_for_room(&self, waits: bool) {
+        self.replies.set(WAITS_ROOM, waits);
     }
 
     /// An answer of the standing get came, a sample or an error, with the session held: its end says
@@ -620,21 +732,13 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         }
     }
 
-    /// A face the standing get was to be asked of was not asked, or a reply of one was lost or may have
-    /// been, said after [`Self::cut`], which keeps the first word alone.
-    #[cfg(feature = "storage-profile")]
-    pub(super) fn lack(&self) {
-        let byte = self.fate.0.load(Ordering::Relaxed);
-        if GetFate::of(byte) == GetFate::Standing {
-            self.fate.0.store(byte | LACKS, Ordering::Relaxed);
-        }
-    }
-
-    /// Whether a face the standing get was to be asked of was not asked, or a reply of one was lost or
-    /// may have been: what a face that owes it no Final sent may not be all it had to say.
-    #[cfg(feature = "storage-profile")]
+    /// Whether a face the get was to be asked of was not asked, or a reply of one was lost or may have
+    /// been: what a face that owes it no Final sent may not be all it had to say. A link that ended takes
+    /// nothing from another face's.
+    #[cfg(feature = "reply-loss-marks")]
     pub(super) fn lacks_some(&self) -> bool {
-        self.fate.0.load(Ordering::Relaxed) & LACKS != 0
+        let lacks = ShortOf::UNASKED.0 | ShortOf::HOLED.0 | WAITS_ROOM;
+        self.replies.has(lacks)
     }
 
     /// A reply is let through, with the session held: whether a message that may have been one
@@ -667,15 +771,9 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.replies.has(HANDS_AFTER)
     }
 
-    /// The fate a standing get with no leg left ends with, what cut it on the way read off its byte. A get
-    /// that lost a reply ends as what came after its last loss says, where the build keeps that.
+    /// The fate a standing get with no leg left ends with, what cut it first on the way read off its byte.
     pub(super) fn over(&self) -> GetFate {
-        let over = self.fate.over();
-        #[cfg(feature = "reply-loss-marks")]
-        if over == GetFate::Holed && !self.replies.has(LOST_SINCE) {
-            return GetFate::HoledEarlier;
-        }
-        over
+        self.fate.over()
     }
 
     /// Whether a reply is handed with its timestamp.
@@ -992,23 +1090,74 @@ mod tests {
         assert_eq!(due.fate(), GetFate::TimedOut);
     }
 
-    /// A get that lacks a part of an answer says so whatever cut it first, and stands as it did; its end
-    /// is what it was cut for, and one that is over takes no such word. Turned red by a word a lost link
-    /// hides, or by one that makes an ended get stand again.
-    #[cfg(feature = "storage-profile")]
+    /// A get is short of each thing it was cut for, in whichever order, and of its time beside, and stands
+    /// as it did meanwhile; one a link was lost of alone lacks no part of another's answer. One its caller
+    /// stopped is short of nothing, and one that is over is cut no more. Turned red by a word that hides
+    /// another (`GetRow::cut`), or by one an ended get takes.
+    #[cfg(feature = "reply-loss-marks")]
     #[test]
-    fn a_get_that_lacks_some_says_so_beside_what_cut_it() {
-        for first in [None, Some(GetFate::Lost), Some(GetFate::Unlinked)] {
-            let get = row(None);
-            let _ = first.map(|why| get.cut(why));
-            assert!(!get.lacks_some());
-            let over = get.over();
-            get.lack();
-            assert!(get.lacks_some());
-            assert_eq!((get.fate(), get.over()), (GetFate::Standing, over));
-            assert!(get.give_fate(GetFate::TimedOut));
-            get.lack();
-            assert_eq!(get.fate(), GetFate::TimedOut);
+    fn a_get_is_short_of_each_thing_that_cut_it() {
+        if !MAY_TELL_CUT {
+            return;
+        }
+        let words = [
+            (GetFate::Lost, ShortOf::CUT),
+            (GetFate::Unasked, ShortOf::UNASKED),
+            (GetFate::Short, ShortOf::HOLED),
+            (GetFate::Holed, ShortOf::HOLED),
+            (GetFate::Unlinked, ShortOf::NONE),
+        ];
+        for (first, of_first) in words {
+            for (then, of_then) in words {
+                let get = row(None);
+                get.cut(first);
+                assert_eq!(
+                    get.lacks_some(),
+                    !matches!(first, GetFate::Lost | GetFate::Unlinked)
+                );
+                get.cut(then);
+                assert_eq!(get.fate(), GetFate::Standing);
+                let both = of_first.with(of_then);
+                assert!(both.has(of_first) && both.has(of_then));
+                for (end, of_end) in [
+                    (get.over(), ShortOf::NONE),
+                    (GetFate::TimedOut, ShortOf::TIMED_OUT),
+                ] {
+                    let ended = row(None);
+                    ended.cut(first);
+                    ended.cut(then);
+                    assert!(ended.give_fate(end));
+                    assert_eq!(ended.short(), both.with(of_end), "{first:?}, {then:?}");
+                    ended.cut(GetFate::Lost);
+                    assert_eq!(ended.short(), both.with(of_end), "it is over");
+                    assert!(ended.give_fate(GetFate::Cancelled));
+                    assert_eq!(ended.short(), ShortOf::NONE, "its caller stopped it");
+                }
+            }
+        }
+    }
+
+    /// The byte a set is kept as names it again, and one of a low bit names none. That nothing was lost
+    /// past the last reply is said of a hole alone. Turned red by a union that keeps that beside another
+    /// thing (`ShortOf::with`), or by a byte another end is kept as (`ShortOf::of_byte`).
+    #[test]
+    fn what_an_answer_is_short_of_is_kept_as_a_byte_of_its_own() {
+        let earlier = ShortOf::HOLED_EARLIER;
+        assert!(earlier.has(ShortOf::HOLED));
+        assert_eq!(earlier.with(earlier), earlier);
+        for one in [
+            ShortOf::CUT,
+            ShortOf::UNASKED,
+            ShortOf::HOLED,
+            ShortOf::TIMED_OUT,
+        ] {
+            assert_eq!(ShortOf::of_byte(one.byte()), Some(one));
+            let both = one.with(earlier);
+            assert_eq!(both, earlier.with(one));
+            assert_eq!(both, one.with(ShortOf::HOLED), "{one:?}");
+        }
+        for low in 1..8 {
+            assert_eq!(ShortOf::of_byte(ShortOf::CUT.byte() | low), None);
         }
     }
 
@@ -1027,18 +1176,25 @@ mod tests {
             assert!(!get.passes_loss(), "CONTROL: nothing was lost");
             let _ = first.map(|why| get.cut(why));
             get.cut(GetFate::Holed);
-            let over = |past| first.unwrap_or(past);
-            assert_eq!(get.over(), over(GetFate::Holed));
+            let over = first.unwrap_or(GetFate::Holed);
+            // Beside another thing the end says of a loss that there was one.
+            let short = |past: ShortOf| first.map_or(past, |_| past.with(ShortOf::CUT));
+            assert_eq!(get.over(), over);
             assert_eq!(get.fate(), GetFate::Standing);
             assert!(get.passes_loss());
             get.hands_after_loss(true);
             assert!(get.after_loss());
             assert!(!get.passes_loss(), "told once");
-            assert_eq!(get.over(), over(GetFate::HoledEarlier));
+            let told = row(None);
+            let _ = first.map(|why| told.cut(why));
+            told.cut(GetFate::Holed);
+            assert!(told.passes_loss() && told.give_fate(told.over()));
+            assert_eq!(told.short(), short(ShortOf::HOLED_EARLIER));
             get.cut(GetFate::Holed);
-            assert_eq!(get.over(), over(GetFate::Holed), "lost again");
             let end = get.over();
+            assert_eq!(end, over, "lost again");
             assert!(get.give_fate(end));
+            assert_eq!(get.short(), short(ShortOf::HOLED));
             assert_eq!(get.fate(), end);
             assert!(get.after_loss(), "the call that runs reads it still");
             get.hands_after_loss(false);

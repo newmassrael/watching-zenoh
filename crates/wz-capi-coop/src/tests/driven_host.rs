@@ -155,8 +155,11 @@ fn listener_config() -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa7),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa7),
+            ..asks
         })
         .listen(vec!["tcp/127.0.0.1:0".to_owned()])
 }
@@ -174,9 +177,9 @@ fn bound(engine: EngineHold<Engine>) -> (EngineHold<Engine>, String) {
 fn client(endpoint: &str, id: u8) -> EngineHold<Engine> {
     let engine = open_with(
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(id),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint.to_owned()]),
     );

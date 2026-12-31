@@ -45,9 +45,12 @@ fn peer_holding(
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             node_at_south: becomes.then(super::router_role::node_ask),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("tcp/{at}:0")]);
     let mut policy = crate::engine::resolve_policy(&config);

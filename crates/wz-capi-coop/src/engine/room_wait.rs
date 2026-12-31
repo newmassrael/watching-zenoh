@@ -161,6 +161,10 @@ wz_session_core::thin_fn_mut! {
 #[cfg(all(wz_send_waits, not(any(wz_behind_waiters, wz_one_link))))]
 type Owing = wz_runtime_coop::faces::OwingWaits;
 
+/// As above where other threads send, whose sends the bell beside these wakes.
+#[cfg(all(wz_behind_waiters, any(wz_reads_on, wz_runtime_link_owes)))]
+type Owing = NamedWaits;
+
 /// How long a send waits for its links' room with nothing held (`Session::until_room`): its
 /// message's own deadline (`PushDeadline`). A message that may not be dropped waits its
 /// `wait_before_close`, within the lease (`wait_within_lease_us`), and under
@@ -1317,7 +1321,9 @@ impl GroupsSent {
 #[cfg(all(feature = "group", feature = "query", wz_send_waits, not(wz_one_link)))]
 #[derive(Clone, Copy)]
 pub(super) struct AskWait {
-    /// Whether the get may be dropped for want of room.
+    /// Whether the get may be dropped for want of room, which a build that reads what the peers take
+    /// asks of it.
+    #[cfg(wz_peer_progress)]
     pub(super) droppable: bool,
     /// The wait of its class, and the window of it with no progress, `u64::MAX` where none is stated.
     pub(super) whole_us: u64,
@@ -1670,14 +1676,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(not(wz_behind_waiters))]
             {
-                // The wait names no joined group's socket, so a thread that reads the links on looks at
-                // it as often as at the room.
-                #[cfg(all(wz_reads_on, feature = "group"))]
+                #[cfg(all(wz_reads_on, wz_waits_beside))]
+                let mut held = HeldLinks::none(self);
+                #[cfg(wz_reads_on)]
                 let left_us = match wait.reads_on() {
-                    Some(_) if self.joins_groups => {
-                        left_us.min(wz_runtime_coop::session_drive::LOOK_US)
+                    Some(at) => {
+                        // Where no link owes, nothing names the room it waits for.
+                        let looks = owing.is_empty();
+                        let left_us = self.read_on_by(
+                            at,
+                            &mut owing,
+                            #[cfg(wz_waits_beside)]
+                            &mut held,
+                            left_us,
+                        );
+                        if looks {
+                            left_us.min(wz_runtime_coop::session_drive::LOOK_US)
+                        } else {
+                            left_us
+                        }
                     }
-                    _ => left_us,
+                    None => left_us,
                 };
                 #[cfg(wz_holds_chains)]
                 let waits_end = !untold.is_empty() && {
@@ -1688,10 +1707,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let waits_end = false;
                 if !behind && !waits_end && left_us > 0 {
                     self.look_for_room(&no_room, owing, left_us);
-                }
-                #[cfg(wz_reads_on)]
-                if let Some(at) = wait.reads_on() {
-                    self.read_on(at, &mut |_| {});
                 }
             }
             let Some(left_us) = self.spend_at_links(
@@ -2338,11 +2353,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session.
     #[cfg(all(wz_behind_waiters, not(wz_one_lock)))]
     fn drop_left_us(&self, wait: &DropWait) -> u64 {
+        self.wait_clock_us()
+            .map_or(0, |now_us| wait.left_us(self.wait_before_drop_us, now_us))
+    }
+
+    /// The session's clock as a wait made with nothing of the session held reads it: `None` on a closed
+    /// session whose clock lies under its lock.
+    #[cfg(all(wz_behind_waiters, any(not(wz_one_lock), wz_waits_beside)))]
+    pub(super) fn wait_clock_us(&self) -> Option<u64> {
         #[cfg(any(feature = "listen", feature = "group"))]
-        let now_us = Some(self.due.now_us());
+        {
+            Some(self.due.now_us())
+        }
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let now_us = self.live().map(|core| core.0.now_us());
-        now_us.map_or(0, |now_us| wait.left_us(self.wait_before_drop_us, now_us))
+        {
+            self.live().map(|core| core.0.now_us())
+        }
     }
 
     /// How long a message that may be dropped, whose one wait is `wait`, waits for its turn on the
@@ -2353,11 +2379,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(all(wz_place_turns, not(wz_put_marks)), wz_lock_turns)
     ))]
     pub(super) fn turn_left_us(&self, at: Option<usize>, wait: &DropWait) -> u64 {
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let now_us = Some(self.due.now_us());
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let now_us = self.live().map(|core| core.0.now_us());
-        let left_us = now_us.map_or(0, |now_us| wait.turn_us(self.wait_before_drop_us, now_us));
+        let left_us = self
+            .wait_clock_us()
+            .map_or(0, |now_us| wait.turn_us(self.wait_before_drop_us, now_us));
         self.at_most_stated(at, left_us)
     }
 
@@ -2369,7 +2393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_drop_marks)]
         let bytes = behind.wait.map_or(0, |wait| wait.bytes);
         behind.drops(
-            &self.rooms,
+            (&self.rooms, self),
             self.held_drop,
             at,
             |wait| {
@@ -2624,7 +2648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send's first pass in its faces' lines, nor where a link has room now.
     ///
     /// What no wait names bounds the sleep at a look: a link that owes nothing and lacks a slot another
-    /// send holds, one told its declarations still (`untold`), a group's, a send in no line, and more
+    /// send holds, one told its declarations still (`untold`), a group's room, a send in no line, and more
     /// links than one sleep names (`NAMED_WAITS`).
     #[cfg(wz_behind_waiters)]
     #[inline(never)]
@@ -2645,12 +2669,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sends_owed = wait.is_past_store() && self.sends_owed_in_wait(no_room);
         #[cfg(not(wz_replies_in_line))]
         let sends_owed = false;
+        // Each link whose socket the sleep names is held from the look that named it to the sleep's
+        // end, and let go of after the session's lock.
+        #[cfg(any(wz_reads_on, wz_runtime_link_owes))]
+        let mut held = HeldLinks::none(self);
         #[cfg(wz_reads_on)]
-        if let Some(at) = wait.reads_on() {
-            self.read_on(at, &mut |input| {
-                unnamed |= !input.is_some_and(|input| names(&mut on, LinkWait::input(input)));
-            });
-        }
+        let left_us = match wait.reads_on() {
+            Some(at) => self.read_on_by(at, &mut on, &mut held, left_us),
+            None => left_us,
+        };
         #[cfg(not(any(wz_replies_in_line, wz_reads_on)))]
         let _ = wait;
         let (left_us, writes_owed) = self.unread_debts(no_room, left_us);
@@ -2659,7 +2686,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_runtime_link_owes)]
         {
-            use wz_runtime_coop::faces::{FaceWire, LinkWire, RoomOwed};
+            use wz_runtime_coop::faces::RoomOwed;
             let Some(core) = self.live() else {
                 return;
             };
@@ -2675,14 +2702,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if passed.contains(at) && !(sends_owed || writes_owed) {
                     continue;
                 }
-                let link = core.0.faces.face(at).and_then(|face| face.link.wire());
-                let named = match link.map(|link| link.room_owed()) {
-                    Some(RoomOwed::Written) => return,
-                    Some(RoomOwed::On(room @ WaitOn::Socket(_))) => {
-                        self.rooms.waits().waits_for_room(room)
-                            && names(&mut on, LinkWait::room(room))
-                    }
-                    Some(RoomOwed::On(_) | RoomOwed::Unnamed) | None => false,
+                let named = match self.room_named(&core.0, at, &mut held) {
+                    RoomOwed::Written => return,
+                    RoomOwed::On(room @ WaitOn::Socket(_)) => names(&mut on, LinkWait::room(room)),
+                    RoomOwed::On(_) | RoomOwed::Unnamed => false,
                 };
                 unnamed |= !named;
             }
@@ -2696,12 +2719,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             {
                 unnamed |= self.waits_on_a_group(&core.0.faces, no_room);
-            }
-            // A thread that reads the links on reads the groups as often as it looks at the room, as no
-            // wait names a group's socket.
-            #[cfg(all(wz_reads_on, feature = "group"))]
-            {
-                unnamed |= self.joins_groups && wait.reads_on().is_some();
             }
         }
         #[cfg(not(wz_runtime_link_owes))]
@@ -2722,6 +2739,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_runtime_coop::session_drive::wait_ms(bound_us),
         );
         waiting.sleep(&mut on, bound_us);
+    }
+
+    /// Read the links on for a wait on the link at place `at` (`Self::read_on`), what finds their next
+    /// input named by `on`, each link of the session's under a hold in `held`: how long the wait
+    /// sleeps at most, of the `left_us` it may, for what none finds.
+    #[cfg(wz_reads_on)]
+    #[cold]
+    #[inline(never)]
+    fn read_on_by(
+        &self,
+        at: usize,
+        on: &mut Owing,
+        #[cfg(wz_waits_beside)] held: &mut HeldLinks<'_, Self>,
+        left_us: u64,
+    ) -> u64 {
+        use super::direct::NextRead;
+        use wz_runtime_coop::session_drive::{LinkWait, LOOK_US};
+        let mut within_us = left_us;
+        self.read_on(at, &mut |row, next| {
+            #[cfg(wz_waits_beside)]
+            let mut open = |on| row.is_none_or(|row| !is_given_again(on) || held.hold(row));
+            #[cfg(not(wz_waits_beside))]
+            let (open, _) = (|_| true, row);
+            within_us = within_us.min(match next {
+                NextRead::Input(input) if open(input) && names(on, LinkWait::input(input)) => {
+                    u64::MAX
+                }
+                NextRead::Input(_) => LOOK_US,
+                NextRead::Within(us) => us,
+            });
+        });
+        within_us
     }
 
     /// One look of a send that waits for a slot on the face at place `at`, no link owing
@@ -3289,15 +3338,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// Have `on` name `wait`, with what it names of the same link already, one place of it left for the
-/// bell: whether it does.
-#[cfg(all(wz_behind_waiters, any(wz_reads_on, wz_runtime_link_owes)))]
-fn names(on: &mut NamedWaits, wait: wz_runtime_coop::session_drive::LinkWait) -> bool {
+/// bell where there is one: whether it does.
+#[cfg(any(wz_reads_on, all(wz_behind_waiters, wz_runtime_link_owes)))]
+fn names(on: &mut Owing, wait: wz_runtime_coop::session_drive::LinkWait) -> bool {
     if let Some(named) = on.iter_mut().find(|named| named.on == wait.on) {
         named.input |= wait.input;
         named.room |= wait.room;
         return true;
     }
-    on.len().saturating_add(1) < NAMED_WAITS && on.push(wait).is_ok()
+    #[cfg(wz_behind_waiters)]
+    if on.len().saturating_add(1) >= NAMED_WAITS {
+        return false;
+    }
+    on.push(wait).is_ok()
 }
 
 #[cfg(all(test, wz_send_waits, wz_send_legs, not(wz_one_link)))]

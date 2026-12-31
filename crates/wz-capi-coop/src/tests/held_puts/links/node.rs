@@ -9,6 +9,7 @@ use super::*;
 use crate::tests::client_config;
 use crate::tests::router_role::node_ask;
 use crate::tests::sim::HandedSession;
+use crate::CoopConfig;
 
 /// Where the session listens.
 fn hub_at() -> SocketAddr {
@@ -32,9 +33,12 @@ impl Hub {
             .with(|config| {
                 state(CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa3),
                     ..config
                 })
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa3),
+                ..asks
             })
             .listen(vec![format!("tcp/{}", hub_at())]);
         let engine = sim.open_ip_on(host(2), config);

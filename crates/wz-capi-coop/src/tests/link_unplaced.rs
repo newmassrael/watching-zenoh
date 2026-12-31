@@ -228,12 +228,15 @@ fn a_dial_a_full_listener_refuses_is_told_at_each_try_by_how_it_ended() {
             sim.spend_idle_waits();
             let config = client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc2),
                     persistence: OpenPersistence {
                         connect: OpenRetry::For { ms: 1_000 },
                         ..config.persistence
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc2),
+                    ..asks
                 })
                 .dial(vec![endpoint]);
             let policy = crate::engine::resolve_policy(&config);
@@ -631,7 +634,8 @@ fn an_attached_endpoint_whose_handshake_ends_is_told_as_named() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_full, _held, endpoint) = full_listener(&sim, LinkRefusal::Fin);
-        let (node, _) = world_listening_on(&sim, host(4), |config| config.zid = config_zid(0xa3));
+        let (node, _) =
+            world_listening_on(&sim, host(4), |config| config.asks.zid = config_zid(0xa3));
         node.attach_face(&endpoint).expect("the dial is begun");
         let mut told = Vec::new();
         sim.turns_until("the attached link's end to be told", || {

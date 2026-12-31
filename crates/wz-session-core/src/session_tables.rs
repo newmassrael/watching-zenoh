@@ -4956,6 +4956,7 @@ pub enum LegEnded {
 
 /// What the standing gets of one owner have of what a face was asked by them
 /// ([`SessionTables::heard_of_face`]).
+#[cfg(feature = "reply-loss-marks")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaceHeard {
     /// All of it, and each reply was handed.
@@ -9408,7 +9409,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         return match kept {
                             Ok(()) => ReplyAdmitted::Held,
                             Err(_) => {
-                                Self::cut_get(row, GetFate::Short);
+                                row.cut(GetFate::Short);
                                 ReplyAdmitted::Lost
                             }
                         };
@@ -9477,7 +9478,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) {
         let get = self.get_answered(handle, answers, at, member);
         if let Some(row) = get.and_then(|get| self.kept_pending_get(get)) {
-            Self::cut_get(row, GetFate::Short);
+            row.cut(GetFate::Short);
         }
     }
 
@@ -9535,7 +9536,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut cursor = 0;
         while let Some((_, row)) = self.next_kept_pending_get(&mut cursor) {
             if row.owes_from(at, sender) && row.answered_by(member) {
-                Self::cut_get(row, GetFate::Holed);
+                row.cut(GetFate::Holed);
             }
         }
     }
@@ -9589,8 +9590,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "storage-profile")]
         let held = self.held_lend();
         let entry = Self::get_entry(&mut self.pending_gets, lend, handle)?;
+        #[cfg(feature = "reply-loss-marks")]
+        let owed = *entry.get()?.owed();
         Self::retire_entry(
             entry,
+            #[cfg(feature = "reply-loss-marks")]
+            owed,
             &mut self.abandoned,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held, &self.keys),
@@ -9612,11 +9617,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Retire the get of `entry`, `mark` run on its callback first, and let go of what its row
     /// still holds back in `held` ([`Self::cancel_get`]). The narrow id it was asked under is counted
-    /// in `abandoned` for each link that owes it a Final still: until here the row held it.
+    /// in `abandoned` for each link that owes it a Final still (`owed`, where a get may wait for the
+    /// room of a link it was not asked of): until here the row held it.
     // Compiled into the take that found the row (`Self::take_get`), which looks it up once.
     #[inline]
     fn retire_entry(
         mut entry: Entry<'_, kind::PendingGet, PendingGet<F, P>>,
+        #[cfg(feature = "reply-loss-marks")] owed: F::GetLegs,
         abandoned: &mut abandoned::Abandoned,
         #[cfg(feature = "storage-profile")] mut held: crate::reply_hold::HeldView<'_, P>,
         mark: impl FnOnce(&ReplyCallback<F>),
@@ -9624,7 +9631,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let row = entry.get()?;
         mark(&row.callback);
         if row.narrow() != 0 {
-            abandoned.count(Self::LINK_PLACES, row.narrow(), &row.owed);
+            #[cfg(not(feature = "reply-loss-marks"))]
+            let owed = row.owed;
+            abandoned.count(Self::LINK_PLACES, row.narrow(), &owed);
         }
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
@@ -9720,7 +9729,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         if let Some(why) = cut {
-            Self::cut_get(row, why);
+            row.cut(why);
         }
         if !row.owed.is_empty() {
             return Some(LegEnded::Owed);
@@ -9758,15 +9767,71 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .is_some()
     }
 
-    /// The next pending get at or after `cursor` whose column holds place `at`, the cursor moved past
-    /// it.
-    pub fn next_owing_get(&self, at: usize, cursor: &mut usize) -> Option<PendingGetHandle> {
-        use crate::get_legs::LegColumn;
-        loop {
-            let (handle, row) = self.next_kept_pending_get(cursor)?;
-            if row.owed.owes(at) {
-                return Some(handle);
+    /// The standing get `handle` names goes on for the links whose bit `left` sets, which had no room for
+    /// its request, beside those whose bit `full` sets, which had none for another get before: it owes
+    /// their legs as if they were asked, so the loss of one is told to the gets that wait for it and to no
+    /// other ([`Self::lose_face_legs`]), until one of them has room ([`Self::links_have_room`]).
+    ///
+    /// Of a get that waits so, the leg of a link with no room is one it was not asked, whichever get found
+    /// the link so. Where it was asked before that the leg is taken for one all the same, and the link is
+    /// asked again; its Final to come is counted from here ([`abandoned`]), as nothing tells it from
+    /// the others at the get's end, and what it is counted under is kept back till the link ends.
+    #[cfg(feature = "reply-loss-marks")]
+    #[cold]
+    #[inline(never)]
+    pub fn wait_for_room(&mut self, handle: PendingGetHandle, left: &[u64], full: &[u64]) {
+        use crate::get_legs::{first_bit_from, LegColumn};
+        let Some(row) = self.kept_pending_get(handle) else {
+            return;
+        };
+        row.wait_for_room(true);
+        if !self.requests.is_narrow() {
+            return;
+        }
+        let mut cursor = 0;
+        while let Some((get, row)) = self.next_kept_pending_get(&mut cursor) {
+            if !row.waits_for_room() || row.narrow() == 0 {
+                continue;
             }
+            // Of this get the links found full before, and of each other the ones found so now.
+            let (of, but) = if get == handle {
+                (full, left)
+            } else {
+                (left, full)
+            };
+            let (id, mut asked) = (row.narrow(), row.owed);
+            asked.take_links(but);
+            let mut from = 0;
+            while let Some(at) = first_bit_from(of, from) {
+                from = at.saturating_add(1);
+                if asked.owes(at) {
+                    self.abandoned.owes(Self::LINK_PLACES, id, at);
+                }
+            }
+        }
+    }
+
+    /// One of the links whose bit `full` sets has room for what a get waited to ask it, so each get that
+    /// waits for one of them ([`Self::wait_for_room`]) goes on without them all, a node not asked
+    /// ([`GetFate::Unasked`]): its owner asks them again. One that ended meanwhile, not handed out yet,
+    /// owes them nothing and keeps the end it had, a node not asked beside. One whose own such links all went waits for none of
+    /// these.
+    #[cfg(feature = "reply-loss-marks")]
+    #[cold]
+    #[inline(never)]
+    pub fn links_have_room(&mut self, full: &[u64]) {
+        use crate::get_legs::LegColumn;
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            if !row.waits_for_room() || !row.owed.owes_one_of(full) {
+                continue;
+            }
+            if row.fate() == GetFate::Standing {
+                row.wait_for_room(false);
+            } else {
+                row.leave_unasked();
+            }
+            let _ = self.settle_get_issue(handle, full, Some(GetFate::Unasked));
         }
     }
 
@@ -9915,18 +9980,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             self.end_member(handle, at, sender);
-        }
-    }
-
-    /// A peer of the standing get `row` will send it no Final, or a reply of one was lost, for `why`
-    /// ([`GetRow::cut`]): kept apart too where a get of a column reads one face's answer alone
-    /// ([`Self::heard_of_face`]), but for a link that went or never came, which takes nothing from
-    /// another face's.
-    fn cut_get(row: &PendingGet<F, P>, why: GetFate) {
-        row.cut(why);
-        #[cfg(feature = "storage-profile")]
-        if F::PATIENCE_TICKS != 0 && !matches!(why, GetFate::Lost | GetFate::Unlinked) {
-            row.lack();
         }
     }
 
@@ -10156,7 +10209,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// [`Finish::Again`](crate::row_callback::Finish::Again), so its maker walks what waited
     /// ([`Self::take_waiting`]) and the owner may ask again after. A get that ended but was not taken
     /// yet has its end to come, which its owner is told.
-    #[cfg(feature = "storage-profile")]
+    #[cfg(feature = "reply-loss-marks")]
     #[cold]
     #[inline(never)]
     pub fn heard_of_face(&mut self, owner: GetsOwner, at: usize, sender: u64) -> FaceHeard {
@@ -12762,7 +12815,7 @@ mod plans;
 mod row_fact;
 
 pub use get_end::{EndsGets, GetsPicked, TakenGet};
-pub use get_row::{GetFate, GetRow, GetsOwner, GET_ROW_FEATURES, MAY_TELL_CUT};
+pub use get_row::{GetFate, GetRow, GetsOwner, ShortOf, GET_ROW_FEATURES, MAY_TELL_CUT};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

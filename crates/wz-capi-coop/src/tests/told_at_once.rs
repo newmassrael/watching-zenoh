@@ -54,7 +54,6 @@ fn dialling(sim: &Sim, keeps: bool) -> (StandIn, super::Stated) {
     let config = sim.config();
     let config = config
         .with(|base| CoopConfig {
-            zid: config_zid(0xbe),
             tx_queue: TxQueueConf {
                 wait_before_close_us: WAIT_US,
                 no_progress_us: None,
@@ -64,6 +63,10 @@ fn dialling(sim: &Sim, keeps: bool) -> (StandIn, super::Stated) {
                 ..base.tx_queue
             },
             ..base
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xbe),
+            ..asks
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")]);
     (peer, config)
@@ -693,7 +696,6 @@ fn a_replays_turn_with_no_room_waits_for_it_and_keeps_the_link() {
         let client = sim.open_ip(
             config
                 .with(|base| CoopConfig {
-                    zid: config_zid(0xbf),
                     tx_queue: TxQueueConf {
                         wait_before_close_us: WAIT_US,
                         no_progress_us: None,
@@ -705,6 +707,10 @@ fn a_replays_turn_with_no_room_waits_for_it_and_keeps_the_link() {
                     redial_ms: core::num::NonZeroU64::new(50),
                     open_timeout_ms: 300,
                     ..base
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xbf),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -765,7 +771,6 @@ fn opened_twice(sim: &Sim) -> ([StandIn; 2], EngineHold<IpEngine>) {
         config
             .with(|base| CoopConfig {
                 whatami: wz_session_core::WhatAmI::Peer,
-                zid: config_zid(0xbe),
                 tx_queue: TxQueueConf {
                     wait_before_close_us: WAIT_US,
                     no_progress_us: None,
@@ -775,6 +780,10 @@ fn opened_twice(sim: &Sim) -> ([StandIn; 2], EngineHold<IpEngine>) {
                     ..base.tx_queue
                 },
                 ..base
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xbe),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );

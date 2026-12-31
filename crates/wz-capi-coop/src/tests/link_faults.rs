@@ -35,8 +35,11 @@ fn listening(sim: &Sim) -> HandedSession {
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("tcp/{LISTENER_AT}")]);
     sim.open_handed(SESSION_HOST, config)
@@ -48,9 +51,12 @@ fn listening(sim: &Sim) -> HandedSession {
 fn dialling(sim: &Sim) -> HandedSession {
     let config = client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(0xc1),
             redial_ms: core::num::NonZeroU64::new(50),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xc1),
+            ..asks
         })
         .dial(vec![format!("tcp/{LISTENER_AT}")]);
     sim.open_handed(DIALLER_HOST, config)
@@ -333,9 +339,12 @@ fn a_jump_behind_an_old_frame_ends_the_link_of_a_peer_that_declares_still() {
                 sim.tcp_stand_in_announcing(STAND_IN_AT, 0xa1, WhatAmI::Peer, CatchAll::None);
             let config = client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1),
                     redial_ms: core::num::NonZeroU64::new(50),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]);
             let mut policy = crate::engine::resolve_policy(&config);
@@ -397,8 +406,11 @@ fn a_peer_that_ends_its_link_at_a_loss_hears_the_long_puts_behind_one_cut_for_ro
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{LISTENER_AT}")]);
         let policy = ends_at_a_loss(&config);
@@ -406,13 +418,16 @@ fn a_peer_that_ends_its_link_at_a_loss_hears_the_long_puts_behind_one_cut_for_ro
         let heard = hearing(&listener);
         let config = client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
                 redial_ms: core::num::NonZeroU64::new(50),
                 tx_queue: TxQueueConf {
                     sizes: [2; Priority::NUM],
                     ..config.tx_queue
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![format!("tcp/{LISTENER_AT}")]);
         let client = sim.open_handed(DIALLER_HOST, config);

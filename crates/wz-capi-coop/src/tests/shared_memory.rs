@@ -95,9 +95,9 @@ fn dial_as(
 ) -> HandedSession {
     let before = listener.faces_up();
     let config = offers
-        .with(|config| CoopConfig {
+        .asking(|asks| crate::OpenAsks {
             zid: super::config_zid(zid),
-            ..config
+            ..asks
         })
         .dial(vec![endpoint.to_owned()]);
     let mut policy = crate::engine::resolve_policy(&config);

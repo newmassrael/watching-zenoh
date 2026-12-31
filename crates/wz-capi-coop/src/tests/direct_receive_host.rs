@@ -22,7 +22,7 @@ use wz_session_core::qos::CongestionControl;
 use super::direct_receive::declares_backed_up;
 use super::sim::{each_seed, Sim, STAND_IN_AT};
 use super::CatchAll;
-use crate::{CoopConfig, EngineHold};
+use crate::EngineHold;
 
 /// A thread that comes to wait for the session in the middle of a run of declarations is let in at
 /// the end of the Declare it came beside, with the rest of the run still to read: how long its put
@@ -43,9 +43,9 @@ fn a_put_beside_a_run_of_declarations_waits_for_no_more_than_one() {
             let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
             let engine = sim.open_ip(
                 sim.config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: super::config_zid(0xd2),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             );

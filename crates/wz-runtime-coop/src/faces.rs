@@ -6723,16 +6723,15 @@ impl<
         wrote
     }
 
-    /// The first face's link that owes its stack the rest of a frame, with what its stack names to
-    /// wait on for it (`None` where it names nothing), or `None` where no link owes: what a wait
-    /// that ends only once every link wrote all it was handed reads, in one walk of the faces.
+    /// The place of the first face whose link owes its stack the rest of a frame, or `None` where no
+    /// link owes: what a wait that ends only once every link wrote all it was handed reads, in one
+    /// walk of the faces.
     #[cfg(wz_link_owes)]
-    pub fn first_owed<P: FacePlaces<K, N>>(&self, faces: &P) -> Option<Option<WaitOn>> {
+    pub fn first_owed<P: FacePlaces<K, N>>(&self, faces: &P) -> Option<usize> {
         faces
             .placed()
-            .filter_map(|(_, place)| place.link.wire())
-            .find(|wire| wire.owes_write())
-            .map(|wire| wire.input_wait())
+            .find(|(_, place)| place.link.wire().is_some_and(|wire| wire.owes_write()))
+            .map(|(at, _)| at)
     }
 
     /// What a publish that waits for an outbound slot waits on, where no other thread reads or
