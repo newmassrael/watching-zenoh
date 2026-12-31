@@ -6802,14 +6802,14 @@ mod tests {
     /// than what is left of the close, which its wait is taken off, and is lost alone; the next one
     /// waits for nothing. CONTROL: with no close begun it waits as long as its sender may, a look at
     /// a time. Turned red by a wait made in one turn, or by one that is not taken off the close.
-    #[cfg(all(wz_sends_wait, wz_close_left))]
+    #[cfg(all(wz_sends_wait, wz_close_time))]
     fn a_datagram_waits_no_longer_than_what_is_left_of_the_close<P: LoopPlace>() {
-        use wz_session_core::close_left::{CloseLeft, CloseLeftLend};
-        const LOOK_US: u64 = CloseLeft::LOOK_US;
-        let word = CloseLeft::new();
+        use wz_session_core::close_time::{CloseTime, CloseTimeLend};
+        const LOOK_US: u64 = CloseTime::LOOK_US;
+        let word = CloseTime::new();
         let link = driver::<P>(LoopState::default());
         // SAFETY: the word is dropped after the link's last send.
-        link.lend_close_left(unsafe { CloseLeftLend::new(&word) });
+        link.lend_close_time(unsafe { CloseTimeLend::new(&word) });
         link.looped().refusing.set(Some(Refused::Full));
         let put = || {
             let wait_us = 3 * LOOK_US;
@@ -6828,7 +6828,7 @@ mod tests {
         assert_eq!(put(), [0], "nothing is left for the next");
         assert_eq!(link.lost(), None, "lost alone");
     }
-    #[cfg(all(wz_sends_wait, wz_close_left))]
+    #[cfg(all(wz_sends_wait, wz_close_time))]
     over_each_place!(a_datagram_waits_no_longer_than_what_is_left_of_the_close);
 
     /// A batch offered to a link whose socket has no room stays its session's where the build's

@@ -3964,9 +3964,9 @@ pub struct Session<
     closing: AtomicBool,
     /// What is left of the close of the session, once it began, lent to each link it holds: a send
     /// that waits in its link, which the close waits behind, gives up once nothing is
-    /// (`wz_session_core::close_left`).
+    /// (`wz_session_core::close_time`).
     #[cfg(wz_close_bounds_sends)]
-    close_left: wz_session_core::close_left::CloseLeft,
+    close_time: wz_session_core::close_time::CloseTime,
     /// Where the session stands once closed, while the peers of its links are read to their ends by
     /// the reads of the program's other sessions (`wz_runtime_coop::reading_out`).
     #[cfg(wz_reads_out_beside)]
@@ -20895,7 +20895,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "threads", feature = "push", feature = "tx-held-wait"))]
             addr_of_mut!((*at).declares_run).write(AtomicBool::new(false));
             #[cfg(wz_close_bounds_sends)]
-            addr_of_mut!((*at).close_left).write(wz_session_core::close_left::CloseLeft::new());
+            addr_of_mut!((*at).close_time).write(wz_session_core::close_time::CloseTime::new());
             #[cfg(wz_send_lock)]
             addr_of_mut!((*at).send_lock).write(wz_host_sync::in_place::Mutex::new(()));
             #[cfg(wz_send_lock)]
@@ -21221,7 +21221,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let_go_later: _,
                 closing: _,
                 #[cfg(wz_close_bounds_sends)]
-                    close_left: _,
+                    close_time: _,
                 #[cfg(wz_reads_out_beside)]
                     reading_out: _,
                 dial_opened: _,
@@ -32509,7 +32509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let given_us = self.close_wait_us();
         // Told before the close waits for anything a send holds, with nothing of the session taken.
         #[cfg(wz_close_bounds_sends)]
-        self.close_left.begin(given_us);
+        self.close_time.begin(given_us);
         // The holders of the links' places are waited for in what is left of the same time.
         #[cfg(wz_close_waits_place)]
         let over_at_us = self.close_over_at_us(given_us);
@@ -32689,7 +32689,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.let_go_of_watches(joins);
         // The sends that waited in their links beside this close had their part of its time.
         #[cfg(wz_close_bounds_sends)]
-        let _left_us = self.close_left.left_us().unwrap_or(u64::MAX).min(_left_us);
+        let _left_us = self.close_time.left_us().unwrap_or(u64::MAX).min(_left_us);
         #[cfg(any(feature = "listen", feature = "group"))]
         let read_us = self.drain_links(_left_us);
         // Its one link's own end drains its close, with the session held: no row beside it keeps a
@@ -32749,7 +32749,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // leave it all of its own.
         #[cfg(all(wz_close_bounds_sends, not(any(feature = "listen", feature = "group"))))]
         let read_us = self
-            .close_left
+            .close_time
             .left_us()
             .map_or(read_us, |left| left.max(1));
         #[cfg(not(any(feature = "listen", feature = "group")))]

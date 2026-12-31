@@ -68,7 +68,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// in the wait, and how long the wait took, which `left_us` is less by. A close of the session
     /// that begins beside the wait, or began before it, gives it what is left of its own time: past
     /// that the link is lost, as the close would lose it, and the sender lets go of what the close
-    /// waits for (`wz_session_core::close_left`).
+    /// waits for (`wz_session_core::close_time`).
     // The one wait for room, a write's and a question's: out of line, so each asks by a call.
     #[inline(never)]
     fn wait_room(&self, left_us: &mut u64) -> (Result<bool, SocketFault>, u64) {

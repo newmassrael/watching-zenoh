@@ -3448,9 +3448,9 @@ mod tx_half {
         ))]
         locks: crate::lockset::Lockset,
         /// What is left of the session's close, which a send that waits in the link gives up by
-        /// (`wz_session_core::close_left`): lent as the link is placed.
-        #[cfg(wz_close_left)]
-        pub(super) close_left: wz_session_core::close_left::CloseLeftSeat,
+        /// (`wz_session_core::close_time`): lent as the link is placed.
+        #[cfg(wz_close_time)]
+        pub(super) close_time: wz_session_core::close_time::CloseTimeSeat,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
         /// of the row that holds the link, lent as the link is placed, counted up under a hold and
         /// down by a permit's drop, which may be on any thread and after the link went
@@ -3681,8 +3681,8 @@ mod tx_half {
                     not(feature = "keeps-rest")
                 ))]
                 locks: crate::lockset::Lockset::new(),
-                #[cfg(wz_close_left)]
-                close_left: wz_session_core::close_left::CloseLeftSeat::empty(),
+                #[cfg(wz_close_time)]
+                close_time: wz_session_core::close_time::CloseTimeSeat::empty(),
                 #[cfg(wz_room_promises)]
                 promises: wz_session_core::promise_word::PromiseSeat::empty(),
             }
@@ -5747,32 +5747,32 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // Where the sends of the link read what is left of the session's close. A link of one thread is
     // lent none that a close beside a send of it could write.
-    #[cfg(wz_close_left)]
-    pub(crate) fn lend_close_left(&self, word: wz_session_core::close_left::CloseLeftLend) {
+    #[cfg(wz_close_time)]
+    pub(crate) fn lend_close_time(&self, word: wz_session_core::close_time::CloseTimeLend) {
         if StreamState::<C>::TOLD_BESIDE {
-            self.tx.close_left.lend(word);
+            self.tx.close_time.lend(word);
         }
     }
 
     /// The next turn of a wait for the link's room that may go on for `left_us`: all of it, or as long
     /// as it may be before what is left of the session's close is read
-    /// (`CloseLeftSeat::turn_us`).
+    /// (`CloseTimeSeat::turn_us`).
     #[inline(always)]
     fn turn_us(&self, left_us: u64) -> u64 {
-        #[cfg(wz_close_left)]
+        #[cfg(wz_close_time)]
         if StreamState::<C>::TOLD_BESIDE {
-            return self.tx.close_left.turn_us(left_us);
+            return self.tx.close_time.turn_us(left_us);
         }
         left_us
     }
 
     /// Take a turn of `waited_us` off what is left of the session's close, and say whether nothing is
-    /// (`CloseLeftSeat::spent`): never of a link of one thread.
+    /// (`CloseTimeSeat::spent`): never of a link of one thread.
     #[inline(always)]
     fn close_over(&self, waited_us: u64) -> bool {
-        #[cfg(wz_close_left)]
+        #[cfg(wz_close_time)]
         if StreamState::<C>::TOLD_BESIDE {
-            return self.tx.close_left.spent(waited_us);
+            return self.tx.close_time.spent(waited_us);
         }
         let _ = waited_us;
         false
@@ -14013,19 +14013,19 @@ mod tests {
         /// one whose close gave up on its peer. CONTROL: beside no close it waits its whole wait, a
         /// look at a time, and the link stands. Turned red by a wait made in one turn, or by one the
         /// close is not told of.
-        #[cfg(wz_close_left)]
+        #[cfg(wz_close_time)]
         #[test]
         fn a_send_that_waits_in_its_link_ends_with_the_time_of_the_close_beside_it() {
-            use wz_session_core::close_left::{CloseLeft, CloseLeftLend};
-            const LOOK_US: u64 = CloseLeft::LOOK_US;
+            use wz_session_core::close_time::{CloseTime, CloseTimeLend};
+            const LOOK_US: u64 = CloseTime::LOOK_US;
             let wait = RoomWait::Block {
                 wait_us: 5 * LOOK_US / 2,
             };
             for closes in [false, true] {
-                let word = std::rc::Rc::new(CloseLeft::new());
+                let word = std::rc::Rc::new(CloseTime::new());
                 let link = full();
                 // SAFETY: the word is dropped after the link's last wait.
-                link.lend_close_left(unsafe { CloseLeftLend::new(&word) });
+                link.lend_close_time(unsafe { CloseTimeLend::new(&word) });
                 let begun = std::rc::Rc::clone(&word);
                 if closes {
                     *link.pipe().beside_wait.borrow_mut() =

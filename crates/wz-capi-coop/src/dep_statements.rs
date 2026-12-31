@@ -61,7 +61,7 @@ pub(crate) const LINK_OWES: &str = "DEP_WZ_RUNTIME_COOP_LINK_OWES";
 
 /// The runtime's statement of whether a link reads what is left of its session's close as a send
 /// waits in it (`1` it does): a row then lends it the session's word.
-pub(crate) const CLOSE_LEFT: &str = "DEP_WZ_RUNTIME_COOP_CLOSE_LEFT";
+pub(crate) const CLOSE_TIME: &str = "DEP_WZ_RUNTIME_COOP_CLOSE_TIME";
 
 /// Every session of the engine batches, fragments, keeps its lease, reads Close and carries Put,
 /// Delete and a Put's time, whatever the build names, so a router of the engine routes them.
@@ -133,8 +133,8 @@ pub(crate) const STATEMENTS: [Statement; 53] = [
     // A row lends its link the word of what is left of the session's close where a send may wait in
     // the link: which form its links take is the runtime's to say.
     Statement {
-        var: CLOSE_LEFT,
-        cfg: Some("wz_runtime_close_left"),
+        var: CLOSE_TIME,
+        cfg: Some("wz_runtime_close_time"),
         asked_by: Asker::Nobody,
     },
     // The session's reader asks a link its stack's own timer before it waits, where a link of the

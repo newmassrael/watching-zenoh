@@ -12591,7 +12591,7 @@ fn place_group_link<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     sender: GroupOf<L>,
     params: super::group::JoinParams,
     #[cfg(feature = "threads")] ringer: Option<core::task::Waker>,
-    #[cfg(wz_runtime_close_left)] closes: Option<wz_session_core::close_left::CloseLeftLend>,
+    #[cfg(wz_runtime_close_time)] closes: Option<wz_session_core::close_time::CloseTimeLend>,
     part: impl FnOnce(LinkHandle<C, SinkOf<L>>) -> GroupTxOf<L, C>,
 ) -> Result<LinkHandle<C, SinkOf<L>>, LinkOpenError>
 where
@@ -12639,8 +12639,8 @@ where
             promises: Some(unsafe {
                 wz_session_core::promise_word::PromiseLend::new(&face.words.promises)
             }),
-            #[cfg(wz_runtime_close_left)]
-            close_left: closes,
+            #[cfg(wz_runtime_close_time)]
+            close_time: closes,
             session: face.session.place(),
             gate: &face.words.gate.0,
         },
@@ -14271,8 +14271,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let placing = &mut *self.placing;
         #[cfg(feature = "group-interface-auto")]
         let chosen = super::group::GroupInterface::choose_interface(state, row);
-        #[cfg(wz_runtime_close_left)]
-        let closes = self.engine.lent_close_left();
+        #[cfg(wz_runtime_close_time)]
+        let closes = self.engine.lent_close_time();
         let joined = state.join_group(
             HeldFace::new(at, id),
             row,
@@ -14287,7 +14287,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     params,
                     #[cfg(feature = "threads")]
                     ringer,
-                    #[cfg(wz_runtime_close_left)]
+                    #[cfg(wz_runtime_close_time)]
                     closes,
                     |actions| {
                         #[cfg(feature = "call-cause")]
@@ -27484,13 +27484,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What each link of the session reads the time left of its close from, as a send waits in it
     /// (`Session::close`): none where one thread makes both.
-    #[cfg(wz_runtime_close_left)]
-    fn lent_close_left(&self) -> Option<wz_session_core::close_left::CloseLeftLend> {
+    #[cfg(wz_runtime_close_time)]
+    fn lent_close_time(&self) -> Option<wz_session_core::close_time::CloseTimeLend> {
         // SAFETY: the word lies in the engine, which is not moved and stands for as long as any
         // send on a link its rows hold, each made within a call on the engine.
         #[cfg(wz_close_bounds_sends)]
         {
-            Some(unsafe { wz_session_core::close_left::CloseLeftLend::new(&self.close_left) })
+            Some(unsafe { wz_session_core::close_time::CloseTimeLend::new(&self.close_time) })
         }
         #[cfg(not(wz_close_bounds_sends))]
         {
@@ -27648,8 +27648,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     promises: Some(unsafe {
                         wz_session_core::promise_word::PromiseLend::new(&face.words.promises)
                     }),
-                    #[cfg(wz_runtime_close_left)]
-                    close_left: self.lent_close_left(),
+                    #[cfg(wz_runtime_close_time)]
+                    close_time: self.lent_close_time(),
                     // Every send of the link's session resolves it through the face's gate, which the
                     // drop of the last link retired.
                     gate: &face.words.gate.0,

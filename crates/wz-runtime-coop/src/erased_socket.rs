@@ -462,7 +462,7 @@ impl SocketFault {
     };
 
     /// The session's close ran out of time while a send waited for the stream's room
-    /// (`wz_session_core::close_left`): the link ends as one whose close gave up on its peer.
+    /// (`wz_session_core::close_time`): the link ends as one whose close gave up on its peer.
     #[cfg(not(feature = "keeps-rest"))]
     pub const CLOSE_SPENT: Self = Self {
         lost: Some(LostCause::CloseExpired),

@@ -1659,7 +1659,7 @@ pub mod promise_word;
 
 // What is left of a session's close, lent to the links whose sends wait in their calls. no_alloc.
 #[cfg(all(target_has_atomic = "32", target_has_atomic = "ptr"))]
-pub mod close_left;
+pub mod close_time;
 
 // The read half of a face's row: when the face is next due, and the marks a walk of many rows
 // reads, each a word written by its fact's one holder and read with no lock. Unconditional,

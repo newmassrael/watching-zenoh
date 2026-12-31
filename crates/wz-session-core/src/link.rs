@@ -1251,12 +1251,12 @@ pub trait BoxedLinkDriver {
         let _ = word;
     }
 
-    /// Read what is left of the session's close in `word` from now on (`crate::close_left`): a send
+    /// Read what is left of the session's close in `word` from now on (`crate::close_time`): a send
     /// that waits in this link gives up once nothing is. The default is a driver no send waits in. A
     /// driver that WRAPS another must forward this, or a close waits out the sends in the link behind
     /// the wrapper.
     #[cfg(all(target_has_atomic = "32", target_has_atomic = "ptr"))]
-    fn lend_close_left(&self, word: crate::close_left::CloseLeftLend) {
+    fn lend_close_time(&self, word: crate::close_time::CloseTimeLend) {
         let _ = word;
     }
 

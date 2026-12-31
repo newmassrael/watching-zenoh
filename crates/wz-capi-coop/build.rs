@@ -170,7 +170,7 @@
 mod dep_statements;
 
 use dep_statements::{
-    Refusal, CLOSE_LEFT, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS,
+    Refusal, CLOSE_TIME, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS,
 };
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
@@ -531,8 +531,8 @@ fn main() {
     }
     // A send that waits in its link holds what the close needs, and another thread's close can take
     // neither from it: the close says what is left of its time in a word of the session's, which the
-    // links read (`wz_session_core::close_left`). With one thread no close is made beside a send.
-    if threads && stated(CLOSE_LEFT) == Some(true) {
+    // links read (`wz_session_core::close_time`). With one thread no close is made beside a send.
+    if threads && stated(CLOSE_TIME) == Some(true) {
         println!("cargo:rustc-cfg=wz_close_bounds_sends");
     }
     // A close tells the links their end under the session's send lock where the faces share one, so
