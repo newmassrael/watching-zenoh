@@ -5,8 +5,8 @@
 //! it just built to what it asked of it on any target, with no tool of the target.
 
 /// The first bytes of an archive, and the length of a member's header after them.
-const MAGIC: &[u8] = b"!<arch>\n";
-const HEADER: usize = 60;
+pub(crate) const MAGIC: &[u8] = b"!<arch>\n";
+pub(crate) const HEADER: usize = 60;
 
 /// Whether an object of the static library `archive` defines the C function or object `symbol`.
 ///

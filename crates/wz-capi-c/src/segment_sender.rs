@@ -617,7 +617,7 @@ mod tests {
 
     /// A made-up profile, unlike any deployed header.
     const PROFILE: &CStr = cr#"{"name":"made-up","segments":{"fields":[
-        {"name":"origin","bytes":2}, {"name":"number","bytes":1},
+        {"name":"mark","bytes":1,"equals":"0x5A"}, {"name":"origin","bytes":2}, {"name":"number","bytes":1},
         {"name":"size","bytes":3,"order":"little"}, {"name":"at","bytes":3,"order":"little"}],
         "stream":["origin"],"transfer":"number","total":"size","offset":"at","total_max":1024}}"#;
 

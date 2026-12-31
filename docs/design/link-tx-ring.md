@@ -34,12 +34,11 @@ only into memory already reserved for it, and the step that hands the batch to t
 cannot fail. Every refusal then happens before acceptance, as `WouldBlock` / `Congested`, where nothing
 was numbered and nothing was written.
 
-A note on numbering at commit. Minting the frame's number when the batch is committed instead of when
-the frame opens does not by itself make a refusal harmless: a refused batch still loses messages that
-were answered `Pushed`, and on the reliable channel a silent loss is worse than a number gap, which the
-peer at least sees. With the invariant above the commit cannot be refused, and the number may be minted
-where the frame opens inside reserved memory, as zenoh-pico does. The frame header is therefore written
-as today (`begin_frame` at the frame's open); no reserved header room or late patch is needed.
+A note on numbering at commit. A frame's header is written where the frame opens (`begin_frame`), with
+its lane's next number, and the number is taken as the link answers that it took the frame
+(`link-send-lane.md` section 1): one refused or failed there leaves it to the next. That alone does not
+make a refusal harmless, as a refused batch still loses messages that were answered `Pushed`: they are
+told to their sender or counted, and their peer is shown no gap for them.
 
 ## 3. The structure
 

@@ -242,10 +242,13 @@ fn build_declared_volume(volume: &VolumeDecl) -> Result<Box<dyn Volume>, PluginA
             volume: volume.name.clone(),
             error,
         },
-        DeclaredVolumeError::Library(reason) => PluginApplyError::DynamicVolume {
-            volume: volume.name.clone(),
-            reason,
-        },
+        refused
+        @ (DeclaredVolumeError::Library(_) | DeclaredVolumeError::LibraryRefused { .. }) => {
+            PluginApplyError::DynamicVolume {
+                volume: volume.name.clone(),
+                reason: refused.to_string(),
+            }
+        }
     })
 }
 

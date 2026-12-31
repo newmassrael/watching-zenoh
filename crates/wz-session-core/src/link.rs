@@ -3650,8 +3650,7 @@ impl RxStorage for SlicedStorage {
 /// What a host's buffer plane needs to know of a payload that is a chunk of shared
 /// memory a peer sent (R3052): upstream's `ZShm` / `ZShmMut` pair on the receiving
 /// side. Read-only on purpose: the view exposes no way to change what the storage
-/// holds except [`Self::writable_ptr`], whose caller has been told by
-/// [`Self::is_unique`] that nothing else reads the chunk.
+/// holds, whose host writes it through a hold of its own type ([`RxStorage::as_any`]).
 #[cfg(feature = "rx-shared-bytes")]
 pub trait ShmChunkView: Send + Sync {
     /// Whether this receiver holds the ONLY reference to the chunk: the sender has
@@ -3662,12 +3661,6 @@ pub trait ShmChunkView: Send + Sync {
     /// `value.inner.is_unique() && value.inner.is_valid()`), because a write to a
     /// chunk another party reads is a write to its data.
     fn is_unique(&self) -> bool;
-
-    /// A pointer to the first byte of the STORAGE that may be written through, or
-    /// `None` when the chunk cannot be mapped writable here. Valid for as long as
-    /// the storage lives; the caller owns the question of whether a write is
-    /// allowed, which is [`Self::is_unique`].
-    fn writable_ptr(&self) -> Option<*mut u8>;
 }
 
 #[cfg(feature = "rx-shared-bytes")]
@@ -3898,21 +3891,6 @@ impl RxBytes {
             } => storage.as_any().map(|any| (any, *start..*end)),
             _ => None,
         }
-    }
-
-    /// A pointer to the first byte of THESE bytes through which they may be written,
-    /// when they are a range of a shared-memory chunk that can be mapped writable.
-    /// Whether a write is allowed is [`ShmChunkView::is_unique`]'s to say, and the
-    /// caller asks it first.
-    #[cfg(feature = "rx-shared-bytes")]
-    pub fn shm_writable_ptr(&self) -> Option<*mut u8> {
-        let RxRepr::Shared { storage, start, .. } = &self.0 else {
-            return None;
-        };
-        let base = storage.shm_chunk()?.writable_ptr()?;
-        // SAFETY: `start` is a position inside the storage this range was made of,
-        // and `writable_ptr` is valid for the whole storage.
-        Some(unsafe { base.add(*start) })
     }
 
     /// `bytes` as storage that can be shared: lent behind an `Arc` where there

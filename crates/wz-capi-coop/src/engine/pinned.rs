@@ -785,11 +785,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 }
                                 None => sample,
                             };
-                            // A row walked through a column shares the sample with the column's sides.
                             #[cfg(feature = "transport-shm")]
                             let told;
                             #[cfg(feature = "transport-shm")]
-                            let sample = if last && row.is_handed_alone() {
+                            let sample = if last {
                                 told = SampleRef {
                                     last_call: sample.last_call.made(),
                                     ..*sample

@@ -655,7 +655,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !reading.gate_open() {
             return None;
         }
-        let (at, row) = fan.alone(reading.rows()?)?;
+        let (at, row) = fan.alone(reading.rows())?;
         Some((at, row.callback().begin()?, reading.moves()))
     }
 

@@ -199,9 +199,11 @@ fn main() {
 
     let include = dst.join("include");
     let mut channel = cc::Build::new();
+    // Named from the package's directory, where cargo runs this script: the cc crate names an object
+    // by a digest of its source's directory, which the linker copies into the library's symbols.
     channel
-        .file(csrc.join("wz_tls.c"))
-        .file(csrc.join("wz_tls_sha256.c"))
+        .file("csrc/wz_tls.c")
+        .file("csrc/wz_tls_sha256.c")
         .include(&csrc)
         .include(&config)
         .include(&include)
@@ -247,6 +249,12 @@ fn main() {
         channel.flag(flag);
     }
     channel.compile("wz_tls");
+    let archives: Vec<PathBuf> = LIBRARIES
+        .iter()
+        .map(|library| dst.join("lib").join(format!("{library}.lib")))
+        .chain([dst.join("wz_tls.lib")])
+        .collect();
+    wz_cdylib_build::target_c_names_by_token(&archives);
     compile_aes_paths(&crypto, &config, &csrc, &include);
     emit_system_imports(Path::new(&env::var("OUT_DIR").expect("set by cargo")));
 

@@ -473,9 +473,8 @@ impl QueryMarshal {
     unsafe fn showing(view: &QueryRef<'_>, answered: Answered) -> Self {
         // SAFETY: the bytes outlive the marshal, the view's for the call or the block's it holds,
         // and a payload lent over them holds nothing a drop would let go of.
-        let lent = |bytes: Option<&[u8]>| unsafe {
-            z_loaned_bytes_t::borrowed(&crate::bytes::ByteBuf::lent(bytes.unwrap_or_default()))
-        };
+        let lent =
+            |bytes: Option<&[u8]>| unsafe { z_loaned_bytes_t::lent(bytes.unwrap_or_default()) };
         Self {
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(view.keyexpr.as_ptr(), view.keyexpr.len()),
             // Absence collapses to EMPTY, not to a flag: the accessors hand C a pointer either way.

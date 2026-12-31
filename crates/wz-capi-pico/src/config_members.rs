@@ -2010,6 +2010,10 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
 fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
     let mut text = LocatorText::new();
     group.write_text(&mut text).map_err(|_| Refused::Value)?;
+    #[cfg(feature = "open-table-tool")]
+    if crate::open_table::values::is_the_devices_to_fill(&text) {
+        return Ok(());
+    }
     read_udp_endpoint(&text, PairRule::OF_THE_BUILD)
         .map(|_| ())
         .map_err(|_| Refused::Value)
@@ -2033,6 +2037,12 @@ fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
             &written
         }
     };
+    // A text a table leaves to the device is an endpoint once the device filled it, which the open
+    // of the table judges as any other; an open of this config itself refuses it.
+    #[cfg(feature = "open-table-tool")]
+    if crate::open_table::values::is_the_devices_to_fill(text) {
+        return Ok(());
+    }
     if !loses_no_value(text) {
         return Err(Refused::Value);
     }

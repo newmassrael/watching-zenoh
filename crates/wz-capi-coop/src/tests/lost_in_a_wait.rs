@@ -709,6 +709,8 @@ fn a_message_after_one_its_link_never_had_room_for_goes_on_the_next_link() {
         sim.reads_until(&engine, "the session to know of the end", || {
             engine.faces_up() == 0
         });
+        // Its end, with what it never read, is no longer one of the address the next node takes.
+        drop(router);
         sim.give_room(STAND_IN_AT);
         let _again = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         sim.steps_with_time(&engine, 10, "the next link", || engine.faces_up() == 1);

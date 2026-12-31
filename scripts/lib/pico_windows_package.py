@@ -452,8 +452,9 @@ on a finding.
   one rustc makes for each link under a name drawn at random) stands under a token, with the
   environment's linker variables ignored: the symbols record no path of the build, so their GUID,
   which is a digest of them, and the time stamps that follow it are the same for two builds of one
-  commit. Mbed TLS and its C side are compiled with the packaging rule's directories mapped to the
-  same tokens (`wz_cdylib_build::target_c_path_map_flags`), and every crate of it is
+  commit, wherever each was made. In the objects of Mbed TLS and its C side the packaging rule's
+  directories are named by the same tokens after `cl` wrote them, and a build whose C names one still
+  is refused (`wz_cdylib_build::target_c_names_by_token`), and every crate of it is
   compiled with the packaging rule of `build_normalization.py`: each source file of the library's
   graph maps to one neutral name, so no path of the build host, no crate and no file name is in a
   packaged file. Each packaged file (every DLL and import library, the headers and the

@@ -987,7 +987,7 @@ unsafe extern "C" fn forward_reply_to_sample(
         return;
     }
     // SAFETY: as above.
-    let sample = unsafe { crate::get::z_reply_ok(reply) };
+    let sample = unsafe { crate::get::z_reply_ok_mut(reply) };
     if sample.is_null() {
         return;
     }
@@ -1159,7 +1159,7 @@ unsafe extern "C" fn forward_sample(sample: *const z_loaned_sample_t, context: *
     // SAFETY: as `forward_reply_to_sample`.
     let fetching = unsafe { &*(context as *const Fetching) };
     // SAFETY: the sample is the one the subscriber plane handed this callback.
-    unsafe { fetching.live(sample) };
+    unsafe { fetching.live(sample.cast_mut()) };
 }
 
 /// The query selector an options struct names, or `None` for "the subscriber's
