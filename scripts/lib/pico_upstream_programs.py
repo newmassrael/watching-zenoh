@@ -273,7 +273,14 @@ every package that differs in the DLL alone. `--build-into DIR --from TREE` comp
 TREE, a tree of a package, into DIR with the DLLs of ZIP beside the programs built against the library.
 That the two are alike is read here, of ZIP and of this checkout, and never taken from a name or a time:
 the manifest of a package's tree states its `materials` (`package_materials`), each file by the
-digest of its bytes, and any field that differs refuses TREE, the field named with both values, as does a
+digest of its bytes, and every compile, link and CMake command a build of the tree here now would run, all
+its arguments in their order, with the variables that change what they make (INCLUDE, LIB, LIBPATH, CL, _CL_,
+LINK, _LINK_ and CMake's). The commands are made anew for the comparison and never read of TREE; in
+them the build's temporary directory, the package's in it and the checkout stand by set names, which the
+materials' `schema` states, and a build that is about to run a command its materials do not state ends
+there. What CMake made of them is stated beside them (`generated`: each header by its name and digest): two whole
+builds of equal materials that made other headers show materials that leave something out (`generated_apart`).
+Any field of the materials that differs refuses TREE, the field named with both values, as does a
 TREE whose files are not as its manifest states. DIR's manifest states as its inputs what it is played for, and
 in `built_at` the build that compiled its programs, the first one through any number of such copies; of a
 tree built whole the two are one. A run of such a DIR says so in its first line. `--package ZIP
@@ -380,6 +387,7 @@ import difflib
 import hashlib
 import io
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -416,7 +424,6 @@ import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
 # lane-digest: names crates/wz-fuzz -- the toolchain it pins is read of its file
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LIB = pathlib.Path(__file__).resolve().parent
 CRATES = ROOT / "crates"
 PICO = ROOT / "vendor" / "zenoh-pico"
 HARNESS = CRATES / "wz-capi-pico" / "tests" / "c" / "upstream"
@@ -439,11 +446,6 @@ VENDORED_CRYPTO = ROOT / "vendor" / "tf-psa-crypto"
 # The integration lane's file, whose replacements a program it also runs carries here
 # (`Program.lane_corrections`): one statement of each replacement for the two runs of the program.
 INTEGRATION_LANE = CRATES / "wz-integration-tests" / "tests" / "it" / "files" / "pico_upstream_api_tests_on_wz.rs"
-
-# The modules of scripts/lib python has loaded once this one's imports are done: this one, and in a run of it those
-# it loads and those they load, which are what builds a tree's programs (`package_materials`).
-LOADED = sorted({at.name for at in (pathlib.Path(module.__file__).resolve() for module in list(sys.modules.values())
-                                    if getattr(module, "__file__", None)) if at.parent == LIB})
 
 HOSTS = ("linux", "windows")
 SETS = ("tests", "c11", "c99", "windows", "scripts")
@@ -516,6 +518,11 @@ FIXED_GROUPS = (SCOUT_GROUP, LINK_GROUP, "224.0.0.123:7447")
 FIXED_ROUTER_PORT = 7447
 # A locator's link, host, port and the rest of it.
 LOCATOR_RE = re.compile(r"(\w+)/(\[[^\]]+\]|[^:/#?]+):(\d+)(.*)")
+
+
+class Unstated(Exception):
+    """A build of a package's tree was about to run a command its materials do not state (`Windows.hold_to_plan`).
+    No `Refusal`, which the build of a part may take for that part's alone (`provide_crypto`)."""
 
 
 class Refusal(Exception):
@@ -3048,6 +3055,8 @@ class Library:
     # relative to the program (`run_path_words`), so a tree of programs and libraries moved whole
     # still runs.
     run_from: list[pathlib.Path] = field(default_factory=list)
+    # zenoh-pico's: the headers its CMake made, by the path a program includes each by, with their digests.
+    generated: dict[str, str] = field(default_factory=dict)
 
 
 def run_path_words(lib: Library, work: pathlib.Path) -> list[str]:
@@ -3064,6 +3073,8 @@ class Crypto:
 
     includes: list[pathlib.Path]
     link: list[str]
+    # The headers its build made, as `Library.generated`.
+    generated: dict[str, str] = field(default_factory=dict)
 
 
 def header_tls(header: str) -> bool:
@@ -3184,8 +3195,18 @@ def cc_words(program: Program, lib: Library, crypto: Crypto,
     return compiler, flags, lang, [str(src)] + [str(x) for x in extra], [PROXY_WRAP] if program.proxy else []
 
 
+# What the value of a variable changes in what a command here makes: what cl and link search and take
+# beside their own arguments, and what CMake and NMake configure and build by; CMake reads others under
+# `CMAKE_`.
+CL_VARIABLES = ("INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_")
+CMAKE_VARIABLES = ("CC", "CFLAGS", "CXX", "CXXFLAGS", "LDFLAGS", "RC", "RCFLAGS", "MAKEFLAGS")
+CMAKE_VARIABLE = "CMAKE_"
+
+
 class Windows:
     name = "windows"
+    # Every batch script a build of a package's tree runs, where one is under way (`package_commands`).
+    planned: frozenset[str] | None = None
 
     def __init__(self, vcvars: str, width: str):
         # A host with no Visual Studio is one that cannot judge the library (`compiler_missing`), not a
@@ -3214,11 +3235,25 @@ class Windows:
         """Whether every line, run in order in the environment `vcvarsall.bat` sets up for the width from
         the pinned toolset (`pwp.vcvars_line`), as each program's `cl` is, succeeded."""
         bat = work / f"{name}.bat"
+        script = self.vs_script(work, lines)
+        self.hold_to_plan(script)
+        bat.write_text(script, encoding="ascii")
+        return self.batch(bat)
+
+    def vs_script(self, work: pathlib.Path, lines: list[str]) -> str:
+        """The batch script `run_in_vs` runs."""
         text = "@echo off\r\n" + pwp.vcvars_line(self.vs, self.vcvars) + f'cd /d "{work}"\r\n'
         for line in lines:
             text += line + "\r\nif errorlevel 1 exit /b 1\r\n"
-        bat.write_text(text + "exit /b 0\r\n", encoding="ascii")
+        return text + "exit /b 0\r\n"
+
+    def batch(self, bat: pathlib.Path) -> bool:
         return subprocess.run(["cmd.exe", "/c", str(bat)]).returncode == 0
+
+    def hold_to_plan(self, script: str) -> None:
+        """Refuse a script the materials of the tree under way do not state: they would not be what it is made of."""
+        if self.planned is not None and script not in self.planned:
+            raise Unstated(f"the build runs a command its materials do not state: {script.splitlines()[-1]}")
 
     def compiler_missing(self, work: pathlib.Path, cxx: bool) -> str | None:
         """Why this host cannot compile the run's programs (None where it can): no Visual Studio, or no
@@ -3231,12 +3266,13 @@ class Windows:
     def cl(self, work: pathlib.Path, name: str, args: str, std: str = pwp.C_STD) -> tuple[bool, str]:
         """One `cl` call of a program's build, with what it printed (`pwp.run_cl_said`)."""
         assert self.vs is not None, "a run with no Visual Studio compiles nothing (compiler_missing)"
+        self.hold_to_plan(pwp.cl_script(self.vs, self.vcvars, work, args, std))
         return pwp.run_cl_said(self.vs, self.vcvars, work, name, args, std)
 
     def compile(self, program: Program, lib: Library, work: pathlib.Path) -> Compiled:
         src = prepared(program, work)
         crypto = lib.crypto if program.crypto and lib.crypto is not None else Crypto([], [])
-        exe = work / f"{program.name}.exe"
+        exe = windows_exe(program, work)
         calls = cl_calls(program, lib, crypto, src, exe, work)
         said = ""
         for name, args, std in calls:
@@ -3250,21 +3286,52 @@ class Windows:
         return Compiled(exe)
 
     def imports(self, exe: pathlib.Path, work: pathlib.Path) -> set[str] | None:
-        listing = work / "imports.txt"
-        if not self.run_in_vs(work, "imports", [f'dumpbin /nologo /imports "{exe}" > "{listing}"']):
+        if not self.run_in_vs(work, "imports", self.imports_lines(exe, work)):
             return None
-        return dumpbin_imports(listing.read_text(encoding="utf-8", errors="replace"))
+        return dumpbin_imports((work / "imports.txt").read_text(encoding="utf-8", errors="replace"))
 
-    def toolchain(self, work: pathlib.Path) -> dict[str, str]:
-        """The MSVC toolset, the CMake and the Windows SDK this host builds the programs and zenoh-pico with,
-        read in the environment it builds them in."""
-        said = work / "toolchain.txt"
-        # The redirection stands first: a digit before `>` would name a stream.
-        if not self.run_in_vs(work, "toolchain", [f'>"{said}" echo VCToolsVersion=%VCToolsVersion%',
-                                                  f'>>"{said}" echo WindowsSDKVersion=%WindowsSDKVersion%',
-                                                  f'>>"{said}" cmake --version']):
+    def imports_lines(self, exe: pathlib.Path, work: pathlib.Path) -> list[str]:
+        return [f'dumpbin /nologo /imports "{exe}" > "{work / "imports.txt"}"']
+
+    def program_scripts(self, program: Program, lib: Library, work: pathlib.Path) -> list[str]:
+        """The scripts a build of `program` against `lib` in `work` runs (`Builder.build`), in their order."""
+        crypto = lib.crypto if program.crypto and lib.crypto is not None else Crypto([], [])
+        exe = windows_exe(program, work)
+        calls = cl_calls(program, lib, crypto, source_place(program, work), exe, work)
+        return ([pwp.cl_script(self.vs, self.vcvars, work, args, std) for _, args, std in calls]
+                + ([self.vs_script(work, self.imports_lines(exe, work))] if program.body is not None else []))
+
+    def setting(self, work: pathlib.Path) -> tuple[dict[str, str], dict[str, str]]:
+        """What this host builds the programs and zenoh-pico in, read in the environment it builds them in: the
+        MSVC toolset, the CMake and the Windows SDK (`windows_toolchain`), and the variables that change what the
+        commands make, at their values (`windows_variables`)."""
+        said = work / "setting.txt"
+        # The redirection stands first: a digit before `>` would name a stream. `set NAME` prints every variable
+        # whose name so begins, and fails where there is none, which `ver` passes over; a space after the
+        # name would be read as part of it.
+        asked = ("VCToolsVersion", "WindowsSDKVersion", *CL_VARIABLES, *CMAKE_VARIABLES, CMAKE_VARIABLE)
+        if not self.run_in_vs(work, "setting", [f'>"{said}" cmake --version',
+                                                *(f'>>"{said}" 2>nul set {name}&ver >nul' for name in asked)]):
             raise Refusal(f"vcvarsall.bat {self.vcvars} of {self.vs} set up no MSVC toolset, or this host has no cmake")
-        return windows_toolchain(said.read_text(encoding="utf-8", errors="replace"))
+        # A byte outside UTF-8 is kept as it is spelled, so two values that differ in one are not read alike.
+        text = said.read_text(encoding="utf-8", errors="backslashreplace")
+        return windows_toolchain(text), windows_variables(text)
+
+
+def windows_exe(program: Program, work: pathlib.Path) -> pathlib.Path:
+    return work / f"{program.name}.exe"
+
+
+def windows_variables(said: str) -> dict[str, str]:
+    """The variables of `CL_VARIABLES` and `CMAKE_VARIABLES`, and those under `CMAKE_VARIABLE`, that a text of
+    `NAME=value` lines gives a value, by their names in upper case, as Windows tells none apart by case."""
+    stated = {}
+    for line in said.splitlines():
+        name, equals, value = line.partition("=")
+        name = name.upper()
+        if equals and value and (name in CL_VARIABLES + CMAKE_VARIABLES or name.startswith(CMAKE_VARIABLE)):
+            stated[name] = value
+    return stated
 
 
 def windows_toolchain(said: str) -> dict[str, str]:
@@ -3344,14 +3411,17 @@ def source_compiled(program: Program) -> bytes:
     return corrected(src.read_text(encoding="utf-8"), corrections, program.name).encode("utf-8")
 
 
+def source_place(program: Program, work: pathlib.Path) -> pathlib.Path:
+    """Where the program's source is compiled from: upstream's file, or the copy in `work` with its corrections."""
+    return work / pathlib.PurePosixPath(program.path).name if corrections_of(program) else PICO / program.path
+
+
 def prepared(program: Program, work: pathlib.Path) -> pathlib.Path:
-    """The program's source to compile: upstream's file, or a copy with its corrections made."""
-    source = source_compiled(program)
-    if not corrections_of(program):
-        return PICO / program.path
-    copy = work / pathlib.PurePosixPath(program.path).name
-    copy.write_bytes(source)
-    return copy
+    """The program's source to compile (`source_place`), its copy written where it has corrections."""
+    source, place = source_compiled(program), source_place(program, work)
+    if place.parent == work:
+        place.write_bytes(source)
+    return place
 
 
 def package_library(archive: pathlib.Path, scratch: pathlib.Path) -> tuple[Library, list[str], str]:
@@ -4196,6 +4266,26 @@ def reference_switches(features: list[str], target: str) -> dict[str, int]:
     return wz_config.pico_reference(wz_config.load_decl(), enabled, target)
 
 
+def reference_configure(scratch: pathlib.Path, switches: dict[str, int], values: dict[str, int]) -> list[str]:
+    """The CMake command that configures zenoh-pico, exported to `pico-src` of `scratch`, in its `pico-build`."""
+    return ["cmake", "-S", str(scratch / "pico-src"), "-B", str(scratch / "pico-build"), "-DCMAKE_BUILD_TYPE=Release",
+            "-DBUILD_SHARED_LIBS=ON", "-DBUILD_EXAMPLES=OFF", "-DBUILD_TESTING=OFF", *reference_flags(switches),
+            *reference_flags(values)]
+
+
+def windows_reference_lines(scratch: pathlib.Path, switches: dict[str, int], values: dict[str, int]) -> list[str]:
+    """How a Windows host builds zenoh-pico: with NMake in the environment of the package's width, whose compiler
+    builds it."""
+    return [batch_words(reference_configure(scratch, switches, values)) + ' -G "NMake Makefiles"',
+            f'cmake --build "{scratch / "pico-build"}"']
+
+
+def windows_reference_files(scratch: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
+    """Where a Windows host keeps the zenoh-pico it built, wherever its build left them: its headers, its
+    import library and its DLL."""
+    return scratch / "include-P", scratch / "lib-P" / "zenohpico.lib", scratch / "lib-P" / "zenohpico.dll"
+
+
 def reference_library(host, features: list[str], target: str, scratch: pathlib.Path,
                       values: dict[str, int], tls: Callable[[], pathlib.Path]) -> Library:
     """zenoh-pico built as the same build as the library of `features` and the value switches
@@ -4209,14 +4299,12 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
     switches = reference_switches(features, target)
     tls_prefix = tls() if switches.get("Z_FEATURE_LINK_TLS") == 1 else None
     src = export_pico(scratch / "pico-src")
+    # Read before its configure, which writes into this tree too.
+    pinned = digests_under(src / "include")
     build = scratch / "pico-build"
-    configure = ["cmake", "-S", str(src), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
-                 "-DBUILD_EXAMPLES=OFF", "-DBUILD_TESTING=OFF", *reference_flags(switches),
-                 *reference_flags(values)]
+    configure = reference_configure(scratch, switches, values)
     if host.name == "windows":
-        # NMake in the environment of the package's width: the compiler of that width builds it.
-        built = host.run_in_vs(scratch, "pico-reference",
-                               [batch_words(configure) + ' -G "NMake Makefiles"', f'cmake --build "{build}"'])
+        built = host.run_in_vs(scratch, "pico-reference", windows_reference_lines(scratch, switches, values))
     else:
         env = dict(os.environ)
         if tls_prefix is not None:
@@ -4239,6 +4327,7 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
     include = scratch / "include-P"
     shutil.copytree(src / "include", include)
     shutil.copytree(build / "include", include, dirs_exist_ok=True)
+    generated = {name: digest for name, digest in digests_under(include).items() if pinned.get(name) != digest}
     label = "zenoh-pico (control)" + "".join(f" {name}={value}" for name, value in sorted(values.items()))
     tls = header_tls(header)
     crypto = (Crypto([tls_prefix / "include"], [str(tls_prefix / "lib" / "libmbedcrypto.a")])
@@ -4250,7 +4339,11 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
             if len(hits) != 1:
                 raise Refusal(f"the reference build left {len(hits)} {pattern} under {build}, not one")
             return hits[0]
-        return control_library(label, includes, [str(one("zenohpico.lib"))], [one("zenohpico.dll")], header, crypto)
+        _, link, dll = windows_reference_files(scratch)
+        link.parent.mkdir()
+        for kept in (link, dll):
+            shutil.copy2(one(kept.name), kept)
+        return control_library(label, includes, [str(link)], [dll], header, crypto, generated=generated)
     built_lib = build / "lib"
     if not (built_lib / "libzenohpico.so").exists():
         raise Refusal(f"the reference build left no libzenohpico.so in {built_lib}")
@@ -4260,16 +4353,19 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
     libdir.mkdir(parents=True)
     for so in sorted(built_lib.glob("libzenohpico.so*")):
         shutil.copy2(so, libdir / so.name, follow_symlinks=False)
-    return control_library(label, includes, ["-L", str(libdir), "-lzenohpico"], [], header, crypto, [libdir])
+    return control_library(label, includes, ["-L", str(libdir), "-lzenohpico"], [], header, crypto, [libdir],
+                           generated)
 
 
 def control_library(label: str, includes: list[pathlib.Path], link: list[str], runtime: list[pathlib.Path],
-                    header: str, crypto: Crypto | None, run_from: list[pathlib.Path] | None = None) -> Library:
+                    header: str, crypto: Crypto | None, run_from: list[pathlib.Path] | None = None,
+                    generated: dict[str, str] | None = None) -> Library:
     """The control as the programs are built against it: its tls/ link and its threading arm as the
     config.h its build generated (`header`) states them; on Linux its shared library is loaded from
-    `run_from`."""
+    `run_from`; `generated` the headers its build made."""
     return Library(REFERENCE, label, includes, link, runtime, header_tls(header), crypto=crypto,
-                   multi=header_multi_thread(header, "zenoh-pico's config.h"), run_from=list(run_from or []))
+                   multi=header_multi_thread(header, "zenoh-pico's config.h"), run_from=list(run_from or []),
+                   generated=dict(generated or {}))
 
 
 def provide_crypto(lib: Library, build: Callable[[], Crypto], where: str) -> None:
@@ -4285,6 +4381,28 @@ def provide_crypto(lib: Library, build: Callable[[], Crypto], where: str) -> Non
             "of a program that calls Mbed TLS itself are not measured, and the rest play")
 
 
+def crypto_configure(scratch: pathlib.Path) -> list[str]:
+    """The CMake command that configures the vendored Mbed TLS in `mbedtls-build` of `scratch`, to be installed
+    under its `mbedtls`."""
+    return ["cmake", "-S", str(VENDORED_MBEDTLS), "-B", str(scratch / "mbedtls-build"), "-DCMAKE_BUILD_TYPE=Release",
+            f"-DCMAKE_INSTALL_PREFIX={scratch / 'mbedtls'}", f"-DTF_PSA_CRYPTO_DIR={VENDORED_CRYPTO}",
+            "-DENABLE_PROGRAMS=OFF", "-DENABLE_TESTING=OFF", "-DGEN_FILES=OFF", "-DMBEDTLS_FATAL_WARNINGS=OFF",
+            "-DTF_PSA_CRYPTO_FATAL_WARNINGS=OFF", "-DUSE_SHARED_MBEDTLS_LIBRARY=OFF",
+            "-DUSE_STATIC_MBEDTLS_LIBRARY=ON"]
+
+
+def windows_crypto_lines(scratch: pathlib.Path) -> list[str]:
+    build = scratch / "mbedtls-build"
+    return [batch_words(crypto_configure(scratch)) + ' -G "NMake Makefiles"', f'cmake --build "{build}"',
+            f'cmake --install "{build}"']
+
+
+def crypto_files(host_name: str, scratch: pathlib.Path) -> Crypto:
+    """Where a host keeps the vendored Mbed TLS it built, wherever its install left the library."""
+    name = "tfpsacrypto.lib" if host_name == "windows" else "libtfpsacrypto.a"
+    return Crypto([scratch / "mbedtls" / "include"], [str(scratch / "mbedtls-lib" / name)])
+
+
 def vendored_crypto(host, scratch: pathlib.Path) -> Crypto:
     """The crypto library of the Mbed TLS the library vendors (`vendor/mbedtls` over
     `vendor/tf-psa-crypto`, as `crates/wz-tls-mbedtls/build.rs` builds it, at their default
@@ -4294,26 +4412,26 @@ def vendored_crypto(host, scratch: pathlib.Path) -> Crypto:
         if not (tree / "CMakeLists.txt").is_file():
             raise Refusal(f"{tree} is empty; run `git submodule update --init vendor/mbedtls vendor/tf-psa-crypto`")
     build, prefix = scratch / "mbedtls-build", scratch / "mbedtls"
-    configure = ["cmake", "-S", str(VENDORED_MBEDTLS), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
-                 f"-DCMAKE_INSTALL_PREFIX={prefix}", f"-DTF_PSA_CRYPTO_DIR={VENDORED_CRYPTO}",
-                 "-DENABLE_PROGRAMS=OFF", "-DENABLE_TESTING=OFF", "-DGEN_FILES=OFF", "-DMBEDTLS_FATAL_WARNINGS=OFF",
-                 "-DTF_PSA_CRYPTO_FATAL_WARNINGS=OFF", "-DUSE_SHARED_MBEDTLS_LIBRARY=OFF",
-                 "-DUSE_STATIC_MBEDTLS_LIBRARY=ON"]
     if host.name == "windows":
-        built = host.run_in_vs(scratch, "mbedtls", [batch_words(configure) + ' -G "NMake Makefiles"',
-                                                    f'cmake --build "{build}"', f'cmake --install "{build}"'])
+        built = host.run_in_vs(scratch, "mbedtls", windows_crypto_lines(scratch))
     else:
-        built = (subprocess.run(configure).returncode == 0
+        built = (subprocess.run(crypto_configure(scratch)).returncode == 0
                  and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.programs())])
                  .returncode == 0
                  and subprocess.run(["cmake", "--install", str(build)]).returncode == 0)
     if not built:
         raise Refusal("the vendored Mbed TLS did not build")
-    name = "tfpsacrypto.lib" if host.name == "windows" else "libtfpsacrypto.a"
-    hits = sorted(prefix.rglob(name))
+    crypto = crypto_files(host.name, scratch)
+    kept = pathlib.Path(crypto.link[0])
+    hits = sorted(prefix.rglob(kept.name))
     if len(hits) != 1:
-        raise Refusal(f"the vendored Mbed TLS installed {len(hits)} {name} under {prefix}, not one")
-    return Crypto([prefix / "include"], [str(hits[0])])
+        raise Refusal(f"the vendored Mbed TLS installed {len(hits)} {kept.name} under {prefix}, not one")
+    kept.parent.mkdir()
+    shutil.copy2(hits[0], kept)
+    vendored = {file_digest(path) for tree in (VENDORED_MBEDTLS, VENDORED_CRYPTO) for path in tree.rglob("*.h")}
+    crypto.generated = {name: digest for name, digest in digests_under(crypto.includes[0]).items()
+                        if digest not in vendored}
+    return crypto
 
 
 # ---------------------------------------------------------------------------
@@ -5708,6 +5826,10 @@ def basis_of(bound: tuple[int, float], host_name: str, sc: Scenario | ScriptCase
             + " + ".join(f"{seconds:g} s {name}" for seconds, name in play_limits(sc, sandboxed)))
 
 
+def build_directory(scratch: pathlib.Path, letter: str, program: Program) -> pathlib.Path:
+    return scratch / "build" / letter / program.set / program.name
+
+
 class Builder:
     """The programs of a run, each built against a library once (`build`) in `scratch`; given a tree
     built once (`prebuilt`, `--prebuilt`), read from that tree and never compiled, a build it does
@@ -5730,7 +5852,7 @@ class Builder:
             raise Refusal(f"{self.prebuilt.top} holds no build of {path} against {self.libs[letter].label}: it is "
                           "a build of other sets or of the other arm (--build-into)")
         program = PROGRAMS[path]
-        work = self.scratch / "build" / letter / program.set / program.name
+        work = build_directory(self.scratch, letter, program)
         work.mkdir(parents=True, exist_ok=True)
         if program.crypto and self.libs[letter].crypto is None:
             missing = self.libs[letter].crypto_missing
@@ -6736,45 +6858,103 @@ def sources_compiled(builds: list[tuple[str, str]], harness: pathlib.Path = HARN
     against which, the source of each as it is compiled, and every file of the harness, whose units
     and headers stand beside them. zenoh-pico's own headers are its commit's."""
     return {"builds": sorted(f"{path} {letter}" for path, letter in builds),
-            "programs": {path: hashlib.sha256(source_compiled(PROGRAMS[path])).hexdigest()
-                         for path in sorted({path for path, _ in builds})},
+            "programs": {path: {"source": hashlib.sha256(source_compiled(PROGRAMS[path])).hexdigest(),
+                                "calls": PROGRAMS[path].body} for path in sorted({path for path, _ in builds})},
             "harness": digests_under(harness)}
 
 
+def package_commands(host: Windows, subject: Library, switches: dict[str, int], values: dict[str, int],
+                     builds: list[tuple[str, str]], scratch: pathlib.Path) -> dict[str, list[str]]:
+    """Every batch script a build of the package's tree in `scratch` runs, by the directory it builds in and in the
+    order it runs them there: zenoh-pico's, the vendored Mbed TLS's where a program calls it itself, and
+    each program's. The scripts are the ones the build is held to (`Windows.hold_to_plan`)."""
+    include, link, dll = windows_reference_files(scratch)
+    scripts = {"pico-build": [host.vs_script(scratch, windows_reference_lines(scratch, switches, values))]}
+    libs = {LIBRARY: subject, REFERENCE: Library(REFERENCE, "", [include], [str(link)], [dll])}
+    if any(PROGRAMS[path].crypto for path, _ in builds):
+        scripts["mbedtls-build"] = [host.vs_script(scratch, windows_crypto_lines(scratch))]
+        libs[LIBRARY] = replace(subject, crypto=crypto_files(host.name, scratch))
+    for path, letter in builds:
+        program = PROGRAMS[path]
+        if not program.crypto or libs[letter].crypto is not None:
+            work = build_directory(scratch, letter, program)
+            scripts[work.relative_to(scratch).as_posix()] = host.program_scripts(program, libs[letter], work)
+    return scripts
+
+
+# How materials state what a build runs, which a tree of another statement is not compared by: the names that
+# stand in a command and in a variable's value for the directories one build has and another has not.
+MATERIALS_SCHEMA = "pico-upstream-materials/2"
+COMMAND_PATHS = {"{package}": "the directory the package was unpacked in",
+                 "{scratch}": "the temporary directory of the build", "{checkout}": "this checkout"}
+
+
+def paths_named(text: str, places: dict[str, pathlib.PurePath]) -> str:
+    """`text`, a command or a variable's value, with each directory of `places` written as its name of
+    `COMMAND_PATHS`, the longest first, since one may lie in another. Text that holds the build's
+    temporary directory by another spelling is refused: it is another in every build."""
+    for name, place in sorted(places.items(), key=lambda at: -len(str(at[1]))):
+        text = re.sub(re.escape(str(place)) + r"""(?=[\\/"'\s;]|$)""", lambda _, name=name: name, text)
+    if places["{scratch}"].name in text:
+        raise Refusal(f"a command of the build names its temporary directory other than as {places['{scratch}']}, so what "
+                      f"another build would run cannot be told: {text}")
+    return text
+
+
 def package_materials(subject: Library, features: list[str], width: str, source: pwp.Source,
-                      switches: dict[str, int], values: dict[str, int], builds: list[tuple[str, str]],
-                      tools: dict[str, str], harness: pathlib.Path = HARNESS) -> dict:
+                      switches: dict[str, int], commands: dict[str, list[str]], builds: list[tuple[str, str]],
+                      tools: dict[str, str], variables: dict[str, str], scratch: pathlib.Path,
+                      harness: pathlib.Path = HARNESS) -> dict:
     """All that the programs of a package's tree and its zenoh-pico are made of, by what it holds and not by a
     name or a time, so two packages of equal materials have equal programs and only the library's DLL is to be
     changed beside them (`lay_in`): the package's width, arm, features and DLL names, its headers and import
-    libraries, what zenoh-pico is configured with (`reference_flags`), the pins of what is built from source,
-    the programs' sources and the harness's (`sources_compiled`), the modules that build them
-    (`LOADED`), and the tools of this host (`Windows.toolchain`)."""
+    libraries, the pins of what is built from source, the programs' sources and the harness's
+    (`sources_compiled`), every command a build in `scratch` runs (`package_commands`), the variables that change
+    what they make and the tools of this host (`Windows.setting`). What CMake makes for a build of its own,
+    its config.h and its compiler's calls among them, follows from its command, its version, the pin
+    and those variables."""
     if switches.get("Z_FEATURE_LINK_TLS") == 1:
         raise Refusal("zenoh-pico built with its tls/ link is built over an Mbed TLS 3 of the host, which no materials "
                       "of a tree name")
-    return {"width": width, "multi": subject.multi, "features": sorted(features),
+    places = {"{package}": subject.includes[0].parent, "{scratch}": scratch, "{checkout}": ROOT}
+    return {"schema": {"name": MATERIALS_SCHEMA, "paths": COMMAND_PATHS},
+            "width": width, "multi": subject.multi, "features": sorted(features),
             "dll": sorted(dll.name for dll in subject.runtime),
             "headers": json_digest(digests_under(subject.includes[0])),
             "import_libraries": {pathlib.Path(link).name: file_digest(pathlib.Path(link)) for link in subject.link},
-            "reference": reference_flags(switches) + reference_flags(values),
             "pico": source.pico, "mbedtls": source.mbedtls, "tf_psa_crypto": source.tf_psa_crypto,
             "programs": json_digest(sources_compiled(builds, harness)),
-            "runner": json_digest({name: file_digest(LIB / name) for name in LOADED}),
+            "commands": {at: [paths_named(script, places) for script in scripts] for at, scripts in commands.items()},
+            "environment": {name: paths_named(value, places) for name, value in variables.items()},
             "toolchain": dict(tools)}
+
+
+# How many parts of one field `materials_differ` names: a change of one compiler option moves every program's.
+PARTS_NAMED = 3
+
+
+def first_apart(was: object, here: object) -> tuple[object, object]:
+    """The first line of two lists of texts that is not in both at its place; two other values whole."""
+    if not (isinstance(was, list) and isinstance(here, list)):
+        return was, here
+    lines = [[line for text in texts for line in str(text).splitlines()] for texts in (was, here)]
+    return next(((a, b) for a, b in itertools.zip_longest(*lines, fillvalue="absent") if a != b), (was, here))
 
 
 def materials_differ(built: dict, now: dict) -> list[str]:
     """Each field of the materials a tree's programs were built of (`built`) that `now` states otherwise, named
-    with both; of a field with parts, each part."""
+    with both (`first_apart`); of a field with parts, the first parts (`PARTS_NAMED`) and how many more."""
     differ = []
     for name in sorted(set(built) | set(now)):
         was, here = built.get(name, "absent"), now.get(name, "absent")
-        parts = sorted(set(was) | set(here)) if isinstance(was, dict) and isinstance(here, dict) else None
-        for part, a, b in ([(name, was, here)] if parts is None
-                           else [(f"{name} {part}", was.get(part, "absent"), here.get(part, "absent")) for part in parts]):
-            if a != b:
-                differ.append(f"{part} (built with {a}, now {b})")
+        parts = [(name, was, here)]
+        if isinstance(was, dict) and isinstance(here, dict):
+            parts = [(f"{name} {part}", was.get(part, "absent"), here.get(part, "absent"))
+                     for part in sorted(set(was) | set(here))]
+        apart = [(part, *first_apart(a, b)) for part, a, b in parts if a != b]
+        differ += [f"{part} (built with {a}, now {b})" for part, a, b in apart[:PARTS_NAMED]]
+        if len(apart) > PARTS_NAMED:
+            differ.append(f"{len(apart) - PARTS_NAMED} more of {name}")
     return differ
 
 
@@ -6784,6 +6964,19 @@ def file_digest(path: pathlib.Path) -> str:
         while block := opened.read(1 << 20):
             digest.update(block)
     return digest.hexdigest()
+
+
+def generated_apart(one: dict, other: dict) -> list[str]:
+    """What tells two trees of a package apart, by their manifests, that their materials do not: where the
+    materials are equal, each header CMake made of them (`generated`) that is another or in one tree alone,
+    named with both. None where they are the same, and none where the materials differ, whose headers may;
+    one tree of equal materials that states no headers cannot be told from the other, and is named. Anything
+    here says the materials leave out what a build is made of."""
+    if "materials" not in one or one["materials"] != other.get("materials"):
+        return []
+    if "generated" not in one or "generated" not in other:
+        return ["generated (a tree states none, so what its build made cannot be compared)"]
+    return materials_differ(one["generated"], other["generated"])
 
 
 def digests_under(top: pathlib.Path) -> dict[str, str]:
@@ -6883,7 +7076,8 @@ def build_dir_refusal(top: pathlib.Path, root: pathlib.Path = ROOT,
 def prebuilt_manifest(scratch: pathlib.Path, inputs: dict, sets: list[str], libs: dict[str, Library],
                       built: dict[tuple[str, str], Built], materials: dict | None = None) -> dict:
     """The manifest of the tree built in `scratch`, every path named from the tree's top: the inputs it
-    is a build of (`named_by`), of a package's its materials (`package_materials`) with their digest, the sets it was built for, each library as a run reads it (its label,
+    is a build of (`named_by`), of a package's its materials (`package_materials`) with their digest and the headers
+    CMake made of them (`generated_apart`), the sets it was built for, each library as a run reads it (its label,
     its header directory, the shared libraries the programs load, what its header states, what it
     was built under and why its Mbed TLS crypto library is missing), and each build, its executable and the DLLs beside
     it (`Library.runtime`), or why there is none. `place_prebuilt` adds the digest of every file."""
@@ -6896,7 +7090,12 @@ def prebuilt_manifest(scratch: pathlib.Path, inputs: dict, sets: list[str], libs
                           "instrumentation": lib.instrumentation.word,
                           "crypto_missing": lib.crypto_missing}
                  for letter, lib in sorted(libs.items())}
-    stated = {} if materials is None else {"materials": materials, "materials_digest": json_digest(materials)}
+    stated = {}
+    if materials is not None:
+        crypto = libs[LIBRARY].crypto
+        stated = {"materials": materials, "materials_digest": json_digest(materials),
+                  "generated": {"zenoh-pico": libs[REFERENCE].generated}
+                  | ({"mbedtls": crypto.generated} if crypto is not None else {})}
     return {"schema": PREBUILT_SCHEMA, **named_by(inputs, built_at(inputs)), **stated, "sets": list(sets),
             "libraries": libraries,
             "built": [{"path": path, "letter": letter, **b.to_json(scratch),
@@ -7075,13 +7274,16 @@ def of_package(archive: pathlib.Path, sets: list[str] | None, scratch: pathlib.P
     inputs = package_inputs(package_facts(archive), arch)
     scenarios = arm_scenarios(host, subject, sets, None)
     compiling_host(host, scenarios, scratch)
-    tools = host.toolchain(scratch)
+    tools, variables = host.setting(scratch)
     unpinned = inputs_differ({**inputs, "toolchain": {name: tools[name] for name in inputs["toolchain"]}}, inputs)
     if unpinned:
         raise Refusal(f"this host does not build with the pinned tools: {'; '.join(unpinned)}, where the second "
                       "is the pin; a tree that states the pins would not be theirs")
-    materials = package_materials(subject, features, arch, pwp.tree_source(), reference_switches(features, target),
-                                  library_values(subject), builds_of(scenarios), tools)
+    switches, builds = reference_switches(features, target), builds_of(scenarios)
+    commands = package_commands(host, subject, switches, library_values(subject), builds, scratch)
+    host.planned = frozenset(script for scripts in commands.values() for script in scripts)
+    materials = package_materials(subject, features, arch, pwp.tree_source(), switches, commands, builds, tools,
+                                  variables, scratch)
     return OfPackage(host, target, subject, features, scenarios, inputs, materials)
 
 
@@ -8294,6 +8496,11 @@ def package_tree_selftest(expect, refused) -> None:
            windows_toolchain(said) == {"MSVC toolset": "14.52.37025", "cmake": "4.5.1", "Windows SDK": "10.0.26100.0"}
            and windows_toolchain("") == nothing == windows_toolchain("VCToolsVersion=\nWindowsSDKVersion=\n"),
            (windows_toolchain(said), windows_toolchain("VCToolsVersion=\nWindowsSDKVersion=\n")))
+    variables = windows_variables("cmake version 4.5.1\nINCLUDE=C:\\a;C:\\b\nLIBPATH=x=y\nLIBRARY=z\nCL=\n_link_=/OPT:REF\n"
+                                  "CMAKE_GENERATOR=Ninja\nCCACHE=1\nSECRET=s\n")
+    expect("the variables that change what cl, link and CMake make are read, by their names in upper case, and no other",
+           variables == {"INCLUDE": "C:\\a;C:\\b", "LIBPATH": "x=y", "_LINK_": "/OPT:REF", "CMAKE_GENERATOR": "Ninja"},
+           variables)
     word = pwp.Source("a" * 40, True, 1, *["b" * 40] * 3).word()
     held = os.environ.get(pwp.SOURCE_ENV)
     try:
@@ -8413,6 +8620,7 @@ def selftest() -> int:
     seconds_selftest(expect, refused)
     package_tree_selftest(expect, refused)
     kept_tree_selftest(expect, refused)
+    planned_build_selftest(expect)
     parts_selftest(expect, refused)
     if (PICO / "CMakeLists.txt").is_file():
         moved = {path: (line, text) for path, (line, text) in MSVC_C_INIT_SITES.items()
@@ -11047,11 +11255,6 @@ def selftest() -> int:
 def kept_tree_selftest(expect, refused) -> None:
     """A tree of one package laid in for another (`--from`): what the two must have in common, and what the new
     tree says of itself."""
-    expect("the modules a build is stated to be made by are this one, those it loads and those they load, and not one a "
-           "function loads when it is called",
-           {pathlib.Path(__file__).name, "pico_windows_package.py", "wz_config.py", "decl_toml.py"} <= set(LOADED)
-           and "lane_decl.py" not in LOADED, LOADED)
-
     def why(call) -> str:
         try:
             call()
@@ -11063,8 +11266,11 @@ def kept_tree_selftest(expect, refused) -> None:
     builds = [(program, LIBRARY), (program, REFERENCE)]
     tools = {"MSVC toolset": pwp.MSVC_TOOLSET, "cmake": pwp.CMAKE_VERSION, "Windows SDK": "10.0.1.0"}
     source = pwp.Source("a" * 40, True, 1, "b" * 40, "c" * 40, "d" * 40)
+    host = Windows.__new__(Windows)
+    host.vs, host.vcvars, host.width = pathlib.Path("C:/VS"), "x64", "x64"
+    variables = {"INCLUDE": "C:/VS/include", "LIB": "C:/VS/lib"}
     with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
-        base = pathlib.Path(tmp)
+        base, turns = pathlib.Path(tmp), itertools.count()
 
         def package(name: str, dll: str = "wz.dll", header: str = "h", lib: str = "l") -> Library:
             top = base / "packages" / name
@@ -11077,8 +11283,11 @@ def kept_tree_selftest(expect, refused) -> None:
 
         def materials(of: Library, harness: pathlib.Path = HARNESS, **changed) -> dict:
             asked = {"features": ["f", "e"], "width": "x64", "source": source, "switches": {"Z_A": 1}, "values": {},
-                     "builds": builds, "tools": tools} | changed
-            return package_materials(of, harness=harness, **asked)
+                     "builds": builds, "tools": tools, "variables": variables} | changed
+            # Each in a temporary directory of its own, as every build and every question is.
+            at = base / f"tmp-{next(turns)}"
+            commands = package_commands(host, of, asked["switches"], asked.pop("values"), asked["builds"], at)
+            return package_materials(of, commands=commands, scratch=at, harness=harness, **asked)
 
         def inputs_of(name: str, commit: str) -> dict:
             return {"host": "windows", "width": "x64", "source": commit * 40,
@@ -11131,6 +11340,22 @@ def kept_tree_selftest(expect, refused) -> None:
         expect("a tree laid in from one laid in names the build that compiled its programs",
                again["built_at"] == one["built_at"] and again["inputs"] == inputs_of("three", "3"), again["built_at"])
 
+        # Red when two builds of equal materials that made another header are taken for one.
+        def made(**changed) -> dict:
+            return {**one, "generated": {"zenoh-pico": {"zenoh-pico/config.h": "1" * 64}, **changed}}
+
+        other = made(**{"zenoh-pico": {"zenoh-pico/config.h": "2" * 64}})
+        silent = {name: value for name, value in one.items() if name != "generated"}
+        expect("two trees of equal materials whose builds made another header are told apart by its name and both "
+               "digests, one that states none is named, and nothing is said of the same or of other materials",
+               generated_apart(made(), made()) == [] == generated_apart(laid, one)
+               and generated_apart(made(), other)
+               == [f"zenoh-pico zenoh-pico/config.h (built with {'1' * 64}, now {'2' * 64})"]
+               and len(generated_apart(made(), made(mbedtls={"mbedtls/x.h": "3"}))) == 1
+               and len(generated_apart(made(), silent)) == len(generated_apart(silent, made())) == 1
+               and generated_apart(made(), {**other, "materials": {**one["materials"], "pico": "e"}}) == [],
+               generated_apart(made(), other))
+
         # Red when a program compiled of anything else is taken for the package's.
         harness = base / "harness"
         shutil.copytree(HARNESS, harness)
@@ -11146,11 +11371,13 @@ def kept_tree_selftest(expect, refused) -> None:
                    "dll": materials(package("dll", dll="wz-2.dll")),
                    "multi": materials(replace(second, multi=not second.multi)),
                    "features": materials(second, features=["f"]), "width": materials(second, width="x86"),
-                   "reference": materials(second, switches={"Z_A": 0}),
+                   "commands pico-build": materials(second, switches={"Z_A": 0}),
+                   "environment CL": materials(second, variables={**variables, "CL": "/O1"}),
+                   "environment INCLUDE": materials(second, variables={**variables, "INCLUDE": "C:/other"}),
+                   "schema name": {**same, "schema": {**same["schema"], "name": "another"}},
                    "pico": materials(second, source=replace(source, pico="e" * 40)),
                    "mbedtls": materials(second, source=replace(source, mbedtls="e" * 40)),
                    "tf_psa_crypto": materials(second, source=replace(source, tf_psa_crypto="e" * 40)),
-                   "runner": {**same, "runner": "another"},
                    "toolchain MSVC toolset": materials(second, tools={**tools, "MSVC toolset": "14.0"}),
                    "toolchain cmake": materials(second, tools={**tools, "cmake": "4.0"}),
                    "toolchain Windows SDK": materials(second, tools={**tools, "Windows SDK": "10.0.2.0"})}
@@ -11163,6 +11390,32 @@ def kept_tree_selftest(expect, refused) -> None:
                "materials, refuses the tree, the field named with both values, and nothing is copied",
                same == kept["materials"] and untold == [] and not (base / "refused").exists()
                and {name.split(" ")[0] for name in changed} == set(kept["materials"]), untold)
+        runtime = MSVC_RUNTIME
+        try:
+            globals()["MSVC_RUNTIME"] = f"{runtime} /O2"
+            fast = materials(second)
+            globals()["MSVC_RUNTIME"] = f"{runtime} /O1"
+            small = materials(second)
+        finally:
+            globals()["MSVC_RUNTIME"] = runtime
+        said = why(lambda: lay_in(tree, base / "refused", {**kept, "materials": fast}, second, inputs_of("two", "2"), small))
+        expect("a checkout that compiles the programs /O1 and is alike in all else refuses a tree of /O2, the two "
+               "commands named, and nothing is copied",
+               [name for name in fast if fast[name] != small[name]] == ["commands"] and " /O2 " in said and " /O1 " in said
+               and not (base / "refused").exists(), said)
+        texts = [text for scripts in same["commands"].values() for text in scripts] + list(same["environment"].values())
+        expect("no command names the directory of one build, of the package or of the checkout, each under its name",
+               not any(str(at) in text for at in (base, ROOT) for text in texts)
+               and all(any(name in text for text in texts) for name in COMMAND_PATHS), texts)
+        roots = {"{package}": base / "t" / "p", "{scratch}": base / "t-1", "{checkout}": base / "t"}
+        expect("a directory is named only where a path ends there or goes on below it, the longest first",
+               paths_named(f'"{base / "t"}" {base / "t" / "p"}/a {base / "t-10"};{base / "t"}', {**roots, "{scratch}": base / "elsewhere"})
+               == f'"{{checkout}}" {{package}}/a {base / "t-10"};{{checkout}}'
+               and refused(lambda: paths_named("cd T-1/x t-1", roots)))
+        many = materials_differ({"commands": {str(at): [f"{at}"] for at in range(9)}, "dll": ["a"]},
+                                {"commands": {str(at): ["x"] for at in range(9)}, "dll": ["b"]})
+        expect("a field of many parts names the first and counts the rest, so no other field is lost behind it",
+               len(many) == PARTS_NAMED + 2 and "6 more of commands" in many and many[-1] == "dll (built with a, now b)", many)
         expect("a program built against the two libraries is not one built against one",
                materials_differ(same, materials(second, builds=builds[:1])) != [])
         expect("zenoh-pico over a host's own Mbed TLS has no materials",
@@ -11220,6 +11473,83 @@ def kept_tree_selftest(expect, refused) -> None:
                {**asking, "host_library": "p"}, {**asking, "build_into": "d"}, {**asking, "prebuilt": "d"},
                {**asking, "from_tree": "t"}, {**asking, "only": "c11/z_pub"}, {**asking, "width": "x64"},
                {**asking, "sanitizer": "address"}, {**asking, "part": "1/2"})))
+
+
+def planned_build_selftest(expect) -> None:
+    """A whole build of a package's programs on a Windows host whose scripts are not run but answered: it runs the
+    scripts its materials state, all of them and no other."""
+    target = pwp.ARCHES["x64"][0]
+    features = ["multi-thread"]
+    switches = {**reference_switches(features, target), pwp.THREAD_MACRO: 1}
+    header = "".join(f"#define {name} {value}\n" for name, value in switches.items())
+    ran: list[str] = []
+
+    class Answered(Windows):
+        def __init__(self) -> None:
+            self.vs, self.no_vs, self.vcvars, self.width, self.adapters = pathlib.Path("C:/VS"), "", "x64", "x64", ""
+
+        def batch(self, bat: pathlib.Path) -> bool:
+            ran.append(bat.read_text(encoding="ascii", errors="replace").replace("\n", "\r\n"))
+            made = {"pico-reference": ("pico-build/include/zenoh-pico/config.h", "pico-build/lib/zenohpico.lib",
+                                       "pico-build/bin/zenohpico.dll"),
+                    "mbedtls": ("mbedtls/lib64/tfpsacrypto.lib", "mbedtls/include/mbedtls/made.h")}.get(bat.stem, ())
+            for name in made:
+                (bat.parent / name).parent.mkdir(parents=True, exist_ok=True)
+                (bat.parent / name).write_text(header, encoding="utf-8")
+            if bat.stem == "mbedtls":
+                shutil.copy2(next((VENDORED_MBEDTLS / "include" / "mbedtls").glob("*.h")),
+                             bat.parent / "mbedtls/include/mbedtls")
+            if bat.stem == "imports":
+                calls = " ".join(sorted({program.body for program in PROGRAMS.values() if program.body}))
+                (bat.parent / "imports.txt").write_text(
+                    "".join(f"                          2B {name}\n" for name in calls.split()), encoding="utf-8")
+            return True
+
+    def answered(vs, vcvars, work, name, args, std=pwp.C_STD) -> tuple[bool, str]:
+        ran.append(pwp.cl_script(vs, vcvars, work, args, std))
+        exe = re.search(r'/Fe:"([^"]+)"', args)
+        if exe:
+            pathlib.Path(exe.group(1)).write_text("exe", encoding="utf-8")
+        return True, ""
+
+    real = pwp.run_cl_said
+    builds = sorted({build for multi in BOTH_ARMS for build in builds_of(selected("windows", None, None, multi))})
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        scratch = pathlib.Path(tmp)
+        subject = Library(LIBRARY, "w", [scratch / "package" / "wz" / "include"], [str(scratch / "wz.lib")], [])
+        host = Answered()
+        plan = package_commands(host, subject, switches, {}, builds, scratch)
+        stated = [script for scripts in plan.values() for script in scripts]
+        host.planned = frozenset(stated)
+        try:
+            pwp.run_cl_said = answered
+            with contextlib.redirect_stdout(io.StringIO()):
+                control = reference_library(host, features, target, scratch, {}, lambda: scratch)
+                provide_crypto(subject, lambda: vendored_crypto(host, scratch), "windows x64")
+                builder = Builder(host, {LIBRARY: subject, REFERENCE: control}, scratch)
+                for build in builds:
+                    builder.build(*build)
+            expect("a build runs the scripts its materials state, in each directory in their order, all of them and no other",
+                   sorted(ran) == sorted(stated) and len(set(stated)) == len(stated)
+                   and [script for script in ran if script in plan["build/W/tests/z_client_test"]]
+                   == plan["build/W/tests/z_client_test"] and "mbedtls-build" in plan,
+                   (len(ran), len(stated), sorted(set(ran) ^ set(stated))[:2]))
+            expect("the headers a build's CMake made are stated by the paths they are included by, and those of the pin and "
+                   "of the vendored Mbed TLS are not",
+                   control.generated == {"zenoh-pico/config.h": hashlib.sha256(header.encode()).hexdigest()}
+                   and subject.crypto is not None
+                   and subject.crypto.generated == {"mbedtls/made.h": hashlib.sha256(header.encode()).hexdigest()},
+                   (control.generated, subject.crypto))
+            unstated = []
+            for run in (lambda: host.cl(scratch, "x", "/O1"), lambda: host.run_in_vs(scratch, "x", ["cmake -N"]),
+                        lambda: provide_crypto(subject, lambda: host.run_in_vs(scratch, "x", ["cmake -N"]), "w")):
+                try:
+                    run()
+                except Unstated as err:
+                    unstated.append(str(err))
+            expect("a command the materials do not state is not run, and the build ends there", len(unstated) == 3, unstated)
+        finally:
+            pwp.run_cl_said = real
 
 
 def arguments_refused(args: argparse.Namespace) -> bool:
@@ -11313,7 +11643,7 @@ def main(argv: list[str]) -> int:
             print(__doc__, file=sys.stderr)
             return 2
         return cmd_run(args)
-    except (Refusal, pwp.Refusal) as err:
+    except (Refusal, Unstated, pwp.Refusal) as err:
         print(f"  pico-upstream REFUSED: {err}", file=sys.stderr)
         return 2
 

@@ -100,6 +100,8 @@ pub(crate) mod plugins;
 pub(crate) mod plugin_control;
 // The plugins a node loads from a library its configuration names.
 #[cfg(feature = "plugin-dynamic-loading")]
+pub(crate) mod library_plugin;
+#[cfg(feature = "plugin-dynamic-loading")]
 pub(crate) mod loader;
 // A started node several sessions share, which `zenoh::internal::runtime` hands out.
 #[cfg(feature = "internal")]

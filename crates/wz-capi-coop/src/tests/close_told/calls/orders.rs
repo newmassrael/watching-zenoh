@@ -9,13 +9,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{FilterId, QueryRow, ReadTaskStartRefused, SessionDrive};
+use wz_capi_port::{ReadTaskStartRefused, SessionDrive};
 use wz_host_sync::model::scope;
 use wz_host_sync::{Mutex, Parker};
 use wz_platform::os;
 
 use super::super::super::sim::{in_one_order, SetClock, Sim};
-use super::{on_scene, Act, Call, Over, Scene, Told};
+use super::{on_scene, Act, Call, Names, Over, Scene, Told};
 use crate::engine::ReaderBody;
 use crate::{CoopLinks, Session};
 
@@ -59,27 +59,25 @@ impl<L: CoopLinks + 'static> ReadTask<L> {
 fn by_door<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
     call: Call,
-    publisher: FilterId,
-    query: QueryRow,
+    names: Names,
 ) -> Told {
     if engine.life().is_closed() {
         return Told::Closed;
     }
-    call.make(engine, publisher, query)
+    call.make(engine, names)
 }
 
 /// [`by_door`], and where it was told of the close, every call of its thread after it, each told so.
 fn by_door_and_after<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
     call: Call,
-    publisher: FilterId,
-    query: QueryRow,
+    names: Names,
 ) -> Told {
-    let told = by_door(engine, call, publisher, query);
+    let told = by_door(engine, call, names);
     if told == Told::Closed {
         for after in CALLS {
             assert_eq!(
-                by_door(engine, after, publisher, query),
+                by_door(engine, after, names),
                 Told::Closed,
                 "{after:?} behind {call:?}, which was told of the close"
             );
@@ -142,8 +140,7 @@ impl Act for InOrder {
         let Scene {
             router,
             engine,
-            publisher,
-            query,
+            names,
         } = scene;
         let read = matches!(over, Over::TcpRead).then(|| ReadTask::started(&engine));
         let before = router.seen(|seen| (call.heard(seen), seen.pushes));
@@ -165,12 +162,12 @@ impl Act for InOrder {
                     if let Stands::AcrossTheMark(_, more) = stands {
                         stand_back_again_after(more, 0);
                     }
-                    let told = by_door_and_after(&engine, first, publisher, query);
+                    let told = by_door_and_after(&engine, first, names);
                     (told, stood_back())
                 });
                 let (other, closed) = match stands {
                     Stands::BesideAPut(_) => {
-                        let other = threads.spawn(|| by_door(&engine, Call::Put, publisher, query));
+                        let other = threads.spawn(|| by_door(&engine, Call::Put, names));
                         let other = other.join();
                         assert_eq!(other, Told::Taken, "CONTROL: the session stands");
                         SessionDrive::close(&*engine);
@@ -190,7 +187,7 @@ impl Act for InOrder {
                     }
                     Stands::BehindAPut(_) => {
                         let other = threads.spawn(|| {
-                            let told = by_door_and_after(&engine, call, publisher, query);
+                            let told = by_door_and_after(&engine, call, names);
                             (told, began.load(Ordering::Relaxed))
                         });
                         stands_behind();
@@ -235,7 +232,7 @@ impl Act for InOrder {
 }
 
 /// The calls whose orders with a close are named here.
-const CALLS: [Call; 7] = [
+const CALLS: [Call; 9] = [
     Call::Put,
     Call::Delete,
     Call::PublishersPut,
@@ -243,6 +240,8 @@ const CALLS: [Call; 7] = [
     Call::Reply,
     Call::Subscriber,
     Call::Token,
+    Call::Key,
+    Call::Retraction,
 ];
 
 /// The forms of a session the named orders are walked over.

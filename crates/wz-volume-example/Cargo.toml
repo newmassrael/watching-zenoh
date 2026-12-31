@@ -9,14 +9,14 @@
 # objection R311y479 raised against a hand-written C program standing in for
 # upstream's examples.
 #
-# It depends on `wz-volume-abi` and NOTHING ELSE, and that is the load-bearing
-# part: it is a working demonstration that the ABI crate alone is sufficient to
-# write a volume. A volume that needed wz-session-core or wz-runtime-tokio would
+# It depends on the two crates of the ABI (`wz-library-abi`, `wz-volume-abi`) and
+# NOTHING ELSE, and that is the load-bearing part: it is a working demonstration
+# that they alone are sufficient to write a volume. A volume that needed wz-session-core or wz-runtime-tokio would
 # prove the opposite of what this crate is for.
 #
 # It is DURABLE (one file per key, under a root the host configures) rather than
 # in-memory, and that is not gratuitous either: a volatile volume's proof cannot
-# distinguish "the host called through the vtable" from "the host's own read
+# distinguish "the host called through the table" from "the host's own read
 # mirror answered", because the host keeps a mirror for the borrowed-`get` seam.
 # Persistence across a PROCESS restart is a property only the loaded `.so` can
 # supply, so it is what the witness discriminates on.
@@ -40,13 +40,14 @@ path = "src/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
+wz-library-abi = { path = "../wz-library-abi" }
 wz-volume-abi = { path = "../wz-volume-abi" }
 
 # R2103 (open-debt item 521) — build.rs gives the cdylib its SONAME. THE FIFTH
 # cdylib in this workspace, and the one the downstream report's list of four did
 # not contain; the gate derives its population from cargo metadata for exactly
-# that reason. A build-dependency, so the "depends on wz-volume-abi AND NOTHING
-# ELSE" claim above — which is about what a volume must LINK — still holds.
+# that reason. A build-dependency, so the "depends on the ABI's two crates AND
+# NOTHING ELSE" claim above — which is about what a volume must LINK — still holds.
 [build-dependencies]
 wz-cdylib-build = { path = "../wz-cdylib-build" }
 

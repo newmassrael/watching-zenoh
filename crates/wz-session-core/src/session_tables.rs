@@ -9894,6 +9894,46 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Leave the session's own tokens still ahead of the snapshot `handle` names to whoever ends the
+    /// call of it that runs ([`Self::next_own_tokens_left`]), with the leg they are owed on: for its
+    /// issue, which found no place for the next to wait in. Whether they were: not where the row
+    /// keeps no key to read them on. The caller holds the tables since that place was refused, so the
+    /// call it was refused for has not ended meanwhile.
+    #[cfg(feature = "liveliness-get")]
+    pub fn leave_own_tokens(&mut self, handle: PendingGetHandle) -> bool {
+        let row = self.kept_pending_get(handle);
+        row.filter(|row| row.gate().is_some())
+            .map(GetRow::leave_own_tokens)
+            .is_some()
+    }
+
+    /// A snapshot whose issue left some of the session's own tokens to be handed
+    /// ([`Self::leave_own_tokens`]) and no call of which runs, with the id it is asked under. Asked by
+    /// the maker of a call whose end answers
+    /// [`Finish::Again`](crate::row_callback::Finish::Again), once no reply waits ([`Self::take_waiting`]).
+    #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+    #[cold]
+    pub fn next_own_tokens_left(&self) -> Option<(crate::wire_id::InterestId, PendingGetHandle)> {
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            if row.own_tokens_left() && row.fate() == GetFate::Standing && !row.callback.running() {
+                return Some((row.interest(), handle));
+            }
+        }
+        None
+    }
+
+    /// Every one of the session's own tokens was handed to the snapshot `handle` names. Where its issue
+    /// left some, the leg at place `at` they were owed on ends with them: what is left of the get
+    /// then ([`Self::answer_leg`]). Else `None`, that leg being the issue's to give back.
+    #[cfg(feature = "liveliness-get")]
+    pub fn own_tokens_over(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
+        self.answer_by_own_tokens(handle, None);
+        self.kept_pending_get(handle)
+            .filter(|row| row.had_own_tokens_left())?;
+        self.answer_leg(handle, at)
+    }
+
     /// A Final of the get `handle` names came from the face at place `at`: one of its legs ends
     /// when that face owes it one ([`crate::get_legs::LegColumn::end`]), a group's member taking
     /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
@@ -10651,7 +10691,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// entity.
     pub fn release_entity(&mut self, row: DeclaredRow) -> Option<TakenRow<F>> {
         row.table.listener()?;
-        let handle = SubscriberHandle::from_bits(row.row)?;
+        self.release_retired(SubscriberHandle::from_bits(row.row)?)
+    }
+
+    /// The work of [`Self::release_entity`] and [`Self::release_entity_over`], on the row `handle`
+    /// names.
+    // Out of line: the row moves out of its slot in this one body, however it was named.
+    #[inline(never)]
+    fn release_retired(&mut self, handle: SubscriberHandle) -> Option<TakenRow<F>> {
         let mut entities = self.subscribers_mut();
         match entities.release(handle) {
             Some(row) => Some(TakenRow::of_listener(row.into_callback().into_callback())),
@@ -10687,16 +10734,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// thing a call keeps of it, so no walk of the table looks for it. `None` for an address no
     /// retired row of the one table of entities covers.
     pub fn release_entity_over(&mut self, at: core::ptr::NonNull<u8>) -> Option<TakenRow<F>> {
-        let mut entities = self.subscribers_mut();
-        match entities.release_over(at.as_ptr().cast_const()) {
-            Some(row) => Some(TakenRow::of_listener(row.into_callback().into_callback())),
-            // As in `Self::release_entity`.
-            None if Self::ROWS_OUTLIVE => {
-                let handle = entities.retired_handle_over(at.as_ptr().cast_const())?;
-                Self::close_kept(entities, handle)
-            }
-            None => None,
-        }
+        let entities = self.subscribers_mut();
+        let handle = entities.retired_handle_over(at.as_ptr().cast_const())?;
+        self.release_retired(handle)
     }
 
     // ---- the tables, to read ---------------------------------------------------------------

@@ -2933,6 +2933,19 @@ pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
     }
 }
 
+/// The streams the session's host holds open on this thread's world, each by the value a wait names
+/// it by, where no borrow of the simulation reaches: inside what a test set beside a wait
+/// (`Sim::beside_withheld_room`).
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes))]
+pub(super) fn session_streams() -> Vec<usize> {
+    let net = WORLD.with(World::net);
+    let net = net.state();
+    let ends = net.streams.iter();
+    ends.filter(|(_, end)| end.local.ip() == SESSION_HOST)
+        .map(|(&id, _)| id)
+        .collect()
+}
+
 /// [`Sim::beside_withheld_room`] where no borrow of the simulation reaches: inside what was set
 /// beside an earlier wait, which is taken before it runs, so that what a test sets beside one wait
 /// of a long send can set itself beside the next and act at a point of the session's clock it
