@@ -49,6 +49,20 @@ pub(crate) fn aside(call: impl FnOnce() -> crate::result::ZResult) -> crate::res
     crate::call_cause::aside(|| boundary::aside(call))
 }
 
+/// Hands on what the library's log was told while an export ran, as it is dropped at the export's end,
+/// whichever way that is: the program waits for no later call to read why it was refused. Made as the
+/// first value of a body whose thread may be the only one that hands on, so all that the body holds of
+/// the library is let go of before it.
+#[must_use]
+pub(crate) struct HandsOn;
+
+impl Drop for HandsOn {
+    #[inline(always)]
+    fn drop(&mut self) {
+        wz_session_core::diag::flush();
+    }
+}
+
 /// A pico closure `{ context, call, drop }` adopted from the C side, generic
 /// over the plane's `call` signature.
 ///
