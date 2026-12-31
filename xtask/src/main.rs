@@ -76,6 +76,7 @@ static LEGS: [Leg; 4] = [
             "wz-runtime-coop",
             "wz-link-lwip",
             "wz-open-plan",
+            "wz-library-abi",
             "wz-plugin-abi",
             "wz-volume-abi",
             "wz-node-time",
@@ -291,6 +292,7 @@ const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
 ///                      session_rx_pool_mcu_multicast,
 ///                      session_tx_pool_mcu, eth_rx_pool_mcu (buffer-pools)
 ///   wz-open-plan     : accept_window_after (algorithm)
+///   wz-library-abi   : abi_gate_verdict (algorithm)
 ///   wz-plugin-abi    : abi_gate_verdict (algorithm)
 ///   wz-volume-abi    : abi_gate_verdict, volume_abi_verdict (algorithms)
 ///   wz-node-time     : timestamping_enabled_for (algorithm)
@@ -514,9 +516,10 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
         // handshake left of the accept's one bound, never nothing (wz-open-plan
         // `accept_bounds`).
         ("accept_window_after", "wz-open-plan"),
-        // The compatibility gate of a C ABI loaded by `dlopen`: what a plugin declares against
-        // what its host knows (wz-plugin-abi). Plain integers, so the ABI crate, which every
+        // The compatibility gate of a C ABI loaded by `dlopen`: what a library declares against
+        // what its host knows (wz-library-abi, and the plugin's own copy). Plain integers, so the ABI crate, which every
         // third-party plugin links, gains no dependency.
+        ("abi_gate_verdict", "wz-library-abi"),
         ("abi_gate_verdict", "wz-plugin-abi"),
         // The storage volume ABI's gate (wz-volume-abi): the same gate over the volume's call
         // table, which it names as its sibling `super::abi_gate_verdict`, then the layout of the
@@ -552,6 +555,7 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
         "wz-runtime-coop",
         "wz-link-lwip",
         "wz-app-frame",
+        "wz-library-abi",
         "wz-plugin-abi",
         "wz-volume-abi",
         "wz-node-time",

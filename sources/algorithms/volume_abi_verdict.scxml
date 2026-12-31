@@ -8,8 +8,8 @@
   over the volume's call table, then the layout of the record a volume and its host pass each
   other BY POINTER (`StoredEntry`), which a plugin's ABI has no need of:
 
-    0, 1, 2, 3  as abi_gate_verdict.scxml answers for the call table;
-    4           the table is compatible and the record's size or alignment differs at the same
+    0 to 4      as abi_gate_verdict.scxml answers for the call table;
+    5           the table is compatible and the record's size or alignment differs at the same
                 declared ABI: a stale rebuild against an older record.
 
   The record is checked last and only when the table passed, so a volume that fails both is named
@@ -45,7 +45,7 @@
       <sce:return expr="table"/>
     </sce:if>
     <sce:if cond="volume_entry_size !== host_entry_size || volume_entry_align !== host_entry_align">
-      <sce:return expr="4"/>
+      <sce:return expr="5"/>
     </sce:if>
     <sce:return expr="0"/>
   </sce:body>

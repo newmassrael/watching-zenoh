@@ -36,8 +36,8 @@
 //! 2. `abi_minor` — the plugin's must be `<=` the host's. A host may give a
 //!    meaning the plugin never uses; a plugin that expects a NEWER host is
 //!    rejected, because the meaning it wants may not exist here.
-//! 3. `vtable_size` / `vtable_align` — must match the host's own
-//!    `size_of`/`align_of`. This is the check that catches the case the version
+//! 3. `vtable_size` / `vtable_align` — the size must be no less than the
+//!    host's own `size_of`, the alignment equal to its `align_of`. This is the check that catches the case the version
 //!    numbers cannot: the same declared ABI compiled against a struct that
 //!    changed underneath, which is precisely what an out-of-tree plugin rebuilt
 //!    against a stale header looks like.
@@ -215,7 +215,7 @@ impl PluginEntry {
                 host: ABI_MINOR,
                 plugin: self.abi_minor,
             },
-            // 3, the document's last verdict. Any other number is refused too, never read
+            // 3 and 4, the document's last verdicts. Any other number is refused too, never read
             // as compatible, so a verdict the document gains is a refusal until it is named.
             _ => Compatibility::LayoutMismatch {
                 host_size,
@@ -343,7 +343,7 @@ mod tests {
         // The check the version numbers cannot make: same declared ABI, struct
         // changed underneath.
         assert!(matches!(
-            entry(ABI_MAJOR, ABI_MINOR, host_size() + 8, host_align()).compatibility(),
+            entry(ABI_MAJOR, ABI_MINOR, host_size() - 8, host_align()).compatibility(),
             Compatibility::LayoutMismatch { .. }
         ));
         assert!(matches!(
@@ -376,10 +376,10 @@ mod tests {
             }
         );
         assert_eq!(
-            entry(ABI_MAJOR, ABI_MINOR, host_size() + 8, host_align() * 2).compatibility(),
+            entry(ABI_MAJOR, ABI_MINOR, host_size() - 8, host_align() * 2).compatibility(),
             Compatibility::LayoutMismatch {
                 host_size: host_size(),
-                plugin_size: host_size() + 8,
+                plugin_size: host_size() - 8,
                 host_align: host_align(),
                 plugin_align: host_align() * 2,
             }
@@ -387,7 +387,8 @@ mod tests {
     }
 
     /// The generated rule over the edges of its integers, held to the gate as the module
-    /// note states it: major equal, minor at most the host's, size and alignment equal.
+    /// note states it: major equal, minor at most the host's, size at least the host's and
+    /// alignment equal.
     #[test]
     fn the_generated_rule_is_the_gate_the_module_states() {
         let values = [0, 1, 2, u32::MAX - 1, u32::MAX];
@@ -405,15 +406,16 @@ mod tests {
                     want_minor,
                     "minor {host} {plugin}"
                 );
-                let want_layout = if plugin != host { 3 } else { 0 };
+                let want_size = if plugin < host { 3 } else { 0 };
                 assert_eq!(
                     generated::abi_gate_verdict(1, 1, 0, 0, host, plugin, 8, 8),
-                    want_layout,
+                    want_size,
                     "size {host} {plugin}"
                 );
+                let want_align = if plugin != host { 4 } else { 0 };
                 assert_eq!(
                     generated::abi_gate_verdict(1, 1, 0, 0, 8, 8, host, plugin),
-                    want_layout,
+                    want_align,
                     "align {host} {plugin}"
                 );
             }

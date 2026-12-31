@@ -346,13 +346,13 @@ impl VolumeEntry {
                 host: ABI_MINOR,
                 plugin: self.abi_minor,
             },
-            3 => Compatibility::VTableLayoutMismatch {
+            3 | 4 => Compatibility::VTableLayoutMismatch {
                 host_size: vt_size,
                 plugin_size: self.vtable_size,
                 host_align: vt_align,
                 plugin_align: self.vtable_align,
             },
-            // 4, the document's last verdict. Any other number is refused too, never read
+            // 5, the document's last verdict. Any other number is refused too, never read
             // as compatible, so a verdict the document gains is a refusal until it is named.
             _ => Compatibility::EntryLayoutMismatch {
                 host_size: e_size,
@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn a_stale_vtable_rebuild_is_caught_at_the_same_abi() {
         let mut e = entry(ABI_MAJOR, ABI_MINOR);
-        e.vtable_size += 8;
+        e.vtable_size -= 8;
         assert!(matches!(
             e.compatibility(),
             Compatibility::VTableLayoutMismatch { .. }
@@ -593,22 +593,22 @@ mod tests {
                 );
                 assert_eq!(
                     verdict(1, 1, 0, 0, host, volume, 8, 8, 8, 8, 8, 8),
-                    differ(3),
+                    if volume < host { 3 } else { 0 },
                     "vtable size {host} {volume}"
                 );
                 assert_eq!(
                     verdict(1, 1, 0, 0, 8, 8, host, volume, 8, 8, 8, 8),
-                    differ(3),
+                    differ(4),
                     "vtable align {host} {volume}"
                 );
                 assert_eq!(
                     verdict(1, 1, 0, 0, 8, 8, 8, 8, host, volume, 8, 8),
-                    differ(4),
+                    differ(5),
                     "entry size {host} {volume}"
                 );
                 assert_eq!(
                     verdict(1, 1, 0, 0, 8, 8, 8, 8, 8, 8, host, volume),
-                    differ(4),
+                    differ(5),
                     "entry align {host} {volume}"
                 );
             }
