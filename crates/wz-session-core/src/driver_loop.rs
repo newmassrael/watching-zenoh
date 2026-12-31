@@ -1801,6 +1801,10 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cold]
     #[inline(never)]
     pub fn under_key(&self, key: &'f str, hand: &mut dyn FnMut(&InPlaceRecord<'_, 'f>)) -> bool {
+        let mut named = |record: RecordView<'_, 'f>| {
+            self.hand_as(record, hand);
+            true
+        };
         // An ask is named where it lies, and by what it was sent with again before `key` may go.
         #[cfg(any(wz_asked_requests, wz_asked_replies))]
         let asked = match self.record {
@@ -1813,9 +1817,9 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         #[cfg(any(wz_asked_requests, wz_asked_replies))]
         if let Some((name, record)) = asked {
             let sent = name.replace(crate::wireexpr_resolve::ViewedParts::whole(key));
-            self.hand_as(record, hand);
+            let handed = named(record);
             name.set(sent);
-            return true;
+            return handed;
         }
         #[cfg(all(
             feature = "storage-profile",
@@ -1824,8 +1828,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             any(feature = "pubsub-put", feature = "pubsub-delete")
         ))]
         if let Some(push) = self.push_read() {
-            self.hand_as(RecordView::NamedPush(&NamedPush { push, key }), hand);
-            return true;
+            return named(RecordView::NamedPush(&NamedPush { push, key }));
         }
         #[cfg(all(
             feature = "storage-profile",
@@ -1833,10 +1836,9 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "rx-response"
         ))]
         if let Some(response) = self.response_read() {
-            self.hand_as(RecordView::NamedReply(&NamedReply { response, key }), hand);
-            return true;
+            return named(RecordView::NamedReply(&NamedReply { response, key }));
         }
-        let _ = (key, hand);
+        let _ = (key, &mut named);
         false
     }
 
