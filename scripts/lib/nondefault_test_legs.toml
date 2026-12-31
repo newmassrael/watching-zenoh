@@ -15684,6 +15684,13 @@
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 shared-key-ids" = ""
 
+# A plugin that runs from a library, as the node asks it and stops it (`plugin-dynamic-loading`), in the
+# build of the leg below.
+"zenoh:api::library_plugin:::8fa37c02" = "zenoh|hook|api::library_plugin::|"
+"zenoh:api::library_plugin:::8fa37c02 internal" = ""
+"zenoh:api::library_plugin:::8fa37c02 plugin-dynamic-loading" = ""
+"zenoh:api::library_plugin:::8fa37c02 unstable" = ""
+
 # The plugins a node loads from the libraries its section names (`plugin-dynamic-loading`): the
 # requests the section makes, the search of the named directories, and the example library's life.
 "zenoh:api::loader:::8fa37c02" = "zenoh|hook|api::loader::|"
