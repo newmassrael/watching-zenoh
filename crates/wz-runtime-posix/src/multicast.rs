@@ -6062,6 +6062,39 @@ mod tests {
             }
         }
 
+        /// A link of one group keeps nothing for the groups it does not join: its receive half is as
+        /// large as one with a single socket, whose size this states, it reads that socket alone, and
+        /// it has no set to wait by where it stands on no interface. Turned red by a row or a set taken
+        /// for every link (`OwnSockets`, `Notices::beside`), or by a field its half grows by.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[test]
+        #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
+        fn a_link_of_one_group_keeps_nothing_for_others() {
+            use core::mem::size_of;
+            let half = if cfg!(feature = "group-rx-burst") { 936 } else { 264 };
+            assert_eq!(size_of::<HostGroupReceive<PosixUdpSocket>>(), half);
+            assert_eq!(size_of::<Beside<PosixUdpSocket>>(), size_of::<usize>());
+
+            let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+            let socket = || PosixUdpSocket::bind(loopback).expect("a socket on the loopback");
+            let (read, write) = (socket(), socket());
+            let group = read.local();
+            let link = LinkSockets {
+                read,
+                beside: Beside::NONE,
+                write,
+                group,
+                destinations: Destinations::unjudged(),
+                stands: None,
+            };
+            let rx: GroupRx<Vec<u8>> = GroupRx::lent_or_own(None, || alloc::vec![0; 64]);
+            let receive = HostGroupTransport::laid(link, rx, 1).expect("the host has room").receive;
+            assert!(receive.beside.is_none() && receive.notices.is_none());
+            let joined = receive.read.as_ref().and_then(|read| read.input_wait());
+            use wz_runtime_coop::group_transport::GroupReceive;
+            assert_eq!(receive.input_wait(), joined, "waited on by its one socket");
+        }
+
         /// The sender a link laid again leaves by answers at once, as the link's first one did.
         /// Turned red by one that blocks, whose send an interface that takes nothing would hold in
         /// the kernel.
