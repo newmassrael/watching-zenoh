@@ -2789,7 +2789,7 @@ mod tests {
         let keys = keys_of(block + block / 2);
         let lent = LentKeys::from(keys);
         let longest = "k".repeat(LONG);
-        assert!(LONG > MAX_KEYEXPR_BYTES, "PREMISE");
+        const { assert!(LONG > MAX_KEYEXPR_BYTES, "PREMISE") };
         assert_eq!(lent.key(&longest).err(), Some(KeyUnkept::TooLong));
         assert_eq!(keys.counts().refused, 0, "a key too long asks no room");
         if !PEER_KEYS_RUN_LONGER {

@@ -3664,6 +3664,9 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         } else if theirs.part() == "unsent replies" {
             // A store for each set of face tables, none of them a group's.
             faces
+        } else if theirs.part() == "link change seats" {
+            // As many for each face as the client's one takes, neither joining a group.
+            ours.count * faces
         } else if FACE_PARTS.contains(&theirs.part()) {
             // The gets' tables, and the ends of their legs, hold the session's own once.
             ours.count / (1 + own) * (faces + own)

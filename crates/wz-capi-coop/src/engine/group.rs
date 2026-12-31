@@ -6381,7 +6381,7 @@ pub(super) fn member_tag(row: usize) -> Option<u64> {
 #[cfg(feature = "liveliness")]
 #[cold]
 fn may_leave(table: &MemberTable, holds: impl Fn(u64, bool) -> bool) -> bool {
-    let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row + 1));
+    let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row.wrapping_add(1)));
     let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
     shy.any(|row| {
         let holds = |at| member_tag(at).is_some_and(|member| holds(member, table.gapped_at(row)));
