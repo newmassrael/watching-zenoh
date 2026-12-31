@@ -115,9 +115,11 @@ typedef uint8_t zext_supervision_state_t;
 #define ZEXT_SUPERVISION_ARMED ((zext_supervision_state_t)1)    /* supervised,
                                                                    and fed in
                                                                    time */
-#define ZEXT_SUPERVISION_EXPIRING ((zext_supervision_state_t)2) /* its hook is
+#define ZEXT_SUPERVISION_EXPIRING ((zext_supervision_state_t)2) /* its
+                                                                   callback is
                                                                    running */
-#define ZEXT_SUPERVISION_EXPIRED ((zext_supervision_state_t)3)  /* its hook has
+#define ZEXT_SUPERVISION_EXPIRED ((zext_supervision_state_t)3)  /* its
+                                                                   callback has
                                                                    run */
 #define ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT ((zext_supervision_state_t)255)
 
@@ -203,11 +205,11 @@ typedef struct zext_log_sink_t {
   void (ZEXT_CALL *drop)(void *context);
 } zext_log_sink_t;
 
-/* A supervised checkpoint that missed its deadline, lent to the hook
+/* A supervised checkpoint that missed its deadline, lent to the callback
  * (zext_owned_closure_supervision_t) for the call only. 16 bytes on a 64-bit
  * target, 12 on a 32-bit one. struct_size is the bytes the library filled:
- * a later revision appends members at the end, so a hook reads a member only
- * when it ends at or under struct_size. Since revision
+ * a later revision appends members at the end, so a callback reads a member
+ * only when it ends at or under struct_size. Since revision
  * @abi-revision(zext-final-form). */
 typedef struct zext_supervision_expiry_t {
   size_t struct_size;  /* the bytes the library filled */
@@ -446,7 +448,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_log_set_level(zext_log_level_t level);
 
 /* ================================================ the supervisor
  *
- * Checkpoints a program feeds, each with a deadline, and a hook that runs
+ * Checkpoints a program feeds, each with a deadline, and a callback called
  * once for a checkpoint that missed its deadline. Requires: the supervision
  * capability. How many checkpoints there are is a limit of the process's
  * runtime (SUPERVISION_CHECKPOINTS, zext_runtime_limits_apply_document), at
@@ -460,23 +462,22 @@ ZEXT_API z_result_t ZEXT_CALL zext_log_set_level(zext_log_level_t level);
  * zext_supervision_get_healthy is true, and from nowhere else. Time is
  * milliseconds on the monotonic clock.
  *
- * THE HOOK is a closure the library owns once it is set. Its call runs on the
+ * THE CALLBACK is a closure the library owns once it is set. It runs on the
  * thread that called zext_supervision_check, as one of the program's
  * callbacks, with no lock of the library held, so it may call any of these
  * functions. */
 #if defined(ZEXT_FEATURE_SUPERVISION) && ZEXT_FEATURE_SUPERVISION == 1
-/* Set the hook from a moved closure, or clear it with NULL. The library takes
- * the closure on every path. With none set, an expired checkpoint is still
- * marked expired and makes the supervisor unhealthy.
+/* Set the callback from a moved closure, or clear it with NULL. The library
+ * takes the closure on every path; one with no call clears the callback too,
+ * and is dropped before this returns. With none set, an expired checkpoint is
+ * still marked expired and makes the supervisor unhealthy.
  *
- * The hook it replaces is dropped once, after its last call: at once when no
- * zext_supervision_check is calling it, else when that call returns. A call
- * made outside the program's callbacks waits until a hook replaced earlier
- * has returned; one made from inside a callback while such a hook still runs
- * answers ZEXT_ERR_GENERIC, the closure dropped and the hook left as it was.
- * Z_OK. Since revision @abi-revision(zext-final-form). */
+ * The callback it replaces is dropped once, after its last call has returned:
+ * before this returns, or by that call where a zext_supervision_check is in
+ * it. This waits for no call, so a callback may replace or clear itself. Z_OK.
+ * Since revision @abi-revision(supervision-callback-closure). */
 ZEXT_API z_result_t ZEXT_CALL
-zext_supervision_set_hook(zext_moved_closure_supervision_t *hook);
+zext_supervision_set_callback(zext_moved_closure_supervision_t *callback);
 
 /* Begin supervising a checkpoint, with a deadline timeout_ms after now and
  * after each feed. A checkpoint already supervised is left as it is. Z_OK;
@@ -492,13 +493,13 @@ ZEXT_API z_result_t ZEXT_CALL zext_supervision_start(uint8_t checkpoint,
  * process does not watch. */
 ZEXT_API z_result_t ZEXT_CALL zext_supervision_feed(uint8_t checkpoint);
 
-/* Stop supervising a checkpoint. Z_OK; ZEXT_ERR_GENERIC when its hook is
- * running: it does not stop until the hook returns; Z_EINVAL for a checkpoint
+/* Stop supervising a checkpoint. Z_OK; ZEXT_ERR_GENERIC when its callback is
+ * running: it does not stop until that returns; Z_EINVAL for a checkpoint
  * the process does not watch. */
 ZEXT_API z_result_t ZEXT_CALL zext_supervision_stop(uint8_t checkpoint);
 
-/* Look at every supervised checkpoint now and run the hook once for each whose
- * deadline has passed. Z_OK. */
+/* Look at every supervised checkpoint now and call the callback once for each
+ * whose deadline has passed. Z_OK. */
 ZEXT_API z_result_t ZEXT_CALL zext_supervision_check(void);
 
 /* True when at least one checkpoint is supervised and every supervised one is
@@ -746,8 +747,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_log_set_callback_t)(
     const zext_log_sink_t *sink);
 typedef z_result_t (ZEXT_CALL *zext_pfn_log_set_level_t)(
     zext_log_level_t level);
-typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_set_hook_t)(
-    zext_moved_closure_supervision_t *hook);
+typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_set_callback_t)(
+    zext_moved_closure_supervision_t *callback);
 typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_start_t)(
     uint8_t checkpoint, uint32_t timeout_ms);
 typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_feed_t)(

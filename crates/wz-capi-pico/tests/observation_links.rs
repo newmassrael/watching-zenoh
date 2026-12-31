@@ -54,7 +54,7 @@ use wz_capi_pico::event_log::{
 use wz_capi_pico::result::Z_OK;
 use wz_capi_pico::snapshot::{zext_snapshot_get_size, zext_snapshot_poll, zext_snapshot_read};
 use wz_capi_pico::supervision::{
-    zext_supervision_check, zext_supervision_set_hook, zext_supervision_start,
+    zext_supervision_check, zext_supervision_set_callback, zext_supervision_start,
     zext_supervision_stop,
 };
 use wz_capi_pico::{
@@ -168,7 +168,7 @@ fn links() {
             Z_OK
         );
         assert_eq!(
-            zext_supervision_set_hook(zext_closure_supervision_move(&mut owned)),
+            zext_supervision_set_callback(zext_closure_supervision_move(&mut owned)),
             Z_OK
         );
         assert_eq!(zext_supervision_start(1, 100), Z_OK);

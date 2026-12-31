@@ -1493,7 +1493,7 @@ pub(crate) unsafe fn marshal_samples<'s>(
             // cell of the one before.
             let mut cell = marshal.cell();
             // SAFETY: the caller's; the marshal outlives the call.
-            unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
+            unsafe { crate::ffi::InCallback::call_in_run(call, lent_cell(&mut cell), ctx) };
             marshal.forget_views();
             if !next.more() {
                 break;
@@ -7533,9 +7533,9 @@ mod tests {
     }
 
     /// A subscriber's row hands a stretch of samples that differ in their payload to its C
-    /// callback through one marshal, its payload read anew for each, the thread marked inside a
-    /// callback once for the stretch; a stretch whose step writes no sample hands none.
-    /// Turned red by a stretch handed one sample at a time (a mark a sample), or by a marshal
+    /// callback through one marshal, its payload read anew for each, in one run of the
+    /// program's callbacks for the stretch; a stretch whose step writes no sample hands none.
+    /// Turned red by a stretch handed one sample at a time (a run a sample), or by a marshal
     /// whose payload view is not written again.
     #[test]
     fn a_stretch_is_handed_through_one_marshal_marked_once() {
@@ -7551,7 +7551,7 @@ mod tests {
             Reliability::Reliable,
         );
         let mut at = 0;
-        let marks = crate::ffi::InCallback::marks();
+        let runs = crate::ffi::InCallback::runs();
         let rest = By::step(|sample| {
             let Some(payload) = payloads.get(at) else {
                 return false;
@@ -7562,9 +7562,9 @@ mod tests {
         });
         sink.hand_each(&mut sample, true, rest);
         assert_eq!(
-            crate::ffi::InCallback::marks(),
-            marks + 1,
-            "one mark for the stretch"
+            crate::ffi::InCallback::runs(),
+            runs + 1,
+            "one run for the stretch"
         );
         let heard: Vec<&[u8]> = read.iter().map(|(payload, _)| payload.as_slice()).collect();
         assert_eq!(heard, payloads, "each sample's payload, in order");

@@ -801,7 +801,8 @@ the door's process-wide table (`ffi::callback_table`, a table of one entry in a 
 - **D1.6b, the mark of a thread in a callback, with no room.** Ruling 4: `InCallback::run` marks
   the calling thread around each call of the program (every site that called `InCallback::enter`,
   which could refuse), and `InCallback::here` reads the mark. Deleted: `ffi::callback_table`,
-  its room and its count of refusals. The set's tests run two threads beside the owner, each
+  its room and its count of refusals. No build has this mark since 2026-12-31 (`rx-per-message.md`,
+  RX-5'a). The set's tests run two threads beside the owner, each
   nesting, out of the middle of the list and off its head, and a section that unwinds; the
   interpreter's lane reads them (`os::`, the unit `host-os`). Not moved: the answer heads of the
   engine's queries, a value per thread rather than a set. The limit that counted the threads,

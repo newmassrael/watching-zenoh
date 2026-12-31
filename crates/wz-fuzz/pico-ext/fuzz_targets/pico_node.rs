@@ -364,12 +364,12 @@ fuzz_target!(|data: &[u8]| {
                             Z_OK,
                             "closure_supervision"
                         );
-                        zext_supervision_set_hook(zext_closure_supervision_move(&mut owned))
+                        zext_supervision_set_callback(zext_closure_supervision_move(&mut owned))
                     } else {
-                        zext_supervision_set_hook(core::ptr::null_mut())
+                        zext_supervision_set_callback(core::ptr::null_mut())
                     }
                 };
-                assert_eq!(rc, Z_OK, "supervision_set_hook");
+                assert_eq!(rc, Z_OK, "supervision_set_callback");
             }
             _ => {
                 if waits < WAITS {
@@ -387,7 +387,7 @@ fuzz_target!(|data: &[u8]| {
 
     // SAFETY: a null closure clears the hook.
     assert_eq!(
-        unsafe { zext_supervision_set_hook(core::ptr::null_mut()) },
+        unsafe { zext_supervision_set_callback(core::ptr::null_mut()) },
         Z_OK
     );
     let mut checkpoint = 0u8;
