@@ -911,6 +911,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             peer: *peer,
             reason,
             sender,
+            row: short(row),
         });
         if slot.stands() {
             on_evict(row, &mut slot.chains);
@@ -1083,6 +1084,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         due
     }
 
+    /// Whether a node is to be asked at `now_ms` for what it declares, those the last ask was given to and
+    /// left out.
+    pub fn is_ask_due(&self, now_ms: u64) -> bool {
+        let homes = 0..self.peers.len();
+        let mut seats = homes.filter_map(|home| self.seat(home));
+        seats.any(|seat| self.asks_by(seat, now_ms))
+    }
+
     /// The group is to be asked, after the pause since the last ask: a node is to be, or the ask that was
     /// due found no room to leave by.
     pub fn wants_ask(&self) {
@@ -1092,12 +1101,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The group was asked, each node that was to be having been given so.
     pub fn note_asked(&self, now_ms: u64) {
         let next = &self.owes_join.next;
-        let homes = 0..self.peers.len();
-        let mut seats = homes.filter_map(|home| self.seat(home));
-        next.has(
-            NextAsk::WANTED,
-            seats.any(|seat| self.asks_by(seat, now_ms)),
-        );
+        next.has(NextAsk::WANTED, self.is_ask_due(now_ms));
         next.has(NextAsk::OUT, true);
     }
 

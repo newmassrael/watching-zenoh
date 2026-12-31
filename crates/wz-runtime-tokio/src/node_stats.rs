@@ -536,6 +536,7 @@ mod tests {
             peer,
             reason: MulticastPeerLostReason::Closed,
             sender: 0,
+            row: 0,
         });
         let left = document(&stats.snapshot_at(10), all);
         assert!(

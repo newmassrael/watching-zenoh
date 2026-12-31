@@ -83,6 +83,9 @@ pub struct MulticastPeerLost {
     /// declared among the rows of its group's session: 0 where the group's members are not kept
     /// apart.
     pub sender: u64,
+    /// The row of the group's member table the address it left stood in, of which a node may have more
+    /// than one: what the holder keeps beside that address is found by it.
+    pub row: u16,
 }
 
 #[cfg(test)]
@@ -100,6 +103,7 @@ mod tests {
             peer: SessionZid::from_array([0xAA, 0xBB, 0xCC]),
             reason: MulticastPeerLostReason::Closed,
             sender: 0,
+            row: 0,
         };
         assert_eq!(lost.peer.as_slice(), &[0xAA, 0xBB, 0xCC]);
         assert_eq!(lost.reason, MulticastPeerLostReason::Closed);
