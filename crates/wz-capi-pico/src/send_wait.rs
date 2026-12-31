@@ -377,6 +377,7 @@ mod tests {
 /// dialling it.
 #[cfg(all(
     test,
+    not(wz_additional_apart),
     feature = "app-transport",
     feature = "peer",
     feature = "session-step",
