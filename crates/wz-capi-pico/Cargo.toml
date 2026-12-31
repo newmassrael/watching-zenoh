@@ -1680,7 +1680,7 @@ lease-beside-read = [
     "wz-capi-coop?/lease-beside-read",
     "wz-session-core/carries-lease-beside-read",
 ]
-# `thread-names`: each thread the library starts (the read task, a team's owners, a stream's
+# `thread-names`: each thread the library starts (the read task, the paths' tasks, a team's owners, a stream's
 # supervision) names itself by its role and how many of the role's threads were started before it
 # (`wz-host-sync`'s `thread-names`), as zenoh names each thread of its runtimes, so the system's
 # tools and a reader of the process's threads tell it apart. Off, as zenoh-pico starts its tasks

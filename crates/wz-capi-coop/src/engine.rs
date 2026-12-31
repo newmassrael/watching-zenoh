@@ -493,6 +493,27 @@ mod held_close;
 // from the pool, and its lease task; and the session's own lease task.
 #[cfg(wz_path_tasks)]
 mod path_tasks;
+/// What the threads a session starts are for, each kind one role whatever starts the thread: the
+/// process numbers the threads of a kind in one count, in the order its sessions start them, so no
+/// two of them bear one name.
+#[cfg(any(
+    feature = "threads",
+    wz_path_tasks,
+    all(feature = "paced-window", feature = "std")
+))]
+mod roles {
+    use wz_platform::os::ThreadRole;
+
+    /// Reads links.
+    #[cfg(any(feature = "threads", wz_path_tasks))]
+    pub(super) static READ: ThreadRole = ThreadRole::new("zext-read");
+    /// Sends keep-alives beside the read.
+    #[cfg(any(wz_path_tasks, all(feature = "paced-window", feature = "std")))]
+    pub(super) static LEASE: ThreadRole = ThreadRole::new("zext-lease");
+    /// Runs the callbacks of what a path's links deliver, beside its read.
+    #[cfg(feature = "link-dispatch")]
+    pub(super) static DISPATCH: ThreadRole = ThreadRole::new("zext-disp");
+}
 #[cfg(feature = "held-close")]
 pub use held_close::{CloseRefusing, CloseWithin, HeldClose, HoldCloseRefused};
 #[cfg(wz_owners)]
@@ -32807,9 +32828,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// span current where the task is started, as the session's work does wherever it crosses.
     #[cfg(feature = "threads")]
     pub fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
-        // Every session's read threads are one role: the process numbers them in the order the
-        // sessions start them.
-        static READ_TASK: os::ThreadRole = os::ThreadRole::new("zext-read");
         #[cfg(feature = "task-attributes")]
         let attributes = *lock(&self.read_attributes);
         #[cfg(feature = "task-attributes")]
@@ -32823,16 +32841,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let run = move || caller.in_scope(|| body.run());
             #[cfg(all(feature = "task-attributes", not(feature = "task-deadlines")))]
             {
-                os::spawn_attributed(Some(&READ_TASK), &attributes, run).map_err(start_refusal)
+                os::spawn_attributed(&roles::READ, &attributes, run).map_err(start_refusal)
             }
             #[cfg(feature = "task-deadlines")]
             {
-                os::spawn_attributed_by(Some(&READ_TASK), &attributes, start_by, run)
+                os::spawn_attributed_by(&roles::READ, &attributes, start_by, run)
                     .map_err(start_refusal)
             }
             #[cfg(not(feature = "task-attributes"))]
             {
-                os::spawn_as(&READ_TASK, run).map_err(start_refusal)
+                os::spawn_as(&roles::READ, run).map_err(start_refusal)
             }
         });
         if started == Err(ReadTaskStartRefused::NoThread) {

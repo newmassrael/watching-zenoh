@@ -5941,6 +5941,53 @@ fn path_task_names(session: &Engine) -> Vec<&core::ffi::CStr> {
         .collect()
 }
 
+/// The library's thread of each task a path asks names itself by what the task is for, as the
+/// session's read thread does, and keeps no name of the thread that started the session. Turned red by
+/// a path's thread started with no role (`Session::start_task`), which a reader of the process's
+/// threads takes for the program's own.
+#[cfg(all(
+    feature = "link-dispatch",
+    feature = "thread-names",
+    wz_owners,
+    target_os = "linux",
+    target_env = "gnu"
+))]
+#[test]
+fn a_paths_threads_are_named_by_what_they_are_for() {
+    let tasks = wz_session_core::link_settings::PathTasks {
+        receive: true,
+        lease_apart: true,
+        dispatch_bytes: core::num::NonZeroUsize::new(1 << 16),
+        ..wz_session_core::link_settings::PathTasks::NONE
+    };
+    let (listener, _) = listening_on_a_path(tasks, |_| {});
+    for (task, role) in [
+        (c"own", "zext-read-"),
+        (c"own/lease", "zext-lease-"),
+        (c"own/dispatch", "zext-disp-"),
+    ] {
+        let door = path_door(&listener, task);
+        let thread = until("the task to run", || {
+            Some(listener.path_task_thread(door)).filter(|thread| *thread != 0)
+        });
+        let mut name = [0u8; 16];
+        // SAFETY: the task runs until the listener below goes, so its thread stands, and the call
+        // writes at most the buffer's bytes, NUL-ended.
+        let read = unsafe {
+            libc::pthread_getname_np(
+                thread as libc::pthread_t,
+                name.as_mut_ptr().cast(),
+                name.len(),
+            )
+        };
+        assert_eq!(read, 0, "the name of the thread of {task:?}");
+        let name = core::ffi::CStr::from_bytes_until_nul(&name).expect("NUL-ended");
+        let name = name.to_str().expect("a text");
+        assert!(name.starts_with(role), "{task:?} is named {name}");
+    }
+    drop(listener);
+}
+
 /// The door of `session`'s task named `name` ([`Engine::path_task_name`]).
 #[cfg(all(feature = "link-tasks", wz_owners))]
 fn path_door(session: &Engine, name: &core::ffi::CStr) -> usize {
@@ -6767,7 +6814,8 @@ fn stated_attributes_the_host_refuses_refuse_the_start() {
         }),
         ..crate::ThreadAttributes::HOST
     };
-    let host = wz_platform::os::spawn_attributed(None, &stated, || {});
+    static ROLE: wz_platform::os::ThreadRole = wz_platform::os::ThreadRole::new("zext-asked");
+    let host = wz_platform::os::spawn_attributed(&ROLE, &stated, || {});
     SessionDrive::stop_read_task(&*listener).expect("the read task stops");
     listener
         .set_read_task_attributes(stated)

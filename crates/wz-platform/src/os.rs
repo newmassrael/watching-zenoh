@@ -371,7 +371,7 @@ mod kernel {
     /// name, which only labels the thread and is left out.
     #[cfg(feature = "thread-attributes")]
     pub fn spawn_attributed(
-        _role: Option<&'static ThreadRole>,
+        _role: &'static ThreadRole,
         attributes: &ThreadAttributes,
         body: impl FnOnce() + Send + 'static,
     ) -> Result<(JoinHandle, ThreadId), AttributeRefused> {
@@ -384,7 +384,7 @@ mod kernel {
     /// [`spawn_attributed`]: an image keeps no deadline ([`Deadline`]), so a start has none.
     #[cfg(feature = "thread-deadlines")]
     pub fn spawn_attributed_by(
-        role: Option<&'static ThreadRole>,
+        role: &'static ThreadRole,
         attributes: &ThreadAttributes,
         start_by: Option<Deadline>,
         body: impl FnOnce() + Send + 'static,
@@ -807,16 +807,17 @@ mod sys {
         THREAD_NAME_BYTES,
     };
 
-    /// [`spawn`] with `attributes` (`wz_host_sync::spawn_attributed`), named by `role` where one
-    /// is given: the thread once it set on itself what is stated, or the refusal of the first
-    /// attribute the host did not take, `body` then dropped unrun.
+    /// [`spawn`] with `attributes` (`wz_host_sync::spawn_attributed`), named by `role` where no
+    /// name is stated: the thread once it set on itself what is stated, or the refusal of the first
+    /// attribute the host did not take, `body` then dropped unrun. The role is not left to the
+    /// caller: a thread with none would keep the name of the thread that started it.
     #[cfg(feature = "thread-attributes")]
     pub fn spawn_attributed(
-        role: Option<&'static ThreadRole>,
+        role: &'static ThreadRole,
         attributes: &ThreadAttributes,
         body: impl FnOnce() + Send + 'static,
     ) -> Result<(JoinHandle, ThreadId), AttributeRefused> {
-        wz_host_sync::spawn_attributed(role, attributes, body).map(started)
+        wz_host_sync::spawn_attributed(Some(role), attributes, body).map(started)
     }
 
     /// [`spawn_attributed`] whose spawn waits for the thread to begin until `start_by` at most
@@ -824,7 +825,7 @@ mod sys {
     /// running nothing.
     #[cfg(feature = "thread-deadlines")]
     pub fn spawn_attributed_by(
-        role: Option<&'static ThreadRole>,
+        role: &'static ThreadRole,
         attributes: &ThreadAttributes,
         start_by: Option<Deadline>,
         body: impl FnOnce() + Send + 'static,
@@ -832,7 +833,7 @@ mod sys {
         match start_by {
             None => spawn_attributed(role, attributes, body),
             Some(by) => {
-                wz_host_sync::spawn_attributed_by(role, attributes, by.0, body).map(started)
+                wz_host_sync::spawn_attributed_by(Some(role), attributes, by.0, body).map(started)
             }
         }
     }
