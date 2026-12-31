@@ -6946,7 +6946,6 @@ mod alive {
                     turns.for_ms(BEAT_MS);
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
                 }
-                let gaps = matches!(sent, Sent::BackAndDropped | Sent::BackAndUnread);
                 let asked = token_asks_of(&network, 1);
                 assert_eq!(asked.len() > 1, goes_on, "{asked:?}, {case}");
                 assert_eq!(asked.is_empty(), !goes_on, "{asked:?}, {case}");
