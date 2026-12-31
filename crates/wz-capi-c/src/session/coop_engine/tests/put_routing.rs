@@ -84,10 +84,11 @@ fn a_subscriber_that_undeclared_receives_nothing_that_is_put_afterwards() {
 }
 
 /// Puts of a node whose one client reads nothing: one that waits for its room is told that no link
-/// had any, unless the node's own subscriber heard it, and so is one that may be dropped, a session
-/// its program drives dropping nothing for room (`Session::drops_for_room`). Turned red by
-/// `Session::routed_answer` answering what no link took as sent, and by a put its router's links
-/// refused kept from the node's own subscribers (`Session::put_once`).
+/// had any, unless the node's own subscriber heard it, and one that may be dropped is answered as
+/// zenoh-c answers it, with success (`publish_refusal`), whoever drives the node. The CONTROL is the
+/// first of each, which the client's link takes. Turned red by `Session::routed_answer` answering what
+/// no link took as sent, by a drop told as a put that failed, and by a put its router's links refused
+/// kept from the node's own subscribers (`Session::put_once`).
 #[cfg(all(feature = "router-node", feature = "time-base"))]
 #[test]
 fn a_nodes_put_its_client_has_no_room_for_is_answered_as_it_rides() {
@@ -101,7 +102,7 @@ fn a_nodes_put_its_client_has_no_room_for_is_answered_as_it_rides() {
     for (congestion, own_hears, told) in [
         (Z_CONGESTION_CONTROL_BLOCK, false, Z_EGENERIC),
         (Z_CONGESTION_CONTROL_BLOCK, true, Z_OK),
-        (Z_CONGESTION_CONTROL_DROP, false, Z_EGENERIC),
+        (Z_CONGESTION_CONTROL_DROP, false, Z_OK),
     ] {
         let case = format!("congestion {congestion}, own subscriber {own_hears}");
         let world = crate::sim_world::World::timed_by_looks(1);
@@ -166,6 +167,7 @@ fn a_nodes_put_its_client_has_no_room_for_is_answered_as_it_rides() {
                 )
             }
         });
+        assert_eq!(codes[0], Z_OK, "CONTROL: {case}: {codes:?}");
         assert_eq!(codes[PUTS - 1], told, "{case}: {codes:?}");
         let heard = [own, at_client].map(|heard| heard.samples.load(SeqCst));
         assert_eq!(heard, [usize::from(own_hears) * PUTS, 0], "{case}");

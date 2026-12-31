@@ -635,7 +635,7 @@ pub(in crate::engine) unsafe fn lend_session<
     // The rows of the queries held lie with those of the engine's own tables where they lie apart,
     // so a limit a host states high costs no page before a query is kept.
     #[cfg(all(feature = "queryable", wz_rows_apart))]
-    let tables = table_rows::EngineTableRows::<Abi>::held_finals(
+    let tables = table_rows::EngineTableRows::held_finals(
         &laid,
         plan.places().engine_rows_at(),
         counts.held_queries,
@@ -669,12 +669,10 @@ pub(in crate::engine) unsafe fn lend_session<
             tables,
         )
     };
-    // A region whose faces come and go lends, after its head, the pools of what the peers write,
-    // which each face's tables find through the key arena's directory, and the places of the face
-    // table as one run, a set holding no row of its own beside its place; written by nothing until
-    // a face first takes the place.
-    #[cfg(wz_face_spans)]
-    let sets = {
+    // The pools of what the peers write, lent after the region's head, which each face's tables find
+    // through the key arena's directory.
+    #[cfg(wz_peer_pools)]
+    {
         wz_session_core::peer_tables::lay_peer_pools(
             &laid,
             plan.session().directory_at(),
@@ -692,14 +690,17 @@ pub(in crate::engine) unsafe fn lend_session<
                 wz_session_core::peer_tables::leave_peer_pools(keys, beside, apart);
             }
         }
-        registry::Sets::laid(
-            &laid,
-            plan.session().face_rows_at().0,
-            keys,
-            plan.face_sets(),
-            face_place,
-        )
-    };
+    }
+    // A region whose faces come and go lends the places of the face table as one run, a set holding
+    // no row of its own beside its place; written by nothing until a face first takes the place.
+    #[cfg(wz_face_spans)]
+    let sets = registry::Sets::laid(
+        &laid,
+        plan.session().face_rows_at().0,
+        keys,
+        plan.face_sets(),
+        face_place,
+    );
     // The faces' read slots, one in each place's block, none made: made as the groups' rows are
     // (above); the first row is the dial role's in a session that dials.
     // SAFETY: the blocks are the places just lent, each of `face_place` bytes, zero until a face

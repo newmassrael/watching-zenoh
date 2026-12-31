@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A set of places in a table, one bit each ([`PlaceSet`]): the rows a key's delivery plan reaches
-//! ([`crate::session_tables::PlannedRows`]), read in ascending order, the order the table is
-//! walked in, so a message handed to the places a plan names is handed out as a walk hands it.
+//! ([`crate::session_tables::PlannedRows`]), or those the tables told a reader apart from them
+//! ([`crate::session_tables::RowsPublished`]), read in ascending order, the order the table is
+//! walked in, so a message handed to the places a set names is handed out as a walk hands it.
 //!
 //! Every field is a plain integer and all zero bytes are the empty set, so a set placed in zeroed
 //! memory holds no place.

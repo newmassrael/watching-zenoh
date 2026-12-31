@@ -1212,7 +1212,10 @@ impl Default for CrossingLinks {
 /// no room left to hold another final is refused and counted under either value, since the
 /// final it would owe has nowhere to wait. A node that has refused an id a peer declared,
 /// for want of room, answers that peer's queries whose key it cannot resolve with that
-/// final under either value too, since the key may be one the peer did declare.
+/// final under either value too, since the key may be one the peer did declare. Where it
+/// may be, for that reason or because the link or the group may lose a declaration, a node
+/// that answers so sends an error reply ahead of the final: nobody was asked, and the final
+/// alone would read as an answer of nothing.
 /// Upstream: Answers a query from a peer whose key it cannot resolve (an id the peer never
 /// declared to it) at once with a RESPONSE_FINAL and no reply. zenoh-pico drops the query
 /// before it reaches any queryable and sends nothing back, `none`, so the asker waits out

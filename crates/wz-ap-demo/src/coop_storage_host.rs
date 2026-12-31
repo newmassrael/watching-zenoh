@@ -366,10 +366,9 @@ pub(crate) async fn run(host: CoopStorageHost) -> io::Result<()> {
         })
         .wait()
         .map_err(io::Error::other)?;
-    let failed = StorageManagerPlugin::start(&session, HostedStorageManager::new, |volume| {
-        build_declared_volume(volume).map_err(|e| e.to_string())
-    })
-    .map_err(io::Error::other)?;
+    let failed =
+        StorageManagerPlugin::start(&session, HostedStorageManager::new, build_declared_volume)
+            .map_err(io::Error::other)?;
     for failure in failed {
         log::warn!("wz-ap-demo storage-host: {failure}");
     }

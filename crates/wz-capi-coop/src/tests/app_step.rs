@@ -621,25 +621,51 @@ impl World {
         clock_moves: Option<crate::ClockMovesWord>,
         idle_wait_ms: u32,
     ) -> Self {
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa0),
+                max_faces: room + 1,
+                clock_moves,
+                idle_wait_ms,
+                ..config
+            })
+            .under(limits)
+            .listen([at]);
+        Self::alone(at, config, policy, owner_waits)
+    }
+
+    /// The session reported on beside `peers` peers, the first of which made it a node.
+    #[cfg(all(feature = "router", feature = "link-facts"))]
+    fn of_a_node(peers: usize, policy: SessionPolicy) -> Self {
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa0),
+                max_faces: peers + 1,
+                idle_wait_ms: READ_MS,
+                node_at_south: Some(super::router_role::node_ask()),
+                ..config
+            })
+            .listen([AT]);
+        let mut world = Self::alone(AT, config, policy, true);
+        for _ in 0..peers {
+            world.joins(None);
+        }
+        assert!(world.subject.engine.router_made(), "CONTROL: it is a node");
+        world
+    }
+
+    /// The session reported on alone, of `config`, which listens at `at`.
+    fn alone(
+        at: &'static str,
+        config: crate::tests::Stated,
+        policy: SessionPolicy,
+        owner_waits: bool,
+    ) -> Self {
         let sim = Sim::new(SEED);
         let net = Arc::new(Net::default());
-        let subject = Driven::open(
-            &net,
-            &sim,
-            client_config()
-                .with(|config| CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa0),
-                    max_faces: room + 1,
-                    clock_moves,
-                    idle_wait_ms,
-                    ..config
-                })
-                .under(limits)
-                .listen([at]),
-            policy,
-            owner_waits,
-        );
+        let subject = Driven::open(&net, &sim, config, policy, owner_waits);
         Self {
             at,
             net,

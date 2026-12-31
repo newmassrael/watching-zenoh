@@ -274,7 +274,7 @@ impl ReceiverRow {
 /// The least of the limits of `rows`, for a lane that has `written` so much: how far it may write with
 /// nothing more asked. Where no row is counted it is as far as a count may be ahead, to be asked again
 /// once that is written.
-pub fn least_limit<'r>(rows: &mut dyn Iterator<Item = &'r ReceiverRow>, written: u32) -> u32 {
+pub fn least_limit(rows: &mut dyn Iterator<Item = &ReceiverRow>, written: u32) -> u32 {
     let mut least = WINDOW_MOST as i32;
     for row in rows {
         if row.is_counted() {
@@ -287,7 +287,7 @@ pub fn least_limit<'r>(rows: &mut dyn Iterator<Item = &'r ReceiverRow>, written:
 /// What `held`, a send past the least of the limits, is to do for `rows`: it waits while one of them has
 /// waited for less than its bound, the shortest of what is left. The clocks of all that hold it run at
 /// once.
-pub fn wait<'r>(rows: &mut dyn Iterator<Item = &'r mut ReceiverRow>, held: &Held) -> Verdict {
+pub fn wait(rows: &mut dyn Iterator<Item = &mut ReceiverRow>, held: &Held) -> Verdict {
     let mut verdict = Verdict::Goes;
     for row in rows {
         verdict = match (verdict, row.holds(held)) {
@@ -301,7 +301,7 @@ pub fn wait<'r>(rows: &mut dyn Iterator<Item = &'r mut ReceiverRow>, held: &Held
 }
 
 /// `units` that end at `end` were written though not every one of `rows` had let them.
-pub fn went_past<'r>(rows: &mut dyn Iterator<Item = &'r mut ReceiverRow>, end: u32, units: u32) {
+pub fn went_past(rows: &mut dyn Iterator<Item = &mut ReceiverRow>, end: u32, units: u32) {
     for row in rows {
         if row.is_counted() && !may_write(row.limit(), end) {
             row.past = row.past.wrapping_add(units);

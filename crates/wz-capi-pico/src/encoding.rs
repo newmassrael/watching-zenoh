@@ -167,7 +167,7 @@ impl EncodingState {
     ///
     /// # Safety
     /// The state is dropped before the borrow of `schema` ends.
-    pub(crate) unsafe fn lent(packed_id: u32, schema: Option<&[u8]>) -> Self {
+    pub(crate) const unsafe fn lent(packed_id: u32, schema: Option<&[u8]>) -> Self {
         // SAFETY: the caller's.
         unsafe { Self::lent_split(packed_id, schema, Split::UNKNOWN) }
     }
@@ -176,12 +176,16 @@ impl EncodingState {
     ///
     /// # Safety
     /// As [`Self::lent`]'s.
-    unsafe fn lent_split(packed_id: u32, schema: Option<&[u8]>, split: Split) -> Self {
+    const unsafe fn lent_split(packed_id: u32, schema: Option<&[u8]>, split: Split) -> Self {
+        let (schema_start, schema_len) = match schema {
+            Some(schema) => (schema.as_ptr(), schema.len()),
+            None => (core::ptr::null(), 0),
+        };
         Self {
             packed_id,
             _fill: [0; STATE_FILL],
-            schema_start: schema.map_or(core::ptr::null(), <[u8]>::as_ptr),
-            schema_len: schema.map_or(0, <[u8]>::len),
+            schema_start,
+            schema_len,
             split: AtomicUsize::new(split.word()),
         }
     }

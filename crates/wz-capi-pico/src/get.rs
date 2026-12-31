@@ -194,6 +194,10 @@ struct Holders(
 );
 
 impl Holders {
+    /// The word of a reply that lies in the image (`LostReply`): held by every owner and counted
+    /// for none, so that nothing is written where nothing may be. A count stops short of it.
+    const STANDING: u32 = u32::MAX;
+
     /// `held` owners: none for a lent marshal, one for a kept one.
     const fn of(held: u32) -> Self {
         #[cfg(not(feature = "single-thread"))]
@@ -202,31 +206,41 @@ impl Holders {
         return Self(core::cell::Cell::new(held));
     }
 
+    /// The word as it reads now, with no order of what the owners did.
+    fn word(&self) -> u32 {
+        #[cfg(not(feature = "single-thread"))]
+        return self.0.load(core::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "single-thread")]
+        return self.0.get();
+    }
+
+    /// Whether the marshal lies in the image ([`Self::STANDING`]).
+    fn standing(&self) -> bool {
+        self.word() == Self::STANDING
+    }
+
     /// One owner more of a kept reply: `false` for a lent marshal, which no owner holds, and
     /// `Z_ERR_OVERFLOW` past the most owners the count holds.
     fn hold_once_more(&self) -> Result<bool, ZResult> {
+        // A kept reply's count is at least the one of the owner whose loan this is, so a lent
+        // marshal, of none, is the only one read at zero.
+        match self.word() {
+            0 => return Ok(false),
+            Self::STANDING => return Ok(true),
+            _ => {}
+        }
+        let one_more = |held: u32| held.checked_add(1).filter(|more| *more != Self::STANDING);
         #[cfg(not(feature = "single-thread"))]
         {
             use core::sync::atomic::Ordering;
-            // A kept reply's count is at least the one of the owner whose loan this is, so a lent
-            // marshal, of none, is the only one read at zero.
-            if self.0.load(Ordering::Relaxed) == 0 {
-                return Ok(false);
-            }
             self.0
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
-                    held.checked_add(1)
-                })
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, one_more)
                 .map(|_| true)
                 .map_err(|_| crate::result::Z_ERR_OVERFLOW)
         }
         #[cfg(feature = "single-thread")]
         {
-            let held = self.0.get();
-            if held == 0 {
-                return Ok(false);
-            }
-            let more = held.checked_add(1).ok_or(crate::result::Z_ERR_OVERFLOW)?;
+            let more = one_more(self.0.get()).ok_or(crate::result::Z_ERR_OVERFLOW)?;
             self.0.set(more);
             Ok(true)
         }
@@ -234,7 +248,15 @@ impl Holders {
 
     /// One owner lets go: whether it was the last. What each owner did with the reply happens
     /// before the last one's drop of it (release, then acquire before the reply is let go of).
+    ///
+    /// The one owner left writes no count: nobody else holds a loan to make another of, so the
+    /// count it reads at one stays there.
     fn let_go_once(&self) -> bool {
+        match self.held() {
+            1 => return true,
+            Self::STANDING => return false,
+            _ => {}
+        }
         #[cfg(not(feature = "single-thread"))]
         {
             self.0.fetch_sub(1, core::sync::atomic::Ordering::AcqRel) == 1
@@ -247,17 +269,22 @@ impl Holders {
         }
     }
 
-    /// The owners now.
+    /// The owners now, after what each that let go did with the reply; [`Self::STANDING`] of one
+    /// nobody writes, which its reader reads with no order, as none is defined of memory that may
+    /// not be written.
     fn held(&self) -> u32 {
+        let held = self.word();
         #[cfg(not(feature = "single-thread"))]
-        return self.0.load(core::sync::atomic::Ordering::Acquire);
-        #[cfg(feature = "single-thread")]
-        return self.0.get();
+        if held != Self::STANDING {
+            // Read again rather than a fence, which ThreadSanitizer does not read.
+            return self.0.load(core::sync::atomic::Ordering::Acquire);
+        }
+        held
     }
 
     /// Whether an owned reply holds the marshal: a kept reply's, never a lent one's.
     fn kept(&self) -> bool {
-        self.held() > 0
+        self.word() > 0
     }
 
     /// Whether more than one owned reply holds the marshal.
@@ -266,14 +293,21 @@ impl Holders {
     }
 }
 
+/// The bytes of `run`, which its answerer lends in one slice; none of one it does not.
+const fn flat_of(run: ReplyRun<'_>) -> &[u8] {
+    match run.flat() {
+        Some(bytes) => bytes,
+        None => &[],
+    }
+}
+
 impl ReplyMarshal {
     /// The sample `view` carries, each part where its answerer lends it: a Put's value, a Del's with
     /// no payload, and an error's payload and encoding.
-    fn sample_of<'v>(view: &ReplyRef<'v>) -> SampleRef<'v> {
-        let slice = |run: ReplyRun<'v>| run.flat().unwrap_or_default();
-        let payload = slice(view.payload);
-        let (payload, kind) = match view.kind {
-            ReplyKind::Del => (&[][..], wz_session_core::sample::SampleKind::Del),
+    const fn sample_of<'v>(view: &ReplyRef<'v>) -> SampleRef<'v> {
+        let payload = flat_of(view.payload);
+        let (payload, kind): (&[u8], _) = match view.kind {
+            ReplyKind::Del => (&[], wz_session_core::sample::SampleKind::Del),
             // Only Put and Del reach `z_reply_ok`; an error's sample is read for its payload and
             // encoding alone, the C side gating on `z_reply_is_ok` first.
             ReplyKind::Put | ReplyKind::Err => (payload, wz_session_core::sample::SampleKind::Put),
@@ -282,7 +316,7 @@ impl ReplyMarshal {
             view.keyexpr,
             payload,
             kind,
-            wz_session_core::reliability::Reliability::default(),
+            wz_session_core::reliability::Reliability::Reliable,
         );
         // The reply's own metadata rides its sample: an attachment, a value encoding and a body
         // timestamp are all carried on a Put reply's inner body, and dropping them here made a
@@ -290,11 +324,19 @@ impl ReplyMarshal {
         // error's encoding is the error's, which the record holds for an Err, as pico's
         // `z_reply_err_encoding` answers what the error carried (`vendor/zenoh-pico/src/api/api.c`
         // @ `z_reply_err_encoding`).
-        sample.attachment = view.attachment.map(slice);
-        sample.encoding = view
-            .encoding
-            .map(|(packed_id, schema)| (packed_id, schema.map(slice)));
-        sample.timestamp = view.timestamp.map(|stamp| (stamp.time, stamp.zid));
+        sample.attachment = match view.attachment {
+            Some(run) => Some(flat_of(run)),
+            None => None,
+        };
+        sample.encoding = match view.encoding {
+            Some((packed_id, Some(schema))) => Some((packed_id, Some(flat_of(schema)))),
+            Some((packed_id, None)) => Some((packed_id, None)),
+            None => None,
+        };
+        sample.timestamp = match view.timestamp {
+            Some(stamp) => Some((stamp.time, stamp.zid)),
+            None => None,
+        };
         // A reply carries a source identity: `has_source_info` is computed off the shared
         // push-body `_commons` before the `_is_put` split
         // (`vendor/zenoh-pico/src/protocol/codec/message.c:259-261`).
@@ -426,12 +468,16 @@ fn replier_of(responder: Option<(&[u8], u32)>) -> crate::entity::z_entity_global
             zid: crate::zid::z_id_t::from_wire(zid),
             eid,
         },
-        None => crate::entity::z_entity_global_id_t {
-            zid: crate::zid::z_id_t::empty(),
-            eid: 0,
-        },
+        None => NO_REPLIER,
     }
 }
+
+/// The replier of a Response that names none.
+#[cfg(feature = "unstable-api")]
+const NO_REPLIER: crate::entity::z_entity_global_id_t = crate::entity::z_entity_global_id_t {
+    zid: crate::zid::z_id_t::empty(),
+    eid: 0,
+};
 
 // --- the OWNED reply family -------------------------------------------------
 
@@ -459,9 +505,16 @@ unsafe fn let_go_of_reply(handle: *mut c_void) -> bool {
 }
 
 /// The one reply that says a reply was lost, the session's own "Reply lost"
-/// ([`wz_session_core::reply_sink::reply_lost_reply`]), in a place of the image: it is handed where
-/// there was no memory for a reply, so it takes none.
-struct LostReply(UnsafeCell<core::mem::MaybeUninit<LostParts>>);
+/// ([`LOST_REPLY`]), a constant of the image: it is handed where there was no memory for a reply, so
+/// it takes none, and nobody writes it ([`Holders::STANDING`]), so it is made before the program
+/// runs and shared by every thread. Its parts ([`LostParts`]) hold cells, which a `static` would lie
+/// in writable memory for; as words they hold none.
+#[repr(C)]
+struct LostReply {
+    /// The alignment of the parts.
+    _on: [u64; 0],
+    words: [core::mem::MaybeUninit<*const c_void>; LostReply::WORDS],
+}
 
 /// The parts of a [`LostReply`]: what its marshal views, and the marshal.
 struct LostParts {
@@ -469,16 +522,81 @@ struct LostParts {
     marshal: ReplyMarshal,
 }
 
-// SAFETY: written once, under the lock of `LOST_IS_MADE`, before any reader is handed it, and read
-// as a kept reply shared by several owners is after, whose views are claimed atomically.
+// SAFETY: nothing writes it.
 unsafe impl Sync for LostReply {}
 
-static LOST: LostReply = LostReply(UnsafeCell::new(core::mem::MaybeUninit::uninit()));
-static LOST_IS_MADE: wz_platform::sync::Lock<bool> = wz_platform::sync::Lock::new(false);
+const _: () = assert!(
+    core::mem::align_of::<LostReply>() >= core::mem::align_of::<LostParts>(),
+    "the words lie where their parts may"
+);
+
+static LOST: LostReply = LostReply {
+    _on: [],
+    // SAFETY: words that may be unwritten hold any value of their size, each pointer whole in one.
+    words: unsafe {
+        core::mem::transmute::<LostParts, [core::mem::MaybeUninit<*const c_void>; LostReply::WORDS]>(
+            LostParts::lying_at((&raw const LOST).cast::<LostParts>()),
+        )
+    },
+};
+
+// A constant that names a `static` of memory that may be written does not compile.
+const _: &LostReply = &LOST;
+
+/// What the [`LostReply`] says.
+const LOST_REPLY: ReplyRef<'static> = wz_session_core::reply_sink::reply_lost_reply(0);
+
+impl LostReply {
+    const WORDS: usize = core::mem::size_of::<LostParts>() / core::mem::size_of::<*const c_void>();
+
+    /// The marshal, as an owned reply's handle names it.
+    fn marshal() -> *const ReplyMarshal {
+        // SAFETY: a field of the parts the image holds, whose address alone is made.
+        unsafe { &raw const (*(&raw const LOST).cast::<LostParts>()).marshal }
+    }
+}
+
+impl LostParts {
+    /// The parts, made to be read at `at`.
+    ///
+    /// # Safety
+    /// `at` is the place of some.
+    const unsafe fn lying_at(at: *const Self) -> Self {
+        let sample = ReplyMarshal::sample_of(&LOST_REPLY);
+        // SAFETY: the caller's: the fields' addresses alone are made; the payload is the image's.
+        let (marshal, payload) = unsafe {
+            (
+                &raw const (*at).marshal,
+                crate::abi::z_owned_bytes_t::lent(sample.payload),
+            )
+        };
+        Self {
+            sample,
+            marshal: ReplyMarshal {
+                // SAFETY: the caller's, and an error of the session's own states its encoding.
+                sample: unsafe {
+                    SampleMarshal::standing(
+                        &raw const (*marshal).sample,
+                        &raw const (*at).sample,
+                        &sample,
+                    )
+                },
+                sample_cell: UnsafeCell::new(SampleCell {
+                    handle: marshal.cast_mut().cast::<c_void>(),
+                    shape: crate::pubsub::SampleShape::viewing(payload),
+                }),
+                err_cell: UnsafeCell::new(crate::abi::Cell::lending(marshal)),
+                is_ok: false,
+                #[cfg(feature = "unstable-api")]
+                replier: NO_REPLIER,
+                holders: Holders::of(Holders::STANDING),
+            },
+        }
+    }
+}
 
 /// Let go of the reply the owned reply at `owned` holds, if it holds one, and have it hold the
-/// [`LostReply`] in its place. It counts one owner of its own, which never lets go, so no owner is
-/// its last and a take of a part of it leaves the part to the others.
+/// [`LostReply`] in its place, which it lets go of with nothing to do.
 ///
 /// # Safety
 /// `owned` points at an owned reply of the caller's, whole or null.
@@ -486,29 +604,11 @@ static LOST_IS_MADE: wz_platform::sync::Lock<bool> = wz_platform::sync::Lock::ne
 #[inline(never)]
 pub(crate) unsafe fn say_lost_in(owned: *mut c_void) {
     let owned = owned.cast::<z_owned_reply_t>();
-    let parts = LOST.0.get().cast::<LostParts>();
-    // SAFETY: the parts are written once, where they stay, before the first read of them.
-    let marshal = unsafe {
-        let marshal = core::ptr::addr_of_mut!((*parts).marshal);
-        LOST_IS_MADE.with(|made| {
-            if !*made {
-                let view = wz_session_core::reply_sink::reply_lost_reply(0);
-                let sample = core::ptr::addr_of_mut!((*parts).sample);
-                sample.write(ReplyMarshal::sample_of(&view));
-                ReplyMarshal::write_lent(marshal, &view, &*sample, true);
-                core::ptr::addr_of_mut!((*marshal).holders).write(Holders::of(1));
-                *made = true;
-            }
-        });
-        marshal
-    };
-    // SAFETY: the caller's; the marshal is written.
+    // SAFETY: the caller's.
     unsafe {
         z_reply_drop(z_reply_move(owned));
         z_internal_reply_null(owned);
-        if (*marshal).holders.hold_once_more().is_ok() {
-            (*owned).handle = marshal.cast::<c_void>();
-        }
+        (*owned).handle = LostReply::marshal().cast_mut().cast::<c_void>();
     }
 }
 
@@ -648,6 +748,21 @@ pub(crate) unsafe fn reply_err_sample(
     err: *const z_loaned_reply_err_t,
 ) -> Option<*const z_loaned_sample_t> {
     crate::abi::handle_ref::<z_loaned_reply_err_t, ReplyMarshal>(err).map(ReplyMarshal::sample_loan)
+}
+
+/// The encoding of the error the loaned error reply's cell names, null as [`reply_err_sample`] is
+/// none. The one of the image's reply was written with it ([`SampleMarshal::encoding_written`]).
+///
+/// # Safety
+/// As [`reply_err_sample`]'s.
+pub(crate) unsafe fn reply_err_encoding(
+    err: *const z_loaned_reply_err_t,
+) -> *const crate::encoding::z_loaned_encoding_t {
+    match crate::abi::handle_ref::<z_loaned_reply_err_t, ReplyMarshal>(err) {
+        Some(marshal) if marshal.holders.standing() => marshal.sample.encoding_written(),
+        Some(marshal) => crate::pubsub::z_sample_encoding(marshal.sample_loan()),
+        None => core::ptr::null(),
+    }
 }
 
 /// A C get's reply closure as its door adopts it — the querier plane's instantiation of the
@@ -2293,6 +2408,86 @@ mod tests {
                 err.handle.is_null(),
                 "a refused clone leaves its destination null"
             );
+        }
+    }
+
+    /// A count goes from its one owner to the most it holds and back, one short of the word that says a
+    /// reply is the image's, which no hold and no release moves. Turned red by a count that reaches
+    /// that word (`Holders::hold_once_more`), a release of it that counts, or a last owner that is
+    /// not told so (`Holders::let_go_once`).
+    #[test]
+    fn a_count_of_owners_stops_short_of_the_images_word() {
+        let lent = Holders::of(0);
+        assert_eq!(lent.hold_once_more(), Ok(false));
+        assert!(!lent.kept());
+        let kept = Holders::of(1);
+        assert_eq!(kept.hold_once_more(), Ok(true));
+        assert!(kept.shared());
+        assert!(!kept.let_go_once(), "one is left");
+        assert!(kept.kept() && !kept.shared());
+        assert!(kept.let_go_once(), "the last");
+        let most = Holders::of(Holders::STANDING - 1);
+        let refused = Err(crate::result::Z_ERR_OVERFLOW);
+        assert_eq!(most.hold_once_more(), refused);
+        assert!(!most.standing());
+        let standing = Holders::of(Holders::STANDING);
+        assert_eq!(standing.hold_once_more(), Ok(true));
+        assert!(!standing.let_go_once());
+        assert!(standing.standing() && standing.shared() && standing.kept());
+    }
+
+    /// The word that a reply was lost lies in the image, written by nobody: two channels' words, a
+    /// clone of one and the error taken out of another each hold it, and none of them counts itself
+    /// there. Each says what the session's own reply says, by every reader of an error. Turned red by
+    /// a hold or a release that writes the count of the one word (`Holders`), and by a word whose
+    /// parts are not the reply's (`LostParts::lying_at`).
+    #[test]
+    fn the_word_of_a_lost_reply_counts_none_of_its_holders() {
+        /// The payload and the packed encoding id of the error at `err`.
+        unsafe fn said(err: *const z_loaned_reply_err_t) -> (Vec<u8>, u32) {
+            use crate::lent_reply::{z_reply_err_encoding, z_reply_err_payload};
+            let payload = crate::bytes::bytes_ref(z_reply_err_payload(err)).expect("a payload");
+            let encoding = crate::encoding::encoding_view(z_reply_err_encoding(err));
+            (
+                payload.as_slice().to_vec(),
+                encoding.expect("an encoding").packed_id,
+            )
+        }
+        let view = wz_session_core::reply_sink::reply_lost_reply(0);
+        // SAFETY: a lent marshal's error, read while it is lent.
+        let own = lent_reply(&view, |lent| unsafe {
+            said(lent.err_cell.get().cast_const().cast())
+        });
+        // SAFETY: owned replies of this frame, null before they are written and dropped once each.
+        unsafe {
+            let mut words: [z_owned_reply_t; 2] = [core::mem::zeroed(), kept_for_test()];
+            for word in &mut words {
+                say_lost_in(core::ptr::from_mut(word).cast());
+            }
+            let marshal = reply_marshal(z_reply_loan(&words[0])).expect("a word");
+            let held = marshal.holders.held();
+            assert!(marshal.holders.shared(), "a part of it is never taken out");
+            let mut clone: z_owned_reply_t = core::mem::zeroed();
+            assert_eq!(z_reply_clone(&mut clone, z_reply_loan(&words[0])), Z_OK);
+            let mut err = z_owned_reply_err_t {
+                handle: core::ptr::null_mut(),
+                _pad: [0u8; REPLY_ERR_BYTES - core::mem::size_of::<*mut c_void>()],
+            };
+            let lent = z_reply_err(z_reply_loan(&words[1]));
+            assert_eq!(
+                z_reply_err_take_from_loaned(&mut err, lent.cast_mut()),
+                Z_OK
+            );
+            assert_eq!(marshal.holders.held(), held, "four hold it");
+            assert_eq!(said(z_reply_err_loan(&err)), own);
+            for word in words.iter_mut().chain([&mut clone]) {
+                let loaned = z_reply_loan(word);
+                assert!(!z_reply_is_ok(loaned));
+                assert_eq!(said(z_reply_err(loaned)), own);
+                z_reply_drop(z_reply_move(word));
+            }
+            z_reply_err_drop(z_reply_err_move(&mut err));
+            assert_eq!(marshal.holders.held(), held, "and none does");
         }
     }
 

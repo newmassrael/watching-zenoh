@@ -899,9 +899,9 @@ impl<M: PayloadMemory> ByteBuf<M> {
     ///
     /// # Safety
     /// `bytes` stay valid and unchanged until this payload is dropped.
-    pub unsafe fn lent(bytes: &[u8]) -> Self {
+    pub const unsafe fn lent(bytes: &[u8]) -> Self {
         Self {
-            start: NonNull::from(bytes).cast::<u8>(),
+            start: NonNull::from_ref(bytes).cast::<u8>(),
             extent: bytes.len(),
             block: None,
         }

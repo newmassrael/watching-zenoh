@@ -10,10 +10,8 @@ use super::door::{state_open, table_at, zext_open_device_t, zext_open_from, zext
 use super::frame::{own_digest, Table, BOUND, HEAD_BYTES, NO_TABLE, REVISION};
 use super::revision_1;
 use super::values::zext_open_value_t;
-use crate::abi::{z_loaned_keyexpr_t, z_owned_config_t, z_owned_session_t};
-use crate::config::{
-    ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY,
-};
+use crate::abi::{z_loaned_keyexpr_t, z_owned_config_t};
+use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY};
 use crate::config_policy::tests::Config;
 use crate::open_declared::tests::{counted_closure, subscriber};
 use crate::open_declared::{zext_open_options_t, ZEXT_DECLARE_SUBSCRIBER};
@@ -21,6 +19,7 @@ use crate::prelude::*;
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
 };
+use crate::session::z_owned_session_t;
 use crate::zid::z_id_t;
 
 /// The bytes of a number.
@@ -501,6 +500,7 @@ fn a_table_that_waits_for_a_transport_is_refused_without_one() {
 #[cfg(feature = "open-table-tool")]
 mod made {
     use super::*;
+    use crate::config::ConfigState;
     use crate::open_table::door::{
         zext_open_table_from_config, zext_open_table_to_text, ZEXT_OPEN_TABLE_ASKS_VALUES,
         ZEXT_OPEN_TABLE_BOUND,
@@ -580,6 +580,40 @@ mod made {
         assert_eq!(table[10..], kept[10..]);
         assert_eq!(u32::from_le(table[11]), ZEXT_OPEN_TABLE_ASKS_VALUES);
         assert_eq!(bytes_of(&table)[8..40], own_digest());
+    }
+
+    /// A document leaves an endpoint of its lists and its scouting group's address to the device by
+    /// naming a value in it, and is refused for a name that is none and for an endpoint beside one that
+    /// no open reads. Turned red by a document whose endpoints are judged before the device filled them
+    /// (`crate::config_members`), or by one that takes whatever holds the mark of a name.
+    #[test]
+    fn a_document_leaves_an_endpoint_to_the_device() {
+        let taken = |endpoints: &str, address: &str| {
+            Config::new().document(&format!(
+                r#"{{ connect: {{ endpoints: [{endpoints}] }}, listen: {{ endpoints: [{endpoints}] }},
+                    scouting: {{ multicast: {{ address: "{address}" }} }} }}"#
+            ))
+        };
+        let address = "${device:group}:7446";
+        for endpoints in [
+            r#""${device:whole}""#,
+            r#""tcp/${device:host}:${device:port}""#,
+            r#""tcp/192.0.2.1:\u0024{device:port}#iface=${device:iface}""#,
+        ] {
+            assert_eq!(taken(endpoints, address), Z_OK, "{endpoints}");
+        }
+        for (endpoints, address) in [
+            (r#""tcp/${device:no name}:7447""#, address),
+            (r#""tcp/${device:port""#, address),
+            (r#""tcp/${device:host}:7447", "nowhere""#, address),
+            (r#""tcp/${device:host}:7447""#, "${device:}:7446"),
+        ] {
+            assert_eq!(
+                taken(endpoints, address),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{endpoints}, {address}"
+            );
+        }
     }
 
     /// The locators of a key are read in the order the config reads them. Turned red by an order that

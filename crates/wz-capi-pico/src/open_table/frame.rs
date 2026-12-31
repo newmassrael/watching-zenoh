@@ -301,6 +301,17 @@ pub(crate) enum Cell<'t> {
     Long(u64),
     /// At a multiple of 4 from the table's front.
     Raw(&'t [u8]),
+    #[cfg_attr(
+        not(any(
+            feature = "entity-link-table",
+            feature = "link-settings",
+            feature = "open-table-tool"
+        )),
+        expect(
+            dead_code,
+            reason = "no part of this build is read for a row's own rows"
+        )
+    )]
     Rows(Rows<'t>),
 }
 
@@ -379,6 +390,7 @@ impl<'t> Row<'t> {
     }
 
     /// Its rows.
+    #[cfg(any(feature = "entity-link-table", feature = "link-settings"))]
     pub(crate) fn rows(&self, at: usize) -> Rows<'t> {
         match self.cell(at) {
             Cell::Rows(rows) => rows,
@@ -636,6 +648,7 @@ pub(crate) enum Put<'p> {
     Word(u32),
     Long(u64),
     Raw(&'p [u8]),
+    #[cfg(any(feature = "entity-link-table", feature = "link-settings"))]
     Rows(&'p dyn Fn(&mut Out)),
 }
 
@@ -678,7 +691,7 @@ impl Out {
     /// The bytes of one field.
     fn raw(&mut self, raw: &[u8]) {
         self.push(raw);
-        while self.bytes.len() % 4 != 0 && !self.full {
+        while !self.bytes.len().is_multiple_of(4) && !self.full {
             self.push(&[0]);
         }
     }
@@ -731,6 +744,7 @@ impl Out {
                     (Put::Word(word), Kind::Word) => out.word(word),
                     (Put::Long(long), Kind::Long) => out.push(&long.to_le_bytes()),
                     (Put::Raw(raw), Kind::Raw) => out.counted(&[raw]),
+                    #[cfg(any(feature = "entity-link-table", feature = "link-settings"))]
                     (Put::Rows(write), Kind::Rows(within)) => {
                         out.fields = within;
                         out.sized(write);

@@ -23,7 +23,9 @@ use wz_session_core::policy::POLICIES;
 use wz_session_core::policy_binding::{Binding, PolicyEntry};
 use wz_session_core::policy_document::DocumentTransport;
 
-use super::{DocumentRows, DocumentSaid, PolicyStatements};
+use super::PolicyStatements;
+#[cfg(feature = "open-table-tool")]
+use super::{DocumentRows, DocumentSaid};
 use crate::open_table::frame::{absent, absent_part, Part, Row, NO_TABLE};
 use crate::result::ZResult;
 

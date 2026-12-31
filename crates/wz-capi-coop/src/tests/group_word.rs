@@ -53,6 +53,9 @@ const LEASE_MS: u64 = 1_000_000;
 /// The lease of the session, in which a node answers what it is asked: what one that did not said by a
 /// transport it opened anew since ends then.
 const ANSWERS_IN_MS: u64 = 10_000;
+/// How long what is lost may be owed once nothing is lost any more: the asks lie four leases of the
+/// session apart at the most (`AskAgain::APART`), and what one tells may take one more.
+const TOLD_IN_MS: u64 = 6 * ANSWERS_IN_MS;
 /// How long an event but [`Does::Lapse`] takes at the least.
 const EVENT_MS: u64 = 1_400;
 
@@ -653,7 +656,7 @@ impl Group {
                 self.does(Does::Lapse(None))?;
             }
             let from_ms = self.now_ms;
-            for _ in 0..30 {
+            for _ in 0..=TOLD_IN_MS / EVENT_MS {
                 for node in 0..NODES {
                     for does in [Does::Joins(node), Does::Answers(node)] {
                         if self.can(does) {
@@ -664,7 +667,7 @@ impl Group {
                 if !self.owes() {
                     break;
                 }
-                if self.now_ms - from_ms > 3 * ANSWERS_IN_MS && self.owes_one_that_stands() {
+                if self.now_ms - from_ms > TOLD_IN_MS && self.owes_one_that_stands() {
                     return Err("asked too late".to_owned());
                 }
             }
@@ -759,7 +762,7 @@ impl Group {
                 };
                 let whose = whose.map(|node| nodes[node]);
                 let debt = (row.taken, row.step, row.why, row.beats);
-                let debt = (debt, row.doubted, row.tokens);
+                let debt = (debt, row.doubted, row.tokens, row.last);
                 (at.map(|at| ats[at]), whose, debt, ahead)
             })
             .collect();
@@ -915,7 +918,7 @@ fn walks_every_way(reads: bool) {
 /// Of two nodes that say all they hold as they open again, and as they are asked for what a lost
 /// datagram bore, the session is told what stands, never one gone that does, and owes
 /// nothing at rest. Turned red by a token taken for its
-/// node's last where another address or node holds the key (`registry::name_token`), by what
+/// node's last where another address or node holds the key (`registry::name_entity`), by what
 /// a node declared gone on with no ask for it (`MulticastDispatcher::note_handed_on`), by what it
 /// did not say again kept (`MemberRows::unheard_of`), by what a loss told gone let go of
 /// (`TokenNews::keeps`), or by a node asked at its JOINs alone (`MulticastDispatcher::begins`).

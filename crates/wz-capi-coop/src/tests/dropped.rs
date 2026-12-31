@@ -321,6 +321,33 @@ fn a_key_past_the_shared_rows_is_told_with_its_limits() {
     });
 }
 
+/// A peer names three hundred keys by ids of its own to a session whose block is the host's pages,
+/// one of the dial role's face alone too, and each is kept: the log is told of none. Turned red by
+/// tables that hold a peer's rows in themselves, whose rows are fewer than the bound of a peer
+/// (`INLINE_KEY_ALIASES`), so what the peer then sends by the ids past them reaches nobody.
+#[cfg(all(feature = "host-pages", feature = "push"))]
+#[test]
+fn a_peer_names_as_many_keys_as_its_session_was_opened_for() {
+    const KEYS: [&str; 4] = ["demo/id/a", "demo/id/b", "demo/id/c", "demo/id/d"];
+    const IDS: usize = 300;
+    if wz_session_core::caps::MAX_PEER_KEYEXPR_ALIASES < IDS
+        || wz_session_core::caps::SESSION_MAX_PEER_KEYEXPR_ALIASES < IDS
+    {
+        // A build whose bound is fewer.
+        return;
+    }
+    let sim = Sim::new(0x5eed_a11a);
+    let (router, engine) = opened(&sim);
+    for id in 1..=IDS {
+        let key = KEYS[id % KEYS.len()];
+        let id = id.try_into().expect("an id of the wire");
+        settle(&sim, &router, &engine, Command::DeclareKeyexpr(id, key));
+    }
+    assert_eq!(warnings::take(), [""; 0], "each id is kept");
+    counted(&engine, 0);
+    answers_on(&sim, &engine);
+}
+
 /// A peer that repeats one is told of at the first and at each doubling of their count. Turned red
 /// by a count read anew for each message (`DroppedLog::count`, the face's row).
 #[test]
