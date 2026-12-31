@@ -23,73 +23,71 @@
         "LastOutlasts": "TRUE",
         "AddressHoles": "TRUE",
         "NumberKept": "TRUE",
-        "OlderKept": "TRUE"
+        "OlderKept": "TRUE",
+        "ShownAsked": "TRUE",
+        "EachBeat": "TRUE",
+        "TokensKeepBeat": "TRUE",
+        "MarkNamed": "TRUE",
+        "EndsWhereMet": "TRUE",
+        "CountAsked": "TRUE",
+        "CountInStep": "TRUE",
+        "OtherEnds": "TRUE",
+        "BeforeKept": "TRUE"
       },
       "progress": [
         "Returns",
         "Buried",
+        "Shown",
         "Rests"
       ],
       "runs": [
         {
           "config": "GroupMemberKnowledge.cfg",
-          "expect": "holds",
-          "states": 164278
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_cut.cfg",
-          "expect": "holds",
-          "states": 888144
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_hidden.cfg",
-          "expect": "holds",
-          "states": 94941
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_live.cfg",
-          "expect": "holds",
-          "states": 18770
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_live_life.cfg",
-          "expect": "holds",
-          "states": 85368
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_live_cut.cfg",
-          "expect": "holds",
-          "states": 141425
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_live_late.cfg",
-          "expect": "holds",
-          "states": 30790
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_live_late_life.cfg",
-          "expect": "holds",
-          "states": 77454
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_live_paths.cfg",
-          "expect": "holds",
-          "states": 21996
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_live_other.cfg",
-          "expect": "holds",
-          "states": 147763
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_live_beat.cfg",
-          "expect": "holds",
-          "states": 13633
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_live_at_once.cfg",
-          "expect": "holds",
-          "states": 17632
+          "expect": "holds"
         },
         {
           "config": "GroupMemberKnowledge_at_once.cfg",
@@ -104,8 +102,7 @@
           "expect": "violates",
           "property": "Buried",
           "against": "the first number of a new life does not follow the last one heard: with no number of a life on the wire, the two are told apart by the distance of their numbers alone",
-          "promise": "kept",
-          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+          "promise": "broken"
         },
         {
           "config": "GroupMemberKnowledge_far.cfg",
@@ -275,6 +272,99 @@
           "invariant": "NoneCut",
           "without": "NumberKept",
           "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_live_late_end.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named_cut.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named_lives.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named_mixed.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberKnowledge_live_named_mixed_late.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_shown_asked.cfg",
+          "expect": "violates",
+          "property": "Shown",
+          "without": "ShownAsked",
+          "promise": "kept",
+          "why": "the promise says nothing of what is known of a member: without the part a token whose end is lost stays told, and the promise is of safety alone"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_each_beat.cfg",
+          "expect": "violates",
+          "property": "Shown",
+          "without": "EachBeat",
+          "promise": "kept",
+          "why": "the promise says nothing of what is known of a member: without the part a token whose end is lost stays told, and the promise is of safety alone"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_tokens_keep_beat.cfg",
+          "expect": "violates",
+          "invariant": "RestsApart",
+          "without": "TokensKeepBeat",
+          "promise": "kept",
+          "why": "the promise says nothing of asks: the part bounds how many a member that goes on saying tokens is sent"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_mark_named.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "MarkNamed",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_ends_where_met.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "EndsWhereMet",
+          "promise": "broken"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_count_asked.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "CountAsked",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_count_in_step.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "CountInStep",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_other_ends.cfg",
+          "expect": "violates",
+          "invariant": "NoneOfBefore",
+          "without": "OtherEnds",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_before_kept.cfg",
+          "expect": "violates",
+          "invariant": "NoneCut",
+          "without": "BeforeKept",
+          "promise": "broken"
         }
       ],
       "promise": "Refines",
@@ -299,7 +389,9 @@
         "HoleKeepsBeat": "TRUE",
         "LifeBeats": "TRUE",
         "AddressHoles": "TRUE",
-        "NumberKept": "TRUE"
+        "NumberKept": "TRUE",
+        "MarkNamed": "TRUE",
+        "EndsWhereMet": "TRUE"
       },
       "no_progress": "it states that two descriptions take the same steps, and what comes to pass by those steps is GroupMemberKnowledge's",
       "runs": [
@@ -325,6 +417,10 @@
         },
         {
           "config": "GroupMemberAsChart_at_once.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberAsChart_late_end.cfg",
           "expect": "holds"
         },
         {
@@ -422,6 +518,18 @@
           "expect": "violates",
           "property": "AsTheChart",
           "without": "NumberKept"
+        },
+        {
+          "config": "GroupMemberAsChart_without_mark_named.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "MarkNamed"
+        },
+        {
+          "config": "GroupMemberAsChart_without_ends_where_met.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "EndsWhereMet"
         }
       ]
     },
