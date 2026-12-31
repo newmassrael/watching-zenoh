@@ -2493,11 +2493,12 @@ fn a_token_on_the_key_of_one_whose_end_was_lost_is_told() {
 /// datagram of its ask, or of the answer, whether it is declared as its session joins or once that
 /// stood: soon, and once. One that asks for none is told nothing of what stood where nothing was lost,
 /// and once at most by an ask made again: of a member that may leave its group for an ask of the tokens
-/// that stand they are asked for as those to come are, whose answer names no ask. The CONTROLs are the same with nothing lost, where the group is asked but once by each: as the
-/// session joins, and by the subscriber. Turned red by an ask whose end nobody waits for
-/// (`GroupTx::note_history_asked`), by one made again though it was answered
-/// (`MulticastDispatcher::note_history_answered`), or by none made again beside such a member
-/// (`MulticastDispatcher::asks_tokens_again`). Run under each seed of `SEEDS`.
+/// that stand they are asked for as those to come are, whose answer names no ask. The CONTROLs are the
+/// same with nothing lost, where the group is asked but once by each: as the session joins, and by the
+/// subscriber. Turned red by an ask whose end nobody waits for (`GroupTx::note_history_asked`), by one
+/// made again though it was answered (`MulticastDispatcher::note_history_answered`), or by none made
+/// again beside such a member (`MulticastDispatcher::asks_tokens_again`). Run under each seed of
+/// `SEEDS`.
 #[test]
 fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
     use super::group_stack::Fate;

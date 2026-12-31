@@ -7193,11 +7193,11 @@ mod alive {
 
     /// An answer that names a key by a number its member was not heard to say the key of is no whole
     /// one: the member is asked again at its next JOIN, to say its tokens again ahead of the rest, and
-    /// its token is told once it is named by its key. One that reads that ask is asked but once, and one
-    /// that does not, as zenoh-pico, once more, for the tokens that stand. The CONTROL is an answer that
-    /// names the key, after which nothing is asked. Turned red by
-    /// a Final read as the end of a whole answer though a key of it is unknown
-    /// (`GroupNotes::note_unread`). Run under each seed of `SEEDS`.
+    /// its token is told once it is named by its key. One that reads that ask is asked but once, and
+    /// one that does not, as zenoh-pico, once more, for the tokens that stand. The CONTROL is an answer
+    /// that names the key, after which nothing is asked. Turned red by a Final read as the end of a
+    /// whole answer though a key of it is unknown (`GroupNotes::note_unread`). Run under each seed of
+    /// `SEEDS`.
     #[test]
     fn an_answer_that_names_a_key_by_an_unknown_number_is_asked_for_again() {
         use LivelinessSampleKind::Put;
