@@ -8670,7 +8670,11 @@ impl Sim {
         feature = "paced-window",
         feature = "query",
         feature = "ticker",
-        all(feature = "liveliness", feature = "multicast-beside-unicast"),
+        all(
+            feature = "group",
+            feature = "liveliness",
+            feature = "multicast-beside-unicast"
+        ),
         all(
             feature = "listen",
             feature = "push",

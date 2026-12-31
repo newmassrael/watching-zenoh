@@ -174,13 +174,12 @@ pub mod region;
 /// The storage policy of the session's registry, named once so every table of it and the rows each
 /// is given agree on it: placed in the region the build lays out (`region`).
 pub(crate) type RowPolicy = wz_session_core::bounded::Region;
-/// The storage policy of the faces' sets: the lent policy wherever their rows lie in spans of the
-/// session's arena and what their peers write in its pools (`wz_face_spans`: a region whose faces
-/// come and go), the registry's otherwise.
-#[cfg(wz_face_spans)]
+/// The storage policy of the faces' sets: the lent policy wherever what their peers write lies in
+/// the pools of the session's arena (`wz_peer_pools`), the registry's otherwise.
+#[cfg(wz_peer_pools)]
 pub(crate) type FacePolicy = wz_session_core::bounded::Lent;
-/// See the form of a build whose faces' rows lie in spans.
-#[cfg(not(wz_face_spans))]
+/// See the form of a build whose peers' rows lie in pools.
+#[cfg(not(wz_peer_pools))]
 pub(crate) type FacePolicy = RowPolicy;
 // The session takes the memory of its tables when it opens and none after (docs/upstream-parity.md,
 // D12): the moment this engine lays its tables out at, which a policy that takes its memory at
@@ -192,23 +191,29 @@ const _: () = assert!(
     ),
     "the session's tables take their memory at its open"
 );
-// A session that takes faces beside its dial role's lends its faces' sets their rows from its
-// arena and what their peers write from its pools, its tables in the region whether its plan is
-// laid out when the build is compiled or at the open, held by name.
-#[cfg(all(test, any(feature = "listen", feature = "group")))]
+// A session that takes faces beside its dial role's, or whose block is the host's pages, lends its
+// faces' sets what their peers write from the pools of its arena, its tables in the region whether its
+// plan is laid out when the build is compiled or at the open, held by name.
+#[cfg(all(
+    test,
+    any(feature = "listen", feature = "group", feature = "host-pages")
+))]
 mod faces_lend_tests {
     use core::any::TypeId;
 
-    /// A build that takes faces beside its dial role's lends its faces' sets (`FacePolicy` is the
-    /// lent policy) and places its tables in the region, whether or not it lays its plan out at
+    /// A build that takes faces beside its dial role's, or whose block is the host's pages, lends its
+    /// faces' sets (`FacePolicy` is the lent policy), whose peers' rows lie in pools
+    /// (`SHARES_ROWS`), and places its tables in the region, whether or not it lays its plan out at
     /// the open. Turned red by a build script that lets `listen`, `group` or `runtime-plan`
-    /// choose the lent tables, or by one that keeps a region's faces' rows in its head.
+    /// choose the lent tables, or by one that keeps what the peer of a host's session writes in the
+    /// face's own tables.
     #[test]
     fn a_build_that_takes_faces_lends_its_faces_sets() {
         assert_eq!(
             TypeId::of::<crate::FacePolicy>(),
             TypeId::of::<wz_session_core::bounded::Lent>()
         );
+        const { assert!(wz_session_core::peer_tables::SHARES_ROWS) };
         assert_eq!(
             TypeId::of::<crate::RowPolicy>(),
             TypeId::of::<wz_session_core::bounded::Region>()

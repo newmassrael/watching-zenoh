@@ -2959,6 +2959,13 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
+# What the log says of a message the session drops, where the session holds one face on the host's
+# pages (`host-pages`, with no `listen` and no `group`): its peer names as many keys as the open was
+# given, its rows in the session's pools (`tests::dropped::`, compiled with `query`).
+"wz-capi-coop:tests::dropped:::5f98bae6" = "wz-capi-coop|hook|tests::dropped::|"
+"wz-capi-coop:tests::dropped:::5f98bae6 host-pages" = ""
+"wz-capi-coop:tests::dropped:::5f98bae6 query" = ""
+
 # The phase of a session whose close waits (`session-state`): closing until the session ended.
 "wz-capi-coop:tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended:7e5ee120" = "wz-capi-coop|hook|tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended|"
 "wz-capi-coop:tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended:7e5ee120 session-state" = ""
@@ -4625,6 +4632,13 @@
 "wz-capi-coop:tests::listener_refused:::63bbc233" = "wz-capi-coop|hook|tests::listener_refused::|"
 "wz-capi-coop:tests::listener_refused:::63bbc233 listen-in-background" = ""
 "wz-capi-coop:tests::listener_refused:::63bbc233 udp-listen" = ""
+
+# A liveliness subscriber of a client whose one face lies on the host's pages (`host-pages`, with no
+# `listen` and no `group`): it hears the token of every node behind its one link
+# (`tests::liveliness::`).
+"wz-capi-coop:tests::liveliness:::a46f6b8c" = "wz-capi-coop|hook|tests::liveliness::|"
+"wz-capi-coop:tests::liveliness:::a46f6b8c host-pages" = ""
+"wz-capi-coop:tests::liveliness:::a46f6b8c liveliness" = ""
 
 # A subscriber's history handed on one thread while another reads the session, under the model
 # checker (`model`): each token told once, the session's own among them (`liveliness-to-self`), and
@@ -14184,9 +14198,11 @@
 "wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a session-unicast" = ""
 
 # The places of a row's told set in a build of many faces whose groups lie beside its links
-# (`told-group-faces` with `peer-row-pools`), which counts the groups' among them.
+# (`told-group-faces` with `peer-row-pools` and a role that takes faces), which counts the groups'
+# among them.
 "wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa" = "wz-session-core|hook|session_tables::told::tests::a_told_set_has_a_place|"
 "wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa peer-row-pools" = ""
+"wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa session-unicast-accept" = ""
 "wz-session-core:session_tables::told::tests::a_told_set_has_a_place:0d5b46aa told-group-faces" = ""
 
 # A standing entity's origin and completeness changed in place (`entity-change`): what each
