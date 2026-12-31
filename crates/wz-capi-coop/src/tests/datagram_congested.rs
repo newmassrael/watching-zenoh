@@ -237,3 +237,265 @@ fn a_put_refused_behind_a_batch_given_up_for_room_is_its_callers_and_not_lost() 
         SessionDrive::close(&*client);
     });
 }
+
+/// Bytes of a put of a window's scenes: two share a datagram, and three do not.
+const WINDOW_BODY: usize = 600;
+
+/// Put `value` in [`WINDOW_BODY`] bytes on `client` as `congestion` says: its answer, and how long it
+/// took on the world's clock.
+fn put_in_window(
+    sim: &Sim,
+    client: &IpEngine,
+    value: u8,
+    congestion: CongestionControl,
+) -> (Result<usize, FanoutError>, u64) {
+    let clock = sim.clock();
+    let began_us = clock.now_us();
+    let answer = client.publish_on_wire_all(
+        "demo/full",
+        &WireKey::literal(),
+        &[value; WINDOW_BODY],
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(congestion),
+    );
+    (answer, clock.now_us() - began_us)
+}
+
+/// Put values from one on into the open window of `client` until one waits: what its wait came to,
+/// those answered as sent before it, and the value that waited.
+fn put_until_one_waits(
+    sim: &Sim,
+    client: &IpEngine,
+    congestion: CongestionControl,
+) -> (Result<usize, FanoutError>, u64, Vec<u8>, u8) {
+    let mut sent = Vec::new();
+    for value in 1..=PUTS {
+        let (answer, took_us) = put_in_window(sim, client, value, congestion);
+        if took_us > 0 {
+            return (answer, took_us, sent, value);
+        }
+        assert_eq!(answer, Ok(0), "{congestion:?} {value} joined the window");
+        sent.push(value);
+    }
+    panic!("CONTROL: {congestion:?}: no put waited behind the batch");
+}
+
+/// How long the messages of `congestion` wait for room at most here.
+fn wait_of(congestion: CongestionControl) -> u64 {
+    match congestion {
+        CongestionControl::Drop => DROP_WAIT,
+        _ => CLOSE_WAIT,
+    }
+}
+
+/// A window's batch its full socket refuses at first leaves once the socket has room, and the put
+/// behind it with it: nothing of the window is lost, and the put waits no longer than the room took to
+/// come. Turned red by a batch given up at its socket's first refusal, its messages answered as sent
+/// and never waited for.
+#[test]
+fn a_windows_batch_refused_at_first_leaves_once_its_socket_has_room() {
+    use wz_capi_port::BatchStep;
+    for congestion in [CongestionControl::Drop, CongestionControl::Block] {
+        let full_us = wait_of(congestion) / 2;
+        each_seed(|seed| {
+            let case = format!("{congestion:?}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let (router, client) = opened(&sim);
+            assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+            sim.fill_datagrams_for(SESSION_HOST, full_us);
+            let (answer, took_us, mut sent, value) = put_until_one_waits(&sim, &client, congestion);
+            assert_eq!(answer, Ok(0), "{case}");
+            sent.push(value);
+            assert!(
+                (full_us..full_us + LOOKS).contains(&took_us),
+                "{took_us} us, {case}"
+            );
+            assert_eq!(client.batch_all(BatchStep::Stop), 1);
+            sim.rest(&client);
+            assert_eq!(heard(&router), sent, "{case}");
+            SessionDrive::close(&*client);
+        });
+    }
+}
+
+/// A window's batch whose socket never has room is given up once the wait of its messages is over, and
+/// the put behind it is refused by that same wait: one call waits once. What the batch held is counted
+/// lost. Turned red by a batch given up with no wait, or by a put that waits its own wait after the
+/// batch's.
+#[cfg(feature = "session-counts")]
+#[test]
+fn a_windows_batch_and_the_put_behind_it_are_given_up_by_one_wait() {
+    use wz_capi_port::BatchStep;
+    for (congestion, told) in [
+        (CongestionControl::Drop, FanoutError::HeldConduit),
+        (CongestionControl::Block, FanoutError::Expired),
+    ] {
+        let wait_us = wait_of(congestion);
+        each_seed(|seed| {
+            let case = format!("{congestion:?}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let (router, client) = opened(&sim);
+            let lost = || {
+                client
+                    .session_counts()
+                    .map_or(0, |counts| counts.messages_lost)
+            };
+            assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+            sim.fill_datagrams_of(SESSION_HOST);
+            let before = lost();
+            let (answer, took_us, sent, _) = put_until_one_waits(&sim, &client, congestion);
+            assert_eq!(answer, Err(told), "{case}");
+            assert!(
+                (wait_us..wait_us + LOOKS).contains(&took_us),
+                "{took_us} us, {case}"
+            );
+            // A put that may be dropped is lost as it is dropped, told or not.
+            let dropped = usize::from(matches!(congestion, CongestionControl::Drop));
+            assert_eq!(lost() - before, (sent.len() + dropped) as u64, "{case}");
+            sim.drain_datagrams_of(SESSION_HOST);
+            assert_eq!(client.batch_all(BatchStep::Stop), 1);
+            sim.rest(&client);
+            assert_eq!(heard(&router), Vec::<u8>::new(), "{case}");
+            SessionDrive::close(&*client);
+        });
+    }
+}
+
+/// A put that may be dropped, behind a window's batch that holds one that may not, waits its own wait
+/// and is dropped alone, told and counted: the batch stays, and leaves at the window's stop. Turned red
+/// by a batch given up by a message whose wait is shorter than those it holds were promised, or by a put
+/// that may be dropped held for the wait of one that may not.
+#[cfg(feature = "session-counts")]
+#[test]
+fn a_put_that_may_be_dropped_gives_up_no_batch_of_one_that_may_not() {
+    use wz_capi_port::BatchStep;
+    const KEPT: u8 = 1;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim);
+        let lost = || {
+            client
+                .session_counts()
+                .map_or(0, |counts| counts.messages_lost)
+        };
+        assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+        sim.fill_datagrams_of(SESSION_HOST);
+        let before = lost();
+        assert_eq!(
+            put_in_window(&sim, &client, KEPT, CongestionControl::Block),
+            (Ok(0), 0),
+            "CONTROL: the window holds it"
+        );
+        let mut sent = vec![KEPT];
+        let mut dropped = 0;
+        for value in KEPT + 1..=KEPT + PUTS {
+            match put_in_window(&sim, &client, value, CongestionControl::Drop) {
+                (Ok(_), 0) => sent.push(value),
+                (answer, took_us) => {
+                    assert_eq!(answer, Err(FanoutError::HeldConduit), "seed {seed:#x}");
+                    assert!(took_us < DROP_WAIT + LOOKS, "{took_us} us, seed {seed:#x}");
+                    dropped += 1;
+                }
+            }
+        }
+        assert!(dropped > 0, "CONTROL: one found the batch in front of it");
+        assert_eq!(lost() - before, dropped, "seed {seed:#x}");
+        sim.drain_datagrams_of(SESSION_HOST);
+        assert_eq!(client.batch_all(BatchStep::Stop), 1);
+        sim.rest(&client);
+        assert_eq!(heard(&router), sent, "seed {seed:#x}");
+        SessionDrive::close(&*client);
+    });
+}
+
+/// A flush and a stop of a window whose socket is full wait as a put of what it holds does: until the
+/// socket has room, and the window is heard, or for the whole of that wait, and it is counted lost and
+/// the call answered as not written. A window that holds one put that may not be dropped waits as that
+/// put, whatever else it holds. Turned red by a window sent with no wait, or by one waited for past it.
+#[cfg(feature = "session-counts")]
+#[test]
+fn a_flush_and_a_stop_wait_for_the_room_of_what_the_window_holds() {
+    use wz_capi_port::BatchStep;
+    use CongestionControl::{Block, Drop};
+    for (holds, wait_us) in [
+        (&[Drop][..], DROP_WAIT),
+        (&[Block], CLOSE_WAIT),
+        (&[Block, Drop], CLOSE_WAIT),
+    ] {
+        for step in [BatchStep::Flush, BatchStep::Stop] {
+            for full_us in [wait_us / 2, u64::MAX] {
+                each_seed(|seed| {
+                    let case = format!("{holds:?}, {step:?}, {full_us} us, seed {seed:#x}");
+                    let sim = Sim::new(seed);
+                    let (router, client) = opened(&sim);
+                    let clock = sim.clock();
+                    let lost = || {
+                        client
+                            .session_counts()
+                            .map_or(0, |counts| counts.messages_lost)
+                    };
+                    assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+                    let mut sent = Vec::new();
+                    for (value, congestion) in (1..).zip(holds) {
+                        let put = put_in_window(&sim, &client, value, *congestion);
+                        assert_eq!(put, (Ok(0), 0), "CONTROL: {case}");
+                        sent.push(value);
+                    }
+                    let before = lost();
+                    let left = full_us < wait_us;
+                    sim.fill_datagrams_for(SESSION_HOST, full_us);
+                    let began_us = clock.now_us();
+                    let stepped = client.batch_step(step);
+                    let took_us = clock.now_us() - began_us;
+                    let least_us = full_us.min(wait_us);
+                    assert!(
+                        (least_us..least_us + LOOKS).contains(&took_us),
+                        "{took_us} us, {case}"
+                    );
+                    assert_eq!(stepped.written, left, "{case}");
+                    let gone = if left { 0 } else { sent.len() as u64 };
+                    assert_eq!(lost() - before, gone, "{case}");
+                    sim.drain_datagrams_of(SESSION_HOST);
+                    assert_eq!(client.batch_all(BatchStep::Stop), 1);
+                    sim.rest(&client);
+                    let heard = heard(&router);
+                    assert_eq!(heard, if left { sent } else { Vec::new() }, "{case}");
+                    SessionDrive::close(&*client);
+                });
+            }
+        }
+    }
+}
+
+/// The close of a session whose window is open waits for the room of what the window holds, no longer
+/// than the session's own wait for it: the peer hears it where the room comes. Turned red by a close
+/// whose window its socket refused is lost with no wait.
+#[test]
+fn a_close_waits_for_the_room_of_what_its_window_holds() {
+    use wz_capi_port::BatchStep;
+    for full_us in [CLOSE_WAIT / 2, u64::MAX] {
+        each_seed(|seed| {
+            let case = format!("full for {full_us} us, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let (router, client) = opened(&sim);
+            let clock = sim.clock();
+            assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+            let put = put_in_window(&sim, &client, 1, CongestionControl::Block);
+            assert_eq!(put, (Ok(0), 0), "CONTROL: {case}");
+            sim.fill_datagrams_for(SESSION_HOST, full_us);
+            let began_us = clock.now_us();
+            SessionDrive::close(&*client);
+            let took_us = clock.now_us() - began_us;
+            let most_us = CLOSE_WAIT.max(wz_session_core::caps::LINK_CLOSE_LINGER_US as u64);
+            assert!(took_us < most_us + LOOKS, "{took_us} us, {case}");
+            sim.turns_to_rest();
+            let left = full_us < CLOSE_WAIT;
+            assert_eq!(
+                heard(&router),
+                if left { vec![1] } else { Vec::new() },
+                "{case}"
+            );
+        });
+    }
+}

@@ -556,6 +556,53 @@ fn a_groups_end_says_what_its_window_held() {
     });
 }
 
+/// A window of a group whose socket is full waits as a link's does: a put that may be dropped is
+/// dropped alone behind the batch of one that may not, and the stop waits until the socket has room, and
+/// every put answered as sent leaves. Turned red by a group's batch given up at its socket's first
+/// refusal, or by a message whose wait is shorter than those it holds were promised.
+#[cfg(feature = "push")]
+#[test]
+fn a_groups_window_waits_for_the_room_of_what_it_holds() {
+    use wz_capi_port::BatchStep;
+    const PUTS: usize = 4;
+    each_seed(|seed| {
+        let (sim, member) = open_filling(seed, |_| {});
+        for _ in 0..8 {
+            let _ = SessionDrive::step_once(&*member, 0);
+        }
+        assert_eq!(member.batch_all(BatchStep::Start), 1, "CONTROL: the window");
+        let before = member.group_congestion_drops();
+        sim.fill_group_for(GROUP_AT, FULL_FOR);
+        assert_eq!(
+            answer_with(&sim, &member, CongestionControl::Block),
+            (Ok(0), 0),
+            "CONTROL: the window holds it, seed {seed:#x}"
+        );
+        let answers: Vec<_> = (0..PUTS)
+            .map(|_| answer_with(&sim, &member, CongestionControl::Drop))
+            .collect();
+        let refused = answers.iter().filter(|(told, _)| told.is_err()).count();
+        assert!(refused > 0, "CONTROL: {answers:?}, seed {seed:#x}");
+        for (told, took_us) in &answers {
+            assert!(
+                *told == Ok(0) || *told == Err(FanoutError::HeldConduit),
+                "{answers:?}, seed {seed:#x}"
+            );
+            assert!(*took_us < DROP_WAIT + LOOKS, "{answers:?}, seed {seed:#x}");
+        }
+        let drops = member.group_congestion_drops();
+        assert_eq!(
+            drops,
+            before.map(|before| before + refused),
+            "only the puts refused, {answers:?}, seed {seed:#x}"
+        );
+        let stepped = member.batch_step(BatchStep::Stop);
+        assert_eq!(stepped.took, 1, "the group's window, seed {seed:#x}");
+        assert_eq!(member.group_congestion_drops(), drops, "seed {seed:#x}");
+        SessionDrive::close(&*member);
+    });
+}
+
 /// [`open_filling`] under the policy on, whose group holds what its full socket refuses.
 #[cfg(feature = "multicast-send-hold")]
 fn open_holding(seed: u64) -> (Sim, EngineHold<MemberEngine>) {
