@@ -226,6 +226,19 @@ const WAITS_ROOM: u8 = 0x40;
 #[cfg(feature = "liveliness-get")]
 const OWN_LEFT: u8 = 0x80;
 
+#[cfg(all(feature = "liveliness-get", feature = "reply-loss-marks"))]
+const _: () = assert!(
+    OWN_LEFT
+        & (1 | LOST_SINCE
+            | HANDS_AFTER
+            | WAITS_ROOM
+            | ShortOf::CUT.0
+            | ShortOf::UNASKED.0
+            | ShortOf::HOLED.0)
+        == 0,
+    "each word of the byte has bits of its own"
+);
+
 /// What a get's row says of its replies: whether they are handed with their timestamps
 /// (`entity-timestamp-opt-in`), read once as the get is asked, whether some are left to be handed
 /// ([`OWN_LEFT`]), and in a build a reader of it is in what a loss says of them ([`LOST_SINCE`],
