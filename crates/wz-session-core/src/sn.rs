@@ -489,7 +489,7 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
     }
 
     /// The next counts of `priority`'s two channels, best effort and reliable, `counts` from now on.
-    #[cfg(feature = "session-multicast")]
+    #[cfg(all(feature = "session-multicast", feature = "session-unicast"))]
     pub(crate) fn go_on_from(&mut self, priority: crate::qos::Priority, counts: [Sn; 2]) {
         let rows = self.counts.as_mut();
         let row = Self::row(rows.len(), priority);

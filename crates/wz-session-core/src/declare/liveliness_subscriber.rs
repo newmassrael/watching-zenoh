@@ -89,7 +89,11 @@ use super::remote::DeclKind;
 use super::remote::{Audience, DeclareCame};
 use super::remote::{RemoteDeclPeer, RemoteTokens};
 use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
-#[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-declare",
+    feature = "storage-profile"
+))]
 use crate::wire_id::member_ids;
 
 /// The kind a peer's token is among its remote declarations: the slot its row is lent.
@@ -1245,7 +1249,7 @@ impl<P: Storage> RemoteTokens<P> {
 /// past it, of those up to it: the next of a walk that lets go of the tables between two steps, while
 /// a row it passed may come to be one it is to take. It passes each row once, and once more for the
 /// end of the walk.
-#[cfg(feature = "storage-profile")]
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 fn next_round(
     ids: core::ops::RangeInclusive<u64>,
     after: Option<u64>,

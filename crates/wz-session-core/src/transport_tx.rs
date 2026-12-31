@@ -3562,8 +3562,9 @@ impl TxCount {
     /// takes back in an envelope that answers no Interest, which is what a JOIN counts
     /// (`crate::multicast_join::JoinLife`).
     #[cfg(feature = "session-multicast")]
-    pub fn changing(self, changes: u8) -> Self {
-        Self { changes, ..self }
+    pub fn changing(mut self, changes: u8) -> Self {
+        self.changes = changes;
+        self
     }
 
     /// How many changes the message tells ([`Self::changing`]).
@@ -5233,7 +5234,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// the peer's per-conduit RX SN gate).
     #[cfg(any(
         feature = "transport-batching",
-        feature = "session-multicast",
+        all(feature = "session-multicast", feature = "session-unicast"),
         wz_step_offers
     ))]
     pub(crate) const fn conduit_priority(idx: usize) -> Priority {
@@ -5612,7 +5613,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     }
 
     /// The numbers the next frames take, each conduit's read under its lock.
-    #[cfg(feature = "session-multicast")]
+    #[cfg(all(feature = "session-multicast", feature = "session-unicast"))]
     pub(crate) fn next_numbers(&self) -> NextNumbers {
         NextNumbers(core::array::from_fn(|idx| {
             let priority = Self::conduit_priority(idx);
@@ -5623,7 +5624,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     }
 
     /// Number the next frames as `numbers` says, each conduit's under its lock.
-    #[cfg(feature = "session-multicast")]
+    #[cfg(all(feature = "session-multicast", feature = "session-unicast"))]
     pub(crate) fn go_on_from(&self, numbers: &NextNumbers) {
         for (idx, counts) in numbers.0.iter().enumerate() {
             let priority = Self::conduit_priority(idx);

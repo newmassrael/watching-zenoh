@@ -52,11 +52,14 @@ use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
 use wz_session_core::group_step::OwnDues;
+#[cfg(feature = "interest-answer")]
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{KeyexprExt, LentDeclaration, WrittenDeclaration};
 use wz_session_core::member_duty::NodeDuties;
 use wz_session_core::metadata::PushMetadata;
-use wz_session_core::multicast_dispatch::{AnswerEnd, LapseWalk, MulticastConfig, TokenSaid};
+#[cfg(feature = "liveliness")]
+use wz_session_core::multicast_dispatch::TokenSaid;
+use wz_session_core::multicast_dispatch::{AnswerEnd, LapseWalk, MulticastConfig};
 use wz_session_core::multicast_join::{JoinLife, JoinSays};
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "queryable")]
@@ -3527,6 +3530,7 @@ impl<
     }
 
     /// The node tagged `sender` as the member it is at the address it was met at last.
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     pub(super) fn member_tagged(
         &self,
         sender: u64,
@@ -3536,6 +3540,7 @@ impl<
     }
 
     /// The tag of the node that stands at row `row`: what the rows of what it declared name it by.
+    #[cfg(any(feature = "query", feature = "liveliness"))]
     pub(super) fn tag_at(&self, row: usize) -> Option<u64> {
         Some(self.table()?.sender_at(row))
     }
@@ -6919,6 +6924,7 @@ impl<
     }
 
     /// The tag of the member that sends from `addr`. Under the session's lock.
+    #[cfg(feature = "interest-answer")]
     pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
         let table = self.member_table()?;
         Some(table.sender_at(table.row_of(addr)?))
@@ -6948,6 +6954,7 @@ impl<
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
+    #[cfg(feature = "interest-answer")]
     pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
     }
@@ -6959,20 +6966,14 @@ impl<
 
     /// What waited for a JOIN that left, taken, but for Interests that wait for others yet
     /// ([`Self::keep_asked`]): 0 where none left. Under the row's send place.
+    #[cfg(feature = "interest-answer")]
     pub(super) fn take_awaited(&self, tx: &GroupTx<K, C>) -> u8 {
         if !self.joined() {
             return 0;
         }
-        #[cfg(feature = "interest-answer")]
         let waits = !tx.answers_due(self.answers_apart_ms());
-        #[cfg(not(feature = "interest-answer"))]
-        let waits = {
-            let _ = tx;
-            false
-        };
         let kept = if waits { AWAITS_ASKS } else { 0 };
         let taken = self.cells().take_awaits(JOIN_LEFT | BEHIND_JOIN & !kept);
-        #[cfg(feature = "interest-answer")]
         if taken & AWAITS_ASKS != 0 {
             tx.answered(0);
         }

@@ -10883,7 +10883,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// The node at the other end of the link of the face at place `at` of `faces`, while its link is
     /// up: not that of a link that has yet to come up, and still that of one
     /// whose session ended, whose tokens stand until its loss is told.
-    #[cfg(any(all(feature = "liveliness", wz_counts_others), feature = "group"))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn peer_at(faces: &FaceTable<Self>, at: usize) -> Option<SessionZid> {
         let face = faces.face(at)?;
         Self::came_up(face)?;
@@ -11193,6 +11193,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
         group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::no_places()
     }
 
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid> {
         if wz_session_core::wire_id::sender_tag(sender) == 0 {
             return Self::peer_at(faces, at);
@@ -11200,6 +11201,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
         Some(group_at(faces, at)?.member_tagged(sender)?.zid)
     }
 
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
     fn tag_at(faces: &FaceTable<Self>, at: usize, node: &SessionZid) -> Option<u64> {
         let Some(group) = group_at(faces, at) else {
             return (Self::peer_at(faces, at)? == *node).then_some(0);

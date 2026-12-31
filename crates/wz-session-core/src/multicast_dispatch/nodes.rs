@@ -1725,6 +1725,14 @@ mod tests {
     /// stands at. A word from an address it was met at another since says so. Turned red by a tag of an
     /// address (`MulticastDispatcher::sender_at`), or a node that goes with the first of them
     /// (`MulticastDispatcher::departs`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn a_node_is_one_member_at_each_of_its_addresses() {
         let mut d = stands::<4>();

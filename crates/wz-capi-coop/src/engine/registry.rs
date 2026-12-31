@@ -116,6 +116,11 @@ use wz_session_core::session_tables::{GetKind, PendingGetHandle};
     all(feature = "liveliness", wz_counts_others),
     feature = "group"
 ))]
+#[cfg(any(
+    all(feature = "liveliness", wz_counts_others),
+    wz_group_senders,
+    wz_two_ways
+))]
 use wz_session_core::session_zid::SessionZid;
 
 use wz_session_core::declare::matching::MatchingSink;
@@ -1058,7 +1063,7 @@ pub(super) trait FaceGroups {
     /// The node whose declarations the rows of the face at place `at` of `faces` hold under the tag
     /// `sender` (`wire_id::entity_sender`): a link's one peer under 0, the group's member of that tag
     /// under another. `None` where none stands.
-    #[cfg(any(all(feature = "liveliness", wz_counts_others), feature = "group"))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid>
     where
         Self: RowParts + Sized,
@@ -1069,7 +1074,7 @@ pub(super) trait FaceGroups {
 
     /// The tag the rows of the face at place `at` of `faces` hold the declarations of `node` under:
     /// what [`Self::node_at`] reads it back by, one for a node of a group at whichever address.
-    #[cfg(any(all(feature = "liveliness", wz_counts_others), feature = "group"))]
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
     fn tag_at(faces: &FaceTable<Self>, at: usize, node: &SessionZid) -> Option<u64>
     where
         Self: RowParts + Sized,
@@ -4718,8 +4723,8 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
     at: usize,
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
 ) -> bool {
-    use wz_session_core::declare::remote::{named_entity, named_key, nameless, NAMELESS};
-    use wz_session_core::wire_id::{sender_entity_id, sender_tag};
+    use wz_session_core::declare::remote::{named_entity, named_key};
+    use wz_session_core::wire_id::sender_entity_id;
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let (sender, declare) = (record.sender(), record.view());
     let Some(((kind, id, taken_back), place)) = named_entity(declare).zip(faces.get(at)) else {
@@ -4732,7 +4737,6 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
         .mapping_spaces_of(record, &app.tables)
         .from_sender(sender);
     let now = sender_entity_id(sender, id);
-    let sender = sender_tag(sender);
     let key = named_key(declare, spaces, composed);
     // The one it said by the number, held where that name stands no more, or by it at another address.
     let said = place.row.peer.remote().said_before(kind, now);
@@ -4749,8 +4753,10 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
         }
         #[cfg(feature = "liveliness")]
         {
+            use wz_session_core::declare::remote::{nameless, NAMELESS};
             use wz_session_core::extbound::answers_current_interest;
-            use wz_session_core::wire_id::entity_sender;
+            use wz_session_core::wire_id::{entity_sender, sender_tag};
+            let sender = sender_tag(sender);
             let tokens = place.row.peer.tokens();
             // One of another address stands under its name there.
             let elsewhere = said

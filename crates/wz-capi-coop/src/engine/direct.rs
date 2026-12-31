@@ -1507,18 +1507,13 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     pub(super) fn note_request(&self, _record: &InPlaceRecord<'_, '_>) {}
 }
 
-/// Whether the build keeps a member's Interest whose answer waits for a JOIN (`answer_awaited`): one
-/// that does not sends the JOIN ahead of the answer, however long ago the last left.
-#[cfg(feature = "group")]
-const KEEPS_ASKS: bool = cfg!(feature = "interest-answer");
-
 /// Say through `tx`, the send part of the group `notes` note, what waited for a JOIN, where one left
 /// since (`group::GroupNotes::take_awaited`): this session's ask of a member met again, and the
 /// answer to each Interest kept for it. Under the group's row's send place and then the session's
 /// lock, as a member's Interest is answered (`DirectSink::answer_member`). `reads`: with the row's
 /// read slot held, which keeps the rest of an answer.
 // Out of line: a member met is never a record's path.
-#[cfg(feature = "group")]
+#[cfg(all(feature = "group", feature = "interest-answer"))]
 #[inline(never)]
 fn answer_awaited<
     L: CoopLinks + 'static,
@@ -1535,52 +1530,46 @@ fn answer_awaited<
     if awaited & super::group::AWAITS_OWN_ASK != 0 {
         session.ask_returned(notes.at(), tx, false);
     }
-    #[cfg(feature = "interest-answer")]
-    {
-        if awaited & super::group::AWAITS_ASKS != 0 {
-            type Say<'s, Abi> = &'s dyn Fn(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>);
-            let mut answer = |say: Say<'_, Abi>| {
-                // What stands is told once, whichever of them it answers: a member hears an answer to
-                // another's as one to its own, and each ends by its own id.
-                let mut told = 0;
-                session
-                    .hand()
-                    .answer_owed_members(notes.face(), &mut |tables, ask| {
-                        let kinds = if ask.key.is_none() { ask.kinds() } else { 0 };
-                        if kinds != 0 && kinds & !told == 0 {
-                            say(tables, &ask.reaching_nothing());
-                        } else {
-                            told |= kinds;
-                            say(tables, ask);
-                        }
-                    });
-            };
-            let ((), left) = tx.together(|| {
-                answer(&|tables, ask| {
-                    let _ = notes.answer_part(tx, tables, ask);
+    if awaited & super::group::AWAITS_ASKS != 0 {
+        type Say<'s, Abi> = &'s dyn Fn(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>);
+        let mut answer = |say: Say<'_, Abi>| {
+            // What stands is told once, whichever of them it answers: a member hears an answer to
+            // another's as one to its own, and each ends by its own id.
+            let mut told = 0;
+            session
+                .hand()
+                .answer_owed_members(notes.face(), &mut |tables, ask| {
+                    let kinds = if ask.key.is_none() { ask.kinds() } else { 0 };
+                    if kinds != 0 && kinds & !told == 0 {
+                        say(tables, &ask.reaching_nothing());
+                    } else {
+                        told |= kinds;
+                        say(tables, ask);
+                    }
                 });
+        };
+        let ((), left) = tx.together(|| {
+            answer(&|tables, ask| {
+                let _ = notes.answer_part(tx, tables, ask);
             });
-            // One the socket takes a part of at a time would be begun again without end, so each is
-            // then answered apart, as far as there is room.
-            let part = left == super::group::Left::Part;
-            if part && reads {
-                answer(&|tables, ask| notes.answer_member(tx, tables, ask));
-            }
-            if left == super::group::Left::None || part && !reads {
-                notes.keep_asked();
-            } else {
-                session.hand().let_go_owed_members(notes.face());
-            }
+        });
+        // One the socket takes a part of at a time would be begun again without end, so each is
+        // then answered apart, as far as there is room.
+        let part = left == super::group::Left::Part;
+        if part && reads {
+            answer(&|tables, ask| notes.answer_member(tx, tables, ask));
         }
-        if awaited & super::group::AWAITS_TELLING != 0 {
-            notes.owe_newcomers();
-            #[cfg(feature = "liveliness")]
-            notes.say_tokens_owed(tx);
+        if left == super::group::Left::None || part && !reads {
+            notes.keep_asked();
+        } else {
+            session.hand().let_go_owed_members(notes.face());
         }
     }
-    // Such a build keeps no rest of an answer.
-    #[cfg(not(feature = "interest-answer"))]
-    let _ = reads;
+    if awaited & super::group::AWAITS_TELLING != 0 {
+        notes.owe_newcomers();
+        #[cfg(feature = "liveliness")]
+        notes.say_tokens_owed(tx);
+    }
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
@@ -3866,6 +3855,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "threads")]
         self.hold();
         let mut joins = false;
+        #[cfg(feature = "interest-answer")]
         let mut awaits = false;
         if let Some(group) = self.group.as_ref().filter(|_| asks) {
             #[cfg(feature = "interest-answer")]
@@ -3876,8 +3866,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 group.notes.note_asked(record.sender(), kinds);
             }
             joins = group.notes.take_owed_join();
-            awaits = !joins && group.notes.awaits_join();
-            joins |= awaits;
+            // A build that keeps no ask sends the JOIN ahead of the answer, however long ago the last left.
+            let waits = !joins && group.notes.awaits_join();
+            joins |= waits;
+            #[cfg(feature = "interest-answer")]
+            {
+                awaits = waits;
+            }
         }
         // One of a member that heard a JOIN waits for those the others make meanwhile.
         #[cfg(feature = "interest-answer")]
@@ -3895,7 +3890,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // without `answer-once` makes the first alone.
         let once = super::replay::ANSWER_ONCE_ALLOWED && self.engine.answers_current_once();
         #[cfg(feature = "interest-answer")]
-        if KEEPS_ASKS && (awaits || current && !once) {
+        if awaits || current && !once {
             let mut turn = self.engine.place_turn();
             let (key, mut session) = turn.split();
             let mut waits = true;
@@ -20860,8 +20855,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             tx.join_if_awaited();
         }
         #[cfg(feature = "interest-answer")]
-        notes.answers_kept(tx, false);
-        answer_awaited(session, notes, tx, reads);
+        {
+            notes.answers_kept(tx, false);
+            answer_awaited(session, notes, tx, reads);
+        }
         if reads {
             let _ = notes.answer_owed(tx, super::tables(&session.app));
         }
