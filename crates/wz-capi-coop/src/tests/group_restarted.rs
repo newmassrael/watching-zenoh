@@ -253,7 +253,7 @@ fn runs(run: Run) -> Told {
         next = 0;
     }
     // The new life goes on: it answers what it is asked, and keeps its lease.
-    let lasts_ms = past_ms.max(lease_ms) + JOIN_MS + 500 - past_ms;
+    let lasts_ms = lease_ms + JOIN_MS + 500;
     for ms in 0..lasts_ms {
         turns.turn_of(steps, 1);
         *now.lock().unwrap() += 1;
@@ -339,7 +339,7 @@ fn judges_one(wrong: &mut Vec<String>, gone_ms: u64, run: Run) {
             && gone.is_some_and(|at| at <= gone_ms)
             && there.is_some() == run.id.is_some()
             && there.is_none_or(|at| at <= run.past_ms + SOON_MS)
-            && (run.id != Some(1) || told[0].1 == Delete)
+            && (run.id != Some(1) || run.new_at != OLD_AT || told[0].1 == Delete)
     };
     if !right {
         wrong.push(format!("by {gone_ms}: {run:?}: {told:?}"));
@@ -354,7 +354,8 @@ const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
 /// a token or none, and whichever of the JOIN, that end and the new token the session reads in one
 /// step, and in which order: the clock its steps read is the test's, so each order is one run. The
 /// old one is told gone by a lease after the JOIN of the new one that is read within its own, or by the
-/// end of its own, and ahead of the new one of its id: the one of a life no
+/// end of its own, and ahead of the new one said by its id at its address, as a node may number what it
+/// says at each address apart: the one of a life no
 /// JOIN tells from the next as the first the node says does
 /// (`docs/group-token-knowledge.md`, rows 3 and 11). Turned red by a token of the address that ended held at the new one
 /// (`MulticastDispatcher::moved_to`), by a number said again that shows nothing

@@ -5458,6 +5458,9 @@ mod asked {
                 config
             });
             members_know_each_other(&turns, &first, &second);
+            // The second asks the first for what it declared as soon as those that stood may be met, and
+            // the first answers: neither falls due while the place is held.
+            turns.for_ms(50);
 
             let (held, released) = (Parker::new(), Parker::new());
             let seen = std::thread::scope(|threads| {

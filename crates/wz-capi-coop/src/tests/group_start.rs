@@ -2542,14 +2542,17 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
             let case = format!("{how:?}, lease {lease_ms}, others {others}, seed {seed:#x}");
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
-            let opens = |member: u8, shifts: bool, holds: bool| {
+            let opens = |member: u8, again: bool, shifts: bool, holds: bool| {
                 let mut config = member_config(member, GROUP);
                 config.groups[0].profile.join_interval_ms = JOIN_MS;
                 config.groups[0].profile.lease_ms = lease_ms;
-                // Each time a session of its own, whose life is none before it.
-                let session = turns
-                    .open_again(&network, member, config)
-                    .expect("the member joins");
+                // One that opens again is a session of its own, whose life is none before it.
+                let session = if again {
+                    turns.open_again(&network, member, config)
+                } else {
+                    turns.open(&network, member, config)
+                }
+                .expect("the member joins");
                 let says = |key: &str| {
                     let token = ListenerAsk::token(());
                     session
@@ -2563,11 +2566,11 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
                 let row = holds.then(|| says(KEY));
                 (session, row)
             };
-            let (first, _) = opens(1, false, false);
+            let (first, _) = opens(1, false, false, false);
             let told = watch_alive(&first, KEY);
             let taken = || core::mem::take(&mut *told.lock().unwrap());
-            let stands = others.then(|| opens(3, false, true));
-            let (session, row) = opens(2, false, true);
+            let stands = others.then(|| opens(3, false, false, true));
+            let (session, row) = opens(2, false, false, true);
             turns.for_ms(3 * JOIN_MS);
             assert_eq!(taken().last(), Some(&true), "CONTROL: {case}");
             // None hears what it says last.
@@ -2584,7 +2587,7 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
                     network.moved.lock().unwrap().push(2);
                 }
                 network.unheard.lock().unwrap().clear();
-                opens(2, shifts, says).0
+                opens(2, true, shifts, says).0
             } else {
                 session.undeclare_entity(row.expect("it said the key"));
                 turns.for_ms(5);
@@ -2975,9 +2978,11 @@ fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
             let most = usize::from(loses.is_some());
             assert!(unasked.lock().unwrap().len() <= most, "{case}");
             let asks = asks_that_stand_of(&network, 2);
-            // One met behind the subscriber's ask is asked for its tokens by the session, too.
+            // One met behind the subscriber's ask is asked for its tokens by the session, too. An ask made
+            // again is of two Interests that ask for what stands: for the tokens, and for the rest.
             let most = match (loses, stands) {
-                (Some(_), _) => 4,
+                (Some(_), true) => 4,
+                (Some(_), false) => 5,
                 (None, true) => 2,
                 (None, false) => 3,
             };
