@@ -88,7 +88,7 @@ pub fn table(closed: bool, delivered: &Rc<Cell<usize>>) -> SubscriberTable<Count
 pub fn samples() -> Vec<Sample> {
     (0..CATALOGUE.key_count())
         .map(|index| {
-            let key = KeyId::new(index as u16);
+            let key = KeyId::new(index as u32);
             Sample::new_put(CATALOGUE.text(key), vec![0u8; 16])
         })
         .collect()

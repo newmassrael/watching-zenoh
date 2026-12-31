@@ -65,6 +65,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::alloc::Layout;
 use core::ffi::{c_char, c_void};
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -78,7 +79,8 @@ use wz_session_core::kept::Shared as Counted;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_subscriber::{
-    CreateRefused, Deadlines, LiveFate, Phase, PublisherSlot, ReplaySubscriber, ReplyFate,
+    held_bytes, CreateRefused, Deadlines, LiveFate, Phase, PublisherSlot, ReplaySubscriber,
+    ReplyFate,
 };
 use wz_session_core::session_zid::ZID_MAX;
 use wz_session_core::try_sentence;
@@ -108,7 +110,7 @@ use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ext_interface::{
     zext_interface_bytes_view, zext_interface_run_in_callback, zext_interface_tell_subscriber_first,
 };
-use crate::ffi::{catch, guard_val, guarded};
+use crate::ffi::{catch, guard_val, guarded, size_into};
 use crate::get::{
     z_closure_reply, z_closure_reply_move, z_get_options_default, z_get_options_t,
     z_loaned_reply_t, z_owned_closure_reply_t, z_reply_is_ok, z_reply_ok,
@@ -118,6 +120,7 @@ use crate::get_end::{
     zext_get, zext_get_end_t, zext_get_options_default, zext_get_options_t, ZEXT_GET_TIMED_OUT,
 };
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
+use crate::lent::Lent;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::pubsub::{
     z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
@@ -151,21 +154,7 @@ pub const ZEXT_REPLAY_ROUND_LIVE: zext_replay_round_phase_t = 4;
 /// What `zext_replay_subscriber_get_phase` answers for a null subscriber or the gravestone.
 pub const ZEXT_REPLAY_NO_SUBSCRIBER: zext_replay_round_phase_t = 255;
 
-/// One row of the program's table of publishers: four 64-bit words the subscriber owns.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct zext_replay_publisher_slot_t {
-    _opaque: [u64; 4],
-}
-
-// The C header sizes the table by this type, and the subscriber writes `PublisherSlot` into it.
-const _: () = assert!(
-    core::mem::size_of::<zext_replay_publisher_slot_t>() == core::mem::size_of::<PublisherSlot>()
-        && core::mem::align_of::<zext_replay_publisher_slot_t>()
-            == core::mem::align_of::<PublisherSlot>()
-);
-
-/// One sample handed to the program. 136 bytes on a 64-bit target. `struct_size` states the bytes
+/// One sample handed to the program: 56 bytes on a 64-bit target. `struct_size` states the bytes
 /// the library filled, so a program built against a later struct reads a field only when it lies
 /// under it.
 #[repr(C)]
@@ -180,8 +169,9 @@ pub struct zext_replay_sample_t {
     pub frame: *const u8,
     /// Its length.
     pub len: usize,
-    /// The judge's verdict; zero but its `struct_size` when `judged` is false.
-    pub verdict: zext_e2e_verdict_t,
+    /// The judge's verdict, valid only for the call and never null; zero but its `struct_size` when
+    /// `judged` is false. Pointed at, so a member it grows by moves none of this struct's.
+    pub verdict: *const zext_e2e_verdict_t,
     /// True for a reply of a replay, false for a live sample.
     pub from_replay: bool,
     /// True when the judge judged it; false when the stream the subscriber was made with is not
@@ -203,13 +193,13 @@ const _: () = {
     assert!(offset_of!(zext_replay_sample_t, frame) == 8);
     assert!(offset_of!(zext_replay_sample_t, len) == 8 + W);
     assert!(offset_of!(zext_replay_sample_t, verdict) == 8 + 2 * W);
-    assert!(offset_of!(zext_replay_sample_t, from_replay) == 80 + 4 * W);
-    assert!(offset_of!(zext_replay_sample_t, judged) == 81 + 4 * W);
-    assert!(offset_of!(zext_replay_sample_t, zid_len) == 82 + 4 * W);
-    assert!(offset_of!(zext_replay_sample_t, reserved) == 83 + 4 * W);
-    assert!(offset_of!(zext_replay_sample_t, zid) == 84 + 4 * W);
-    assert!(offset_of!(zext_replay_sample_t, reserved_tail) == 100 + 4 * W);
-    assert!(size_of::<zext_replay_sample_t>() == 104 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, from_replay) == 8 + 3 * W);
+    assert!(offset_of!(zext_replay_sample_t, judged) == 9 + 3 * W);
+    assert!(offset_of!(zext_replay_sample_t, zid_len) == 10 + 3 * W);
+    assert!(offset_of!(zext_replay_sample_t, reserved) == 11 + 3 * W);
+    assert!(offset_of!(zext_replay_sample_t, zid) == 12 + 3 * W);
+    assert!(offset_of!(zext_replay_sample_t, reserved_tail) == 28 + 3 * W);
+    assert!(size_of::<zext_replay_sample_t>() == 32 + 3 * W);
 };
 
 // The size and alignment the core states for the doors' library, whose view holds a sample as
@@ -225,16 +215,12 @@ const _: () = assert!(
 pub struct zext_replay_subscriber_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
-    /// The program's table of publishers, `slot_count` rows, owned by the subscriber while it
-    /// lives; at least one row.
-    pub slots: *mut zext_replay_publisher_slot_t,
+    /// How many publishers the storage has a row for; at least one.
     pub slot_count: usize,
-    /// Under `hold-back`, the program's store of held live samples, `held_len` bytes cut into
-    /// cells of 4 + `held_cell` bytes, owned by the subscriber while it lives; not read under
-    /// `deliver`, and may be null with 0.
-    pub held: *mut u8,
-    pub held_len: usize,
-    /// The longest live sample a held cell keeps.
+    /// How many live samples the storage keeps before the first round is over, under `hold-back`,
+    /// where 0 is refused. Under `deliver` none is kept, and 0 is what takes no storage.
+    pub held_count: usize,
+    /// The longest live sample kept so.
     pub held_cell: usize,
     /// The depth of the publishers' rings: a reply behind the judge's baseline by less is stale.
     pub depth: usize,
@@ -259,23 +245,21 @@ pub struct zext_replay_subscriber_options_t {
 const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
-    const T: usize = offset_of!(zext_replay_subscriber_options_t, slots);
-    assert!(offset_of!(zext_replay_subscriber_options_t, stream) == T + 7 * W);
-    assert!(offset_of!(zext_replay_subscriber_options_t, progress_ms) == T + 8 * W);
-    assert!(offset_of!(zext_replay_subscriber_options_t, round_ms) == T + 8 * W + 4);
-    assert!(offset_of!(zext_replay_subscriber_options_t, time_base) == T + 8 * W + 8);
-    assert!(offset_of!(zext_replay_subscriber_options_t, segment_profile) == T + 9 * W + 8);
-    assert!(size_of::<zext_replay_subscriber_options_t>() == T + 10 * W + 8);
+    const T: usize = offset_of!(zext_replay_subscriber_options_t, slot_count);
+    assert!(offset_of!(zext_replay_subscriber_options_t, stream) == T + 5 * W);
+    assert!(offset_of!(zext_replay_subscriber_options_t, progress_ms) == T + 6 * W);
+    assert!(offset_of!(zext_replay_subscriber_options_t, round_ms) == T + 6 * W + 4);
+    assert!(offset_of!(zext_replay_subscriber_options_t, time_base) == T + 6 * W + 8);
+    assert!(offset_of!(zext_replay_subscriber_options_t, segment_profile) == T + 7 * W + 8);
+    assert!(size_of::<zext_replay_subscriber_options_t>() == T + 8 * W + 8);
 };
 
 impl Default for zext_replay_subscriber_options_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            slots: core::ptr::null_mut(),
             slot_count: 0,
-            held: core::ptr::null_mut(),
-            held_len: 0,
+            held_count: 0,
             held_cell: 0,
             depth: 1,
             max_in_flight: 0,
@@ -288,7 +272,7 @@ impl Default for zext_replay_subscriber_options_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no table, no
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no row, no
 // time base), which the door refuses or reads as it reads a program's.
 crate::sized_in::sized_in!(unsafe zext_replay_subscriber_options_t);
 
@@ -577,7 +561,7 @@ impl State {
             struct_size: core::mem::size_of::<zext_replay_sample_t>(),
             frame: frame.as_ptr(),
             len: frame.len(),
-            verdict,
+            verdict: &verdict,
             from_replay: from.is_some(),
             judged,
             zid_len: 0,
@@ -1176,7 +1160,7 @@ const SUBSCRIBER_DEFAULTS: Defaults = defaults!(sized zext_replay_subscriber_opt
     preset!(zext_replay_subscriber_options_t, depth: usize = 1),
 ]);
 
-/// Fill in the default subscriber options: no storage, a depth of 1, the querier's bound, stream
+/// Fill in the default subscriber options: no publisher and no sample kept, a depth of 1, the querier's bound, stream
 /// 0, the library's clock, and no deadlines (the program states them).
 ///
 /// # Safety
@@ -1190,7 +1174,52 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
     unsafe { write_defaults(this_.cast(), SUBSCRIBER_DEFAULTS) };
 }
 
-/// A replay subscriber of `keyexpr` on `session`: it subscribes to the key, watches for the
+/// What a subscriber of `options` lays in the program's storage: a row per publisher and, behind them,
+/// the store of the live samples it holds. `None` for a size past what an object may take, `Z_EINVAL`
+/// for no publisher.
+fn table_of(options: &zext_replay_subscriber_options_t) -> Result<Option<Table>, ZResult> {
+    if options.slot_count == 0 {
+        return Err(Z_EINVAL);
+    }
+    let laid = || {
+        let held = held_bytes(options.held_count, options.held_cell)?;
+        let rows = Layout::array::<PublisherSlot>(options.slot_count).ok()?;
+        let (whole, _) = rows.extend(Layout::array::<u8>(held).ok()?).ok()?;
+        Some(Table { held, whole })
+    };
+    Ok(laid())
+}
+
+/// The storage [`table_of`] answers.
+struct Table {
+    /// The bytes of the held samples' store.
+    held: usize,
+    /// The whole of it.
+    whole: Layout,
+}
+
+/// How many bytes of storage a subscriber of `options` takes, wherever they start, written to `out`,
+/// which is 0 on every error: what `slot_count`, `held_count` and `held_cell` say, whatever the
+/// session's `replay-live-before-answer` policy.
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `options` or `out`; `Z_EINVAL` for a `slot_count` of 0 or
+/// a `struct_size` short of the options; `ZEXT_ERR_UNSUPPORTED` for longer options with a member this
+/// build does not have; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a size past what an object may take.
+///
+/// # Safety
+/// `options` is null or valid; `out` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn zext_replay_subscriber_storage_size(
+    options: *const zext_replay_subscriber_options_t,
+    out: *mut usize,
+) -> ZResult {
+    guarded(|| {
+        let table = crate::sized_in::read_in(options).and_then(|options| table_of(&options));
+        size_into(out, table.map(|table| Some(Lent::told(table?.whole))))
+    })
+}
+
+/// A replay subscriber of `keyexpr` on `session` in the `len` bytes at `storage`: it subscribes to the key, watches for the
 /// publishers' queryables on the key followed by `suffix` (the program's data, NUL-terminated,
 /// appended as it is), asks each as it appears, and hands every sample to `callback`, judged by
 /// `receiver`, which it takes. The session's policies are read once, here.
@@ -1198,12 +1227,12 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
 /// The library takes `receiver` and `callback` on every path, and leaves the program's null: on a
 /// refusal both are dropped before this returns, and `this_` holds the gravestone. Returns
 /// `Z_ERR_NULL` for a null `this_`, session, keyexpr, suffix, receiver (or its gravestone),
-/// closure (or one of no call), options or slot table, a null store under `hold-back`, or the
-/// gravestone of a time base; `ZEXT_ERR_UNSUPPORTED` for a time base in a build without the time
+/// closure (or one of no call), storage or options, or the gravestone of a time base; `ZEXT_ERR_UNSUPPORTED` for a time base in a build without the time
 /// base's doors;
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `Z_EINVAL` for a suffix that is not UTF-8, no
-/// slot, a deadline of 0 or past 2147483647, a depth of 0, a hold-back store with no room for one
-/// cell, a cell past 2^32 - 1, or a segment profile that is not UTF-8; `Z_EINVAL` for a
+/// `slot_count`, a deadline of 0 or past 2147483647, a depth of 0, a `len` short of what
+/// `zext_replay_subscriber_storage_size` answers, under `hold-back` a `held_count` or a `held_cell` of
+/// 0 or a cell past 2^32 - 1, or a segment profile that is not UTF-8; `Z_EINVAL` for a
 /// suffixed key that is not a key expression; under `replay-reply-shape = segmented`, `Z_ERR_NULL`
 /// for no segment profile and `_Z_ERR_CONFIG_INVALID_VALUE` for one refused;
 /// `ZEXT_ERR_UNSUPPORTED` for a session whose replay policy has a value this door does not know
@@ -1211,15 +1240,17 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
 /// for the subscriber; otherwise what declaring the subscriber or the watch answers.
 ///
 /// # Safety
-/// `this_` is writable; `session` and `keyexpr` are null or loans of this library, the session
+/// `this_` is writable; `storage` is null or writable for `len` bytes, left to the subscriber until
+/// it is dropped; `session` and `keyexpr` are null or loans of this library, the session
 /// kept open until the subscriber is dropped; `suffix` is null or a NUL-terminated C string;
-/// `receiver` is null or a moved receiver; `options` is null or valid, its storage writable for
-/// the lengths it states and left to the subscriber until it is dropped, its time base null or a
+/// `receiver` is null or a moved receiver; `options` is null or valid, its time base null or a
 /// loan of a live one; `callback` is null or a moved closure, safe to call as the module doc says.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn zext_replay_subscriber_new(
+pub unsafe extern "C" fn zext_replay_subscriber_new_in(
     this_: *mut zext_owned_replay_subscriber_t,
+    storage: *mut c_void,
+    len: usize,
     session: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     suffix: *const c_char,
@@ -1239,6 +1270,9 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             return Z_ERR_NULL;
         };
         let Some(callback) = callback else {
+            return Z_ERR_NULL;
+        };
+        let Some(mut storage) = Lent::new(storage, len) else {
             return Z_ERR_NULL;
         };
         if keyexpr.is_null() || suffix.is_null() || options.is_null() {
@@ -1291,22 +1325,13 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
                 }
             }
         };
-        if options.slots.is_null() {
-            return Z_ERR_NULL;
-        }
-        if options.slot_count == 0 || options.depth == 0 {
+        let table = match table_of(&options) {
+            Ok(table) => table,
+            Err(code) => return code,
+        };
+        if options.depth == 0 {
             return Z_EINVAL;
         }
-        let live = policy.live_before_answer;
-        let held: &'static mut [u8] = match live {
-            wz_session_core::policy::ReplayLiveBeforeAnswer::Deliver => &mut [],
-            wz_session_core::policy::ReplayLiveBeforeAnswer::HoldBack => {
-                if options.held.is_null() {
-                    return Z_ERR_NULL;
-                }
-                core::slice::from_raw_parts_mut(options.held, options.held_len)
-            }
-        };
         // Both are counts of the C interface, `0` for no bound, read as quotas here and nowhere
         // else; the subscriber is bound by the tighter of the two.
         let quota = quota_of_count(options.max_in_flight)
@@ -1315,23 +1340,27 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             Ok(clock) => clock,
             Err(code) => return code,
         };
-        let rows = options.slots.cast::<PublisherSlot>();
-        for row in 0..options.slot_count {
-            rows.add(row).write(PublisherSlot::EMPTY);
-        }
-        let table: &'static mut [PublisherSlot] =
-            core::slice::from_raw_parts_mut(rows, options.slot_count);
+        // A size past what an object may take is more than any storage has.
+        let need = (table.as_ref()).map_or(usize::MAX, |table| Lent::told(table.whole));
+        let parts = || {
+            let table = table.filter(|table| storage.lay(table.whole).is_some())?;
+            let rows = storage.carve(options.slot_count, || PublisherSlot::EMPTY)?;
+            Some((rows, storage.carve(table.held, || 0u8)?))
+        };
+        let Some((rows, held)) = parts() else {
+            return crate::ffi::short_storage(need, len);
+        };
         let deadlines = Deadlines {
             progress: options.progress_ms,
             round: options.round_ms,
         };
         let round = match ReplaySubscriber::new(
-            table,
+            rows,
             held,
             options.held_cell,
             deadlines,
             quota,
-            live,
+            policy.live_before_answer,
             clock.now(),
         ) {
             Ok(round) => round,
@@ -1632,18 +1661,14 @@ mod tests {
             |a, b| {
                 (
                     a.struct_size,
-                    a.slots,
                     a.slot_count,
-                    a.held,
-                    a.held_len,
+                    a.held_count,
                     a.held_cell,
                     a.depth,
                 ) == (
                     b.struct_size,
-                    b.slots,
                     b.slot_count,
-                    b.held,
-                    b.held_len,
+                    b.held_count,
                     b.held_cell,
                     b.depth,
                 ) && (a.max_in_flight, a.stream, a.progress_ms, a.round_ms)
@@ -1669,13 +1694,12 @@ mod tests {
     fn the_sample_has_the_layout_the_header_declares() {
         use core::mem::{offset_of, size_of};
         assert_eq!(size_of::<zext_e2e_verdict_t>(), 88);
-        assert_eq!(size_of::<zext_replay_sample_t>(), 136);
+        assert_eq!(size_of::<zext_replay_sample_t>(), 56);
         assert_eq!(offset_of!(zext_replay_sample_t, struct_size), 0);
         assert_eq!(offset_of!(zext_replay_sample_t, verdict), 24);
-        assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 112);
-        assert_eq!(offset_of!(zext_replay_sample_t, judged), 113);
-        assert_eq!(offset_of!(zext_replay_sample_t, zid), 116);
-        assert_eq!(size_of::<zext_replay_publisher_slot_t>(), 32);
+        assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 32);
+        assert_eq!(offset_of!(zext_replay_sample_t, judged), 33);
+        assert_eq!(offset_of!(zext_replay_sample_t, zid), 36);
     }
 
     /// The counts are refused, untouched, to a struct a byte short of theirs, before the
@@ -1751,6 +1775,41 @@ mod tests {
             assert_eq!(heard(&lost, key), Heard::Lost(5));
             assert_eq!(heard(&missed, key), Heard::Missed(5));
         }
+    }
+
+    /// A subscriber's storage is a row of 32 bytes per publisher, a cell of the sample and its four
+    /// bytes of header for each one held, and the seven bytes the rows' alignment may skip. Turned
+    /// red by a count left out, or a size past the address space taken for one.
+    #[test]
+    fn a_subscribers_storage_is_its_rows_and_the_samples_it_holds() {
+        let told = |slot_count, held_count, held_cell| {
+            let options = zext_replay_subscriber_options_t {
+                slot_count,
+                held_count,
+                held_cell,
+                ..zext_replay_subscriber_options_t::default()
+            };
+            let mut size = 7;
+            // SAFETY: both are locals.
+            let answer = unsafe { zext_replay_subscriber_storage_size(&options, &mut size) };
+            (answer, size)
+        };
+        assert_eq!(told(2, 0, 0), (Z_OK, 64 + 7));
+        assert_eq!(told(2, 0, 16), (Z_OK, 64 + 7));
+        assert_eq!(told(2, 3, 16), (Z_OK, 64 + 3 * 20 + 7));
+        assert_eq!(told(0, 3, 16), (Z_EINVAL, 0));
+        for past in [
+            told(usize::MAX, 0, 0),
+            told(1, usize::MAX, 1),
+            told(1, 1, usize::MAX),
+            told(1, 1, isize::MAX as usize),
+        ] {
+            assert_eq!(past, (Z_ERR_SYSTEM_OUT_OF_MEMORY, 0));
+        }
+        let mut size = 7;
+        // SAFETY: the options are null, and `size` is a local.
+        let none = unsafe { zext_replay_subscriber_storage_size(core::ptr::null(), &mut size) };
+        assert_eq!((none, size), (Z_ERR_NULL, 0));
     }
 
     /// A sample's verdict states its own size, as a struct the program sized would, judged or
@@ -1831,6 +1890,7 @@ mod tests {
             (closure, made)
         };
         let mut stale = 0u8;
+        let mut storage = [0u8; 8];
         // SAFETY: every pointer is null or a local the call may write; no session is named.
         unsafe {
             let mut this = zext_owned_replay_subscriber_t {
@@ -1840,14 +1900,16 @@ mod tests {
             let (mut first, made) = closure(true);
             assert_eq!(made, Z_OK);
             assert_eq!(
-                zext_replay_subscriber_new(
+                zext_replay_subscriber_new_in(
                     &mut this,
+                    storage.as_mut_ptr().cast(),
+                    storage.len(),
                     core::ptr::null(),
                     core::ptr::null(),
                     c"/@sidecar".as_ptr(),
                     core::ptr::null_mut(),
                     zext_closure_replay_sample_move(&mut first),
-                    &options,
+                    &options
                 ),
                 Z_ERR_NULL,
                 "no receiver"
@@ -1857,14 +1919,16 @@ mod tests {
             assert_eq!(DROPS.load(Ordering::SeqCst), 1);
             let (mut second, _) = closure(true);
             assert_eq!(
-                zext_replay_subscriber_new(
+                zext_replay_subscriber_new_in(
                     core::ptr::null_mut(),
+                    storage.as_mut_ptr().cast(),
+                    storage.len(),
                     core::ptr::null(),
                     core::ptr::null(),
                     core::ptr::null(),
                     core::ptr::null_mut(),
                     zext_closure_replay_sample_move(&mut second),
-                    core::ptr::null(),
+                    core::ptr::null()
                 ),
                 Z_ERR_NULL,
                 "nothing to write"
@@ -1872,28 +1936,32 @@ mod tests {
             assert_eq!(DROPS.load(Ordering::SeqCst), 2);
             let (mut empty, _) = closure(false);
             assert_eq!(
-                zext_replay_subscriber_new(
+                zext_replay_subscriber_new_in(
                     &mut this,
+                    storage.as_mut_ptr().cast(),
+                    storage.len(),
                     core::ptr::null(),
                     core::ptr::null(),
                     c"/@sidecar".as_ptr(),
                     core::ptr::null_mut(),
                     zext_closure_replay_sample_move(&mut empty),
-                    &options,
+                    &options
                 ),
                 Z_ERR_NULL,
                 "a closure of no call"
             );
             assert!(!zext_internal_closure_replay_sample_check(&empty));
             assert_eq!(
-                zext_replay_subscriber_new(
+                zext_replay_subscriber_new_in(
                     &mut this,
+                    storage.as_mut_ptr().cast(),
+                    storage.len(),
                     core::ptr::null(),
                     core::ptr::null(),
                     c"/@sidecar".as_ptr(),
                     core::ptr::null_mut(),
                     core::ptr::null_mut(),
-                    &options,
+                    &options
                 ),
                 Z_ERR_NULL,
                 "no closure"

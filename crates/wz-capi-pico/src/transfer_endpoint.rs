@@ -64,6 +64,8 @@ mod codes {
         Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
     };
 
+    /// Storage of the program's short of what the endpoint takes.
+    pub(super) use crate::ffi::short_storage;
     pub(super) use crate::result::ZResult;
 
     pub(super) const OK: ZResult = Z_OK;

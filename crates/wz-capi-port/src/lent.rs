@@ -122,6 +122,19 @@ impl<'m> Lent<'m> {
         unsafe { Self::new(base, len) }?.lay(layout)
     }
 
+    /// The memory from its first address on `align`, a power of two, as many bytes as start there
+    /// wherever the memory does: `align - 1` fewer than it has, so what a door lays in it never hangs
+    /// on the address it was lent at. `None` for memory of fewer bytes than that.
+    #[inline]
+    pub fn aligned(self, align: usize) -> Option<Self> {
+        let len = self.len.checked_sub(align.saturating_sub(1))?;
+        Some(Self {
+            base: Self::on(align, self.base.as_ptr().cast())?,
+            len,
+            memory: PhantomData,
+        })
+    }
+
     /// The memory as a span, for what keeps its own reach over it: a store that finds its parts by
     /// their place, or an object a handle's pointer is.
     #[inline]
@@ -307,6 +320,29 @@ mod tests {
                     assert!(lent(&mut memory, from, told - 1).lay(layout).is_none());
                 }
             }
+        }
+    }
+
+    /// Memory taken from its first address on an alignment is as long from every address, lies in
+    /// the memory lent, and is none where the alignment alone may skip it all. Turned red by a length
+    /// that hangs on the address, or a place off the alignment.
+    #[test]
+    fn aligned_memory_is_as_long_wherever_it_starts() {
+        for from in 0..16 {
+            let mut memory = Memory([0; 64]);
+            let start = lent(&mut memory, from, 40).span().cast::<u8>().as_ptr() as usize;
+            let aligned = lent(&mut memory, from, 40).aligned(16).expect("40 bytes");
+            let at = aligned.span().cast::<u8>().as_ptr() as usize;
+            assert_eq!((at % 16, aligned.span().len()), (0, 25), "from {from}");
+            assert!(start <= at && at + 25 <= start + 40, "from {from}");
+            let none = lent(&mut memory, from, 15).aligned(16).expect("the skip");
+            assert_eq!(none.span().len(), 0, "from {from}");
+            assert!(
+                lent(&mut memory, from, 14).aligned(16).is_none(),
+                "from {from}"
+            );
+            let whole = lent(&mut memory, from, 9).aligned(1).expect("whole");
+            assert_eq!(whole.span().len(), 9, "from {from}");
         }
     }
 

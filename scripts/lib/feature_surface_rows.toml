@@ -607,8 +607,8 @@
 # `zext_get_options_default` and, beside `liveliness-get`, `zext_liveliness_get`) with the
 # `ZEXT_GET_*` ends; `locality-check` the two doors
 # `zext_locality_allows_local` and `_remote` of `pub mod locality`; `tls-mbedtls`
-# `pub mod tls_memory` (`zext_tls_memory_place`, `zext_tls_memory_release`), the memory
-# of the TLS library's arena; `token-state` `pub mod token_state`
+# `pub mod tls_memory` (`zext_tls_memory_storage_size`, `zext_tls_memory_place`,
+# `zext_tls_memory_release`), the memory of the TLS library's arena; `token-state` `pub mod token_state`
 # (`zext_liveliness_token_get_state`); and `testing-doors` `pub mod transmit_hold`
 # (`zext_session_hold_transmit`), a test door of `zext_testing.h` which no release has,
 # where `transmit-hold` is the engine's hold behind it and gates no item of this crate.
@@ -711,7 +711,7 @@
 "off_axis wz-capi-pico e2e-sender-demux" = ""
 
 # `e2e-supervision` gates `pub mod stream_supervision`, whose public items are wz's own
-# doors `zext_stream_supervisor_new`, `_add`, `_received`, `_set_condition`,
+# doors `zext_stream_supervisor_storage_size`, `_new_in`, `_add`, `_received`, `_set_condition`,
 # `_set_sender_present`, `_set_callback`, `_poll`, `_get_stream_errors`,
 # `_get_node_errors`, `_get_phase`, `_get_notify`, `_start_task`, `_stop_task`, `_loan`,
 # `_loan_mut`, `_move`, `_drop` and the two
@@ -794,7 +794,7 @@
 "off_axis wz-capi-pico message-catalog" = ""
 
 # `message-payload` gates `pub mod message_payload`, whose public items are wz's own doors
-# `zext_payload_schema_from_descriptor_set`, `_loan`, `_move`, `_drop`, `zext_message_payload_new`,
+# `zext_payload_schema_from_descriptor_set`, `_loan`, `_move`, `_drop`, `zext_message_payload_new_in`,
 # `_options_default`, `_storage_size`, `_get_key_expr`, the six `_set_*` and six `_get_*`
 # doors, `_get_count`, `_clear`, `_reset`, `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
 # doors of the two handles, and the types they take, declared in `zext.h`; off by
@@ -822,7 +822,7 @@
 "off_axis wz-capi-pico placed-channels" = ""
 
 # `proto-text` gates the doors `zext_payload_schema_new` (inside `message-payload`'s
-# module) and `zext_instance_keyer_new` (inside `instance-key`'s), which read a schema
+# module) and `zext_instance_keyer_new_in` (inside `instance-key`'s), which read a schema
 # from `.proto` text, and, beside either of those two, `pub mod proto_file`, whose one
 # public item is the `zext_proto_file_t` struct both take, declared in `zext.h`; off
 # by default, as upstream has no such doors and a schema is otherwise read from the

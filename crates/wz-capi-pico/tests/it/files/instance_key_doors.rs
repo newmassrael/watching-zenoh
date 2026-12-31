@@ -15,19 +15,21 @@
 
 #![cfg(feature = "instance-key")]
 
-use std::ffi::CString;
+use std::ffi::{c_void, CString};
 
+use crate::short_storage::lies_in_what_it_was_told;
 use wz_capi_pico::instance_key::*;
 #[cfg(feature = "proto-text")]
 use wz_capi_pico::proto_file::zext_proto_file_t;
 use wz_capi_pico::result::{
-    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
-    Z_RES_CHANNEL_NODATA,
+    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK, Z_RES_CHANNEL_NODATA,
 };
 use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
     z_string_loan, z_string_move,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// The schema of these tests, as the program writes it in `door.proto`.
 #[cfg(feature = "proto-text")]
@@ -106,22 +108,46 @@ unsafe fn take(out: &mut z_owned_string_t) -> String {
     text
 }
 
-/// A keyer over the descriptor set `set` and `description`, with `options`.
+/// The options of a keyer that keeps last values of up to `room` bytes.
+fn keeping(room: usize) -> zext_instance_keyer_options_t {
+    // SAFETY: a struct of this frame, all zero but its size.
+    unsafe {
+        let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
+        zext_instance_keyer_options_default(&mut options);
+        options.value_capacity = room;
+        options
+    }
+}
+
+/// What a keyer of `DESCRIPTION`'s six instances keeps last values of four bytes in.
+unsafe extern "C" fn six_of_four(out: *mut usize) -> ZResult {
+    // SAFETY: the storage's own count.
+    unsafe { zext_instance_keyer_storage_size(6, &keeping(4), out) }
+}
+
+/// A keyer over the descriptor set `set` and `description`, with last values of up to the room beside
+/// the storage they are kept in, or none.
 unsafe fn keyer(
     set: &[u8],
     description: &str,
-    options: Option<&zext_instance_keyer_options_t>,
+    last: Option<((*mut c_void, usize), usize)>,
 ) -> Result<zext_owned_instance_keyer_t, (ZResult, String)> {
     let description = CString::new(description).unwrap();
     let mut this: zext_owned_instance_keyer_t = std::mem::zeroed();
     let mut refusal: z_owned_string_t = std::mem::zeroed();
-    let options = options.map_or(std::ptr::null(), |o| o as *const _);
+    let options = last.map(|(_, room)| keeping(room));
+    let (at, len) = last.map_or((std::ptr::null_mut(), 0), |(lent, _)| lent);
     let rc = zext_instance_keyer_from_descriptor_set(
         &mut this,
+        at,
+        len,
         set.as_ptr(),
         set.len(),
         description.as_ptr(),
-        options,
+        options
+            .as_ref()
+            .map_or(std::ptr::null(), std::ptr::from_ref),
         &mut refusal,
     );
     made_keyer(this, rc, &mut refusal)
@@ -142,8 +168,10 @@ unsafe fn keyer_text(
     let description = CString::new(description).unwrap();
     let mut this: zext_owned_instance_keyer_t = std::mem::zeroed();
     let mut refusal: z_owned_string_t = std::mem::zeroed();
-    let rc = zext_instance_keyer_new(
+    let rc = zext_instance_keyer_new_in(
         &mut this,
+        std::ptr::null_mut(),
+        0,
         files.as_ptr(),
         files.len(),
         description.as_ptr(),
@@ -218,14 +246,9 @@ unsafe fn drop_keyer(mut k: zext_owned_instance_keyer_t) {
 fn every_combination_is_its_place_in_the_product_and_its_last_value_is_the_programs() {
     let _program = crate::programs::admit();
     unsafe {
-        let mut storage = vec![0u8; 6 * 16];
-        let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
-        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
-        zext_instance_keyer_options_default(&mut options);
-        options.storage = storage.as_mut_ptr();
-        options.storage_len = storage.len();
-        options.value_capacity = 16;
-        let k = keyer(SCHEMA_SET, DESCRIPTION, Some(&options)).expect("made");
+        let mut storage = [0u8; 6 * 16];
+        let lent = (storage.as_mut_ptr().cast(), storage.len());
+        let k = keyer(SCHEMA_SET, DESCRIPTION, Some((lent, 16))).expect("made");
         let mut instances = 0usize;
         assert_eq!(
             zext_instance_keyer_get_instances(zext_instance_keyer_loan(&k), &mut instances),
@@ -367,30 +390,24 @@ fn a_keyer_is_refused_by_a_code_and_a_reason() {
             "{reason}"
         );
 
-        let mut storage = vec![0u8; 6 * 4 - 1];
-        let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
-        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
-        zext_instance_keyer_options_default(&mut options);
-        options.storage = storage.as_mut_ptr();
-        options.storage_len = storage.len();
-        options.value_capacity = 4;
-        let (rc, reason) = keyer(SCHEMA_SET, DESCRIPTION, Some(&options)).unwrap_err();
-        assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(reason.starts_with("storage"), "{reason}");
-
-        options.storage = std::ptr::null_mut();
-        assert_eq!(
-            keyer(SCHEMA_SET, DESCRIPTION, Some(&options))
-                .unwrap_err()
-                .0,
-            Z_ERR_NULL
-        );
+        let storage = ProgramStorage::of(six_of_four);
+        let null = (std::ptr::null_mut(), storage.bytes());
+        let (rc, reason) = keyer(SCHEMA_SET, DESCRIPTION, Some((null, 4))).unwrap_err();
+        assert_eq!((rc, reason.as_str()), (Z_ERR_NULL, ""));
+        // A room whose product no storage has.
+        for past in [usize::MAX, isize::MAX as usize] {
+            let lent = (storage.at(), storage.bytes());
+            let (rc, reason) = keyer(SCHEMA_SET, DESCRIPTION, Some((lent, past))).unwrap_err();
+            assert_eq!((rc, reason.as_str()), (Z_EINVAL, ""));
+        }
 
         let mut this: zext_owned_instance_keyer_t = std::mem::zeroed();
         let description = CString::new(DESCRIPTION).unwrap();
         assert_eq!(
             zext_instance_keyer_from_descriptor_set(
                 &mut this,
+                std::ptr::null_mut(),
+                0,
                 std::ptr::null(),
                 1,
                 description.as_ptr(),
@@ -403,6 +420,8 @@ fn a_keyer_is_refused_by_a_code_and_a_reason() {
         assert_eq!(
             zext_instance_keyer_from_descriptor_set(
                 &mut this,
+                std::ptr::null_mut(),
+                0,
                 SCHEMA_SET.as_ptr(),
                 SCHEMA_SET.len(),
                 std::ptr::null(),
@@ -416,6 +435,8 @@ fn a_keyer_is_refused_by_a_code_and_a_reason() {
         assert_eq!(
             zext_instance_keyer_from_descriptor_set(
                 &mut this,
+                std::ptr::null_mut(),
+                0,
                 SCHEMA_SET.as_ptr(),
                 SCHEMA_SET.len(),
                 bad.as_ptr().cast(),
@@ -445,14 +466,9 @@ fn a_keyer_is_refused_by_a_code_and_a_reason() {
 fn the_last_value_of_an_instance_is_set_by_the_program() {
     let _program = crate::programs::admit();
     unsafe {
-        let mut storage = vec![0u8; 6 * 4];
-        let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
-        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
-        zext_instance_keyer_options_default(&mut options);
-        options.storage = storage.as_mut_ptr();
-        options.storage_len = storage.len();
-        options.value_capacity = 4;
-        let mut k = keyer(SCHEMA_SET, DESCRIPTION, Some(&options)).expect("made");
+        let mut storage = [0u8; 6 * 4];
+        let lent = (storage.as_mut_ptr().cast(), storage.len());
+        let mut k = keyer(SCHEMA_SET, DESCRIPTION, Some((lent, 4))).expect("made");
         let loan = zext_instance_keyer_loan_mut(&mut k);
         assert_eq!(
             zext_instance_keyer_set_last(loan, 0, b"dflt".as_ptr(), 4),
@@ -791,8 +807,10 @@ fn a_keyer_made_from_the_schemas_text_is_the_compiled_ones() {
         let mut this: zext_owned_instance_keyer_t = std::mem::zeroed();
         let description = CString::new(DESCRIPTION).unwrap();
         assert_eq!(
-            zext_instance_keyer_new(
+            zext_instance_keyer_new_in(
                 &mut this,
+                std::ptr::null_mut(),
+                0,
                 std::ptr::null(),
                 1,
                 description.as_ptr(),
@@ -809,8 +827,10 @@ fn a_keyer_made_from_the_schemas_text_is_the_compiled_ones() {
             text: bad.as_ptr().cast(),
         }];
         assert_eq!(
-            zext_instance_keyer_new(
+            zext_instance_keyer_new_in(
                 &mut this,
+                std::ptr::null_mut(),
+                0,
                 files.as_ptr(),
                 1,
                 description.as_ptr(),
@@ -829,13 +849,6 @@ fn a_keyer_made_from_the_schemas_text_is_the_compiled_ones() {
 fn a_keyers_refusals_are_said_in_these_words() {
     let _program = crate::programs::admit();
     unsafe {
-        let mut storage = vec![0u8; 6 * 4 - 1];
-        let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
-        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
-        zext_instance_keyer_options_default(&mut options);
-        options.storage = storage.as_mut_ptr();
-        options.storage_len = storage.len();
-        options.value_capacity = 4;
         let said = vec![
             keyer(&[0xFF, 0xFE], DESCRIPTION, None).unwrap_err().1,
             keyer(&SCHEMA_SET[..SCHEMA_SET.len() - 1], DESCRIPTION, None)
@@ -855,9 +868,6 @@ fn a_keyers_refusals_are_said_in_these_words() {
             )
             .unwrap_err()
             .1,
-            keyer(SCHEMA_SET, DESCRIPTION, Some(&options))
-                .unwrap_err()
-                .1,
         ];
         assert_eq!(said, DOOR_WORDS);
     }
@@ -869,5 +879,61 @@ const DOOR_WORDS: &[&str] = &[
     "schema: the bytes are not a FileDescriptorSet: byte 1: a length of 112 byte(s) runs past the end of the message (111 left)",
     "description: /message: no declared schema file defines the message `syn.door.Nothing` (the name is the full name, package included)",
     "description: /fields/0/path: `body` is a bytes: a key field is an integer, an enumeration or a string",
-    "storage: the storage is 23 bytes and the last values need 24",
 ];
+
+/// The last values lie wherever the program's storage starts, and the storage is the program's again
+/// from the keyer's drop. Turned red by a keyer that reads its storage after its drop or writes past
+/// it, or one that takes a byte fewer than it said.
+#[test]
+fn a_keyers_last_values_start_anywhere_and_are_free_after_its_drop() {
+    let _program = crate::programs::admit();
+    let lay = |at, len| {
+        // SAFETY: the keyer is dropped before this answers.
+        unsafe {
+            let mut k = match keyer(SCHEMA_SET, DESCRIPTION, Some(((at, len), 4))) {
+                Ok(k) => k,
+                Err((rc, reason)) => {
+                    assert_eq!(reason, "", "the code says it");
+                    return rc;
+                }
+            };
+            for instance in 0..6 {
+                let loan = zext_instance_keyer_loan_mut(&mut k);
+                let set = zext_instance_keyer_set_last(loan, instance, b"last".as_ptr(), 4);
+                assert_eq!(set, Z_OK);
+                assert_eq!(last(&k, instance, 4), (Z_OK, b"last".to_vec()));
+            }
+            drop_keyer(k);
+        }
+        Z_OK
+    };
+    // SAFETY: nothing lies in the storage once `lay` answered.
+    unsafe { lies_in_what_it_was_told(six_of_four, lay) };
+}
+
+/// A keyer's storage is each instance's room and nothing for one that keeps no last values. Turned
+/// red by a size of a count left out, or one past the address space taken for a size.
+#[test]
+fn a_keyers_storage_is_the_room_of_each_instance() {
+    let _program = crate::programs::admit();
+    let told = |instances, options: *const zext_instance_keyer_options_t| {
+        let mut size = 7;
+        // SAFETY: the options are null or a local, and so is `size`.
+        let answer = unsafe { zext_instance_keyer_storage_size(instances, options, &mut size) };
+        (answer, size)
+    };
+    assert_eq!(told(6, &keeping(4)), (Z_OK, 24));
+    assert_eq!(told(6, &keeping(0)), (Z_OK, 0));
+    assert_eq!(told(6, std::ptr::null()), (Z_OK, 0));
+    assert_eq!(told(0, &keeping(4)), (Z_EINVAL, 0));
+    for (instances, room) in [(usize::MAX, 2), (2, isize::MAX as usize)] {
+        assert_eq!(
+            told(instances, &keeping(room)),
+            (Z_ERR_SYSTEM_OUT_OF_MEMORY, 0)
+        );
+    }
+    // SAFETY: no out is named.
+    let none =
+        unsafe { zext_instance_keyer_storage_size(6, std::ptr::null(), std::ptr::null_mut()) };
+    assert_eq!(none, Z_ERR_NULL);
+}

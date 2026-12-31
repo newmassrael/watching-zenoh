@@ -32,7 +32,7 @@ use crate::abi::z_loaned_config_t;
 use crate::config::stating;
 use crate::ffi::{guard_val, guarded, size_into};
 use crate::lent::Lent;
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
 /// The program's fill: `len` random bytes written at `buf`, Z_OK once every one is written. Any
 /// other answer is a source that gave none, which the draw that asked refuses as the operating
@@ -223,7 +223,12 @@ unsafe fn hold_of(this_: *const zext_loaned_entropy_t) -> Option<ManuallyDrop<En
 #[no_mangle]
 pub unsafe extern "C" fn zext_entropy_storage_size(out: *mut usize) -> ZResult {
     // SAFETY: the caller's.
-    guarded(|| unsafe { size_into(out, Some(Lent::told(StorageHold::<ProgramEntropy>::LAYOUT))) })
+    guarded(|| unsafe {
+        size_into(
+            out,
+            Ok(Some(Lent::told(StorageHold::<ProgramEntropy>::LAYOUT))),
+        )
+    })
 }
 
 /// An entropy source over the program's calls in `entropy`, which are copied no further than its
@@ -264,7 +269,7 @@ pub unsafe extern "C" fn zext_entropy_new_in(
         // Judged before the source is made, whose drop is the program's.
         let layout = StorageHold::<ProgramEntropy>::LAYOUT;
         let Some(at) = Lent::lay_in(storage, len, layout) else {
-            return Z_EINVAL;
+            return crate::ffi::short_storage(Lent::told(layout), len);
         };
         // The program's drop runs when the last hold goes: the program's, a config's or a
         // session's.
@@ -372,8 +377,9 @@ pub unsafe extern "C" fn zext_internal_entropy_check(this_: *const zext_owned_en
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::short_storage::lies_in_what_it_was_told;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+    use wz_host_test_support::program_storage::ProgramStorage;
 
     use crate::abi::z_owned_config_t;
     use crate::config::{
@@ -489,7 +495,7 @@ mod tests {
             }
         };
         // SAFETY: `lay` dropped the one hold of the source it made.
-        unsafe { lies_in_what_it_was_told(zext_entropy_storage_size, Z_EINVAL, lay) };
+        unsafe { lies_in_what_it_was_told(zext_entropy_storage_size, lay) };
         assert_ne!(taken, 0, "CONTROL: a source was made");
         // SAFETY: a null count is refused.
         assert_eq!(

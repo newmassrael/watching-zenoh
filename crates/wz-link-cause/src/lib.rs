@@ -108,13 +108,16 @@ pub enum LinkCauseKind {
     Config = 73,
     /// A call's: a file the program named could not be read, or is empty where it may not be.
     File = 74,
+    /// A call's: the storage the program lent for an object has fewer bytes than the object takes; the
+    /// number is how many fewer, `i32::MAX` for more than it holds.
+    ShortStorage = 75,
     /// Another failure; its number says which.
     Other = 255,
 }
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -147,6 +150,7 @@ impl LinkCauseKind {
         Self::NoEntropy,
         Self::Config,
         Self::File,
+        Self::ShortStorage,
         Self::Other,
     ];
 
@@ -190,6 +194,7 @@ impl LinkCauseKind {
             72 => Self::NoEntropy,
             73 => Self::Config,
             74 => Self::File,
+            75 => Self::ShortStorage,
             255 => Self::Other,
             _ => return None,
         })
@@ -251,6 +256,7 @@ impl LinkCauseKind {
             Self::NoEntropy => "no random bytes",
             Self::Config => "stated what is not taken",
             Self::File => "a file is not read",
+            Self::ShortStorage => "short of the storage it takes",
             Self::Other => "other",
         }
     }

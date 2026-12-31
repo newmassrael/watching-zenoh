@@ -169,8 +169,9 @@ z_result_t zext_config_set_link_sets(z_loaned_config_t *config,
 
 typedef struct zext_key_set_entity_t {
   zext_entity_kind_t kind;
-  uint8_t link_set;   /* the number of the entity's set, from 1; 0 for none */
-  uint16_t key;
+  uint8_t reserved;   /* zero */
+  uint16_t link_set;  /* the number of the entity's set, from 1; 0 for none */
+  uint32_t key;
 } zext_key_set_entity_t;
 ```
 
@@ -294,8 +295,9 @@ pointing to the arrays `KeyCatalogue::try_new` checks (the key text, the key end
 offsets and members, the entity rows), in the program's memory as 2b's rows are. The door judges
 the whole table at the call: the kind byte of each entity row against `EntityKind::of_index`, then
 the table, and keeps the catalogue it built over the borrowed arrays in the config. The rows are
-read in place: `EntityRow` is `#[repr(C)]` over a one-byte `EntityKind` and a `u16` key, laid
-out as `zext_key_set_entity_t`, and `EntityId` and `KeyId` are `u16`s.
+read in place: `EntityRow` is `#[repr(C)]` over a one-byte `EntityKind`, a `u16` set and a `u32` key,
+laid out as `zext_key_set_entity_t`, and `EntityId` and `KeyId` are `u32`s. The gate and a
+subscriber's row keep one in RAM as a `Kept`, in the four bytes an `Option` of a `u16` took.
 
 The `key-set` policy is honoured as the open resolved it, not as the build's default: the
 cooperative engine holds the catalogue (`Prepared::hold_key_set`, before its open) and the open

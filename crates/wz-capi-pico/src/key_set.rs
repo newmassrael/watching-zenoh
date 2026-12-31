@@ -28,19 +28,21 @@ use crate::entity_kind::zext_entity_kind_t;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL};
 use crate::sized_in::read_in;
 
-/// One entity of a key set: its kind (`ZEXT_ENTITY_*`), the set of links it is declared on and the
+/// One entity of a key set, 8 bytes: its kind (`ZEXT_ENTITY_*`), the set of links it is declared on and the
 /// key it is declared on, the key's place in the sorted key table.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_key_set_entity_t {
     /// One of the `ZEXT_ENTITY_*` kinds.
     pub kind: zext_entity_kind_t,
+    /// Zero.
+    pub reserved: u8,
     /// The number of the entity's set of links in the config's table of sets
     /// (`zext_config_set_link_sets`), from 1; 0 for none, every link. A build without
     /// `entity-link-table` refuses a row that names one.
-    pub link_set: u8,
+    pub link_set: u16,
     /// The key's place in the sorted key table.
-    pub key: u16,
+    pub key: u32,
 }
 
 // The entity rows are read in place as the catalogue's own: the same bytes at the same places.
@@ -50,8 +52,8 @@ const _: () = {
     assert!(offset_of!(zext_key_set_entity_t, kind) == offset_of!(EntityRow, kind));
     assert!(offset_of!(zext_key_set_entity_t, link_set) == offset_of!(EntityRow, link_set));
     assert!(offset_of!(zext_key_set_entity_t, key) == offset_of!(EntityRow, key));
-    assert!(size_of::<EntityId>() == size_of::<u16>());
-    assert!(align_of::<EntityId>() == align_of::<u16>());
+    assert!(size_of::<EntityId>() == size_of::<u32>());
+    assert!(align_of::<EntityId>() == align_of::<u32>());
 };
 
 /// A closed key set as a program lays it out: every key's bytes joined in sorted key order and
@@ -68,15 +70,15 @@ pub struct zext_key_set_t {
     /// How many bytes `text` holds.
     pub text_len: usize,
     /// Where each key ends in `text`.
-    pub ends: *const u16,
+    pub ends: *const u32,
     /// How many keys the set has.
     pub key_count: usize,
     /// The selection offsets.
-    pub offsets: *const u16,
+    pub offsets: *const u32,
     /// How many offsets there are.
     pub offset_count: usize,
     /// The selected entities, each its row in `entities`.
-    pub members: *const u16,
+    pub members: *const u32,
     /// How many members there are.
     pub member_count: usize,
     /// The entity rows.
@@ -112,7 +114,8 @@ unsafe fn borrowed<T>(at: *const T, count: usize) -> Result<&'static [T], ZResul
 /// The table `set` lays out, judged whole: `Z_ERR_NULL` for an array of some elements that is
 /// null, `Z_EINVAL` for text that is not UTF-8, a kind no `ZEXT_ENTITY_*` names, or arrays
 /// that break a property of a table (`KeyCatalogue::try_new`); `ZEXT_ERR_UNSUPPORTED` for a row
-/// that names a set of links in a build without a table of sets (`entity-link-table`). Whether
+/// whose reserved byte is set, and for one that names a set of links in a build without a table of
+/// sets (`entity-link-table`). Whether
 /// the table numbers the set is the open's to judge, as the table may be handed after the set.
 ///
 /// # Safety
@@ -125,7 +128,11 @@ pub(crate) unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static
     let members = unsafe { borrowed(set.members.cast::<EntityId>(), set.member_count) }?;
     let rows = unsafe { borrowed(set.entities, set.entity_count) }?;
     let text = core::str::from_utf8(text).map_err(|_| Z_EINVAL)?;
-    if cfg!(not(feature = "entity-link-table")) && rows.iter().any(|row| row.link_set != 0) {
+    let unnamed = cfg!(not(feature = "entity-link-table"));
+    if rows
+        .iter()
+        .any(|row| row.reserved != 0 || (unnamed && row.link_set != 0))
+    {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     if rows
@@ -134,7 +141,7 @@ pub(crate) unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static
     {
         return Err(Z_EINVAL);
     }
-    // SAFETY: a row of the program's is laid out as the catalogue's (asserted above), any byte is a
+    // SAFETY: a row of the program's is laid out as the catalogue's (asserted above), any value is a
     // set's number, and every kind byte names a kind, so each row is a valid `EntityRow`; the
     // borrow is the rows'.
     let entities: &'static [EntityRow] =
@@ -152,8 +159,8 @@ pub(crate) unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config or a NULL array of some elements; `Z_EINVAL` for a
 /// `struct_size` short of the base; `Z_EINVAL` for a table that is not one;
-/// `ZEXT_ERR_UNSUPPORTED` for a row that names a set of links in a build without
-/// `entity-link-table`. A refused call
+/// `ZEXT_ERR_UNSUPPORTED` for a row whose `reserved` is not zero, and for one that names a set of
+/// links in a build without `entity-link-table`. A refused call
 /// leaves the config as it was. `z_open` refuses with `Z_ERR_CONFIG_INVALID_VALUE` a config with a
 /// set whose session resolves `key-set` open.
 ///
@@ -190,11 +197,12 @@ mod tests {
     // entity on the first, a key of the set all the same. A key's cells are publisher, subscriber,
     // queryable, querier, token; the publisher selects key 1 alone.
     static TEXT: &[u8] = b"lab/ks/outlab/ks/pub";
-    static ENDS: [u16; 2] = [10, 20];
-    static OFFSETS: [u16; 11] = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1];
-    static MEMBERS: [u16; 1] = [0];
+    static ENDS: [u32; 2] = [10, 20];
+    static OFFSETS: [u32; 11] = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1];
+    static MEMBERS: [u32; 1] = [0];
     static ENTITIES: [zext_key_set_entity_t; 1] = [zext_key_set_entity_t {
         kind: crate::entity_kind::ZEXT_ENTITY_PUBLISHER,
+        reserved: 0,
         link_set: 0,
         key: 1,
     }];
@@ -255,8 +263,8 @@ mod tests {
     }
 
     /// Each fault is refused by its code and the config keeps the table it held: a NULL config, a
-    /// NULL array of some elements, text that is not UTF-8, a kind past the last, keys out of
-    /// order, a struct short of the base, and in a build without a table of sets a row that names
+    /// NULL array of some elements, text that is not UTF-8, a kind past the last, a reserved byte that
+    /// is set, keys out of order, a struct short of the base, and in a build without a table of sets a row that names
     /// a set; with that table such a row is taken and keeps its number. Turned red by a door that
     /// keeps a refused table, takes a kind unjudged, judges a set's number in the build that has
     /// the table or takes one in the build that has not, or answers a fault by another code.
@@ -265,18 +273,26 @@ mod tests {
         static BAD_TEXT: [u8; 20] = *b"lab/ks/outlab/ks/p\xFFb";
         static BAD_KIND: [zext_key_set_entity_t; 1] = [zext_key_set_entity_t {
             kind: 5,
+            reserved: 0,
             link_set: 0,
             key: 1,
         }];
         static NAMES_SET: [zext_key_set_entity_t; 1] = [zext_key_set_entity_t {
             kind: crate::entity_kind::ZEXT_ENTITY_PUBLISHER,
+            reserved: 0,
             link_set: 1,
+            key: 1,
+        }];
+        static RESERVED_SET: [zext_key_set_entity_t; 1] = [zext_key_set_entity_t {
+            kind: crate::entity_kind::ZEXT_ENTITY_PUBLISHER,
+            reserved: 1,
+            link_set: 0,
             key: 1,
         }];
         static UNSORTED: &[u8] = b"lab/ks/publab/ks/out";
         let mut state = ConfigState::default();
         assert_eq!(handed(&mut state, &two_keys()), Z_OK);
-        let faults: [(zext_key_set_t, ZResult, &str); 5] = [
+        let faults: [(zext_key_set_t, ZResult, &str); 6] = [
             (
                 zext_key_set_t {
                     ends: core::ptr::null(),
@@ -300,6 +316,14 @@ mod tests {
                 },
                 Z_EINVAL,
                 "a kind past the last",
+            ),
+            (
+                zext_key_set_t {
+                    entities: RESERVED_SET.as_ptr(),
+                    ..two_keys()
+                },
+                ZEXT_ERR_UNSUPPORTED,
+                "a reserved byte that is set",
             ),
             (
                 zext_key_set_t {

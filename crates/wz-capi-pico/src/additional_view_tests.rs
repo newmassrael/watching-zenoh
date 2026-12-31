@@ -596,6 +596,7 @@ fn every_function_and_value_of_the_time_base_is_the_core_s() {
     same_fn!(ext_interface::zext_interface_time_base_now_ms32(_, _));
     #[cfg(feature = "transfer-endpoint")]
     same_fn!(ext_interface::zext_interface_time_base_now_ms64(_, _));
+    same_fn!(time_base::zext_time_base_storage_size(_));
     same_fn!(time_base::zext_time_base_new_in(_, _, _, _));
     same_fn!(time_base::zext_time_base_loan(_));
     same_fn!(time_base::zext_time_base_move(_));

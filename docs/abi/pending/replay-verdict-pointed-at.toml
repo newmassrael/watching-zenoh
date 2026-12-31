@@ -1,0 +1,11 @@
+summary = '''
+`verdict` of `zext_replay_sample_t` is a `const zext_e2e_verdict_t *` in place of the struct; the owner
+approved this change on 2026-12-31. It is valid for the call alone, as the frame is, and never NULL: where
+`judged` is false it is the verdict of zeros the sample held before, its `struct_size` set. The sample is 56
+bytes on a 64-bit target and 44 on a 32-bit one, where it was 136 and 120, and the members after `verdict`
+lie nearer its start. A program reads `sample->verdict->status` for `sample->verdict.status`; one that does
+not does not compile.
+'''
+change = "break"
+reason = '''a verdict that took a member would have moved every member after it in the sample, which a struct handed to a callback grows at its end alone.'''
+approved_by = "the owner, 2026-12-31"

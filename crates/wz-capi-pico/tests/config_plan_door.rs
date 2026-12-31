@@ -40,10 +40,10 @@ use wz_capi_pico::config_plan::{
 use wz_capi_pico::object_pool::{
     zext_object_pool_counts_t, zext_object_pool_release, zext_object_pool_reserve,
 };
-use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::session_region::{
-    zext_config_set_session_region, zext_session_region_get_state, zext_session_region_state_t,
-    ZEXT_SESSION_REGION_ALIGN,
+    zext_config_get_session_region_size, zext_config_set_session_region,
+    zext_session_region_get_state, zext_session_region_state_t, ZEXT_SESSION_REGION_ALIGN,
 };
 use wz_capi_pico::{
     z_config_default, z_config_drop, z_config_loan, z_config_loan_mut, z_config_move,
@@ -196,6 +196,12 @@ fn a_plan_states_what_its_open_takes_and_takes_nothing() {
             "the pools size no session"
         );
         assert_eq!(plan.region_align, ZEXT_SESSION_REGION_ALIGN);
+        let mut region_bytes = 0;
+        assert_eq!(
+            zext_config_get_session_region_size(z_config_loan(&cfg), &mut region_bytes),
+            Z_OK
+        );
+        assert_eq!(region_bytes, plan.region_bytes, "one size, by either door");
         z_config_drop(z_config_move(&mut cfg));
         #[cfg(all(
             feature = "config-document",
@@ -213,7 +219,7 @@ fn a_plan_states_what_its_open_takes_and_takes_nothing() {
         let base = region(plan.region_bytes);
         let mut cfg = listening(&streams, &endpoint, base, plan.region_bytes - 1);
         let code = world.open(&mut cfg).err();
-        assert_eq!(code, Some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
+        assert_eq!(code, Some(Z_EINVAL));
         let mut cfg = listening(&streams, &endpoint, base, plan.region_bytes);
         assert_eq!(planned(&cfg), plan, "a region named and free");
         assert_eq!(held(base), 0, "a plan claims no region");
@@ -236,7 +242,7 @@ fn a_plan_states_what_its_open_takes_and_takes_nothing() {
         let mut cfg = listening(&streams, &endpoint, base, plan.region_bytes);
         assert_eq!(planned(&cfg), plan, "a region a session holds");
         let code = world.open(&mut cfg).err();
-        assert_eq!(code, Some(Z_ERR_SYSTEM_OUT_OF_MEMORY));
+        assert_eq!(code, Some(Z_EINVAL));
         world.close(session);
     }
 }

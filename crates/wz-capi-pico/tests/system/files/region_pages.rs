@@ -2142,20 +2142,29 @@ fn each_function_that_starts_a_task_answers_one_code_for_no_thread() {
         session
     };
     #[cfg(feature = "e2e-supervision")]
-    let mut slots: [wz_capi_pico::stream_supervision::zext_stream_slot_t; 1] =
-        unsafe { std::mem::zeroed() };
-    #[cfg(feature = "e2e-supervision")]
-    let mut values = [0u8; 8];
+    let mut table = vec![
+        0u8;
+        unsafe {
+            let mut len = 0;
+            assert_eq!(
+                wz_capi_pico::stream_supervision::zext_stream_supervisor_storage_size(
+                    1, 8, &mut len
+                ),
+                Z_OK
+            );
+            len
+        }
+    ];
     #[cfg(feature = "e2e-supervision")]
     let mut supervisor = unsafe {
         let mut made = std::mem::zeroed();
         assert_eq!(
-            wz_capi_pico::stream_supervision::zext_stream_supervisor_new(
+            wz_capi_pico::stream_supervision::zext_stream_supervisor_new_in(
                 &mut made,
-                slots.as_mut_ptr(),
-                slots.len(),
-                values.as_mut_ptr(),
-                values.len(),
+                table.as_mut_ptr().cast(),
+                table.len(),
+                1,
+                8,
                 0,
                 std::ptr::null(),
             ),

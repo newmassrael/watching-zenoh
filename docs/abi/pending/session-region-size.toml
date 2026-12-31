@@ -1,0 +1,7 @@
+summary = '''
+`zext_config_get_session_region_size` answers the bytes of a region that holds the session `z_open` opens from a
+config, wherever the region starts, with nothing opened and the config left as it was; a program learned them only
+from an open a region was too short for, or from a plan. For `zext_config_get_session_region_size` the owner
+approved this function on 2026-12-31.
+'''
+change = "addition"

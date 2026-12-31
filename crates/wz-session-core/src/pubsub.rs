@@ -118,7 +118,7 @@ use crate::entity_ids::{EntityIdSource, OwnEntityIds};
 use crate::held_list::HeldList;
 #[cfg(feature = "storage-profile")]
 use crate::id_map::{IdRead, PeerAliasRow, PeerAliases, PeerIds};
-use crate::key_gate::{Admitted, ClassId, EntityId, EntityKind, KeyGate, KeyId, PeerOp, Refused};
+use crate::key_gate::{Admitted, ClassId, EntityKind, KeptEntity, KeyGate, KeyId, PeerOp, Refused};
 #[cfg(feature = "key-set-closed")]
 use crate::keyexpr_match::keyexpr_intersects_text;
 use crate::keyexpr_match::{keyexpr_intersects_asked, AskedKey, KeyFacts, MAX_KEYEXPR_CHUNKS};
@@ -276,7 +276,7 @@ struct Subscriber<C, P: Storage = Profile> {
     /// text compared. `None` for an open table, and for a row made before the table was given
     /// its key set that the set does not declare; such a row is matched by its pattern as
     /// before (`fire_by_selection`).
-    entity: Option<EntityId>,
+    entity: KeptEntity,
     /// R311gb-2b — the delivery sink (DIP seam). `C = BoxedSink` on AP
     /// (heap closure), a consumer-supplied closed `enum` on MCU.
     sink: C,
@@ -1790,7 +1790,8 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
     pub fn set_key_gate(&mut self, gate: KeyGate<'static>) {
         self.key_gate = gate;
         for subscriber in self.subscribers.iter_mut() {
-            subscriber.entity = gate.entity_of(&subscriber.pattern, EntityKind::Subscriber);
+            subscriber.entity =
+                KeptEntity::of(gate.entity_of(&subscriber.pattern, EntityKind::Subscriber));
         }
     }
 
@@ -1930,7 +1931,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
             pattern_facts,
             allowed_origin,
             links,
-            entity,
+            entity: KeptEntity::of(entity),
             sink,
         });
         if stored.is_err() {
@@ -3012,7 +3013,7 @@ fn fire_by_selection<C, P: Storage>(
         if !subscriber.allowed_origin.allows_remote() || !subscriber.links.hears(face) {
             continue;
         }
-        let reached = match subscriber.entity {
+        let reached = match subscriber.entity.get() {
             Some(entity) => selection.contains(entity),
             None => keyexpr_intersects_text(&subscriber.pattern, text),
         };

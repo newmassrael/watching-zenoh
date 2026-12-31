@@ -450,19 +450,21 @@ mod additional {
     #[test]
     fn a_full_heap_is_answered_by_the_supervisors_door() {
         use crate::stream_supervision::*;
+        use wz_host_test_support::program_storage::ProgramStorage;
         // SAFETY: the storage outlives each supervisor made over it, which is dropped here.
         unsafe {
-            let mut slots: [zext_stream_slot_t; 1] = core::mem::zeroed();
-            let mut values = [0u8; 8];
+            let mut len = 0;
+            assert_eq!(zext_stream_supervisor_storage_size(1, 8, &mut len), Z_OK);
+            let storage = ProgramStorage::holding(len, 1);
             let made = each_refused(|given| {
                 let mut this: zext_owned_stream_supervisor_t = core::mem::zeroed();
                 let answer = refused_at(given, || {
-                    zext_stream_supervisor_new(
+                    zext_stream_supervisor_new_in(
                         &mut this,
-                        slots.as_mut_ptr(),
-                        slots.len(),
-                        values.as_mut_ptr(),
-                        values.len(),
+                        storage.at(),
+                        storage.bytes(),
+                        1,
+                        8,
                         0,
                         core::ptr::null(),
                     )
@@ -861,6 +863,7 @@ mod additional {
     #[test]
     fn a_full_heap_does_not_refuse_the_doors_of_a_payload() {
         use crate::{message_catalog::*, message_payload::*};
+        use wz_host_test_support::program_storage::ProgramStorage;
         let set = compiled::set();
         let null = core::ptr::null_mut();
         // SAFETY: every pointer is null, a C string or a local of this frame that outlives what is
@@ -871,17 +874,19 @@ mod additional {
             let read =
                 zext_payload_schema_from_descriptor_set(&mut schema, set.as_ptr(), set.len(), null);
             assert_eq!(read, Z_OK);
-            let mut storage = [0u64; 64];
+            let mut len = 0;
+            assert_eq!(zext_message_payload_storage_size(4, 32, &mut len), Z_OK);
+            let storage = ProgramStorage::holding(len, 1);
             let options = zext_message_payload_options_t {
-                storage: storage.as_mut_ptr().cast::<u8>(),
-                storage_len: core::mem::size_of_val(&storage),
                 fields: 4,
                 bytes: 32,
                 ..zext_message_payload_options_t::default()
             };
             let make = |this: &mut zext_owned_message_payload_t, message: &CStr| {
-                zext_message_payload_new(
+                zext_message_payload_new_in(
                     this,
+                    storage.at(),
+                    storage.bytes(),
                     zext_message_catalog_loan(&catalog),
                     0,
                     zext_payload_schema_loan(&schema),
@@ -962,23 +967,20 @@ mod additional {
         let set = compiled::set();
         let null = core::ptr::null_mut();
         let mut kept = [0u8; 64];
+        let (at, len) = (kept.as_mut_ptr().cast(), kept.len());
         let options = zext_instance_keyer_options_t {
-            storage: kept.as_mut_ptr(),
-            storage_len: kept.len(),
             value_capacity: 16,
             ..zext_instance_keyer_options_t::default()
         };
-        let short = zext_instance_keyer_options_t {
-            value_capacity: 17,
-            ..options
-        };
         type Options = zext_instance_keyer_options_t;
         let make = |this: &mut Keyer, key: &CStr, options: &Options, reason| {
-            // SAFETY: the set is readable for its length, the description a C string, the options'
-            // storage longer-lived than the keyer, and the slot null or writable.
+            // SAFETY: the set is readable for its length, the description a C string, the storage
+            // longer-lived than the keyer, and the slot null or writable.
             unsafe {
                 zext_instance_keyer_from_descriptor_set(
                     this,
+                    at,
+                    len,
                     set.as_ptr(),
                     set.len(),
                     key.as_ptr(),
@@ -1008,8 +1010,10 @@ mod additional {
                 let files = proto_files_of(&texts);
                 // SAFETY: as above; the files and their texts outlive the call.
                 unsafe {
-                    zext_instance_keyer_new(
+                    zext_instance_keyer_new_in(
                         this,
+                        at,
+                        len,
                         files.as_ptr(),
                         files.len(),
                         KEY.as_ptr(),
@@ -1034,10 +1038,6 @@ mod additional {
                 make(&mut unsafe { core::mem::zeroed() }, key, &options, reason)
             });
         }
-        each_refused_of_a_refusal(&"a storage too short", |reason| {
-            // SAFETY: as above.
-            make(&mut unsafe { core::mem::zeroed() }, KEY, &short, reason)
-        });
 
         // SAFETY: the keyer is this frame's, made over what outlives it and dropped here.
         unsafe {

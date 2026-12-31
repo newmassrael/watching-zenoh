@@ -62,6 +62,13 @@ mod codes {
     pub(super) const NO_MEMORY: ZResult = WZ_CAPI_C_E_FULL;
     /// A payload that is no message of its channel.
     pub(super) const WIRE: ZResult = Z_EDESERIALIZE;
+
+    /// Storage of the program's of `len` bytes, short of the `need` the endpoint takes: this ABI
+    /// tells a refusal by its code alone.
+    pub(super) fn short_storage(need: usize, len: usize) -> ZResult {
+        let _ = (need, len);
+        INVALID
+    }
 }
 
 /// What binds an endpoint to a session: the binding's.

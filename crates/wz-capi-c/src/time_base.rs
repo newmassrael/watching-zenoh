@@ -298,7 +298,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+    use wz_host_test_support::program_storage::{lies_in_what_it_was_told_or, ProgramStorage};
 
     use crate::abi::z_owned_config_t;
     use crate::config::{z_config_default, z_config_drop, z_config_loan_mut};
@@ -460,7 +460,7 @@ mod tests {
             }
         };
         // SAFETY: every time base made is dropped before the call returns.
-        unsafe { lies_in_what_it_was_told(wz_capi_c_time_base_storage_size, Z_EINVAL, lay) };
+        unsafe { lies_in_what_it_was_told_or(wz_capi_c_time_base_storage_size, Z_EINVAL, lay) };
         assert_eq!((made, refused), (16, 16));
         assert_eq!(program.drops.load(Ordering::SeqCst), made);
         // SAFETY: a null count is the case under test.

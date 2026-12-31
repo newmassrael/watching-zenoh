@@ -14,7 +14,7 @@
 //!
 //! * `KeyGate` has no field, so a table or a registry that holds one holds no byte.
 //! * `KeyId`, `EntityId`, `ClassId` and `Refusal` have no value (an enum with no
-//!   variant). A field of type `Option<EntityId>` on every subscriber row, or `Option<ClassId>`
+//!   variant). A field of type `KeptEntity` on every subscriber row, or `Option<ClassId>`
 //!   on every peer, can only be `None` and has no size; a match arm that reads a number is one
 //!   the compiler can see is never taken, and the code behind it is not generated.
 //! * Nothing here can be given a closed table, because there is none: the build that has a
@@ -30,6 +30,22 @@ pub enum KeyId {}
 /// An entity the image declares. Has no value here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityId {}
+
+/// The entity a row of the host's keeps: none, there being no entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptEntity(Option<EntityId>);
+
+impl KeptEntity {
+    /// None, which `entity` is.
+    pub const fn of(entity: Option<EntityId>) -> Self {
+        Self(entity)
+    }
+
+    /// None.
+    pub const fn get(self) -> Option<EntityId> {
+        self.0
+    }
+}
 
 /// A peer the image declares. Has no value here: no peer is a class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +213,7 @@ mod tests {
     #[test]
     fn an_open_gate_has_no_size_and_its_numbers_have_no_value() {
         assert_eq!(core::mem::size_of::<KeyGate<'static>>(), 0);
-        assert_eq!(core::mem::size_of::<Option<EntityId>>(), 0);
+        assert_eq!(core::mem::size_of::<KeptEntity>(), 0);
         assert_eq!(core::mem::size_of::<Option<ClassId>>(), 0);
         assert_eq!(core::mem::size_of::<Option<KeyId>>(), 0);
     }

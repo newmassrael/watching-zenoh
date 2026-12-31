@@ -8,6 +8,8 @@ use alloc::sync::Arc;
 use core::sync::atomic::AtomicUsize;
 use std::sync::Mutex;
 
+use wz_host_test_support::program_storage::ProgramStorage;
+
 use super::*;
 use crate::closures::zext_closure_replay_sample;
 use crate::e2e_receiver::{
@@ -79,6 +81,22 @@ unsafe extern "C" fn keep_sample(
             .expect("no test failed in it")
             .push(frame.to_vec());
     });
+}
+
+/// What a sample said of its judgment, with the verdict it pointed at; `None` of one that pointed
+/// at none.
+type Judged = Mutex<Option<(bool, zext_e2e_verdict_t)>>;
+
+unsafe extern "C" fn keep_verdict(
+    sample: *const crate::closures::zext_replay_sample_t,
+    context: *mut c_void,
+) {
+    let judged = &*context.cast_const().cast::<Judged>();
+    let sample = &*sample.cast::<zext_replay_sample_t>();
+    *judged.lock().expect("no test failed in it") = sample
+        .verdict
+        .as_ref()
+        .map(|verdict| (sample.judged, *verdict));
 }
 
 /// The listening session of `world`, its config stating `policy` as `value`.
@@ -251,8 +269,7 @@ struct Watched {
     world: Arc<World>,
     node: Node,
     subscriber: zext_owned_replay_subscriber_t,
-    _slots: Vec<zext_replay_publisher_slot_t>,
-    _held: Vec<u8>,
+    _storage: ProgramStorage,
 }
 
 impl Watched {
@@ -300,13 +317,9 @@ impl Watched {
         // the subscriber (`Self::end`).
         unsafe {
             let mut receiver = judge();
-            let mut slots: Vec<zext_replay_publisher_slot_t> = vec![core::mem::zeroed(); rows];
-            let mut held = vec![0_u8; 68];
             let options = zext_replay_subscriber_options_t {
-                slots: slots.as_mut_ptr(),
                 slot_count: rows,
-                held: held.as_mut_ptr(),
-                held_len: held.len(),
+                held_count: 1,
                 held_cell: 64,
                 progress_ms: 3_000,
                 round_ms: 9_000,
@@ -314,18 +327,26 @@ impl Watched {
                 time_base: time(&world),
                 ..zext_replay_subscriber_options_t::default()
             };
+            let mut len = 0;
+            assert_eq!(
+                zext_replay_subscriber_storage_size(&options, &mut len),
+                Z_OK
+            );
+            let storage = ProgramStorage::holding(len, 1);
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
             let mut subscriber = zext_owned_replay_subscriber_t::null_value();
             assert_eq!(
-                zext_replay_subscriber_new(
+                zext_replay_subscriber_new_in(
                     &mut subscriber,
+                    storage.at(),
+                    storage.bytes(),
                     z_session_loan(&*node),
                     z_view_keyexpr_loan(&key),
                     c"/ask".as_ptr(),
                     zext_e2e_receiver_move(&mut receiver),
                     zext_closure_replay_sample_move(&mut callback),
-                    &options,
+                    &options
                 ),
                 Z_OK
             );
@@ -333,8 +354,7 @@ impl Watched {
                 world,
                 node,
                 subscriber,
-                _slots: slots,
-                _held: held,
+                _storage: storage,
             }
         }
     }
@@ -464,6 +484,30 @@ impl Watched {
         }
         self.world.end(nodes);
     }
+}
+
+/// A sample of a stream the receiver judges none of points at a verdict of zeros that states its size,
+/// so a program reads one whatever `judged` says. Turned red by a sample that points at none.
+#[test]
+fn a_sample_no_judge_judged_points_at_a_verdict_of_zeros() {
+    let judged = Judged::default();
+    let world = World::new();
+    let node = world.listening();
+    let context = core::ptr::from_ref(&judged).cast_mut().cast();
+    // SAFETY: the function reads a `Judged`, which outlives the subscriber.
+    let callback = unsafe { hands_to(keep_verdict, context) };
+    let watched = Watched::over(world, node, 1, |_| core::ptr::null(), callback);
+    {
+        let mut state = locked(&watched.shared().state);
+        // The receiver was made with one stream, the first.
+        state.stream = 1;
+        state.hand_on(b"a frame", None, None);
+    }
+    watched.end([]);
+    assert_eq!(
+        *judged.lock().expect("no test failed in it"),
+        Some((false, zext_e2e_verdict_t::default()))
+    );
 }
 
 /// A publisher whose declaration the watch lost is asked once the watch tells of the loss, one asked
@@ -659,13 +703,9 @@ fn a_full_heap_is_answered_by_the_making_of_a_subscriber() {
     // SAFETY: zeroed blocks are the null ones, which the doors write; the storage goes after each
     // subscriber made over it, dropped here.
     unsafe {
-        let mut slots: Vec<zext_replay_publisher_slot_t> = vec![core::mem::zeroed(); 1];
-        let mut held = vec![0_u8; 68];
         let options = zext_replay_subscriber_options_t {
-            slots: slots.as_mut_ptr(),
-            slot_count: slots.len(),
-            held: held.as_mut_ptr(),
-            held_len: held.len(),
+            slot_count: 1,
+            held_count: 1,
             held_cell: 64,
             progress_ms: 3_000,
             round_ms: 9_000,
@@ -673,6 +713,12 @@ fn a_full_heap_is_answered_by_the_making_of_a_subscriber() {
             time_base: World::time_base(&world),
             ..zext_replay_subscriber_options_t::default()
         };
+        let mut len = 0;
+        assert_eq!(
+            zext_replay_subscriber_storage_size(&options, &mut len),
+            Z_OK
+        );
+        let storage = ProgramStorage::holding(len, 1);
         let mut key: z_view_keyexpr_t = core::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
         let made = crate::test_heap::each_refused(|given| {
@@ -680,8 +726,10 @@ fn a_full_heap_is_answered_by_the_making_of_a_subscriber() {
             let mut callback = hands_to(no_sample, core::ptr::null_mut());
             let mut subscriber = zext_owned_replay_subscriber_t::null_value();
             let answer = crate::test_heap::refused_at(given, || {
-                zext_replay_subscriber_new(
+                zext_replay_subscriber_new_in(
                     &mut subscriber,
+                    storage.at(),
+                    storage.bytes(),
                     z_session_loan(&*node),
                     z_view_keyexpr_loan(&key),
                     c"/ask".as_ptr(),

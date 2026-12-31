@@ -73,7 +73,8 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
                     closed it in order, or gave up waiting for that close to
                     end */
-/* 8 to 20 and 64 to 74, since revision @abi-revision(call-cause). Told in
+/* 8 to 20 and 64 to 74, since revision @abi-revision(call-cause); 75 since a
+ * later one, stated there. Told in
  * builds with call-cause: without it a link's end is told as _CLOSED_BY_PEER
  * or _OTHER, as before. */
 #define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
@@ -142,7 +143,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     is gone and had this node's address, and passed over the
                     dial. The dial ended that session: the same peer answers
                     another one anew */
-/* 64 to 74: causes of a call; no link ends for one of them. An endpoint comes to
+/* 64 to 75: causes of a call; no link ends for one of them. An endpoint comes to
  * no link for _NO_ENTROPY, and one added to a session that stood for
  * _ENTITY_LIMIT, the session holding as many links as it may, or _WRONG_STATE,
  * the session closed. */
@@ -184,6 +185,10 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     could not be read, or is an empty one; the log says of which
                     key. native: the system's own number for it; 0 where the
                     file was read */
+#define ZEXT_CAUSE_SHORT_STORAGE ((zext_cause_kind_t)75) /* the storage the
+                    program gave to hold an object or a session is short of what
+                    it takes. native: how many bytes it lacks, 2^31 - 1 for more.
+                    Since revision @abi-revision(cause-short-storage) */
 #define ZEXT_LINK_CAUSE_OTHER ((zext_link_cause_kind_t)255) /* another
                                                       failure: see native */
 
@@ -460,11 +465,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_transport_storage_size(size_t *out);
  * bytes at storage (WHO OWNS WHAT). this_ holds the null state on every error,
  * and storage is then untouched. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage
  * or transport, or a NULL open, send or close; Z_EINVAL for a struct_size
- * short of the end of close, a datagram_facts bit no ZEXT_DATAGRAM_FACT_*
- * names, or a len under what zext_transport_storage_size answers;
- * ZEXT_ERR_UNSUPPORTED for a reserved that is not 0, or for a struct_size past
- * this library's table whose bytes past it are not all zero. Since revision
- * @abi-revision(storage-told-its-length).
+ * short of the end of close, or a len under what zext_transport_storage_size
+ * answers; ZEXT_ERR_UNSUPPORTED for a datagram_facts bit no
+ * ZEXT_DATAGRAM_FACT_* names (since revision
+ * @abi-revision(unnamed-values-answers)), for a reserved that is not 0, or
+ * for a struct_size past this library's table whose bytes past it are not all
+ * zero. Since revision @abi-revision(storage-told-its-length).
  *
  * THE SIZE OF A TABLE. A table of the program's calls (this one and
  * zext_time_base_t) is read no further than its struct_size; a call past it
@@ -641,22 +647,23 @@ zext_internal_transport_check(const zext_owned_transport_t *this_);
  * memory's release, before drop.
  *
  * Requires: app-transport-lend. Since revision
- * @abi-revision(app-transport-lend). Experimental. */
+ * @abi-revision(app-transport-lend). */
 
 /* A place of the session's that the program's stack receives into.
  * struct_size is set by the program and says what lend and commit may read
  * and write. link is the link the bytes are for, written as the one the place
- * was lent on; a program leaves it so, and may write it before a commit: in
- * this version a commit that names any other link is refused. It stays when a
- * commit hands back no place, for the lend that follows drained. A program
- * copies a place as it likes and commits one copy of it. */
+ * was lent on; a program leaves it so: a commit that names any other link is
+ * refused. It stays when a commit hands back no place, for the lend that
+ * follows drained. _transport and _loan are opaque: the library writes them,
+ * and a program neither reads nor changes what they hold. A program copies a
+ * place whole, as it likes, and commits one copy of it. */
 typedef struct zext_receive_place_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   uint8_t *data;      /* where the stack receives; NULL: no place is lent */
   size_t len;         /* the most bytes it may write there */
-  void *_transport;   /* the library's */
+  void *_transport;   /* opaque */
   zext_link_t link;   /* the link the bytes are for */
-  uint64_t _loan;     /* the library's */
+  uint64_t _loan;     /* opaque */
 } zext_receive_place_t;
 
 /* Lend the place the next bytes of link are received into; place names no
@@ -669,7 +676,7 @@ typedef struct zext_receive_place_t {
  * zext_transport_received on the link is refused with Z_EINVAL: its bytes
  * would pass those the stack is receiving.
  * Requires: app-transport-lend. Since revision
- * @abi-revision(app-transport-lend). Experimental. */
+ * @abi-revision(app-transport-lend). */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT_LEND) && ZEXT_FEATURE_APP_TRANSPORT_LEND == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_receive_lend(const zext_loaned_transport_t *transport,
@@ -685,7 +692,7 @@ zext_transport_receive_lend(const zext_loaned_transport_t *transport,
  * closed, and ZEXT_ERR_LINK_UNKNOWN once its close returned. Each of the last
  * four takes nothing, ends the loan and hands back no place.
  * Requires: app-transport-lend. Since revision
- * @abi-revision(app-transport-lend). Experimental. */
+ * @abi-revision(app-transport-lend). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_receive_commit(zext_receive_place_t *place, size_t len);
 #endif /* ZEXT_FEATURE_APP_TRANSPORT_LEND */

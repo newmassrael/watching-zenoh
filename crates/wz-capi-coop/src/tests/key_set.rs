@@ -24,12 +24,12 @@ use crate::{OpenKeyIds, OpenUntil, Prepared, Session};
 // Two keys, "lab/ks/out" and "lab/ks/pub", sorted by bytes ('o' before 'p'): a publisher on the
 // second, and no entity on the first, a key of the set all the same.
 const TEXT: &str = "lab/ks/outlab/ks/pub";
-const ENDS: [u16; 2] = [10, 20];
+const ENDS: [u32; 2] = [10, 20];
 const ENTITIES: [EntityRow; 1] =
     [EntityRow::new(EntityKind::Publisher, KeyId::new(1)).on_link_set(3)];
 // A key's cells are publisher, subscriber, queryable, querier, token; the publisher selects
 // key 1 alone.
-const OFFSETS: [u16; 11] = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1];
+const OFFSETS: [u32; 11] = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1];
 const MEMBERS: [EntityId; 1] = [EntityId::new(0)];
 const CATALOGUE: KeyCatalogue<'static> =
     match KeyCatalogue::try_new(TEXT, &ENDS, &OFFSETS, &MEMBERS, &ENTITIES) {

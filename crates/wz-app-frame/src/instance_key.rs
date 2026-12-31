@@ -495,6 +495,12 @@ impl fmt::Display for RecordError {
     }
 }
 
+/// The bytes the last values of `instances` instances take, `capacity` for each; `None` when no
+/// address counts them.
+pub fn last_values_bytes(instances: usize, capacity: usize) -> Option<usize> {
+    instances.checked_mul(capacity)
+}
+
 /// The last value of each instance, in storage the caller gives: `capacity`
 /// bytes for each, the first instance's first.
 #[derive(Debug)]
@@ -515,7 +521,7 @@ impl<S: AsRef<[u8]> + AsMut<[u8]>> LastValues<S> {
     /// lengths.
     pub fn new(storage: S, instances: usize, capacity: usize) -> Result<Self, StorageRefusal> {
         let given = storage.as_ref().len();
-        let needed = instances.checked_mul(capacity);
+        let needed = last_values_bytes(instances, capacity);
         if !matches!(needed, Some(n) if n <= given) {
             return Err(StorageRefusal::TooSmall { needed, given });
         }

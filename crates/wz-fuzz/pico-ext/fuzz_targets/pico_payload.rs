@@ -48,6 +48,7 @@ use wz_capi_pico::result::{
 use wz_capi_pico::z_owned_string_t;
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// The catalog the payloads are made for: the reader's synthetic one, whose two messages are put
 /// on keys of their own.
@@ -125,11 +126,9 @@ fuzz_target!(|data: &[u8]| {
     // SAFETY: `size` is a local out.
     let rc = unsafe { zext_message_payload_storage_size(FIELDS, BYTES, &mut size) };
     assert_eq!(rc, Z_OK, "message_payload_storage_size: answered {rc}");
-    let mut storage = vec![0u8; size];
+    let storage = ProgramStorage::holding(size, 1);
     let options = zext_message_payload_options_t {
         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
-        storage: storage.as_mut_ptr(),
-        storage_len: storage.len(),
         fields: FIELDS,
         bytes: BYTES,
     };
@@ -138,8 +137,10 @@ fuzz_target!(|data: &[u8]| {
     // SAFETY: every handle is owned or the gravestone; `message` is NUL-terminated; the storage
     // is writable for its length until the payload is dropped below.
     let rc = unsafe {
-        zext_message_payload_new(
+        zext_message_payload_new_in(
             &mut payload,
+            storage.at(),
+            storage.bytes(),
             catalog_loan,
             index,
             zext_payload_schema_loan(&schema),

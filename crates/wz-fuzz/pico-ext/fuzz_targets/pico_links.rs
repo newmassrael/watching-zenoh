@@ -1520,7 +1520,7 @@ fn lend(
         overflow,
         reserved: [0; 7],
     };
-    let refused = cut || misaligned || overflow > ZEXT_HISTORY_REFUSE_NEW || len < least;
+    let refused = cut || overflow > ZEXT_HISTORY_REFUSE_NEW || len < least;
     (lent, storage, samples, refused, cut)
 }
 

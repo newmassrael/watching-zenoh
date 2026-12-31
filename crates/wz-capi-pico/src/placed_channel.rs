@@ -550,7 +550,8 @@ unsafe fn storage_size(options: *const zext_channel_options_t, out: *mut usize) 
 /// The body of every `zext_channel_*_new_in` door: the channel's reservation taken from the arena,
 /// `capacity` slots of `element_bytes` (`crate::bytes::Reservation`), the channel laid out over
 /// the storage, the callback written as a closure of the kind that puts into it, and the handle.
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the arena has no room for the reservation. A refusal takes
+/// `Z_EINVAL` for storage short of the channel, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the arena has no
+/// room for the reservation. A refusal takes
 /// nothing, writes nothing at `storage` and leaves the callback and the handle null.
 ///
 /// # Safety
@@ -584,7 +585,7 @@ unsafe fn new_in(
             Err(code) => return code,
         };
         let Some(storage) = lent.lay(shape.layout) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            return crate::ffi::short_storage(Lent::told(shape.layout), len);
         };
         let Some(slots) = crate::bytes::Reservation::reserve(shape.capacity, shape.element_bytes)
         else {
@@ -1566,7 +1567,7 @@ mod tests {
         unsafe {
             assert_eq!(zext_channel_sample_storage_size(&shape, &mut need), Z_OK);
             let cases: [(*mut c_void, usize, ZResult); 2] = [
-                (base, need - 1, Z_ERR_SYSTEM_OUT_OF_MEMORY),
+                (base, need - 1, Z_EINVAL),
                 (ptr::null_mut(), need, Z_ERR_NULL),
             ];
             for (at, len, answer) in cases {
@@ -1599,7 +1600,7 @@ mod tests {
     /// anywhere but where the channel lies.
     #[test]
     fn a_channel_lies_in_the_storage_it_was_told_wherever_it_starts() {
-        use wz_host_test_support::program_storage::lies_in_what_it_was_told;
+        use crate::short_storage::lies_in_what_it_was_told;
 
         unsafe extern "C" fn of_two(out: *mut usize) -> ZResult {
             // SAFETY: the caller's.
@@ -1628,7 +1629,7 @@ mod tests {
             }
         };
         // SAFETY: `lay` dropped both holders of the channel it placed.
-        unsafe { lies_in_what_it_was_told(of_two, Z_ERR_SYSTEM_OUT_OF_MEMORY, lay) };
+        unsafe { lies_in_what_it_was_told(of_two, lay) };
         assert_ne!(placed, 0, "CONTROL: a channel was placed");
     }
 

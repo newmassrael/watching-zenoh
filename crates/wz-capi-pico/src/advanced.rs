@@ -6700,12 +6700,14 @@ mod tests {
     }
 
     /// The size the subscriber's door answers is a ring of the samples and the queues it stages
-    /// beside it, and refused past the address space. Turned red by a size that is not the
+    /// beside it wherever the bytes start, and refused past the address space. Turned red by a size that is not the
     /// hold-back's own.
     #[cfg(feature = "advanced-lent-storage")]
     #[test]
     fn the_subscriber_storage_size_is_its_ring_and_its_queues() {
-        use crate::history_storage::zext_advanced_subscriber_storage_size;
+        use crate::history_storage::{
+            zext_advanced_subscriber_storage_size, ZEXT_HISTORY_STORAGE_ALIGN,
+        };
         for (samples, bytes) in [(1, 0), (4, 64), (32, 256)] {
             let mut span = 0;
             // SAFETY: the out is a live local.
@@ -6715,10 +6717,8 @@ mod tests {
                     Z_OK
                 );
             }
-            assert_eq!(
-                span,
-                wz_ext_pubsub::advanced_subscriber::hold_back_bytes(samples, bytes).unwrap()
-            );
+            let laid = wz_ext_pubsub::advanced_subscriber::hold_back_bytes(samples, bytes).unwrap();
+            assert_eq!(span, laid + ZEXT_HISTORY_STORAGE_ALIGN - 1);
         }
         let mut span = 7;
         // SAFETY: as above.

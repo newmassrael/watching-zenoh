@@ -117,7 +117,7 @@ struct_bases! {
     zext_replay_serve_options_t: 40, 32;
     zext_replay_shape_t: 24, 16;
     zext_replay_subscriber_counts_t: 120, 120;
-    zext_replay_subscriber_options_t: 96, 52;
+    zext_replay_subscriber_options_t: 80, 44;
     zext_runtime_facts_t: 56, 28;
     zext_segment_put_options_t: 16, 8;
     zext_segment_result_t: 32, 24;

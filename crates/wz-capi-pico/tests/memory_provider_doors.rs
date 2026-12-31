@@ -164,7 +164,12 @@ fn the_pools_lie_in_the_memory_a_program_provides() {
         assert_eq!(provide(pools, Some(&asked)), Z_OK);
         assert_eq!(zext_object_pool_reserve(&counts), Z_OK);
         assert_eq!(blocks.out.load(Ordering::SeqCst), 1);
-        assert_eq!(blocks.bytes.load(Ordering::SeqCst), stated);
+        let skipped = ZEXT_MEMORY_ALIGN - 1;
+        assert_eq!(
+            blocks.bytes.load(Ordering::SeqCst) + skipped,
+            stated,
+            "a block comes aligned, where a program's storage may start anywhere"
+        );
         assert_eq!(zext_object_pool_reserve(&counts), Z_EINVAL, "held already");
         assert_eq!(blocks.out.load(Ordering::SeqCst), 1, "nothing more asked");
     }

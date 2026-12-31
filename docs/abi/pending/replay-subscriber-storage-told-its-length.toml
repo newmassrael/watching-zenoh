@@ -1,0 +1,12 @@
+summary = '''
+`zext_replay_subscriber_new_in` takes the storage a subscriber lies in with its length, and
+`zext_replay_subscriber_storage_size` answers the bytes to give for its options. The storage may start at any
+address and hold anything, a length short of the answer is refused with `Z_EINVAL`, and the storage is the
+program's to free once the subscriber is dropped. `zext_replay_subscriber_new` is gone, and so are the members
+`slots`, `held` and `held_len` of `zext_replay_subscriber_options_t` and `zext_replay_publisher_slot_t`: a
+library whose row had grown wrote past the array of a program built before. `held_count` says how many live
+samples a subscriber holds, where the length of `held` did.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

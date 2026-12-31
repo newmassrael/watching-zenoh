@@ -1,0 +1,9 @@
+summary = '''
+`zext_replay_publisher_new_in` takes the place of `zext_replay_publisher_new`: the storage and its length come
+first, as in every function that lays an object in storage of the program's. Storage shorter than
+`zext_replay_publisher_storage_size` answers is refused with `Z_EINVAL` and a null `refusal`, where it was
+`ZEXT_ERR_CONFIG_INVALID_VALUE` with a reason.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

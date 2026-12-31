@@ -149,7 +149,7 @@ wz-cdylib-runtime = { path = "../wz-cdylib-runtime" }
 
 # No test of this crate runs (`test = false`), but a build of every target compiles the test
 # modules of the core's files it shares, `src/result.rs`'s among them, which name each checkout
-# file they read through this crate's resolver.
+# file they read through this crate's resolver, and lay a program's storage as the core's tests do.
 [dev-dependencies]
 wz-codegen-build = { path = "../wz-codegen-build" }
 wz-host-test-support = { path = "../wz-host-test-support" }

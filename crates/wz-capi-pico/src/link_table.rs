@@ -38,7 +38,7 @@ use crate::config::{stating, ConfigState};
 use crate::link_sets::{restriction_of, zext_link_set_t};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL};
 
-/// How many sets a table numbers: a number is a byte, 0 naming none.
+/// How many sets a table numbers, as `links.h` states it; 0 names none.
 pub(crate) const MOST_SETS: usize = u8::MAX as usize;
 
 /// A set a config's document states (`zext/link-sets`): the slots it names, one bit each, as a
@@ -210,7 +210,7 @@ impl LinkSets {
 
     /// The set numbered `number`, from 1; `None` for 0, which names none, and for a number past
     /// the table.
-    pub(crate) fn set(&self, number: u8) -> Option<LinkRestriction> {
+    pub(crate) fn set(&self, number: u16) -> Option<LinkRestriction> {
         let row = usize::from(number).checked_sub(1)?;
         restriction_of(self.rows().get(row)?).ok()
     }
@@ -223,7 +223,7 @@ impl LinkSets {
     pub(crate) fn entity_set(
         &self,
         stated: LinkRestriction,
-        named: impl FnOnce() -> Option<u8>,
+        named: impl FnOnce() -> Option<u16>,
     ) -> LinkRestriction {
         if stated.is_restricted() || self.is_empty() {
             return stated;
@@ -235,10 +235,10 @@ impl LinkSets {
 }
 
 /// The highest set number an entity of `cfg`'s closed key set names, 0 for none.
-fn highest_named(cfg: &ConfigState) -> u8 {
+fn highest_named(cfg: &ConfigState) -> u16 {
     cfg.key_set.map_or(0, |entities| {
         (0..entities.entity_count())
-            .filter_map(|row| u16::try_from(row).ok())
+            .filter_map(|row| u32::try_from(row).ok())
             .filter_map(|row| entities.entity(EntityId::new(row)))
             .map(|row| row.link_set)
             .max()
@@ -796,7 +796,7 @@ pub(crate) mod tests {
         use wz_session_core::keyexpr_match::keyexpr_intersects;
 
         /// An entity a test's key set declares: its kind, the number of its set and its key.
-        pub(crate) type Entity<'a> = (zext_entity_kind_t, u8, &'a str);
+        pub(crate) type Entity<'a> = (zext_entity_kind_t, u16, &'a str);
 
         /// A closed key set declaring `entities`, each a kind, the number of its set and its key,
         /// laid out as a program lays it out: the keys sorted by their bytes, the rows by kind and
@@ -808,35 +808,36 @@ pub(crate) mod tests {
             keys.dedup();
             let place = |key: &str| {
                 let at = keys.iter().position(|held| *held == key).expect("a key");
-                u16::try_from(at).expect("a place")
+                u32::try_from(at).expect("a place")
             };
             let mut rows: Vec<zext_key_set_entity_t> = entities
                 .iter()
                 .map(|&(kind, link_set, key)| zext_key_set_entity_t {
                     kind,
+                    reserved: 0,
                     link_set,
                     key: place(key),
                 })
                 .collect();
             rows.sort_unstable_by_key(|row| (row.kind, row.key));
-            let mut offsets = Vec::from([0u16]);
+            let mut offsets = Vec::from([0u32]);
             let mut members = Vec::new();
             for key in &keys {
                 for kind in ZEXT_ENTITY_PUBLISHER..=ZEXT_ENTITY_LIVELINESS_TOKEN {
                     for (at, row) in rows.iter().enumerate() {
-                        if row.kind == kind && keyexpr_intersects(keys[usize::from(row.key)], key) {
-                            members.push(u16::try_from(at).expect("a row"));
+                        if row.kind == kind && keyexpr_intersects(keys[row.key as usize], key) {
+                            members.push(u32::try_from(at).expect("a row"));
                         }
                     }
-                    offsets.push(u16::try_from(members.len()).expect("a count"));
+                    offsets.push(u32::try_from(members.len()).expect("a count"));
                 }
             }
             let mut end = 0;
-            let ends: Vec<u16> = keys
+            let ends: Vec<u32> = keys
                 .iter()
                 .map(|key| {
                     end += key.len();
-                    u16::try_from(end).expect("an end")
+                    u32::try_from(end).expect("an end")
                 })
                 .collect();
             let text: &'static str = String::from_iter(keys.iter().copied()).leak();

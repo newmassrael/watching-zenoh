@@ -31,6 +31,12 @@
 
 use wz_test_panics as _;
 
+#[cfg(feature = "call-cause")]
+use wz_capi_pico::{call_cause, link_cause};
+
+#[cfg(feature = "object-pool-region")]
+#[path = "support/short_storage.rs"]
+mod short_storage;
 #[path = "support/program_streams.rs"]
 mod streams;
 #[path = "support/program_world.rs"]
@@ -336,10 +342,10 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             + (1 - configs_reported) * config_slot
             + counts.payload_bytes
             + marks_of(counts.configs);
-        // The reservation is the bytes the door answered: the library's context at its head, on a
-        // slot's alignment, then the pools and the tail after them.
+        // The reservation is the bytes the door answered, less what a slot's alignment may skip of a
+        // program's memory: the library's context at its head, then the pools and the tail after them.
         let head = bytes
-            .checked_sub(pools + instruments_after(pools))
+            .checked_sub(SKIPPED + pools + instruments_after(pools))
             .expect("the door answers the pools' bytes at least");
         assert!(head > 0 && head.is_multiple_of(16), "{head}");
 
@@ -557,52 +563,64 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
     }
 }
 
+/// The bytes a slot's alignment may skip of memory that starts anywhere, which the storage's size
+/// counts.
+const SKIPPED: usize = 15;
+
+/// The counts of the pools [`region_arms`] lays.
+#[cfg(feature = "object-pool-region")]
+fn region_counts() -> zext_object_pool_counts_t {
+    zext_object_pool_counts_t {
+        payload_bytes: 128,
+        ..Default::default()
+    }
+}
+
+/// The bytes the pools of [`region_counts`] take.
+#[cfg(feature = "object-pool-region")]
+unsafe extern "C" fn region_size(out: *mut usize) -> i8 {
+    zext_object_pool_storage_size(&region_counts(), out)
+}
+
 /// The pools laid over memory the program hands over, after the library's context of `head`
 /// bytes.
 #[cfg(feature = "object-pool-region")]
 unsafe fn region_arms(head: usize) {
+    use crate::short_storage::lies_in_what_it_was_told;
     use wz_capi_pico::object_pool::zext_object_pool_place;
+    use wz_host_test_support::program_storage::ProgramStorage;
 
-    let counts = zext_object_pool_counts_t {
-        payload_bytes: 128,
-        ..Default::default()
-    };
-    let mut needed = 0usize;
-    assert_eq!(zext_object_pool_storage_size(&counts, &mut needed), Z_OK);
-    assert!(needed > 0);
+    let counts = region_counts();
+    let region = ProgramStorage::closed_when_taken_back(region_size);
+    let (base, needed) = (region.at(), region.bytes());
 
-    // What the library answered, whatever the build's context at the head takes, from the slots'
-    // boundary on, and one unit past it: the placement off the boundary lies in the region too.
-    const UNIT: usize = 16;
-    let mut region = vec![0u8; needed + 2 * UNIT];
-    let base = region.as_mut_ptr();
-    let base = base.add(base.align_offset(UNIT));
-
-    // ARM R1: a refused placement takes nothing.
+    // ARM R1: a refused placement takes nothing, and the bytes the library answered hold the pools
+    // from every address, reached no more once they are given up.
     assert_eq!(
         zext_object_pool_place(std::ptr::null_mut(), needed, &counts),
         Z_ERR_NULL
     );
-    assert_eq!(
-        zext_object_pool_place(base.add(1).cast(), needed, &counts),
-        Z_EINVAL,
-        "not aligned to a slot"
-    );
-    assert_eq!(
-        zext_object_pool_place(base.cast(), needed - 1, &counts),
-        Z_ERR_SYSTEM_OUT_OF_MEMORY
-    );
-    assert_eq!((slots(), arena().slots), (0, 0));
+    lies_in_what_it_was_told(region_size, |base, len| {
+        let placed = zext_object_pool_place(base, len, &counts);
+        if placed == Z_OK {
+            let (mut held, code) = payload(c"held");
+            assert_eq!(code, Z_OK);
+            z_bytes_drop(z_bytes_move(&mut held));
+            assert_eq!(zext_object_pool_release(), Z_OK);
+        }
+        assert_eq!((slots(), arena().slots), (0, 0));
+        placed
+    });
 
     // ARM R2: placed, the payloads' bytes lie in the program's memory, and the third is refused.
-    assert_eq!(zext_object_pool_place(base.cast(), needed, &counts), Z_OK);
+    assert_eq!(zext_object_pool_place(base, needed, &counts), Z_OK);
     let laid: usize = classes().iter().map(|class| class.bytes).sum::<usize>()
         + arena().bytes
         + marks_of(slots());
     assert_eq!(arena().bytes, counts.payload_bytes);
     assert_eq!(
         needed,
-        head + laid + instruments_after(laid),
+        SKIPPED + head + laid + instruments_after(laid),
         "the context's head is the same whatever the counts"
     );
     assert_eq!(
@@ -629,4 +647,5 @@ unsafe fn region_arms(head: usize) {
     z_bytes_drop(z_bytes_move(&mut second));
     assert_eq!(zext_object_pool_release(), Z_OK);
     assert_eq!((slots(), arena().slots), (0, 0));
+    region.take_back();
 }

@@ -2475,10 +2475,10 @@ def c_key_set_lines(table: dict, low: str) -> list[str]:
     text = "".join(table["keys"])
     arrays = (("ends", table["ends"]), ("offsets", table["offsets"]), ("members", table["members"]))
     for what, values in arrays:
-        if any(value > 0xFFFF for value in values):
-            raise ValueError(f"key set: its {what} pass the 16 bits zext_key_set_t holds")
-    if len(table["keys"]) > 0xFFFF:
-        raise ValueError("key set: its keys pass the 16 bits zext_key_set_t holds")
+        if any(value > 0xFFFFFFFF for value in values):
+            raise ValueError(f"key set: its {what} pass the 32 bits zext_key_set_t holds")
+    if len(table["keys"]) > 0xFFFFFFFF:
+        raise ValueError("key set: its keys pass the 32 bits zext_key_set_t holds")
     lines = [f"static const char {low}_key_text[] ="]
     chunk = 64
     pieces = [text[at:at + chunk] for at in range(0, len(text), chunk)] or [""]
@@ -2488,8 +2488,8 @@ def c_key_set_lines(table: dict, low: str) -> list[str]:
     for what, values in arrays:
         names[what] = f"{low}_key_{what}" if values else "NULL"
         if values:
-            lines += c_array(f"static const uint16_t {low}_key_{what}[{len(values)}]", [str(v) for v in values])
-    entities = [f"{{ZEXT_ENTITY_{kind.upper().replace('-', '_')}, 0, {key_id}}}"
+            lines += c_array(f"static const uint32_t {low}_key_{what}[{len(values)}]", [str(v) for v in values])
+    entities = [f"{{ZEXT_ENTITY_{kind.upper().replace('-', '_')}, 0, 0, {key_id}}}"
                 for kind, key_id, _ in table["entities"]]
     names["entities"] = f"{low}_key_entities" if entities else "NULL"
     if entities:
@@ -3810,7 +3810,7 @@ document_bytes = 8
     expect("a closed node's header carries its key set, refused by a build without one",
            "#error \"the node states a closed key set" in closed_c
            and "static const zext_key_set_entity_t wz_node_n_key_entities[1] = {" in closed_c
-           and "{ZEXT_ENTITY_QUERYABLE, 0, 0}," in closed_c and '"lab/doc/a";' in closed_c)
+           and "{ZEXT_ENTITY_QUERYABLE, 0, 0, 0}," in closed_c and '"lab/doc/a";' in closed_c)
     linked_c = emit_c("n", linked, given, sha, ("library", "libwz.so", "1" * 64))
     expect("a header states each link's settings beside its endpoint, in one order, and none for a node "
            "that states none",

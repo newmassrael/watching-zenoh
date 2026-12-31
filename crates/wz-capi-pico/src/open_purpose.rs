@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What an open is for: the session `z_open` opens, or, with `config-plan`, the plan of one
-//! (`zext_config_get_plan`, `crate::config_plan`). A plan is the open itself, run over the program's
-//! config as far as the memory of its session, so a plan states the bytes an open asks and not a
+//! What an open is for: the session `z_open` opens, or, in a build with a door that asks what one takes
+//! (`crate::open_measure`), the measure of one. A measure is the open itself, run over the program's
+//! config as far as the memory of its session, so what it records are the bytes an open asks and not a
 //! second reckoning of them: the memory it asks records what it is asked and gives none, and the
 //! open ends there, refused before anything is bound, joined or dialled. What an open takes of the
-//! process before that, a plan leaves: the steps that ask [`OpenPurpose`].
+//! process before that, a measure leaves: the steps that ask [`OpenPurpose`].
 //!
-//! Without `config-plan` every open opens its session: [`OpenOf`] is the config it was moved and
+//! Without such a door every open opens its session: [`OpenOf`] is the config it was moved and
 //! [`OpenPurpose`] is of no bytes, so no step of the open asks anything.
 
 use crate::config::ConfigState;
@@ -23,11 +23,11 @@ use wz_session_core::process_limits::{held_rows, taken_rows, ProcessRows};
 pub(crate) enum OpenOf {
     /// The config `z_open` was moved, whose place goes back once the open has read it.
     Session(Placed<ConfigState>),
-    /// The program's config, lent for the call to the plan of an open and left as it was.
-    #[cfg(feature = "config-plan")]
-    Plan {
+    /// The program's config, lent for the call to the measure of an open and left as it was.
+    #[cfg(wz_open_measured)]
+    Measure {
         config: core::ptr::NonNull<ConfigState>,
-        measure: &'static crate::config_plan::OpenMeasure,
+        measure: &'static crate::open_measure::OpenMeasure,
     },
 }
 
@@ -36,8 +36,8 @@ impl OpenOf {
     pub(crate) fn purpose(&self) -> OpenPurpose {
         match self {
             Self::Session(_) => OpenPurpose::SESSION,
-            #[cfg(feature = "config-plan")]
-            Self::Plan { measure, .. } => OpenPurpose {
+            #[cfg(wz_open_measured)]
+            Self::Measure { measure, .. } => OpenPurpose {
                 measure: Some(*measure),
             },
         }
@@ -50,10 +50,10 @@ impl core::ops::Deref for OpenOf {
     fn deref(&self) -> &ConfigState {
         match self {
             Self::Session(placed) => placed,
-            // SAFETY: the plan's caller lends the config, live and unchanged, for the call the open
-            // is made in (`crate::config_plan`), which this does not outlive.
-            #[cfg(feature = "config-plan")]
-            Self::Plan { config, .. } => unsafe { config.as_ref() },
+            // SAFETY: the measure's caller lends the config, live and unchanged, for the call the
+            // open is made in (`crate::open_measure`), which this does not outlive.
+            #[cfg(wz_open_measured)]
+            Self::Measure { config, .. } => unsafe { config.as_ref() },
         }
     }
 }
@@ -61,41 +61,45 @@ impl core::ops::Deref for OpenOf {
 /// What an open is for, as its steps ask it.
 #[derive(Clone, Copy)]
 pub(crate) struct OpenPurpose {
-    /// What the plan of an open records of it; none for an open that opens its session.
-    #[cfg(feature = "config-plan")]
-    measure: Option<&'static crate::config_plan::OpenMeasure>,
+    /// What the measure of an open records of it; none for an open that opens its session.
+    #[cfg(wz_open_measured)]
+    measure: Option<&'static crate::open_measure::OpenMeasure>,
 }
 
 impl OpenPurpose {
     /// An open that opens its session.
     pub(crate) const SESSION: Self = Self {
-        #[cfg(feature = "config-plan")]
+        #[cfg(wz_open_measured)]
         measure: None,
     };
 
-    /// Whether the open opens its session: always, but for a plan's.
+    /// Whether the open opens its session: always, but for a measure's.
     #[inline(always)]
     pub(crate) fn opens(self) -> bool {
-        #[cfg(feature = "config-plan")]
+        #[cfg(wz_open_measured)]
         let opens = self.measure.is_none();
-        #[cfg(not(feature = "config-plan"))]
+        #[cfg(not(wz_open_measured))]
         let opens = true;
         opens
     }
 
-    /// The held values the open's config states, judged against the process pools; a plan records
-    /// them, and lists each one past them (`crate::process_pool::each_held_past`).
+    /// The held values the open's config states, judged against the process pools; a measure passes
+    /// over them, recorded for a plan, which lists each one past them
+    /// (`crate::process_pool::each_held_past`).
     pub(crate) fn admit_held(self, held: &Held) -> Result<(), OpenRefusal> {
-        #[cfg(feature = "config-plan")]
+        #[cfg(wz_open_measured)]
         if let Some(measure) = self.measure {
+            #[cfg(feature = "config-plan")]
             measure.held(*held);
+            #[cfg(not(feature = "config-plan"))]
+            let _ = (measure, held);
             return Ok(());
         }
         crate::process_pool::admit_open(held)
     }
 
     /// The process's runtime limits, taken by an open that opens, so that none is stated after it;
-    /// read by a plan, which leaves them to be stated.
+    /// read by a measure, which leaves them to be stated.
     pub(crate) fn process_rows(self) -> ProcessRows {
         if self.opens() {
             taken_rows()
@@ -104,9 +108,9 @@ impl OpenPurpose {
         }
     }
 
-    /// The memory the open asks for its session: `memory`, or a plan's measure.
+    /// The memory the open asks for its session: `memory`, or the measure.
     pub(crate) fn memory(self, memory: AnyMemory) -> AnyMemory {
-        #[cfg(feature = "config-plan")]
+        #[cfg(wz_open_measured)]
         if let Some(measure) = self.measure {
             return AnyMemory::of(measure);
         }

@@ -38,7 +38,7 @@ use crate::abi::z_loaned_config_t;
 use crate::config::stating;
 use crate::ffi::{guard_val, guarded, size_into};
 use crate::lent::Lent;
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing.
 pub type zext_time_base_now_fn = wz_node_time::time_base::NowFn;
@@ -107,7 +107,7 @@ unsafe fn hold_of(this_: *const zext_loaned_time_base_t) -> Option<ManuallyDrop<
 #[no_mangle]
 pub unsafe extern "C" fn zext_time_base_storage_size(out: *mut usize) -> ZResult {
     // SAFETY: the caller's.
-    guarded(|| unsafe { size_into(out, Some(Lent::told(TIME_BASE_LAYOUT))) })
+    guarded(|| unsafe { size_into(out, Ok(Some(Lent::told(TIME_BASE_LAYOUT)))) })
 }
 
 /// A time base over the program's calls in `time_base`, which are copied no further than its
@@ -148,7 +148,7 @@ pub unsafe extern "C" fn zext_time_base_new_in(
         // The program's drop runs when the last hold goes: the program's, a config's or a
         // session's.
         let Some(at) = Lent::lay_in(storage, len, TIME_BASE_LAYOUT) else {
-            return Z_EINVAL;
+            return crate::ffi::short_storage(Lent::told(TIME_BASE_LAYOUT), len);
         };
         let hold = over_calls_at(at, calls.context, now_ns, calls.drop);
         *this_ = zext_owned_time_base_t {
@@ -352,8 +352,9 @@ pub(crate) unsafe fn now_ms64_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::short_storage::lies_in_what_it_was_told;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+    use wz_host_test_support::program_storage::ProgramStorage;
 
     use crate::abi::z_owned_config_t;
     use crate::config::{
@@ -467,7 +468,7 @@ mod tests {
             }
         };
         // SAFETY: `lay` dropped the one hold of the time base it made.
-        unsafe { lies_in_what_it_was_told(zext_time_base_storage_size, Z_EINVAL, lay) };
+        unsafe { lies_in_what_it_was_told(zext_time_base_storage_size, lay) };
         assert_ne!(taken, 0, "CONTROL: a time base was made");
         // SAFETY: a null count is refused.
         assert_eq!(

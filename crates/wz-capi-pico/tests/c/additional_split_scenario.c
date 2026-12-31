@@ -98,8 +98,8 @@ static void on_frame(const zext_replay_sample_t *sample, void *context) {
     if (handed.count < HANDED) {
         int n = handed.count++;
         handed.from_replay[n] = sample->from_replay;
-        handed.status[n] = sample->judged ? sample->verdict.status : 0xFF;
-        handed.counter[n] = sample->verdict.counter;
+        handed.status[n] = sample->judged ? sample->verdict->status : 0xFF;
+        handed.counter[n] = sample->verdict->counter;
     } else {
         handed.extra++;
     }
@@ -250,14 +250,13 @@ int main(int argc, char **argv) {
     zext_internal_replay_publisher_null(&cache);
     if (storage != NULL) {
         zext_owned_replay_publisher_t short_cache;
-        rc = zext_replay_publisher_new(&short_cache, z_session_loan(&pub_session), z_publisher_loan(&publisher),
-                                         storage, storage_len - 1, &shape, &refusal);
-        CHECK(rc == _Z_ERR_CONFIG_INVALID_VALUE, "a cache over storage one byte short was not refused (rc %d)",
-              (int)rc);
-        CHECK(drop_refusal(&refusal), "the refused cache wrote no refusal");
+        rc = zext_replay_publisher_new_in(&short_cache, storage, storage_len - 1, z_session_loan(&pub_session),
+                                          z_publisher_loan(&publisher), &shape, &refusal);
+        CHECK(rc == Z_EINVAL, "a cache over storage one byte short was not refused (rc %d)", (int)rc);
+        CHECK(!drop_refusal(&refusal), "the code says it, and no refusal is written");
         zext_replay_publisher_drop(zext_replay_publisher_move(&short_cache));
-        rc = zext_replay_publisher_new(&cache, z_session_loan(&pub_session), z_publisher_loan(&publisher), storage,
-                                         storage_len, &shape, &refusal);
+        rc = zext_replay_publisher_new_in(&cache, storage, storage_len, z_session_loan(&pub_session),
+                                          z_publisher_loan(&publisher), &shape, &refusal);
         drop_refusal(&refusal);
         CHECK(rc == Z_OK, "the cache was refused (rc %d)", (int)rc);
     }
@@ -279,25 +278,26 @@ int main(int argc, char **argv) {
             rc = zext_e2e_receiver_new(&receiver, PROFILE, NULL, NULL, &refusal);
             drop_refusal(&refusal);
             CHECK(rc == Z_OK, "the receiver was refused (rc %d)", (int)rc);
-            static zext_replay_publisher_slot_t rows[PUBLISHER_ROWS];
-            static uint8_t held[8 * (4 + FRAME_MAX)];
             zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
             zext_replay_subscriber_options_default(&options);
-            options.slots = rows;
             options.slot_count = PUBLISHER_ROWS;
-            options.held = held;
-            options.held_len = sizeof held;
+            options.held_count = 8;
             options.held_cell = FRAME_MAX;
             options.depth = DEPTH;
             options.progress_ms = 3000;
             options.round_ms = 9000;
+            size_t rows_len = 0;
+            rc = zext_replay_subscriber_storage_size(&options, &rows_len);
+            CHECK(rc == Z_OK, "zext_replay_subscriber_storage_size answered %d", (int)rc);
+            void *rows = malloc(rows_len);
+            CHECK(rows != NULL, "no memory for %zu bytes of the subscriber's", rows_len);
             zext_owned_closure_replay_sample_t on_frames;
             CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, NULL) == Z_OK,
                   "zext_closure_replay_sample");
             zext_owned_replay_subscriber_t subscriber;
-            rc = zext_replay_subscriber_new(&subscriber, z_session_loan(&sub_session), z_view_keyexpr_loan(&ke),
-                                              SUFFIX, zext_e2e_receiver_move(&receiver),
-                                              zext_closure_replay_sample_move(&on_frames), &options);
+            rc = zext_replay_subscriber_new_in(&subscriber, rows, rows_len, z_session_loan(&sub_session),
+                                               z_view_keyexpr_loan(&ke), SUFFIX, zext_e2e_receiver_move(&receiver),
+                                               zext_closure_replay_sample_move(&on_frames), &options);
             CHECK(rc == Z_OK, "the replay subscriber was refused (rc %d)", (int)rc);
             if (rc == Z_OK) {
                 const zext_loaned_replay_subscriber_t *sub = zext_replay_subscriber_loan(&subscriber);
@@ -323,6 +323,7 @@ int main(int argc, char **argv) {
                 z_mutex_unlock(z_mutex_loan_mut(&handed.lock));
                 zext_replay_subscriber_drop(zext_replay_subscriber_move(&subscriber));
             }
+            free(rows);
             z_mutex_lock(z_mutex_loan_mut(&handed.lock));
             CHECK(handed.context_dropped == 1, "the subscriber let go of its context %d times, not once",
                   handed.context_dropped);

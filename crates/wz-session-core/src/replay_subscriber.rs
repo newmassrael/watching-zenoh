@@ -124,6 +124,12 @@ impl PublisherSlot {
     }
 }
 
+/// The store of held live samples that keeps `count` of up to `cell` bytes each: the `held` of a
+/// [`ReplaySubscriber::new`] with that `held_cell`. `None` for one past the address space.
+pub fn held_bytes(count: usize, cell: usize) -> Option<usize> {
+    HELD_HEADER.checked_add(cell)?.checked_mul(count)
+}
+
 /// The row holds no publisher.
 const FREE: u8 = 0;
 /// The publisher appeared and waits for room in the quota.
@@ -815,7 +821,7 @@ mod tests {
         fn new(rows: usize, held_cells: usize, cell: usize) -> Self {
             Self {
                 slots: vec![PublisherSlot::EMPTY; rows],
-                held: vec![0; held_cells * (HELD_HEADER + cell)],
+                held: vec![0; held_bytes(held_cells, cell).expect("a store of the test's")],
             }
         }
 
