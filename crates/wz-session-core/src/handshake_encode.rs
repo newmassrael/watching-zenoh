@@ -863,7 +863,20 @@ pub fn encode_multicast_close() -> Vec<u8> {
 #[cfg(feature = "codec-close")]
 const MULTICAST_CLOSE_REASON: u8 = crate::close_reason::CloseReason::Generic as u8;
 
-/// The scope of that Close: link-only, the S flag clear.
+/// The reason of the Close a session begins in its group with, ahead of its first JOIN
+/// (`SessionLinkActions::send_close_before_join`): what stood at this address before is over. No node
+/// leaves a group by it, zenoh's going by GENERIC alone and zenoh-pico's by no Close, so a member that
+/// hears it behind that JOIN tells it from a departure (`crate::multicast_rx`).
+#[cfg(feature = "codec-close")]
+pub(crate) const MULTICAST_FORMER_REASON: u8 = crate::close_reason::CloseReason::Expired as u8;
+
+/// That Close.
+#[cfg(feature = "codec-close")]
+pub(crate) fn multicast_close_of_former() -> [u8; 2] {
+    close_bytes(MULTICAST_FORMER_REASON, MULTICAST_CLOSE_SESSION)
+}
+
+/// The scope of a group's Close: link-only, the S flag clear.
 #[cfg(feature = "codec-close")]
 const MULTICAST_CLOSE_SESSION: bool = false;
 

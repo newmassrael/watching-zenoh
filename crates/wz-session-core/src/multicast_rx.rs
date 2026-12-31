@@ -689,6 +689,12 @@ where
         }
         Some(wire_const::T_MID_CLOSE) => {
             stats.transport_message_received();
+            // The Close a node begins with, heard behind the JOIN it was sent ahead of: the life it
+            // ends is over by that JOIN, and the one that JOIN began goes on.
+            let former = bytes.get(1) == Some(&crate::handshake_encode::MULTICAST_FORMER_REASON);
+            if former && dispatcher.get(on_event.hold()).begins_at(src) {
+                return MessageRead::unread(MulticastRxNext::Done);
+            }
             MessageRead::unread(MulticastRxNext::Close)
         }
         _ => MessageRead::unread(MulticastRxNext::Done),
@@ -3413,6 +3419,39 @@ mod batch_walk_tests {
 
         let again = arrivals_of(&mut d, &local, &unit, 3_000);
         assert_eq!(again.len(), 1, "a readmission is an arrival, not a refresh");
+    }
+
+    /// The Close a node begins with ends no life but one before: heard behind the node's first JOIN it
+    /// is stepped over, and once the member sent anything it ends the member, as a Close that says
+    /// the node goes does at any time, and as each does from an address no member is at (CONTROL).
+    /// Turned red by a first Close read as a departure whatever it is heard behind
+    /// (`MulticastDispatcher::begins_at`), or by one never read as one.
+    #[test]
+    fn the_close_a_node_begins_with_ends_no_member_its_join_began() {
+        let local = params(&[0x11; 4]);
+        let former = crate::handshake_encode::multicast_close_of_former();
+        let mut goes = [0u8; 2];
+        crate::handshake_encode::encode_multicast_close_into_slice(&mut goes).expect("it fits");
+        for (first, joined, sent, next) in [
+            (true, false, false, MulticastRxNext::Close),
+            (true, true, false, MulticastRxNext::Done),
+            (true, true, true, MulticastRxNext::Close),
+            (false, true, false, MulticastRxNext::Close),
+            (false, true, true, MulticastRxNext::Close),
+        ] {
+            let mut d = running::<4>();
+            let mut hears = |unit: &[u8]| {
+                dispatch_multicast_inbound(&mut d, &local, unit, PEER, 1_000, &mut |_| {}, &())
+            };
+            if joined {
+                hears(&peer_join(&[0x22; 4]));
+            }
+            if sent {
+                hears(&frame_at(0, true));
+            }
+            let close = if first { &former } else { &goes };
+            assert_eq!(hears(close), next, "first {first}, {joined}, {sent}");
+        }
     }
 
     /// One empty `Frame` at `sn` (below 0x80, one byte on the wire) on the reliable or the

@@ -14260,12 +14260,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params: &crate::multicast_params::MulticastParams,
     ) -> bool {
         self.settle_group(params);
-        let mut close = [0u8; 2];
-        crate::handshake_encode::encode_multicast_close_into_slice(&mut close).is_ok()
-            && self.route().send_unframed(
-                &close,
-                crate::transport_tx::Unframed::KeepAlive(crate::reliability::Reliability::Reliable),
-            )
+        self.route().send_unframed(
+            &crate::handshake_encode::multicast_close_of_former(),
+            crate::transport_tx::Unframed::KeepAlive(crate::reliability::Reliability::Reliable),
+        )
     }
 
     /// Read the form of the group's datagrams off its parameters, where nothing left on the link yet: no

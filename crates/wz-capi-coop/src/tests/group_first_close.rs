@@ -221,10 +221,9 @@ fn the_first_join_waits_for_the_close_which_goes_once() {
 
 /// What the Close does to the members that hear it: one that knew no node at the address is told
 /// nothing by it, and one that did is told the token of the life before gone and that of the new one
-/// there. Where it is heard behind the first JOIN, the token of the node that lives is told there in the
-/// end all the same, as the next JOIN has the member met again. Turned red by a Close read as the end of
-/// a member never met, or by a member met again whose tokens are not asked for
-/// (`GroupFace::asks_tokens`).
+/// there, and so it is where the Close is heard behind the first JOIN. Turned red by a Close read as the
+/// end of a member never met, or by one that ends the life the JOIN ahead of it began
+/// (`MulticastDispatcher::begins_at`).
 #[test]
 fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
     const WATCHER: u8 = 2;
@@ -276,15 +275,12 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
             says(&node);
             turns.for_ms(12_000);
             let heard = told.lock().unwrap().clone();
-            assert_eq!(heard.last(), Some(&true), "{case}: {heard:?}");
-            if !late {
-                let right: &[bool] = if starts_again {
-                    &[true, false, true]
-                } else {
-                    &[true]
-                };
-                assert_eq!(heard, right, "{case}");
-            }
+            let right: &[bool] = if starts_again {
+                &[true, false, true]
+            } else {
+                &[true]
+            };
+            assert_eq!(heard, right, "{case}");
             SessionDrive::close(&*node);
             SessionDrive::close(&*watcher);
         }
