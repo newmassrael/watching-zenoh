@@ -3955,7 +3955,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[inline(never)]
     pub fn row_beside(&self, row: usize, after: Option<usize>) -> Option<usize> {
         let peer = self.standing_at(row)?;
-        if !self.debt_of(peer).many {
+        if !self.debt_of(peer).is_many() {
             return None;
         }
         let zid = peer.rx.zid()?;
@@ -3965,7 +3965,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The node that stands at row `row` was met there last of its addresses.
     fn met_last(&self, row: usize) {
-        let peer = self.standing_at(row).filter(|peer| self.debt_of(peer).many);
+        let peer = self
+            .standing_at(row)
+            .filter(|peer| self.debt_of(peer).is_many());
         let Some((peer, zid)) = peer.and_then(|peer| Some((peer, peer.rx.zid()?))) else {
             return;
         };
@@ -3981,7 +3983,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cold]
     pub fn is_met_last(&self, row: usize) -> bool {
         self.standing_at(row)
-            .is_none_or(|peer| !self.debt_of(peer).many || peer.standing.is(Standing::LAST))
+            .is_none_or(|peer| !self.debt_of(peer).is_many() || peer.standing.is(Standing::LAST))
     }
 
     /// The rows of the addresses the node `zid` stands at.
@@ -4006,7 +4008,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     fn first_to_lapse(&self, row: usize) -> usize {
         let peer = self.standing_at(row);
         let zid = peer
-            .filter(|peer| self.debt_of(peer).many)
+            .filter(|peer| self.debt_of(peer).is_many())
             .and_then(|peer| peer.rx.zid());
         let heard = |&at: &usize| {
             let due_ms = self.peers.get(at).and_then(|peer| peer.rx.lapse_due_ms());
