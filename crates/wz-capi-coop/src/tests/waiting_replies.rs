@@ -869,9 +869,10 @@ fn a_reply_held_for_a_link_that_ends_is_counted_lost() {
 }
 
 /// The frames a full link did not write as it ended are counted lost once each, whether its peer ended
-/// the stream or reset it, and a reply the session holds behind them for want of room, which no frame
+/// the stream or reset it, and a reply made behind them, held or refused for want of room, which no frame
 /// took, is a message lost and no frame. CONTROL: the puts alone, which leave the same frames. Turned
-/// red by a held reply written to a link that has ended, whose frame is counted.
+/// red by a link that answers room once a write of it failed (`StreamFlow::room_owed`), for which the
+/// reply's frame is built and then refused.
 #[cfg(all(
     wz_runtime_link_owes,
     feature = "listen",
@@ -920,7 +921,8 @@ fn a_reply_held_for_a_link_that_ends_is_no_frame_lost() {
         }
         assert_ne!(counts().messages_lost, 0, "CONTROL: seed {seed:#x}: full");
         if replies {
-            reply_kept(&engine, row, "demo/held/a", &[0x5a; 200]).expect("the reply is held");
+            // Held, or its maker's to make again: lost with the link either way.
+            let _ = reply_kept(&engine, row, "demo/held/a", &[0x5a; 200]);
         }
         leave_stream_beside(STAND_IN_AT, leaves);
         sim.steps_with_time(&engine, 1, "the link to end", || engine.faces_up() == 0);

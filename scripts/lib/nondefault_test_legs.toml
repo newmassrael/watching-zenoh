@@ -13418,6 +13418,11 @@
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-loss-count" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame|"
+"wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::a_message_whose_link_is_gone_as_it_asks_for_room_is_lost_and_no_frame:9102cf10 session-unicast" = ""
 
 # What a close asks a peer that dialled in, ahead of its Close (`close-confirm`), in a build whose
 # sessions tell their end over a stream and can ask a query: who is asked, over which links, and in

@@ -13371,29 +13371,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             open
         };
         if !open {
-            // R2825 — no link can take it: upstream's `no-link` drop.
-            #[cfg(feature = "transport-stats")]
-            self.drop_for_no_link(priority, count.class());
-            #[cfg(feature = "link-loss-count")]
-            if self.link.tx.goes_nowhere() {
-                let bytes = crate::tx_buf::encoded_len(message.body);
-                self.link
-                    .tx
-                    .count_never_left(conduit.rides.messages(), bytes as u64);
-                return Ok(Dispatched::Sent);
-            }
-            // A link whose writer ended under its session, or whose session ended under the sender:
-            // the message is the link's loss, whatever its sender is told.
-            #[cfg(feature = "link-loss-count")]
-            if self.handshake_completed() {
-                self.count_lost(
-                    u64::from(conduit.rides.messages()),
-                    &self.route(),
-                    wire_reliability,
-                    priority,
-                );
-            }
-            return Err(SendWireError::TransportUnavailable);
+            return self.answer_unlinked(message, &self.route(), priority);
         }
         // The link the message leaves by is chosen once (`TxRoute::select_link`), here: its frame
         // is written on it, and the message is counted, dropped or lost on it.
@@ -13835,6 +13813,45 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = (stage, route, conduit, priority, count);
     }
 
+    /// Answer `message`, of `priority`'s conduit, which no link of `route` can take: the one it goes by
+    /// writes nothing more, or its session ended under the sender. The message is the link's loss,
+    /// whatever its sender is told, and no frame carried it.
+    #[cfg(wz_data_send)]
+    #[cold]
+    #[inline(never)]
+    fn answer_unlinked(
+        &self,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        route: &crate::transport_tx::TxRoute<'_, R>,
+        priority: Priority,
+    ) -> Result<Dispatched, SendWireError> {
+        // R2825 — no link can take it: upstream's `no-link` drop.
+        #[cfg(feature = "transport-stats")]
+        self.drop_for_no_link(priority, message.count.class());
+        #[cfg(feature = "link-loss-count")]
+        {
+            let conduit = message.outbound.conduit;
+            if self.link.tx.goes_nowhere() {
+                let bytes = crate::tx_buf::encoded_len(message.body);
+                self.link
+                    .tx
+                    .count_never_left(conduit.rides.messages(), bytes as u64);
+                return Ok(Dispatched::Sent);
+            }
+            if self.handshake_completed() {
+                self.count_lost(
+                    u64::from(conduit.rides.messages()),
+                    route,
+                    crate::reliability::Reliability::from_reliable_bool(conduit.reliable),
+                    priority,
+                );
+            }
+        }
+        #[cfg(not(any(feature = "transport-stats", feature = "link-loss-count")))]
+        let _ = (message, route, priority);
+        Err(SendWireError::TransportUnavailable)
+    }
+
     /// Answer a push of `message` made at `stage` by `route` on `priority`'s conduit, `droppable` for
     /// want of room or not, telling the link's writer of it and counting it.
     #[cfg(wz_data_send)]
@@ -13949,6 +13966,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if self.lost_for_room() && self.settle_lost() == TxExpiry::Kept =>
             {
                 Err(self.kept_expiry())
+            }
+            // Its link was found gone as the message asked it for room: no frame of it was built.
+            Pushed::Written(Err(SendWireError::TransportUnavailable)) => {
+                self.answer_unlinked(message, route, priority)
             }
             // Counted as pushed: a loss as the link's own counts take it, and a typed refusal past
             // the room check (the message's body), as only a congestion drop leaves the count.

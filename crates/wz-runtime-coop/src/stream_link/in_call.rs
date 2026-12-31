@@ -459,8 +459,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// stream says. One that may not be dropped and is lent its room asks nothing: it waits in
     /// its write, as zenoh-pico's waits. The link's send half is not held across the wait, which is a
     /// write's ([`Self::wait_room`]). The rest of a frame the stream took in part goes first, and
-    /// the link has no room until it is written ([`Self::write_rest_within`]). A link that has ended
-    /// answers room, so the send that follows reports the end.
+    /// the link has no room until it is written ([`Self::write_rest_within`]). A link that writes
+    /// nothing more, one that failed in this question among them, answers so ([`LinkRoom::Gone`]): a
+    /// frame built for it would be one its link did not write.
     pub(super) fn room_for(
         &self,
         lend: bool,
@@ -491,6 +492,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 Err(fault) => self.fail_waiting(fault),
             }
         }
+        if self.unwritable() {
+            answer.room = LinkRoom::Gone;
+            return (answer, None);
+        }
         if !lend && !cfg!(wz_room_promises) {
             return (answer, None);
         }
@@ -500,7 +505,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             answer.room = LinkRoom::Congested;
             return (answer, None);
         }
-        if !lend || self.unwritable() {
+        if !lend {
             return (answer, None);
         }
         let mut lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);
@@ -509,8 +514,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.write_owed(&tx);
             lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);
         }
-        if lent.is_none() && !self.unwritable() {
-            answer.room = LinkRoom::Congested;
+        if lent.is_none() {
+            answer.room = match self.unwritable() {
+                true => LinkRoom::Gone,
+                false => LinkRoom::Congested,
+            };
         }
         (answer, lent)
     }

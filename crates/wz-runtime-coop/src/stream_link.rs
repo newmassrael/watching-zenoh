@@ -5715,8 +5715,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // every sender that asks for room and from every frame lent with no promise
     // (`Self::room_past_promises`) until the permit drops. The promise's own frames are lent
     // without asking (`Self::tx_lend_promised`) and take the room held for them, the permit held
-    // until the last is handed over. A link that has ended promises room, as it answers room, so
-    // the send that follows reports the end; a frame carried apart is promised its carriage's room
+    // until the last is handed over. A link that has ended promises room it holds none of,
+    // so the send that follows, which the link refuses, reports the end; a frame carried apart is promised its carriage's room
     // as it stands, its datagrams written as they are sent.
     #[cfg(wz_room_promises)]
     #[inline(never)]
@@ -5731,7 +5731,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         #[cfg(feature = "quic")]
         if self.carries_apart(class) {
-            return (self.room_apart(false).0.room == LinkRoom::Free).then(RoomPermit::trivial);
+            return (self.room_apart(false).0.room != LinkRoom::Congested)
+                .then(RoomPermit::trivial);
         }
         #[cfg(not(feature = "quic"))]
         let _ = class;
@@ -6965,13 +6966,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// the streams owe nothing is held only by the frames the session holds lent, which its own
     /// sends settle, so it has room for a message that may join one, and with `lend` only where it
     /// lends (`Self::room_now`). The send half is waited for whatever the
-    /// message, as the streams' question waits for it. A link that has ended answers room, so the
-    /// send that follows reports the end; with `lend` the room is taken as it is found.
+    /// message, as the streams' question waits for it. A link that writes nothing more answers so, as
+    /// there; with `lend` the room is taken as it is found.
     fn room_apart(&self, lend: bool) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
         if self.unwritable() {
-            return (free, None);
+            return (RoomAnswer::at_once(LinkRoom::Gone), None);
         }
         let (room, lent) = if lend {
             let lent = tx.region().lend(usize::MAX, self.framing().headroom());
@@ -11754,6 +11755,29 @@ mod tests {
         );
     }
 
+    /// A link whose write failed answers a question of room that it is gone, whether the question asks
+    /// for a frame's bytes or not and whether its sender may wait, and lends none. Turned red by an
+    /// answer of room, for which a frame is built that its link does not write.
+    #[test]
+    fn a_link_whose_write_failed_has_no_room_and_is_gone() {
+        let link = trying();
+        link.pipe().write_fails.set(true);
+        assert_eq!(
+            link.send_blocking(b"ours", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        for lend in [false, true] {
+            for wait in [
+                RoomWait::Drop { wait_us: 0 },
+                RoomWait::Block { wait_us: 1_000 },
+            ] {
+                let (answer, lent) = link.room_for(lend, TxLane::of(Priority::DEFAULT), wait);
+                assert_eq!(answer.room, LinkRoom::Gone, "lend {lend}, {wait:?}");
+                assert!(lent.is_none(), "lend {lend}, {wait:?}");
+            }
+        }
+    }
+
     /// What the peer sent before a write of ours failed is received before the link is lost, and
     /// the link is lost for the failed write: a peer that resets the connection leaves what it
     /// sent first in the stream, which hands it over before the reset. Turned red by a failed write
@@ -12428,7 +12452,7 @@ mod tests {
         link.end(LostCause::PeerClosed);
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 5_000_000 }),
-            RoomAnswer::at_once(LinkRoom::Free),
+            RoomAnswer::at_once(LinkRoom::Gone),
             "an ended link waits for nothing"
         );
     }
@@ -14634,8 +14658,7 @@ mod tests {
 
     /// A link that owes nothing has room at once however full its stream is, also while the frames
     /// its session holds lent fill its ring, whose open batches take the message or are sent first
-    /// and their room lent again, and has room once it has ended, so the send that follows reports
-    /// the end. A frame that asks for bytes of its own has none there until one is back, told so with
+    /// and their room lent again, and is gone once it has ended, for whom no frame is built. A frame that asks for bytes of its own has none there until one is back, told so with
     /// no wait, as no stream gives them. Turned red by a question of room that waits for the stream,
     /// one that counts the frames the session holds lent (`has_room` alone), which answers congested
     /// below, or an ask for bytes answered room and lent none.
@@ -14676,13 +14699,13 @@ mod tests {
         );
         assert_eq!(
             answer,
-            RoomAnswer::at_once(LinkRoom::Free),
-            "an ended link, asked for bytes, has its send report the end too"
+            RoomAnswer::at_once(LinkRoom::Gone),
+            "an ended link, asked for bytes, is gone too"
         );
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
-            RoomAnswer::at_once(LinkRoom::Free),
-            "an ended link has room, for its send to report the end"
+            RoomAnswer::at_once(LinkRoom::Gone),
+            "an ended link has no room to tell of"
         );
         assert!(
             link.pipe().room_waits.borrow().is_empty(),
