@@ -1946,14 +1946,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.requests_wait() || self.row.words.owes.word().keeps_requests()
     }
 
-    /// Keep `to`, the Final of a Request this sink's read refused for want of a row, among the Finals
-    /// the rows owe where they have a place for it (`FinalHolds::keep_end`), and elsewhere in the mark
+    /// Keep the Final of the Request this sink's read refused for want of a row, which it left in
+    /// `ReadRecords::refused`, among the Finals the rows owe where they have a place for it (`FinalHolds::keep_end`), and elsewhere in the mark
     /// of its face (`owed::OwedAnswers::keep_refused`), with no wait: sent with what else
     /// the reader owes the face's link (`Session::send_answers_owed`), and the link's read stopped
     /// while its mark keeps one (`Session::reads_stop_for_room`). A group's is kept in the group's row,
     /// among the ends it owes (`GroupNotes::owes_end`), and its read goes on.
+    // Out of line, and asked where one was refused: the Final lies in this frame, under none of the
+    // callbacks of the Requests that found their rows.
     #[cfg(wz_owes_answers)]
-    fn keep_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
+    #[cold]
+    #[inline(never)]
+    fn keep_refused(&self) {
+        let Some(to) = self.records.refused.take() else {
+            return;
+        };
         debug_assert_eq!(
             self.row.at(),
             to.place(),
@@ -2137,8 +2144,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             );
             let _ = self.walk_lent(&mut walk);
             drop(lent);
-            if let Some(to) = self.records.refused.take().filter(|_| !over) {
-                self.keep_refused(to);
+            if over {
+                self.records.refused.set(None);
+            } else if self.records.refused.get().is_some() {
+                self.keep_refused();
             }
             self.mark_left_unsent();
             engine.send_answers_owed();
@@ -3619,10 +3628,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 // A refused Request's Final is kept in its face's mark now the session's lock is let
                 // go of, before what the reader owes is sent.
                 #[cfg(wz_owes_answers)]
-                let refused = self.records.refused.take();
-                #[cfg(wz_owes_answers)]
-                if let Some(to) = refused {
-                    self.keep_refused(to);
+                if self.records.refused.get().is_some() {
+                    self.keep_refused();
                 }
                 // The Final the Request owes, left in its row under the session's lock, leaves
                 // before the next record is read: left there for the end of the step, the rows of
