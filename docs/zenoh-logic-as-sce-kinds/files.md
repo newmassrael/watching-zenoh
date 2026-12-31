@@ -287,6 +287,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/direct/left.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/peer_turns.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/row_site.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/direct/send_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/driven.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/dropped.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/egress.rs` | S7 | |
@@ -436,6 +437,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/returning_open.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/row_timers.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/scouting_clock.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/send_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/session_counts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/session_holders.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/session_lifecycle.rs` | excluded: test | Test-only file by its name. |
@@ -527,6 +529,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_congested/owed.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/program_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/program_wait/held.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/send_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/turns.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/untold.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_held.rs` | excluded: test | Test-only file by its name. |
@@ -836,6 +839,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/scout_world.rs` | excluded: test | The scouting group a unit test stands up for a scout's window and an open's lookup, and the tests over it; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/segment_sender.rs` | S7 | |
 | `crates/wz-capi-pico/src/send_failure_world.rs` | excluded: test | Tests of a client of the simulated world whose link fails a write's send, holds no transport, or whose session is closed; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/send_wait.rs` | S7 | |
 | `crates/wz-capi-pico/src/serde.rs` | S7 | |
 | `crates/wz-capi-pico/src/session.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_counts.rs` | S7 | |

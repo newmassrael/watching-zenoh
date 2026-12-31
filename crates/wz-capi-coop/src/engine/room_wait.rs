@@ -1909,7 +1909,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait.refused.set(Some(kept));
             return;
         }
-        if refused.is_empty() || self.keeps_refused(wait.settles_refused()) {
+        if !self.keeps_refused(wait.settles_refused()) {
+            self.count_refused_on(refused);
+        }
+    }
+
+    /// Count one message lost on each link of `refused`, which its sender does not keep.
+    #[cfg(wz_counts_refused)]
+    pub(super) fn count_refused_on(&self, refused: &DroppedOn) {
+        if refused.is_empty() {
             return;
         }
         let Some(core) = self.live() else {
