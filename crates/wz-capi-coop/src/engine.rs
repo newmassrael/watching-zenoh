@@ -23077,6 +23077,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         feature = "session-counts",
+        feature = "push",
         wz_runtime_link_owes
     ))]
     pub(crate) fn frames_lost_on_the_books(&self) -> u64 {
@@ -33975,14 +33976,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`mark_wait_in_callback`] in the pool a test gave the session (`Self::use_pool`).
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_owners,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
+    #[cfg(all(test, wz_owners, wz_host_listen_tests))]
     pub(crate) fn mark_wait_in_callback(&self) -> CallbackWait {
         self.pool().block_here()
     }
@@ -34041,14 +34035,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many threads the session's read task holds of its own: its first and the rest of its
     /// team; none where no task of the library's runs.
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_owners,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
+    #[cfg(all(test, wz_owners, wz_host_listen_tests))]
     pub(crate) fn read_task_threads(&self) -> usize {
         match lock(&self.reader).as_ref() {
             Some(ReadTask::Own { team, .. }) => 1 + team.iter().flatten().count(),

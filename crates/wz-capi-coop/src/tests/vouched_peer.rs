@@ -773,7 +773,7 @@ fn the_ingress_rules_judge_the_message_whose_number_shows_the_dictionary() {
 /// another is declared each key as upstream declares it, and reads each by that, but over datagrams,
 /// where each goes whole. Neither is declared a key over datagrams. Turned red by an entry declared to
 /// a peer that holds it, or by an id of the dictionary sent undeclared to one that holds another
-/// (`LinkKeys::form`).
+/// (`LinkKeys::naming`).
 #[test]
 fn a_peer_that_announced_a_dictionary_is_told_no_entry_of_the_same_and_every_key_of_another() {
     let another = || KeyIds::new([(41, "lab/else"), (7, "lab/rig")]).expect("a valid dictionary");

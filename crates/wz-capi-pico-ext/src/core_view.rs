@@ -377,6 +377,10 @@ pub mod ext_interface {
                 out: *mut u64,
             ) -> crate::result::ZResult;
             #[cfg(feature = "replay-cache")]
+            pub fn zext_interface_cancellation_token_new(
+                token: *mut super::cancellation::z_owned_cancellation_token_t,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "replay-cache")]
             pub fn zext_interface_declare_history_queryable(
                 session: *const super::session::z_loaned_session_t,
                 queryable: *mut super::query::z_owned_queryable_t,
@@ -967,25 +971,41 @@ pub mod query {
 /// The token the replay subscriber asks its gets under (`crate::cancellation`).
 #[cfg(feature = "replay-cache")]
 pub mod cancellation {
-    use super::get::z_moved_cancellation_token_t;
+    /// An owned cancellation token (pico `z_owned_cancellation_token_t`), two words of the core's.
+    #[repr(C)]
+    pub struct z_owned_cancellation_token_t {
+        _opaque: [*mut core::ffi::c_void; 2],
+    }
 
-    /// No token: the core's own is no function of its interface, and one of `z_cancellation_token_new`'s
-    /// may be one of the few a program states for itself. A get asked without one ends at its deadline.
-    pub(crate) struct OwnToken;
+    /// A loaned cancellation token (pico `z_loaned_cancellation_token_t`), only pointed at.
+    #[repr(C)]
+    pub struct z_loaned_cancellation_token_t {
+        _opaque: [u8; 0],
+    }
 
-    impl OwnToken {
-        pub(crate) fn new() -> Option<Self> {
-            Some(Self)
+    /// A moved cancellation token (pico `z_moved_cancellation_token_t`), only pointed at.
+    #[repr(C)]
+    pub struct z_moved_cancellation_token_t {
+        _opaque: [u8; 0],
+    }
+
+    core_imports! {
+        extern "C" {
+            pub fn z_cancellation_token_clone(
+                dst: *mut z_owned_cancellation_token_t,
+                src: *const z_loaned_cancellation_token_t,
+            ) -> crate::result::ZResult;
+            pub fn z_cancellation_token_cancel(
+                token: *mut z_loaned_cancellation_token_t,
+            ) -> crate::result::ZResult;
+            pub fn z_cancellation_token_loan(
+                token: *const z_owned_cancellation_token_t,
+            ) -> *const z_loaned_cancellation_token_t;
+            pub fn z_cancellation_token_move(
+                token: *mut z_owned_cancellation_token_t,
+            ) -> *mut z_moved_cancellation_token_t;
+            pub fn z_cancellation_token_drop(token: *mut z_moved_cancellation_token_t);
         }
-
-        pub(crate) fn with<R>(
-            &self,
-            ask: impl FnOnce(*mut z_moved_cancellation_token_t) -> R,
-        ) -> R {
-            ask(core::ptr::null_mut())
-        }
-
-        pub(crate) fn cancel(&self) {}
     }
 }
 
@@ -1028,13 +1048,6 @@ pub mod get {
         _opaque: [u8; 0],
     }
 
-    /// A moved cancellation token (pico `z_moved_cancellation_token_t`), only pointed at.
-    #[cfg(feature = "unstable-api")]
-    #[repr(C)]
-    pub struct z_moved_cancellation_token_t {
-        _opaque: [u8; 0],
-    }
-
     /// The consolidation of a get (pico `z_query_consolidation_t`).
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1061,7 +1074,7 @@ pub mod get {
         #[cfg(feature = "unstable-api")]
         pub source_info: *mut z_source_info_t,
         #[cfg(feature = "unstable-api")]
-        pub cancellation_token: *mut z_moved_cancellation_token_t,
+        pub cancellation_token: *mut super::cancellation::z_moved_cancellation_token_t,
         pub accept_replies: core::ffi::c_int,
     }
 

@@ -16985,14 +16985,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reads nothing meanwhile: whether it was claimed, whether it lies in its row's place of the
     /// room, whether the face's read slot was held while it was, whether a clear let the slot go,
     /// and whether a drop of the claims did; `None` where the slot was held as the test began.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_leaders,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
+    #[cfg(all(test, wz_leaders, wz_host_listen_tests))]
     pub(crate) fn claim_in_room(&self) -> Option<[bool; 5]> {
         let face = self.first_row();
         let at = face.at();
@@ -17564,15 +17557,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many owners hold a face of the session now.
-    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_owners,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
+    // Read by the tests of the host's threads alone (`tests::listen_host`, `tests::host_group`),
+    // built where they are.
+    #[cfg(all(test, wz_owners, any(wz_host_listen_tests, wz_host_group_path_tests)))]
     pub(crate) fn owners_holding(&self) -> usize {
         self.pool().holding(self.pooled_at())
     }
@@ -27047,8 +27034,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[cold]
     #[inline(never)]
-    pub(super) fn linked_faces(&self) -> super::answered::PutFaces {
-        let mut up = super::answered::PutFaces::none(0);
+    pub(super) fn linked_faces(
+        &self,
+    ) -> wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WORDS }> {
+        let mut up = wz_session_core::handed::FaceSlots::none(0);
         for (at, face) in self.direct.slots().enumerate() {
             let is_up = face.is_some_and(|face| {
                 #[cfg(feature = "group")]
@@ -27075,7 +27064,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the link of `face` stands: not one that ended, though no look let go of it yet, but where
     /// another link of the face goes on for it.
-    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    #[cfg(all(
+        wz_owes_answers,
+        any(
+            feature = "replay-cache",
+            all(feature = "push", wz_beats_wait, feature = "router")
+        )
+    ))]
     fn has_a_link(face: &DirectFace<L, C, Abi>) -> bool {
         #[cfg(wz_face_joins)]
         let goes_on = face.words.joined_links.load(Ordering::Acquire) != 0;
@@ -31565,7 +31560,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if sent.is_none() {
             pass.kept(kept, group.kept_chain_sent(sender));
         }
+        // The put's call makes no pass after this one, whatever it came to here, so no chain is left
+        // under its name as the place is let go of: kept for no one, it would hold back every message
+        // of the group after it.
+        if ask != RoomAsk::Tries && super::room_wait::waits_itself(sender) {
+            group.asks_no_more(sender);
+        }
         sent
+    }
+
+    /// Whether a group's link keeps a chain under the name of a send whose call waits itself
+    /// (`room_wait::waits_itself`): between two calls none does, as such a send is not come back with.
+    /// Built where its reader is (`group_congested::refused::host`).
+    #[cfg(all(
+        test,
+        wz_face_places,
+        wz_send_waits,
+        feature = "group",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ))]
+    pub(crate) fn groups_keep_a_calls_chain(&self) -> bool {
+        #[cfg(feature = "multicast-beside-unicast")]
+        let mut rows = self.direct.group_rows();
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        let mut rows = (self.direct.get(super::GROUP_PLACE).into_iter()).map(|row| (0, row));
+        rows.any(|(_, row)| {
+            let mut send = row.site.hold_send(Waiter::Program);
+            send.as_mut()
+                .and_then(|send| send.tx())
+                .and_then(|tx| tx.group())
+                .is_some_and(|group| group.keeps_a_calls_chain())
+        })
     }
 
     /// The hold `Self::group_leg` sends under, or what the put comes to on the row with none.
@@ -32700,7 +32729,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         any(
-            all(feature = "listen", feature = "model"),
+            all(
+                feature = "listen",
+                feature = "model",
+                feature = "push",
+                feature = "threads"
+            ),
             not(any(feature = "listen", feature = "group"))
         )
     ))]
@@ -33688,11 +33722,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that lock, so a caller is answered while another thread holds it.
     #[cfg(all(
         test,
-        feature = "std",
         wz_leaders,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
+        wz_host_listen_tests,
+        any(wz_owners, not(feature = "read-team"))
     ))]
     pub(crate) fn seat_is_taken_with_the_lock_free(&self) -> bool {
         self.try_lock().is_some() && self.seat.seated()
@@ -33701,11 +33733,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether no face's send place is held now: a try of each finds no holder.
     #[cfg(all(
         test,
-        feature = "std",
         wz_leaders,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
+        wz_host_listen_tests,
+        any(wz_owners, not(feature = "read-team"))
     ))]
     pub(crate) fn send_places_are_free(&self) -> bool {
         // As [`Self::send_place_is_free`] marks its look.

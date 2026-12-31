@@ -90,6 +90,17 @@ mod owed;
 mod own_sends;
 #[cfg(all(feature = "app-transport", feature = "push", wz_face_places))]
 mod program_wait;
+#[cfg(any(
+    all(feature = "app-transport", feature = "push", wz_face_places),
+    all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    )
+))]
+mod refused;
 #[cfg(feature = "send-wait")]
 mod send_wait;
 #[cfg(all(

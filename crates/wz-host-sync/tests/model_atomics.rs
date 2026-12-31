@@ -23,7 +23,7 @@ mod models {
     use core::ptr::NonNull;
 
     use wz_host_sync::atomic::{fence, AtomicU32, AtomicU8, Ordering};
-    use wz_host_sync::model::{check, check_with, Search};
+    use wz_host_sync::model::{check, check_with, switch_point, Handover, Search};
     use wz_host_sync::{spawn_fn, spawn_on, Parker, RawLock, ThreadRecord};
 
     /// Message passing over a flag: one thread writes the data and then the flag, the other reads
@@ -71,6 +71,58 @@ mod models {
     #[should_panic(expected = "a stale read")]
     fn a_released_flag_loaded_relaxed_publishes_nothing() {
         message_passing(Ordering::Release, Ordering::Relaxed);
+    }
+
+    /// Message passing over a stack of the host's, whose own lock orders the two for no checker: one thread
+    /// writes the data and gives the stack a byte, the other takes the byte, if it came, and reads the
+    /// data. `ordered`: the byte carries what was done before it (`Handover`).
+    fn message_passing_over_a_stack(ordered: bool) {
+        check(move || {
+            let data = Arc::new(AtomicU32::new(0));
+            let stack = Arc::new(std::sync::Mutex::new((false, Handover::default())));
+            let writer = {
+                let (data, stack) = (Arc::clone(&data), Arc::clone(&stack));
+                spawn_fn(move || {
+                    data.store(42, Ordering::Release);
+                    switch_point();
+                    let mut stack = stack.lock().expect("no thread panicked");
+                    stack.0 = true;
+                    if ordered {
+                        stack.1.give();
+                    }
+                })
+                .expect("a thread of the model")
+            };
+            switch_point();
+            let came = {
+                let stack = stack.lock().expect("no thread panicked");
+                stack.1.take();
+                stack.0
+            };
+            if came {
+                assert_eq!(
+                    data.load(Ordering::Acquire),
+                    42,
+                    "a stale read: the byte came and the data written before it was not seen"
+                );
+            }
+            writer.join();
+        });
+    }
+
+    /// CONTROL of the one below: with nothing carried, the search reaches the run in which the byte is
+    /// taken and the data's first value read.
+    #[test]
+    #[should_panic(expected = "a stale read")]
+    fn a_stack_the_checker_does_not_see_orders_nothing() {
+        message_passing_over_a_stack(false);
+    }
+
+    /// What a thread took of a stack comes after what was done before it was given. Turned red by a
+    /// clock left with either side (`Handover::give`, `Handover::take`).
+    #[test]
+    fn what_a_stack_carries_comes_after_what_its_sender_did() {
+        message_passing_over_a_stack(true);
     }
 
     /// Store buffering: each thread stores to its own location and loads the other's. Whether the

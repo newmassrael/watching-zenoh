@@ -175,11 +175,23 @@ impl core::error::Error for HostError {}
 
 /// What every callback and job of one subscriber shares.
 // `repr(C)`, the part the build sizes last (the key's room): every
-// field the subscriber's code reads lies at the same offset whatever their capacities (R4800).
+// field the subscriber's code reads lies at the same offset whatever their capacities (R4800). The
+// words most steps read come before the machine, as its table is long ([`State`]).
 #[repr(C)]
 struct Shared<E: SubscriberHost> {
     /// Held weakly: the engine holds the callbacks that hold this.
     engine: E::Handle,
+    /// The subscription's row, whose column the machine is: its word, 0 until it is declared.
+    row: AtomicU64,
+    /// The timeout of every get, in milliseconds.
+    timeout_ms: u32,
+    /// The destination of every get.
+    dest: Locality,
+    /// Which upstream's `@adv` keys the subscriber writes and reads.
+    contract: AdvancedContract,
+    /// Set as the subscriber is taken down, before its sources' jobs are stopped: a job a walk
+    /// starts after it is stopped by that walk, so none outlives the teardown.
+    closing: AtomicBool,
     /// The machine, the column of the subscription's row: walked by the engine in the column's
     /// turn, one walk at a time ([`walk_machine`]), so it keeps no lock of its own.
     state: UnsafeCell<State>,
@@ -188,14 +200,6 @@ struct Shared<E: SubscriberHost> {
     on_sample: OnSample,
     /// The scope the walks tell the miss listeners in, its host's ([`Callbacks::scope`]).
     scope: Option<CallScope>,
-    /// The subscription's row, whose column the machine is: its word, 0 until it is declared.
-    row: AtomicU64,
-    /// The destination of every get.
-    dest: Locality,
-    /// The timeout of every get, in milliseconds.
-    timeout_ms: u32,
-    /// Which upstream's `@adv` keys the subscriber writes and reads.
-    contract: AdvancedContract,
     /// The bounds of a detected late publisher's history get: its depth and its age.
     late: (Option<usize>, Option<core::time::Duration>),
     /// How long a source nobody hears from is kept, which the retention sweep reads each run.
@@ -203,9 +207,6 @@ struct Shared<E: SubscriberHost> {
     retention: core::time::Duration,
     /// The period of each source's periodic job, in milliseconds ([`PeriodicJobs::PerSource`]).
     period_ms: u64,
-    /// Set as the subscriber is taken down, before its sources' jobs are stopped: a job a walk
-    /// starts after it is stopped by that walk, so none outlives the teardown.
-    closing: AtomicBool,
     /// What lets go of the count of this part the engine holds for the subscription's column,
     /// which the engine runs once it is done with the row: written by [`attach_machine`] with
     /// that count, before the engine is handed it, and run by no one before.
@@ -2667,8 +2668,7 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
         let own_key = matches!(source, SourceKey::Timestamped(_)).then_some(token.keyexpr);
         ask_node_of(shared, source, own_key, finish, shared.timeout_ms);
         // The count of its asking is given back.
-        let run = decide(shared, |state| state.recovery_ended(tag));
-        hand_run(shared, run, None, now);
+        end_asking(shared, Finish::Source(tag), now);
     }
 }
 
@@ -2687,8 +2687,7 @@ unsafe fn ask_detected<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag, no
         };
         ask_begun(shared, &source, Finish::Source(tag), within);
         // The count of its asking is given back.
-        let run = decide(shared, |state| state.recovery_ended(tag));
-        hand_run(shared, run, None, now);
+        end_asking(shared, Finish::Source(tag), now);
     }
 }
 
@@ -2751,8 +2750,7 @@ unsafe fn admit_first<E: SubscriberHost>(
             unsafe {
                 ask_begun(shared, &key, Finish::Source(tag), shared.timeout_ms);
                 // The count of its asking is given back.
-                let run = decide(shared, |state| state.recovery_ended(tag));
-                hand_run(shared, run, None, now);
+                end_asking(shared, Finish::Source(tag), now);
             }
         }
     }
@@ -2915,8 +2913,7 @@ unsafe fn ask_node<E: SubscriberHost>(
             decide(shared, |state| state.source_asked(tag));
         }
         // The count of its asking is given back.
-        let run = decide(shared, |state| state.recovery_ended(tag));
-        hand_run(shared, run, None, now);
+        end_asking(shared, Finish::Source(tag), now);
         refused
     }
 }
@@ -2972,8 +2969,7 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
         Some(EverySilent::Ask) => unsafe {
             ask_history(shared, GetOn::History, Finish::History, false);
             // The count of its asking is given back.
-            let run = decide(shared, State::ended_beside_others);
-            hand_run(shared, run, None, now);
+            end_asking(shared, Finish::History, now);
         },
         Some(EverySilent::Over) => {
             let engine = E::upgrade(&shared.engine);
@@ -3043,8 +3039,7 @@ unsafe fn ask_silent<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag, now:
             None => return,
         }
         // The count of its asking is given back.
-        let run = decide(shared, |state| state.recovery_ended(tag));
-        hand_run(shared, run, None, now);
+        end_asking(shared, Finish::Source(tag), now);
     }
 }
 
@@ -3103,8 +3098,7 @@ unsafe fn ask_node_unasked<E: SubscriberHost>(
             decide(shared, |state| state.node_asked(Some(source.node())));
         }
         // The count of the get that is over is given back, the new one's standing.
-        let run = decide(shared, State::ended_beside_others);
-        hand_run(shared, run, None, now);
+        end_asking(shared, Finish::History, now);
     }
     true
 }
@@ -3415,9 +3409,7 @@ unsafe fn get_ended<E: SubscriberHost>(
     };
     if !owed {
         // SAFETY: the caller's.
-        let run = unsafe { decide(shared, |state| finish.run(state)) };
-        // SAFETY: the caller's.
-        unsafe { hand_run(shared, run, None, now) };
+        unsafe { end_asking(shared, finish, now) };
     }
     if of_every {
         let mut from = 0;
@@ -3651,8 +3643,7 @@ unsafe fn ask_rests<E: SubscriberHost>(shared: &Shared<E>, now: u64) {
                 ask_begun(shared, &source, Finish::Source(tag), shared.timeout_ms);
             }
             // The count of its asking is given back.
-            let run = decide(shared, |state| state.recovery_ended(tag));
-            hand_run(shared, run, None, now);
+            end_asking(shared, Finish::Source(tag), now);
         }
     }
 }
@@ -3718,6 +3709,21 @@ unsafe fn decide<E: SubscriberHost, R>(
 ) -> R {
     // SAFETY: the caller's: this is the state's one borrow, for the step alone.
     step(unsafe { &mut *shared.state.get() })
+}
+
+/// Give back the count one get of `finish` was asked with, over or never out, and hand on what the
+/// source, or each source, holds back for no other ([`Finish::run`]).
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: a get's end and each asker of a history end by this one body, which alone holds the run.
+#[inline(never)]
+unsafe fn end_asking<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now: u64) {
+    // SAFETY: the caller's.
+    unsafe {
+        let run = decide(shared, |state| finish.run(state));
+        hand_run(shared, run, None, now);
+    }
 }
 
 /// Hand on what a step decided ([`Run`]), in order: the records it holds back that go first,

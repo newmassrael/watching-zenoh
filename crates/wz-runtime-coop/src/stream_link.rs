@@ -77,7 +77,7 @@ use wz_session_core::link::{InterfaceBounds, InterfaceNames};
 use alloc::vec;
 
 #[cfg(feature = "close-tells-peers")]
-use wz_session_core::close_confirm::CloseAnswer;
+use wz_session_core::close_confirm::{AnswerScan, CloseAnswer};
 use wz_session_core::close_confirm::{CloseAsks, CloseQuestion};
 use wz_session_core::close_reason::CLOSE_BYTES;
 #[cfg(feature = "transport-compression")]
@@ -2489,18 +2489,15 @@ enum CloseMark {
     /// The question ahead of the Close found no room and waits for it as the Close does: its bytes
     /// are its session's to make again (`StreamFlow::write_kept_close`).
     Question = 0x8000,
-    /// The close's reader reads the peer unit by unit, for the answer (`StreamFlow::read_answer`).
-    ReadsUnits = 0x1000,
-    /// It no longer can, and passes over what the peer sends (`StreamFlow::read_peer`).
-    PassesOver = 0x4000,
+    /// The close's reader scans what the peer sends for the answer (`StreamFlow::read_answer`), which
+    /// stays once made.
+    Scans = 0x1000,
 }
 
 #[cfg(feature = "close-tells-peers")]
 impl CloseMark {
-    /// The marks of the close's reader, which stay once made.
-    const READS: CloseWord = Self::ReadsUnits as CloseWord | Self::PassesOver as CloseWord;
     /// Every mark.
-    const ALL: CloseWord = Self::READS | Self::Question as CloseWord;
+    const ALL: CloseWord = Self::Scans as CloseWord | Self::Question as CloseWord;
     /// Past the Close's two bytes: it goes behind its batch's header.
     #[cfg(feature = "transport-compression")]
     const WRAPPED: CloseWord = 1 << 16;
@@ -3025,12 +3022,12 @@ mod stream_state {
             _tx: &TxHold<'_, C>,
         ) -> Option<([u8; CLOSE_MOST], usize, bool)> {
             let word = self.kept_close.load(Ordering::Relaxed);
-            let kept = word & !CloseMark::READS;
+            let kept = word & !(CloseMark::Scans as CloseWord);
             if kept == 0 {
                 return None;
             }
             self.kept_close
-                .store(word & CloseMark::READS, Ordering::Relaxed);
+                .store(word & CloseMark::Scans as CloseWord, Ordering::Relaxed);
             let asks = kept & CloseMark::Question as CloseWord != 0;
             let close = (kept & !CloseMark::ALL).to_be_bytes();
             #[cfg(not(feature = "transport-compression"))]
@@ -3070,7 +3067,7 @@ mod stream_state {
         pub(in crate::stream_link) fn keeps_close(&self, _tx: &TxHold<'_, C>) -> bool {
             #[cfg(feature = "close-tells-peers")]
             {
-                self.kept_close.load(Ordering::Relaxed) & !CloseMark::READS != 0
+                self.kept_close.load(Ordering::Relaxed) & !(CloseMark::Scans as CloseWord) != 0
             }
             #[cfg(not(feature = "close-tells-peers"))]
             {
@@ -4448,12 +4445,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[inline(never)]
     fn end_with(&self, cause: LostCause, part: UnitPart) {
         if let Some(state) = self.stream() {
-            // The reader of a close that reads units reads the peer's end again, as it reads what is
-            // no unit, once it passes over what the peer sends.
-            #[cfg(feature = "close-tells-peers")]
-            if state.close_marked(CloseMark::ReadsUnits) && cause.ended_by_reading() {
-                return state.mark_close(&self.tx.hold(), CloseMark::PassesOver);
-            }
             let cause = match self.error.get() {
                 Some(first) if !cause.said_by_channel() => first.cause(),
                 _ => cause,
@@ -4648,14 +4639,28 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     None
                 }));
         }
+        self.read_stream(right, room, pooled)
+    }
+
+    /// Read what the stream holds into `room`, a buffer of a pool (`pooled`) or a place that outlasts no
+    /// call in the call itself, and one of the link's own as its stack reads (`Self::read_room`).
+    #[inline(always)]
+    fn read_stream(
+        &self,
+        right: ReadRight<'_>,
+        room: &mut [u8],
+        pooled: bool,
+    ) -> Result<Option<usize>, SocketFault> {
         if self.stream_socket().completes_into_buffer() && !pooled {
             // SAFETY: a read is posted only here, into a buffer of the link's own, which it never
-            // gives back, by the receive's read for the rest of a batch, after the part was moved
+            // gives back: by the receive's read for the rest of a batch, after the part was moved
             // to the front of the buffer, and the receive then ends on that part
             // with nothing spent before it; so the next receive goes straight to this read again,
             // moves nothing (nothing lies before the part) and hands it the same room of the same
             // buffer (its end fixed by the part, `Self::room_end`), which it does not lend, since
-            // no batch lies in it. The receive
+            // no batch lies in it. And by the reader of a close (`Self::read_answer`), behind the last
+            // receive, which hands it the room of the read it found posted, and that room at each
+            // turn. The receive
             // buffer is dropped after the stream (the field order of `StreamFlow`), and the
             // stack that made the link lent a buffer that lies apart from it
             // (`StreamSocket::COMPLETES_INTO_BUFFER`).
@@ -6477,7 +6482,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // `Self::close_turn`, or, with the `right` to read the socket, `Self::read_out_turn`; `took` is
     // told where the stream took bytes in the turn. With `asks`, `Self::asking_turn`, whose reads of
-    // the peer came to `read` where it read units.
+    // the peer came to `read` where it scanned them.
     // Out of line: one body for all.
     #[inline(never)]
     fn close_turn_by(
@@ -6745,50 +6750,97 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         PeerRead::More
     }
 
-    // Read what the peer still sends unit by unit, as the session reads it, for its `answer`, and let go of the rest: `None` where no close is under way, and where the link can
-    // read no unit now, for the peer's end or a unit that is none (`Self::end_with`) or for want of a
-    // buffer. From there on the close passes over what the peer sends (`Self::read_peer`), which reads
-    // the peer's end too, and lets go of it by its silence alone. A turn's reads are bounded as those
-    // are, but for the units the buffer holds, which no wait for the peer's input finds.
+    // Read what the peer still sends for its `answer`, and let go of the rest: `None` where no close is
+    // under way. The answer is looked for byte by byte (`AnswerScan`), behind what the last receive
+    // left, and where the scan stands is kept in `spent`, which no receive reads any more. So the close
+    // keeps no buffer of the session's pool between two turns, and needs none: with every other one
+    // held, by values the program keeps or by parts of other peers' batches, it reads into a scratch. A
+    // turn's reads are bounded as `Self::read_peer`'s are.
     #[cfg(feature = "close-tells-peers")]
     fn read_answer(&self, answer: &CloseAnswer) -> Option<PeerRead> {
         let state = self.stream()?;
+        let mut reading = self.free_reading()?;
+        let Reading { buf, right } = &mut *reading;
         let tx = self.tx.hold();
         let due_us = state.close_due_us(&tx);
         if due_us == CLOSE_UNTIMED || close_ended(due_us) || self.unwritable() {
             return None;
         }
-        state.mark_close(&tx, CloseMark::ReadsUnits);
+        let begun = state.close_marked(CloseMark::Scans);
+        state.mark_close(&tx, CloseMark::Scans);
         drop(tx);
-        if state.close_marked(CloseMark::PassesOver) {
-            return None;
+        let mut scan = AnswerScan::at(self.rx.spent.get());
+        let mut heard = false;
+        if !begun {
+            scan = AnswerScan::START;
+            heard = self.scan_held(buf, &mut scan, answer);
         }
-        let mut read = PeerRead::Quiet;
-        let mut units = 0_usize;
-        while units < CLOSE_READS_PER_TURN || self.rx.behind.get().whole() {
-            let held = (self.rx.spent.get(), self.rx.held.get());
-            let Some(unit) = self.next_unit() else {
-                if self.reads_none() {
-                    state.mark_close(&self.tx.hold(), CloseMark::PassesOver);
-                }
-                if self.unwritable() {
-                    return Some(PeerRead::Ended);
-                }
-                if held != (self.rx.spent.get(), self.rx.held.get()) {
-                    read = PeerRead::Spoke;
-                }
-                return (!state.close_marked(CloseMark::PassesOver)).then_some(read);
-            };
-            // SAFETY: the link is told the unit is over below, once its bytes were read.
-            let answered = answer.is_in(unsafe { unit.bytes() });
-            self.unit_over(unit, AfterUnit::Passed);
-            if answered {
-                return Some(PeerRead::Ended);
+        let pooled = buf.is_pooled();
+        let mut scratch = [0u8; CLOSE_SCRATCH_BYTES];
+        let room = match buf.bytes() {
+            Some(bytes) => bytes.get_mut(self.rx.held.get()..).unwrap_or_default(),
+            None => scratch.as_mut_slice(),
+        };
+        let mut reads = 0_usize;
+        let read = loop {
+            if heard {
+                break PeerRead::Ended;
             }
-            read = PeerRead::Spoke;
-            units = units.wrapping_add(1);
+            if reads == CLOSE_READS_PER_TURN {
+                break PeerRead::More;
+            }
+            match self.read_stream(right.lend(), room, pooled) {
+                Ok(Some(0)) | Err(_) => break PeerRead::Ended,
+                Ok(Some(n)) => heard = scan.reads(answer, room.get(..n).unwrap_or_default()),
+                Ok(None) if reads == 0 => break PeerRead::Quiet,
+                Ok(None) => break PeerRead::Spoke,
+            }
+            reads = reads.wrapping_add(1);
+        };
+        buf.idle();
+        self.rx.spent.set(scan.word());
+        Some(read)
+    }
+
+    // The first of what `Self::read_answer` scans: what the last receive left unread, in `buf` or in a
+    // place of the stream's own, which the link then lets go of. `held` is from there on where the
+    // close's reads of a buffer of the link's own begin: behind the part a read is posted behind, and
+    // else at its front.
+    #[cfg(feature = "close-tells-peers")]
+    #[inline(always)]
+    fn scan_held(
+        &self,
+        buf: &mut RxRegion<C>,
+        scan: &mut AnswerScan,
+        answer: &CloseAnswer,
+    ) -> bool {
+        let (from, held) = (self.rx.spent.get(), self.rx.held.get());
+        #[cfg(feature = "placed-reads")]
+        let place = self.rx.place.take();
+        #[cfg(feature = "placed-reads")]
+        // SAFETY: the link holds the place still, its first `held` bytes as the stream wrote them, and
+        // the session is done with what it was handed of it; it is let go of below.
+        let placed =
+            place.map(|place| unsafe { &*NonNull::slice_from_raw_parts(place.0, held).as_ptr() });
+        #[cfg(not(feature = "placed-reads"))]
+        let placed = None::<&[u8]>;
+        // Asked for only where it holds some: a link of a pool would claim a buffer else.
+        let bytes = match placed {
+            None if from < held => buf.bytes().map(|bytes| &*bytes),
+            placed => placed,
+        };
+        let part = bytes.and_then(|bytes| bytes.get(from..held));
+        let heard = part.is_some_and(|part| scan.reads(answer, part));
+        #[cfg(feature = "placed-reads")]
+        if place.is_some() {
+            self.stream_socket().let_go_input(held);
         }
-        Some(PeerRead::More)
+        let posted = self.stream_socket().posted_read() != PostedRead::None;
+        self.rx.held.set(if posted { held } else { 0 });
+        self.rx.behind.set(Behind::Part);
+        // The buffer may be shared with a payload the program keeps.
+        buf.idle();
+        heard
     }
 
     // The end of a link that is dropped: the turns of its reader (`Self::read_out_turn`) made here,
@@ -14691,7 +14743,14 @@ mod tests {
     /// [`trying`] of an established session: its close waits, and listens to its peer for a lease.
     #[cfg(feature = "close-tells-peers")]
     fn waiting() -> Trying {
-        let link = trying();
+        waiting_over(buffer())
+    }
+
+    /// [`waiting`], its receive buffer `rx`.
+    #[cfg(feature = "close-tells-peers")]
+    fn waiting_over(rx: RxRegion<Cell<bool>>) -> Trying {
+        let link: Trying = StreamFlow::over(Pipe::<true>::default(), rx, slots())
+            .expect("the place holds the socket's type");
         link.stream()
             .expect("a link of a stream")
             .keep_waits(&wz_session_core::link::TxPipeline::DEFAULT);
@@ -14706,7 +14765,7 @@ mod tests {
     /// before it, and ends then as at the peer's end of the stream, with the peer still sending. The
     /// CONTROLs are the turns before the answer, among them one that read the answer to another's
     /// question. Turned red by a reader's turn that hears no answer (`StreamFlow::read_answer`), or
-    /// takes any for its own (`CloseAnswer::is_in`).
+    /// takes any for its own (`AnswerScan::reads`).
     #[cfg(feature = "close-tells-peers")]
     #[test]
     fn a_question_answered_ends_the_close() {
@@ -14743,10 +14802,51 @@ mod tests {
         assert_eq!(link.lost(), Some(LostCause::ClosedHere));
     }
 
+    /// A close hears the answer whose first bytes the link holds as it begins, in the pool's one buffer,
+    /// which a payload keeps: it lets go of the buffer and reads the rest in none. The CONTROLs are the
+    /// turn that read the part, and the payload's bytes. Turned red by a close that reads its answer in a
+    /// buffer of the pool alone, one that forgets the part (`StreamFlow::scan_held`), or one that keeps
+    /// the buffer between two turns.
+    #[cfg(all(feature = "close-tells-peers", feature = "session-unicast-accept"))]
+    #[test]
+    fn a_question_is_answered_beside_a_pool_with_no_buffer_free() {
+        use wz_session_core::byte_cells::CountCell;
+        let Some((question, asked, hears)) = question() else {
+            return;
+        };
+        let answer = batch(&hears.bytes());
+        let hears = CloseAsks::Hears(&hears);
+        for cut in 0..answer.len() {
+            let pool = pool(1);
+            let link = waiting_over(RxRegion::pooled(pool));
+            let (part, rest) = answer.split_at(cut);
+            queue(&link, &[batch(b"first").as_slice(), part].concat());
+            let (_, kept_at, head) = received_and_shared(&link, pool);
+            assert_eq!(link.tx_last(&asked), LinkSendOutcome::Sent);
+            assert_eq!(link.tx_last(&CLOSE), LinkSendOutcome::Sent);
+            let reads = |turn| matches!(turn, CloseTurn::Reads { .. });
+            let writes = CloseAsks::Writes(&question);
+            assert!(reads(link.asking_turn(writes, 5)), "CONTROL");
+            assert!(reads(link.asking_turn(hears, 5)), "CONTROL: cut at {cut}");
+            assert_eq!(pool.in_use(), 1, "cut at {cut}: the payload's");
+            // SAFETY: the head lies in the test's leaked arena, which outlives every holder.
+            let head = unsafe { head.as_ref() };
+            let holders = CountCell::get(&head.refs, core::sync::atomic::Ordering::Relaxed);
+            assert_eq!(holders, 1, "cut at {cut}");
+            queue(&link, rest);
+            assert_eq!(link.asking_turn(hears, 6), CloseTurn::Ended, "cut at {cut}");
+            assert_eq!(link.lost(), Some(LostCause::ClosedHere));
+            // SAFETY: the share keeps the buffer the kept bytes lie in, in the leaked arena.
+            let kept = unsafe { core::slice::from_raw_parts(kept_at, 5) };
+            assert_eq!(kept, b"first", "CONTROL");
+            head.refs.sub();
+        }
+    }
+
     /// A peer that answers nothing ends the close with its end of the stream as one asked nothing does,
     /// behind bytes that are no unit of the session's too, which end nothing themselves. The CONTROL is
-    /// the turn that reads them. Turned red by a link that ends on what its closer reads and cannot
-    /// (`StreamFlow::end_with`), with the peer still to read what it was sent.
+    /// the turn that reads them. Turned red by a link that ends on what its closer reads and is no unit
+    /// (`StreamFlow::read_answer`), with the peer still to read what it was sent.
     #[cfg(feature = "close-tells-peers")]
     #[test]
     fn a_question_unanswered_ends_with_the_peers_stream() {
