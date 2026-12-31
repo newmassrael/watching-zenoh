@@ -968,8 +968,9 @@ impl NodeDebt {
             Owes::Stood { missed: false, .. } | Owes::Stood { opening: true, .. } => {
                 (Self::OWED | Self::WHY_JOINED, 0)
             }
-            // Its answer to an ask made since may lie ahead of this JOIN, where none of it is read.
-            Owes::Stood { .. } => (Self::HOLED | Self::WHY_JOINED, Self::NOW),
+            // Its answers to the asks made till now, for its tokens too, may lie ahead of this JOIN,
+            // where none of them is read.
+            Owes::Stood { .. } => (Self::HOLED | Self::WHY_JOINED | Self::WHY_GAPPED, Self::NOW),
         };
         Self {
             state: AtomicU8::new(state | Self::TAKEN),
@@ -1094,9 +1095,9 @@ impl NodeDebt {
     }
 
     /// Whether it may have said something of its tokens this node did not hear, and is asked for what it
-    /// declares by the group's next ask. What a member that stood before this session said by then is
-    /// asked for by the subscribers, and one that returned and sent nothing meanwhile had its own told
-    /// again.
+    /// declares by the group's next ask. What a member that stood before this session said by then was
+    /// asked for as the session joined, where it is met ahead of its answer to that, and one that
+    /// returned and sent nothing meanwhile had its own told again.
     fn may_have_said(&self) -> bool {
         (self.owed() || self.at() == Self::LOST) && self.is_gapped()
     }
@@ -10457,6 +10458,39 @@ mod tests {
                 d.admit_member_head(SRC_A, frame_head(true, 558), 9_000);
                 assert_eq!(join(&mut d, 558, 10_000), (true, false), "CONTROL");
             }
+        }
+    }
+
+    /// The tokens of a member that stood before the session joined are asked for again where it is met
+    /// behind a later ask, by a JOIN that states that it had sent something: what it answered by then
+    /// was read by none. They are news to no subscriber that asked for no history. The CONTROLs are one
+    /// that had sent nothing, and one met ahead of any later ask, whose answer is yet to come. Turned
+    /// red by one of whom the ask says nothing of its tokens (`NodeDebt::new`).
+    #[test]
+    fn a_member_that_stood_met_behind_a_later_ask_is_asked_for_its_tokens() {
+        for (sent, later) in [(20, true), (0, true), (20, false)] {
+            let case = alloc::format!("sent {sent}, a later ask {later}");
+            let mut d = running_dispatcher::<2>(8_000);
+            d.note_asked(true);
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            if later {
+                d.note_asked(true);
+            }
+            assert!(!d.asks_tokens_again(), "CONTROL: {case}");
+            let stands = JoinBaseline {
+                next_sn_reliable: sent,
+                ..sn0()
+            };
+            assert_eq!(
+                d.ingest_join(ZID_B, SRC_B, stands, 5_000),
+                JoinOutcome::Admitted
+            );
+            let row = d.row_of(SRC_B).expect("the member stands");
+            let asks = sent != 0 && later;
+            assert_eq!(d.may_have_said_at(row), asks, "{case}");
+            assert_eq!(d.asks_tokens_again(), asks, "{case}");
+            assert_eq!(d.asks_tokens_that_stand(), asks, "{case}");
+            assert!(!d.news_at(row), "{case}");
         }
     }
 
