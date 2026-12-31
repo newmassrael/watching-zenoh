@@ -1750,6 +1750,51 @@ mod at_addresses {
         is_gone_where_an_answer_leaves_it_out(Kind::Queryable);
     }
 
+    /// A subscriber that asks for what stands while an ask is out reads the token that was sure as the ask
+    /// left, as nothing of it is known to be missing, and is told by the answer with the one before it where
+    /// that leaves the token out. The CONTROL is the token told to the first. Turned red by an ask that
+    /// leaves what is sure unsure (`Marks::asked`).
+    #[test]
+    fn a_sure_token_is_read_by_a_history_as_its_ask_is_out() {
+        for holds in [true, false] {
+            let mut world = opens(Kind::Token);
+            met(&world, OLD_AT, None);
+            let mut node = met(&world, NEW_AT, None);
+            sends(&world, &mut node, |sn| token(sn, (3, OLD), None));
+            assert_eq!(world.takes_told().len(), 1, "CONTROL: told as it came");
+            world.read = world.network.datagrams.lock().unwrap().len();
+            let mut back = met(&world, OLD_AT, holds.then_some((3, OLD)));
+            let mut out = Vec::new();
+            for _ in 0..BEAT_MS {
+                world.passes_heard(1);
+                out = world.takes_asked();
+                if out.iter().any(|ask| ask.tokens) {
+                    break;
+                }
+            }
+            assert!(out.iter().any(|ask| ask.tokens), "CONTROL: it is asked");
+            world = world.watches(true);
+            world.passes_heard(SOON_MS);
+            let told = world.takes_told();
+            assert!(
+                matches!(&told[..], [(_, Put, key)] if key == OLD),
+                "still held {holds}: {told:?}"
+            );
+            for ask in out {
+                if let Some(held) = back.holds.filter(|_| ask.tokens) {
+                    sends(&world, &mut back, |sn| token(sn, held, ask.named()));
+                }
+                sends(&world, &mut back, |sn| ends(sn, ask.id));
+            }
+            stands(&mut world, &mut back, Kind::Token, BEAT_MS);
+            let told = world.takes_told();
+            let gone = told.iter().filter(|(_, kind, _)| *kind == Delete).count();
+            let right = if holds { 0 } else { 2 };
+            assert_eq!((gone, told.len()), (right, right), "{holds}: {told:?}");
+            SessionDrive::close(&*world.session);
+        }
+    }
+
     /// The node met at `at`, whose numbers start there.
     fn met(world: &Hears, at: &'static str, holds: Option<(u64, &'static str)>) -> Node {
         let node = Node { at, next: 0, holds };
