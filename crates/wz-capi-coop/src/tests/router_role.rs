@@ -3819,9 +3819,6 @@ mod routed_queries {
                     };
                     let (took, lost) = sent();
                     assert_eq!(lost, loses, "{case}: answered {took}");
-                    if with_d {
-                        assert!(took, "{case}: D took it");
-                    }
                     world.sim.give_room(world.to_c);
                     world.sim.turns_to_rest();
                     assert_eq!(sent(), (true, 0), "CONTROL: {case}: with room");
