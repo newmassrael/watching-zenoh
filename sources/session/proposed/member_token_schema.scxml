@@ -6,8 +6,7 @@
 <!--
   A token a node says, to group_member.scxml.
 
-    ours   it stands in an answer to the last ask this session made, by that ask's id
-    heard  a subscriber of the session hears the tokens of the group
+    ours  it stands in an answer to the last ask this session made, by that ask's id
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -16,6 +15,5 @@
        sce:event-name="word.token">
   <datamodel>
     <data id="ours" sce:type="bool" sce:direction="in"/>
-    <data id="heard" sce:type="bool" sce:direction="in"/>
   </datamodel>
 </scxml>
