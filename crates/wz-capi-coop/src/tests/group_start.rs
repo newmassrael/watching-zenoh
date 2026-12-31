@@ -23,7 +23,6 @@ use wz_session_core::join_decode::read_join;
 use wz_session_core::multicast_dispatch::{JOIN_AGAIN_MS, JOIN_APART_MS};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::wire_id::EntityId;
-#[cfg(feature = "interest-answer")]
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};

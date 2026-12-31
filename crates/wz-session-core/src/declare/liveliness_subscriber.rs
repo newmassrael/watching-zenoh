@@ -1241,13 +1241,38 @@ impl<P: Storage> RemoteTokens<P> {
         let Some((now, to)) = said.and_then(|said| said.told(given, there)) else {
             return false;
         };
-        self.0.say(keys, TOKEN, id, now);
         let kind = if there {
             LivelinessSampleKind::Put
         } else {
             LivelinessSampleKind::Delete
         };
-        self.tokens(keys).find(id).is_some_and(|row| {
+        self.says(keys, id, (now, kind, Some(to)), told)
+    }
+
+    /// Have the row of the token `id` say `now` and hand `told` the token's `kind` for those it is news
+    /// to, where there are any: `told`'s answer, and `false` where none are.
+    // Out of line: a silence, a return and a token said again all tell a row that stays by it.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn says(
+        &mut self,
+        keys: &P::Keys,
+        id: u64,
+        (now, kind, to): (
+            super::remote::RowSaid,
+            LivelinessSampleKind,
+            Option<super::remote::Audience>,
+        ),
+        told: &mut TokenTold<'_>,
+    ) -> bool {
+        self.0.say(keys, TOKEN, id, now);
+        let row = to.zip(self.tokens(keys).find(id));
+        row.is_some_and(|(to, row)| {
             let held = crate::bounded::KeyBacking::held(&row.keyexpr);
             told(kind, row.keyexpr.as_ref(), held, id, to)
         })
@@ -2855,18 +2880,7 @@ impl<P: Storage> RemoteTokens<P> {
         let Some((now, to)) = before.map(|before| before.said_again(given, true)) else {
             return false;
         };
-        self.0.say(keys, TOKEN, id, now);
-        let row = to.zip(self.tokens(keys).find(id));
-        row.is_some_and(|(to, row)| {
-            let held = crate::bounded::KeyBacking::held(&row.keyexpr);
-            told(
-                LivelinessSampleKind::Put,
-                row.keyexpr.as_ref(),
-                held,
-                id,
-                to,
-            )
-        })
+        self.says(keys, id, (now, LivelinessSampleKind::Put, to), told)
     }
 
     /// Unbind the token a retraction of `id` names and hand `told` its `Delete`, under the
@@ -2975,7 +2989,7 @@ impl<P: Storage> RemoteTokens<P> {
         news: &mut TokenNews,
     ) -> bool {
         let (keys, link) = lent.parts();
-        while let Some((id, _)) = (self.tokens(keys)).least(0..=u64::MAX, &mut |_| true) {
+        while let Some((id, _)) = (self.tokens(keys)).least(0..=u64::MAX, |_| true) {
             let Some(row) = self.0.unbind(keys, TOKEN, id) else {
                 break;
             };
@@ -3004,7 +3018,7 @@ impl<P: Storage> RemoteTokens<P> {
     #[cfg(feature = "storage-profile")]
     fn unbind_lowest(&mut self, keys: &P::Keys) -> Option<(u64, crate::id_map::KeyText<P>)> {
         loop {
-            let (id, _) = self.tokens(keys).least(0..=u64::MAX, &mut |_| true)?;
+            let (id, _) = self.tokens(keys).least(0..=u64::MAX, |_| true)?;
             let row = self.0.unbind(keys, TOKEN, id)?;
             if !row.said.is_gone() {
                 return Some((id, row.keyexpr));
@@ -3176,7 +3190,7 @@ impl<P: Storage> RemoteTokens<P> {
                 Some(last) => last.checked_add(1)?,
                 None => 0,
             };
-            let next = self.tokens(keys).least(from..=u64::MAX, &mut |row| {
+            let next = self.tokens(keys).least(from..=u64::MAX, |row| {
                 row.said.stands(given) && pattern.meets(row.keyexpr.as_ref())
             });
             next.map(|(id, row)| KnownToken {
@@ -4661,7 +4675,7 @@ mod tests {
             assert!(declare(&mut decls, &mut news, id), "{id}");
         }
         let mut peer = crate::table_view::TableViewMut::from_set(&mut decls, lent());
-        peer.mark_unheard(&mut |_, _| true);
+        peer.mark_unheard(crate::declare::remote::AsksKey::new(&mut |_, _| true));
         let mut tokens = peer.into_tokens();
         assert!(tokens.take_back(4, NAMES[4]), "CONTROL: it stood");
         assert!(!declare(&mut decls, &mut news, 2), "CONTROL: said again");
@@ -4818,7 +4832,7 @@ mod tests {
                 1,
                 crate::member_duty::Duty::DoubtLife,
                 0,
-                &|_| false,
+                crate::thin_call::Consult::new(&|_: &str| false),
             );
             let former = |peers: &crate::peer_tables::PeerTables<_>| {
                 MemberRows::former_of(1).next_in(peers).is_some()
@@ -5007,7 +5021,7 @@ mod tests {
         let unsaid = |ids: &[u64]| {
             let mut decls = held(ids);
             let mut peer = crate::table_view::TableViewMut::from_set(&mut decls, lent());
-            peer.mark_unheard(&mut |_, _| true);
+            peer.mark_unheard(crate::declare::remote::AsksKey::new(&mut |_, _| true));
             let mut news = TokenNews::default();
             for &id in ids.iter().step_by(2) {
                 let tokens: &mut RemoteTokens = decls.kind_mut();

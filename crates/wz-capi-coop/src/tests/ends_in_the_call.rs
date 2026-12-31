@@ -7,9 +7,10 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_capi_port::SessionDrive;
+use wz_host_sync::Mutex;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::QosLevel;
@@ -70,7 +71,7 @@ fn answering(sim: &Sim, client: &EngineHold<IpEngine>, keyexpr: &str) -> Arc<Mut
     let asked: Arc<Mutex<u8>> = Arc::default();
     let count = asked.clone();
     declare(client, keyexpr, move |engine, query, row| {
-        *count.lock().unwrap() += 1;
+        *count.lock() += 1;
         let _ = reply_own(engine, query, row, b"one");
     });
     sim.rest(client);
@@ -99,7 +100,7 @@ fn answers_a_full_link_has_no_room_for_wait_in_the_read_that_makes_them() {
         router.send(Command::QueryBatch(41, QUERIES, "demo/full/a"));
         sim.rest(&client);
         assert!(waited.get(), "CONTROL: an answer waited (seed {seed:#x})");
-        assert_eq!(*asked.lock().unwrap(), QUERIES, "every query is handed");
+        assert_eq!(*asked.lock(), QUERIES, "every query is handed");
         assert_eq!(
             router.seen(|s| s.answers.clone()),
             ["reply", "final"].repeat(usize::from(QUERIES)),
@@ -134,7 +135,7 @@ fn a_peer_that_reads_nothing_holds_the_read_no_longer_than_a_blocking_sends_wait
             let before = sim.clock().now_us();
             if keeps {
                 sim.steps_until(&client, 0, "every query to be handed", || {
-                    u32::from(*asked.lock().unwrap()) == QUERIES
+                    u32::from(*asked.lock()) == QUERIES
                 });
             } else {
                 sim.steps_until_closed(&client, "the expiry to close the session");
@@ -252,7 +253,7 @@ fn answered_through_a_loss(case: &Answers) {
                 } else {
                     reply_own(engine, query, row, &payload)
                 };
-                into.lock().unwrap().push(answer);
+                into.lock().push(answer);
             }
         });
         sim.rest(&client);
@@ -262,11 +263,11 @@ fn answered_through_a_loss(case: &Answers) {
         }
         router.send(Command::Query(70, "demo/lost/a"));
         sim.steps_until(&client, 0, "every reply to be made", || {
-            made.lock().unwrap().len() == replies
+            made.lock().len() == replies
         });
         sim.rest(&client);
         assert!(!SessionDrive::is_closed(&*client), "the session is kept");
-        let made = made.lock().unwrap().clone();
+        let made = made.lock().clone();
         let (heard, finals) = router.seen(|s| {
             let of = |kind: &str| s.answers.iter().filter(|a| **a == kind).count();
             (of("reply"), of("final"))
@@ -346,7 +347,7 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
     let (into, slot) = (made.clone(), kept.clone());
     declare(&client, "demo/held/**", move |engine, query, row| {
         if keeps_query {
-            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+            *slot.lock() = engine.keep_query(row).expect("room to keep the query");
         }
         for n in 0..replies {
             if loses == Loses::BeforeAPut && n == 1 {
@@ -363,7 +364,7 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
                 room_again(STAND_IN_AT);
             }
             let answer = reply_own(engine, query, row, &vec![0x5a; len]);
-            into.lock().unwrap().push(answer);
+            into.lock().push(answer);
         }
     });
     sim.rest(&client);
@@ -372,11 +373,11 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
     }
     router.send(Command::Query(70, "demo/held/a"));
     sim.steps_until(&client, 0, "every reply to be made", || {
-        made.lock().unwrap().len() == replies
+        made.lock().len() == replies
     });
     sim.rest(&client);
     sim.give_room(STAND_IN_AT);
-    if let Some(row) = kept.lock().unwrap().take() {
+    if let Some(row) = kept.lock().take() {
         let key = "demo/held/a";
         let late = client.reply_query(
             row,
@@ -384,13 +385,13 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
             &(&AnswerParts::keyed(key, b"late")).into(),
             ReplyFrom::default(),
         );
-        made.lock().unwrap().push(late);
+        made.lock().push(late);
         client.release_query(row);
     }
     sim.rest(&client);
     assert!(!SessionDrive::is_closed(&*client), "the session is kept");
     let heard = |of: u32| super::queryable::heard_of(&router, of);
-    let made = made.lock().unwrap().clone();
+    let made = made.lock().clone();
     let told = made.iter().filter(|answer| answer.is_ok()).count();
     let what = format!("{loses:?}, kept: {keeps_query}: {made:?}");
     if loses == Loses::Nothing {
@@ -420,7 +421,7 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
     let before = router.seen(|s| s.answers.len());
     router.send(Command::Query(71, "demo/held/b"));
     sim.rest(&client);
-    if let Some(row) = kept.lock().unwrap().take() {
+    if let Some(row) = kept.lock().take() {
         client.release_query(row);
         sim.rest(&client);
     }
@@ -620,11 +621,7 @@ fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
             written_beside() > written
         });
         let silent_us = sim.clock().now_us() - spoke_us;
-        assert_eq!(
-            *asked.lock().unwrap(),
-            QUERIES,
-            "CONTROL: every query is handed"
-        );
+        assert_eq!(*asked.lock(), QUERIES, "CONTROL: every query is handed");
         assert!(silent_us >= wait_us, "CONTROL: an answer waited");
         assert!(
             silent_us < lease_us,
@@ -709,7 +706,7 @@ struct Filling {
     a: super::sim::HandedSession,
     b: super::sim::HandedSession,
     /// The gets' legs, in the order they were asked.
-    legs: Vec<Arc<Mutex<super::get::Leg>>>,
+    legs: Vec<super::get::AskedLeg>,
     /// How many replies each session's queryable made.
     made: [Arc<Mutex<usize>>; 2],
 }
@@ -756,7 +753,7 @@ fn fill_each_other(sim: &Sim, opts: &wz_session_core::query_options::QueryOption
         declare(&engine, key, move |engine, query, row| {
             for _ in 0..REPLIES {
                 if reply_own(engine, query, row, &[0x5a; PAYLOAD]).is_ok() {
-                    *made.lock().unwrap() += 1;
+                    *made.lock() += 1;
                 }
             }
         });
@@ -769,7 +766,7 @@ fn fill_each_other(sim: &Sim, opts: &wz_session_core::query_options::QueryOption
         a.faces_up() == 1 && b.faces_up() == 1
     });
     sim.turns_to_rest();
-    let mut legs: Vec<Arc<Mutex<super::get::Leg>>> = Vec::new();
+    let mut legs = Vec::new();
     for _ in 0..GETS {
         legs.push(ask(&*a, "demo/mutual/b/x", opts, None).1);
         legs.push(ask(&*b, "demo/mutual/a/x", opts, None).1);
@@ -806,7 +803,7 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
         let spent = sim.clock().now_us() - before;
         assert_eq!((a.faces_up(), b.faces_up()), (0, 0), "the link is closed");
         assert!(
-            made.iter().any(|made| *made.lock().unwrap() > 0),
+            made.iter().any(|made| *made.lock() > 0),
             "CONTROL: a callback answers"
         );
         assert!(
@@ -905,20 +902,20 @@ mod beside_a_close {
             let returned = Arc::clone(&took);
             let thread = spawn_fn(move || {
                 SessionDrive::close(&*closing);
-                *returned.lock().unwrap() = Some(clock.now_us() - from_us);
+                *returned.lock() = Some(clock.now_us() - from_us);
             });
             // The close goes on until it waits or returned.
             stand_back_after(0, 0);
             switch_point();
             assert!(SessionDrive::is_closed(&*session), "the close began");
-            assert_eq!(*took.lock().unwrap(), None, "it waits behind the send");
+            assert_eq!(*took.lock(), None, "it waits behind the send");
             *begun.borrow_mut() = Some(thread.expect("the run starts a thread"));
         });
         let sent = send();
         let closer = closer.borrow_mut().take();
         let closer = closer.expect("CONTROL: the close was made inside a wait");
         closer.join();
-        let held_us = held_us.lock().unwrap().take();
+        let held_us = held_us.lock().take();
         (sent, held_us.expect("the close returns"))
     }
 
@@ -1047,14 +1044,14 @@ mod beside_a_close {
             declare(&client, "demo/late/**", move |engine, query, row| {
                 for _ in 0..REPLIES {
                     let sent = reply_own(engine, query, row, b"one").is_ok();
-                    into.lock().unwrap().push(sent);
+                    into.lock().push(sent);
                 }
             });
             sim.rest(&client);
             sim.withhold_room(STAND_IN_AT);
             peers[0].send(Command::QueryOf(50, "demo/late/a", blocking));
             let ((), held_us) = closed_inside_the_wait_of(sim, &client, 0, || {
-                while made.lock().unwrap().is_empty() {
+                while made.lock().is_empty() {
                     sim.turn();
                     let _ = SessionDrive::step_once(&*client, 0);
                 }
@@ -1064,7 +1061,7 @@ mod beside_a_close {
                 "the close took {held_us} us (seed {seed:#x})"
             );
             assert_eq!(
-                *made.lock().unwrap(),
+                *made.lock(),
                 [false; REPLIES],
                 "no answer of a link that took nothing is told as sent (seed {seed:#x})"
             );

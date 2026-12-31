@@ -336,8 +336,9 @@ pub(super) fn said_by_node<
     }
     let said = news.sample();
     let taken_back = said.kind == LivelinessSampleKind::Delete;
+    let token = core.faces.said_token((at, said.token_id));
     for other in 0..core.faces.places() {
-        let Some(id) = core.faces.token_beside((at, said.token_id), other) else {
+        let Some(id) = core.faces.token_beside(&token, other) else {
             continue;
         };
         let Some(place) = core.faces.get_mut(other) else {
@@ -395,37 +396,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Hand the liveliness subscribers the tokens of the face at `at` its peer did not say again as
-    /// it answered an ask for all it declares, as [`Self::hand_lost_tokens`] hands a lost link's: the
-    /// link lost their retractions.
+    /// Hand the liveliness subscribers the tokens of the face at `at` nothing its peer said tells of, as
+    /// [`Self::hand_lost_tokens`] hands a lost link's: with `turned`, those of the group's member tagged by
+    /// its first as ones that are gone, as the member is silent past its lease, or are there again, where
+    /// the second is `true`, as it goes on in the life it said them in; with none, those its peer did not
+    /// say again as it answered an ask for all it declares, the link having lost their retractions.
     #[cfg(feature = "liveliness")]
     #[cold]
     #[inline(never)]
-    pub(super) fn hand_unheard_tokens(&self, at: usize) {
-        let mut news = TokenNews::default();
-        let mut after = None;
-        while let Some(mut held) = self.live() {
-            let_go_news(&held, &mut news);
-            let core = &mut held.0;
-            let Some(place) = core.faces.face_mut(at) else {
-                return;
-            };
-            if !place.row.peer.tokens_mut().take_unheard(&mut news, after) {
-                return;
-            }
-            after = Some(news.sample().token_id);
-            core.matching.wrote();
-            self.hand_unsaid_token(held, &news, at);
-        }
-    }
-
-    /// Hand the liveliness subscribers the tokens of the group's member tagged by the first of `turned`, of
-    /// the face at `at`, as ones that are gone, as the member is silent past its lease, or are there
-    /// again, where the second is `true`, as it goes on in the life it said them in. Whether any was.
-    #[cfg(all(feature = "liveliness", feature = "group"))]
-    #[cold]
-    #[inline(never)]
-    pub(super) fn hand_turned_tokens(&self, at: usize, turned: (u64, bool)) -> bool {
+    pub(super) fn hand_untold_tokens(&self, at: usize, turned: Option<(u64, bool)>) {
+        #[cfg(not(feature = "group"))]
+        let _ = turned;
         let mut news = TokenNews::default();
         let mut after = None;
         while let Some(mut held) = self.live() {
@@ -433,12 +414,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let core = &mut held.0;
             news.read_after(tables(&core.app).last_entity_id());
             let Some(place) = core.faces.get_mut(at) else {
-                break;
+                return;
             };
-            let peer = &mut place.row.peer;
-            let taken = peer.tokens_mut().take_turned(turned, &mut news, after);
+            let mut tokens = place.row.peer.tokens_mut();
+            let taken = match turned {
+                #[cfg(feature = "group")]
+                Some(turned) => tokens.take_turned(turned, &mut news, after),
+                _ => {
+                    (tokens.take_unheard(&mut news, after)).then(|| (news.sample().token_id, true))
+                }
+            };
             let Some((id, told)) = taken else {
-                break;
+                return;
             };
             after = Some(id);
             core.matching.wrote();
@@ -446,7 +433,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.hand_unsaid_token(held, &news, at);
             }
         }
-        after.is_some()
     }
 
     /// Hand `news` of a token that went, or is there again, under `held` with no word of its node
@@ -884,12 +870,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
             |held, walk, calls| self.pin_walk(held, walk, calls),
+            |walk| self.met_none(walk),
         );
         #[cfg(test)]
         self.takes
             .pinned_calls
             .fetch_add(reached, Ordering::Relaxed);
         reached
+    }
+
+    /// The walk `walk` met no row. A peer's message on a text that is no key expression was heard by
+    /// nobody for that, whatever the session's subscribers ask for, so it is counted among those the
+    /// session received and let go of; one on a key nobody asks for is no loss.
+    #[cold]
+    #[inline(never)]
+    fn met_none(&self, walk: &Walk) {
+        #[cfg(wz_hands_samples)]
+        if let Walk::Sample(sample, fan) = walk {
+            if super::dropped::COUNTED
+                && fan.is_a_peers_first_copy()
+                && !wz_session_core::keyexpr_canon::spells_a_key(sample.keyexpr)
+            {
+                if let Some(mut live) = self.live() {
+                    super::dropped::count(&mut live.0);
+                }
+            }
+        }
+        #[cfg(not(wz_hands_samples))]
+        let _ = walk;
     }
 
     /// Make the calls begun in `calls`, in the table's order and with no lock held: each is `tell`
@@ -904,8 +912,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `tell` is told whether its call is the walk's last (`LastOfWalk`): the pin reached the table's
     /// end and no other call it began is left. A row owed another call (`Ended::Again`) has the walk
     /// pinned again after it, which no walk of a sample is: only a matching listener's row is owed one.
+    ///
+    /// `none` is told of a walk that met no row at all.
     // Written into each of its callers, whose frame is then the one frame under every callback.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn make_calls<W>(
         &self,
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
@@ -922,6 +933,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut W,
             &mut PinnedSubscribers<CoopRows<Abi>>,
         ) -> bool,
+        none: impl Fn(&W),
     ) {
         #[cfg(test)]
         self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
@@ -931,9 +943,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 session: self,
                 calls,
             };
+            let mut again = false;
             loop {
+                // Known at each end of the loop below, so a walk that met a row is asked nothing for it.
+                let mut met = false;
                 // Pinned in the table's order, and made in it.
                 while let Some(call) = left.calls.first() {
+                    met = true;
                     #[cfg(feature = "transport-shm")]
                     let last: LastOfWalk = whole && left.calls.len() == 1;
                     #[cfg(not(feature = "transport-shm"))]
@@ -947,9 +963,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         whole = false;
                     }
                 }
+                if !met && !again {
+                    none(walk);
+                }
                 if whole {
                     break;
                 }
+                again = true;
                 // The room holds a chunk of rows: the walk is pinned again from where it stopped,
                 // fenced at its first stop, so it reaches the rows that pin saw.
                 let Some(mut held) = self.pin_hold(past_close) else {

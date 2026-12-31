@@ -1083,7 +1083,7 @@ const ASK_NTH: InterestId = (1 << ASK_NTH_BITS) - 1;
 
 /// The id of the `nth` ask the session `own` makes its group.
 pub fn group_ask_id(own: &SessionZid, nth: InterestId) -> InterestId {
-    let asker = crate::text_hash::hash(0, own.as_slice()) as InterestId;
+    let asker = crate::text_hash::hash_apart(0, own.as_slice()) as InterestId;
     GROUP_ASK | asker & !ASK_NTH | nth & ASK_NTH
 }
 
@@ -1734,6 +1734,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> Drop
             unsafe { self.table.get_mut().assume_init_drop() };
         }
     }
+}
+
+crate::thin_fn_mut! {
+    /// What a departure hands its row and what the row keeps of its member's messages: one type for
+    /// every caller, so the table's departures are one body whoever lets a member go.
+    pub(crate) struct OnEvict<Chains>: FnMut(row: usize, chains: &mut Chains);
 }
 
 /// One walk of a group's members at their lease due ([`MulticastDispatcher::sweep_one`]): the row it
@@ -2999,7 +3005,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             } else {
                 Departs::Falls
             };
-            left = self.departs(idx, reason, how, now_ms, &mut on_evict);
+            left = self.departs(idx, reason, how, now_ms, OnEvict::new(&mut on_evict));
             if !replaced {
                 return refused(left, JoinRefuse::TermsChanged);
             }
@@ -3046,7 +3052,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             (here, left),
             leaves,
             room,
-            &mut on_evict,
+            OnEvict::new(&mut on_evict),
         );
         #[cfg(feature = "reassembly")]
         if let Some(slot) = self
@@ -3440,7 +3446,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             MulticastPeerLostReason::Closed | MulticastPeerLostReason::Replaced => Departs::Leaves,
             _ => Departs::Falls,
         };
-        Some(self.departs(idx, reason, how, now_ms, &mut on_evict))
+        Some(self.departs(idx, reason, how, now_ms, OnEvict::new(&mut on_evict)))
     }
 
     /// Ingest an explicit Close from the peer at `src` (§3.2; the Close carries no zid, so it is
@@ -3505,6 +3511,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         now_ms: u64,
         walk: &mut LapseWalk,
         on_evict: &mut impl FnMut(usize, &mut W::Chains),
+    ) -> Option<Lapsed> {
+        self.next_lapsed(now_ms, walk, OnEvict::new(on_evict))
+    }
+
+    // Out of line: one walk for every host's sweep.
+    #[inline(never)]
+    fn next_lapsed(
+        &mut self,
+        now_ms: u64,
+        walk: &mut LapseWalk,
+        on_evict: OnEvict<'_, W::Chains>,
     ) -> Option<Lapsed> {
         if !walk.begun {
             if now_ms < self.first_lapse_ms.get() {

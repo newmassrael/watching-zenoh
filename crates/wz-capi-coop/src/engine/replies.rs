@@ -117,6 +117,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_leaves_answers)]
             taken,
         );
+        if matches!(
+            admitted,
+            wz_session_core::session_tables::ReplyAdmitted::Refused
+        ) {
+            cold_path();
+            super::dropped::tell(
+                &mut held.0,
+                face,
+                #[cfg(wz_group_senders)]
+                sender,
+                wz_session_core::dropped::Dropped::ReplyKey(reply.rid),
+            );
+        }
         let call = admitted_call(&mut held, admitted);
         #[cfg(wz_leaves_answers)]
         self.let_go_unplaced(&mut held.0, taken);

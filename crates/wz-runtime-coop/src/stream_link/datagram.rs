@@ -144,7 +144,9 @@ impl KeptClose {
         }
     }
 
-    /// Whether a Close waits for the socket's room.
+    /// Whether a Close waits for the socket's room: asked by whoever waits for that room from outside
+    /// the session, in the builds that have one (`StreamFlow::room_wait`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(super) fn waits(&self) -> bool {
         self.len.load(Ordering::Acquire) != 0
     }

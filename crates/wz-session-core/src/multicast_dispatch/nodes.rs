@@ -232,6 +232,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// When a datagram of the node of the tag `sender` came last, at whichever address: the time of the
     /// words of the one being read.
+    // Out of line: each word of a node is timed by it.
+    #[inline(never)]
     pub fn heard_ms(&self, sender: u64) -> u64 {
         let rows = (self.home_tagged(sender).into_iter()).flat_map(|home| self.rows_of(home));
         rows.map(|(_, slot)| slot.rx.heard_ms()).max().unwrap_or(0)
@@ -375,6 +377,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Nothing is held any more of the node of seat `home`, at any of its addresses.
+    // Out of line: a node is forgotten as it leaves and as its last row is taken.
+    #[inline(never)]
     fn forget_node(&mut self, home: usize) {
         for row in 0..self.peers.len() {
             if self.home_at(row) == Some(home) {
@@ -590,7 +594,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         (here, left): (Option<usize>, Lapsed),
         leaves: Option<usize>,
         room: impl FnOnce() -> bool,
-        on_evict: &mut impl FnMut(usize, &mut W::Chains),
+        on_evict: OnEvict<'_, W::Chains>,
     ) -> JoinMet {
         let &HeardJoin {
             zid, src, now_ms, ..
@@ -766,6 +770,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the node of seat `home` stands at an address beside that of row `row`.
+    #[inline(never)]
     fn stands_beside(&self, home: usize, row: usize) -> bool {
         let mut rows = self.rows_of(home);
         rows.any(|(at, slot)| at != row && slot.stands())
@@ -954,7 +959,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         reason: MulticastPeerLostReason,
         how: Departs,
         now_ms: u64,
-        on_evict: &mut impl FnMut(usize, &mut W::Chains),
+        mut on_evict: OnEvict<'_, W::Chains>,
     ) -> Lapsed {
         let none = Lapsed {
             lost: None,
@@ -974,7 +979,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             row: short(row),
         });
         if slot.stands() {
-            on_evict(row, &mut slot.chains);
+            on_evict.call(row, &mut slot.chains);
             self.members = self.members.saturating_sub(1);
             #[cfg(feature = "group-key-form")]
             self.naming.moved();
@@ -988,28 +993,28 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         slot.falls(if unshared { Ear::Unshared } else { Ear::Fell });
         let here = self.is_met_last(row);
         let beside = self.moves_from(row, true);
-        let duties = if beside || how == Departs::Moves {
+        let mut over = false;
+        let event = if beside || how == Departs::Moves {
             if let Some(seat) = self.seat(home) {
-                let many = self.rows_of(home).filter(|(_, slot)| slot.stands()).count() > 1;
+                let last = usize::from(seat.last.get());
+                let many = self.stands_beside(home, last);
                 seat.node.far.set(seat.node.far.get() && many);
             }
             // Of an address it stood at no more it was told by then.
-            if lost.is_some() {
-                let over = NodeEvent::AddressOver(GroupMemberAddressOverRef { here });
-                self.give(home, now_ms, over)
-            } else {
-                NodeDuties::NONE
-            }
+            let over = NodeEvent::AddressOver(GroupMemberAddressOverRef { here });
+            lost.is_some().then_some(over)
         } else if !leaves {
-            self.give(home, now_ms, NodeEvent::Bare(GroupMemberEvent::NodeSilent))
-        } else if lost.is_none() && self.moves_from(row, false) {
-            NodeDuties::NONE
+            Some(NodeEvent::Bare(GroupMemberEvent::NodeSilent))
         } else {
-            let left = NodeEvent::Bare(GroupMemberEvent::NodeLeft);
-            let duties = self.turn(home, now_ms, left);
-            self.forget_node(home);
-            duties
+            over = lost.is_some() || !self.moves_from(row, false);
+            over.then_some(NodeEvent::Bare(GroupMemberEvent::NodeLeft))
         };
+        let duties = event.map_or(NodeDuties::NONE, |event| self.turn(home, now_ms, event));
+        if over {
+            self.forget_node(home);
+        } else {
+            self.wakes_for(home, now_ms);
+        }
         if leaves {
             self.empties(row);
         }
@@ -1233,7 +1238,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if !next.is(NextAsk::SET) {
             let from_ms = last_ms.saturating_add(NextAsk::pause_ms(next.made(), beat_ms));
             let most_ms = NextAsk::apart_ms(self.members, beat_ms);
-            let drawn = crate::text_hash::hash(now_ms, own.as_slice());
+            let drawn = crate::text_hash::hash_apart(now_ms, own.as_slice());
             let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
             let met_ms = self.owes_join.met_by_ms();
             let at_ms = from_ms.max(now_ms).max(met_ms).saturating_add(apart_ms);
