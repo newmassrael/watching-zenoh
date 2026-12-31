@@ -6979,8 +6979,9 @@ mod alive {
     /// numbers of a list it holds may leave the group for it, but in one form. So the tokens of a member
     /// the session lost are asked for in that form alone, whatever the node beside it said and whichever
     /// way it lost them: by the end of its own link, by the lease, with something of the member unheard
-    /// since or nothing, or by the lease with the member begun again. The token is told there again
-    /// once: with the JOIN of a member that goes on in its life, and by the answer of one begun again.
+    /// since or nothing. One the session lost by the lease that is begun again has sent nothing by its
+    /// JOIN, says its tokens itself, and is asked for none. The token is told there again once: with the
+    /// JOIN of a member that goes on in its life, and by the word of one begun again.
     /// The CONTROLs are the token told alive and gone, and the ask for the rest of what the members
     /// declared, made in each case. Turned red by an ask for tokens in another form
     /// (`GroupAsk::Tokens`), or by one held back beside a node that said nothing it holds
@@ -7096,8 +7097,8 @@ mod alive {
                 hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
                 turns.for_ms(turn_ms);
                 let of_tokens = token_asks_of(&network, 1).len();
-                assert!(of_tokens > before, "ahead of the other, {case}");
                 let goes_on = lost != Lost::PastALeaseAndAnew;
+                assert_eq!(of_tokens > before, goes_on, "ahead of the other, {case}");
                 let of_life = |goes: bool| -> &[_] {
                     if goes {
                         &[Put]
@@ -7116,10 +7117,15 @@ mod alive {
                 }
                 let rest = asks_of(&network, 1, true).len();
                 assert!(rest > asked, "CONTROL: asked for the rest, {case}");
-                let ask = *token_asks_of(&network, 1).last().expect("one ask at least");
-                answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
+                if goes_on {
+                    let ask = *token_asks_of(&network, 1).last().expect("one ask at least");
+                    answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
+                } else {
+                    let says = frame(next, holds(4, 0, Some(SHARED)));
+                    hand_in(&network, 1, MEMBER, &says);
+                }
                 turns.for_ms(BEAT_MS);
-                assert_eq!(of_shared(), of_life(!goes_on), "by the answer, {case}");
+                assert_eq!(of_shared(), of_life(!goes_on), "by its word, {case}");
                 let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
                 assert_eq!(leaves_for, [], "{case}");
                 SessionDrive::close(&*session);
@@ -7164,17 +7170,18 @@ mod alive {
             assert_eq!(told(), [Put], "CONTROL: seed {seed:#x}");
 
             let joins = network.joins_of(1);
+            let asked = token_asks_of(&network, 1).len();
             network.cut(1);
             turns.until("the session to join its group again", || {
                 network.joins_of(1) > joins
             });
-            turns.until("the ask again", || token_asks_of(&network, 1).len() == 2);
+            turns.until("the ask again", || token_asks_of(&network, 1).len() > asked);
             assert_eq!(told(), [Delete], "CONTROL: seed {seed:#x}");
             hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, 1));
             hand_in(&network, 1, HEARD_ON, &beacon(HEARD_ON));
             turns.for_ms(BEAT_MS);
             assert_eq!(told(), [Put], "with its JOIN, seed {seed:#x}");
-            let ask = *token_asks_of(&network, 1).last().expect("two at least");
+            let ask = *token_asks_of(&network, 1).last().expect("one more");
             answer(&network, MEMBER, ask, 1, &[(4, SHARED)]);
             turns.for_ms(BEAT_MS);
             assert_eq!(told(), [], "once, seed {seed:#x}");
