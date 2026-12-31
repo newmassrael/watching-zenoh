@@ -20493,8 +20493,8 @@ fn a_key_named_by_its_text_is_stated_as_the_policy_rules() {
     let text = KeyexprRef::by_id(0);
     for kind in [Samples, Queries, Token, Tokens] {
         for retracts in [false, true] {
-            let by_text = KeyStated::ruled(Zenoh, kind, text, retracts);
             let on_callers = KeyStated::on_callers(text, retracts);
+            let by_text = on_callers.ruled(Zenoh, kind);
             if matches!(kind, Samples | Queries) {
                 assert_eq!(
                     by_text,
@@ -20512,18 +20512,10 @@ fn a_key_named_by_its_text_is_stated_as_the_policy_rules() {
             } else {
                 assert_eq!(by_text, on_callers, "{kind:?}");
             }
-            assert_eq!(
-                KeyStated::ruled(ZenohPico, kind, text, retracts),
-                on_callers,
-                "{kind:?}"
-            );
-            let named = KeyexprRef::by_id(7);
+            assert_eq!(on_callers.ruled(ZenohPico, kind), on_callers, "{kind:?}");
+            let named = KeyStated::on_callers(KeyexprRef::by_id(7), retracts);
             for value in [Zenoh, ZenohPico] {
-                assert_eq!(
-                    KeyStated::ruled(value, kind, named, retracts),
-                    KeyStated::on_callers(named, retracts),
-                    "{value:?} {kind:?}"
-                );
+                assert_eq!(named.ruled(value, kind), named, "{value:?} {kind:?}");
             }
         }
     }

@@ -7158,7 +7158,13 @@ impl Sim {
                 feature = "connectivity",
                 any(
                     wz_joins_apart,
-                    all(wz_leaders, wz_close_waits_place, feature = "model")
+                    all(
+                        wz_leaders,
+                        wz_close_waits_place,
+                        feature = "model",
+                        feature = "query",
+                        feature = "queryable"
+                    )
                 ),
                 wz_face_places,
                 debug_assertions
@@ -7181,7 +7187,13 @@ impl Sim {
                 feature = "connectivity",
                 any(
                     wz_joins_apart,
-                    all(wz_leaders, wz_close_waits_place, feature = "model")
+                    all(
+                        wz_leaders,
+                        wz_close_waits_place,
+                        feature = "model",
+                        feature = "query",
+                        feature = "queryable"
+                    )
                 ),
                 wz_face_places,
                 debug_assertions

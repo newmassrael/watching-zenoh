@@ -8,7 +8,9 @@
 
 use alloc::vec::Vec;
 
-use super::frame::{absent, absent_part, Part, Row, Stated, Table, NO_TABLE};
+#[cfg(any(feature = "config-drive", feature = "key-set-closed"))]
+use super::frame::absent_part;
+use super::frame::{absent, Part, Row, Stated, Table, NO_TABLE};
 use super::values::Values;
 use crate::config::{ConfigState, ValueText};
 use crate::config_limits::ZEXT_CONFIG_LIMITS_KEY;
