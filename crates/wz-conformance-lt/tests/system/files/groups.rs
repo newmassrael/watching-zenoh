@@ -7,23 +7,24 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sce_rust_runtime::json::Value;
-use sce_rust_runtime::test::{Crossing, Message, SystemAdapter};
-use wz_conformance_lt::adapter::{AdapterControl, Asked, LinkEnd, LiveAdapter};
+use sce_rust_runtime::test::{Crossing, Instant, Message, SystemAdapter};
+use wz_conformance_lt::adapter::{AdapterControl, Asked, LinkEnd};
 use wz_conformance_lt::cancel::Cancel;
-use wz_conformance_lt::clock::WallClock;
-use wz_conformance_lt::fault::{Fault, Opening, Unmade, Unsent};
+use wz_conformance_lt::clock::{Clock, WallClock};
+use wz_conformance_lt::fault::{Opening, Unmade};
 use wz_conformance_lt::group_link::GroupLink;
 use wz_conformance_lt::pixit::{ComponentEnd, Group, TestLinkPixit};
 use wz_conformance_lt::stream_link::{Heard, HeardBy, LinkEvent, Split, WriteRefused};
 use wz_conformance_lt::tap::{Carrier, Direction, LinkTap, Tap, TappedLink};
 use wz_host_test_support::stall::until;
 
-use crate::world::{environment, octets, KEY};
+use crate::world::{closed, environment, octets, said, started, KEY};
 
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 37);
 const ON: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -59,8 +60,16 @@ struct Implementation {
 }
 
 fn member(group: &Group, tap: Option<LinkTap>) -> (GroupLink, Receiver<Heard>) {
+    member_on(Arc::new(WallClock::starting_now()), group, tap)
+}
+
+/// The member of [`member`], timed by `clock`.
+fn member_on(
+    clock: Arc<dyn Clock>,
+    group: &Group,
+    tap: Option<LinkTap>,
+) -> (GroupLink, Receiver<Heard>) {
     let (events, heard) = mpsc::channel();
-    let clock = Arc::new(WallClock::starting_now());
     let to = HeardBy {
         key: KEY,
         events,
@@ -180,12 +189,47 @@ fn a_split_of_a_datagram_sends_nothing() {
     assert_eq!(next(&heard), (vec![3], 0));
 }
 
-/// The reading of a group is not held: the hold is a fault, and the link stands.
+/// A clock that begins as it is asked a second time whether it has.
+#[derive(Default)]
+struct BegunAfterOne(AtomicBool);
+
+impl Clock for BegunAfterOne {
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn begun(&self) -> Option<Duration> {
+        let asked = self.0.swap(true, Ordering::SeqCst);
+        asked.then_some(Duration::ZERO)
+    }
+}
+
+/// The link reads the first datagram before its run has started and the second one after.
 #[test]
-fn a_hold_of_a_group_is_a_fault() {
+fn a_datagram_of_before_the_start_is_told_to_nobody() {
+    let implementation = Implementation::new();
+    let told = Arc::new(Told::default());
+    let tap = LinkTap {
+        tap: told.clone(),
+        port: "link".to_string(),
+        interface: None,
+    };
+    let clock = Arc::new(BegunAfterOne::default());
+    let (_link, heard) = member_on(clock, &implementation.group(), Some(tap));
+    implementation.writes(&[1]);
+    implementation.writes(&[2]);
+    assert_eq!(next(&heard), (vec![2], 0));
+    let told = told.0.lock().expect("a tap that did not panic");
+    let octets: Vec<&[u8]> = told.iter().map(|(_, _, octets)| &octets[..]).collect();
+    assert_eq!(octets, [[2]]);
+}
+
+/// The reading of a group is not held: the hold is a failure, and no link is asked for it.
+#[test]
+fn a_hold_of_a_group_is_a_failure() {
     struct Held;
     let implementation = Implementation::new();
-    let mut adapter = LiveAdapter::new(environment(None));
+    let mut adapter = started(environment(None));
     let control = AdapterControl {
         port: "ac".to_string(),
         link_closed: |_| panic!("nobody ends a group"),
@@ -196,25 +240,19 @@ fn a_hold_of_a_group_is_a_fault() {
         .link("link", end, "Batch", Some(control))
         .expect("the group is joined");
     let hold = Message::new("ac.hold", Held, "AcHold", |_| Value::Null);
-    adapter.send("ac", &Crossing::Value(hold), 0);
-    let refused = Fault::Unsent {
-        port: "ac".to_string(),
-        why: Unsent::GroupHeld,
-    };
     assert_eq!(
-        refused.to_string(),
-        "system port ac: a hold of the reading of a multicast group"
+        said(adapter.send("ac", &Crossing::Value(hold), 0)),
+        "adapter-failed: system port 'ac': a hold of the reading of a multicast group"
     );
-    assert_eq!(*adapter.faults().lock().unwrap(), [refused]);
 }
 
-/// Each message to a group is a datagram: the first of a join is a fault and is not sent, and the
-/// next one is sent as ever.
+/// Each message to a group is a datagram: the first of a join is a failure and is not sent, and the
+/// next one would be sent as ever.
 #[test]
-fn a_join_of_messages_to_a_group_is_a_fault() {
+fn a_join_of_messages_to_a_group_is_a_failure() {
     struct Join;
     let implementation = Implementation::new();
-    let mut adapter = LiveAdapter::new(environment(None));
+    let mut adapter = started(environment(None));
     let control = AdapterControl {
         port: "ac".to_string(),
         link_closed: |_| panic!("nobody ends a group"),
@@ -225,28 +263,22 @@ fn a_join_of_messages_to_a_group_is_a_fault() {
         .link("link", end, "Batch", Some(control))
         .expect("the group is joined");
     let join = Message::new("ac.join", Join, "AcJoin", |_| Value::Null);
-    adapter.send("ac", &Crossing::Value(join), 0);
-    adapter.send("link", &octets("Batch", &[1]), 0);
-    let refused = Fault::Unsent {
-        port: "link".to_string(),
-        why: Unsent::GroupJoined,
-    };
+    assert_eq!(adapter.send("ac", &Crossing::Value(join), 0), Ok(()));
     assert_eq!(
-        refused.to_string(),
-        "system port link: a join of messages to a multicast group"
+        said(adapter.send("link", &octets("Batch", &[1]), 0)),
+        "adapter-failed: system port 'link': a join of messages to a multicast group"
     );
-    adapter.send("link", &octets("Batch", &[2]), 0);
-    let faults = adapter.faults();
-    drop(adapter);
-    assert_eq!(*faults.lock().unwrap(), [refused]);
+    assert_eq!(adapter.send("link", &octets("Batch", &[2]), 0), Ok(()));
+    assert_eq!(next(&implementation.heard), (vec![2], 0));
+    assert_eq!(closed(adapter), Ok(()));
 }
 
-/// Nobody ends a group: the ask is a fault, and the link stands.
+/// Nobody ends a group: the ask is a failure, and the link stands.
 #[test]
-fn an_end_of_a_group_is_a_fault() {
+fn an_end_of_a_group_is_a_failure() {
     struct End;
     let implementation = Implementation::new();
-    let mut adapter = LiveAdapter::new(environment(None));
+    let mut adapter = started(environment(None));
     let control = AdapterControl {
         port: "ac".to_string(),
         link_closed: |_| panic!("nobody ends a group"),
@@ -257,17 +289,11 @@ fn an_end_of_a_group_is_a_fault() {
         .link("link", end, "Batch", Some(control))
         .expect("the group is joined");
     let close = Message::new("ac.close", End, "AcClose", |_| Value::Null);
-    adapter.send("ac", &Crossing::Value(close), 0);
-    let refused = Fault::Unsent {
-        port: "ac".to_string(),
-        why: Unsent::GroupEnded,
-    };
     assert_eq!(
-        refused.to_string(),
-        "system port ac: an end of a multicast group"
+        said(adapter.send("ac", &Crossing::Value(close), 0)),
+        "adapter-failed: system port 'ac': an end of a multicast group"
     );
-    adapter.send("link", &octets("Batch", &[1]), 0);
-    assert_eq!(*adapter.faults().lock().unwrap(), [refused]);
+    assert_eq!(adapter.send("link", &octets("Batch", &[1]), 0), Ok(()));
 }
 
 #[test]
@@ -285,7 +311,7 @@ fn a_message_no_datagram_holds_is_not_sent() {
 #[test]
 fn an_adapter_s_group_link_is_placed_by_the_pixit() {
     let implementation = Implementation::new();
-    let mut adapter = LiveAdapter::new(environment(None));
+    let mut adapter = started(environment(None));
     let pixit = TestLinkPixit {
         group_locator: Some(format!("udp/{}#iface=lo", implementation.group)),
         group_interface: Some(ON.to_string()),
@@ -296,8 +322,8 @@ fn an_adapter_s_group_link_is_placed_by_the_pixit() {
         .expect("the group is joined");
     implementation.writes(&[1]);
     let taken = until("the input of the run", || {
-        adapter.next_input();
-        adapter.take_inputs_due(0).pop()
+        let due = adapter.take_inputs_due(Instant::MAX);
+        due.expect("no failure").pop()
     });
     let (
         port,
@@ -311,21 +337,13 @@ fn an_adapter_s_group_link_is_placed_by_the_pixit() {
     };
     assert_eq!((port.as_str(), type_name.as_str()), ("link", "Batch"));
     assert_eq!(read, [1]);
-    adapter.send("link", &octets("Batch", &[2]), 0);
+    assert_eq!(adapter.send("link", &octets("Batch", &[2]), 0), Ok(()));
     assert_eq!(next(&implementation.heard), (vec![1], 0));
     assert_eq!(next(&implementation.heard), (vec![2], 1));
-    adapter.send("link", &octets("Batch", &[0; 65536]), 0);
-    let faults = adapter.faults();
-    let faults = faults.lock().expect("the faults");
+    let why = said(adapter.send("link", &octets("Batch", &[0; 65536]), 0));
     assert!(
-        matches!(
-            &faults[..],
-            [Fault::Unsent {
-                why: Unsent::Refused(WriteRefused::Ungrouped(_)),
-                ..
-            }]
-        ),
-        "{faults:?}"
+        why.starts_with("test-link-unavailable: system port 'link': "),
+        "{why}"
     );
 }
 
@@ -336,7 +354,7 @@ fn a_group_on_no_interface_of_the_host_is_not_joined() {
         group: SocketAddrV4::new(ADDRESS, 0),
         interface: Ipv4Addr::new(192, 0, 2, 1),
     };
-    let mut adapter = LiveAdapter::new(environment(None));
+    let mut adapter = started(environment(None));
     let refused = adapter
         .link("link", LinkEnd::Group(group), "Batch", None)
         .expect_err("no interface has the address");

@@ -14,21 +14,23 @@
 //! declare, so the adapter is given the two functions that read and make them
 //! ([`AdapterControl`]).
 //!
-//! The run asks for its inputs on its logical clock. When no input is held, [`LiveAdapter`]
-//! waits for one for at most a tick and then answers with its clock's instant ([`Clock`], the
-//! host's [`WallClock`](crate::clock::WallClock) or one the test system gives). So the run's
-//! `NOW` never runs ahead of that clock, and a timer of the run expires no earlier than the time
-//! it stands for, within a tick.
+//! The run's logical 0 is what the clock of the test system ([`Clock`], the host's
+//! [`WallClock`](crate::clock::WallClock) or one it gives) reads as the run starts the adapter. When
+//! the run then asks for its next input, [`LiveAdapter`] waits for one until the instant the run
+//! names has come on that clock, which it reads again after each tick, as only the host's own moves
+//! with the host. So the run's `NOW` never runs ahead of that clock, and a timer of the run expires
+//! no earlier than the time it stands for, within a tick.
 //!
 //! What the adapter cannot carry out, or a link that fails, is no message of any port. Each such
-//! event is a [`Fault`] in the adapter's faults ([`LiveAdapter::faults`]), which the executor
-//! reads beside the test case's result.
+//! event is a [`Fault`], and one that is a failure of the test system ([`Fault::failure`]) is what
+//! the adapter answers the run: a send with its own, and the next question for an input with what was
+//! found between two, once the inputs that came before it were taken. What is found as the links go is
+//! the answer to the close.
 //!
 //! Nothing the adapter waits on outlasts a cancel of its run ([`Cancel`]): the wait for an input,
 //! a dial, the gap of a split and a write the other end does not read each end at once. A
 //! cancelled adapter hands no input and carries no send.
 
-use std::cell::RefCell;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
@@ -37,12 +39,14 @@ use std::sync::{Arc, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use sce_rust_runtime::test::{Crossing, Instant, Message, SystemAdapter};
+use sce_rust_runtime::test::{
+    Clock as RunsOn, Crossing, Instant, Message, RealClock, SystemAdapter, TestSystemFailure,
+};
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 
 use crate::cancel::{Cancel, Wake};
-use crate::clock::{instant_of, Clock};
-use crate::fault::{Ended, Fault, Faults, HostError, Opening, Unmade, Unopened, Unsent};
+use crate::clock::{instant_of, time_of, Clock, RunClock};
+use crate::fault::{Ended, Fault, HostError, Opening, Unmade, Unopened, Unsent};
 use crate::group_link::GroupLink;
 use crate::pixit::{ComponentEnd, Group, TestLinkPixit};
 use crate::stream_link::{
@@ -56,16 +60,15 @@ const DIAL_STEP: Duration = Duration::from_millis(5);
 /// What an adapter runs in: its clock, its tap, its cancel and the bounds of its waits.
 #[derive(Clone)]
 pub struct Environment {
-    /// The clock the run is timed by.
-    pub clock: Arc<dyn Clock>,
+    /// The clock the run is timed by, which the adapter begins as the run starts it.
+    pub clock: Arc<RunClock>,
     /// What is told of the octets of every link and channel.
     pub tap: Option<Arc<dyn Tap>>,
     /// What cancels the run.
     pub cancel: Cancel,
-    /// How long the adapter waits for an input, on the host's clock, before it answers the run
-    /// with the clock's instant.
+    /// How long the adapter waits for an input, on the host's clock, before it reads `clock` again.
     pub tick: Duration,
-    /// How long a dial may take, on `clock`.
+    /// How long a dial may take, on `clock`, which it is timed by before the run starts too.
     pub dial_within: Duration,
     /// The most octets the run is handed of one link ([`HeardBy::most`]).
     pub most: usize,
@@ -76,7 +79,7 @@ impl Environment {
     /// handed.
     pub fn on(clock: impl Clock + 'static, tick: Duration, dial_within: Duration) -> Self {
         Environment {
-            clock: Arc::new(clock),
+            clock: Arc::new(RunClock::over(Arc::new(clock))),
             tap: None,
             cancel: Cancel::default(),
             tick,
@@ -96,7 +99,7 @@ impl Environment {
 
     /// A connection to `to`, from `from` if it is given.
     fn dial(&self, to: SocketAddr, from: Option<SocketAddr>) -> Result<TcpStream, Unmade> {
-        let since = self.clock.elapsed();
+        let since = self.clock.reading();
         let undialled = |error: io::Error| Unmade::Undialled {
             to,
             from,
@@ -143,7 +146,7 @@ impl Environment {
             if self.cancel.wait(DIAL_STEP) {
                 return Err(Undone::Cancelled);
             }
-            if self.clock.elapsed().saturating_sub(since) >= self.dial_within {
+            if self.clock.reading().saturating_sub(since) >= self.dial_within {
                 return Err(Undone::Unanswered);
             }
         }
@@ -339,16 +342,17 @@ pub struct LiveAdapter {
     environment: Environment,
     events: Sender<Heard>,
     arrivals: Receiver<Heard>,
-    /// What the links saw and the run has not taken; behind a cell because the run asks for the
-    /// next instant through a shared reference.
-    held: RefCell<Vec<Arrival>>,
-    /// The earliest instant an input not taken yet can have: past that of the last send, however
-    /// little the clock moved between the two. The record of a run holds its inputs and its sends
-    /// apart, each with its instant alone, and a replay that found an answer at the instant of what
-    /// it answers would hand it to the run first.
+    /// What the links saw and the run has not taken.
+    held: Vec<Arrival>,
+    /// The earliest instant an input not taken yet can have: past that of the last send and of the
+    /// last inputs the run took, however little the clock moved between the two. The record of a run
+    /// holds its inputs and its sends apart, each with its instant alone, and a replay that found an
+    /// answer at the instant of what it answers, or an input heard late at the instant a timer
+    /// expired without it, would hand it to the run first.
     inputs_from: Instant,
     slots: Vec<Slot>,
-    faults: Faults,
+    /// What was found between two calls of the run and it was not told of.
+    faults: Vec<Fault>,
     crossings: Crossings,
     _heard_by_cancel: Wake,
 }
@@ -365,19 +369,13 @@ impl LiveAdapter {
             environment,
             events,
             arrivals,
-            held: RefCell::new(Vec::new()),
+            held: Vec::new(),
             inputs_from: Instant::MIN,
             slots: Vec::new(),
-            faults: Faults::default(),
+            faults: Vec::new(),
             crossings: Crossings::default(),
             _heard_by_cancel: heard_by_cancel,
         }
-    }
-
-    /// What the adapter could not carry out: a handle that outlives the run, which owns the
-    /// adapter. What a link's threads saw last is in it once the adapter is dropped.
-    pub fn faults(&self) -> Faults {
-        Arc::clone(&self.faults)
     }
 
     /// The messages that crossed the adapter, each with the reads or writes of its link it
@@ -498,7 +496,7 @@ impl LiveAdapter {
                 StreamLink::over(
                     stream,
                     Framing::TmpFrame { max },
-                    Arc::clone(&self.environment.clock),
+                    self.environment.clock.clone(),
                     self.heard_by(self.slots.len()),
                     self.environment.link_tap(&port, None),
                     &self.environment.cancel,
@@ -553,7 +551,7 @@ impl LiveAdapter {
     ) -> Result<Connection, Unmade> {
         GroupLink::joined(
             &group,
-            Arc::clone(&self.environment.clock),
+            self.environment.clock.clone(),
             self.heard_by(self.slots.len()),
             self.environment.link_tap(port, interface),
             &self.environment.cancel,
@@ -614,35 +612,55 @@ impl LiveAdapter {
         })
     }
 
-    fn fault(&self, fault: Fault) {
-        self.faults
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(fault);
+    /// Whether `port` is the upper tester's channel.
+    fn is_upper(&self, port: &str) -> bool {
+        let mut slots = self.slots.iter();
+        slots.any(|slot| slot.name == port && slot.what == Opening::UpperTester)
+    }
+
+    /// The failure of the test system `fault` is, once the run `has_ended` or before.
+    fn failure(&self, fault: &Fault, has_ended: bool) -> Option<TestSystemFailure> {
+        let is_upper = match fault {
+            Fault::Unopened(_) => false,
+            Fault::Unsent { port, .. }
+            | Fault::Ended { port, .. }
+            | Fault::Untapped { port, .. } => self.is_upper(port),
+        };
+        fault.failure(is_upper, has_ended)
+    }
+
+    /// The first failure among what was found since the run was last told. It is the run's last
+    /// answer but the close's, so what was found after it is told to nobody.
+    fn failed(&mut self, has_ended: bool) -> Option<TestSystemFailure> {
+        let faults = std::mem::take(&mut self.faults);
+        faults
+            .iter()
+            .find_map(|fault| self.failure(fault, has_ended))
     }
 
     /// Take in what was heard: an arrival is held for the run, and a failure is a fault.
-    fn hear(&self, heard: Heard) {
-        match heard {
-            Heard::Link(arrival) => self.held.borrow_mut().push(arrival),
-            Heard::Unmade(key, why) => self.fault(Fault::Unopened(Unopened {
+    fn hear(&mut self, heard: Heard) {
+        let fault = match heard {
+            Heard::Link(arrival) => return self.held.push(arrival),
+            Heard::Unmade(key, why) => Fault::Unopened(Unopened {
                 what: self.slots[key].what.clone(),
                 why,
-            })),
-            Heard::Untapped(key, error) => self.fault(Fault::Untapped {
+            }),
+            Heard::Untapped(key, error) => Fault::Untapped {
                 port: self.slots[key].name.clone(),
                 error,
-            }),
-            Heard::Unread(key, error) => self.fault(Fault::Ended {
+            },
+            Heard::Unread(key, error) => Fault::Ended {
                 port: self.slots[key].name.clone(),
                 how: Ended::Unread(error),
-            }),
-            Heard::Cancelled => {}
-        }
+            },
+            Heard::Cancelled => return,
+        };
+        self.faults.push(fault);
     }
 
     /// Take in everything heard so far.
-    fn hear_all(&self) {
+    fn hear_all(&mut self) {
         while let Ok(heard) = self.arrivals.try_recv() {
             self.hear(heard);
         }
@@ -676,7 +694,7 @@ impl LiveAdapter {
                     StreamLink::over(
                         stream,
                         Framing::Batch,
-                        Arc::clone(&self.environment.clock),
+                        self.environment.clock.clone(),
                         heard_by,
                         self.environment.link_tap(name, slot.interface.as_deref()),
                         &self.environment.cancel,
@@ -856,7 +874,7 @@ impl LiveAdapter {
             }
         };
         let port = slot.name.clone();
-        self.fault(Fault::Ended { port, how });
+        self.faults.push(Fault::Ended { port, how });
         None
     }
 
@@ -887,77 +905,10 @@ impl LiveAdapter {
     }
 }
 
-impl SystemAdapter for LiveAdapter {
-    fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
-        self.inputs_from = now.saturating_add(1);
-        if self.environment.cancel.is_cancelled() {
-            return;
-        }
-        let (pieces, unsent) = match self.carry(system_port, crossing) {
-            Ok(pieces) => (pieces, None),
-            Err(fault) => {
-                // What a cancel cut short is the cancel's, and no fault.
-                if !self.environment.cancel.is_cancelled() {
-                    self.fault(fault.clone());
-                }
-                (None, Some(fault))
-            }
-        };
-        self.crossed(system_port, Direction::ToImplementation, pieces, unsent);
-    }
-
-    fn next_input(&self) -> Option<Instant> {
-        self.hear_all();
-        if self.held.borrow().is_empty() {
-            if let Ok(heard) = self.arrivals.recv_timeout(self.environment.tick) {
-                self.hear(heard);
-            }
-        }
-        if self.environment.cancel.is_cancelled() {
-            return None;
-        }
-        let earliest = self.held.borrow().iter().map(|arrival| arrival.at).min();
-        Some(match earliest {
-            Some(at) => instant_of(at).max(self.inputs_from),
-            None => self.environment.clock.now(),
-        })
-    }
-
-    fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
-        self.hear_all();
-        if self.environment.cancel.is_cancelled() {
-            return Vec::new();
-        }
-        let from = self.inputs_from;
-        let held = self.held.get_mut();
-        let (mut due, kept): (Vec<Arrival>, Vec<Arrival>) = held
-            .drain(..)
-            .partition(|arrival| instant_of(arrival.at).max(from) <= now);
-        *held = kept;
-        // A link's arrivals are in its order already; the stable sort puts the links' together.
-        due.sort_by_key(|arrival| arrival.at);
-        due.into_iter()
-            .filter_map(|arrival| self.taken(arrival))
-            .collect()
-    }
-}
-
-impl Drop for LiveAdapter {
-    fn drop(&mut self) {
-        self.hear_all();
-        // A case that sent fewer than it asked to join left what it sent unwritten.
-        if !self.environment.cancel.is_cancelled() {
-            let waiting = self
-                .slots
-                .iter()
-                .filter(|slot| matches!(slot.connection, Connection::Up(_)) && slot.next.holds());
-            for port in waiting.map(|slot| slot.name.clone()).collect::<Vec<_>>() {
-                self.fault(Fault::Unsent {
-                    port,
-                    why: Unsent::Joining,
-                });
-            }
-        }
+impl LiveAdapter {
+    /// End every link and wait until its threads are gone. What they told last is then heard, of
+    /// which only what a tap refused is still a fault.
+    fn end_links(&mut self) {
         // A thread still waiting for the implementation's dial is woken by a dial of its own,
         // whose link it then drops.
         for slot in &mut self.slots {
@@ -968,8 +919,8 @@ impl Drop for LiveAdapter {
                 }
             }
         }
-        // The links' threads are joined as the connections go. After that, only what a tap
-        // refused is still a fault: the dial above may fail to make a link.
+        // The links' threads are joined as the connections go. The dial above may fail to make a
+        // link, which nobody asked for.
         for slot in &mut self.slots {
             slot.connection = Connection::Closed;
         }
@@ -978,6 +929,122 @@ impl Drop for LiveAdapter {
                 self.hear(heard);
             }
         }
+    }
+}
+
+impl SystemAdapter for LiveAdapter {
+    fn start(&mut self) -> Result<RunsOn, TestSystemFailure> {
+        self.hear_all();
+        if let Some(failure) = self.failed(false) {
+            return Err(failure);
+        }
+        self.environment.clock.begin();
+        // The UTC of this instant, whichever clock the run is timed by.
+        Ok(RealClock::start().clock())
+    }
+
+    fn send(
+        &mut self,
+        system_port: &str,
+        crossing: &Crossing,
+        now: Instant,
+    ) -> Result<(), TestSystemFailure> {
+        self.inputs_from = now.saturating_add(1);
+        if self.environment.cancel.is_cancelled() {
+            return Ok(());
+        }
+        let (pieces, unsent) = match self.carry(system_port, crossing) {
+            Ok(pieces) => (pieces, None),
+            Err(fault) => (None, Some(fault)),
+        };
+        // What a cancel cut short is the cancel's, and no failure.
+        let failure = unsent
+            .as_ref()
+            .filter(|_| !self.environment.cancel.is_cancelled())
+            .and_then(|fault| self.failure(fault, false));
+        self.crossed(system_port, Direction::ToImplementation, pieces, unsent);
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn next_input(&mut self, until: Option<Instant>) -> Result<Option<Instant>, TestSystemFailure> {
+        let tick = self.environment.tick;
+        loop {
+            self.hear_all();
+            if self.environment.cancel.is_cancelled() {
+                return Ok(None);
+            }
+            if let Some(at) = self.held.iter().map(|arrival| arrival.at).min() {
+                return Ok(Some(instant_of(at).max(self.inputs_from)));
+            }
+            if let Some(failure) = self.failed(false) {
+                return Err(failure);
+            }
+            let left = until.map(|until| {
+                let elapsed = self.environment.clock.elapsed();
+                time_of(until).saturating_sub(elapsed)
+            });
+            if left == Some(Duration::ZERO) {
+                return Ok(None);
+            }
+            let wait = left.map_or(tick, |left| left.min(tick));
+            if let Ok(heard) = self.arrivals.recv_timeout(wait) {
+                self.hear(heard);
+            }
+        }
+    }
+
+    fn take_inputs_due(
+        &mut self,
+        now: Instant,
+    ) -> Result<Vec<(String, Crossing)>, TestSystemFailure> {
+        self.hear_all();
+        if self.environment.cancel.is_cancelled() {
+            return Ok(Vec::new());
+        }
+        let from = self.inputs_from;
+        self.inputs_from = now.saturating_add(1);
+        let (mut due, kept): (Vec<Arrival>, Vec<Arrival>) = self
+            .held
+            .drain(..)
+            .partition(|arrival| instant_of(arrival.at).max(from) <= now);
+        self.held = kept;
+        // A link's arrivals are in its order already; the stable sort puts the links' together.
+        due.sort_by_key(|arrival| arrival.at);
+        let due: Vec<(String, Crossing)> = due
+            .into_iter()
+            .filter_map(|arrival| self.taken(arrival))
+            .collect();
+        if due.is_empty() && self.held.is_empty() {
+            if let Some(failure) = self.failed(false) {
+                return Err(failure);
+            }
+        }
+        Ok(due)
+    }
+
+    fn close(mut self: Box<Self>) -> Result<(), TestSystemFailure> {
+        self.hear_all();
+        // A case that sent fewer than it asked to join left what it sent unwritten.
+        if !self.environment.cancel.is_cancelled() {
+            let waiting = self
+                .slots
+                .iter()
+                .filter(|slot| matches!(slot.connection, Connection::Up(_)) && slot.next.holds())
+                .map(|slot| Fault::Unsent {
+                    port: slot.name.clone(),
+                    why: Unsent::Joining,
+                });
+            self.faults.extend(waiting);
+        }
+        self.end_links();
+        self.failed(true).map_or(Ok(()), Err)
+    }
+}
+
+/// An adapter that a panic leaves unclosed ends its links and their threads too.
+impl Drop for LiveAdapter {
+    fn drop(&mut self) {
+        self.end_links();
     }
 }
 
@@ -1050,15 +1117,22 @@ mod tests {
         Environment::on(clock, TICK, WAIT)
     }
 
+    /// An adapter a run on the host's clock has started.
     fn live() -> LiveAdapter {
-        LiveAdapter::new(on(WallClock::starting_now()))
+        started(on(WallClock::starting_now()))
     }
 
-    /// The faults of `adapter` in words.
-    fn said(adapter: &LiveAdapter) -> Vec<String> {
-        let faults = adapter.faults();
-        let faults = faults.lock().unwrap();
-        faults.iter().map(Fault::to_string).collect()
+    /// An adapter in `environment` a run has started.
+    fn started(environment: Environment) -> LiveAdapter {
+        let mut adapter = LiveAdapter::new(environment);
+        let clock = adapter.start().expect("a start with nothing found");
+        assert!(matches!(clock, RunsOn::Real { .. }), "{clock:?}");
+        adapter
+    }
+
+    /// The failure `answered` is, in words.
+    fn said<T: std::fmt::Debug>(answered: Result<T, TestSystemFailure>) -> String {
+        answered.expect_err("a failure").to_string()
     }
 
     fn span(link: &str, direction: Direction, first: u64, last: u64) -> Option<TapSpan> {
@@ -1096,27 +1170,18 @@ mod tests {
 
     /// The inputs of the first instant that has any, asked for as the run asks.
     fn next_inputs(adapter: &mut LiveAdapter) -> Vec<(String, Crossing)> {
-        for _ in 0..WAIT.as_millis() / TICK.as_millis() {
-            let at = adapter.next_input().expect("the adapter always answers");
-            let inputs = adapter.take_inputs_due(at);
-            if !inputs.is_empty() {
-                return inputs;
-            }
-        }
-        panic!("no input within {WAIT:?}");
+        let at = adapter.next_input(None).expect("no failure");
+        let inputs = adapter.take_inputs_due(at.expect("an input"));
+        inputs.expect("no failure")
     }
 
-    /// Ask as the run asks until the adapter has written `count` faults.
-    fn faults_after(adapter: &mut LiveAdapter, count: usize) -> Vec<String> {
-        for _ in 0..WAIT.as_millis() / TICK.as_millis() {
-            let at = adapter.next_input().expect("the adapter always answers");
-            assert!(adapter.take_inputs_due(at).is_empty(), "no input");
-            let faults = said(adapter);
-            if faults.len() >= count {
-                return faults;
-            }
-        }
-        panic!("fewer than {count} faults within {WAIT:?}");
+    /// Ask as the run asks until the adapter answers with a failure, which it does before any input.
+    fn failure_of(adapter: &mut LiveAdapter) -> String {
+        let at = match adapter.next_input(None) {
+            Ok(at) => at.expect("something is heard"),
+            Err(failure) => return failure.to_string(),
+        };
+        said(adapter.take_inputs_due(at))
     }
 
     fn assert_nothing_to_read(peer: &mut TcpStream) {
@@ -1135,12 +1200,29 @@ mod tests {
     }
 
     #[test]
-    fn with_no_input_the_adapter_answers_the_wall_clock_after_a_tick() {
-        let clock = WallClock::starting_now();
-        let adapter = LiveAdapter::new(on(clock));
-        let answered = adapter.next_input().expect("an instant");
-        assert!(answered >= instant_of(TICK), "{answered}");
-        assert!(answered <= clock.now(), "{answered}");
+    fn with_no_input_the_adapter_answers_none_once_the_instant_has_come() {
+        let mut adapter = live();
+        let until = instant_of(3 * TICK);
+        assert_eq!(adapter.next_input(Some(until)), Ok(None));
+        let now = adapter.environment.clock.now();
+        assert!(now >= until, "{now} is before {until}");
+    }
+
+    /// The link cannot be used by the time the run starts, so the test case does not start.
+    #[test]
+    fn a_failure_found_before_the_start_is_the_start_s_answer() {
+        let mut adapter = LiveAdapter::new(on(WallClock::starting_now()));
+        adapter
+            .link("link", LinkEnd::Accept(listener()), BATCH, None)
+            .expect("the link");
+        let why = Unmade::Unusable(HostError::from(io::Error::other("no use")));
+        let unmade = adapter.events.send(Heard::Unmade(0, why));
+        unmade.expect("the adapter hears it");
+        assert_eq!(
+            said(adapter.start()),
+            "test-link-unavailable: system port 'link': the connection is not usable: no use"
+        );
+        assert_eq!(adapter.environment.clock.begun(), None);
     }
 
     #[test]
@@ -1164,10 +1246,11 @@ mod tests {
     fn a_send_is_written_on_the_link_cut_where_its_control_port_asked() {
         let (mut adapter, mut peer) = dialled();
         let message = batch(&(0u8..12).collect::<Vec<_>>());
-        adapter.send("ac", &asked(5, Duration::from_secs(1)), 0);
+        let split = asked(5, Duration::from_secs(1));
+        assert_eq!(adapter.send("ac", &split, 0), Ok(()));
         let sent = octets(BATCH, &message);
         let writer = thread::spawn(move || {
-            adapter.send("link", &sent, 0);
+            assert_eq!(adapter.send("link", &sent, 0), Ok(()));
             adapter
         });
         let mut first = [0u8; 5];
@@ -1180,36 +1263,37 @@ mod tests {
 
         let mut adapter = writer.join().expect("the writer");
         assert_eq!(adapter.slots[0].next, Next::Whole, "a split is used once");
-        adapter.send("link", &octets(BATCH, &message), 0);
+        let next = adapter.send("link", &octets(BATCH, &message), 0);
+        assert_eq!(next, Ok(()));
         let mut whole = vec![0u8; message.len()];
         peer.read_exact(&mut whole).expect("the next send, whole");
         assert_eq!(whole, message);
-        assert_eq!(said(&adapter), Vec::<String>::new());
     }
 
     #[test]
-    fn a_split_that_cannot_be_made_is_a_fault_and_sends_nothing() {
+    fn a_split_that_cannot_be_made_fails_and_sends_nothing() {
         let (mut adapter, mut peer) = dialled();
         let message = batch(&[9; 3]);
-        adapter.send("ac", &asked(0, Duration::ZERO), 0);
-        adapter.send("link", &octets(BATCH, &message), 0);
-        adapter.send("ac", &asked(5, Duration::ZERO), 0);
-        adapter.send("link", &octets(BATCH, &message), 0);
+        for (first, why) in [
+            (0, "a split whose first write holds no octet"),
+            (
+                5,
+                "a split after octet 5 of a message of 5 octets, whose second write holds no octet",
+            ),
+        ] {
+            assert_eq!(adapter.send("ac", &asked(first, Duration::ZERO), 0), Ok(()));
+            assert_eq!(
+                said(adapter.send("link", &octets(BATCH, &message), 0)),
+                format!("adapter-failed: system port 'link': {why}")
+            );
+        }
         assert_nothing_to_read(&mut peer);
-        assert_eq!(
-            said(&adapter),
-            [
-                "system port link: a split whose first write holds no octet",
-                "system port link: a split after octet 5 of a message of 5 octets, whose second \
-                 write holds no octet",
-            ]
-        );
     }
 
     #[test]
     fn the_implementation_ending_the_link_is_a_link_closed_on_its_control_port() {
         let (mut adapter, peer) = dialled();
-        adapter.send("ac", &asked(1, Duration::ZERO), 0);
+        assert_eq!(adapter.send("ac", &asked(1, Duration::ZERO), 0), Ok(()));
         drop(peer);
         let inputs = next_inputs(&mut adapter);
         assert_eq!(inputs.len(), 1);
@@ -1226,35 +1310,48 @@ mod tests {
             Next::Whole,
             "a split held at the close is dropped"
         );
-        adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
+        let after = adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
+        assert_eq!(after, Ok(()), "the implementation did that");
+        let crossed = adapter.crossings().lock().unwrap().last().cloned();
+        let unsent = crossed.expect("a crossing").unsent;
         assert_eq!(
-            said(&adapter),
-            ["system port link: a send after the implementation ended the link"]
+            unsent.expect("it was not sent").to_string(),
+            "system port link: a send after the implementation ended the link"
         );
     }
 
     #[test]
-    fn what_the_adapter_cannot_carry_out_is_a_fault() {
+    fn what_the_adapter_cannot_carry_out_is_a_failure() {
         let mut adapter = live();
         adapter
             .link("link", LinkEnd::Accept(listener()), BATCH, control())
             .expect("the link");
         let other = Crossing::Value(Message::new("other", Other, "Other", |_| Value::Null));
-        adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
-        adapter.send("nowhere", &octets(BATCH, &batch(&[1])), 0);
-        adapter.send("link", &other, 0);
-        adapter.send("ac", &octets(BATCH, &batch(&[1])), 0);
-        adapter.send("ac", &other, 0);
-        assert_eq!(
-            said(&adapter),
-            [
-                "system port link: a send before the implementation dialled",
-                "system port nowhere: a send on it, which the adapter does not hold",
-                "system port link: carries octets, and a value of Other was sent on it",
-                "system port ac: carries values, and octets of StreamBatch were sent on it",
-                "system port ac: Other is no message the adapter carries out",
-            ]
-        );
+        let one = octets(BATCH, &batch(&[1]));
+        for (port, crossing, why) in [
+            ("link", &one, "a send before the implementation dialled"),
+            (
+                "nowhere",
+                &one,
+                "a send on it, which the adapter does not hold",
+            ),
+            (
+                "link",
+                &other,
+                "carries octets, and a value of Other was sent on it",
+            ),
+            (
+                "ac",
+                &one,
+                "carries values, and octets of StreamBatch were sent on it",
+            ),
+            ("ac", &other, "Other is no message the adapter carries out"),
+        ] {
+            assert_eq!(
+                said(adapter.send(port, crossing, 0)),
+                format!("adapter-failed: system port '{port}': {why}")
+            );
+        }
     }
 
     #[test]
@@ -1274,7 +1371,7 @@ mod tests {
             )
             .expect("the link");
         let message = batch(&[4, 5]);
-        adapter.send("link", &octets(BATCH, &message), 0);
+        assert_eq!(adapter.send("link", &octets(BATCH, &message), 0), Ok(()));
         let (mut peer, _) = implementation.accept().expect("the dial");
         peer.set_read_timeout(Some(WAIT)).unwrap();
         let mut read = vec![0u8; message.len()];
@@ -1283,7 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dial_that_fails_is_a_fault_and_the_link_stays_failed() {
+    fn a_dial_that_fails_is_a_failure_of_its_link() {
         let gone = listener().local_addr().unwrap();
         let mut adapter = live();
         adapter
@@ -1297,26 +1394,21 @@ mod tests {
                 None,
             )
             .expect("the link");
-        adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
-        adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
-        let first = adapter.faults().lock().unwrap()[0].clone();
+        let why = said(adapter.send("link", &octets(BATCH, &batch(&[1])), 0));
+        let expected =
+            format!("test-link-unavailable: system port 'link': dialling {gone} failed: ");
+        assert!(why.starts_with(&expected), "{why}");
+        let crossed = adapter.crossings().lock().unwrap()[0].clone();
         assert!(
             matches!(
-                &first,
-                Fault::Unopened(Unopened {
+                &crossed.unsent,
+                Some(Fault::Unopened(Unopened {
                     what: Opening::Link(port),
                     why: Unmade::Undialled { to, from: None, .. },
-                }) if port == "link" && *to == gone
+                })) if port == "link" && *to == gone
             ),
-            "{first:?}"
+            "{crossed:?}"
         );
-        let faults = said(&adapter);
-        assert_eq!(faults.len(), 2, "{faults:?}");
-        assert!(
-            faults[0].starts_with(&format!("system port link: dialling {gone} failed: ")),
-            "{faults:?}"
-        );
-        assert_eq!(faults[1], "system port link: a send on a link that failed");
     }
 
     #[test]
@@ -1343,26 +1435,52 @@ mod tests {
             (port, Crossing::Value(message)) => panic!("a value {message:?} on {port}"),
         }
 
-        adapter.send("ut", &octets("TmpLower", &[0xa1, 0x01, 0x02]), 0);
+        let sent = adapter.send("ut", &octets("TmpLower", &[0xa1, 0x01, 0x02]), 0);
+        assert_eq!(sent, Ok(()));
         let mut written = [0u8; 7];
         peer.read_exact(&mut written).unwrap();
         assert_eq!(written, [0, 0, 0, 3, 0xa1, 0x01, 0x02]);
-        adapter.send("ut", &octets("TmpLower", &[0; 9]), 0);
+        assert_eq!(
+            said(adapter.send("ut", &octets("TmpLower", &[0; 9]), 0)),
+            "adapter-failed: system port 'ut': a message of 9 octets, past the channel's bound of 8"
+        );
         assert_nothing_to_read(&mut peer);
 
         drop(peer);
         assert_eq!(
-            faults_after(&mut adapter, 2),
-            [
-                "system port ut: a message of 9 octets, past the channel's bound of 8",
-                "system port ut: the other end closed it (Eof), and no adapter control port \
-                 reports it",
-            ]
+            failure_of(&mut adapter),
+            "upper-tester-lost: system port 'ut': the other end closed it (Eof), and no adapter \
+             control port reports it"
         );
     }
 
+    /// The channel brings a message and its end. The run takes the message, and is told of the end
+    /// as it asks for more; a run that asks for no more has had what it needed of the channel.
     #[test]
-    fn a_tmp_frame_past_the_bound_is_a_fault() {
+    fn an_upper_tester_that_leaves_fails_a_run_that_goes_on_and_none_that_ended() {
+        for goes_on in [true, false] {
+            let channel = listener();
+            let lower = TcpStream::connect(channel.local_addr().unwrap()).unwrap();
+            let (mut peer, _) = channel.accept().unwrap();
+            let mut adapter = live();
+            adapter
+                .tmp("ut", lower, "TmpUpper", 8)
+                .expect("the channel");
+            peer.write_all(&[0, 0, 0, 1, 7]).unwrap();
+            assert_eq!(next_inputs(&mut adapter).len(), 1);
+            drop(peer);
+            let at = adapter.next_input(None).expect("the end is heard");
+            assert!(at.is_some());
+            if goes_on {
+                let why = said(adapter.take_inputs_due(Instant::MAX));
+                assert!(why.starts_with("upper-tester-lost: "), "{why}");
+            }
+            assert_eq!(Box::new(adapter).close(), Ok(()), "{goes_on}");
+        }
+    }
+
+    #[test]
+    fn a_tmp_frame_past_the_bound_is_a_failure() {
         let channel = listener();
         let lower = TcpStream::connect(channel.local_addr().unwrap()).unwrap();
         let (mut peer, _) = channel.accept().unwrap();
@@ -1372,8 +1490,8 @@ mod tests {
             .expect("the channel");
         peer.write_all(&9u32.to_be_bytes()).unwrap();
         assert_eq!(
-            faults_after(&mut adapter, 1),
-            ["system port ut: a frame of 9 octets, past the channel's bound"]
+            failure_of(&mut adapter),
+            "observation-incomplete: system port 'ut': a frame of 9 octets, past the channel's bound"
         );
     }
 
@@ -1464,62 +1582,71 @@ mod tests {
         }
     }
 
+    /// The run's instants count from what the clock reads at the start and not from the clock's 0.
     #[test]
     fn a_run_on_a_given_clock_is_answered_and_timed_by_it() {
         let clock = SetClock::default();
         clock.0.store(7_000, Ordering::SeqCst);
         let listener = listener();
         let address = listener.local_addr().unwrap();
-        let mut adapter = LiveAdapter::new(on(clock.clone()));
-        assert_eq!(
-            adapter.next_input(),
-            Some(7_000),
-            "no input: the clock's instant"
-        );
+        let mut adapter = started(on(clock.clone()));
+        clock.0.store(9_500, Ordering::SeqCst);
+        assert_eq!(adapter.next_input(Some(2_500)), Ok(None), "it has come");
         adapter
             .link("link", LinkEnd::Accept(listener), BATCH, None)
             .expect("the link");
         let mut peer = TcpStream::connect(address).expect("the implementation dials");
         peer.write_all(&batch(&[1])).expect("a batch");
-        for _ in 0..WAIT.as_millis() / TICK.as_millis() {
-            assert_eq!(adapter.next_input(), Some(7_000));
-            assert!(
-                adapter.take_inputs_due(6_999).is_empty(),
-                "the batch arrived at the clock's 7000"
-            );
-            if !adapter.take_inputs_due(7_000).is_empty() {
-                return;
-            }
-        }
-        panic!("no input within {WAIT:?}");
+        assert_eq!(adapter.next_input(Some(2_501)), Ok(Some(2_500)));
+        let early = adapter.take_inputs_due(2_499).expect("no failure");
+        assert!(early.is_empty(), "the batch arrived at 2500");
+        assert_eq!(adapter.take_inputs_due(2_500).expect("no failure").len(), 1);
     }
 
+    /// The clock stands still, and yet no input has the instant of what the run did before it.
     #[test]
     fn an_answer_on_a_clock_that_stands_still_comes_after_what_it_answers() {
-        let clock = SetClock::default();
-        clock.0.store(7_000, Ordering::SeqCst);
         let listener = listener();
         let address = listener.local_addr().unwrap();
-        let mut adapter = LiveAdapter::new(on(clock));
+        let mut adapter = started(on(SetClock::default()));
         adapter
             .link("link", LinkEnd::Accept(listener), BATCH, None)
             .expect("the link");
         let mut peer = TcpStream::connect(address).expect("the implementation dials");
         let mut answered = |adapter: &mut LiveAdapter, at: Instant| {
             peer.write_all(&batch(&[1])).expect("a batch");
-            for _ in 0..WAIT.as_millis() / TICK.as_millis() {
-                assert!(adapter.take_inputs_due(at - 1).is_empty());
-                if adapter.next_input() == Some(at) && !adapter.take_inputs_due(at).is_empty() {
-                    return;
-                }
-            }
-            panic!("no input at {at} within {WAIT:?}");
+            assert_eq!(adapter.next_input(None), Ok(Some(at)));
+            assert_eq!(adapter.take_inputs_due(at).expect("no failure").len(), 1);
         };
-        answered(&mut adapter, 7_000);
-        adapter.send("link", &octets(BATCH, &batch(&[2])), 7_000);
-        answered(&mut adapter, 7_001);
-        adapter.send("link", &octets(BATCH, &batch(&[3])), 7_001);
-        answered(&mut adapter, 7_002);
+        answered(&mut adapter, 0);
+        assert_eq!(
+            adapter.send("link", &octets(BATCH, &batch(&[2])), 0),
+            Ok(())
+        );
+        answered(&mut adapter, 1);
+        answered(&mut adapter, 2);
+        // A timer of the run expired at 7, and what arrived before it was heard after it.
+        assert!(adapter.take_inputs_due(7).expect("no failure").is_empty());
+        answered(&mut adapter, 8);
+    }
+
+    /// It was heard before the run's time began, and its next message is cut from what follows it.
+    #[test]
+    fn what_a_stream_brought_before_the_start_is_an_input_at_the_start() {
+        let clock = SetClock::default();
+        let listener = listener();
+        let address = listener.local_addr().unwrap();
+        let mut adapter = LiveAdapter::new(on(clock.clone()));
+        adapter
+            .link("link", LinkEnd::Accept(listener), BATCH, None)
+            .expect("the link");
+        let mut peer = TcpStream::connect(address).expect("the implementation dials");
+        peer.write_all(&batch(&[1])).expect("a batch");
+        let heard = adapter.arrivals.recv().expect("the batch is heard");
+        adapter.hear(heard);
+        clock.0.store(7_000, Ordering::SeqCst);
+        adapter.start().expect("a start");
+        assert_eq!(adapter.take_inputs_due(0).expect("no failure").len(), 1);
     }
 
     #[test]
@@ -1527,7 +1654,7 @@ mod tests {
         let implementation = listener();
         let address = implementation.local_addr().unwrap();
         let kept = Kept::default();
-        let mut adapter = LiveAdapter::new(Environment {
+        let mut adapter = started(Environment {
             tap: Some(Arc::new(kept.clone())),
             ..on(WallClock::starting_now())
         });
@@ -1539,9 +1666,9 @@ mod tests {
         adapter
             .pixit_link("link", ComponentEnd::Dials, &pixit, BATCH, control())
             .expect("the link");
-        adapter.send("ac", &asked(2, Duration::ZERO), 0);
+        assert_eq!(adapter.send("ac", &asked(2, Duration::ZERO), 0), Ok(()));
         let message = batch(&[4, 5, 6]);
-        adapter.send("link", &octets(BATCH, &message), 0);
+        assert_eq!(adapter.send("link", &octets(BATCH, &message), 0), Ok(()));
         let (mut peer, _) = implementation.accept().expect("the dial");
         peer.set_read_timeout(Some(WAIT)).unwrap();
         let mut read = vec![0u8; message.len()];
@@ -1598,7 +1725,8 @@ mod tests {
     #[test]
     fn a_send_that_is_not_carried_crosses_as_no_octets() {
         let mut adapter = live();
-        adapter.send("nowhere", &octets(BATCH, &batch(&[1])), 0);
+        let sent = adapter.send("nowhere", &octets(BATCH, &batch(&[1])), 0);
+        assert!(sent.is_err());
         assert_eq!(
             *adapter.crossings().lock().unwrap(),
             [Crossed {
@@ -1694,8 +1822,8 @@ mod tests {
                 None,
             )
             .expect("the link");
-        adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
-        assert_eq!(said(&adapter), Vec::<String>::new());
+        let sent = adapter.send("link", &octets(BATCH, &batch(&[1])), 0);
+        assert_eq!(sent, Ok(()));
         let (_peer, seen) = implementation.accept().expect("the dial");
         assert_eq!(seen, from);
     }
