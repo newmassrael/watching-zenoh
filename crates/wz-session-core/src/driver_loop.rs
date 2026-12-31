@@ -3610,6 +3610,10 @@ struct LentRecords<'w, 'f, F: ?Sized, K> {
     /// Whether the records handed so far have been ended ([`EventSink::end_records`]): behind a
     /// Request, until another record is taken.
     ended: bool,
+    /// Whether the frame carried an extension chain ([`LentWalk::has_ext`]), which one that held no
+    /// record is told with.
+    #[cfg(feature = "alloc")]
+    has_ext: bool,
     knows: K,
 }
 
@@ -4104,7 +4108,7 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
     let mut records = LentRecords::<F, K> {
-        on_event: &mut *on_event,
+        on_event,
         place: &walk.place,
         may_stop: walk.may_stop,
         lends: walk.lends,
@@ -4116,6 +4120,8 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
         asks,
         dispatched: false,
         ended: false,
+        #[cfg(feature = "alloc")]
+        has_ext: walk.has_ext,
         knows,
     };
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -4138,9 +4144,19 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
             None => None,
         },
     );
-    let (dispatched, ended) = (records.dispatched, records.ended);
+    // Read off what the walk carried: the walk and the host lie once under the callbacks.
+    let LentRecords {
+        on_event,
+        place,
+        lends,
+        dispatched,
+        ended,
+        #[cfg(feature = "alloc")]
+        has_ext,
+        ..
+    } = records;
     // Nothing was handed, so nothing is owed and no frame is told.
-    if !walk.lends {
+    if !lends {
         core::hint::cold_path();
         return walked;
     }
@@ -4151,9 +4167,9 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
     let walked = walked?;
     if !dispatched {
         tell_empty_frame(
-            &walk.place,
+            place,
             #[cfg(feature = "alloc")]
-            walk.has_ext,
+            has_ext,
             on_event,
         );
     }
