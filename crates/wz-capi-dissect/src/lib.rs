@@ -14774,7 +14774,8 @@ mod tests {
         udp_packet(responder, 7447, asker, asker_port, &wire)
     }
 
-    /// The value `#define name` carries in the published header.
+    /// The value `#define name` carries in the published header, as the header writes a constant: a
+    /// number under the type of its family.
     fn header_define(name: &str) -> u8 {
         const HEADER: &str = include_str!("../include/wz_dissect.h");
         let prefix = format!("#define {name} ");
@@ -14783,8 +14784,10 @@ mod tests {
             .find_map(|l| l.strip_prefix(prefix.as_str()))
             .unwrap_or_else(|| panic!("the header defines no {name}"))
             .trim()
-            .parse()
-            .unwrap_or_else(|_| panic!("{name} is not a small integer"))
+            .strip_prefix("((wz_dissect_")
+            .and_then(|typed| typed.strip_suffix(')')?.split_once("_t)"))
+            .and_then(|(_, value)| value.parse().ok())
+            .unwrap_or_else(|| panic!("{name} is not a small integer of a type of its own"))
     }
 
     /// A DISCOVERY EXCHANGE DRAINS AS RECORDS.
