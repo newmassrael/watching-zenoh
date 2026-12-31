@@ -27440,7 +27440,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !known.is_empty() {
                     // Its legs there stay among those the round below gives back, which ends them
                     // with the others in its one hold.
-                    self.hand_known_tokens(get, send.rid.get(), keyexpr, &known);
+                    let left = self.hand_known_tokens(get, send.rid.get(), keyexpr, &known);
+                    given_back = given_back.less(&left);
                 }
             }
             let unsettled = (planned.is_empty() && !apart) || !given_back.is_empty();
@@ -27842,8 +27843,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if answers_itself {
                         issued = issued.saturating_add(1);
                     }
-                    self.hand_known_tokens(get, send.rid.get(), keyexpr, &later);
-                    given_back = core::mem::replace(&mut later, registry::LinkLegs::NONE);
+                    let left = self.hand_known_tokens(get, send.rid.get(), keyexpr, &later);
+                    given_back = later.less(&left);
+                    later = registry::LinkLegs::NONE;
                 }
             }
             // The rows of a session a link's end closed stand until the program's close: what the issue
@@ -29285,9 +29287,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the snapshot `get` names each token the session knows on its key `keyexpr` that no link
     /// was asked for, on this thread: the session's own where `places` holds the session itself
-    /// (`registry::LOCAL_PLACE`), then those the peers of the faces at `places` declared. A
-    /// snapshot the session's own answer is handed each key once, of the tokens that stood as it
-    /// was asked. Its legs there are the issue's to end, once every token was handed. Each token is read as a
+    /// (`registry::LOCAL_PLACE`, `Self::hand_own_tokens`), then those the peers of the faces at
+    /// `places` declared. A snapshot the session's own answer is handed each key once, of the tokens
+    /// that stood as it was asked. Its legs there are the issue's to end, once every token was handed,
+    /// but those answered: the leg of the session's own whose tokens found no room beside a call on
+    /// another thread, which ends as that call's thread handed them. Each token is read as a
     /// history's is (`registry::KnownWalk`): under the session's lock its key is copied into a buffer on this
     /// stack and admitted to the snapshot's row, the lock is let go of, and the call is made. The
     /// next is looked for past the last, so a token declared or retracted meanwhile is handed or
@@ -29303,12 +29307,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         interest_id: u32,
         keyexpr: &str,
         places: &registry::LinkLegs,
-    ) {
+    ) -> registry::LinkLegs {
+        #[cfg(not(wz_own_snapshot))]
+        let left = registry::LinkLegs::NONE;
+        #[cfg(wz_own_snapshot)]
+        let mut left = registry::LinkLegs::NONE;
         #[cfg(wz_own_snapshot)]
         let own = {
             use wz_session_core::get_legs::LegColumn;
             places.owes(registry::LOCAL_PLACE)
         };
+        // The call the own tokens were handed in, for the others.
+        #[cfg(wz_leaves_answers)]
+        let mut taken = None;
+        #[cfg(wz_own_snapshot)]
+        if own
+            && !self.hand_own_tokens(
+                None,
+                (interest_id, get),
+                Some(keyexpr),
+                #[cfg(wz_leaves_answers)]
+                &mut taken,
+            )
+        {
+            use wz_session_core::get_legs::{LegColumn, LegOwes};
+            let _ = left.owe(registry::LOCAL_PLACE, LegOwes::Final);
+        }
         let known = registry::KnownTokens {
             places: Some(places),
             #[cfg(wz_own_snapshot)]
@@ -29324,25 +29348,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let interest_id = u64::from(interest_id);
         let mut walk = registry::KnownWalk::new();
+        #[cfg(wz_own_snapshot)]
+        walk.own_from(None);
         while let Some(mut held) = self.live() {
             let core = &mut held.0;
-            // Read on from where the snapshot's row says, which the thread that reads a peer's answer
-            // moves too (`Self::hand_own_tokens`), and move it on in this same hold.
-            #[cfg(wz_own_snapshot)]
-            let own = own && walk.reads_own();
-            #[cfg(wz_own_snapshot)]
-            if own {
-                let row = tables(&core.app).kept_pending_get(get);
-                walk.own_from(row.and_then(|row| row.own_tokens_ahead()));
-            }
-            let read = walk.step(&core.app, &core.faces, &LentKeys::from(core.keys), known);
-            #[cfg(wz_own_snapshot)]
-            if own {
-                let past = walk.own_past().filter(|_| read);
-                tables_mut(&mut core.app).answer_by_own_tokens(get, past);
-            }
-            if !read {
-                return;
+            if !walk.step(&core.app, &core.faces, &LentKeys::from(core.keys), known) {
+                break;
             }
             let reply =
                 wz_session_core::declare::liveliness_get::token_reply(interest_id, walk.key());
@@ -29351,10 +29362,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 walk.at(),
                 &reply,
                 #[cfg(wz_leaves_answers)]
-                &mut None,
+                &mut taken,
             );
+            let call = replies::admitted_call(&mut held, admitted);
             drop(held);
-            if let Some(call) = admitted.call() {
+            if let Some(call) = call {
                 self.call_get(pinned::GetHand::Reply(&reply, call));
             }
             #[cfg(all(test, feature = "std"))]
@@ -29362,6 +29374,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 run();
             }
         }
+        #[cfg(all(wz_own_snapshot, wz_leaves_answers))]
+        if let Some(end) = replies::kept_call_ended::<Abi>(&mut taken) {
+            self.get_call_ended(end);
+        }
+        left
     }
 
     /// Whether write filter `id` holds what it filters back: a filter is created suppressing,
