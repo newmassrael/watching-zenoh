@@ -8515,6 +8515,107 @@ fn a_history_nobody_gave_is_counted_once_though_live_samples_went_on() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The history of a numbered publisher whose first live sample is not its first of all, however often it
+/// is asked for before its time is over: with every other's, of its cache alone, or both beside each
+/// other, and once more after a silence or for one that began to come. Where no answer brought a sample
+/// one is counted, whatever live ones follow, as their numbers tell nothing of what was before the first.
+/// Where one brought some, in time or by the last get asked, the numbers tell: each sample that did not
+/// come is counted, and none where all did. Turned red by a live sample's number taken for one an answer
+/// brought (`State::count_unheard`).
+#[test]
+fn a_history_asked_more_than_once_is_counted_by_what_its_answers_brought() {
+    /// The live samples there are before the history's end, and after it.
+    const LIVE: [u32; 2] = [4, 5];
+    const AFTER: [u32; 2] = [6, 7];
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    // What the first get asked of the publisher brings, and what each later one does.
+    let answers: [(&[u32], &[u32]); 9] = [
+        (&[], &[]),
+        (&[1], &[]),
+        (&[], &[1]),
+        (&[2, 3], &[]),
+        (&[1, 3], &[]),
+        (&[1], &[2]),
+        (&[1], &[1, 2, 3]),
+        (&[], &[1, 2, 3]),
+        (&[1, 2, 3], &[]),
+    ];
+    let ends = [GetOutcome::TIMED_OUT, GetOutcome::CUT, GetOutcome::HOLED];
+    let (mut wrong, mut twice) = (Vec::new(), 0);
+    for silence in [SILENCE as u32, 0] {
+        for (every, own) in [(true, false), (false, true), (true, true)] {
+            for end in ends {
+                for (first, later) in answers {
+                    let run = format!(
+                        "silence {silence}, every {every}, own {own}, {end:?}, {first:?} then {later:?}"
+                    );
+                    counting_where_silent(
+                        (64 * 1024, silence),
+                        &options,
+                        |script, delivered, losses| {
+                            if !every {
+                                script.answer_leg(0, 0);
+                            }
+                            for sn in LIVE.into_iter().take(usize::from(own)) {
+                                script.callback(0)(&sample(sn, sn as u8).record());
+                            }
+                            if own {
+                                script.token_callback(0)(LivelinessSample {
+                                    kind: LivelinessSampleKind::Put,
+                                    keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+                                    token_id: 1,
+                                });
+                            }
+                            for sn in LIVE.into_iter().skip(usize::from(own)) {
+                                script.callback(0)(&sample(sn, sn as u8).record());
+                            }
+                            let from = usize::from(!every);
+                            let mut next = from;
+                            for now in (1_000..=60_000).step_by(500) {
+                                while next < script.get_count() {
+                                    let brings = if next == from { first } else { later };
+                                    for &sn in brings {
+                                        script.reply_after(next, &reply(sn, sn as u8), false);
+                                    }
+                                    next += 1;
+                                }
+                                for get in script.gets_out().collect::<Vec<_>>() {
+                                    if end != GetOutcome::TIMED_OUT {
+                                        script.calling(get, 0).note_end(end);
+                                        script.end_leg(get, 0);
+                                    }
+                                }
+                                silence_comes(script, now);
+                            }
+                            assert!(script.gets_over(), "{run}");
+                            assert!(next < 12, "{run}: asked without end");
+                            twice += usize::from(next > from + 1);
+                            for sn in AFTER {
+                                script.callback(0)(&sample(sn, sn as u8).record());
+                            }
+                            let heard = delivered.lock().unwrap().clone();
+                            let short = losses.load(Ordering::SeqCst);
+                            let before = heard.iter().any(|&sn| u32::from(sn) < LIVE[0]);
+                            let missing = (1..=AFTER[1] as u8).filter(|sn| !heard.contains(sn));
+                            let expected = if before { missing.count() as u64 } else { 1 };
+                            let live = LIVE.into_iter().chain(AFTER);
+                            let in_order = heard.is_sorted_by(|a, b| a < b)
+                                && live.into_iter().all(|sn| heard.contains(&(sn as u8)));
+                            let is_right = in_order && short == expected;
+                            wrong.extend((!is_right).then(|| {
+                                format!("{run}: {next} gets, {short} not {expected}, {heard:?}")
+                            }));
+                        },
+                    );
+                }
+            }
+        }
+    }
+    assert!(twice > 0, "CONTROL: some are asked more than once");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The history of a publisher that started again, asked of it alone as its token came anew, that no answer
 /// brings whole counts one, whatever a late answer brings of its life before: that answer's numbers tell
 /// nothing of the new life's first samples, nor does the count of the life before. The CONTROLs are the same
