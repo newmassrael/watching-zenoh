@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: e0b7adb0fa3f6a1691369f8b7a9297585b400f36b5b3ae26e30fea14efd778e7
+// source-hash: 47f13448cb796cba0429a89adbd388c316df2a38cc574cd8abcf0f8d33d202de
 // source: group_member.scxml
 
 
@@ -11354,7 +11354,11 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
     /// Appendix D's exitInterpreter exits them.
     fn sce_settle(&mut self, _sce_enter: u16, sce_from: u16) {
         let sce_current = self.run.configuration_bits() & sce_from & 0x7dc;
-        self.run.enter(<GroupMemberPolicy<A> as ::sce_rust_runtime::StatePolicy>::STATES[sce_current.trailing_zeros() as usize]);
+        // The bit found is the place of a state, so the table holds one there;
+        // were there none, the run would stay where it is.
+        if let ::core::option::Option::Some(&sce_state) = <GroupMemberPolicy<A> as ::sce_rust_runtime::StatePolicy>::STATES.get(sce_current.trailing_zeros() as usize) {
+            self.run.enter(sce_state);
+        }
     }
 
     /// Every active state, in document order, as `Engine::get_active_states`
@@ -11603,7 +11607,7 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
         // The region `Knowledge`.
         sce_held.put(3, if sce_active & 0x40 != 0 { 0 } else if sce_active & 0x80 != 0 { 1 } else if sce_active & 0x100 != 0 { 2 } else if sce_active & 0x200 != 0 { 3 } else { 4 });
         // The current state among the active ones.
-        let sce_before: u16 = (1 << self.run.get_current_state() as u32) - 1;
+        let sce_before = u16::wrapping_shl(1, self.run.get_current_state() as u32).wrapping_sub(1);
         sce_held.put(1, (sce_active & 0x7dc & sce_before).count_ones() as u64);
         // The variable `reads`.
         sce_held.put(1, self.policy.v_reads as u64);
@@ -11705,11 +11709,14 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
                 sce_atomic = sce_after;
             }
         }
-        let sce_current = <GroupMemberPolicy<A> as ::sce_rust_runtime::StatePolicy>::STATES[sce_atomic.trailing_zeros() as usize];
         let mut sce_machine = Self::new(GroupMemberPolicy::sce_taken_up(&mut sce_held, actions));
         sce_machine.run.start();
         sce_machine.run.set_configuration_bits(sce_active);
-        sce_machine.run.enter(sce_current);
+        // The bit found is the place of a state, so the table holds one there;
+        // were there none, the run would stay where its start left it.
+        if let ::core::option::Option::Some(&sce_current) = <GroupMemberPolicy<A> as ::sce_rust_runtime::StatePolicy>::STATES.get(sce_atomic.trailing_zeros() as usize) {
+            sce_machine.run.enter(sce_current);
+        }
         sce_machine
     }
 }
