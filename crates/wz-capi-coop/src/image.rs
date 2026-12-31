@@ -234,18 +234,19 @@ impl BlockWaits {
                 };
                 parts.replies = late;
             }
-            for (table, slots) in [
-                (&mut parts.placed.publishers, places.publishers),
-                (&mut parts.placed.subscribers, places.subscribers),
-            ] {
-                let Some(slots) = slots else {
-                    continue;
-                };
+            if let Some(slots) = places.subscribers {
                 let start = at.saturating_add(slots.at);
                 let Some(late) = walk.column(start, slots.stride, slots.room, slots.kept) else {
                     return false;
                 };
-                *table = TableLate::of(late);
+                parts.placed.subscribers = TableLate::of(late);
+            }
+            if let Some(slots) = places.publishers {
+                let end = at.saturating_add(slots.at);
+                let Some(late) = walk.column_down(end, slots.stride, slots.room, slots.kept) else {
+                    return false;
+                };
+                parts.placed.publishers = TableLate::of(late);
             }
             if let Some(cache) = places.cache {
                 let start = at.saturating_add(cache.at);
@@ -1081,7 +1082,8 @@ mod tests {
             room: (2 * PAGE - 64) / 64,
             kept: 0,
         };
-        // Each table's last page is the next one's first, which the open commits.
+        // Up from page 20 and down from page 30: the page they part on and the one the caches' memory
+        // starts in, which the open commits.
         let table = |page: usize| WaitingSlots {
             at: page * PAGE + 48,
             stride: 64,
@@ -1118,8 +1120,8 @@ mod tests {
                     #[cfg(wz_replies_by_link)]
                     replies,
                     places: PlacesWait {
-                        publishers: Some(table(20)),
-                        subscribers: Some(table(25)),
+                        publishers: Some(table(30)),
+                        subscribers: Some(table(20)),
                         cache: Some(cache),
                     },
                 },

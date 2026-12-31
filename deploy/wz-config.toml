@@ -5005,7 +5005,10 @@ the session's gets hold back past what its tables hold lie in it too
 message names by an id with more after it, where that is longer than
 MAX_KEYEXPR_BYTES, until its callback returns: those hold a thirty-second part of
 an arena of more than 11,984 bytes between them, past which such a message is not
-handed, and is counted. An open
+handed, and is counted. A reply past the share of the held ones is handed to its
+get's callback as it comes, ahead of those held for the get's end, and the
+callback sees its key twice where a newer reply of it comes after; none is lost.
+A profile whose gets gather more states a larger value here. An open
 reserves the arena's addresses and writes none of it: a page is taken as keys
 first reach it. On Windows, which charges memory as it is committed, the bytes
 past the first 11,984 are committed only then, and a key whose page the system
@@ -6542,10 +6545,11 @@ help = '''
 The replies the session's consolidating gets hold back, the latest of
 each key, until their Final, counted across every get of the session. A
 reply of a key past them is handed to the get's callback at once,
-unconsolidated, and counted and logged. A session is opened with room for
-the first 8; the rest, and a reply whose bytes no row holds, whatever its
-size, take room of KEY_ARENA_BYTES as they are held and leave a quarter of
-it to the keys. Where the memory of that arena is a target's own rather
+unconsolidated, and counted and logged: it comes ahead of those held, and the
+callback sees its key twice where a newer reply of it comes after. A session is
+opened with room for the first 8; the rest, and a reply whose bytes no row
+holds, whatever its size, take room of KEY_ARENA_BYTES as they are held and
+leave a quarter of it to the keys. Where the memory of that arena is a target's own rather
 than pages of a system, or the tables hold their rows in themselves, the
 first rows are all there are. A queryable writes each reply as it makes
 it, so no count bounds how many replies it gives one query.

@@ -3830,7 +3830,16 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     let publishers = wz_session_core::session_tables::EntityKind::Publisher;
     let mut places = [wz_capi_port::PlaceRow::session(place); wz_capi_port::MOST_PLACE_ROWS];
     places[0] = wz_capi_port::PlaceRow::row_of(publishers, place);
-    plan.holding_places(&places, &wz_capi_port::KindRows::NONE.with(publishers, 1))
+    let kinds = wz_capi_port::KindRows::NONE.with(publishers, 1);
+    // Another meets the caches' memory, whose room is a row too.
+    #[cfg(feature = "advanced")]
+    let kinds = {
+        let kept = wz_session_core::session_tables::EntityKind::AdvancedPublisher;
+        places[1] = wz_capi_port::PlaceRow::row_of(kept, place);
+        places[2] = wz_capi_port::PlaceRow::session_cache(place);
+        kinds.with(kept, 1).holding_cache(64)
+    };
+    plan.holding_places(&places, &kinds)
         .expect("the build's limits lay the ABI's tables out");
     plan.holding_runtime(64)
         .expect("the build's limits lay the runtime's span out");
@@ -5640,9 +5649,10 @@ fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
 }
 
 /// A plan leaves every place of each of the ABI's tables waiting, named by where the table's first
-/// place lies past its links and of the bytes the ABI's row says, and none of a table of no place.
-/// Turned red by a table committed whole at the open, by one said to start on its links, or by the
-/// bytes of a place read of another row.
+/// place lies past its links, or by where its places end where they are lent from the last down, and of
+/// the bytes the ABI's row says, and none of a table of no place. Turned red by a table committed whole
+/// at the open, by one said to start on its links or to end past them, or by the bytes of a place read
+/// of another row.
 #[cfg(all(feature = "advanced", wz_rows_late))]
 #[test]
 fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
@@ -5652,8 +5662,8 @@ fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
     use wz_session_core::session_tables::EntityKind;
     let layout = |bytes| core::alloc::Layout::from_size_align(bytes, 8).expect("a layout");
     let rows = [
-        PlaceRow::row_of(EntityKind::AdvancedPublisher, layout(280)),
         PlaceRow::row_of(EntityKind::AdvancedSubscriber, layout(9_000)),
+        PlaceRow::row_of(EntityKind::AdvancedPublisher, layout(280)),
     ];
     let limits = SessionLimits::defaults();
     let waits = |publishers: usize, subscribers: usize| {
@@ -5665,21 +5675,22 @@ fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
         let at = plan.head_bytes() + plan.places().kept_places_at().offset();
         let places = crate::arena::PlacesWait::of(&rows, &kinds);
         let waits = plan.waits(false, places).expect("places wait");
-        (at, [waits.places.publishers, waits.places.subscribers])
+        (at, [waits.places.subscribers, waits.places.publishers])
     };
     let slots = |at: usize, stride: usize, room: usize| {
         Some(WaitingSlots {
-            at: at + LentByteCells::links_bytes(room),
+            at,
             stride,
             room,
             kept: 0,
         })
     };
+    let first = |at: usize| slots(at + LentByteCells::links_bytes(3), 9_000, 3);
     let (at, tables) = waits(20, 3);
-    let second = (at + LentByteCells::links_bytes(20) + 20 * 280).next_multiple_of(16);
-    assert_eq!(tables, [slots(at, 280, 20), slots(second, 9_000, 3)]);
+    let second = (at + LentByteCells::links_bytes(3) + 3 * 9_000).next_multiple_of(16);
+    assert_eq!(tables, [first(at), slots(second + 20 * 280, 280, 20)]);
     let (at, tables) = waits(0, 3);
-    assert_eq!(tables, [None, slots(at, 9_000, 3)]);
+    assert_eq!(tables, [first(at), None]);
 }
 
 /// An open laid out from its config refuses one whose links' handles are past the address space,

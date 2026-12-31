@@ -13883,7 +13883,13 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     }
     // The head is whole, so what lies past it is placed by its length.
     #[cfg(feature = "host-pages")]
-    plan.place_on_pages(holds.arena_at, holds.engine_rows, table_rows::PAGE_END);
+    plan.place_on_pages(
+        holds.arena_at,
+        holds.engine_rows,
+        table_rows::FIRST_PREPARED,
+        #[cfg(feature = "advanced")]
+        crate::arena::PlacesMeet::of(holds.places, kinds),
+    );
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -18141,7 +18147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 /// The parts of an engine the open made apart from its place and its state, each written into
 /// the engine where it lies (`Session::engine_of`): the room a claimed read holds
-/// (`claim_room`), the stores of the unsent replies (`owed`), the rows of the engine's own tables (`waited`, `published`, `plans`), the Router of the dial role's link (`router`) or the rows of the faces' read
+/// (`claim_room`), the stores of the unsent replies (`owed`), the rows of the engine's own tables (`waited`, `plans`), the Router of the dial role's link (`router`) or the rows of the faces' read
 /// slots (`taken`) where they lie inline in the engine, the row
 /// the open claimed for it (`row`), the session's ingress rules (`ingress_rules`) and its judge
 /// of received samples (`sample_judge`), each where its build has it.
@@ -18152,8 +18158,6 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     owed: owed::LinkStores,
     #[cfg(feature = "replay-cache")]
     waited: answered::WaitedRows,
-    #[cfg(wz_pushes_apart)]
-    published: push::published::ListRows<CoopSubscriber<Abi>>,
     #[cfg(wz_plans)]
     plans: plan::PlanRows,
     #[cfg(wz_owners)]
@@ -18636,7 +18640,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_leaders)]
             claim: direct::ClaimRoom::<L, C, Abi>::CLAIM_BYTES,
             #[cfg(wz_rows_apart)]
-            engine_rows: table_rows::EngineTableRows::<Abi>::BYTES,
+            engine_rows: table_rows::EngineTableRows::BYTES,
             entropy: entropy_cell_bytes::<L>(),
             #[cfg(feature = "group")]
             group_row: Self::GROUP_ROW_BYTES,
@@ -20220,8 +20224,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 owed: reply_stores,
                 #[cfg(feature = "replay-cache")]
                 waited: engine_rows.waited,
-                #[cfg(wz_pushes_apart)]
-                published: engine_rows.published,
                 #[cfg(wz_plans)]
                 plans: engine_rows.plans,
                 #[cfg(wz_owners)]
@@ -20267,8 +20269,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             owed,
             #[cfg(feature = "replay-cache")]
             waited,
-            #[cfg(wz_pushes_apart)]
-            published,
             #[cfg(wz_plans)]
             plans,
             #[cfg(wz_owners)]
@@ -20663,7 +20663,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_pushes_apart)]
             push::published::PublishedRows::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).published)),
-                published,
+                tables(&core.app).entity_ground(),
             );
             #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
             addr_of_mut!((*at).rows_moved).write(push::rows_moved::RowsMoved::new());
