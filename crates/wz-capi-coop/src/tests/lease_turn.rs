@@ -276,12 +276,18 @@ fn the_threads_turns_keep_the_programs_time() {
     super::sim::every_schedule(|sim| {
         let _router = sim.stand_in(CatchAll::None);
         let time = sim.program_time();
-        let engine = sim.open(sim.config().with(|config| CoopConfig {
-            lease_ms: LEASE_MS,
-            lease_beside_read: Some(LeaseBesideRead),
-            clock_moves: Some(time.clone()),
-            ..config
-        }));
+        let engine = sim.open(
+            sim.config()
+                .with(|config| CoopConfig {
+                    lease_ms: LEASE_MS,
+                    lease_beside_read: Some(LeaseBesideRead),
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    clock_moves: Some(time.clone()),
+                    ..asks
+                }),
+        );
         let first = engine.lease_turn().expect("the session is open");
         let drive = SimEngine::into_drive(engine);
         let task = drive.start_lease_task().expect("the host gives a thread");

@@ -45,7 +45,6 @@ fn peer(listen: &[&str], dial: &[&str], connect: OpenRetry) -> crate::tests::Sta
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0x6d),
             persistence: OpenPersistence {
                 connect,
                 listen: OpenRetry::Once,
@@ -53,6 +52,10 @@ fn peer(listen: &[&str], dial: &[&str], connect: OpenRetry) -> crate::tests::Sta
                 ..OpenPersistence::default()
             },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0x6d),
+            ..asks
         })
         .dial(texts(dial))
         .listen(texts(listen))
@@ -270,16 +273,20 @@ fn an_open_partly_connected_tells_an_endpoint_it_did_not_reach() {
         let _late = sim.tcp_stand_in(late_at, 0x22, CatchAll::None);
         sim.name_host_after(1, "late.lab", &[late_at.ip()]);
         let texts: Vec<_> = dial.iter().map(|text| text.as_str()).collect();
-        let config = peer(&["tcp/10.0.0.2:7447"], &texts, connect).with(|config| CoopConfig {
-            dial_set: crate::DialSet::Every,
-            // A silent endpoint leaves the ones after it most of the time to dial again.
-            open_timeout_ms: 300,
-            persistence: OpenPersistence {
-                connect_required: true,
-                ..config.persistence
-            },
-            ..config
-        });
+        let config = peer(&["tcp/10.0.0.2:7447"], &texts, connect)
+            .with(|config| CoopConfig {
+                // A silent endpoint leaves the ones after it most of the time to dial again.
+                open_timeout_ms: 300,
+                persistence: OpenPersistence {
+                    connect_required: true,
+                    ..config.persistence
+                },
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: crate::DialSet::Every,
+                ..asks
+            });
         let case = format!("{dial:?}, {connect:?}");
         let last = match (opened(&sim, config), told) {
             (Err(OpenError::PartialConnectivity(at)), Some(_)) => at.last,

@@ -1460,13 +1460,13 @@ fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| {
-            CoopConfig {
+        let engine = sim.open_ip(sim.config().asking(|asks| {
+            crate::OpenAsks {
                 namespace: Some(
                     wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns")
                         .expect("a namespace"),
                 ),
-                ..config
+                ..asks
             }
         }));
         let params = PublishOptions::put()

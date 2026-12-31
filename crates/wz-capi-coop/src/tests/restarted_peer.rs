@@ -378,9 +378,9 @@ fn a_dial_that_hears_a_session_of_before_ends_it_and_is_linked() {
         let engine = sim.open_ip_on(
             PEER_HOST,
             super::client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: super::config_zid(NEW_ZID),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("udp/{LISTENER}")]),
         );

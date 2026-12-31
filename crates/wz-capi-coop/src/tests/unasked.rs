@@ -164,7 +164,6 @@ impl World {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 max_faces: 2,
                 tx_queue: queue(TxQueueConf {
                     wait_before_close_us: WAIT_US,
@@ -174,6 +173,10 @@ impl World {
                     ..super::one_batch_a_lane(config.tx_queue)
                 }),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{to}")]);
         let policy = policy(&config);

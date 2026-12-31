@@ -55,6 +55,9 @@ fn open_answering(
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
+            ..config
+        })
+        .asking(|asks| crate::OpenAsks {
             zid: config_zid(ANSWERING),
             scout_answer: Some(ScoutAnswerAsk {
                 group,
@@ -62,7 +65,7 @@ fn open_answering(
                 interface: Some(String::from(interface)),
                 ttl: None,
             }),
-            ..config
+            ..asks
         })
         .listen(vec![String::from("tcp/127.0.0.1:0")]);
     let policy = crate::engine::resolve_policy(&config);
@@ -324,8 +327,11 @@ fn a_session_not_asked_to_answer_holds_no_answering() {
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(ANSWERING),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(ANSWERING),
+            ..asks
         })
         .listen(vec![String::from("tcp/127.0.0.1:0")]);
     let policy = crate::engine::resolve_policy(&config);

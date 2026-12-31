@@ -55,7 +55,7 @@ fn node(
         sim,
         host(last),
         |config| {
-            config.zid = config_zid(id);
+            config.asks.zid = config_zid(id);
             config.set_listen(vec![port_of(last)]);
             tune(config);
         },
@@ -245,7 +245,7 @@ fn what_a_link_holds_is_handed_though_another_is_kept_in_its_place() {
                 &sim,
                 host(3),
                 |config| {
-                    config.zid = config_zid(0x11);
+                    config.asks.zid = config_zid(0x11);
                     config.set_listen(vec![port_of(3)]);
                 },
                 |_| crossing(crosses),
@@ -318,7 +318,7 @@ fn a_close_waits_for_no_link_told_its_end() {
                 &sim,
                 host(3),
                 |config| {
-                    config.zid = config_zid(0x11);
+                    config.asks.zid = config_zid(0x11);
                     config.lease_ms = LEASE_MS;
                     config.set_listen(vec![port_of(3)]);
                 },
@@ -376,7 +376,7 @@ fn a_get_asks_no_link_told_its_end() {
                 &sim,
                 host(3),
                 |config| {
-                    config.zid = config_zid(0x11);
+                    config.asks.zid = config_zid(0x11);
                     config.set_listen(vec![port_of(3)]);
                 },
                 |_| crossing(crosses),

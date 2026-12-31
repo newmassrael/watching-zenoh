@@ -157,6 +157,7 @@ fn open(endpoint: &Endpoint) -> io::Result<EngineHold<Engine>> {
     let listen_texts = engine_texts(&plan.listen);
     let PlannedOpen {
         config,
+        asks,
         limits,
         policy,
         ..
@@ -174,6 +175,7 @@ fn open(endpoint: &Endpoint) -> io::Result<EngineHold<Engine>> {
         host::Entropy,
         OpenInput::of(
             config,
+            asks,
             &mut MaybeUninit::uninit(),
             &limits,
             &dial_views,

@@ -6119,21 +6119,22 @@ fn region_kind(
     }
 }
 
-/// The kind of session `config` was made in, which joins the group its listen key names where
-/// `joins_a_group` ([`region_kind`]).
+/// The kind of session `config` and `asks` were made in, which joins the group its listen key names
+/// where `joins_a_group` ([`region_kind`]).
 #[cfg(wz_preset_regions)]
 #[inline(always)]
 fn config_kind(
     joins_a_group: bool,
     config: &wz_capi_coop::CoopConfig,
+    asks: &wz_capi_coop::OpenAsks,
     policy: &SessionPolicy,
 ) -> RegionKind {
     region_kind(
         joins_a_group,
         config.listen.count,
         config.listen.udp,
-        config.endpoints.count,
-        config.dial_set,
+        asks.endpoints.count,
+        asks.dial_set,
         config.dial_from.looks_up(),
         policy,
     )
@@ -7269,8 +7270,8 @@ mod config_region_tests {
             Err(code) => panic!("{entries:?}: refused with {code}"),
         };
         let policy = reading.policy.get();
-        let kind = config_kind(reading.group.is_some(), &input.config, policy);
-        let shape = PlanShape::of(&input.config, input.endpoints.groups)
+        let kind = config_kind(reading.group.is_some(), &input.config, &input.asks, policy);
+        let shape = PlanShape::of(&input.config, &input.asks, input.endpoints.groups)
             .under_held_publish_drop(policy.held_publish_drop())
             .over::<PicoLinks>();
         // An open that takes its block before it reads the config takes it for that kind and shape.
@@ -7819,16 +7820,43 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     let texts = endpoints.judge(wz_capi_coop::open_source::TextBatch::of(
         pico_unicast_batch(limits),
     ));
+    // What the open alone reads, which the engine keeps none of.
+    let asks = wz_capi_coop::OpenAsks {
+        endpoints: *dial_list,
+        // A peer's stated endpoints are each a peer of its own; a client's alternatives.
+        dial_set,
+        zid: reading.zid,
+        // The node's own address the config states, which heads a zid the engine derives.
+        owned_address: judged.owned_address,
+        // The word of the session's time base, which its assembly sets
+        // (`Session::assemble_timed`).
+        clock_moves: None,
+        // The clock pico's session stamps with, whatever its role, in the engine's place.
+        node_clock,
+        process_rows,
+        // zenoh-pico has no namespace.
+        namespace: None,
+        // zenoh-pico compresses no batch.
+        compression: None,
+        // zenoh-pico authenticates no peer.
+        usrpwd: None,
+        pubkey: None,
+        handshake_offer: None,
+        // zenoh-pico holds one link to a peer and runs no multilink extension.
+        max_links: None,
+        // zenoh-pico's peer answers no Scout.
+        scout_answer: None,
+        // The judge of the end-to-end protection the config's document states.
+        #[cfg(feature = "config-e2e")]
+        sample_judge,
+        // zenoh-pico judges no sample it receives.
+        #[cfg(not(feature = "config-e2e"))]
+        sample_judge: None,
+    };
     let write_config = |at: *mut CoopConfig| {
         wz_session_core::write_fields!(at, CoopConfig {
-            endpoints: *dial_list,
-            // A peer's stated endpoints are each a peer of its own; a client's alternatives.
-            dial_set: dial_set,
             persistence: reading.persistence.engine(),
             whatami: dial_whatami,
-            zid: reading.zid,
-            // The node's own address the config states, which heads a zid the engine derives.
-            owned_address: judged.owned_address,
             // The numbers of pico's value build switches, as the open's snapshot holds
             // them: the batch size and lease its InitSyn carries (`BATCH_UNICAST_SIZE`,
             // `Z_TRANSPORT_LEASE`), the largest message it rejoins (`FRAG_MAX_SIZE`), how
@@ -7858,12 +7886,6 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             max_faces: max_faces,
             // The group the listen endpoint names, when it names one.
             groups: groups.len(),
-            // The word of the session's time base, which its assembly sets
-            // (`Session::assemble_timed`).
-            clock_moves: None,
-            // The clock pico's session stamps with, whatever its role, in the engine's place.
-            node_clock: node_clock,
-            process_rows: process_rows,
             // A peer this session meets as a peer is told the Final of the initial interest
             // after its replay, over its first transport only where its policy says so.
             initial_final: initial_final(policy),
@@ -7886,8 +7908,6 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             liveliness_to_self: None,
             // zenoh-pico bounds no interest of the session's beside its own get's timeout.
             interest_timeout: None,
-            // zenoh-pico has no namespace.
-            namespace: None,
             // How the session gossips, from its document's `scouting/gossip` keys; its open waits
             // for the nodes the gossip names for upstream's `scouting/delay`, which the
             // document's door does not read.
@@ -7902,33 +7922,17 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             // zenoh-pico's unicast transport is the universal one: it offers neither QoS nor the
             // lean transport.
             transport_mode: None,
-            // zenoh-pico compresses no batch.
-            compression: None,
-            // zenoh-pico authenticates no peer.
-            usrpwd: None,
             // zenoh-pico's read, lease and keep-alive are futures of one executor, so a
             // callback that blocks stops its keep-alives too (`vendor/zenoh-pico/src/api/api.c`
             // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start). A session
             // whose `lease-beside-read` policy is on sends them from a task of the engine's own,
             // not by turns of this ABI's, which is what this asks.
             lease_beside_read: None,
-            pubkey: None,
             // zenoh-pico names no region.
             region: None,
-            handshake_offer: None,
-            // zenoh-pico holds one link to a peer and runs no multilink extension.
-            max_links: None,
             // zenoh-pico judges nothing a peer sends.
             traffic_policy: None,
             shared_memory: None,
-            // zenoh-pico's peer answers no Scout.
-            scout_answer: None,
-            // The judge of the end-to-end protection the config's document states.
-            #[cfg(feature = "config-e2e")]
-            sample_judge: sample_judge,
-            // zenoh-pico judges no sample it receives.
-            #[cfg(not(feature = "config-e2e"))]
-            sample_judge: None,
             #[cfg(feature = "peer-slots")]
             peer_slots: (!judged.peer_slots.is_empty())
                 .then_some(wz_capi_coop::SessionPeerSlots(judged.peer_slots)),
@@ -7956,7 +7960,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         ahead,
         // Under the session limits the config states, which the engine's tables are held to, where
         // the reading stated them: the open writes them once, into the session.
-        ..wz_capi_coop::open_source::OpenInput::judged(config, limits, endpoints, texts)
+        ..wz_capi_coop::open_source::OpenInput::judged(config, asks, limits, endpoints, texts)
     }))
 }
 
@@ -8779,7 +8783,7 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
     let storage = wz_capi_coop::arena::OpenStorage {
         memory: storage.memory,
         plan: storage.plan.at(region_place(
-            config_kind(reading.group.is_some(), &input.config, policy),
+            config_kind(reading.group.is_some(), &input.config, &input.asks, policy),
             policy,
         )),
     };

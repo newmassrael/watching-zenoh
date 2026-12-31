@@ -5975,8 +5975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(all(feature = "replay-cache", wz_owes_answers))]
                     to,
                     (&mut verdicts, promises),
-                    None,
-                    Some(&mut short),
+                    (None, &mut short),
                 );
                 #[cfg(feature = "group")]
                 let asked = asked.and_then(|asked| {
@@ -6083,8 +6082,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (put, leg): (&Publication<'_>, &LinkLeg<'_>),
         #[cfg(all(feature = "replay-cache", wz_owes_answers))] to: Option<&DroppedOn>,
         (verdicts, promises): (&mut atomic::Verdicts, &mut atomic::Promises),
-        again: Option<&Again>,
-        mut no_room: Option<&mut DroppedOn>,
+        (again, no_room): (Option<&Again>, &mut DroppedOn),
     ) -> Result<Rooms, FanoutError> {
         let mut asked = Rooms::default();
         let mut refused = None;
@@ -6106,7 +6104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 },
                 None => how.unlent(),
             };
-            if let (LegRoom::NoRoom, Some(no_room)) = (room, no_room.as_deref_mut()) {
+            if matches!(room, LegRoom::NoRoom) {
                 no_room.insert(at);
             }
             asked.note(room);
@@ -6300,8 +6298,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
                         to,
                         (&mut verdicts, &mut promises),
-                        again,
-                        Some(no_room),
+                        (again, no_room),
                     );
                     match asked {
                         Err(error) => Some(NodesPass::Ended(Err(error))),

@@ -465,8 +465,11 @@ fn joining(member: u8, endpoint: &str, profile: GroupProfile) -> crate::tests::S
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(member),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(member),
+            ..asks
         })
         .joining(vec![GroupJoin {
             endpoint: endpoint.to_owned(),
