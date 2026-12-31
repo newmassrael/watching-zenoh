@@ -6855,11 +6855,12 @@ fn a_loss_is_told_by_no_narrow_id_of_a_link_never_asked() {
     assert!(tables.owe_leg(get.handle, 5, LegOwes::Final));
     tables.wait_for_room(get.handle, &[FIRST], &[0]);
     ends(&mut tables, get, FIRST);
-    assert!(answered_ids(&mut tables, 5, round).contains(&get.asked));
     assert!(
         !answered_ids(&mut tables, 3, round).contains(&get.asked),
         "CONTROL: the other took it"
     );
+    assert_eq!(final_comes(&mut tables, get.asked, 3), None);
+    assert!(answered_ids(&mut tables, 3, round).contains(&get.asked));
 
     for asked_first in [true, false] {
         let get = narrow_query(&mut tables, 5).expect("another");
@@ -6875,8 +6876,9 @@ fn a_loss_is_told_by_no_narrow_id_of_a_link_never_asked() {
             tables.wait_for_room(get.handle, &[LAST], &[FIRST]);
         }
         ends(&mut tables, get, FIRST | LAST);
-        assert!(!answered_ids(&mut tables, 5, round).contains(&get.asked));
-        assert!(answered_ids(&mut tables, 7, round).contains(&get.asked));
+        assert!(!answered_ids(&mut tables, 3, round).contains(&get.asked));
+        assert_eq!(final_comes(&mut tables, get.asked, 5), None);
+        assert!(answered_ids(&mut tables, 3, round).contains(&get.asked));
     }
 }
 
