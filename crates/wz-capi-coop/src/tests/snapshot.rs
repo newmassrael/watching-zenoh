@@ -2168,6 +2168,8 @@ mod searches {
                     assert_eq!(issued, Ok(2), "the peer and the session itself");
                     leg
                 });
+                // Read only from here on, so the peer's answer is not there before the call that stands.
+                met.wait(|turns| turns.between);
                 sim.reads_until(&engine, "the issue to return", || met.0.lock().issued);
                 asking.join()
             });
