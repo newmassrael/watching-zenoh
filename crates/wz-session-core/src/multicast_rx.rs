@@ -697,16 +697,8 @@ where
             if bytes.get(1) != Some(&crate::handshake_encode::MULTICAST_FORMER_REASON) {
                 return MessageRead::unread(MulticastRxNext::Close);
             }
-            // The Close a node begins with. Heard behind the JOIN it was sent ahead of, the life it
-            // ends is over by that JOIN, and the one that JOIN began goes on.
-            if !dispatcher.get(on_event.hold()).begins_at(src) {
-                let lost = dispatcher
-                    .exclusive(on_event.hold())
-                    .ends_former(src, &mut *on_evict);
-                if let Some(lost) = lost {
-                    on_event.event(IterationEvent::MulticastPeerLost(lost));
-                }
-            }
+            // The Close a node begins with ends no life by itself: which one the JOIN behind it is of
+            // is for the machine of the node to tell (`group_member.scxml`).
             MessageRead::unread(MulticastRxNext::Done)
         }
         _ => MessageRead::unread(MulticastRxNext::Done),

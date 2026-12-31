@@ -2751,8 +2751,9 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                 };
                 assert_eq!(*told.lock().unwrap(), expected, "{case}");
                 assert_eq!(*matches.lock().unwrap(), expected, "{case}");
-                // The new address comes before the one it left goes.
-                let changes = if goes_on {
+                // The new address comes before the one it left goes; one that began again where it was ends
+                // there first.
+                let changes = if within && !stays {
                     [(true, true), (false, true), (false, false)]
                 } else {
                     [(true, true), (true, false), (true, true)]

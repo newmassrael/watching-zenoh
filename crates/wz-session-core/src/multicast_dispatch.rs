@@ -2591,20 +2591,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.find_by_src(src)
     }
 
-    /// Whether the member at `src` is yet to send anything reliably, by its last JOIN and what was heard
-    /// since: it has declared nothing, so no life before is held under it.
-    #[cfg(all(
-        feature = "storage-profile",
-        feature = "codec-join",
-        feature = "codec-frame",
-        feature = "codec-close"
-    ))]
-    pub(crate) fn begins_at(&self, src: SocketAddr) -> bool {
-        self.find_by_src(src)
-            .and_then(|row| self.peers.get(row))
-            .is_some_and(|peer| peer.rx.gates().heard_none_since_start())
-    }
-
     /// Whether a JOIN of `terms` from `src` says that a reliable message of the member there was
     /// lost: the number it sends next is past one this node did not hear. Asked before the JOIN is
     /// met, which moves the member's numbers to those it states.
