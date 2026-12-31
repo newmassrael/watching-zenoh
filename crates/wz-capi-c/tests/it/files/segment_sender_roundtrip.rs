@@ -128,7 +128,7 @@ struct Collect {
     stop_at: Option<(usize, ZResult)>,
 }
 
-unsafe extern "C" fn collect(context: *mut c_void, piece: *const u8, len: usize) -> ZResult {
+unsafe extern "C" fn collect(piece: *const u8, len: usize, context: *mut c_void) -> ZResult {
     let ctx = &mut *(context as *mut Collect);
     if let Some((at, code)) = ctx.stop_at {
         if ctx.pieces.len() == at {

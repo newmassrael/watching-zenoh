@@ -407,6 +407,22 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
     ) -> Result<EntityRow, Refusal>;
 
+    /// Declare the write filter that counts what [`Self::matching_status`] of `plane`, `keyexpr` and
+    /// `locality` reads, and holds no write back: what an entity whose own filter counts otherwise
+    /// declares its matching listeners on ([`Self::declare_filter_matching_listener`]), so its
+    /// holder keeps this one id for all of them. [`Self::undeclare_write_filter`] ends it and them.
+    /// [`Refusal::NotBuilt`] from an engine with no such filter in this build, which is the
+    /// provided answer.
+    fn declare_matching_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Result<FilterId, Refusal> {
+        let _ = (plane, keyexpr, locality);
+        Err(Refusal::NotBuilt)
+    }
+
     /// Stop the matching listener `id` declared on a key ([`Self::declare_matching_listener`]).
     fn undeclare_matching_listener(&self, id: MatchId);
 
@@ -1177,6 +1193,16 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// it.
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         let _ = (node, since);
+        false
+    }
+
+    /// Whether one queryable alone of the node `node` answers a get on `keyexpr`, as that node told this
+    /// session: a link reaches it, it ended its initial declarations and tells each queryable by a
+    /// declaration of its own, and one of those meets `keyexpr`. What it answers is then all its
+    /// answer to the get, in the order that queryable gives it. The provided answer is no, for an
+    /// engine that does not know it: its machine takes any node for one of several.
+    fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
+        let _ = (node, keyexpr);
         false
     }
 

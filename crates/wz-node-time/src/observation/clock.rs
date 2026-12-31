@@ -23,7 +23,7 @@
 
 use core::ffi::c_void;
 
-pub use crate::clock_registry::{ClockCall, ReadContextLastFn, ReadFn};
+pub use crate::clock_registry::ReadFn;
 use crate::clock_registry::{NotRegistered, ReadCallback, RegistryFull, SourceId};
 use crate::instruments::{with_clocks, Closed};
 pub use crate::program_closure::DropFn;
@@ -73,7 +73,7 @@ pub const HOLDOVER_EXPIRED: u8 = 2;
 /// `read` and `drop` must be safe to call with `context` from any thread, and `context` valid,
 /// until `drop` has run; without one, until no read runs after the clock was let go of.
 pub unsafe fn register(
-    read: ClockCall,
+    read: ReadFn,
     drop: Option<DropFn>,
     context: *mut c_void,
 ) -> Result<u32, ClockRefusal> {
@@ -131,7 +131,7 @@ mod tests {
 
     use crate::standing_cell::StandingCell;
 
-    unsafe extern "C" fn never_set(_: *mut c_void, _: *mut u64, _: *mut u32) -> i8 {
+    unsafe extern "C" fn never_set(_: *mut u64, _: *mut u32, _: *mut c_void) -> i8 {
         -1
     }
 
@@ -146,13 +146,7 @@ mod tests {
         }
         let mut drops = 0u32;
         // SAFETY: a read safe from any thread that reads no context, refused here.
-        let registered = unsafe {
-            register(
-                ClockCall::ContextFirst(never_set),
-                Some(count),
-                (&raw mut drops).cast(),
-            )
-        };
+        let registered = unsafe { register(never_set, Some(count), (&raw mut drops).cast()) };
         assert_eq!(registered, Err(ClockRefusal::NotOpen));
         assert_eq!(drops, 1, "a refused clock is let go of");
         assert_eq!(unregister(u32::MAX), Err(ClockRefusal::NotOpen));

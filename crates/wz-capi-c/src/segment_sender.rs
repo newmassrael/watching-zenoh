@@ -69,7 +69,7 @@ use crate::string::{clear_refusal, give_refusal};
 use crate::timestamp::z_timestamp_t;
 
 /// What a sender does after the message that carried the largest transfer number.
-pub type wz_capi_c_segment_rollover_t = i32;
+pub type wz_capi_c_segment_rollover_t = u8;
 
 /// Refuse the next message. The default a caller should pass unless its
 /// deployment has a rule that says otherwise.
@@ -171,7 +171,7 @@ const _: () = {
 /// The callback [`wz_capi_c_segment_sender_split`] hands each piece to. A return
 /// other than `Z_OK` stops the split, which returns it.
 pub type wz_capi_c_segment_piece_fn =
-    Option<unsafe extern "C" fn(context: *mut c_void, piece: *const u8, len: usize) -> ZResult>;
+    Option<unsafe extern "C" fn(piece: *const u8, len: usize, context: *mut c_void) -> ZResult>;
 
 impl wz_capi_c_owned_segment_sender_t {
     fn null_value() -> Self {
@@ -554,7 +554,7 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_split(
         };
         let hand = |piece: &[u8]| -> Result<(), ZResult> {
             // SAFETY: the caller's contract for `emit` and `context`.
-            match unsafe { emit(context, piece.as_ptr(), piece.len()) } {
+            match unsafe { emit(piece.as_ptr(), piece.len(), context) } {
                 Z_OK => Ok(()),
                 code => Err(code),
             }
@@ -765,7 +765,7 @@ mod tests {
     /// this build's struct whatever the program's size, or that splits before it reads the size.
     #[test]
     fn the_options_and_the_result_are_the_programs_size() {
-        unsafe extern "C" fn count(context: *mut c_void, _: *const u8, _: usize) -> ZResult {
+        unsafe extern "C" fn count(_: *const u8, _: usize, context: *mut c_void) -> ZResult {
             // SAFETY: the test's own counter, live for the call.
             unsafe { *context.cast::<usize>() += 1 };
             Z_OK
@@ -804,7 +804,7 @@ mod tests {
         let_go(this);
     }
 
-    unsafe extern "C" fn refuse_piece(_: *mut c_void, _: *const u8, _: usize) -> ZResult {
+    unsafe extern "C" fn refuse_piece(_: *const u8, _: usize, _: *mut c_void) -> ZResult {
         Z_ENULL
     }
 

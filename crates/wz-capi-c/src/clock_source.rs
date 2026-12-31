@@ -23,7 +23,7 @@
 
 use std::ffi::c_void;
 
-use wz_node_time::observation::clock::{self, ClockCall, ClockRefusal};
+use wz_node_time::observation::clock::{self, ClockRefusal, DropFn};
 
 use crate::ffi::guarded;
 use crate::result::{
@@ -31,9 +31,10 @@ use crate::result::{
 };
 
 /// What a registered clock is read through: the time since the Unix epoch, as whole seconds and
-/// the nanoseconds within the second. Returns 0 with both outputs written, or any other value
-/// when the clock cannot say what time it is. It is called from whichever thread stamps,
-/// possibly several at once, and must be safe to call that way.
+/// the nanoseconds within the second, then the context it was registered with. Returns `Z_OK` with
+/// both outputs written, or any other code when the clock cannot say what time it is. It is called
+/// from whichever thread stamps, possibly several at once and with no lock of the library held, and
+/// must be safe to call that way.
 #[allow(non_camel_case_types)]
 pub type wz_capi_c_clock_read_fn = clock::ReadFn;
 
@@ -62,25 +63,35 @@ fn code(refusal: ClockRefusal) -> ZResult {
 /// registered (the first that can say what time it is answers). `out_handle` receives the handle
 /// `wz_capi_c_clock_source_unregister` takes; it may be null.
 ///
+/// The library takes `read`, `drop` and `context` as one closure, whatever it answers: `drop`,
+/// which may be null, runs once with `context`, after the last read has returned, with no lock of
+/// the library held; before this returns where the clock is refused.
+///
 /// `Z_ENULL` for a null `read`; `WZ_CAPI_C_E_FULL` when the places the runtime limits lend the
 /// registry (`CLOCK_SOURCES`) are all taken; `WZ_CAPI_C_E_NOT_OPEN` before the first config,
 /// `WZ_CAPI_C_E_RELEASED` after the pico ABI let the instruments go.
 ///
 /// # Safety
-/// `read` must be a function that is safe to call from any thread for as long as the source is
-/// registered, and `context` must stay valid for as long. `out_handle` must be null or writable.
+/// `read` and `drop` must be safe to call with `context` from any thread, and `context` valid,
+/// until `drop` has run; without one, until no read runs after the clock was let go of.
+/// `out_handle` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_clock_source_register(
-    read: Option<wz_capi_c_clock_read_fn>,
-    context: *mut c_void,
     out_handle: *mut u32,
+    read: Option<wz_capi_c_clock_read_fn>,
+    drop: Option<DropFn>,
+    context: *mut c_void,
 ) -> ZResult {
     guarded(|| {
         let Some(read) = read else {
+            if let Some(drop) = drop {
+                // SAFETY: the caller's: the closure is the library's, which lets go of it.
+                unsafe { drop(context) };
+            }
             return Z_ENULL;
         };
         // SAFETY: the caller's contract.
-        match unsafe { clock::register(ClockCall::ContextFirst(read), None, context) } {
+        match unsafe { clock::register(read, drop, context) } {
             Ok(handle) => {
                 if !out_handle.is_null() {
                     // SAFETY: non-null and writable, by the contract.
@@ -96,8 +107,8 @@ pub unsafe extern "C" fn wz_capi_c_clock_source_register(
 /// Remove a clock registered earlier. `Z_EINVAL` for a handle that is not registered;
 /// `WZ_CAPI_C_E_NOT_OPEN` or `WZ_CAPI_C_E_RELEASED` when there is no registry.
 ///
-/// After it returns the library no longer calls the callback, and the program may release the
-/// context. A call already running on another thread may still be inside the callback.
+/// No read of it begins after this, and none is waited for: its drop runs before this returns, or
+/// as the last read of it returns. A clock may unregister itself from inside its read.
 #[no_mangle]
 pub extern "C" fn wz_capi_c_clock_source_unregister(handle: u32) -> ZResult {
     guarded(|| match clock::unregister(handle) {
@@ -146,12 +157,27 @@ mod tests {
 
     #[test]
     fn a_null_callback_is_null_and_an_unknown_handle_and_event_are_invalid() {
+        unsafe extern "C" fn count_a_drop(context: *mut c_void) {
+            // SAFETY: the test's local.
+            unsafe { *context.cast::<u32>() += 1 };
+        }
         a_config_is_made();
-        // SAFETY: a null callback and a null handle slot, which the door takes.
+        let mut drops = 0u32;
+        // SAFETY: a null callback and a null handle slot, which the door takes; the drop counts
+        // itself in the local.
         let rc = unsafe {
-            wz_capi_c_clock_source_register(None, std::ptr::null_mut(), std::ptr::null_mut())
+            wz_capi_c_clock_source_register(
+                std::ptr::null_mut(),
+                None,
+                Some(count_a_drop),
+                (&raw mut drops).cast(),
+            )
         };
-        assert_eq!(rc, Z_ENULL);
+        assert_eq!(
+            (rc, drops),
+            (Z_ENULL, 1),
+            "refused, and the closure let go of"
+        );
         assert_eq!(wz_capi_c_clock_source_unregister(u32::MAX), Z_EINVAL);
         assert_eq!(wz_capi_c_clock_report(99), Z_EINVAL);
     }

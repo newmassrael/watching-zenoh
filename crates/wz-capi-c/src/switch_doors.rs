@@ -110,8 +110,9 @@ pub struct wz_capi_c_publish_ext_t {
     /// How long to wait before each further pass, in milliseconds; at least 1 beside a non-zero
     /// `attempts`, at most 65535.
     pub delay_ms: u32,
-    /// Non-zero states that the publish reaches every link it may use, a multicast group among
-    /// them, or none of them.
+    /// States that the publish reaches every link it may use, a multicast group among them, or none
+    /// of them. C's `bool`, read as its byte: any that is not zero states it, one no `bool` holds
+    /// (a program that writes past its type) too.
     pub all_or_none: u8,
     /// Zero.
     pub reserved: [u8; 7],
@@ -128,7 +129,8 @@ pub struct wz_capi_c_query_ext_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The links the query may be asked on, as in [`wz_capi_c_entity_ext_t::link_mask`].
     pub link_mask: u64,
-    /// Non-zero addresses the query to the node `target` names; `target` is read only then.
+    /// Addresses the query to the node `target` names; `target` is read only then. C's `bool`,
+    /// read as [`wz_capi_c_publish_ext_t::all_or_none`] is.
     pub has_target: u8,
     /// The identity of the node, as `z_id_t` spells it.
     pub target: z_id_t,

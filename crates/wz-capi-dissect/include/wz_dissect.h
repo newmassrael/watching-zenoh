@@ -54,6 +54,14 @@
  * keeps the POINTERS of the bytes you lent it, not the bytes: they stay yours, and
  * must live until the plan is closed.
  *
+ * THE STRUCTS HERE CARRY NO SIZE, unlike those of wz_capi_c.h and zext.h: a
+ * layout in this file never changes under its name, a change to one is a new
+ * struct and a new function or a new revision, and comparing
+ * wz_dissect_abi_version with WZ_DISSECT_ABI_REVISION is what tells a program
+ * its layouts are the library's. The one exception is
+ * wz_dissect_lifecycle_answer, which is wz_capi_c.h's struct and is sized as
+ * that one is.
+ *
  * WHY IT COULD NOT STAY: a live tap is a dissection kept alive between
  * packets. A function that could not keep one would re-read the whole link on
  * every call, which is not a tap, it is a file read repeated. Widening the
@@ -2500,7 +2508,7 @@ extern "C" {
  * define, calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 75
+#define WZ_DISSECT_ABI_REVISION 76
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -5881,41 +5889,45 @@ int wz_dissect_keyexpr_relate(const char *a, const char *b, char **out);
 /* The control channel's answer to a line that is no command. */
 #define WZ_DISSECT_LIFECYCLE_ERROR 3
 
-/* A node's answer about its sessions, read back. 104 bytes on a 64-bit
- * target, 8-aligned. The members are those of wz_capi_c.h's
- * wz_capi_c_lifecycle_read_t, at places of their own, because the one reader
- * fills both. The library's own tests, one of them an offsetof block compiled
- * from this header, hold the layout.
+/* A node's answer about its sessions, read back. It is wz_capi_c.h's
+ * wz_capi_c_lifecycle_read_t, member for member and place for place, because one
+ * reader fills both. Set `struct_size` to its sizeof before the call: the
+ * library writes no byte past it and leaves in it the bytes it wrote. A member is
+ * only ever added at the end. 96 bytes on a 64-bit target, 80 on a 32-bit one.
+ * The library's own tests, one of them an offsetof block compiled from this
+ * header, hold the layout.
  *
  * Every `const char *` is a STATIC WORD (the memory rule's ABI 54 paragraph),
  * or NULL where the kind does not carry it: `verdict` the verdict word
  * (opening, closing, resetting, already_closed, not_found, duplicate, status,
  * refused), `reason` a refusal's sentence, byte for byte the vocabulary's
  * `verdicts.reasons`, `error` the control channel's error word. A `has_` flag
- * says whether the number beside it was in the answer: `links` on closing and
+ * says whether the number of its name was in the answer: `links` on closing and
  * resetting, `generation` on duplicate, `open` and `closing` (the node's links
  * to the peer) and `intent` on status. `zid` is the node's zid on whoami,
  * NUL-terminated, in the spelling a key and a config's `id` take (lower-case
  * hex, no leading zero, no `+`), and empty otherwise. */
 typedef struct wz_dissect_lifecycle_answer {
-  int32_t kind;
+  size_t struct_size; /* sizeof this struct, set by the program */
   const char *verdict;
   const char *reason;
   const char *error;
-  bool has_links;
-  uint32_t links;
-  bool has_generation;
   uint64_t generation;
-  bool has_held;
+  uint32_t links;
   uint32_t open;
   uint32_t closing;
+  uint8_t kind; /* WZ_DISSECT_LIFECYCLE_* */
+  bool has_links;
+  bool has_generation;
+  bool has_held; /* open and closing */
   bool has_intent;
   bool intent;
   char zid[33];
+  uint8_t reserved[5]; /* zero */
 } wz_dissect_lifecycle_answer;
 
-/* (ABI 54) -- A NODE'S ANSWER ABOUT ITS SESSIONS, read by a process that links
- * no session library.
+/* (ABI 54, the struct sized since ABI 76) -- A NODE'S ANSWER ABOUT ITS
+ * SESSIONS, read by a process that links no session library.
  *
  * WHAT IT IS FOR. A consumer asks a node's lifecycle verbs from one process
  * and watches the answers in another: the line a node's control pipe answers
@@ -5924,7 +5936,7 @@ typedef struct wz_dissect_lifecycle_answer {
  * (wz_capi_c_lifecycle_read); this is that reading, by the same function into
  * the same members, for the half that only reads.
  *
- *     wz_dissect_lifecycle_answer a;
+ *     wz_dissect_lifecycle_answer a = { .struct_size = sizeof a };
  *     wz_dissect_lifecycle_read(line, line_len, &a);
  *     if (a.kind == WZ_DISSECT_LIFECYCLE_VERDICT) ... a.verdict, a.reason
  *
@@ -5937,8 +5949,9 @@ typedef struct wz_dissect_lifecycle_answer {
  * ANSWERS. WZ_DISSECT_OK with `*out` filled from scratch, every member the
  * kind does not carry NULL, 0 or false; an answer that is no document a node
  * writes is WZ_DISSECT_LIFECYCLE_UNREADABLE, which is a reading and still
- * WZ_DISSECT_OK. WZ_DISSECT_ERR_INVALID_ARG for a null `out`, or a null
- * `bytes` with a non-zero `len`. No session, no allocation, nothing retained. */
+ * WZ_DISSECT_OK. WZ_DISSECT_ERR_INVALID_ARG for a null `out`, a `struct_size`
+ * shorter than the struct of ABI 76, or a null `bytes` with a non-zero `len`,
+ * and nothing is written. No session, no allocation, nothing retained. */
 int wz_dissect_lifecycle_read(const uint8_t *bytes, size_t len,
                               wz_dissect_lifecycle_answer *out);
 
@@ -10734,13 +10747,14 @@ int wz_dissect_live_row_facts_limited(
     uint32_t flags, uint64_t max_value_bytes, unsigned char *out, size_t cap,
     size_t *needed);
 
-/* (ABI 42) -- THE CALLBACK A LONG CALL ASKS HOW IT IS GOING, and that can stop it.
+/* (ABI 42, `user` last since ABI 76) -- THE CALLBACK A LONG CALL ASKS HOW IT IS
+ * GOING, and that can stop it.
  *
  * WHAT IT IS FOR. A census or a field document over a capture of 100 MB takes tens
  * of seconds, and from the outside it is one call that returns at the end: nothing
  * to draw a progress bar from, and nothing to stop it with when the window closed.
  *
- *     static int on_progress(void *user, uint64_t done, uint64_t total) {
+ *     static int on_progress(uint64_t done, uint64_t total, void *user) {
  *         update_bar(user, done, total);
  *         return !user_pressed_cancel(user);     // zero stops the call
  *     }
@@ -10770,7 +10784,7 @@ int wz_dissect_live_row_facts_limited(
  * several threads call at once needs a callback that may be called from each.
  *
  * A NULL `callback` clears the hook. WZ_DISSECT_ERR_INVALID_ARG for a null `h`. */
-typedef int (*wz_dissect_progress_fn)(void *user, uint64_t done, uint64_t total);
+typedef int (*wz_dissect_progress_fn)(uint64_t done, uint64_t total, void *user);
 int wz_dissect_live_set_progress(wz_dissect_live *h,
                                  wz_dissect_progress_fn callback, void *user);
 

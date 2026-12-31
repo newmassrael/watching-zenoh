@@ -8,13 +8,13 @@
 //! against it, and a second test in this binary would see what the first registered.
 //!
 //! * ARM 0, no first object yet: the registry is the process's instruments', which the first config
-//!   opens, so every door is refused as not open and no handle is written.
+//!   opens, so every door is refused as not open, no handle is written, and the clock is let go of.
 //! * ARM 1, a clock registered before either session is opened: the peer whose role stamps gives the
 //!   registered clock's seconds. The CONTROL is a peer whose role holds no clock, which is given the
 //!   system's time (`zenoh/src/api/session.rs` @
 //!   `Called when the runtime is not initialized with an HLC.`).
 //! * ARM 2, the reports a program may make of its clock are taken.
-//! * ARM 3, the clock removed by its handle, once.
+//! * ARM 3, the clock removed by its handle, once, and its drop run.
 //!
 //! Neither session names a locator nor scouts, and the program drives both: the registry is the
 //! subject, and nothing of the host's is opened.
@@ -29,6 +29,7 @@
 use wz_test_panics as _;
 
 use std::ffi::{c_void, CString};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use wz_capi_c::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::clock_source::{
@@ -44,7 +45,7 @@ use wz_capi_c::timestamp::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_
 /// What the registered clock reads: behind the system clock, so the two are told apart.
 const REGISTERED_SECS: u64 = 1_700_000_000;
 
-unsafe extern "C" fn read_clock(_context: *mut c_void, secs: *mut u64, nanos: *mut u32) -> i8 {
+unsafe extern "C" fn read_clock(secs: *mut u64, nanos: *mut u32, _context: *mut c_void) -> i8 {
     // SAFETY: the registry hands two writable outputs.
     unsafe {
         *secs = REGISTERED_SECS;
@@ -53,12 +54,24 @@ unsafe extern "C" fn read_clock(_context: *mut c_void, secs: *mut u64, nanos: *m
     0
 }
 
+/// How many of the clocks [`register`] was given have been let go of.
+static DROPS: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" fn count_a_drop(_context: *mut c_void) {
+    DROPS.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Register [`read_clock`]: the code, and the handle, `u32::MAX` where none was written.
 fn register() -> (ZResult, u32) {
     let mut handle = u32::MAX;
-    // SAFETY: a function safe to call from any thread, no context, a writable handle.
+    // SAFETY: a read and a drop safe to call from any thread, no context, a writable handle.
     let code = unsafe {
-        wz_capi_c_clock_source_register(Some(read_clock), std::ptr::null_mut(), &mut handle)
+        wz_capi_c_clock_source_register(
+            &mut handle,
+            Some(read_clock),
+            Some(count_a_drop),
+            std::ptr::null_mut(),
+        )
     };
     (code, handle)
 }
@@ -116,11 +129,13 @@ fn stamped_secs(session: &z_owned_session_t) -> u64 {
 }
 
 /// Turned red by an engine whose node clock does not read the registry, by a session of no clock
-/// that is given the registered one's time, or by a handle that is not spent once it is removed.
+/// that is given the registered one's time, by a handle that is not spent once it is removed, or by
+/// a clock let go of with no drop or before it leaves.
 #[test]
 fn a_registered_clock_is_the_stamping_nodes_clock() {
     // ARM 0
     assert_eq!(register(), (WZ_CAPI_C_E_NOT_OPEN, u32::MAX));
+    assert_eq!(DROPS.swap(0, Ordering::SeqCst), 1, "refused and let go of");
     assert_eq!(wz_capi_c_clock_source_unregister(0), WZ_CAPI_C_E_NOT_OPEN);
     assert_eq!(
         wz_capi_c_clock_report(WZ_CAPI_C_CLOCK_SYNC_ACQUIRED),
@@ -162,7 +177,9 @@ fn a_registered_clock_is_the_stamping_nodes_clock() {
     }
 
     // ARM 3
+    assert_eq!(DROPS.load(Ordering::SeqCst), 0, "held while registered");
     assert_eq!(wz_capi_c_clock_source_unregister(handle), Z_OK);
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1, "let go of as it leaves");
     assert_eq!(
         wz_capi_c_clock_source_unregister(handle),
         Z_EINVAL,

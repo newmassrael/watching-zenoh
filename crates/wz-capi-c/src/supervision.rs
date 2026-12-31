@@ -7,7 +7,7 @@
 //! A door wz has and zenoh-c has not, so each carries the `wz_capi_c_` prefix and is declared in
 //! `wz_capi_c.h`. A program that must keep making progress starts a checkpoint with a timeout and
 //! feeds it on every pass. It calls `wz_capi_c_supervision_check` on its own cadence, which finds
-//! the checkpoints whose deadline has passed and runs the program's hook once for each. The
+//! the checkpoints whose deadline has passed and runs the program's callback once for each. The
 //! supervisor is healthy only while every checkpoint that is supervised has been fed in time, so
 //! a node that feeds a hardware watchdog feeds it from `wz_capi_c_supervision_healthy` and from
 //! nowhere else.
@@ -16,9 +16,9 @@
 //! or from a task of its own. Time is milliseconds on the monotonic clock since the first call,
 //! counted in 32 bits that wrap, which the comparison of the supervisor is written to survive.
 //!
-//! The hook runs on the thread that called `check`, with no lock of the library held, so it may
-//! call any of these doors. `wz_capi_c_supervision_stop` on the checkpoint whose hook is running
-//! is refused until the hook returns.
+//! The callback runs on the thread that called `check`, with no lock of the library held, so it may
+//! call any of these doors. `wz_capi_c_supervision_stop` on the checkpoint whose callback is
+//! running is refused until the callback returns.
 //!
 //! What the supervisor does is [`wz_node_time::observation::supervision`]'s, which the pico ABI's
 //! `zext_supervision_*` doors act on too; this file is this ABI's names and result codes for it.
@@ -31,20 +31,27 @@ use wz_node_time::observation::Refusal;
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_OK};
 
-/// The program's expiry hook: called once for each checkpoint that missed its deadline.
+/// The program's callback: called once for each checkpoint that missed its deadline.
 #[allow(non_camel_case_types)]
-pub type wz_capi_c_supervision_hook_fn = supervisor::HookFn;
+pub type wz_capi_c_supervision_callback_fn = supervisor::NumberFn;
+
+/// What a checkpoint is doing (`WZ_CAPI_C_SUPERVISION_DISARMED` and the four after it).
+#[allow(non_camel_case_types)]
+pub type wz_capi_c_supervision_state_t = u8;
 
 /// A checkpoint that is not supervised.
-pub const WZ_CAPI_C_SUPERVISION_DISARMED: u8 = supervisor::STATE_DISARMED;
+pub const WZ_CAPI_C_SUPERVISION_DISARMED: wz_capi_c_supervision_state_t =
+    supervisor::STATE_DISARMED;
 /// A checkpoint that is supervised and was fed in time.
-pub const WZ_CAPI_C_SUPERVISION_ARMED: u8 = supervisor::STATE_ARMED;
-/// A checkpoint whose expiry hook is running.
-pub const WZ_CAPI_C_SUPERVISION_EXPIRING: u8 = supervisor::STATE_EXPIRING;
-/// A checkpoint whose hook has run.
-pub const WZ_CAPI_C_SUPERVISION_EXPIRED: u8 = supervisor::STATE_EXPIRED;
+pub const WZ_CAPI_C_SUPERVISION_ARMED: wz_capi_c_supervision_state_t = supervisor::STATE_ARMED;
+/// A checkpoint whose callback is running.
+pub const WZ_CAPI_C_SUPERVISION_EXPIRING: wz_capi_c_supervision_state_t =
+    supervisor::STATE_EXPIRING;
+/// A checkpoint whose callback has run.
+pub const WZ_CAPI_C_SUPERVISION_EXPIRED: wz_capi_c_supervision_state_t = supervisor::STATE_EXPIRED;
 /// What `wz_capi_c_supervision_state` answers for a checkpoint there is none of.
-pub const WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT: u8 = supervisor::STATE_NO_SUCH_CHECKPOINT;
+pub const WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT: wz_capi_c_supervision_state_t =
+    supervisor::STATE_NO_SUCH_CHECKPOINT;
 
 /// This ABI's code for a refusal of the supervision doors.
 fn code(refusal: Refusal) -> ZResult {
@@ -54,23 +61,28 @@ fn code(refusal: Refusal) -> ZResult {
     }
 }
 
-/// Set the hook `wz_capi_c_supervision_check` calls for a checkpoint that missed its deadline, or
-/// clear it with a null `hook`. With none set, an expired checkpoint is still marked expired and
+/// Set the callback `wz_capi_c_supervision_check` calls for a checkpoint that missed its deadline,
+/// or clear it with a null `call`. With none set, an expired checkpoint is still marked expired and
 /// makes the supervisor unhealthy.
 ///
+/// The library takes `call`, `drop` and `context` as one closure: a `drop` that is not null runs
+/// once with `context`, after the last call has returned, when another callback takes its place or
+/// it is cleared, and before this returns for a null `call`. This waits for no call, and a callback
+/// may replace or clear itself.
+///
 /// # Safety
-/// `hook` must be safe to call from the thread that calls `wz_capi_c_supervision_check` for as
-/// long as it is set, and `context` must stay valid as long.
+/// `call` and `drop` must be safe to call with `context` from every thread that calls
+/// `wz_capi_c_supervision_check` or this, and `context` valid, until `drop` has run; without one,
+/// until no call runs after the callback was let go of.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_supervision_set_hook(
-    hook: Option<wz_capi_c_supervision_hook_fn>,
+pub unsafe extern "C" fn wz_capi_c_supervision_set_callback(
+    call: Option<wz_capi_c_supervision_callback_fn>,
+    drop: Option<unsafe extern "C" fn(context: *mut c_void)>,
     context: *mut c_void,
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract.
-        unsafe {
-            supervisor::set_callback(hook.map(ExpiryCall::ContextFirst), None, context);
-        }
+        unsafe { supervisor::set_callback(call.map(ExpiryCall::Number), drop, context) };
         Z_OK
     })
 }
@@ -96,8 +108,8 @@ pub extern "C" fn wz_capi_c_supervision_feed(checkpoint: u8) -> ZResult {
     })
 }
 
-/// Stop supervising `checkpoint`. `Z_EGENERIC` when its expiry hook is running: it does not stop
-/// until the hook returns. `Z_EINVAL` for a checkpoint the process does not watch.
+/// Stop supervising `checkpoint`. `Z_EGENERIC` when its callback is running: it does not stop
+/// until the callback returns. `Z_EINVAL` for a checkpoint the process does not watch.
 #[no_mangle]
 pub extern "C" fn wz_capi_c_supervision_stop(checkpoint: u8) -> ZResult {
     guarded(|| match supervisor::stop(checkpoint) {
@@ -106,9 +118,9 @@ pub extern "C" fn wz_capi_c_supervision_stop(checkpoint: u8) -> ZResult {
     })
 }
 
-/// Compare the time with every deadline and run the program's hook once for each checkpoint that
+/// Compare the time with every deadline and run the program's callback once for each checkpoint that
 /// has missed it. The expiry is written to the node's event log first, in a build that has the
-/// log, so it is in the log whatever the hook does.
+/// log, so it is in the log whatever the callback does.
 #[no_mangle]
 pub extern "C" fn wz_capi_c_supervision_check() -> ZResult {
     guarded(|| {
@@ -117,18 +129,17 @@ pub extern "C" fn wz_capi_c_supervision_check() -> ZResult {
     })
 }
 
-/// Whether the node is healthy: 1 when at least one checkpoint is supervised and every
-/// supervised one is armed, 0 otherwise. A node that feeds a hardware watchdog feeds it when this
-/// is 1.
+/// Whether the node is healthy: at least one checkpoint is supervised and every supervised one is
+/// armed. A node that feeds a hardware watchdog feeds it when this is true.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_supervision_healthy() -> u8 {
-    u8::from(supervisor::healthy())
+pub extern "C" fn wz_capi_c_supervision_healthy() -> bool {
+    supervisor::healthy()
 }
 
 /// The state of `checkpoint`: `WZ_CAPI_C_SUPERVISION_DISARMED`, `_ARMED`, `_EXPIRING` or
 /// `_EXPIRED`, or `WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT`.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_supervision_state(checkpoint: u8) -> u8 {
+pub extern "C" fn wz_capi_c_supervision_state(checkpoint: u8) -> wz_capi_c_supervision_state_t {
     supervisor::state(checkpoint)
 }
 
@@ -137,11 +148,65 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// The last checkpoint a test's hook was told of, and how many times it ran.
-    static EXPIRED_COUNT: AtomicU32 = AtomicU32::new(0);
+    /// How often a test's callback ran, how often its drop did, and the checkpoint it was told of.
+    #[derive(Default)]
+    struct Told {
+        calls: AtomicU32,
+        drops: AtomicU32,
+        checkpoint: AtomicU32,
+    }
 
-    unsafe extern "C" fn counts_an_expiry(_context: *mut c_void, _checkpoint: u8) {
-        EXPIRED_COUNT.fetch_add(1, Ordering::SeqCst);
+    impl Told {
+        fn context(&self) -> *mut c_void {
+            (self as *const Self).cast_mut().cast()
+        }
+
+        /// The calls and the drops so far.
+        fn counts(&self) -> (u32, u32) {
+            (
+                self.calls.load(Ordering::SeqCst),
+                self.drops.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    unsafe extern "C" fn tells(checkpoint: u8, context: *mut c_void) {
+        let told = &*(context as *const Told);
+        told.checkpoint
+            .store(u32::from(checkpoint), Ordering::SeqCst);
+        told.calls.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Tells, and clears itself from inside its call.
+    unsafe extern "C" fn tells_and_clears(checkpoint: u8, context: *mut c_void) {
+        tells(checkpoint, context);
+        assert_eq!(
+            wz_capi_c_supervision_set_callback(None, None, std::ptr::null_mut()),
+            Z_OK
+        );
+        let told = &*(context as *const Told);
+        assert_eq!(told.counts(), (1, 0), "no drop while the call runs");
+    }
+
+    unsafe extern "C" fn tells_its_drop(context: *mut c_void) {
+        let told = &*(context as *const Told);
+        told.drops.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Set `call` with `told` for its context, or clear the callback.
+    fn set(call: Option<wz_capi_c_supervision_callback_fn>, told: &Told) {
+        // SAFETY: the functions touch only the atomics of `told`, and every test clears its callback
+        // before `told` goes.
+        let rc = unsafe {
+            wz_capi_c_supervision_set_callback(call, Some(tells_its_drop), told.context())
+        };
+        assert_eq!(rc, Z_OK);
+    }
+
+    fn clear() {
+        // SAFETY: nothing is handed over.
+        let rc = unsafe { wz_capi_c_supervision_set_callback(None, None, std::ptr::null_mut()) };
+        assert_eq!(rc, Z_OK);
     }
 
     /// Drive the supervisor on the model's clock, which moves only where `doors` sleeps, one test
@@ -169,7 +234,7 @@ mod tests {
         on_the_models_clock(|| {
             assert_eq!(wz_capi_c_supervision_start(0, 60_000), Z_OK);
             assert_eq!(wz_capi_c_supervision_state(0), WZ_CAPI_C_SUPERVISION_ARMED);
-            assert_eq!(wz_capi_c_supervision_healthy(), 1);
+            assert!(wz_capi_c_supervision_healthy());
             assert_eq!(wz_capi_c_supervision_feed(0), Z_OK);
             assert_eq!(wz_capi_c_supervision_stop(0), Z_OK);
             assert_eq!(
@@ -180,37 +245,64 @@ mod tests {
     }
 
     /// A checkpoint whose deadline has come and that was not fed expires at the next look and not
-    /// before it, and the hook runs once however often the program looks. Turned red by a deadline
-    /// that comes a millisecond early or late, or a hook run at every look.
+    /// before it, and the callback runs once however often the program looks. Turned red by a
+    /// deadline that comes a millisecond early or late, or a callback run at every look.
     #[test]
-    fn a_checkpoint_that_is_not_fed_expires_once_and_runs_the_hook_once() {
+    fn a_checkpoint_that_is_not_fed_expires_once_and_runs_the_callback_once() {
         on_the_models_clock(|| {
-            EXPIRED_COUNT.store(0, Ordering::SeqCst);
-            // SAFETY: a hook safe to call from this thread, no context.
-            let rc = unsafe {
-                wz_capi_c_supervision_set_hook(Some(counts_an_expiry), std::ptr::null_mut())
-            };
-            assert_eq!(rc, Z_OK);
+            let told = Told::default();
+            set(Some(tells), &told);
             assert_eq!(wz_capi_c_supervision_start(1, 30), Z_OK);
             wz_host_sync::sleep_ms(29);
             assert_eq!(wz_capi_c_supervision_check(), Z_OK);
-            assert_eq!(
-                EXPIRED_COUNT.load(Ordering::SeqCst),
-                0,
-                "a millisecond is left"
-            );
+            assert_eq!(told.counts(), (0, 0), "a millisecond is left");
             wz_host_sync::sleep_ms(1);
             assert_eq!(wz_capi_c_supervision_check(), Z_OK);
             assert_eq!(wz_capi_c_supervision_check(), Z_OK);
             assert_eq!(
-                EXPIRED_COUNT.load(Ordering::SeqCst),
-                1,
-                "the hook runs once for an expiry, however often the program checks"
+                told.counts(),
+                (1, 0),
+                "the callback runs once for an expiry, however often the program checks"
             );
-            assert_eq!(wz_capi_c_supervision_healthy(), 0);
+            assert_eq!(told.checkpoint.load(Ordering::SeqCst), 1);
+            assert!(!wz_capi_c_supervision_healthy());
             assert_eq!(wz_capi_c_supervision_stop(1), Z_OK);
-            // SAFETY: clearing the hook.
-            unsafe { wz_capi_c_supervision_set_hook(None, std::ptr::null_mut()) };
+            clear();
+            assert_eq!(told.counts(), (1, 1));
+        });
+    }
+
+    /// The drop of a callback runs once, whichever way the callback leaves. Turned red by a drop
+    /// that is not handed on, or one run again when the next callback leaves.
+    #[test]
+    fn a_callback_is_dropped_once_however_it_leaves() {
+        on_the_models_clock(|| {
+            let (first, second, none) = (Told::default(), Told::default(), Told::default());
+            set(Some(tells), &first);
+            set(Some(tells), &second);
+            assert_eq!(first.counts(), (0, 1), "another took its place");
+            assert_eq!(second.counts(), (0, 0));
+            clear();
+            assert_eq!(second.counts(), (0, 1), "cleared");
+            set(None, &none);
+            assert_eq!(none.counts(), (0, 1), "a context with no call");
+            clear();
+            assert_eq!((first.counts(), second.counts()), ((0, 1), (0, 1)));
+        });
+    }
+
+    /// A callback may clear itself from inside its call, and is dropped once that call returned.
+    /// Turned red by a drop inside the call, or by a door that waits for the call.
+    #[test]
+    fn a_callback_that_clears_itself_is_dropped_after_its_call() {
+        on_the_models_clock(|| {
+            let told = Told::default();
+            set(Some(tells_and_clears), &told);
+            assert_eq!(wz_capi_c_supervision_start(1, 30), Z_OK);
+            wz_host_sync::sleep_ms(30);
+            assert_eq!(wz_capi_c_supervision_check(), Z_OK);
+            assert_eq!(told.counts(), (1, 1));
+            assert_eq!(wz_capi_c_supervision_stop(1), Z_OK);
         });
     }
 }

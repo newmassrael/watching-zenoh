@@ -8,6 +8,9 @@
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::thread::ThreadId;
 
 /// A door's size call: the bytes of storage an object takes, written to its argument.
 pub type SizeCall = unsafe extern "C" fn(out: *mut usize) -> i8;
@@ -154,6 +157,113 @@ impl Drop for ProgramStorage {
     }
 }
 
+/// Storage of the program's for one object, and what became of it: the context of the object's
+/// table, so it outlives the object. It lies in pages of its own, closed as soon as the storage is
+/// the program's, so a read or a write of the library's past that ends the test process. With a drop
+/// the pages are closed inside it; without one the program closes them once the calls the header
+/// names have returned, which is all such a program has to go by.
+pub struct LentStorage {
+    storage: ProgramStorage,
+    /// Whether the table has a drop.
+    told: bool,
+    /// How many times the storage became the program's, and on which thread last.
+    back: AtomicUsize,
+    by: Mutex<Option<ThreadId>>,
+    told_so: Condvar,
+}
+
+impl LentStorage {
+    /// As much as `size` answers, for an object whose table has a drop where `told`.
+    pub fn new(size: SizeCall, told: bool) -> Self {
+        Self {
+            storage: ProgramStorage::closed_when_taken_back(size),
+            told,
+            back: AtomicUsize::new(0),
+            by: Mutex::new(None),
+            told_so: Condvar::new(),
+        }
+    }
+
+    /// The storage and its length, for the door.
+    pub fn place(&self) -> (*mut c_void, usize) {
+        (self.storage.at(), self.storage.bytes())
+    }
+
+    /// The context of the object's table.
+    pub fn context(&self) -> *mut c_void {
+        std::ptr::from_ref(self).cast_mut().cast()
+    }
+
+    /// The table's drop, where the program has one.
+    pub fn drop_call(&self) -> Option<unsafe extern "C" fn(*mut c_void)> {
+        self.told.then_some(Self::dropped)
+    }
+
+    /// The table's drop: the storage is the program's from here on, so it closes it at once.
+    unsafe extern "C" fn dropped(context: *mut c_void) {
+        // SAFETY: the object's `LentStorage`, which outlives it; the library says it is free.
+        unsafe { (*context.cast_const().cast::<Self>()).goes_back() };
+    }
+
+    /// For a call the library makes of the object's table: none comes once the storage went back.
+    ///
+    /// # Safety
+    /// `context` is a live [`Self::context`].
+    pub unsafe fn called(context: *mut c_void) {
+        // SAFETY: the caller's.
+        let this = unsafe { &*context.cast_const().cast::<Self>() };
+        assert_eq!(this.backs(), 0, "a call of a table that was let go of");
+    }
+
+    /// The program takes its storage back, whose pages are closed from here on.
+    ///
+    /// # Safety
+    /// No object lies in the storage any more.
+    unsafe fn goes_back(&self) {
+        // SAFETY: the caller's.
+        unsafe { self.storage.take_back() };
+        self.back.fetch_add(1, Ordering::SeqCst);
+        *self.by.lock().unwrap() = Some(std::thread::current().id());
+        self.told_so.notify_all();
+    }
+
+    /// The thread the storage went back on, waited for until it did.
+    pub fn went_back(&self) -> ThreadId {
+        let by = self.by.lock().unwrap();
+        let by = self.told_so.wait_while(by, |by| by.is_none()).unwrap();
+        by.expect("waited for")
+    }
+
+    /// How many times the program was told, or took it, that the storage is its own.
+    pub fn backs(&self) -> usize {
+        self.back.load(Ordering::SeqCst)
+    }
+
+    /// Of a program that is told, whether the object is `held` still.
+    pub fn check_held(&self, held: bool, when: &str) {
+        assert_eq!(self.backs(), usize::from(self.told && !held), "{when}");
+    }
+
+    /// The storage is the program's: it was told so once, by this thread and so inside the call that
+    /// let go last, or it takes it now, having no drop to be told by.
+    ///
+    /// # Safety
+    /// The calls the header names have returned, which the library says frees the storage.
+    pub unsafe fn check_free(&self) {
+        if self.told {
+            assert_eq!(self.backs(), 1, "the table's drop, once");
+            assert_eq!(
+                self.went_back(),
+                std::thread::current().id(),
+                "on the thread that let go last"
+            );
+        } else {
+            // SAFETY: the caller's.
+            unsafe { self.goes_back() };
+        }
+    }
+}
+
 /// Lay an object with `lay`, which lets go of one it made before it answers, in storage that starts
 /// at each address of a line of 16: as many bytes as `size` answers are taken from every one of
 /// them, and a byte fewer refused with `short` from every one, the storage untouched.
@@ -222,5 +332,27 @@ mod tests {
         assert_eq!(ProgramStorage::of(twenty).at() as usize % 2, 1);
         // SAFETY: nothing lies in it.
         unsafe { ProgramStorage::closed_when_taken_back(twenty).take_back() };
+    }
+
+    /// A storage goes back by its table's drop where the table has one, on the thread that called it,
+    /// and by the program's word where it has none. Turned red by a drop that is not counted, or one
+    /// a table without a drop would be given.
+    #[test]
+    fn a_lent_storage_goes_back_by_the_tables_drop_or_the_programs_word() {
+        for told in [true, false] {
+            let lent = LentStorage::new(twenty, told);
+            // SAFETY: nothing lies in the storage; the context is this frame's.
+            unsafe {
+                LentStorage::called(lent.context());
+                lent.check_held(true, "before the drop");
+                assert_eq!(lent.drop_call().is_some(), told);
+                if let Some(drop) = lent.drop_call() {
+                    drop(lent.context());
+                    lent.check_held(false, "after it");
+                }
+                lent.check_free();
+            }
+            assert_eq!(lent.backs(), 1);
+        }
     }
 }

@@ -1,0 +1,10 @@
+family = "capi-c"
+summary = '''
+`wz_capi_c_member_liveliness_t` and `wz_capi_c_group_event_kind_t` are `uint8_t` in place of `int`. In
+`wz_capi_c_member_options_t` `priority` lies where `liveliness` did, `liveliness` after it, and
+`reserved` is 7 bytes; the struct keeps its size, 40 bytes on a 64-bit target and 32 on a 32-bit one. A
+program is built again.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

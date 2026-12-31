@@ -360,7 +360,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_event_emit(uint8_t level,
 /* Read the event at *cursor, the number the program reads next (0 at the
  * start); it moves past the event read, or past the events that were lost.
  * out receives the result, and the event's integers go to args, up to
- * args_capacity of them (args may be NULL when that is 0). Any number of
+ * args_capacity of them (args may be NULL when that is 0): out's arg_count is
+ * how many the event has, so one past args_capacity says how many were left
+ * out. Any number of
  * programs read the same log, each with a cursor of its own. Z_OK;
  * ZEXT_ERR_NULL for a NULL cursor or out; Z_EINVAL for a struct_size short of
  * the base, nothing read or written; ZEXT_ERR_PROCESS_NOT_OPEN or

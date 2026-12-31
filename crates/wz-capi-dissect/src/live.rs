@@ -76,7 +76,7 @@ use wz_session_core::passive::Direction;
 /// is handed back untouched; this library never reads through it.
 #[derive(Clone, Copy)]
 pub struct ProgressHook {
-    callback: unsafe extern "C" fn(*mut core::ffi::c_void, u64, u64) -> core::ffi::c_int,
+    callback: unsafe extern "C" fn(u64, u64, *mut core::ffi::c_void) -> core::ffi::c_int,
     user: *mut core::ffi::c_void,
 }
 
@@ -92,7 +92,7 @@ unsafe impl Sync for ProgressHook {}
 impl ProgressHook {
     /// A hook that asks `callback`, handing it `user` each time.
     pub fn new(
-        callback: unsafe extern "C" fn(*mut core::ffi::c_void, u64, u64) -> core::ffi::c_int,
+        callback: unsafe extern "C" fn(u64, u64, *mut core::ffi::c_void) -> core::ffi::c_int,
         user: *mut core::ffi::c_void,
     ) -> Self {
         Self { callback, user }
@@ -102,7 +102,7 @@ impl ProgressHook {
     fn ask(&self, done: u64, total: u64) -> bool {
         // SAFETY: the caller of the setter promised `callback` may be called with
         // `user` for as long as the hook is set.
-        unsafe { (self.callback)(self.user, done, total) != 0 }
+        unsafe { (self.callback)(done, total, self.user) != 0 }
     }
 }
 

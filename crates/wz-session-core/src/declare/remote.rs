@@ -1314,6 +1314,18 @@ impl<P: Storage> RemoteDeclPeer<P> {
         )
     }
 
+    /// Whether one declaration of `kind`, and no more, is on a key that meets `keyexpr`, with none the
+    /// rows miss.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn meets_one(&self, keys: &P::Keys, kind: DeclKind, keyexpr: &str) -> bool {
+        let mut met = Self::declared_ref(&self.declared, keys, kind)
+            .into_entries()
+            .filter(|(_, held)| {
+                crate::keyexpr_match::keyexpr_intersects(held.keyexpr.as_ref(), keyexpr)
+            });
+        !self.misses(kind) && met.next().is_some() && met.next().is_none()
+    }
+
     /// Drop everything the peer declared of `kind`, in place; the refusal count is kept. Returns
     /// how many declarations were dropped.
     #[cfg(feature = "storage-profile")]

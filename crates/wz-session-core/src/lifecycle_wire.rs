@@ -974,80 +974,123 @@ impl<'a> Answer<'a> {
 
 /// [`AnswerReading::kind`]: the bytes are no document a node writes (empty, another document, or
 /// cut short).
-pub const READING_UNREADABLE: i32 = 0;
+pub const READING_UNREADABLE: u8 = 0;
 /// [`AnswerReading::kind`]: a verb's verdict on a peer, in band or on the control channel.
-pub const READING_VERDICT: i32 = 1;
+pub const READING_VERDICT: u8 = 1;
 /// [`AnswerReading::kind`]: the control channel's answer to `whoami`, the node's zid.
-pub const READING_WHOAMI: i32 = 2;
+pub const READING_WHOAMI: u8 = 2;
 /// [`AnswerReading::kind`]: the control channel's answer to a line that is no command.
-pub const READING_ERROR: i32 = 3;
+pub const READING_ERROR: u8 = 3;
 
 /// The bytes [`AnswerReading::zid`] holds: the longest zid a key spells (two hex digits a byte)
 /// and its NUL.
 pub const READING_ZID_BYTES: usize = 2 * CREDENTIAL_ZID_BYTES + 1;
 
-/// An [`Answer`] as a C library hands it to its caller: one fixed-layout struct, every word in it
-/// a static C string of this module's ([`VERDICT_C_WORDS`], [`RefusedReason::c_words`],
-/// [`ControlError::c_words`]), and a `has_` flag beside each number that says whether the answer
-/// carried it.
+/// An [`Answer`] as a C library hands it to its caller: one struct the caller sizes, every word in
+/// it a static C string of this module's ([`VERDICT_C_WORDS`], [`RefusedReason::c_words`],
+/// [`ControlError::c_words`]), and a `has_` flag that says whether the number of its name was in the
+/// answer.
 ///
-/// Defined here, beside the reader, so that every library that reads an answer for a C caller
-/// hands out these members and these branches: the one an observer links without a session
-/// (`wz_dissect_lifecycle_read`) this struct as it lies, and the library a participant links
-/// (`wz_capi_c_lifecycle_read`) the same members in a struct the program sizes.
+/// Defined here, beside the reader, so that every library that reads an answer for a C caller hands
+/// out this struct, filled by [`Self::read_into`]: the one an observer links without a session
+/// (`wz_dissect_lifecycle_read`) and the one a participant links (`wz_capi_c_lifecycle_read`). It
+/// has no byte of padding on any target. A member is only ever added at the end.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct AnswerReading {
-    /// What the bytes were read as: one of the `READING_` kinds.
-    pub kind: i32,
+    /// The bytes of the struct the caller was compiled with; what a read wrote of it after.
+    pub struct_size: usize,
     /// The verdict word, on a verdict.
     pub verdict: *const c_char,
     /// The refusal's sentence, on `refused`: the words of the vocabulary's `verdicts.reasons`.
     pub reason: *const c_char,
     /// The error word, on an error.
     pub error: *const c_char,
-    /// Whether `links` is given.
-    pub has_links: bool,
-    /// The links a `closing` or `resetting` call ordered closed.
-    pub links: u32,
-    /// Whether `generation` is given.
-    pub has_generation: bool,
     /// The latest generation taken for the peer, on `duplicate`.
     pub generation: u64,
-    /// Whether `open` and `closing` are given.
-    pub has_held: bool,
+    /// The links a `closing` or `resetting` call ordered closed.
+    pub links: u32,
     /// The node's open links to the peer, on `status`.
     pub open: u32,
     /// The node's links to the peer a close was ordered for, on `status`.
     pub closing: u32,
+    /// What the bytes were read as: one of the `READING_` kinds.
+    pub kind: u8,
+    /// Whether `links` is given.
+    pub has_links: bool,
+    /// Whether `generation` is given.
+    pub has_generation: bool,
+    /// Whether `open` and `closing` are given.
+    pub has_held: bool,
     /// Whether `intent` is given.
     pub has_intent: bool,
     /// Whether a machine holds the peer in the node's intent, on `status`.
     pub intent: bool,
     /// The node's zid on `whoami`, NUL-terminated; empty otherwise.
     pub zid: [c_char; READING_ZID_BYTES],
+    /// Zero.
+    pub reserved: [u8; 5],
 }
 
+/// A [`AnswerReading`] whose `struct_size` is short of [`AnswerReading::BASE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShortReading;
+
 impl AnswerReading {
-    /// Read `bytes` ([`Answer::read`]) into the C reading. Every member the kind does not carry is
-    /// NULL, 0 or false; bytes that are no answer are [`READING_UNREADABLE`], which is a reading
-    /// and not an error.
+    /// The bytes every caller's struct has. A number and not the size of the struct, which a member
+    /// added at its end moves.
+    pub const BASE: usize = if usize::BITS == 64 { 96 } else { 80 };
+
+    /// Read `bytes` ([`Self::of`]) into the caller's struct at `out`, no further than its
+    /// `struct_size`, which is then the bytes written. [`ShortReading`] with nothing written for a
+    /// `struct_size` under [`Self::BASE`].
+    ///
+    /// # Safety
+    /// `out` points at a struct whose first member is `struct_size`, with that many bytes writable.
+    /// No alignment is assumed.
+    pub unsafe fn read_into(bytes: &[u8], out: *mut Self) -> Result<(), ShortReading> {
+        // SAFETY: the caller's: the first word is there, read alone since the struct may be shorter
+        // than this one.
+        let declared = unsafe { out.cast::<usize>().read_unaligned() };
+        if declared < Self::BASE {
+            return Err(ShortReading);
+        }
+        let room = declared.min(core::mem::size_of::<Self>());
+        let mut read = Self::of(bytes);
+        read.struct_size = room;
+        // SAFETY: `room` is at most the bytes the caller says are writable, and at most `read`'s;
+        // the copy is of bytes, which need no alignment.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                core::ptr::from_ref(&read).cast::<u8>(),
+                out.cast::<u8>(),
+                room,
+            );
+        }
+        Ok(())
+    }
+
+    /// Read `bytes` ([`Answer::read`]) into the C reading, sized as this struct. Every member the
+    /// kind does not carry is NULL, 0 or false; bytes that are no answer are
+    /// [`READING_UNREADABLE`], which is a reading and not an error.
     pub fn of(bytes: &[u8]) -> Self {
         let mut read = Self {
-            kind: READING_UNREADABLE,
+            struct_size: core::mem::size_of::<Self>(),
             verdict: core::ptr::null(),
             reason: core::ptr::null(),
             error: core::ptr::null(),
-            has_links: false,
-            links: 0,
-            has_generation: false,
             generation: 0,
-            has_held: false,
+            links: 0,
             open: 0,
             closing: 0,
+            kind: READING_UNREADABLE,
+            has_links: false,
+            has_generation: false,
+            has_held: false,
             has_intent: false,
             intent: false,
             zid: [0; READING_ZID_BYTES],
+            reserved: [0; 5],
         };
         match Answer::read(bytes) {
             None => {}
@@ -1894,6 +1937,51 @@ mod tests {
         assert!(!ptr.is_null());
         // SAFETY: every pointer a reading carries is one of this module's static C strings.
         unsafe { CStr::from_ptr(ptr) }.to_str().expect("utf-8")
+    }
+
+    /// Every byte of the struct is a member, at the place both headers give it.
+    #[test]
+    fn the_c_reading_lies_with_no_padding() {
+        use core::mem::{offset_of, size_of};
+        let word = size_of::<usize>();
+        assert_eq!(offset_of!(AnswerReading, struct_size), 0);
+        assert_eq!(offset_of!(AnswerReading, verdict), word);
+        assert_eq!(offset_of!(AnswerReading, generation), 4 * word);
+        assert_eq!(offset_of!(AnswerReading, links), 4 * word + 8);
+        assert_eq!(offset_of!(AnswerReading, kind), 4 * word + 20);
+        assert_eq!(offset_of!(AnswerReading, intent), 4 * word + 25);
+        assert_eq!(offset_of!(AnswerReading, zid), 4 * word + 26);
+        assert_eq!(offset_of!(AnswerReading, reserved), 4 * word + 59);
+        assert_eq!(size_of::<AnswerReading>(), 4 * word + 64);
+        assert_eq!(AnswerReading::BASE, 4 * word + 64);
+    }
+
+    /// A reading is written no further than the caller's struct, and says how far. Turned red by a
+    /// write of the whole struct, or by one into a struct short of the base.
+    #[test]
+    fn a_reading_is_written_as_far_as_the_callers_struct() {
+        const OWN: usize = core::mem::size_of::<AnswerReading>();
+        const WORD: usize = core::mem::size_of::<usize>();
+        for (declared, taken) in [
+            (OWN, Ok(())),
+            (OWN + 8, Ok(())),
+            (AnswerReading::BASE - 1, Err(ShortReading)),
+            (0, Err(ShortReading)),
+        ] {
+            let mut held = [0xA5u8; OWN + 8];
+            held[..WORD].copy_from_slice(&declared.to_ne_bytes());
+            // SAFETY: `held` is no shorter than any size declared.
+            let read =
+                unsafe { AnswerReading::read_into(br#"{"zid":"a1b2"}"#, held.as_mut_ptr().cast()) };
+            assert_eq!(read, taken, "{declared} bytes");
+            assert_eq!(held[OWN..], [0xA5; 8], "the bytes past the struct");
+            if taken.is_err() {
+                assert!(held[WORD..].iter().all(|byte| *byte == 0xA5));
+                continue;
+            }
+            assert_eq!(held[..WORD], OWN.to_ne_bytes(), "the bytes written");
+            assert_eq!(held[4 * WORD + 20], READING_WHOAMI);
+        }
     }
 
     #[test]

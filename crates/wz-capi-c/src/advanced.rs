@@ -96,6 +96,7 @@ use crate::abi::{
 };
 use crate::advanced_plane::SampleRefused;
 use crate::bytes::{take_outbound, take_payload, Outbound, Payload};
+use crate::declared::{leave, Declared};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
@@ -108,7 +109,7 @@ use crate::result::{
 use crate::session::{session_handle, EngineHold};
 use crate::sized_in::read_in;
 use crate::sub::{
-    let_go_placed, placed, z_subscriber_options_t, CClosure, StatePlace, SubscriberHolder,
+    let_go_placed, placed, z_subscriber_options_t, CClosure, StatePlace, SubscriberState,
     SUBSCRIBER_SET,
 };
 use crate::zid::{z_id_t, Z_ID_SIZE};
@@ -561,6 +562,9 @@ impl ze_owned_advanced_publisher_t {
 /// library does, so an implicit `z_drop` and an explicit
 /// `ze_undeclare_advanced_publisher` take the identical path.
 struct AdvPubState {
+    /// What the matching listeners declared in the background on this publisher stand on, let go of
+    /// before it.
+    matching: crate::matching::MatchingFilter,
     publisher: crate::advanced_plane::SessionPublisher,
     /// What its session answers a sample its link failed (`send-without-link`), read as it is
     /// declared: a put of it is made without the session's handle.
@@ -615,6 +619,18 @@ pub(crate) unsafe fn adv_pub_match_host(
     // SAFETY: the caller's contract, delegated.
     let state = unsafe { adv_pub_state(this_) }?;
     Some(state.publisher.match_host())
+}
+
+/// [`adv_pub_match_host`], and what the publisher's background listeners stand on.
+///
+/// # Safety
+/// As [`adv_pub_state`].
+pub(crate) unsafe fn adv_pub_matching<'a>(
+    this_: *const ze_loaned_advanced_publisher_t,
+) -> Option<(AdvMatchHost, &'a crate::matching::MatchingFilter)> {
+    // SAFETY: the caller's contract, delegated.
+    let state = unsafe { adv_pub_state(this_) }?;
+    Some((state.publisher.match_host(), &state.matching))
 }
 
 /// What an advanced publisher's matching reads: the session's engine and the write filter of the
@@ -957,6 +973,7 @@ unsafe fn declare_advanced_publisher(
     let state = Box::write(
         place,
         AdvPubState {
+            matching: crate::matching::MatchingFilter::new(),
             publisher: advanced,
             unsent: held.unsent(),
             zid: held.zid(),
@@ -1897,8 +1914,8 @@ pub unsafe extern "C" fn ze_advanced_subscriber_keyexpr(
 /// missed.
 ///
 /// Routed through [`ze_advanced_subscriber_detect_publishers`] — the OWNED form
-/// this crate already exports — into a LOCAL handle that is then discarded, the
-/// same background construction the rest of the crate uses. The subscription
+/// this crate already exports — into a LOCAL handle whose subscription is then left to the
+/// session, the same background construction the rest of the crate uses. The subscription
 /// therefore lives until the session is closed, which is upstream's contract for
 /// a background declare.
 ///
@@ -1912,9 +1929,14 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers_background(
     callback: *mut z_moved_closure_sample_t,
     options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
 ) -> ZResult {
-    let mut sink = z_owned_subscriber_t::null_value();
-    // SAFETY: the caller's contract, delegated.
-    unsafe { ze_advanced_subscriber_detect_publishers(subscriber, &mut sink, callback, options) }
+    let mut owned = z_owned_subscriber_t::null_value();
+    // SAFETY: the caller's contract, delegated; the local is what the owned door wrote, handed on.
+    unsafe {
+        let code =
+            ze_advanced_subscriber_detect_publishers(subscriber, &mut owned, callback, options);
+        leave::<SubscriberState>(owned.handle);
+        code
+    }
 }
 
 /// Borrow an advanced subscriber (zenoh-c `ze_advanced_subscriber_loan`).
@@ -2262,7 +2284,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
             }
             Err(_) => return Z_EGENERIC,
         };
-        let handle = place.handle(SubscriberHolder {
+        let handle = place.handle(Declared {
             engine: state.engine.clone(),
             row,
         });

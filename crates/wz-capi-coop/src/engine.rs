@@ -31091,6 +31091,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// The session's [`SessionApi::declare_matching_filter`].
+    // It counts what a listener on the key does (`Self::declare_matching_listener_in`), and is told
+    // to nobody until one is declared on it: no call of a program's is made here.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn declare_matching_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Result<FilterId, Declined> {
+        let plane = plane_of(plane);
+        if !counts(plane) {
+            return Err(Declined::NotBuilt);
+        }
+        let declared = self.planned_whole("", |core, legs| -> Result<_, Declined> {
+            let filter = tables_mut(&mut core.app).declare_matching_filter(
+                plane,
+                keyexpr,
+                locality.allows_local() && delivers_own(plane, &core.engine.policy),
+                locality.allows_remote(),
+            )?;
+            if let Some(opened) = filter.interest {
+                core.announce(DeclaredRow::of(opened), false, legs);
+            }
+            Ok(filter.handle)
+        });
+        let (declared, at_write) = declared.ok_or(Declined::Closed)?;
+        let filter = declared?;
+        // The close came before its Interest was asked: taken back as a declaration is.
+        if at_write.is_closed() {
+            cold_path();
+            self.undeclare_row(DeclaredRow::of(filter));
+            return Err(Declined::Closed);
+        }
+        Ok(filter.to_bits().get())
+    }
+
     /// The session's [`SessionApi::matching_status`].
     // Read as its listener reads it (`Self::declare_matching_listener_in`): the session's own
     // entities, whatever their origin, where `locality` admits them and the session delivers to
@@ -33913,6 +33950,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The session's [`SessionApi::one_answers`]. Of a client's session alone: upstream's peer ends its
+    /// initial declarations to a peer, whom it tells two queryables on one key as one
+    /// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`), and to no client; the
+    /// peer that ends them to a client is zenoh-pico's or this engine's, which tells each by its own id
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `_Z_RETURN_IF_ERR(_z_interest_send_decl_queryable(zn, 0, peer, NULL));`).
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
+        self.live().is_some_and(|held| {
+            let core = &held.0;
+            core.engine.config.whatami == WhatAmI::Client
+                && core.faces.placed().any(|(at, face)| {
+                    let peer = FaceRec::identity(face);
+                    peer.is_some_and(|peer| {
+                        wz_session_core::peer_target::names_node(node, peer.zid.as_slice())
+                    }) && registry::face_told_all(
+                        &face.row,
+                        at,
+                        wz_session_core::session_tables::told::ToldAll::Initial,
+                    ) && face.row.peer.remote_queryables().answers_alone(keyexpr)
+                })
+        })
+    }
+
     /// The session's [`SessionApi::cancel_gets_of`].
     // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
     // left to its call's end is let go of by the session's walk of its tables.
@@ -34980,6 +35043,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "key-matching-listener")]
     #[inline(always)]
+    fn declare_matching_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Result<FilterId, Declined> {
+        Session::declare_matching_filter(self, plane, keyexpr, locality)
+    }
+
+    #[cfg(feature = "key-matching-listener")]
+    #[inline(always)]
     fn matching_status(
         &self,
         plane: FilterPlane,
@@ -35413,6 +35487,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         Session::may_declare(self, node, since)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[inline(always)]
+    fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
+        Session::one_answers(self, node, keyexpr)
     }
 
     #[cfg(feature = "query")]

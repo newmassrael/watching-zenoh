@@ -37,6 +37,7 @@ use std::sync::Arc;
 
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_host_test_support::heap_count::uncounted;
+use wz_host_test_support::program_storage::ProgramStorage;
 #[cfg(feature = "time-base")]
 use wz_host_test_support::still_clock::StillClock;
 
@@ -45,8 +46,8 @@ use crate::app_transport::{
     transport_of, wz_capi_c_config_transport, wz_capi_c_link_kind_t, wz_capi_c_link_result_t,
     wz_capi_c_link_t, wz_capi_c_loaned_transport_t, wz_capi_c_owned_transport_t,
     wz_capi_c_transport_accepted, wz_capi_c_transport_drop, wz_capi_c_transport_event,
-    wz_capi_c_transport_loan, wz_capi_c_transport_move, wz_capi_c_transport_new,
-    wz_capi_c_transport_received, wz_capi_c_transport_storage_t, wz_capi_c_transport_t,
+    wz_capi_c_transport_loan, wz_capi_c_transport_move, wz_capi_c_transport_new_in,
+    wz_capi_c_transport_received, wz_capi_c_transport_storage_size, wz_capi_c_transport_t,
     WZ_CAPI_C_LINK_CLOSED, WZ_CAPI_C_LINK_EVENT_CLOSED, WZ_CAPI_C_LINK_EVENT_WRITABLE,
     WZ_CAPI_C_LINK_OK, WZ_CAPI_C_LINK_STREAM_DIAL, WZ_CAPI_C_LINK_STREAM_LISTEN,
     WZ_CAPI_C_LINK_WOULD_BLOCK,
@@ -64,7 +65,7 @@ use crate::session_step::{wz_capi_c_session_step, wz_capi_c_session_step_report_
 use crate::time_base::{
     wz_capi_c_config_time_base, wz_capi_c_loaned_time_base_t, wz_capi_c_owned_time_base_t,
     wz_capi_c_time_base_advanced, wz_capi_c_time_base_drop, wz_capi_c_time_base_loan,
-    wz_capi_c_time_base_move, wz_capi_c_time_base_new, wz_capi_c_time_base_storage_t,
+    wz_capi_c_time_base_move, wz_capi_c_time_base_new_in, wz_capi_c_time_base_storage_size,
     wz_capi_c_time_base_t,
 };
 
@@ -104,11 +105,11 @@ impl WorldTime {
             handle: core::ptr::null_mut(),
         }));
         // The world's time bases stand until the process ends: their storages are let be.
-        let storage = Box::leak(Box::new(wz_capi_c_time_base_storage_t::new()));
+        let storage = ProgramStorage::leaked(wz_capi_c_time_base_storage_size);
         // SAFETY: a place of the world's own, a storage nothing else is given, and the calls,
         // which the time base copies.
         assert_eq!(
-            unsafe { wz_capi_c_time_base_new(time_base, storage, &calls) },
+            unsafe { wz_capi_c_time_base_new_in(time_base, storage.at(), storage.bytes(), &calls) },
             Z_OK
         );
         let told = time_base as usize;
@@ -487,11 +488,11 @@ impl World {
             handle: core::ptr::null_mut(),
         }));
         // The world's transports stand until the process ends: their storages are let be.
-        let storage = Box::leak(Box::new(wz_capi_c_transport_storage_t::new()));
+        let storage = ProgramStorage::leaked(wz_capi_c_transport_storage_size);
         // SAFETY: a place of the world's own, a storage nothing else is given, and the calls,
         // which the transport copies.
         assert_eq!(
-            unsafe { wz_capi_c_transport_new(owned, storage, &calls) },
+            unsafe { wz_capi_c_transport_new_in(owned, storage.at(), storage.bytes(), &calls) },
             Z_OK
         );
         state.transports.push(owned as usize);

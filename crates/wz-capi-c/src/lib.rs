@@ -128,6 +128,9 @@ mod refused_moves;
 // The doors that take memory, met by a heap that refuses.
 #[cfg(test)]
 mod heap_refusal_tests;
+
+#[cfg(test)]
+mod header_constants_tests;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.
 // Separate module because the two answer different questions and rot at
 // different rates: `abi` is the layout, this is its provenance, and only the
@@ -165,6 +168,8 @@ pub mod cancellation;
 // has them, whichever engine its sessions run on.
 pub mod config;
 mod config_defaults;
+// What a declaration stands by on its session, retracted by its handle or left to the session.
+mod declared;
 // R2300 (open-debt item 631) — EMITTING a stock-zenoh config and JUDGING one.
 // A wz-own surface rather than a drop-in one, so it carries no
 // `zenoh-c-no-unstable-api` gate: upstream has no validator at all, and gating

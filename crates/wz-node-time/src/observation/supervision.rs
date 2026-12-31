@@ -5,8 +5,8 @@
 //! observation plane).
 //!
 //! An application that must keep making progress (a control loop, a task that polls a bus) feeds a
-//! checkpoint on every pass. If a feed does not come in time the checkpoint expires, a hook runs
-//! once, and the node can say that something it supervises has stopped. A node that feeds a
+//! checkpoint on every pass. If a feed does not come in time the checkpoint expires, a callback
+//! runs once, and the node can say that something it supervises has stopped. A node that feeds a
 //! hardware watchdog feeds it only while every checkpoint is armed, so a hung one stops the feed.
 //!
 //! Nothing here runs by itself: the library holds no timer for a deadline the application chose
@@ -55,20 +55,20 @@ impl Expiry {
     }
 }
 
-/// The program's callback, called once for each checkpoint that expires, with its context first and
-/// the checkpoint's number.
-pub type HookFn = unsafe extern "C" fn(context: *mut c_void, checkpoint: u8);
+/// The program's callback, called once for each checkpoint that expires, with the checkpoint's
+/// number.
+pub type NumberFn = unsafe extern "C" fn(checkpoint: u8, context: *mut c_void);
 
-/// The program's callback, called once for each checkpoint that expires, with its context last.
+/// The program's callback, called once for each checkpoint that expires, with the expiry lent to it.
 pub type CallbackFn = unsafe extern "C" fn(expiry: *const Expiry, context: *mut c_void);
 
 /// A callback, in the arguments of the ABI that set it.
 #[derive(Clone, Copy)]
 pub enum ExpiryCall {
-    /// The context first, and the checkpoint by its number.
-    ContextFirst(HookFn),
-    /// The context last.
-    ContextLast(CallbackFn),
+    /// The checkpoint by its number.
+    Number(NumberFn),
+    /// The expiry, lent.
+    Lent(CallbackFn),
 }
 
 /// A checkpoint that is not supervised.
@@ -220,8 +220,8 @@ pub fn check(around: impl Fn(&mut dyn FnMut())) {
                 // (`Closure::new`); the expiry outlives the call.
                 around(&mut || unsafe {
                     match call {
-                        ExpiryCall::ContextFirst(call) => call(context, checkpoint),
-                        ExpiryCall::ContextLast(call) => call(&Expiry::of(checkpoint), context),
+                        ExpiryCall::Number(call) => call(checkpoint, context),
+                        ExpiryCall::Lent(call) => call(&Expiry::of(checkpoint), context),
                     }
                 });
             },

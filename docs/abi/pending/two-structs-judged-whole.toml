@@ -1,0 +1,9 @@
+summary = '''
+Two structs are judged where they were passed over. At `zext_close` a reserved byte set in an element of
+the array is `ZEXT_ERR_UNSUPPORTED`, as it is at `zext_open`. `zext_replay_publisher_serve` under
+`frame-per-sample` judges the options it is given and uses none: a `struct_size` short of the base is
+`Z_EINVAL`, and a reserved byte set is `ZEXT_ERR_UNSUPPORTED`; it read none of them there.
+'''
+change = "meaning"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

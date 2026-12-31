@@ -4319,10 +4319,14 @@
 
 # What a connectivity reader is told of one link (`link-facts`): two ends over loopback, each
 # stepped by its read task (`tests::link_facts::`, which the listening end needs `listen` for),
-# with the detail of a loss (`link-loss-detail`): the links lost whose peer was being told.
+# with the detail of a loss (`link-loss-detail`): the links lost whose peer was being told. A client's
+# reading of the one queryable of its peer that answers is the advanced subscriber's (`advanced`).
 "wz-capi-coop:tests::link_facts:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts::|"
+"wz-capi-coop:tests::link_facts:::dd3f2373 advanced" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 link-loss-detail" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 listen" = ""
+"wz-capi-coop:tests::link_facts:::dd3f2373 query" = ""
+"wz-capi-coop:tests::link_facts:::dd3f2373 queryable" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 session-counts" = ""
 
 # A routing listener reads its link synced by the end of the peer's declarations its router read

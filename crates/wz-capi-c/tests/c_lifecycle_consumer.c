@@ -52,17 +52,20 @@ static void check_layouts(void) {
     CHECK(offsetof(wz_capi_c_lifecycle_read_t, error) == 3 * sizeof(void *), "read.error");
     CHECK(offsetof(wz_capi_c_lifecycle_read_t, generation) == 4 * sizeof(void *),
           "read.generation");
-    CHECK(offsetof(wz_capi_c_lifecycle_read_t, kind) == 4 * sizeof(void *) + 8, "read.kind");
-    CHECK(offsetof(wz_capi_c_lifecycle_read_t, links) == 4 * sizeof(void *) + 12, "read.links");
-    CHECK(offsetof(wz_capi_c_lifecycle_read_t, open) == 4 * sizeof(void *) + 16, "read.open");
-    CHECK(offsetof(wz_capi_c_lifecycle_read_t, closing) == 4 * sizeof(void *) + 20,
+    CHECK(offsetof(wz_capi_c_lifecycle_read_t, links) == 4 * sizeof(void *) + 8, "read.links");
+    CHECK(offsetof(wz_capi_c_lifecycle_read_t, open) == 4 * sizeof(void *) + 12, "read.open");
+    CHECK(offsetof(wz_capi_c_lifecycle_read_t, closing) == 4 * sizeof(void *) + 16,
           "read.closing");
-    CHECK(offsetof(wz_capi_c_lifecycle_read_t, has_links) == 4 * sizeof(void *) + 24,
+    CHECK(offsetof(wz_capi_c_lifecycle_read_t, kind) == 4 * sizeof(void *) + 20, "read.kind");
+    CHECK(sizeof(((wz_capi_c_lifecycle_read_t *)0)->kind) == 1, "read.kind's bytes");
+    CHECK(offsetof(wz_capi_c_lifecycle_read_t, has_links) == 4 * sizeof(void *) + 21,
           "read.has_links");
-    CHECK(offsetof(wz_capi_c_lifecycle_read_t, intent) == 4 * sizeof(void *) + 28,
+    CHECK(offsetof(wz_capi_c_lifecycle_read_t, intent) == 4 * sizeof(void *) + 25,
           "read.intent");
-    CHECK(offsetof(wz_capi_c_lifecycle_read_t, zid) == 4 * sizeof(void *) + 29, "read.zid");
+    CHECK(offsetof(wz_capi_c_lifecycle_read_t, zid) == 4 * sizeof(void *) + 26, "read.zid");
     CHECK(sizeof(((wz_capi_c_lifecycle_read_t *)0)->zid) == 33, "read.zid's bytes");
+    CHECK(offsetof(wz_capi_c_lifecycle_read_t, reserved) == 4 * sizeof(void *) + 59,
+          "read.reserved");
     CHECK(sizeof(wz_capi_c_lifecycle_read_t) == 4 * sizeof(void *) + 64, "read");
 }
 

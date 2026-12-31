@@ -709,7 +709,7 @@ fn the_policy_trusted_only_stamps_nothing_until_a_reference_is_reported_and_afte
 #[cfg(feature = "clock-source")]
 #[test]
 fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothing() {
-    use crate::clock_registry::{ClockCall, ClockRegistry, ClockSlot, ReadCallback};
+    use crate::clock_registry::{ClockRegistry, ClockSlot, ReadCallback, ReadFn};
     use core::ffi::c_void;
     // The two clocks the test registers in turn. The first is set ahead of the system clock because
     // a hybrid logical clock never goes back: a source that read earlier than the stamp already
@@ -725,9 +725,9 @@ fn a_node_reads_a_source_registered_after_it_was_built_and_none_it_stamps_nothin
     unsafe extern "C" fn unset(_: *mut u64, _: *mut u32, _: *mut c_void) -> i8 {
         -1
     }
-    let clock = |read| {
+    let clock = |read: ReadFn| {
         // SAFETY: neither read touches its context, and there is no drop.
-        unsafe { ReadCallback::new(ClockCall::ContextLast(read), None, core::ptr::null_mut()) }
+        unsafe { ReadCallback::new(read, None, core::ptr::null_mut()) }
     };
     let places = Vec::from_iter((0..2).map(|_| ClockSlot::new())).leak();
     let registry: &'static ClockRegistry<'static> =

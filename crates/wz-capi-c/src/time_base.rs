@@ -23,11 +23,12 @@
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
-use wz_node_time::time_base::TimeBaseHold;
+use wz_capi_port::lent::Lent;
+use wz_node_time::time_base::{over_calls_at, TimeBaseHold, TIME_BASE_LAYOUT};
 
 use crate::abi::{z_loaned_config_t, Handle};
 use crate::config::config_state;
-use crate::ffi::guarded;
+use crate::ffi::{guarded, told_into};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::sized_in::read_in;
 
@@ -104,32 +105,41 @@ pub(crate) unsafe fn hold_of(
     if handle.is_null() {
         return None;
     }
-    // SAFETY: a live handle keeps the hold `wz_capi_c_time_base_new` put in it.
+    // SAFETY: a live handle keeps the hold `wz_capi_c_time_base_new_in` put in it.
     Some(unsafe { TimeBaseHold::lent(handle) })
 }
 
-/// Where a time base lies: the program's, all zero when first given, and never freed while the
-/// program runs; once the time base's `drop(context)` ran it may be given to
-/// `wz_capi_c_time_base_new` again, and to nothing else.
-pub type wz_capi_c_time_base_storage_t = wz_node_time::time_base::TimeBaseStorage;
-
-/// A time base over the program's calls in `time_base`, which are copied no further than its
-/// `struct_size` (`crate::sized_in::read_in`), lying in `storage`. `this_` holds the gravestone on
-/// every error.
+/// The bytes of storage a time base takes, written to `out`: as many wherever the storage starts.
 ///
-/// `Z_OK`; `Z_ENULL` for a null `this_`, `storage` or `time_base`, or a null `now_ns`;
-/// `Z_EINVAL` for a `struct_size` short of the base, or a `storage` whose time base a hold still
-/// has; `WZ_CAPI_C_E_UNSUPPORTED` for a call set that this build does not have.
+/// `Z_OK`; `Z_ENULL` for a null `out`.
 ///
 /// # Safety
-/// `this_` is writable; `storage` is null or a storage of the program's as
-/// `wz_capi_c_time_base_storage_t` states; `time_base` is null or holds `struct_size`
-/// readable bytes; `now_ns` is safe to call with `context` from any thread for as long as the time
-/// base lives.
+/// `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_time_base_new(
+pub unsafe extern "C" fn wz_capi_c_time_base_storage_size(out: *mut usize) -> ZResult {
+    // SAFETY: the caller's.
+    guarded(|| unsafe { told_into(out, TIME_BASE_LAYOUT) })
+}
+
+/// A time base over the program's calls in `time_base`, which are copied no further than its
+/// `struct_size` (`crate::sized_in::read_in`), lying in the `len` bytes at `storage`. `this_` holds
+/// the gravestone on every error, and the storage is then untouched.
+///
+/// `Z_OK`; `Z_ENULL` for a null `this_`, `storage` or `time_base`, or a null `now_ns`;
+/// `Z_EINVAL` for a `struct_size` short of the base, or a `len` short of what
+/// `wz_capi_c_time_base_storage_size` says; `WZ_CAPI_C_E_UNSUPPORTED` for a call set that this
+/// build does not have.
+///
+/// # Safety
+/// `this_` is writable; `storage` is null or writable for `len` bytes, and stays where it is and is
+/// used for nothing else until the last hold of the time base went; `time_base` is null or holds
+/// `struct_size` readable bytes; `now_ns` is safe to call with `context` from any thread for as long
+/// as the time base lives.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_time_base_new_in(
     this_: *mut wz_capi_c_owned_time_base_t,
-    storage: *mut wz_capi_c_time_base_storage_t,
+    storage: *mut c_void,
+    len: usize,
     time_base: *const wz_capi_c_time_base_t,
 ) -> ZResult {
     guarded(|| {
@@ -149,12 +159,13 @@ pub unsafe extern "C" fn wz_capi_c_time_base_new(
         let Some(now_ns) = calls.now_ns else {
             return Z_ENULL;
         };
-        // SAFETY: the caller's contract on `storage`, `now_ns`, `drop` and `context`.
-        let Some(hold) = (unsafe {
-            wz_node_time::time_base::over_calls(&*storage, calls.context, now_ns, calls.drop)
-        }) else {
+        // SAFETY: the caller's contract on `storage` and `len`.
+        let Some(at) = (unsafe { Lent::lay_in(storage, len, TIME_BASE_LAYOUT) }) else {
             return Z_EINVAL;
         };
+        // SAFETY: the place of a time base in that storage, and the caller's contract on
+        // `now_ns`, `drop` and `context`.
+        let hold = unsafe { over_calls_at(at, calls.context, now_ns, calls.drop) };
         // SAFETY: the caller's contract.
         unsafe {
             *this_ = wz_capi_c_owned_time_base_t {
@@ -287,6 +298,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+
     use crate::abi::z_owned_config_t;
     use crate::config::{z_config_default, z_config_drop, z_config_loan_mut};
 
@@ -312,8 +325,21 @@ mod tests {
     }
 
     /// Storage of the test's own, which no other test gives.
-    fn storage() -> *mut wz_capi_c_time_base_storage_t {
-        Box::leak(Box::new(wz_capi_c_time_base_storage_t::new()))
+    fn storage() -> &'static ProgramStorage {
+        ProgramStorage::leaked(wz_capi_c_time_base_storage_size)
+    }
+
+    /// `wz_capi_c_time_base_new_in` in all of `storage`.
+    ///
+    /// # Safety
+    /// As the door's.
+    unsafe fn laid(
+        this_: *mut wz_capi_c_owned_time_base_t,
+        storage: &ProgramStorage,
+        calls: *const wz_capi_c_time_base_t,
+    ) -> ZResult {
+        // SAFETY: the caller's.
+        unsafe { wz_capi_c_time_base_new_in(this_, storage.at(), storage.bytes(), calls) }
     }
 
     fn calls(program: &Program) -> wz_capi_c_time_base_t {
@@ -331,26 +357,25 @@ mod tests {
         // SAFETY: every pointer is null or the test's own.
         unsafe {
             assert_eq!(
-                wz_capi_c_time_base_new(std::ptr::null_mut(), storage(), &calls(&program)),
+                laid(std::ptr::null_mut(), storage(), &calls(&program)),
                 Z_ENULL
             );
             let mut time_base = wz_capi_c_owned_time_base_t::null_value();
+            assert_eq!(laid(&mut time_base, storage(), std::ptr::null()), Z_ENULL);
             assert_eq!(
-                wz_capi_c_time_base_new(&mut time_base, storage(), std::ptr::null()),
-                Z_ENULL
-            );
-            assert_eq!(
-                wz_capi_c_time_base_new(&mut time_base, std::ptr::null_mut(), &calls(&program)),
+                wz_capi_c_time_base_new_in(
+                    &mut time_base,
+                    std::ptr::null_mut(),
+                    storage().bytes(),
+                    &calls(&program)
+                ),
                 Z_ENULL
             );
             let no_read = wz_capi_c_time_base_t {
                 now_ns: None,
                 ..calls(&program)
             };
-            assert_eq!(
-                wz_capi_c_time_base_new(&mut time_base, storage(), &no_read),
-                Z_ENULL
-            );
+            assert_eq!(laid(&mut time_base, storage(), &no_read), Z_ENULL);
             assert!(!wz_capi_c_internal_time_base_check(&time_base));
             assert_eq!(wz_capi_c_time_base_advanced(std::ptr::null()), Z_ENULL);
             assert_eq!(
@@ -385,7 +410,7 @@ mod tests {
             // SAFETY: `time_base` is writable, `storage` the test's own and `at` holds its
             // `struct_size` bytes; a live time base is dropped once.
             unsafe {
-                let code = wz_capi_c_time_base_new(&mut time_base, storage, at);
+                let code = laid(&mut time_base, storage, at);
                 let live = wz_capi_c_internal_time_base_check(&time_base);
                 assert_eq!(live, code == Z_OK);
                 if live {
@@ -403,42 +428,45 @@ mod tests {
         );
     }
 
-    /// A storage whose time base a hold still has is refused, the slot left the gravestone and
-    /// nothing of the refused program's called; once the program's drop ran it takes the next.
-    /// Turned red by a door that lays a time base over one still held.
+    /// A time base is laid in as many bytes as the size call answers wherever they start, whatever
+    /// they hold, and a byte fewer is refused with the slot left the gravestone and nothing of the
+    /// program's called. Turned red by a size that forgets the alignment, by a door that takes the
+    /// storage for aligned, or by one that writes before it judges.
     #[test]
-    fn a_storage_a_hold_still_has_is_refused_until_the_programs_drop_ran() {
-        let (first, next) = (Program::default(), Program::default());
-        let storage = storage();
-        // SAFETY: every pointer is null or the test's own; the programs outlive every hold.
-        unsafe {
-            let mut held = wz_capi_c_owned_time_base_t::null_value();
-            assert_eq!(
-                wz_capi_c_time_base_new(&mut held, storage, &calls(&first)),
-                Z_OK
-            );
-            let mut refused = wz_capi_c_owned_time_base_t::null_value();
-            assert_eq!(
-                wz_capi_c_time_base_new(&mut refused, storage, &calls(&next)),
-                Z_EINVAL
-            );
-            assert!(!wz_capi_c_internal_time_base_check(&refused));
-            wz_capi_c_time_base_drop(wz_capi_c_time_base_move(&mut held));
-            assert_eq!(
-                first.drops.load(Ordering::SeqCst),
-                1,
-                "CONTROL: the first was let go"
-            );
-            assert_eq!(
-                wz_capi_c_time_base_new(&mut refused, storage, &calls(&next)),
-                Z_OK
-            );
-            wz_capi_c_time_base_drop(wz_capi_c_time_base_move(&mut refused));
-        }
+    fn a_time_base_lies_in_the_storage_it_was_told_wherever_it_starts() {
+        let program = Program::default();
+        program.now_ns.store(42, Ordering::SeqCst);
+        let (mut made, mut refused) = (0, 0);
+        let lay = |storage: *mut c_void, len: usize| {
+            let mut time_base = wz_capi_c_owned_time_base_t::null_value();
+            time_base.handle = std::ptr::dangling_mut();
+            // SAFETY: `len` bytes at `storage`, the calls of this frame, and a live time base
+            // dropped once.
+            unsafe {
+                let code =
+                    wz_capi_c_time_base_new_in(&mut time_base, storage, len, &calls(&program));
+                if code != Z_OK {
+                    assert!(!wz_capi_c_internal_time_base_check(&time_base));
+                    refused += 1;
+                    return code;
+                }
+                let start = storage as usize;
+                assert!((start..start + len).contains(&(time_base.handle as usize)));
+                let hold = hold_of(wz_capi_c_time_base_loan(&time_base)).expect("a live one");
+                assert_eq!(hold.now_ns(), 42);
+                wz_capi_c_time_base_drop(wz_capi_c_time_base_move(&mut time_base));
+                made += 1;
+                code
+            }
+        };
+        // SAFETY: every time base made is dropped before the call returns.
+        unsafe { lies_in_what_it_was_told(wz_capi_c_time_base_storage_size, Z_EINVAL, lay) };
+        assert_eq!((made, refused), (16, 16));
+        assert_eq!(program.drops.load(Ordering::SeqCst), made);
+        // SAFETY: a null count is the case under test.
         assert_eq!(
-            next.drops.load(Ordering::SeqCst),
-            1,
-            "the refused program was called once, at its own drop"
+            unsafe { wz_capi_c_time_base_storage_size(std::ptr::null_mut()) },
+            Z_ENULL
         );
     }
 
@@ -449,10 +477,7 @@ mod tests {
         // SAFETY: every pointer is null or the test's own; `program` outlives every hold.
         unsafe {
             let mut time_base = wz_capi_c_owned_time_base_t::null_value();
-            assert_eq!(
-                wz_capi_c_time_base_new(&mut time_base, storage(), &calls(&program)),
-                Z_OK
-            );
+            assert_eq!(laid(&mut time_base, storage(), &calls(&program)), Z_OK);
             let mut config: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(

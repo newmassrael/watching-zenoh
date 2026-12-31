@@ -63,7 +63,7 @@ use wz_session_core::bounded::{heap_box, heap_rows, heap_text_copy, push_heap_ro
 use crate::abi::{z_loaned_config_t, z_view_string_t, Handle};
 use crate::config_verdict::{node_config, DoorRefusal, Refusal};
 use crate::ffi::{guard_val, guarded};
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::string::view_string_over;
 
 /// One row of the flat table: which finding, and which of its sites.
@@ -151,8 +151,8 @@ unsafe fn verdict_state<'a>(
 ///
 /// Rows the heap has no room for, here or where they were made, leave the
 /// gravestone and no part of the table: a list cut short would read as the
-/// whole one. A clean `code` is then `Z_EINVAL`; a refusal keeps its own, which
-/// is the answer its rows explain.
+/// whole one. A clean `code` is then `WZ_CAPI_C_E_FULL`; a refusal keeps its own,
+/// which is the answer its rows explain.
 ///
 /// # Safety
 /// `out` must be valid and writable.
@@ -168,7 +168,7 @@ pub(crate) unsafe fn publish(
         Ok(verdict) => (verdict, code),
         Err(CapacityFull(())) => (
             wz_capi_c_owned_config_verdict_t::null_value(),
-            if code == Z_OK { Z_EINVAL } else { code },
+            if code == Z_OK { WZ_CAPI_C_E_FULL } else { code },
         ),
     };
     // SAFETY: the caller's contract.
@@ -737,7 +737,7 @@ mod tests {
     use crate::result::Z_EPARSE;
 
     /// The rows of a verdict, with each allocation they ask for refused alone:
-    /// a gravestone and no part of the table, `Z_EINVAL` where the code was
+    /// a gravestone and no part of the table, `WZ_CAPI_C_E_FULL` where the code was
     /// clean and the refusal's own code where it was one. The rows are whole
     /// once nothing is refused.
     #[test]
@@ -757,7 +757,11 @@ mod tests {
             // SAFETY: as above.
             unsafe { drop_verdict(&mut out) };
             // Three keys could have given the node a peer, one holds the lease.
-            let answer = if reached { (Z_EINVAL, 0) } else { (Z_OK, 4) };
+            let answer = if reached {
+                (WZ_CAPI_C_E_FULL, 0)
+            } else {
+                (Z_OK, 4)
+            };
             assert_eq!((code, rows.len()), answer, "allocation {given}");
             reached
         });

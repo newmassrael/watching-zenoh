@@ -26,7 +26,7 @@
 
 use core::ffi::c_void;
 
-use wz_node_time::observation::clock::{self, ClockCall, ClockRefusal};
+use wz_node_time::observation::clock::{self, ClockRefusal};
 use wz_session_core::epoch::{EpochSource, SinceEpoch};
 
 use crate::pubsub::z_closure_drop_callback_t;
@@ -43,7 +43,7 @@ use crate::result::{
 /// stamps, possibly several at once and with no lock of the library held, and must be safe to call
 /// that way.
 #[allow(non_camel_case_types)]
-pub type zext_clock_read_fn = clock::ReadContextLastFn;
+pub type zext_clock_read_fn = clock::ReadFn;
 
 /// The event `zext_clock_report` carries.
 #[allow(non_camel_case_types)]
@@ -97,7 +97,7 @@ pub unsafe extern "C" fn zext_clock_source_register(
             }
             return Z_ERR_NULL;
         };
-        match clock::register(ClockCall::ContextLast(read), drop, context) {
+        match clock::register(read, drop, context) {
             Ok(handle) => {
                 if !out_handle.is_null() {
                     *out_handle = handle;
@@ -247,8 +247,7 @@ mod tests {
             Box::leak(Box::new([ClockSlot::new(), ClockSlot::new()]));
         let held: &'static ClockRegistry<'static> = Box::leak(Box::new(ClockRegistry::over(slots)));
         // SAFETY: both callbacks are safe from any thread and take no context.
-        let source =
-            unsafe { ReadCallback::new(ClockCall::ContextLast(read), None, core::ptr::null_mut()) };
+        let source = unsafe { ReadCallback::new(read, None, core::ptr::null_mut()) };
         held.register(source).expect("room for one");
         RegisteredOrSystem::over(held)
     }
