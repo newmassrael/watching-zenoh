@@ -842,7 +842,7 @@ impl Attempt {
 
     /// The need is over with gets of it out still, whose ends say nothing from here on.
     fn over(&mut self) {
-        self.0 = (self.0 + 1) & Self::NEED;
+        self.0 = self.0.wrapping_add(1) & Self::NEED;
     }
 
     /// The need is asked anew for what the gets out left of it, whose ends say nothing from here on,

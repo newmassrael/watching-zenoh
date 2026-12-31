@@ -4207,3 +4207,26 @@ fn the_first_get_of_first_samples_bounds_the_next_until_they_go_on() {
     assert_eq!(*delivered.lock().unwrap(), [5], "CONTROL: held");
     assert_eq!(state.first_by(tag, 20_000), 20_000, "of a new life");
 }
+
+/// The number of a need is counted round, however often the one before it was asked again: the end of the
+/// last number's is followed by the first's, with nothing asked of it yet. Turned red by a number counted
+/// past the byte that holds it.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_need_asked_again_as_often_as_is_counted_is_over_whatever_its_number() {
+    for need in 0..=Attempt::NEED {
+        let mut attempt = Attempt(need);
+        for _ in 0..=Attempt::STEPS {
+            attempt.again();
+            attempt.asked();
+        }
+        assert_eq!(
+            (attempt.need(), attempt.step()),
+            (need, Attempt::STEPS),
+            "CONTROL"
+        );
+        attempt.over();
+        let next = (need + 1) % (Attempt::NEED + 1);
+        assert_eq!((attempt.need(), attempt.step()), (next, 0), "need {need}");
+    }
+}
