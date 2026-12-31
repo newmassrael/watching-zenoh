@@ -3139,6 +3139,7 @@ impl RowSaid {
 
     /// Whether the token is unheard, and no ask made since it was said was on a key that meets its own
     /// ([`Self::asked_for`]): that an answer leaves it out says nothing of it.
+    #[cfg(any(test, all(feature = "codec-declare", feature = "storage-profile")))]
     fn apart(self) -> bool {
         self.0[1] & APART != 0 && self.unheard()
     }
