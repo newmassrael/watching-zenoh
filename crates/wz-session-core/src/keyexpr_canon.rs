@@ -160,6 +160,12 @@ pub fn is_canon(input: &str) -> bool {
     canon_status(input.as_bytes()).is_ok()
 }
 
+/// Whether `input` spells a key expression, in canon form or not: whether the canonizer, with no bound,
+/// writes a canonical form of it. Nothing is written.
+pub fn spells_a_key(input: &str) -> bool {
+    write_canonical(input, KeyexprDialect::Pico, usize::MAX, &mut |_: &str| true).is_ok()
+}
+
 /// Why zenoh-pico's canon walk stops on a text: a rewrite its canonizer makes there, or a refusal.
 /// Each is one of zenoh-pico's `zp_keyexpr_canon_status_t`
 /// (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
@@ -2670,6 +2676,19 @@ mod tests {
     }
 
     // ── Error: structural grammar violations ──
+
+    /// A text the canonizer rewrites spells a key as one in canon form does, wherever the first rewrite
+    /// lies; one it refuses spells none, a refusal behind a rewrite as well. Turned red by a look that
+    /// stops at the first rewrite.
+    #[test]
+    fn a_text_spells_a_key_whether_or_not_it_is_canon() {
+        for key in ["a", "a/b", "**", "a/**/**/b", "**/*", "a/$*/b"] {
+            assert!(spells_a_key(key), "{key}");
+        }
+        for text in ["", "/", "a//b", "/a", "a/", "**/**//b", "a/$*/", "a#b"] {
+            assert!(!spells_a_key(text), "{text}");
+        }
+    }
 
     #[test]
     fn canon_rejects_empty_chunk() {

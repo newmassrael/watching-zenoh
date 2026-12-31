@@ -137,9 +137,17 @@ pub trait Tickers: Send + Sync {
     /// run ended, so a slow tick is not run again at once to catch up. A tick runs outside the
     /// engine's locks and never alongside itself. WHERE it runs is the engine's: a runtime that
     /// has tasks runs it in one; the cooperative engine runs it from the call that steps the
-    /// session, so a tick is as late as the program is slow to step. Refused when the session's
-    /// table of jobs is full or the session is closed, and with [`Refusal::NotBuilt`] by an
-    /// engine with no periodic jobs in this build, which is the provided answer.
+    /// session, so a tick is as late as the program is slow to step.
+    ///
+    /// What a tick publishes by options is behind everything else a link carries: an engine may pass
+    /// over a link that has not written what it holds, answer the publish as one that found no room, and
+    /// run the tick once more, before its period, as such a link has room, what it publishes then going to
+    /// the links passed over alone. So a tick publishes what is newest as it runs, and one that counts
+    /// what it told counts a publish that answered no failure.
+    ///
+    /// Refused when the session's table of jobs is full or the session is closed, and with
+    /// [`Refusal::NotBuilt`] by an engine with no periodic jobs in this build, which is the provided
+    /// answer.
     fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Refusal> {
         let _ = (period_ms, tick);
         Err(Refusal::NotBuilt)

@@ -31,7 +31,7 @@
     <sce:param name="peer" type="record:Peer"/>
     <sce:param name="generation" type="uint64"/>
     <sce:return type="union:TakeResult"/>
-    <sce:budget ticks="8 * reset_peers=2147483647 + 256"/>
+    <sce:budget ticks="12 * reset_peers=2147483647 + 256"/>
   </sce:signature>
   <sce:body>
     <sce:if cond="has(resets, peer) &amp;&amp; resets[peer] &gt;= generation">

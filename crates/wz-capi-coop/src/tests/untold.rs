@@ -306,10 +306,11 @@ mod searches {
     use super::super::sim::every_schedule;
     use super::super::CatchAll;
     use super::*;
-    use std::collections::BTreeSet;
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::Arc;
     use wz_capi_port::{MatchingSink, SessionDrive};
     use wz_host_sync::model::scope;
+    use wz_host_sync::Mutex;
 
     /// The filters of queriers on keys of their own, each with a matching listener on it, declared
     /// while another thread reads the peer's subscribers, its queryable on a key that meets them all
@@ -325,7 +326,8 @@ mod searches {
         let plane = FilterPlane::Queryables {
             complete_required: false,
         };
-        let met: Arc<Mutex<BTreeSet<usize>>> = Arc::default();
+        // The counts of unmatched filters met, a bit for each: a word of no run's, over all of them.
+        let met = Arc::new(AtomicU8::new(0));
         let into = met.clone();
         every_schedule(move |sim| {
             let router = sim.stand_in(CatchAll::None);
@@ -353,9 +355,7 @@ mod searches {
                 engine
                     .declare_filter_matching_listener(
                         filter,
-                        MatchingSink::shared(move |matches| {
-                            told.lock().unwrap().push((at, matches))
-                        }),
+                        MatchingSink::shared(move |matches| told.lock().push((at, matches))),
                     )
                     .expect("a row is free");
                 (filter, engine.write_filter_active(filter))
@@ -373,19 +373,19 @@ mod searches {
             });
             sim.rest(&engine);
             let unmatched = filters.iter().filter(|(_, unmatched)| *unmatched).count();
-            into.lock().unwrap().insert(unmatched);
+            into.fetch_or(1 << unmatched, Ordering::Relaxed);
             for (at, (filter, _)) in filters.into_iter().enumerate() {
                 assert!(!engine.write_filter_active(filter), "filter {at} matches");
                 assert!(!engine.write_filter_holds_back(filter), "filter {at} sends");
             }
-            let mut told = told.lock().unwrap().clone();
+            let mut told = told.lock().clone();
             told.sort_unstable();
             assert_eq!(told, [(0, true), (1, true), (2, true)]);
         });
+        let met = met.load(Ordering::Relaxed);
         assert!(
-            met.lock().unwrap().len() > 1,
-            "CONTROL: {:?} filters unmatched as they were declared",
-            met.lock().unwrap()
+            met.count_ones() > 1,
+            "CONTROL: the counts of filters unmatched as they were declared, by bit: {met:#b}"
         );
     }
 }

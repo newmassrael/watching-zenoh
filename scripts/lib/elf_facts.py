@@ -32,6 +32,7 @@ import hashlib
 import json
 import struct
 import sys
+import zlib
 
 SHT_NOTE = 7
 SHT_DYNAMIC = 6
@@ -53,6 +54,8 @@ FUNCTION_KINDS = frozenset({STT_FUNC, STT_GNU_IFUNC})
 SHT_NOBITS = 8
 SHF_ALLOC = 0x2
 SHF_EXECINSTR = 0x4
+SHF_COMPRESSED = 0x800
+ELFCOMPRESS_ZLIB = 1
 
 DT_NULL, DT_NEEDED, DT_SONAME, DT_RPATH, DT_RUNPATH = 0, 1, 14, 15, 29
 
@@ -162,6 +165,29 @@ def sections(data: bytes) -> list[Section]:
 
 def section_bytes(data: bytes, section: Section) -> bytes:
     return _span(data, section.offset, section.size, f"section {section.name}")
+
+
+def section_data(data: bytes, section: Section) -> bytes:
+    """What a section holds: its bytes, inflated where the linker wrote them compressed
+    (SHF_COMPRESSED). A linker does so to a debug section when its caller asks, which a machine's
+    linker wrapper may, so whoever reads what is in a debug section reads it here."""
+    raw = section_bytes(data, section)
+    if not section.flags & SHF_COMPRESSED:
+        return raw
+    # Elf64_Chdr is type, reserved, size, alignment; Elf32_Chdr type, size, alignment.
+    head = _byte_order(data) + ("IIQQ" if data[4] == 2 else "III")
+    fields = struct.unpack_from(head, _span(raw, 0, struct.calcsize(head), f"the compression header of {section.name}"))
+    kind, size = fields[0], fields[-2]
+    if kind != ELFCOMPRESS_ZLIB:
+        raise ElfError(f"{section.name} is compressed with type {kind}, which this reader does "
+                       f"not inflate (zlib is {ELFCOMPRESS_ZLIB})")
+    try:
+        out = zlib.decompress(raw[struct.calcsize(head):])
+    except zlib.error as why:
+        raise ElfError(f"{section.name} does not inflate: {why}") from None
+    if len(out) != size:
+        raise ElfError(f"{section.name} inflates to {len(out)} bytes, not the {size} it states")
+    return out
 
 
 def code_digests(data: bytes) -> dict[str, tuple[int, str]]:
@@ -564,8 +590,10 @@ def build_elf(
     cls: int = 64,
     order: str = "<",
     machine: int = 183,
+    compressed: frozenset[str] = frozenset(),
 ) -> bytes:
-    """An ELF with no segments and the given sections: (name, type, content, linked section)."""
+    """An ELF with no segments and the given sections: (name, type, content, linked section), those
+    `compressed` names marked as holding their content compressed (`compressed_blob`)."""
     names = b"\x00"
     name_off = {}
     for name, *_ in parts:
@@ -586,7 +614,8 @@ def build_elf(
     shdr = order + ("IIQQQQIIQQ" if cls == 64 else "IIIIIIIIII")
     table = struct.pack(shdr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     for name, kind, off, size, link in placed:
-        table += struct.pack(shdr, name_off[name], kind, 2, 0, off, size, index[link] if link else 0, 0, 4, 0)
+        flags = SHF_COMPRESSED if name in compressed else SHF_ALLOC
+        table += struct.pack(shdr, name_off[name], kind, flags, 0, off, size, index[link] if link else 0, 0, 4, 0)
     table += struct.pack(shdr, name_off[".shstrtab"], SHT_STRTAB, 0, 0, names_off, len(names), 0, 0, 1, 0)
     count = len(parts) + 2
     ident = b"\x7fELF" + bytes([1 if cls == 32 else 2, 1 if order == "<" else 2, 1]) + b"\x00" * 9
@@ -596,6 +625,12 @@ def build_elf(
         head = ident + struct.pack(order + "HHIIIIIHHHHHH", 3, machine, 1, 0, 0, shoff, 0, 52, 0, 0, 40, count, count - 1)
     assert len(head) == header_size, (len(head), header_size)
     return head + body + table
+
+
+def compressed_blob(content: bytes, cls: int = 64, order: str = "<", kind: int = ELFCOMPRESS_ZLIB) -> bytes:
+    """`content` as a linker writes a section it compressed: its header, then the deflated bytes."""
+    head = (order + "IIQQ", kind, 0, len(content), 8) if cls == 64 else (order + "III", kind, len(content), 8)
+    return struct.pack(*head) + zlib.compress(content)
 
 
 def note_blob(owner: str, kind: int, desc: bytes, order: str = "<") -> bytes:
@@ -738,6 +773,28 @@ def _selftest() -> int:
         expect(f"{label}: the android API", got["android_api_note"] == 36)
         expect(f"{label}: the stamp and the facts",
                got["abi_stamp"]["revision"] == 3 and got["facts"] == {"r": ["a", "b"]})
+        lines = b"line tables" * 9
+        name = ".debug_line"
+
+        def read(blob: bytes) -> bytes:
+            packed = build_elf([(name, SHT_PROGBITS, blob, None)], cls, order, compressed=frozenset({name}))
+            return section_data(packed, next(s for s in sections(packed) if s.name == name))
+
+        blob = compressed_blob(lines, cls, order)
+        expect(f"{label}: a compressed section is read as what it holds, and its bytes as they lie",
+               read(blob) == lines and blob != lines)
+        as_is = build_elf([(name, SHT_PROGBITS, blob, None)], cls, order)
+        expect(f"{label}: one not marked compressed is read as it lies",
+               section_data(as_is, next(s for s in sections(as_is) if s.name == name)) == blob)
+        for what, broken in (("compressed otherwise than zlib", compressed_blob(lines, cls, order, kind=2)),
+                             ("cut inside its header", blob[:4]), ("cut inside its bytes", blob[:-4]),
+                             ("of another size than it states", blob[:4] + b"\x07" * (len(blob) - len(zlib.compress(lines)) - 4)
+                              + zlib.compress(lines))):
+            try:
+                read(broken)
+            except ElfError:
+                continue
+            raise AssertionError(f"selftest: {label}: a section {what} was read")
     plain = build_test_elf(notes_=[(STAMP_SECTION, STAMP_OWNER, 1, stamp)], machine=62)
     got = describe(plain)
     expect("a file with no dynamic section is static and has nothing needed",

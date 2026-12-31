@@ -696,7 +696,7 @@ impl QueryWire {
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: true,
+    reserved: ::sce_forge_runtime::codec::ReservedRule::Refuse,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -707,7 +707,7 @@ pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forg
 pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: true,
+    reserved: ::sce_forge_runtime::codec::ReservedRule::Refuse,
     refuse_unread_body: true,
     bodies: &[],
 };
@@ -748,7 +748,7 @@ pub trait QueryHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::query_
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -778,7 +778,7 @@ impl<'f, H: ?Sized + QueryHook<'f>> ::sce_forge_runtime::table::TableHook<'f> fo
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {
@@ -831,9 +831,10 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for QueryView<'a> {
 // frames `Query::decode` refuses, with the same error: the entries
 // are decoded once to check them, and a walk afterwards cannot fail.
 /// The site the entries of the chain `extensions` are shown to a hook at
-/// (docs/adr/0130), which a hook that tells its chains apart names rather
-/// than spells (docs/adr/0199, D6).
-pub const QUERY_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "query", field: "extensions" };
+/// (docs/adr/0130), a number of its set, which a hook that tells its chains
+/// apart names rather than spells (docs/adr/0199, D6; docs/adr/0225, D7,
+/// sixteenth amendment).
+pub const QUERY_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite::new(0x3514b2ec);
 
 #[allow(dead_code)]
 pub struct QueryExtensionsWalk;
@@ -929,7 +930,7 @@ impl<'f, H: ?Sized + super::shared_bodies::SetBodiesHook<'f>> ::sce_forge_runtim
     fn read<'n>(
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         hook: &mut H,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         number: u8,
         body: &'f [u8],
         refuse_unread: bool,
@@ -966,7 +967,7 @@ impl<'f, H: ?Sized + super::shared_bodies::SetBodiesHook<'f>> ::sce_forge_runtim
 /// its entries are shown to a hook at, and the places of its scan, of what
 /// it admits and of the slot and the kind its view keeps and notes the
 /// entry of each rank by, which the view's read hands the walk of its hook.
-const QUERY_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, QueryExtensionsBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&QUERY_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_891402C943AB3983, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_795F7C62931A8383).placing(super::shared_bodies::SetChains::PLACES_14D14DE6D6CAF23C, ::sce_forge_runtime::codec::NO_PLACES));
+const QUERY_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, QueryExtensionsBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(QUERY_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_891402C943AB3983, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_795F7C62931A8383).placing(super::shared_bodies::SetChains::PLACES_14D14DE6D6CAF23C, ::sce_forge_runtime::codec::NO_PLACES));
 
 #[allow(dead_code)]
 #[repr(C)]

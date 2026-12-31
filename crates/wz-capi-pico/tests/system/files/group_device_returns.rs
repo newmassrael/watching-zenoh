@@ -408,48 +408,50 @@ fn a_member_that_sends_nothing_hears_its_group_on_a_device_made_again() {
 /// own (`enter_network`).
 #[cfg(target_os = "linux")]
 mod refusing {
-    use std::io::{BufRead as _, BufReader, Write as _};
-    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::sync::mpsc;
+    use std::thread::JoinHandle;
 
-    /// A shell started before anything is refused, whose `ip` is therefore refused nothing.
+    /// A thread started before anything is refused, whose `ip` is therefore refused nothing: what a
+    /// thread refuses itself is refused to those it starts from then on, and to no other.
     pub(super) struct Hand {
-        shell: Child,
-        says: Option<ChildStdin>,
-        hears: BufReader<ChildStdout>,
+        lines: Option<mpsc::Sender<Vec<String>>>,
+        ran: mpsc::Receiver<()>,
+        thread: Option<JoinHandle<()>>,
     }
 
     impl Hand {
         pub(super) fn of() -> Self {
-            let mut shell = Command::new("sh")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("run sh");
-            let (says, hears) = (shell.stdin.take(), shell.stdout.take());
+            let (lines, asked) = mpsc::channel::<Vec<String>>();
+            let (runs, ran) = mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                for lines in asked {
+                    lines.iter().for_each(|line| super::ip(line));
+                    runs.send(()).expect("the hand is held");
+                }
+            });
             Self {
-                shell,
-                says,
-                hears: BufReader::new(hears.expect("its output is piped")),
+                lines: Some(lines),
+                ran,
+                thread: Some(thread),
             }
         }
 
         /// Run `ip` with each of `lines` as its words.
         pub(super) fn ip(&mut self, lines: &[String]) {
-            let says = self.says.as_mut().expect("its input is piped");
-            for line in lines {
-                writeln!(says, "ip {line} </dev/null >&2; echo $?").expect("the shell reads");
-                let mut answer = String::new();
-                self.hears.read_line(&mut answer).expect("it answers");
-                assert_eq!(answer.trim(), "0", "ip {line}");
-            }
+            let asks = self.lines.as_ref().expect("the hand is held");
+            // One that failed says why itself, and ends both channels.
+            asks.send(lines.to_vec()).expect("every `ip` before ran");
+            self.ran.recv().expect("every `ip` ran");
         }
     }
 
     impl Drop for Hand {
         fn drop(&mut self) {
-            // The shell ends with its input.
-            self.says = None;
-            let _ = self.shell.wait();
+            // The thread ends with what it is asked by.
+            self.lines = None;
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
         }
     }
 

@@ -244,11 +244,12 @@ pub(super) enum HostAs {
 fn heard_before<Abi: EngineCallbacks>(
     app: &registry::App<Abi>,
     faces: &impl registry::FaceSets,
+    keys: &LentKeys,
     known: registry::KnownTokens<'_>,
 ) -> HeardTokens {
     let mut heard = HeardTokens::default();
     let mut cursor = registry::HistoryCursor::START;
-    while let Some((key, _)) = registry::next_known_token(app, faces, known, &mut cursor) {
+    while let Some(key) = registry::next_known_token(app, faces, keys, known, &mut cursor) {
         heard.hear(key, cursor.token_id());
     }
     heard
@@ -1826,6 +1827,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         role: &RouterRole<L, C, Abi>,
         app: &registry::App<Abi>,
         faces: &impl registry::FaceSets,
+        keys: &LentKeys,
         #[cfg(feature = "liveliness-to-self")] tells_own: bool,
     ) {
         let mut tokens = role.local.tokens();
@@ -1851,6 +1853,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 heard_before(
                     app,
                     faces,
+                    keys,
                     registry::KnownTokens::of_faces(row.key().asked(), row.links()),
                 ),
             );
@@ -2498,6 +2501,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
     ) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
         self.router().map(|router| router.messages_view().reading())
+    }
+
+    /// How many messages the router dropped on a key outside the session's closed key set; `None`
+    /// while no router is made.
+    #[cfg(all(test, feature = "key-set-closed", feature = "interest-answer"))]
+    pub(crate) fn router_dropped_outside_key_set(&self) -> Option<usize> {
+        self.router().map(|router| router.dropped_outside_key_set())
     }
 
     /// The router's tick, which writes its tables; `false` while no router is made.

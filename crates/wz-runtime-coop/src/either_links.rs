@@ -614,6 +614,19 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    // Over both stacks a wait that names a link of the program's lends the session's wake for its park
+    // (`Self::park`), which a send's sleep would take from the reader.
+    fn parks_for_room(&self, on: WaitOn) -> bool {
+        match (&self.0, on) {
+            (Sides::System(system), _) => system.parks_for_room(on),
+            (Sides::Program(program), _) => program.parks_for_room(on),
+            #[cfg(feature = "link-settings")]
+            (Sides::Both(..), WaitOn::AppLink(_)) => false,
+            #[cfg(feature = "link-settings")]
+            (Sides::Both(system, _), _) => system.parks_for_room(on),
+        }
+    }
+
     // Each stack's own answer; over both, the program's of its links, as the system's cannot tell.
     fn any_ready(&self, on: &[LinkWait]) -> bool {
         match &self.0 {
@@ -1889,6 +1902,39 @@ mod tests {
             assert!(joined.any_ready(&socket), "a socket beside its links");
             let mixed = [link[0], socket[0]];
             assert!(joined.any_ready(&mixed), "one that cannot be told");
+        }
+    }
+
+    /// Whether a send's sleep lasts until a link's room comes is the answer of the stack the link is of,
+    /// and over both stacks no for one of the program's, whose wait would take the session's wake from
+    /// its reader. Turned red by joined waits that leave the question to the provided form.
+    #[test]
+    fn a_sends_sleep_lasts_until_the_room_of_its_own_stacks_link() {
+        struct Looks;
+        impl LinkWaits for Looks {
+            type Wake = StackWake;
+
+            fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                false
+            }
+            fn parks_for_room(&self, _on: WaitOn) -> bool {
+                false
+            }
+        }
+        type Parks = Room<true>;
+        let (link, socket) = (WaitOn::AppLink(5), WaitOn::Socket(5));
+        let program: JoinedWaits<Looks, Parks> = JoinedWaits::program(Room);
+        assert!(program.parks_for_room(link), "CONTROL: the provided form");
+        let looks: JoinedWaits<Parks, Looks> = JoinedWaits::program(Looks);
+        assert!(!looks.parks_for_room(link), "the program's");
+        let system: JoinedWaits<Looks, Parks> = JoinedWaits::system(Looks);
+        assert!(!system.parks_for_room(socket), "the system's");
+        #[cfg(feature = "link-settings")]
+        {
+            let joined: JoinedWaits<Parks, Parks> = JoinedWaits::joined(Room, Room);
+            assert!(joined.parks_for_room(socket), "a socket beside its links");
+            assert!(!joined.parks_for_room(link), "the session's wake");
         }
     }
 

@@ -29639,6 +29639,9 @@ layer_qz_zephyr_boot() {
 
     _runci_leg app.build -- _qz_west_build Qz deploy/zephyr-app mps2/an385 "$qz/app" qz-west-build.log
     _runci_leg app.boot --after app.build -- _qz_boot_sentinel deploy/zephyr-app "$qz/app" ZEPHYR-WZ 40 350
+    # The pin with the patch queue: a send that may not wait comes back at once from a stack with no
+    # packet left (deploy/zephyr-patches, 0004).
+    _runci_leg send-wait -- bash scripts/zephyr-send-wait-witness.sh "$qz/send-wait"
 
     # The secure-listener witness (decision D12 of docs/session-lifecycle-intent.md): the same
     # toolchain and the same board, a second image. A node on Zephyr's own sockets listens, drops

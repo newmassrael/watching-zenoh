@@ -818,6 +818,12 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * that dials or listens joins its rows beside those links, and does not
  * forward between its groups.
  *
+ * A session begins in each group with one Close ahead of its first Join, which
+ * ends what the members hold of a session before it at the same address, so a
+ * node that starts again there is heard at once. A zenoh node that Close does not
+ * reach drops what the session sends until its frames outnumber those of the
+ * session before.
+ *
  * With the policy group-link-once on (config.h), a value a node says both on a
  * link and to a group is handed on once. A value that came while a callback of
  * the node's other way still ran may be heard once more, and the value heard
@@ -830,7 +836,8 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * full. A member shows the list in its JOIN, or by naming a key by a number of the
  * list it did not declare, where the session heard all it said reliably before
  * that: from its first message on, or since it ended an answer to the session's
- * ask for the keys it numbers. A member met later, or one something of was lost, is
+ * ask for the keys it numbers. A member whose first JOIN heard says that it sent
+ * something before, whenever it came, or one something of was lost, is
  * named keys in full until then, as it may have declared the number unheard: no
  * value is lost by that, and each takes the bytes of its key. A group just joined
  * is named keys in full for two JOIN intervals and 5.5 seconds at the least. A
@@ -1255,16 +1262,21 @@ typedef struct zext_session_counts_t {
                                   that comes after the get's timeout or its end,
                                   or one with no room to wait for the get's
                                   callback;
+                                - a reply on a key its get does not ask for, or
+                                  on a text that is no key expression, to a get
+                                  that takes the replies on its own key alone;
                                 - a kind the library does not read, with what
                                   followed it in its frame, one for all of it;
+                                - a put or a delete on a text that is no key
+                                  expression, as "a//b": no subscriber meets it;
                                 - one that does not decode, of a group's member
                                   or sent in fragments, with what followed it,
                                   one for all of it (in a link's frame it ends
                                   the link, and is not counted).
                                 NOT counted: what the program's own settings
-                                leave out (a reply a get's consolidation or keys
-                                leave out, what an access rule or a filter
-                                refuses); a value no subscriber is declared for;
+                                leave out (a reply a get's consolidation leaves
+                                out, what an access rule or a filter refuses); a
+                                value no subscriber is declared for;
                                 a message that came twice; an Interest past the
                                 rows, which is answered; the end of replies no
                                 get waits for; a message in fragments its link

@@ -544,10 +544,8 @@ fn a_late_member_is_told_in_the_turns_the_session_states() {
 /// that one came for.
 #[cfg(all(wz_read_leaves, feature = "std"))]
 mod behind_a_put {
-    use std::sync::atomic::Ordering;
     use std::sync::Mutex;
 
-    use wz_host_test_support::stall::until;
     use wz_session_core::frame_encode::encode_frame_with_push;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::push_build::build_push_literal;
@@ -741,27 +739,20 @@ mod behind_a_put {
         });
     }
 
-    /// A close made while the place is held leaves its Close behind what the read left. Turned red by a
-    /// step that stops the session with it unsaid (`Session::step_group`).
+    /// A close behind a read that found the place held leaves its Close behind what that read left.
+    /// CONTROL: the read said nothing of it, and nothing did before the close. Turned red by a step that
+    /// stops the session with it unsaid (`Session::step_group`). That a close waits for a place another
+    /// thread holds is `group::a_close_leaves_the_group_through_its_rows_send_place`.
     #[test]
     fn what_a_read_left_goes_ahead_of_the_close() {
         let scene = Scene::standing(1);
         let since = scene.now();
         scene.joins(LATE);
         scene.asks(LATE, 0, entities(), None);
-        let session = &*scene.session;
-        std::thread::scope(|scope| {
-            let closer = session.holding_the_group_place(|| {
-                scene.turns.turn();
-                let closer = scope.spawn(move || SessionDrive::close(session));
-                until("the close to wait for the group's place", || {
-                    session.takes.group_leave_waits.load(Ordering::Relaxed) > 0
-                });
-                closer
-            });
-            let closer = closer.expect("the group has its place");
-            assert!(closer.join().is_ok(), "the close returns");
-        });
+        scene.turned(true);
+        let before = said(&scene.network, since);
+        assert!(before.is_empty(), "CONTROL: left unsaid: {before:?}");
+        SessionDrive::close(&*scene.session);
         let said = said(&scene.network, since);
         assert_eq!(said.first(), Some(&Said::Join), "{said:?}");
         let end = said.iter().position(|said| *said == Said::End);

@@ -1140,11 +1140,9 @@ fn a_put_handed_to_the_sessions_next_holder_passes_over_the_link_a_node_stands_f
                 sim.rest(engine);
                 let publisher = two.publisher.left(1);
                 let mut told = None;
-                std::thread::scope(|scope| {
-                    engine.holding_as_a_send_on(held, || {
-                        let put = scope.spawn(|| publisher.put(engine, b"handed"));
-                        told = Some(put.join().expect("the put returns"));
-                    });
+                // The put only tries the session it finds held, so the holder's own thread makes it.
+                engine.holding_as_a_send_on(held, || {
+                    told = Some(publisher.put(engine, b"handed"));
                 });
                 let is_kept = held == 0;
                 assert_eq!(

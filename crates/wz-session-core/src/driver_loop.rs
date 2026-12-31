@@ -1098,10 +1098,28 @@ impl OwedToProjection {
 /// build: stated here, as a build that reads no kind of record has no view to imply it.
 #[derive(Clone, Copy, Debug)]
 pub struct InPlaceRecord<'a, 'f: 'a> {
-    reliable: bool,
-    sn: u64,
-    priority: crate::qos::Priority,
+    head: RecordHead<'f>,
     record: RecordView<'a, 'f>,
+    // The literal the key a group member named through an alias of its own resolves to.
+    #[cfg(feature = "multicast-declarations")]
+    literal: Option<&'a str>,
+    _frame: core::marker::PhantomData<(&'a (), &'f [u8])>,
+}
+
+/// What a record is handed with beside its view: what its frame says of it, who sent it, and how its
+/// host is to take it. A walk holds one for all the records of its frame ([`RecordPlace`]) and each
+/// [`InPlaceRecord`] is made with it.
+// One value, so that its small fields share one word in the walk and in the record alike. Aligned as
+// a word is on a 32-bit target, where the alignment of the SN alone would pad the head by a word more
+// in every record of it.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(target_pointer_width = "32", repr(packed(4)))]
+pub(crate) struct RecordHead<'f> {
+    sn: u64,
+    // The frame the record lies in where the link lent one as shareable storage
+    // (`crate::link::UnitFrame`): what a dispatch takes a value's or an attachment's range of.
+    #[cfg(feature = "rx-shared-bytes")]
+    frame: Option<&'f crate::link::RxBytes>,
     // The member of a group that sent the record, by whose own ids the keys it names are read
     // (0: the one peer of a link). Only a group that lends its records and keeps its members apart
     // has a member.
@@ -1111,21 +1129,53 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
         feature = "codec-declare",
     ))]
     sender: u64,
+    reliable: bool,
+    priority: crate::qos::Priority,
     // The QoS the host's ingress gave the record (`Admission::DeliverWith`), which the dispatch
-    // delivers it with in place of the one its chain carries. Only a heap engine runs an ingress.
+    // delivers it with in place of the one its chain carries; none until it is asked. Only a heap
+    // engine runs an ingress.
     #[cfg(feature = "alloc")]
     effective_qos: Option<crate::sample::QosLevel>,
-    // The literal the key a group member named through an alias of its own resolves to.
-    #[cfg(feature = "multicast-declarations")]
-    literal: Option<&'a str>,
-    // The frame the record lies in where the link lent one as shareable storage
-    // (`crate::link::UnitFrame`): what a dispatch takes a value's or an attachment's range of.
-    #[cfg(feature = "rx-shared-bytes")]
-    frame: Option<&'f crate::link::RxBytes>,
     // Whether the walk hands the record again where its host leaves it.
     #[cfg(wz_requests_stay)]
     comes_again: bool,
-    _frame: core::marker::PhantomData<(&'a (), &'f [u8])>,
+    // The frame's lifetime, held where the build lends no shareable storage.
+    _frame: core::marker::PhantomData<&'f ()>,
+}
+
+const _: () = assert!(align_of::<RecordHead<'_>>() == align_of::<usize>());
+
+// Whoever makes a record: a walk, and the tests that stand in for one.
+#[cfg(any(
+    test,
+    all(
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames)
+    )
+))]
+impl RecordHead<'_> {
+    /// Of a frame of `reliable`, `sn` and `priority`, lent bare by a link's peer.
+    #[cfg_attr(test, allow(dead_code))]
+    fn of_frame(reliable: bool, sn: u64, priority: crate::qos::Priority) -> Self {
+        Self {
+            sn,
+            #[cfg(feature = "rx-shared-bytes")]
+            frame: None,
+            #[cfg(all(
+                feature = "session-multicast",
+                feature = "alloc",
+                feature = "codec-declare",
+            ))]
+            sender: 0,
+            reliable,
+            priority,
+            #[cfg(feature = "alloc")]
+            effective_qos: None,
+            #[cfg(wz_requests_stay)]
+            comes_again: false,
+            _frame: core::marker::PhantomData,
+        }
+    }
 }
 
 /// The kind of a record of a frame (`InPlaceRecord::kind`): the kind as data, the same in every
@@ -1263,12 +1313,10 @@ pub(crate) struct NamedReply<'a, 'f> {
 }
 
 impl<'a, 'f> InPlaceRecord<'a, 'f> {
-    /// The record `record`, the view the walk read, of a frame at `sn` on the `reliable` channel
-    /// and `priority` band: the one constructor, whatever the kind. Built by the unicast receive
-    /// path (`lent_in_place`), the group's lent retractions, and the tests that stand in for them.
+    /// The record `record`, the view the walk read, handed with `head`: the one constructor, whatever
+    /// the kind.
     // The record's own condition, and then its callers', each written as the caller's own gate:
-    // the walk's `WalkedRecord::Lent` arm and the group's member scope and retractions; and any
-    // test build.
+    // the walk's `WalkedRecord::Lent` arm and `Self::of_frame`'s; and any test build.
     #[cfg(all(
         any(
             feature = "codec-push",
@@ -1308,6 +1356,48 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             test
         )
     ))]
+    // As `Self::of_frame`, below.
+    #[cfg_attr(test, allow(dead_code))]
+    #[inline(always)]
+    fn with_head(record: RecordView<'a, 'f>, head: RecordHead<'f>) -> Self {
+        Self {
+            head,
+            record,
+            #[cfg(feature = "multicast-declarations")]
+            literal: None,
+            _frame: core::marker::PhantomData,
+        }
+    }
+
+    /// The record `record` of a frame at `sn` on the `reliable` channel and `priority` band, of no
+    /// walk: the group's lent retractions, and the tests that stand in for a receive.
+    #[cfg(all(
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            all(
+                feature = "codec-frame",
+                any(
+                    feature = "rx-control",
+                    all(feature = "codec-response-final", feature = "rx-response")
+                )
+            )
+        ),
+        any(
+            // A group member's retraction (`multicast_member_scope`), under that module's gate.
+            all(
+                feature = "session-multicast",
+                feature = "alloc",
+                feature = "codec-declare",
+                feature = "codec-frame",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile"
+            ),
+            test
+        )
+    ))]
     // The tests that stand in for the receive each make a record under a gate of their own, which
     // no one union here holds to: a test build that makes none has it unused.
     #[cfg_attr(test, allow(dead_code))]
@@ -1317,27 +1407,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         sn: u64,
         priority: crate::qos::Priority,
     ) -> Self {
-        Self {
-            reliable,
-            sn,
-            priority,
-            record,
-            #[cfg(all(
-                feature = "session-multicast",
-                feature = "alloc",
-                feature = "codec-declare",
-            ))]
-            sender: 0,
-            #[cfg(feature = "alloc")]
-            effective_qos: None,
-            #[cfg(feature = "multicast-declarations")]
-            literal: None,
-            #[cfg(feature = "rx-shared-bytes")]
-            frame: None,
-            #[cfg(wz_requests_stay)]
-            comes_again: false,
-            _frame: core::marker::PhantomData,
-        }
+        Self::with_head(record, RecordHead::of_frame(reliable, sn, priority))
     }
 
     /// Whether this Query is handed again by a later walk where its host leaves it
@@ -1345,7 +1415,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// Request, which its subscribers were handed already.
     #[cfg(wz_requests_stay)]
     pub(crate) fn comes_again(&self) -> bool {
-        self.comes_again && !self.carries_publication()
+        self.head.comes_again && !self.carries_publication()
     }
 
     /// The frame the record lies in, where the link lent it as shareable storage: a value or an
@@ -1355,14 +1425,14 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(feature = "rx-shared-bytes")]
     #[inline(always)]
     pub fn frame(&self) -> Option<&'f crate::link::RxBytes> {
-        self.frame
+        self.head.frame
     }
 
     /// This record, lying in `frame` ([`Self::frame`]).
     #[cfg(feature = "rx-shared-bytes")]
     #[inline(always)]
     pub fn lying_in(mut self, frame: Option<&'f crate::link::RxBytes>) -> Self {
-        self.frame = frame;
+        self.head.frame = frame;
         self
     }
 
@@ -1379,7 +1449,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         'f: 's,
     {
         #[cfg(feature = "rx-shared-bytes")]
-        if let Some(frame) = self.frame {
+        if let Some(frame) = self.head.frame {
             return sample.in_frame(frame);
         }
         sample
@@ -1387,7 +1457,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 
     /// Whether the carrying frame rode the reliable channel.
     pub fn reliable(&self) -> bool {
-        self.reliable
+        self.head.reliable
     }
 
     /// The QoS the host's ingress gave this record, `None` when it is delivered with the QoS its
@@ -1396,7 +1466,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     pub fn effective_qos(&self) -> Option<crate::sample::QosLevel> {
         #[cfg(feature = "alloc")]
         {
-            self.effective_qos
+            self.head.effective_qos
         }
         #[cfg(not(feature = "alloc"))]
         {
@@ -1407,7 +1477,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// Deliver this record with `qos` ([`Admission::DeliverWith`]).
     #[cfg(feature = "alloc")]
     pub fn set_effective_qos(&mut self, qos: crate::sample::QosLevel) {
-        self.effective_qos = Some(qos);
+        self.head.effective_qos = Some(qos);
     }
 
     /// The literal the key of this record resolves to where the group member that sent it named
@@ -1434,12 +1504,12 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 
     /// The carrying frame's sequence number.
     pub fn sn(&self) -> u64 {
-        self.sn
+        self.head.sn
     }
 
     /// The carrying frame's priority band.
     pub fn priority(&self) -> crate::qos::Priority {
-        self.priority
+        self.head.priority
     }
 
     /// The sender of the record among those whose declarations one table of the session holds:
@@ -1452,7 +1522,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             feature = "codec-declare",
         ))]
         {
-            self.sender
+            self.head.sender
         }
         #[cfg(not(all(
             feature = "session-multicast",
@@ -1475,7 +1545,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         feature = "storage-profile"
     ))]
     pub(crate) fn sent_by(mut self, sender: u64) -> Self {
-        self.sender = sender;
+        self.head.sender = sender;
         self
     }
 
@@ -1733,12 +1803,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[inline(never)]
     pub fn under_key(&self, key: &'f str, hand: &mut dyn FnMut(&InPlaceRecord<'_, 'f>)) -> bool {
         let mut named = |record: RecordView<'_, 'f>| {
-            hand(&InPlaceRecord {
-                record,
-                #[cfg(feature = "multicast-declarations")]
-                literal: None,
-                ..*self
-            });
+            self.hand_as(record, hand);
             true
         };
         #[cfg(all(
@@ -1768,6 +1833,19 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 false
             }
         }
+    }
+
+    /// Lend `record` to `hand` in this one's place, with no literal beside it.
+    // Out of line: each kind [`Self::under_key`] writes anew would make a record of its own.
+    #[cold]
+    #[inline(never)]
+    fn hand_as(&self, record: RecordView<'_, 'f>, hand: &mut dyn FnMut(&InPlaceRecord<'_, 'f>)) {
+        hand(&InPlaceRecord {
+            record,
+            #[cfg(feature = "multicast-declarations")]
+            literal: None,
+            ..*self
+        });
     }
 
     /// The Response, read as its view where its frame lies: a few words and the bytes
@@ -2535,30 +2613,16 @@ pub(crate) enum ReadTo<'f> {
 }
 
 /// Where a lent record lies and whose it is: what a walk hands each record with besides the
-/// record and the sink ([`report_lent_record`]). The carrying frame's reliability, SN and priority,
-/// and by build the frame its bytes lie in, the column of the group member that sent it and that
-/// member's alias table; a link's record has neither column.
+/// record and the sink ([`report_lent_record`]). The head each record of the frame is made with, by
+/// build the alias table of the group member that sent it, which a link's record has none of, and what
+/// it is read for.
 #[cfg(all(
     feature = "codec-frame",
     any(feature = "session-unicast", wz_group_frames)
 ))]
 #[derive(Clone, Copy)]
 pub(crate) struct RecordPlace<'c, 'f> {
-    pub(crate) reliable: bool,
-    pub(crate) sn: u64,
-    pub(crate) priority: crate::qos::Priority,
-    #[cfg(feature = "rx-shared-bytes")]
-    pub(crate) frame: Option<&'f crate::link::RxBytes>,
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) member: Option<u64>,
+    pub(crate) head: RecordHead<'f>,
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
@@ -2570,9 +2634,6 @@ pub(crate) struct RecordPlace<'c, 'f> {
         Option<&'c core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>>,
     /// What it is read for.
     pub(crate) to: ReadTo<'f>,
-    /// Whether a Request is handed again where its host leaves it.
-    #[cfg(wz_requests_stay)]
-    pub(crate) comes_again: bool,
     // The lifetimes of the columns and the frame, held where the build borrows none of them.
     pub(crate) _lent: core::marker::PhantomData<(&'c mut (), &'f ())>,
 }
@@ -2587,7 +2648,7 @@ impl<'f> RecordPlace<'_, 'f> {
     fn unit_frame(&self) -> crate::link::UnitFrame<'f> {
         #[cfg(feature = "rx-shared-bytes")]
         {
-            self.frame
+            self.head.frame
         }
         #[cfg(not(feature = "rx-shared-bytes"))]
         {
@@ -2600,21 +2661,7 @@ impl<'f> RecordPlace<'_, 'f> {
     #[cfg(any(test, feature = "session-unicast", wz_group_frames))]
     pub(crate) fn of_frame(reliable: bool, sn: u64, priority: crate::qos::Priority) -> Self {
         Self {
-            reliable,
-            sn,
-            priority,
-            #[cfg(feature = "rx-shared-bytes")]
-            frame: None,
-            #[cfg(all(
-                feature = "codec-frame",
-                feature = "session-multicast",
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            member: None,
+            head: RecordHead::of_frame(reliable, sn, priority),
             #[cfg(all(
                 feature = "multicast-declarations",
                 feature = "codec-frame",
@@ -2624,8 +2671,6 @@ impl<'f> RecordPlace<'_, 'f> {
             ))]
             aliases: None,
             to: ReadTo::Sent(core::marker::PhantomData),
-            #[cfg(wz_requests_stay)]
-            comes_again: false,
             _lent: core::marker::PhantomData,
         }
     }
@@ -3113,21 +3158,7 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
     #[cfg(not(wz_asked_requests))]
     let _ = leaves;
     let RecordPlace {
-        reliable,
-        sn,
-        priority,
-        #[cfg(feature = "rx-shared-bytes")]
-        frame,
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "session-multicast",
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        ))]
-        member,
+        head,
         #[cfg(all(
             feature = "multicast-declarations",
             feature = "codec-frame",
@@ -3144,8 +3175,6 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
             feature = "storage-profile"
         ))]
         to,
-        #[cfg(wz_requests_stay)]
-        comes_again,
         ..
     } = place;
     // A kept Request was judged as it was first read, so it is not asked of again. Asked of a
@@ -3161,8 +3190,8 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
         feature = "storage-profile"
     ))]
     if sink.keeps_requests() && matches!(to, ReadTo::Kept(_)) {
-        if let Some(record) = lent_in_place(one, reliable, sn, priority)
-            .filter(|record| record.request_read().is_some())
+        if let Some(record) =
+            lent_in_place(one, head).filter(|record| record.request_read().is_some())
         {
             #[cfg(wz_asked_requests)]
             if sink.takes_asks() {
@@ -3173,33 +3202,7 @@ fn hand_lent_record<'f, S: EventSink + ?Sized>(
             return;
         }
     }
-    if let Some(record) = lent_in_place(one, reliable, sn, priority) {
-        // The frame is set in place, as the QoS is below, for the reason given there: a build
-        // that reads no kind of record (a Push codec without `rx-push`) has none to make.
-        #[cfg(feature = "rx-shared-bytes")]
-        let record = {
-            let mut record = record;
-            record.frame = frame;
-            record
-        };
-        #[cfg(wz_requests_stay)]
-        let record = InPlaceRecord {
-            comes_again,
-            ..record
-        };
-        #[cfg(all(
-            feature = "codec-frame",
-            feature = "session-multicast",
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        ))]
-        let record = match member {
-            Some(member) => record.sent_by(member),
-            None => record,
-        };
+    if let Some(record) = lent_in_place(one, head) {
         // A key the sending member named through an alias of its own travels as its literal, which
         // the router's forwarding and the host's ingress read: they hold no member's aliases.
         #[cfg(all(
@@ -3342,12 +3345,12 @@ fn tell_empty_frame<S: EventSink + ?Sized>(
     #[cfg(feature = "alloc")] has_ext: bool,
     sink: &mut S,
 ) {
-    let RecordPlace {
+    let RecordHead {
         reliable,
         sn,
         priority,
         ..
-    } = *place;
+    } = place.head;
     #[cfg(feature = "alloc")]
     sink.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
         reliable,
@@ -3582,9 +3585,8 @@ pub enum Admission {
     Drop,
 }
 
-/// The record a walk LENT ([`crate::network_message::try_for_each_record`]) carries, with the
-/// carrying frame's own reliability, SN and priority: the one place a lent record becomes its
-/// [`InPlaceRecord`].
+/// The record a walk LENT ([`crate::network_message::try_for_each_record`]) carries, handed with
+/// `head`, its frame's: the one place a lent record becomes its [`InPlaceRecord`].
 ///
 /// A record the walk read and judged and no consumer reads further
 /// ([`WalkedRecord::Skipped`](crate::network_message::WalkedRecord::Skipped)) is none. An OWNED
@@ -3599,9 +3601,7 @@ pub enum Admission {
 #[inline(always)]
 pub(crate) fn lent_in_place<'r, 'f>(
     one: crate::network_message::WalkedRecord<'r, 'f>,
-    reliable: bool,
-    sn: u64,
-    priority: crate::qos::Priority,
+    head: RecordHead<'f>,
 ) -> Option<InPlaceRecord<'r, 'f>> {
     use crate::network_message::WalkedRecord;
     match one {
@@ -3613,7 +3613,7 @@ pub(crate) fn lent_in_place<'r, 'f>(
             feature = "rx-control",
             all(feature = "codec-response-final", feature = "rx-response")
         ))]
-        WalkedRecord::Lent(view) => Some(InPlaceRecord::of_frame(view, reliable, sn, priority)),
+        WalkedRecord::Lent(view) => Some(InPlaceRecord::with_head(view, head)),
         // Read and judged, and nothing reads it further: no event, and the walk
         // counts it as a record dispatched.
         WalkedRecord::Skipped => None,
@@ -3637,7 +3637,7 @@ fn takes_late<'f, F: EventSink + ?Sized>(
     if !matches!(place.to, ReadTo::LateKeys) {
         return false;
     }
-    let record = lent_in_place(one, place.reliable, place.sn, place.priority);
+    let record = lent_in_place(one, place.head);
     let declare = record.as_ref().and_then(InPlaceRecord::lent_declare);
     matches!(declare.and_then(LentDeclare::numbered_key), Some((id, true)) if sink.takes_late_key(id))
 }
@@ -3669,8 +3669,7 @@ fn pass_over<'f>(
 ) -> bool {
     match place.to {
         #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
-        ReadTo::Look(look) => lent_in_place(one, place.reliable, place.sn, place.priority)
-            .is_some_and(|record| !look(&record)),
+        ReadTo::Look(look) => lent_in_place(one, place.head).is_some_and(|record| !look(&record)),
         _ => {
             let _ = one;
             false
@@ -3801,7 +3800,10 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         let place = *self.place;
         #[cfg(wz_requests_stay)]
         let place = RecordPlace {
-            comes_again: self.may_stop,
+            head: RecordHead {
+                comes_again: self.may_stop,
+                ..self.place.head
+            },
             ..*self.place
         };
         hand_lent_record(one, place, &mut *self.on_event, true);
@@ -3826,7 +3828,7 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     ))]
     #[inline(always)]
     fn sender(&self) -> Option<u64> {
-        Some(self.place.member.unwrap_or(0))
+        Some(self.place.head.sender)
     }
 
     // A walk that lends nothing steps over a frame its session dropped whole, and tells nothing.
@@ -3893,9 +3895,9 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         let place = self.place;
         let record = LineRecord {
             wire,
-            sn: place.sn,
-            reliable: place.reliable,
-            priority: place.priority,
+            sn: place.head.sn,
+            reliable: place.head.reliable,
+            priority: place.head.priority,
         };
         self.on_event.keep_in_line(record, self.may_stop)
     }
@@ -3928,7 +3930,7 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         let left = {
             let stays = self.may_stop && read;
             #[cfg(feature = "rx-shared-bytes")]
-            let stays = stays && self.place.frame.is_none();
+            let stays = stays && self.place.head.frame.is_none();
             let (asked, left) = self.on_event.ask_place().map_or((false, false), |place| {
                 (place.holds(), place.holds() && stays && place.waits)
             });
@@ -3963,8 +3965,8 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
             &mut *self.on_event,
             rest,
             place.unit_frame(),
-            place.reliable,
-            place.priority,
+            place.head.reliable,
+            place.head.priority,
         );
         self.dispatched |= known != 0;
         known
@@ -3976,7 +3978,12 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
 
     fn read_alone(&mut self, wire: &[u8]) {
         let place = self.place;
-        K::read_alone(&mut *self.on_event, wire, place.reliable, place.priority);
+        K::read_alone(
+            &mut *self.on_event,
+            wire,
+            place.head.reliable,
+            place.head.priority,
+        );
     }
 }
 
@@ -4617,7 +4624,7 @@ impl<'a> LentWalk<'a> {
             feature = "codec-close",
             feature = "storage-profile"
         ))]
-        if self.place.member.is_some() {
+        if self.place.head.sender != 0 {
             return false;
         }
         self.lends
@@ -4642,8 +4649,8 @@ impl<'a> LentWalk<'a> {
             host.take_repeats(
                 self.payload,
                 place.unit_frame(),
-                place.reliable,
-                place.priority,
+                place.head.reliable,
+                place.head.priority,
             )
         })
     }
@@ -4759,7 +4766,7 @@ impl<'a> LentWalk<'a> {
     /// The same walk, its payload lying in `frame`, which each record is handed with.
     #[cfg(feature = "rx-shared-bytes")]
     pub fn with_frame(mut self, frame: Option<&'a crate::link::RxBytes>) -> Self {
-        self.place.frame = frame;
+        self.place.head.frame = frame;
         self
     }
 
@@ -4774,7 +4781,7 @@ impl<'a> LentWalk<'a> {
         feature = "storage-profile"
     ))]
     pub(crate) fn with_member(mut self, member: Option<u64>) -> Self {
-        self.place.member = member;
+        self.place.head.sender = member.unwrap_or(0);
         self
     }
 }
@@ -5477,9 +5484,7 @@ mod record_view_tests {
         let push = PushRead::default();
         let record = lent_in_place(
             WalkedRecord::Lent(RecordView::Push(&push)),
-            true,
-            9,
-            crate::qos::Priority::DEFAULT,
+            RecordHead::of_frame(true, 9, crate::qos::Priority::DEFAULT),
         )
         .expect("a lent Push is a record of its frame");
         assert!(core::ptr::eq(record.push().expect("the Push"), &push.view));
@@ -5718,9 +5723,7 @@ mod record_view_tests {
     fn a_skipped_record_is_lent_to_no_sink() {
         let none = lent_in_place(
             WalkedRecord::Skipped,
-            false,
-            1,
-            crate::qos::Priority::DEFAULT,
+            RecordHead::of_frame(false, 1, crate::qos::Priority::DEFAULT),
         );
         assert!(none.is_none());
     }

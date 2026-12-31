@@ -26,8 +26,10 @@ fn zid(bytes: &[u8]) -> u128 {
 
 /// Whether anything is told of a message dropped, the log or the session's own count: what a caller
 /// asks before it looks for one.
-pub(super) const HEARD: bool =
-    DroppedLog::WRITES || cfg!(any(feature = "session-counts", feature = "transport-stats"));
+pub(super) const HEARD: bool = DroppedLog::WRITES || COUNTED;
+
+/// Whether the build counts the messages received and let go of ([`count`]).
+pub(super) const COUNTED: bool = cfg!(any(feature = "session-counts", feature = "transport-stats"));
 
 /// Count one message received and let go of (`EngineHalf::received_dropped`), saturating: the one
 /// place each such message is counted, once, whatever let go of it. Nothing in a build that keeps
