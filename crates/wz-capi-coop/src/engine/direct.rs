@@ -123,7 +123,6 @@ use wz_runtime_coop::faces::SitePlacing;
     feature = "group",
     feature = "app-transport",
     wz_owes_answers,
-    not(wz_one_lock),
     not(any(feature = "listen", wz_send_lock))
 ))]
 use wz_runtime_coop::faces::SiteSend;
@@ -17394,7 +17393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How long after a look at the KeepAlives the next one is due, the look made while this thread holds
     /// the session's send lock (`held`) or not.
-    #[cfg(all(test, feature = "std", wz_keeps_between, wz_send_lock))]
+    #[cfg(all(test, feature = "std", wz_keeps_between, wz_send_lock, wz_send_waits))]
     pub(crate) fn keeps_beside_the_send_lock(&self, held: bool) -> u64 {
         let now_us = self.due.now_us();
         let holder = held.then(|| self.send_held());

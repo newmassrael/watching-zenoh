@@ -5618,7 +5618,7 @@ impl Sim {
 
     /// [`Self::config`] over a stream, dialling [`Self::stream_stand_in`]: a link that brings each
     /// message once, over which a peer that declared nothing and said so holds writes back.
-    #[cfg(feature = "push")]
+    #[cfg(any(feature = "push", wz_initial_final))]
     pub(super) fn stream_config(&self) -> crate::tests::Stated {
         client_config().dial(vec![format!("tcp/{STAND_IN_AT}")])
     }
@@ -9830,9 +9830,12 @@ impl StandIn {
 
     /// Whether the stand-in's session is open: the handshake it runs with the session under test is
     /// done at its end, so what it is told to send is sent.
-    #[cfg(all(
-        feature = "push",
-        any(feature = "listen", all(feature = "std", feature = "declare"))
+    #[cfg(any(
+        all(
+            feature = "push",
+            any(feature = "listen", all(feature = "std", feature = "declare"))
+        ),
+        all(feature = "listen", feature = "query", feature = "queryable")
     ))]
     pub(super) fn established(&self) -> bool {
         match &*self.inner.link.borrow() {

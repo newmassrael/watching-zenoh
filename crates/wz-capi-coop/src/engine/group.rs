@@ -4736,6 +4736,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             .congestion();
         let droppable = queue.drops(/*reliable=*/ true, congestion);
         super::room_wait::AskWait {
+            #[cfg(wz_peer_progress)]
             droppable,
             whole_us: if droppable {
                 queue.wait_before_drop_us
