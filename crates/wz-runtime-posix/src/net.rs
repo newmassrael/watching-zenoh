@@ -511,11 +511,11 @@ pub(crate) fn poll_writable(fd: c_int, timeout_us: u64) -> bool {
 /// What `poll` tells of a peer that ended its half of a stream while input lies unread before the
 /// end, on the systems whose `poll` tells it.
 const PEER_ENDED: libc::c_short = {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         libc::POLLRDHUP
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         0
     }
