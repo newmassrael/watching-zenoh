@@ -6468,7 +6468,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let unwritten = self.discard(&tx);
         // A wait for room alone, which is shorter than the limit, ends past it.
         let limit = now_us <= CLOSE_OVER_US;
-        let left = if shaped && lives && limit && !self.error.held() {
+        // Asked of the stream only where it is told: to the log, or to who counts what links lose.
+        let told = cfg!(feature = "link-loss-count") || wz_session_core::diag::WRITES;
+        let left = if told && shaped && lives && limit && !self.error.held() {
             self.unacknowledged(undelivered)
         } else {
             Unacknowledged::NONE
