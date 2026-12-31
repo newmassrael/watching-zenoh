@@ -391,7 +391,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * Either call answers ZEXT_ERR_ENTITY_UNKNOWN where the struct stands no more,
  * and the asking where its passes_from is zero yet, which runs nothing.
  * ZEXT_ERR_UNSUPPORTED, with link zero, refuses the link of a query no link
- * brought, and that of a session whose puts a router sends.
+ * brought, one a session's router handed it among them.
  *
  * With ZEXT_AFTER_ANSWER_LEFT alone in awaits and a NULL query, the call is one
  * put of publisher: context is its moved payload (z_moved_bytes_t *), consumed

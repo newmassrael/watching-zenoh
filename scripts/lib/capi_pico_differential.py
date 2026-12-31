@@ -58,8 +58,10 @@ parameter counted from 1 (0 for `call`). The verdicts:
                                   stronger guarantee of the design's section 4.3
     pico-defect `vendor/zenoh-pico/<path>` @ `<text>` against `<path>` @ `<text>`
         by <path>::<test>         zenoh-pico is the defective side, at that place, and breaks that
-                                  promise; and where a session's policy decides it, then
-        switched by `<policy>` = `<value>`   that policy and the value that keeps the promise
+                                  promise; and where a session's policy or a build's capability
+                                  decides it, then
+        switched by `<policy>` = `<value>`   that policy, or that capability, and the value that keeps
+                                  the promise (`on`, of a capability)
     policy `<id>` = `<value>` beside `vendor/zenoh-pico/<path>` @ `<text>`
         by <path>::<test>         zenoh-pico breaks no promise there, and the owner gave that policy a
                                   default apart from zenoh-pico's own; the place says what it does
@@ -738,12 +740,27 @@ def policy_findings(cells: dict[str, str], policies: dict[str, Policy]) -> list[
 
 
 def declared_policies(root: pathlib.Path) -> dict[str, Policy]:
-    """The policies the declaration of the tree at `root` has."""
+    """What the declaration of the tree at `root` says a row may answer for (`switches_of`)."""
     import wz_config
 
-    decl = wz_config.load_decl(root / "deploy" / "wz-config.toml")
-    return {pol["id"]: Policy(pol["default"], pol.get(wz_config.DEFECT_KEY), wz_config.OWNER_DEFAULT_KEY in pol)
-            for pol in decl["policies"]}
+    return switches_of(wz_config.load_decl(root / "deploy" / "wz-config.toml"))
+
+
+def switches_of(decl: dict) -> dict[str, Policy]:
+    """The policies of `decl`, and its capabilities that name a defect, each a switch of a build: `on`
+    where a pico build that names nothing has it. ValueError for one whose id is a policy's, as a row
+    could not say which it means."""
+    import wz_config
+
+    found = {pol["id"]: Policy(pol["default"], pol.get(wz_config.DEFECT_KEY), wz_config.OWNER_DEFAULT_KEY in pol)
+             for pol in decl["policies"]}
+    for cid, cap in decl["caps"].items():
+        if wz_config.DEFECT_KEY not in cap:
+            continue
+        if cid in found:
+            raise ValueError(f"deploy/wz-config.toml: {cid} is a policy and a capability that names a defect")
+        found[cid] = Policy("on" if wz_config.default_on(cap, "pico") else "off", cap[wz_config.DEFECT_KEY])
+    return found
 
 
 def table_rows(text: str, path: str) -> dict[str, str]:
@@ -3277,6 +3294,21 @@ def selftest() -> int:
     expect("a defect switched by a policy no one declared", switched({}), "the policy told is not declared")
     expect("a policy whose defect no row judges", _with(base, policies={"told": Policy("on", "z_bytes_len 1 typical")}),
            "no pico-defect row of that key is switched by it")
+    mends = {"id": "asks", "abis": ["core", "pico"], "defect": "z_bytes_len 1 typical"}
+    plain = {"id": "sends", "abis": ["core", "pico"]}
+    told = {"id": "told", "default": "off"}
+    read = switches_of({"policies": [told], "caps": {"asks": mends, "sends": plain}})
+    if read != {"told": Policy("off"), "asks": Policy("on", "z_bytes_len 1 typical")}:
+        failures.append(f"a capability that names a defect is a switch, on where a pico build has it: {read}")
+    read = switches_of({"policies": [], "caps": {"asks": {**mends, "default": "off"}}})
+    if read != {"asks": Policy("off", "z_bytes_len 1 typical")}:
+        failures.append(f"a capability off by default is a switch that is off: {read}")
+    try:
+        read = switches_of({"policies": [{**told, "id": "asks"}], "caps": {"asks": mends}})
+        failures.append(f"a capability of a policy's id is read: {read}")
+    except ValueError as err:
+        if "asks is a policy and a capability" not in str(err):
+            failures.append(f"a capability of a policy's id is refused by another name: {err}")
     expect("a policy of no defect", _with(base, policies={"told": Policy("off")}), None, 1)
 
     # A default the owner ruled: the ruling and a policy row answer for each other, and the test's file

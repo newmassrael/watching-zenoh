@@ -20,7 +20,9 @@ use sce_forge_runtime::codec::SceReader;
 /// whether it leaves one that answers a get, or a Declare ([`EachRecord::leaves_answer`]),
 /// what it knows of a Push by its bytes ([`EachRecord::take_known`]), which it hands itself, and,
 /// once the read of a Request or of a reply has returned, whether it reads on
-/// ([`EachRecord::asked_read`]).
+/// ([`EachRecord::asked_read`]). While `each` keeps a Request to hand later
+/// ([`EachRecord::stands_behind`]), a record of any other kind is handed to it whole and unread
+/// ([`EachRecord::keep_in_line`]).
 ///
 /// Every consumer reads every body it is handed, and a record's end is known only once its body is
 /// read, so the body is read in the step that reads its kind: one cursor goes through the payload
@@ -38,6 +40,9 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
     // Whether the consumer is asked what it knows of the Pushes still to come, and whether it just
     // was: the record its run ended at is read, not asked of again.
     let (mut asks, mut asked) = (true, false);
+    // Whether the records from here on stand behind a Request the consumer keeps, and whether the one at
+    // the front was given back by it, to be handed as one that stands behind none.
+    let (mut behind, mut goes_past) = (each.stands_behind(), false);
     while let Some(mid) = record_at(&cursor) {
         let at = read(&cursor);
         let ahead = payload.get(at..).unwrap_or_default();
@@ -46,16 +51,19 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             core::hint::cold_path();
             return Ok((at, true));
         }
-        if ahead
-            .first()
-            .is_some_and(|header| super::may_be_left(*header))
+        // A record behind a Request the consumer keeps is read for its length alone, and kept whole.
+        let keeps = behind && !request && !core::mem::take(&mut goes_past);
+        if !keeps
+            && ahead
+                .first()
+                .is_some_and(|header| super::may_be_left(*header))
             && each.leaves_answer(ahead)
         {
             core::hint::cold_path();
             return Ok((at, true));
         }
         let mut alone = false;
-        if asks && is_push(mid) {
+        if asks && !behind && is_push(mid) {
             // A Push the host knows by its bytes is at the front, asked of before the walk is made: a
             // walk is made for the other kinds and for the first Push of a key.
             core::hint::cold_path();
@@ -73,8 +81,15 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             alone = asks;
         }
         asked = false;
+        if keeps {
+            core::hint::cold_path();
+            each.step_over(true);
+        }
         let lent = lend_next(rules, mid, &mut cursor, each);
-        let left = (request || is_reply(mid)) && each.asked_read(lent.is_ok(), request);
+        if keeps {
+            each.step_over(false);
+        }
+        let left = !keeps && (request || is_reply(mid)) && each.asked_read(lent.is_ok(), request);
         // Nothing says where a record that does not decode ends, so what follows it is left with it.
         #[cfg(wz_tells_undecoded)]
         if lent.is_err() {
@@ -86,6 +101,21 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             });
         }
         lent?;
+        if keeps {
+            core::hint::cold_path();
+            match each.keep_in_line(payload.get(at..read(&cursor)).unwrap_or_default()) {
+                super::InLine::Kept => {}
+                super::InLine::Left => return Ok((at, true)),
+                super::InLine::Handed => {
+                    cursor = SceCursor::new(payload);
+                    cursor
+                        .advance(at)
+                        .map_err(crate::parse_error::InboundParseError::Codec)?;
+                    goes_past = true;
+                }
+            }
+            continue;
+        }
         #[cfg(wz_requests_stay)]
         if request && each.stays() {
             core::hint::cold_path();
@@ -93,6 +123,9 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
         }
         if left {
             return Ok((read(&cursor), true));
+        }
+        if request {
+            behind = each.stands_behind();
         }
         if alone {
             core::hint::cold_path();

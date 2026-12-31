@@ -309,7 +309,8 @@ pub unsafe fn answer_address(msg: &libc::msghdr) -> Option<IpAddr> {
 /// Send `bytes` to the address of `to_len` bytes at `to` from the address `own` of this host, on a
 /// socket bound to every address of it: `sendmsg` with the source in `IP_PKTINFO` or
 /// `IPV6_PKTINFO`, and no interface named, so the kernel's routes pick the way. What `sendmsg`
-/// answers: the bytes sent, or a negative count with the calling thread's `errno` set.
+/// answers: the bytes sent, or a negative count with the calling thread's `errno` set, `EAGAIN`
+/// among them where the socket has no room: the call never waits for it.
 ///
 /// # Safety
 /// `to` points to a live socket address of `to_len` bytes, of `own`'s family.
@@ -367,7 +368,7 @@ pub unsafe fn send_from(
         (*cmsg).cmsg_type = kind;
         (*cmsg).cmsg_len = libc::CMSG_LEN(size as c_uint) as _;
         core::ptr::copy_nonoverlapping(info, libc::CMSG_DATA(cmsg), size);
-        libc::sendmsg(socket, &msg, 0)
+        libc::sendmsg(socket, &msg, libc::MSG_DONTWAIT)
     }
 }
 

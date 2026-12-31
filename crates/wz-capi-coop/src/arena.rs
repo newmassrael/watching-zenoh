@@ -519,7 +519,7 @@ pub enum ArenaPart {
     PeerDeclarationPools,
     PeerInterestPool,
     PeerRowDirectory,
-    KeptRequests,
+    KeptRecords,
     /// The store of the replies each place a link may take has for it while the link takes none.
     #[cfg(wz_replies_by_link)]
     UnsentReplies,
@@ -633,7 +633,7 @@ impl ArenaPart {
             | Self::ReassemblyBuffers
             | Self::HandedLegPlaces
             | Self::HandedLegs
-            | Self::KeptRequests
+            | Self::KeptRecords
             | Self::GossipNodes
             | Self::GossipFaces
             | Self::GossipHeard
@@ -726,7 +726,7 @@ impl ArenaPart {
             Self::PeerDeclarationPools => (c"peer declaration pools", DECL_LIMITS.session.c_name()),
             Self::PeerInterestPool => (c"peer interest pool", INTEREST_LIMITS.session.c_name()),
             Self::PeerRowDirectory => (c"peer row directory", c""),
-            Self::KeptRequests => (c"kept requests", c""),
+            Self::KeptRecords => (c"kept records", c""),
             #[cfg(wz_replies_by_link)]
             Self::UnsentReplies => (c"unsent replies", c"MAX_FACES + 1, MAX_REPLY_PAYLOAD_BYTES"),
             #[cfg(wz_links_lent)]
@@ -980,7 +980,7 @@ const ABI_PLACE_ROWS: usize =
 /// The place of the sockets a dial walk that looks its node up asks by, which a
 /// plan lays out where no transmit slot of its links' holds them ([`ArenaPlan::lay_lookup`]).
 const LOOKUP_ROWS: usize = cfg!(feature = "lookup-walk") as usize;
-/// The place of the Requests a session that may open a stream keeps while its links owe answers
+/// The place of what a session that may open a stream keeps while its links owe answers
 /// (`SessionRows::kept_bytes`): none where each send waits in place and owes none
 /// (`wz_owes_answers`).
 const KEPT_REQUEST_ROWS: usize = cfg!(wz_owes_answers) as usize;
@@ -2238,7 +2238,7 @@ impl TransportRows {
 
     /// Where the pool's cells past the first lie, in a plan that lays them past the rings
     /// ([`Self::tx_at`]).
-    #[cfg(all(feature = "host-pages", wz_links_lent))]
+    #[cfg(wz_buffers_apart)]
     const fn rx_rest_at(&self) -> At {
         let links = self.links.get();
         let rings = links
@@ -2375,11 +2375,11 @@ impl TransportRows {
     /// The links' records, made in `laid` ([`LinkRows::laid`]).
     #[cfg(wz_links_lent)]
     pub(crate) fn links_from(&self, laid: &Laid) -> LinkSource {
-        #[cfg(feature = "host-pages")]
+        #[cfg(wz_buffers_apart)]
         {
             self.link_rows().laid_apart(laid, self.rx_rest_at())
         }
-        #[cfg(not(feature = "host-pages"))]
+        #[cfg(not(wz_buffers_apart))]
         {
             self.link_rows().laid(laid)
         }
@@ -2510,7 +2510,7 @@ pub struct SessionRows {
     face_sets: Count,
     /// Whether the first of them is the dial role's face's ([`FacePeers::dial`]).
     dial_set: bool,
-    /// Whether the session's reader keeps the Requests read while links owe answers
+    /// Whether the session's reader keeps what it reads from the first Request on while links owe answers
     /// ([`Self::kept_bytes`]): not in a session of datagram links alone.
     #[cfg(wz_owes_answers)]
     keeps_requests: bool,
@@ -2633,13 +2633,13 @@ impl SessionRows {
         (at, bytes.get())
     }
 
-    /// The bytes of the place the Requests read while their links owe answers are kept in
-    /// (`KEPT_REQUEST_BYTES`), none for a session of datagram links alone, whose read stops at the
+    /// The bytes of the place what is read behind a Request that waits is kept in, and the Request
+    /// (`KEPT_RECORD_BYTES`), none for a session of datagram links alone, whose read stops at the
     /// first answer it owes instead (docs/design/reader-stops-for-room.md, section 5).
     #[cfg(wz_owes_answers)]
     pub const fn kept_bytes(&self) -> usize {
         if self.keeps_requests {
-            crate::engine::KEPT_REQUEST_BYTES
+            crate::engine::KEPT_RECORD_BYTES
         } else {
             0
         }
@@ -3240,9 +3240,9 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         };
         #[cfg(not(wz_peer_pools))]
         let (apart, pools) = (None, None);
-        #[cfg(wz_links_lent)]
+        #[cfg(wz_buffers_apart)]
         let receive = self.receive_waits();
-        #[cfg(not(wz_links_lent))]
+        #[cfg(not(wz_buffers_apart))]
         let receive = None;
         #[cfg(wz_replies_by_link)]
         let replies = self.replies_wait();
@@ -3297,7 +3297,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     /// The receive buffers the links share past the first two, in a plan that lays them past the rows the
     /// open writes: the next one is committed as a link first claims it. They are the table's cells past
     /// the first, which the open commits with the rings beside it.
-    #[cfg(all(wz_rows_late, wz_links_lent))]
+    #[cfg(all(wz_rows_late, wz_buffers_apart))]
     fn receive_waits(&self) -> Option<crate::image::WaitingSlots> {
         let rows = self.transport.link_rows();
         let late = LINKS_SHARE_POOLS && POOLS_MEET_LINKS && rows.rx_buffers > RX_KEPT;
@@ -3925,16 +3925,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
         #[cfg(feature = "queryable")]
         self.lent_asked(held_queries_limit(limits));
-        // The Requests the session keeps while a link owes answers: a stream's alone, whose peer
+        // What the session keeps in the lines of its links while they owe answers: streams' alone, whose peer
         // makes room only by reading what this session reads on for.
         #[cfg(wz_owes_answers)]
         if shape.streams {
             self.laid.session.keeps_requests = true;
-            self.laid.session.kept_at = self.put(
-                ArenaPart::KeptRequests,
-                1,
-                crate::engine::KEPT_REQUEST_BYTES,
-            );
+            self.laid.session.kept_at =
+                self.put(ArenaPart::KeptRecords, 1, crate::engine::KEPT_RECORD_BYTES);
         }
         // The replies a link has no room for, a store for each place a link may take: only their
         // addresses, until a link takes nothing.

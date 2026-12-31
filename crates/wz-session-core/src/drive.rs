@@ -2155,8 +2155,7 @@ fn dispatch_unit<
         }
         #[cfg(feature = "transport-lowlatency")]
         Unit::Lean => {
-            let path = lean_in_place(unit, read_for.actions, engine, step.received_ms, on_event);
-            return (path, unit.len(), false);
+            return lean_in_place(unit, read_for.actions, engine, step, on_event);
         }
         Unit::Control => (DatagramPath::Control, ControlRead::Message(at)),
         Unit::Refused(refused, error) => {
@@ -2767,7 +2766,9 @@ fn account_bytes_in_place<R: SessionRuntime, T: TimeSource>(
 /// bare network message batch, walked record by record as a `Frame`'s payload
 /// is ([`walk_records_in_place`]), every event carrying what the copying lean
 /// path's `FramePayload` carries (reliable, SN 0, the DEFAULT band, no chain:
-/// the lean wire has no envelope, no SN and no per-priority conduit).
+/// the lean wire has no envelope, no SN and no per-priority conduit). A unit its
+/// link keeps is read from where an earlier step stopped in it, and stops where
+/// the host takes no further, as a `Frame` does (`step`).
 ///
 /// What the copying lean path does, kept: no SN gate (lowlatency tracks no
 /// SN), the unit's bytes counted first, the link's receipt stamped at
@@ -2780,20 +2781,26 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
-    received_ms: u64,
+    step: UnitStep,
     on_event: &mut F,
-) -> DatagramPath {
+) -> UnitRead {
+    let UnitStep {
+        resume,
+        may_stop,
+        received_ms,
+    } = step;
+    let from = resume.unwrap_or(0);
     let carrier = RecordCarrier {
         reliable: true,
         sn: 0,
         priority: crate::qos::Priority::DEFAULT,
         #[cfg(feature = "alloc")]
         has_ext: false,
-        may_stop: false,
+        may_stop,
     };
     let walked = walk_records_in_place(
         actions.chain_rules(),
-        unit,
+        unit.get(from..).unwrap_or_default(),
         carrier,
         UnitFrame::default(),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -2806,18 +2813,25 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         on_event,
     );
     match walked {
-        Ok(_) => {
+        Ok((read, stopped)) => {
+            let read = from.saturating_add(read);
             // The receipt of the transport message the batch is, which keeps the
             // peer's lease as a `Frame`'s head does (`admit_head_in_place`).
             actions.stamp_rx_activity_at(received_ms);
             // R2825 — a lean datagram is ONE transport message whatever it
-            // carries, which is how upstream's lowlatency rx counts it.
+            // carries, which is how upstream's lowlatency rx counts it: as it is
+            // read to its end.
             #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
-            note_rx_transport_message(actions);
+            if read == unit.len() || !stopped {
+                note_rx_transport_message(actions);
+            }
+            if stopped {
+                return (DatagramPath::LowLatencyInPlace, read, true);
+            }
         }
         Err(parse_err) => end_by(engine, UnitEnd::Unread(parse_err), on_event),
     }
-    DatagramPath::LowLatencyInPlace
+    (DatagramPath::LowLatencyInPlace, unit.len(), false)
 }
 
 /// Why a unit the receive reads no further ends its link ([`end_by`]).
@@ -3151,6 +3165,38 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     on_event.walk_lent(&mut walk)
 }
 
+/// Lend `on_event` `record`, which it kept behind a Request of the link `actions` is of
+/// ([`EventSink::keep_in_line`](crate::driver_loop::EventSink::keep_in_line)), as the walk of its frame
+/// would have, offered to the session's namespace now: how far the walk went, and whether, where
+/// `may_stop`, the host left it to be lent again.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "storage-profile"
+))]
+pub fn lend_in_line<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    actions: &SessionLinkActions<R, T>,
+    record: crate::driver_loop::LineRecord<'_>,
+    may_stop: bool,
+    on_event: &mut F,
+) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+    #[cfg(feature = "routing-namespace")]
+    let mut admit = crate::session_actions::NamespaceAdmit(actions);
+    let walk = crate::driver_loop::LentWalk::in_line(actions.chain_rules(), record, may_stop);
+    #[cfg(feature = "routing-namespace")]
+    let walk = walk.with_admission(&mut admit);
+    let mut walk = walk;
+    on_event.walk_lent(&mut walk)
+}
+
+/// The bits of a network message's first byte that name it.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
+const MESSAGE_ID: u8 = 0x1f;
+
 /// Whether a fragment is left unread for the host, which takes no Request now
 /// ([`EventSink::leaves_request`](crate::driver_loop::EventSink::leaves_request)): the last of its
 /// message (`more` unset) in a datagram its link keeps (`may_stop`). `staged` is what its chain
@@ -3168,13 +3214,11 @@ fn leaves_request<F: crate::driver_loop::EventSink + ?Sized>(
 ) -> bool {
     #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     {
-        /// The bits of a network message's first byte that name it.
-        const ID: u8 = 0x1f;
         may_stop
             && !more
             && staged
                 .first()
-                .is_some_and(|head| head & ID == wz_codecs::wire_const::N_MID_REQUEST)
+                .is_some_and(|head| head & MESSAGE_ID == wz_codecs::wire_const::N_MID_REQUEST)
             && on_event.leaves_request(staged.len().saturating_add(last))
     }
     #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
@@ -3186,7 +3230,9 @@ fn leaves_request<F: crate::driver_loop::EventSink + ?Sized>(
 
 /// [`leaves_request`] of an answer to a get, or a Declare, the host has no place for
 /// ([`EventSink::leaves_answer`](crate::driver_loop::EventSink::leaves_answer)): what its chain holds
-/// says what it is, so it is asked of no other message.
+/// says what it is, so it is asked of no other message. Of any message that is no Request while the host
+/// keeps one the message stands behind, the host is asked whether it has room to keep it instead
+/// ([`EventSink::leaves_in_line`](crate::driver_loop::EventSink::leaves_in_line)).
 #[cfg(feature = "reassembly")]
 fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
     may_stop: bool,
@@ -3195,12 +3241,17 @@ fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
     last: usize,
     on_event: &mut F,
 ) -> bool {
-    may_stop
-        && !more
-        && staged
-            .first()
-            .is_some_and(|header| crate::network_message::may_be_left(*header))
-        && on_event.leaves_answer(staged, staged.len().saturating_add(last))
+    let Some(header) = staged.first().filter(|_| may_stop && !more) else {
+        return false;
+    };
+    let wire = staged.len().saturating_add(last);
+    // A build that reads no Request keeps none for a message to stand behind.
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    if header & MESSAGE_ID != wz_codecs::wire_const::N_MID_REQUEST && on_event.stands_behind() {
+        core::hint::cold_path();
+        return on_event.leaves_in_line(staged, wire);
+    }
+    crate::network_message::may_be_left(*header) && on_event.leaves_answer(staged, wire)
 }
 
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
@@ -5490,6 +5541,53 @@ mod left_answer_tests {
             assert!(!leaves_answer(kept, more, staged, 9, &mut host));
         }
         assert_eq!(host.0, asked, "none of them asked of");
+    }
+
+    /// A host that keeps a Request, asked whether it has room behind it.
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    #[derive(Default)]
+    struct Behind(std::vec::Vec<(std::vec::Vec<u8>, usize)>);
+
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    impl EventSink for Behind {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn stands_behind(&self) -> bool {
+            true
+        }
+
+        fn leaves_in_line(&mut self, head: &[u8], wire: usize) -> bool {
+            self.0.push((head.to_vec(), wire));
+            true
+        }
+
+        fn leaves_answer(&mut self, _head: &[u8], _wire: usize) -> bool {
+            unreachable!("a message to be kept is asked no place");
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// Whatever a message in fragments is, a host that keeps a Request it stands behind is asked for
+    /// room before its last is taken, with its whole length; of a Request it is not, nor before the last,
+    /// nor of a unit the link does not keep. Turned red by a Push of more than one fragment not asked of.
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    #[test]
+    fn a_host_that_keeps_a_request_is_asked_of_any_message_behind_it() {
+        use wz_codecs::wire_const::N_MID_REQUEST;
+        let mut host = Behind::default();
+        let push = [N_MID_PUSH, 1, 2];
+        assert!(leaves_answer(true, false, &push, 5, &mut host));
+        let response = [N_MID_RESPONSE, 1];
+        assert!(leaves_answer(true, false, &response, 5, &mut host));
+        for (kept, more, staged) in [
+            (true, false, &[N_MID_REQUEST | 0x20, 1][..]),
+            (true, true, &push),
+            (false, false, &push),
+        ] {
+            assert!(!leaves_answer(kept, more, staged, 9, &mut host));
+        }
+        assert_eq!(host.0, [(push.to_vec(), 8), (response.to_vec(), 7)]);
     }
 }
 
