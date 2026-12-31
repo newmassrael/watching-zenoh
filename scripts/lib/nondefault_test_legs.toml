@@ -5663,9 +5663,10 @@
 # session's own queryables), its tokens and liveliness, its matching and its faces, a put
 # addressed to one node (`publish-target`), and a node under a namespace (`routing-namespace`).
 # With `query` and `queryable` the routing session's gets and queryables go through the router
-# (`tests::router_role::routed_queries::`), and with `pubsub-ts-stack` the router records its
-# routing on the stack of what it routes.
+# (`tests::router_role::routed_queries::`), with `advanced` the get a column owns among them, and
+# with `pubsub-ts-stack` the router records its routing on the stack of what it routes.
 "wz-capi-coop:tests::router_role:::240be29a" = "wz-capi-coop|hook|tests::router_role::|"
+"wz-capi-coop:tests::router_role:::240be29a advanced" = ""
 "wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
 "wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
 "wz-capi-coop:tests::router_role:::240be29a liveliness" = ""
@@ -5708,10 +5709,12 @@
 "wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 query" = ""
 "wz-capi-coop:tests::router_role::a_routing_session_refuses_the_statements_its_router_would_not_keep:73bf6a83 router" = ""
 
-# A routing session's get refuses a report of its links by name (`link-report` with `router`).
-"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links|"
+# A routing session's get names each face its router asked in the report of its links
+# (`link-report` with `router`).
+"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55" = "wz-capi-coop|hook|tests::router_role::routed_queries::the_routing_sessions_gets_report_names_each_face_its_router_asked|"
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 link-report" = ""
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 query" = ""
+"wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 queryable" = ""
 "wz-capi-coop:tests::router_role::a_routing_sessions_get_refuses_a_report_of_its_links:9fe01d55 router" = ""
 
 # A peer's Interest kept under the session's `interest-answer` policy is answered by the router

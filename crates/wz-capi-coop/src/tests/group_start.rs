@@ -2434,7 +2434,7 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
 /// and came back at another, or that died and came back at once under the id it had, from a port of
 /// its own or the one it had, is told of neither way, nor what its subscribers match, nor its tokens where it says them again, but
 /// for the one link that came and the one that went. What it holds no more is told gone once, as it ends its
-/// answer at the address it stands at, at once where that is the one it had; and one away for longer than its lease is told gone with all it
+/// answer at the address it stands at, which it is asked for as it is met there; and one away for longer than its lease is told gone with all it
 /// declared, and come again. Turned red by an address whose declarations end with it
 /// (`DirectSink::retract_member`), by what went over that is not asked for again
 /// (`GroupNotes::note_handed_on`), or by an address told as a transport of its own
@@ -2538,7 +2538,7 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                         .map(|(kind, _)| kind)
                         .collect();
                     assert_eq!(kinds, stands[..2 - usize::from(stays)], "{case}");
-                    let at_once = &[true, false][..if stays && !holds { 2 } else { 1 }];
+                    let at_once = &[true, false][..2 - usize::from(holds)];
                     assert_eq!(*told.lock().unwrap(), at_once, "at once, {case}");
                 }
                 turns.for_ms(16 * JOIN_MS);
@@ -2678,12 +2678,14 @@ fn a_token_on_the_key_of_one_whose_end_was_lost_is_told() {
 
 /// A subscriber that asks for the tokens that stand is told them though the group loses the one
 /// datagram of its ask, or of the answer, whether it is declared as its session joins or once that
-/// stood: soon, and once. One that asks for none is told nothing of what stood by the ask made again.
-/// The CONTROLs are the same with nothing lost, where the group is asked but once by each: as the
-/// session joins, and by the subscriber. Turned red by an ask whose end nobody waits for
-/// (`GroupTx::note_history_asked`), by one made again though it was answered
-/// (`MulticastDispatcher::note_history_answered`), or by an ask made again whose answer is news
-/// (`NodeDebt::asked_in_vain`). Run under each seed of `SEEDS`.
+/// stood: soon, and once. One that asks for none is told nothing of what stood where nothing was lost,
+/// and once at most by an ask made again: of a member that may leave its group for an ask of the tokens
+/// that stand they are asked for as those to come are, whose answer names no ask. The CONTROLs are the
+/// same with nothing lost, where the group is asked but once by each: as the session joins, and by the
+/// subscriber. Turned red by an ask whose end nobody waits for (`GroupTx::note_history_asked`), by one
+/// made again though it was answered (`MulticastDispatcher::note_history_answered`), or by none made
+/// again beside such a member (`MulticastDispatcher::asks_tokens_again`). Run under each seed of
+/// `SEEDS`.
 #[test]
 fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
     use super::group_stack::Fate;
@@ -2726,11 +2728,10 @@ fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
             turns.for_ms(JOIN_MS + JOIN_MS / 2);
             assert_eq!(*left.lock().unwrap(), None, "CONTROL: {case}");
             assert_eq!(*heard.lock().unwrap(), [key_of(1)], "{case}");
-            if loses != Some(ANSWER) {
-                assert_eq!(*unasked.lock().unwrap(), [""; 0], "{case}");
-            }
             turns.for_ms(8 * JOIN_MS);
             assert_eq!(*heard.lock().unwrap(), [key_of(1)], "once, {case}");
+            let most = usize::from(loses.is_some());
+            assert!(unasked.lock().unwrap().len() <= most, "{case}");
             let asks = asks_that_stand_of(&network, 2);
             let most = if loses.is_some() { 4 } else { 2 };
             assert!((2..=most).contains(&asks), "{asks} asks, {case}");

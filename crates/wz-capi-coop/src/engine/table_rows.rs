@@ -8,10 +8,11 @@
 //! open writes; its rows are written as they are first used.
 //!
 //! Where the session's block is the system's pages (`wz_rows_apart`) the rows are one row of the
-//! session's arena (`ArenaPlan::lay_engine_rows`), in the part the open leaves as it was taken, so
-//! the fields the open writes stand together and hold no page for a table nobody uses. Everywhere
-//! else a table holds its rows itself: an image with no pages saves nothing by a row apart, and
-//! would keep a pointer for each table.
+//! session's arena (`ArenaPlan::lay_engine_rows`), but the queries held, a row of their own past them
+//! (`ArenaPlan::lay_held_rows`), in the part the open leaves as it was taken, so the fields the open
+//! writes stand together and hold no page for a table nobody uses. Everywhere else a table holds its
+//! rows itself: an image with no pages saves nothing by a row apart, and would keep a pointer for each
+//! table.
 
 #[cfg(all(wz_row_tables, not(wz_rows_apart)))]
 use core::marker::PhantomData;
@@ -242,7 +243,7 @@ const HELD_ROWS_SPAN: usize =
 /// The bytes of those rows and, after them, of the rows of the replies refused of the queries, which a
 /// session none is refused in leaves unwritten.
 #[cfg(all(feature = "queryable", wz_rows_apart))]
-const HELD_SPAN: usize = HELD_ROWS_SPAN
+pub(super) const HELD_SPAN: usize = HELD_ROWS_SPAN
     + span_of::<super::RefusedReplies, { wz_session_core::caps::MAX_PENDING_FINALS }>();
 
 /// The bytes of rows of `spans`, one after another.
@@ -293,9 +294,12 @@ impl EngineTableRows {
     /// row: a constant of the build.
     #[cfg(wz_rows_apart)]
     pub(super) const BYTES: usize = sum(&[
-        Self::HELD_AT,
-        #[cfg(feature = "queryable")]
-        HELD_SPAN,
+        #[cfg(feature = "link-history-gate")]
+        super::history_gates::GateRows::SPAN,
+        #[cfg(feature = "ticker")]
+        super::TickerRows::SPAN,
+        #[cfg(feature = "replay-cache")]
+        super::answered::WaitedRows::SPAN,
         #[cfg(wz_plans)]
         super::plan::PlanRows::SPAN,
         #[cfg(wz_owners)]
@@ -303,24 +307,11 @@ impl EngineTableRows {
         FILTERS_SPAN,
     ]);
 
-    /// Where in the row the queries' held lie ([`Self::held_finals`]): past the tables
-    /// [`Self::laid`] lays ahead of them.
-    #[cfg(wz_rows_apart)]
-    const HELD_AT: usize = sum(&[
-        #[cfg(feature = "link-history-gate")]
-        super::history_gates::GateRows::SPAN,
-        #[cfg(feature = "ticker")]
-        super::TickerRows::SPAN,
-        #[cfg(feature = "replay-cache")]
-        super::answered::WaitedRows::SPAN,
-    ]);
-
     /// The rows of every table, none written, at `at` of `laid`, where the session's plan laid
     /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first.
-    /// The queries' held, handed to their own maker ([`Self::held_finals`]), follow the short table
-    /// of the queries waited for. The plans lie past them: their slots are
-    /// written by a change told to a group alone; the owners' marks past them, as a session of a few
-    /// faces writes none. The write filters' lie last and are taken from their end
+    /// The queries held lie in a row of the plan of their own ([`Self::held_finals`]). The plans lie past
+    /// the short table of the queries waited for: their slots are written by a change told to a group
+    /// alone; the owners' marks past them, as a session of a few faces writes none. The write filters' lie last and are taken from their end
     /// (`wz_session_core::filter_verdicts::FilterRows`), so the first puts kept write beside the first
     /// link's queue, which the open writes.
     #[cfg(all(wz_rows_handed, wz_rows_apart))]
@@ -332,10 +323,6 @@ impl EngineTableRows {
         let jobs = next_rows(laid, &mut next);
         #[cfg(feature = "replay-cache")]
         let waited = next_rows(laid, &mut next);
-        #[cfg(feature = "queryable")]
-        {
-            next = next.past(HELD_SPAN);
-        }
         Self {
             #[cfg(feature = "link-history-gate")]
             gates,
@@ -352,15 +339,14 @@ impl EngineTableRows {
     }
 
     /// The tables of the queries the session holds unanswered and of the replies refused of them, each
-    /// of `rows` rows of the build's, over the rows laid out for them among the others' that
-    /// [`Self::laid`] lays out at `at` of `laid`.
+    /// of `rows` rows of the build's, over the [`HELD_SPAN`] bytes the plan laid out for them at `at` of
+    /// `laid` (`ArenaPlan::lay_held_rows`).
     #[cfg(all(feature = "queryable", wz_rows_apart))]
     pub(super) fn held_finals(
         laid: &Laid,
         at: At,
         rows: usize,
     ) -> super::state_places::PlacedTables {
-        let at = at.past(Self::HELD_AT);
         super::state_places::PlacedTables {
             held_finals: laid.table(at, rows),
             refused_replies: laid.table(at.past(HELD_ROWS_SPAN), rows),
@@ -426,8 +412,6 @@ mod tests {
         // SAFETY: the whole arena is its body, and nothing else is lent of it.
         let laid = unsafe { Laid::over(&arena, 0) };
         let rows = Rows::laid(&laid, At::BODY);
-        #[cfg(feature = "queryable")]
-        let held = Rows::held_finals(&laid, At::BODY, wz_session_core::caps::MAX_PENDING_FINALS);
         let spans: &[(usize, usize)] = &[
             #[cfg(feature = "link-history-gate")]
             span(rows.gates),
@@ -435,17 +419,6 @@ mod tests {
             span(rows.jobs),
             #[cfg(feature = "replay-cache")]
             span(rows.waited),
-            #[cfg(feature = "queryable")]
-            (
-                held.held_finals.as_ptr() as usize,
-                held.held_finals.capacity() * core::mem::size_of::<super::super::FinalHold>(),
-            ),
-            #[cfg(feature = "queryable")]
-            (
-                held.refused_replies.as_ptr() as usize,
-                held.refused_replies.capacity()
-                    * core::mem::size_of::<super::super::RefusedReplies>(),
-            ),
             #[cfg(wz_plans)]
             span(rows.plans),
             #[cfg(all(wz_owners, wz_rows_apart))]
@@ -470,6 +443,32 @@ mod tests {
             end = at + bytes.next_multiple_of(wz_session_core::bounded::ARENA_ALIGN);
         }
         assert_eq!(end - base.as_ptr() as usize, Rows::BYTES);
+    }
+
+    /// The two tables of the queries held fill the row the plan lays out for them, the queries first and
+    /// from its start, where the page the open writes ends. Turned red by a table past the row's bytes,
+    /// or by the replies refused laid first.
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn the_queries_held_fill_their_row_from_its_start() {
+        use super::super::{FinalHold, RefusedReplies};
+        let most = wz_session_core::caps::MAX_PENDING_FINALS;
+        let mut places = std::vec![0u128; HELD_SPAN / 16];
+        let base = core::ptr::NonNull::from(places.as_mut_slice()).cast::<u8>();
+        // SAFETY: the words are the test's, zero, and outlive every table made over them.
+        let arena = unsafe { Arena::over_zeroed(base, HELD_SPAN) };
+        // SAFETY: the whole arena is its body, and nothing else is lent of it.
+        let laid = unsafe { Laid::over(&arena, 0) };
+        let held = EngineTableRows::held_finals(&laid, At::BODY, most);
+        let span = |bytes: usize| bytes.next_multiple_of(wz_session_core::bounded::ARENA_ALIGN);
+        let start = base.as_ptr() as usize;
+        assert_eq!(held.held_finals.capacity(), most);
+        assert_eq!(held.refused_replies.capacity(), most);
+        assert_eq!(held.held_finals.as_ptr() as usize, start);
+        let refused = start + span(most * core::mem::size_of::<FinalHold>());
+        assert_eq!(held.refused_replies.as_ptr() as usize, refused);
+        let end = refused + span(most * core::mem::size_of::<RefusedReplies>());
+        assert_eq!(end - start, HELD_SPAN);
     }
 
     /// Where a value of the row starts, and its bytes.

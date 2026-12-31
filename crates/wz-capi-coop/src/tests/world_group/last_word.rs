@@ -3,7 +3,7 @@
 
 //! The one datagram in which a member of a group says something is lost, and the member says nothing
 //! more but what keeps it a member: its next JOIN, whose number is one past the lost one, tells the
-//! others of the loss, and they ask it for its subscribers and queryables, and for no token. The two members are sessions of the simulated world.
+//! others of the loss, and they ask it for all it declares. The two members are sessions of the simulated world.
 
 use std::sync::{Arc, Mutex};
 
@@ -62,8 +62,7 @@ impl Word {
         matches!(self, Self::TokenTakenBack | Self::SubscriberTakenBack)
     }
 
-    /// Whether the word is of a token, which a member that was not let go of is asked for by no other: its
-    /// answer may end a third.
+    /// Whether the word is of a token.
     fn of_a_token(self) -> bool {
         matches!(self, Self::Token | Self::TokenTakenBack)
     }
@@ -162,11 +161,11 @@ fn passes(sim: &Sim, ms: u64) {
 
 /// Under a policy that reacts to a loss of a link and under `off`, the word a member said in one
 /// datagram the network lost, wherever between two of its JOINs, is known to the other once the next
-/// JOIN came: a subscriber told, and told gone. Of a token it is not, as in the session's first
-/// release. The CONTROLs are the datagram lost,
+/// JOIN came: a subscriber or a token told, and told gone. The CONTROLs are the datagram lost,
 /// nothing told as it is, and a keep-alive between two JOINs. Turned red by a member that says a
 /// number while it is quiet: the frame it says it in is taken for the lost one, and the JOIN, whose
-/// number is then the next, shows no loss.
+/// number is then the next, shows no loss; or by a loss for which no token is asked for again
+/// (`MulticastDispatcher::asks_tokens_again`).
 #[test]
 fn a_word_a_group_lost_is_known_after_the_members_next_join() {
     use ReliableGapReconnect::{Off, UntilDeclarationsSynced};
@@ -193,7 +192,7 @@ fn a_word_a_group_lost_is_known_after_the_members_next_join() {
                     for phase in (0..JOIN_MS).step_by(PHASE_MS) {
                         let what = format!("{word:?} at {phase} ms, {gap:?}, policies {select}");
                         let known = known_after_a_join(seed, (gap, more), word, phase, &what);
-                        if known == word.of_a_token() {
+                        if !known {
                             unsaid.push(what);
                         }
                     }
@@ -202,7 +201,7 @@ fn a_word_a_group_lost_is_known_after_the_members_next_join() {
         }
         assert!(
             unsaid.is_empty(),
-            "(seed {seed:#x}) known where it is not to be, or not where it is: {unsaid:#?}"
+            "(seed {seed:#x}) unknown after the next JOIN: {unsaid:#?}"
         );
     });
 }

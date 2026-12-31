@@ -557,7 +557,8 @@ enum Command {
     PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// Push `.2` naming id `.0` of the router's space with `.1` after it, where there is one. Sent
     /// only by the tests of keys named by number (`tests::shared_key_ids`, `tests::vouched_peer`,
-    /// `tests::long_keys` and `tests::heard_to_end`), and compiled where they are.
+    /// `tests::long_keys`, `tests::queryable::line_in_order` and `tests::heard_to_end`), and compiled
+    /// where they are.
     #[cfg(all(
         feature = "push",
         feature = "listen",
@@ -575,7 +576,8 @@ enum Command {
                 feature = "connectivity",
                 feature = "liveliness",
                 feature = "udp-listen"
-            )
+            ),
+            all(feature = "std", feature = "declare", wz_owes_answers)
         )
     ))]
     PushById(
@@ -3146,7 +3148,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         feature = "connectivity",
                         feature = "liveliness",
                         feature = "udp-listen"
-                    )
+                    ),
+                    all(feature = "std", feature = "declare", wz_owes_answers)
                 )
             ))]
             Command::PushById(id, rest, value) => {
@@ -4006,6 +4009,16 @@ fn longer_than_a_ring() -> Vec<u8> {
     (0..wz_session_core::caps::PICO_FRAG_MAX_BYTES - SHORT_BATCH)
         .map(|at| u8::try_from(at % 251).expect("below 251"))
         .collect()
+}
+
+/// `queue` with one batch a lane, as a link of the arena holds whatever its queue says: a link whose
+/// peer takes nothing keeps no more than that, where it has lanes of its own (`link-pipeline`) too.
+#[cfg(wz_owes_answers)]
+pub(crate) fn one_batch_a_lane(queue: TxQueueConf) -> TxQueueConf {
+    TxQueueConf {
+        sizes: [1; wz_session_core::qos::Priority::NUM],
+        ..queue
+    }
 }
 
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
