@@ -630,6 +630,107 @@ fn a_reply_on_a_key_the_session_cannot_read_is_told_to_its_get() {
     });
 }
 
+/// A reply on a key its get does not ask, or on a text that is no key expression, is handed to no
+/// callback: it is told once with its request, as a warning, and counted once, and the get is handed
+/// its other reply and ends as it would. The CONTROL is the same answer with both replies on keys it
+/// asks. Turned red by a reply let go of with no word (`Session::hand_reply`).
+#[test]
+fn a_reply_on_a_key_its_get_does_not_ask_is_told_and_counted_once() {
+    use wz_session_core::reply_sink::ReplyKind;
+    each_seed(|seed| {
+        for refused in [None, Some("demo/refused/b"), Some("demo/unasked//")] {
+            let case = format!("{refused:?} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
+            let keys = &["demo/unasked/a", "demo/unasked/b"];
+            let answer = Command::AnswerOnKeys("demo/unasked/**", keys, b"r");
+            settle(&sim, &router, &engine, answer);
+            if let Some(refused) = refused {
+                sim.rewrite_next(keys[1].as_bytes(), refused.as_bytes());
+            }
+            let (issued, leg) = ask(&engine, "demo/unasked/**", &remote_get(), None);
+            assert_eq!(issued, Ok(1), "one leg: the link's peer");
+            sim.reads_until(&engine, "the get to end", || leg.lock().unwrap().ended);
+            let replies = core::mem::take(&mut leg.lock().unwrap().replies);
+            let put = |key: &&str| (ReplyKind::Put, (*key).to_owned(), b"r".to_vec());
+            let handed: Vec<_> = keys[..2 - usize::from(refused.is_some())]
+                .iter()
+                .map(put)
+                .collect();
+            assert_eq!(replies, handed, "{case}");
+            if refused.is_some() {
+                told("on a key its query does not ask");
+                counted(&engine, 1);
+            }
+            answers_on(&sim, &engine);
+        }
+    });
+}
+
+/// A put on a text that is no key expression, which no subscriber hears, the one of every key among
+/// them, is counted once as one received and let go of, whether its key came whole or behind a number,
+/// each time it comes. The CONTROLs are the put a subscriber hears and those on keys nobody asks for, one
+/// not in canon form among them: each is nothing lost. Turned red by a put handed to nobody with no look
+/// at its key (`Session::met_none`).
+#[cfg(feature = "push")]
+#[test]
+fn a_put_on_a_text_that_is_no_key_is_counted_where_nobody_hears_it() {
+    each_seed(|seed| {
+        for pattern in ["**", "demo/heard/**"] {
+            let case = format!("{pattern} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
+            let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    pattern,
+                    wz_capi_port::WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        wz_session_core::locality::Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(
+                            move |sample: &wz_session_core::sink::SampleRef<'_>| {
+                                into.lock().unwrap().push(sample.keyexpr.to_owned());
+                            },
+                        ),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            sim.rest(&engine);
+            let settle = |command| settle(&sim, &router, &engine, command);
+            settle(Command::Push("demo/heard/a", b"v"));
+            settle(Command::DeclareKeyexpr(8, "demo/heard"));
+            settle(Command::PushById(8, Some("/by/id"), b"v"));
+            let both = ["demo/heard/a", "demo/heard/by/id"];
+            assert_eq!(*heard.lock().unwrap(), both, "CONTROL: {case}");
+            counted(&engine, 0);
+
+            for so_far in 1..=2 {
+                sim.rewrite_next(b"demo/heard/a", b"demo//eard/a");
+                settle(Command::Push("demo/heard/a", b"v"));
+                counted(&engine, so_far);
+            }
+            sim.rewrite_next(b"/by/id", b"//y/id");
+            settle(Command::PushById(8, Some("/by/id"), b"v"));
+            counted(&engine, 3);
+            assert_eq!(*heard.lock().unwrap(), both, "{case}: heard by nobody");
+
+            sim.rewrite_next(b"demo/apart/aa/bb/c", b"demo/apart/**/**/c");
+            for key in ["demo/apart/aa/bb/c", "demo/apart/d"] {
+                settle(Command::Push(key, b"v"));
+            }
+            counted(&engine, 3);
+            assert_eq!(
+                heard.lock().unwrap().len(),
+                2 + 2 * usize::from(pattern == "**"),
+                "{case}"
+            );
+            answers_on(&sim, &engine);
+        }
+    });
+}
+
 /// A get a reply of which a datagram link lost is told that its answer was cut short, before its end
 /// and after the replies that came, whether it was the first or the last of them: the frame behind it
 /// shows the loss. A get asked once the loss was seen, all of whose answer came, is told nothing, and so is one
