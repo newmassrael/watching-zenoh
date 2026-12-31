@@ -679,8 +679,8 @@ struct Standing {
     /// The row the debt of the member's node is held in, which it is for as long as the node stands
     /// anywhere, whichever members stand in that row meanwhile ([`MulticastDispatcher::debt_of`]).
     debt: u16,
-    /// [`Self::BESIDE`], [`Self::OVER`] and [`Self::LAST`], and in a row that remembers a member let go of what it
-    /// showed ([`NodeDebt::shown`]).
+    /// [`Self::BESIDE`], [`Self::OVER`], [`Self::LAST`], [`Self::DOUBTS`] and [`Self::SETTLED`], and in a row
+    /// that remembers a member let go of what it showed ([`NodeDebt::shown`]).
     kept: AtomicU8,
 }
 
@@ -700,6 +700,14 @@ impl Standing {
     /// Of a node that stands at more than one address: it was met here last, or began again here since.
     /// What it says at any other may be of a life before ([`MulticastDispatcher::is_met_last`]).
     const LAST: u8 = 1 << 2;
+    /// The node took back here, where it was not met last, a token it had said here: a word of the life it
+    /// is in, or one of a life before that came late ([`MulticastDispatcher::note_doubt`]).
+    const DOUBTS: u8 = 1 << 3;
+    /// It goes on here since, so that word was of the life it is in, which the host has yet to act on
+    /// ([`MulticastDispatcher::next_settled`]).
+    const SETTLED: u8 = 1 << 4;
+    /// The words above, which stand under those of what a member showed.
+    const WORDS: u8 = (1 << 5) - 1;
 
     /// Of a row no member stands in, which remembers one that showed `shown`, or none and 0.
     const fn left(shown: u8) -> Self {
@@ -729,7 +737,7 @@ impl Standing {
 
     /// What the member the row remembers showed.
     fn shown(&self) -> u8 {
-        self.kept.load(Ordering::Relaxed) & !(Self::BESIDE | Self::OVER | Self::LAST)
+        self.kept.load(Ordering::Relaxed) & !Self::WORDS
     }
 
     fn is(&self, word: u8) -> bool {
@@ -777,7 +785,7 @@ impl Standing {
         let ends_ms = self
             .former_ms(now_ms)
             .map_or(ends_ms, |held| held.min(ends_ms));
-        self.has_no(Self::BESIDE | Self::OVER);
+        self.has_no(Self::BESIDE | Self::OVER | Self::DOUBTS);
         self.ends(now_ms, ends_ms);
         self.former_ms(now_ms).unwrap_or(ends_ms)
     }
@@ -790,11 +798,25 @@ impl Standing {
 
     /// Whether it is over, told once.
     fn takes_over(&self) -> bool {
-        let over = self.is(Self::OVER);
-        if over {
-            self.has_no(Self::OVER);
+        self.takes(Self::OVER)
+    }
+
+    /// Whether `word` stood there, which it does no more.
+    fn takes(&self, word: u8) -> bool {
+        let stood = self.is(word);
+        if stood {
+            self.has_no(word);
         }
-        over
+        stood
+    }
+
+    /// The node goes on at this address by its JOIN: whether the host is to act on what it took back here
+    /// ([`Self::DOUBTS`]).
+    fn settles(&self) -> bool {
+        if self.takes(Self::DOUBTS) {
+            self.has(Self::SETTLED);
+        }
+        self.is(Self::SETTLED)
     }
 
     /// What the node declares was heard to its end: nothing of the life before is left to end.
@@ -4345,8 +4367,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // One that numbers again from before what it sent opened its transport anew, and
                 // takes nothing of this session before its JOIN. Under zenoh's rule no JOIN restates the
                 // numbers, so none is told from one that came late.
-                let opened_anew = peer.rx.gates().numbers_anew(sent)
-                    && (judges_rejoin || peer.began_again(baseline.sn_res, sent));
+                let numbers_anew = peer.rx.gates().numbers_anew(sent);
+                let opened_anew =
+                    numbers_anew && (judges_rejoin || peer.began_again(baseline.sn_res, sent));
+                if !numbers_anew && peer.standing.settles() {
+                    self.owes_join.again.is_over();
+                }
                 // Half a beat ahead too: zenoh-pico's JOINs come two beats apart, so one is due just as
                 // the beat after an ask by the lease is over.
                 let half_ms = self.config.lease_ms / (2 * NodeDebt::PAUSE_OF_LEASE);
@@ -5220,6 +5246,25 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             peer.stands() && (peer.standing.takes_over() || self.debt_of(peer).is(NodeDebt::OVER))
         };
         rows.find_map(|(at, peer)| over(peer).then_some(at))
+    }
+
+    /// The node that stands at row `row`, which it was not met at last ([`Self::is_met_last`]), took back a
+    /// token it had said there. Its next JOIN there that goes on settles that the word was of the life it is
+    /// in ([`Self::next_settled`]); nothing does where the address ends first, or a life begins there anew.
+    #[cold]
+    pub fn note_doubt(&self, row: usize) {
+        if let Some(peer) = self.standing_at(row) {
+            peer.standing.has(Standing::DOUBTS);
+        }
+    }
+
+    /// The first row from `row` on of an address whose node went on there since it took back a token by a
+    /// word that might have been late ([`Self::note_doubt`]), told once.
+    #[cold]
+    pub fn next_settled(&self, row: usize) -> Option<usize> {
+        let mut rows = self.peers.iter().enumerate().skip(row);
+        let settled = |peer: &PeerSlot<W>| peer.stands() && peer.standing.takes(Standing::SETTLED);
+        rows.find_map(|(at, peer)| settled(peer).then_some(at))
     }
 
     /// Whether the member at row `row` may have gone on where it is read as one that began again
@@ -10547,6 +10592,51 @@ mod tests {
         assert_eq!(beside(&d, SRC_C), None);
         meets(&mut d, SRC_A, lease_ms + 1_002);
         assert_eq!(beside(&d, SRC_C), d.row_of(SRC_A), "met at one more");
+    }
+
+    /// What a node took back at an address it was not met at last is settled by the next JOIN it says there
+    /// that goes on, told once: by none of another address, nor by one that begins another life there, nor
+    /// where the address ended. The CONTROL is a JOIN with nothing in doubt. Turned red by a doubt a JOIN
+    /// elsewhere settles, or one a new life keeps (`Standing::former_ends`).
+    #[test]
+    fn what_a_node_took_back_at_an_address_is_settled_by_its_next_join_there() {
+        let lease_ms = sn0().lease_ms;
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        let stands = || {
+            let mut d = running_dispatcher::<2>(lease_ms);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(0), 0);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(4), 100);
+            let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_000);
+            let first = d.row_of(SRC_A).expect("it stands there");
+            let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_100);
+            let told = (d.next_settled(0), d.takes_overdue());
+            assert_eq!(told, (None, None), "CONTROL");
+            d.note_doubt(first);
+            (d, first)
+        };
+        let (mut d, first) = stands();
+        let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_200);
+        let told = (d.next_settled(0), d.takes_overdue());
+        assert_eq!(told, (None, None), "at the other");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_300);
+        assert!(d.takes_overdue().is_some(), "the host is told");
+        assert_eq!(d.next_settled(0), Some(first));
+        assert_eq!(d.next_settled(0), None, "told once");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_400);
+        assert_eq!(d.next_settled(0), None, "nothing is in doubt");
+        let (mut d, _) = stands();
+        for next in [0, 1] {
+            let _ = d.ingest_join(ZID_A, SRC_A, at(next), 1_200);
+            assert_eq!(d.next_settled(0), None, "another life, {next}");
+        }
+        let (mut d, _) = stands();
+        let _ = d.ingest_join(ZID_A, SRC_B, at(0), lease_ms);
+        assert_eq!(d.sweep(lease_ms + 1_101), 1, "the first ends");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), lease_ms + 1_200);
+        assert_eq!(d.next_settled(0), None, "it was let go of");
     }
 
     /// What a node says is of the life it is in at the address it was met at last, or began again at since,

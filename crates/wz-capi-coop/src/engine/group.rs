@@ -6834,6 +6834,26 @@ impl<
         }
     }
 
+    /// The node of the member whose records are handed under the tag `sender` took back a token at an
+    /// address it was not met at last (`MulticastDispatcher::note_doubt`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn note_doubt(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_doubt(row);
+        }
+    }
+
+    /// The tag of the first member past the one tagged `after` whose node went on at its address since it
+    /// took back a token there (`MulticastDispatcher::next_settled`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn next_settled(&self, after: u64) -> Option<u64> {
+        // As `Self::next_overdue` reads a tag.
+        let past = usize::try_from(after).ok()?;
+        member_tag(self.member_table()?.next_settled(past)?)
+    }
+
     /// Whether a node had till now to say again what it declares, and, where one had, whether the
     /// group is to be asked now as well (`MulticastDispatcher::takes_overdue`). Under the session's
     /// lock.

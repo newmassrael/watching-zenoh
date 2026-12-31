@@ -3285,8 +3285,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Hand out, of each node that did not answer by the end of the time it had
     /// (`MulticastDispatcher::takes_overdue`), the retraction of each token it said in a life or at an
-    /// address that is over. Whether that time was over, and then whether the group is to be asked now
-    /// too.
+    /// address that is over, and of each it took back at an address by a word that might have been late, as
+    /// it went on there since (`MulticastDispatcher::next_settled`). Whether there was anything to act on,
+    /// and then whether the group is to be asked now too.
     #[cfg(all(feature = "group", feature = "liveliness"))]
     #[cold]
     #[inline(never)]
@@ -3297,6 +3298,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let group = self.group.as_ref().filter(|_| held.is_some());
         let asks = group?.notes.takes_overdue()?;
         drop(held);
+        let mut after = 0;
+        loop {
+            let held = self.engine.live();
+            let group = self.group.as_ref().filter(|_| held.is_some());
+            let next = group.and_then(|group| group.notes.next_settled(after));
+            drop(held);
+            let Some(member) = next else {
+                break;
+            };
+            self.retract_rows(
+                wz_session_core::multicast_member_scope::MemberRows::in_doubt_of(member),
+            );
+            #[cfg(feature = "threads")]
+            self.let_go();
+            after = member;
+        }
         let mut after = 0;
         loop {
             let held = self.engine.live();
@@ -4812,6 +4829,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             } else {
                 group.notes.note_owed(sender);
             }
+        }
+        #[cfg(feature = "liveliness")]
+        if named.doubts {
+            group.notes.note_doubt(sender);
         }
         named.spent
     }
