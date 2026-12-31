@@ -6,7 +6,7 @@
 // once against zenoh-pico and once against libwz_capi_pico, so the two counts are of the libraries.
 //
 //   op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] [-s SIZE]
-//            [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS] [-u PORT]
+//            [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS] [-u PORT] [-T NAME]
 //
 // OP is one of
 //   put          a publisher's put of SIZE bytes (the publisher declared once, before the count);
@@ -24,6 +24,8 @@
 //   open         a configuration made, a session opened to ENDPOINT and, once its read task came to its first wait,
 //                closed (THE READER AT REST, below);
 //   none         nothing: the loop alone, whose cost the others carry too;
+//   step         one turn of a session with nothing to read (THE STEP, below);
+//   put-step     a put and one such turn after it;
 //   declare-recv no loop: the declarations the session is told, COUNT of them (see below);
 //   queryable    no count: a queryable on KEY that answers each query with SIZE bytes, for -d SECONDS.
 // Every OP but open opens one session first and waits -w SECONDS (1) for the peer's
@@ -121,10 +123,20 @@
 //
 // The wait of a get and the counters use POSIX threads and C11 atomics, not the library's own mutex and
 // condition variable, so the library under test pays for neither. Of a library of one thread
-// (Z_FEATURE_MULTI_THREAD 0), which has no task that reads its link, it does none, put and put-batched alone:
-// every other OP waits for what such a task would read. The program then reads the link itself: it steps its
+// (Z_FEATURE_MULTI_THREAD 0), which has no task that reads its link, it does none, put, put-batched, step and
+// put-step alone: every other OP waits for what such a task would read. The program then reads the link itself: it steps its
 // session once a second of its waits and of the count (STEP_NS), at the slots of the operations, so that a run
-// of more operations takes as many steps as one of fewer and their difference holds none.
+// of more operations takes as many steps as one of fewer and their difference holds none. step and put-step take
+// no such step: theirs are the operations.
+//
+// THE STEP. A program that steps its session pays for each turn whether or not something came, beside what it sends.
+// The turn waits for input STEP_WAIT_MS, and a run holds far more of them than of the read wait a session has unless
+// told, so -e states that wait as its endpoint's tout. On a library of one thread it is zp_spin_once. One of threads
+// has no such call: its read task is stopped once the peer's subscriber was heard, and the turn is wz's
+// zext_session_step, so the program is built over zext.h for it (BENCH_ZEXT) and refuses the two OPs otherwise.
+//
+// -T NAME (BENCH_PROGRAM_TRANSPORT only): the session's links go over the program's transport, program_transport.h,
+// under NAME, as the peer's do. An OP that opens a session an operation has none to give it and refuses it.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -148,6 +160,12 @@
 
 #include "bench_api.h"
 #include "bench_window.h"
+#ifdef BENCH_ZEXT
+#include "zext.h"
+#endif
+#ifdef BENCH_PROGRAM_TRANSPORT
+#include "program_transport.h"
+#endif
 
 #if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1 && Z_FEATURE_QUERY == 1 && Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_MATCHING == 1
 
@@ -155,6 +173,7 @@ static const char *mode = "peer";
 static const char *connect_to = NULL;
 static const char *listen_on = NULL;
 static const char *keyexpr = "thr";
+static const char *transport_name = NULL;
 static size_t size = 8;
 
 static z_owned_session_t session;
@@ -255,6 +274,12 @@ static int make_config(z_owned_config_t *config) {
         z_drop(z_move(*config));
         return -1;
     }
+#ifdef BENCH_PROGRAM_TRANSPORT
+    if (transport_name != NULL && pt_attach(config, transport_name, PT_ROLE_LINKS) != 0) {
+        z_drop(z_move(*config));
+        return -1;
+    }
+#endif
     return 0;
 }
 
@@ -560,11 +585,61 @@ static int op_open(void) {
     return rested;
 }
 
+// How often a library of one thread is stepped (see the header): well inside the lease, and rarely, since a step
+// may wait on a quiet link for input.
+#define STEP_NS 1000000000ULL
+
+// What a step of the operations step and put-step waits for input, in milliseconds (THE STEP), and the same as the
+// endpoint states it.
+#define STEP_WAIT_MS 1
+#define STEP_WAIT_TOUT "#tout=1"
+
+// Whether the library reads its links on a task of its own; one of one thread reads them in the program's steps.
+#if Z_FEATURE_MULTI_THREAD == 1
+#define PROGRAM_STEPS 0
+#else
+#define PROGRAM_STEPS 1
+#endif
+
+// Whether the program has a call that steps its session (THE STEP).
+#if PROGRAM_STEPS || (defined(BENCH_ZEXT) && defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1)
+#define HAS_STEP 1
+#else
+#define HAS_STEP 0
+#endif
+
+static int op_step(void) {
+#if PROGRAM_STEPS
+    return zp_spin_once(z_loan(session)) ? 0 : -1;
+#elif HAS_STEP
+    return zext_session_step(z_loan(session), STEP_WAIT_MS, NULL);
+#else
+    return -1;
+#endif
+}
+
+static int op_put_step(void) {
+    const int put = op_put();
+    const int step = op_step();
+    return put != 0 ? put : step;
+}
+
+// The session handed to the program to step: a library of threads stops its read task.
+static int take_the_steps(void) {
+#if Z_FEATURE_MULTI_THREAD == 1
+    return zp_stop_read_task(z_loan_mut(session));
+#else
+    return 0;
+#endif
+}
+
 static const struct {
     const char *name;
     int (*run)(void);
 } OPS[] = {
     {"none", op_none},
+    {"step", op_step},
+    {"put-step", op_put_step},
     {"put", op_put},
     {"put-batched", op_put},
     {"adv-put", op_adv_put},
@@ -578,20 +653,9 @@ static const struct {
 static int usage(void) {
     fprintf(stderr,
             "usage: op_probe -o OP -m peer (-e ENDPOINT | -l ENDPOINT) [-n COUNT] [-t SECONDS] [-w SECONDS] "
-            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS] [-u PORT]\n");
+            "[-s SIZE] [-k KEY] [-d SECONDS] [-a START|-] [-g MS] [-r SECONDS] [-b PUTS] [-u PORT] [-T NAME]\n");
     return 2;
 }
-
-// How often a library of one thread is stepped (see the header): well inside the lease, and rarely, since a step
-// may wait on a quiet link for input.
-#define STEP_NS 1000000000ULL
-
-// Whether the library reads its links on a task of its own; one of one thread reads them in the program's steps.
-#if Z_FEATURE_MULTI_THREAD == 1
-#define PROGRAM_STEPS 0
-#else
-#define PROGRAM_STEPS 1
-#endif
 
 static void step_session(void) {
 #if PROGRAM_STEPS
@@ -894,7 +958,7 @@ int main(int argc, char **argv) {
     unsigned long window = 0;
     unsigned long relay = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:b:u:")) != -1) {
+    while ((opt = getopt(argc, argv, "o:m:e:l:n:t:w:s:k:d:a:g:r:b:u:T:")) != -1) {
         switch (opt) {
             case 'o':
                 op = optarg;
@@ -946,6 +1010,9 @@ int main(int argc, char **argv) {
             case 'u':
                 relay = strtoul(optarg, NULL, 10);
                 break;
+            case 'T':
+                transport_name = optarg;
+                break;
             default:
                 return usage();
         }
@@ -958,7 +1025,32 @@ int main(int argc, char **argv) {
     const int serves = strcmp(op, "queryable") == 0;
     const int receives = strcmp(op, "declare-recv") == 0;
     if (run == NULL && !serves && !receives) return usage();
-    if (PROGRAM_STEPS && run != op_none && run != op_put) {
+    const int steps = run == op_step || run == op_put_step;
+    const int puts = run == op_put || run == op_put_step;
+    if (steps && !HAS_STEP) {
+        printf("op_probe: %s steps the session, and this build has no call that does (BENCH_ZEXT)\n", op);
+        return 1;
+    }
+#ifndef BENCH_PROGRAM_TRANSPORT
+    if (transport_name != NULL) {
+        printf("op_probe: -T needs a build with BENCH_PROGRAM_TRANSPORT (wz only)\n");
+        return 1;
+    }
+#endif
+    if (transport_name != NULL && run == op_open) {
+        printf("op_probe: %s opens a session an operation, and the program's transport carries one\n", op);
+        return 1;
+    }
+    // The wait of every step the operations make (THE STEP).
+    char stepped_end[256];
+    if (steps && connect_to != NULL) {
+        if (snprintf(stepped_end, sizeof stepped_end, "%s%s", connect_to, STEP_WAIT_TOUT) >= (int)sizeof stepped_end) {
+            printf("op_probe: %s is too long an endpoint\n", connect_to);
+            return 1;
+        }
+        connect_to = stepped_end;
+    }
+    if (PROGRAM_STEPS && run != op_none && !puts && !steps) {
         printf("op_probe: %s waits for what a task of the library reads, and this library is of one thread\n", op);
         return 1;
     }
@@ -1024,7 +1116,7 @@ int main(int argc, char **argv) {
         work_until_ns(bench_now_ns() + (uint64_t)settle * 1000000000ULL);
     }
     phase = PHASE_DECLARING;
-    if (run == op_put) {
+    if (puts) {
         z_publisher_options_t options;
         z_publisher_options_default(&options);
         const z_result_t rc = z_declare_publisher(z_loan(session), &publisher, z_loan(key), &options);
@@ -1034,7 +1126,7 @@ int main(int argc, char **argv) {
         }
     }
     if (run == op_adv_put && declare_adv_publisher() != 0) return 1;
-    if (run == op_put || run == op_adv_put) {
+    if (puts || run == op_adv_put) {
         uint8_t *value = (uint8_t *)z_malloc(size);
         if (value == NULL) {
             printf("op_probe: no memory for a payload of %zu bytes\n", size);
@@ -1052,7 +1144,14 @@ int main(int argc, char **argv) {
         z_drop(z_move(querier));
     } else if (start_on_input && !opens) {
         phase = PHASE_AWAITING_SUBSCRIBER;
-        if (await_subscriber(run == op_put, ready_s) < 0) return 1;
+        if (await_subscriber(puts, ready_s) < 0) return 1;
+    }
+    if (steps) {
+        const int rc = take_the_steps();
+        if (rc < 0) {
+            printf("op_probe: the session's read task was not stopped (%d)\n", rc);
+            return 1;
+        }
     }
     if (start_on_input) {
         if (!opens) {
@@ -1094,7 +1193,7 @@ int main(int argc, char **argv) {
     uint64_t step_ns = t0 + STEP_NS;
     for (unsigned long i = 0; i < count; i++) {
         const uint64_t target = t0 + span * (batched ? i - i % window : i) / count;
-        if (PROGRAM_STEPS && target >= step_ns) {
+        if (PROGRAM_STEPS && !steps && target >= step_ns) {
             step_session();
             step_ns += STEP_NS;
         }
@@ -1136,12 +1235,15 @@ int main(int argc, char **argv) {
         work_until_ns(leave_ns);
     }
 
-    if (run == op_put) z_drop(z_move(publisher));
+    if (puts) z_drop(z_move(publisher));
 #ifdef HAS_ADVANCED
     if (run == op_adv_put) z_drop(z_move(adv_publisher));
 #endif
-    if (run == op_put || run == op_adv_put) z_drop(z_move(payload));
+    if (puts || run == op_adv_put) z_drop(z_move(payload));
     if (!opens) z_drop(z_move(session));
+#ifdef BENCH_PROGRAM_TRANSPORT
+    if (transport_name != NULL) pt_let_go();
+#endif
     return 0;
 }
 

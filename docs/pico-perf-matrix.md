@@ -521,8 +521,17 @@ bash scripts/opcount-ratchet.sh get                        # the pairs the rows 
 `opcount-pair` checks the commit out, builds its library as that tree builds its profile, and reads both libraries in
 one run under the same programs with the instrument at hand; zenoh-pico is not run. With
 `PICO_CMP_PACKAGE_PROFILE` or `PICO_CMP_PACKAGE_PROFILE_FILE` both arms are the first link of that profile's package,
-each made by its own tree's scripts; of a library of one thread the pair reads `put` and `put-batched`, the operations
-`op_probe` does without a task that reads the link. Each cell is then judged against
+each made by its own tree's scripts; of a library of one thread the pair reads `put`, `put-batched`, `step` and
+`put-step`, the operations `op_probe` does without a task that reads the link.
+
+A program that steps its session pays for each turn, so a pair of a package also reads `step`, one turn of a session
+with nothing to read, and `put-step`, a put and the turn after it (`op_probe.c`, THE STEP). With
+`PICO_CMP_TRANSPORT=program` its links go over a transport the bench programs supply
+(`scripts/host-bench/program_transport.h`), where a put hands its bytes to a call of the program's and not to a socket
+of the library's; the operations there are `put,put-step,step,none`. A library of threads sends on the program's
+thread and works on its own: `PICO_CMP_SEPARATE_THREADS=1` gives the line by thread beside the sum.
+
+Each cell is then judged against
 what that run read of its row's commit. `opcount-ratchet.sh` is one lane: `get`, `send` (the put and the paced loop) or
 `declare` (the declarations and the open). A row written from a pair of another instrument says what that instrument
 read at the commit of the row before it (`reread`), so the higher number of another machine is no raise and a raise
