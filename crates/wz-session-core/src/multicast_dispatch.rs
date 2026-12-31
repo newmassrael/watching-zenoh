@@ -3872,6 +3872,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The row of the first other address past row `after` the node in row `row` stands at: `None`
     /// for one that stands at one address, as nearly every one does.
+    // Out of line: every word about a node at two addresses is read by this one walk of the rows.
+    #[inline(never)]
     pub fn row_beside(&self, row: usize, after: Option<usize>) -> Option<usize> {
         let peer = self.standing_at(row)?;
         if !self.debt_of(peer).many {

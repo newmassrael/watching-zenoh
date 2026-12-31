@@ -1645,7 +1645,7 @@ mod tests {
 
         /// What the sender was told of its receiver, known by 2: the end and the result, the
         /// message over last.
-        fn ended(&self, message: u32) -> (zext_transfer_end_t, Option<u64>) {
+        fn ended(&self, message: u32) -> (zext_transfer_endpoint_end_t, Option<u64>) {
             let events = &self.peers[0].events;
             let last = events.last().expect("an event");
             assert_eq!(

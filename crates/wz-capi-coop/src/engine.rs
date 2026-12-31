@@ -4371,14 +4371,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// higher before.
     #[inline(always)]
     fn raise(&self, stage: u8) {
-        // The calls beside the stage are written in the same hold as they are.
+        // The calls beside the stage stand as they are (`StandingWord::raise`).
         #[cfg(feature = "app-transport")]
-        {
-            use wz_runtime_coop::session_drive::LinkWaits;
-            self.rooms
-                .waits()
-                .between_calls(&mut || self.standing.0.raise(stage));
-        }
+        self.standing.0.raise(stage);
         #[cfg(all(not(feature = "app-transport"), feature = "threads"))]
         if stage >= Standing::RELEASED {
             self.standing.0.store(stage, Ordering::Release);
@@ -5078,10 +5073,10 @@ pub(crate) struct Takes {
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) dues_walked: core::sync::atomic::AtomicUsize,
     /// The readings of the faces' dues a pass of the pump made for its wait (`direct`,
-    /// `Session::look_rows`).
+    /// `Session::walk_faces`).
     pub(crate) pass_wait_dues: core::sync::atomic::AtomicUsize,
     /// The waits whose faces' entries were read off their rows (`direct`,
-    /// `Session::face_entries`), and not kept from the wait before.
+    /// `Session::walk_faces`), and not kept from the wait before.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) faces_entries_read: core::sync::atomic::AtomicUsize,
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
