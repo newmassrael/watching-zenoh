@@ -5988,6 +5988,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.published.gated(!self.key_gate.is_closed());
     }
 
+    /// Where the rows of the one table of entities lie, a row told ([`Self::publish_rows_to`]) by
+    /// its place alone.
+    pub fn entity_ground(&self) -> crate::slot_map::RowsGround<Subscriber<F, P>>
+    where
+        P: Storage<Layout = crate::slot_map::InSlot>,
+    {
+        self.subscribers.ground_in(self.subscribers_lend())
+    }
+
     /// Whether the key gate admits a peer's message without asking anything of it, as what
     /// [`Self::publish_rows_to`] told is told.
     pub const fn key_gate_open(&self) -> bool {
