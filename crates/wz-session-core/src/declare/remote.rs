@@ -2292,6 +2292,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
 
     /// Hand the holder's own observer, then each installed `on_decl` observer, the borrowed
     /// [`DeclView`]; the count of the installed ones fired.
+    // Out of line where a member's silence and return tell of what it declared too.
+    #[cfg_attr(feature = "session-multicast", inline(never))]
     pub fn dispatch_declared_borrowed(&mut self, view: &dyn DeclView) -> usize {
         self.own.on_declared(view);
         self.observers.fire_declared(view)

@@ -2799,23 +2799,18 @@ impl<P: Storage> RemoteTokens<P> {
             .row
             .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
         #[cfg(feature = "session-multicast")]
-        if member && !word.former && !held.is_some_and(crate::key_arena::KeyRef::said_by_one) {
-            let before = self.0.takes_former(keys, id, resolved);
-            if before.is_some() {
-                return placed
-                    | DeclareCame::moving(self.said_again(keys, id, before, given, told));
-            }
-            let row = self.tokens(keys).find(id);
-            let held = row.and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
-            return placed
-                | DeclareCame::moving(told(
-                    LivelinessSampleKind::Put,
-                    resolved,
-                    held,
-                    id,
-                    Audience::EVERY,
-                ));
-        }
+        let held =
+            if member && !word.former && !held.is_some_and(crate::key_arena::KeyRef::said_by_one) {
+                let before = self.0.takes_former(keys, id, resolved);
+                if before.is_some() {
+                    return placed
+                        | DeclareCame::moving(self.said_again(keys, id, before, given, told));
+                }
+                let row = self.tokens(keys).find(id);
+                row.and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr))
+            } else {
+                held
+            };
         placed
             | DeclareCame::moving(told(
                 LivelinessSampleKind::Put,
