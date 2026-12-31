@@ -356,6 +356,10 @@ fn a_call_behind_a_put_the_close_overtakes_is_heard_or_told_of_it() {
     });
 }
 
+/// How many steps of a call lie between two at which it stands across the close's mark: fewer than one
+/// hold of its link's place takes.
+const HOLD_STRIDE: usize = 7;
+
 /// The program's links, whose place a call may hold as the close tells them their end.
 const PROGRAMS: [Over; 2] = [Over::ProgramDatagrams, Over::Program];
 
@@ -372,11 +376,13 @@ fn a_call_that_holds_its_link_as_it_is_told_its_end_is_heard_or_told_of_the_clos
         .flat_map(|over| CALLS.map(|call| (*over, call)))
     {
         let mut stood = 0;
-        for at in 0.. {
+        // Each of the two is walked a stride at a time, the second from another step for each first.
+        for (nth, at) in (0..).step_by(HOLD_STRIDE).enumerate() {
             let across = |more| made_in_order(over, call, Stands::AcrossTheMark(at, more)).0;
-            let stands = (0..).take_while(|more| across(*more)).count();
+            let steps = (nth % HOLD_STRIDE..).step_by(HOLD_STRIDE);
+            let stands = steps.take_while(|more| across(*more)).count();
             stood += stands;
-            if stands == 0 {
+            if stands == 0 && !across(0) {
                 break;
             }
         }
