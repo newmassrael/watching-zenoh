@@ -11526,8 +11526,9 @@ mod tests {
 
     /// What the life before said ends at the frame that shows it over where the time the node had to
     /// answer is over by then too, however many beats ago and however long that life's lease is. The
-    /// CONTROLs are that time over as the doubt stands, and nothing told between. Turned red by the end
-    /// of that time read of its last beat alone (`MulticastDispatcher::note_number_again`).
+    /// beats of another node, which began again since, go on past that time. The CONTROLs are the time
+    /// of each over as the doubts stand, and nothing told ahead of the frame. Turned red by the end of
+    /// that time read of its last beat alone (`MulticastDispatcher::note_number_again`).
     #[test]
     fn a_life_shown_to_be_over_past_the_time_to_answer_ends_at_once() {
         const LEASE_MS: u64 = 8_000;
@@ -11536,24 +11537,34 @@ mod tests {
             lease_ms: 1_000_000,
             ..sn0()
         };
-        assert_eq!(d.ingest_join(ZID_A, SRC_A, terms, 0), JoinOutcome::Admitted);
-        let _ = d.admit_member_head(SRC_A, frame_head(true, 0), 0);
-        d.ingest_join(ZID_A, SRC_A, terms, 1_000);
-        let mut overs = 0;
-        for now_ms in (1_000..4 * LEASE_MS).step_by(500) {
+        let (mut overs, mut told) = ([usize::MAX; 2], 0);
+        for now_ms in (0..6 * LEASE_MS).step_by(500) {
+            for (zid, src, at_ms) in [(ZID_A, SRC_A, 0), (ZID_B, SRC_B, 2 * LEASE_MS)] {
+                if now_ms == at_ms {
+                    assert_eq!(
+                        d.ingest_join(zid, src, terms, now_ms),
+                        JoinOutcome::Admitted
+                    );
+                    let _ = d.admit_member_head(src, frame_head(true, 0), now_ms);
+                } else if now_ms == at_ms + 1_000 {
+                    d.ingest_join(zid, src, terms, now_ms);
+                }
+            }
             d.note_joined(now_ms, true);
             if d.takes_overdue().is_some() {
-                assert_eq!(d.next_overdue(0), Some(0), "at {now_ms}");
-                assert!(d.doubted_at(0), "CONTROL: at {now_ms}");
-                overs += 1;
+                let row = d.next_overdue(0).expect("the row it is over at");
+                assert!(d.doubted_at(row), "CONTROL: at {now_ms}");
+                overs[told] = row;
+                told += 1;
             }
         }
-        assert_eq!(overs, 1, "CONTROL: its time is over, once");
-        assert_eq!(d.next_overdue(0), None, "CONTROL: ahead of the frame");
-        let _ = d.admit_member_head(SRC_A, frame_head(true, 0), 4 * LEASE_MS);
-        assert!(!d.doubted_at(0), "the frame shows it");
+        let rows = [SRC_A, SRC_B].map(|src| d.row_of(src).expect("it stands"));
+        assert_eq!(overs, rows, "CONTROL: the time of each is over, once");
+        assert_eq!(d.takes_overdue(), None, "CONTROL: ahead of the frame");
+        let _ = d.admit_member_head(SRC_A, frame_head(true, 0), 6 * LEASE_MS);
+        assert!(!d.doubted_at(rows[0]), "the frame shows it");
         assert!(d.takes_overdue().is_some(), "the host is told");
-        assert_eq!(d.next_overdue(0), Some(0));
+        assert_eq!(d.next_overdue(0), Some(rows[0]));
     }
 
     /// A full table hears a node at the address it was met at last, the one it was heard from least
