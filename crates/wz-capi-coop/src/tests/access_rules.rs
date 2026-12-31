@@ -37,7 +37,7 @@ fn zid(byte: u8) -> Zid {
 }
 
 /// The traffic policy of the access control `acl` alone.
-fn policy_of(acl: AclPolicy) -> InterceptorConfig {
+pub(super) fn policy_of(acl: AclPolicy) -> InterceptorConfig {
     InterceptorConfig::default().with_acl(acl)
 }
 
@@ -50,12 +50,23 @@ fn denying_secret_puts_of(subject: SubjectSelector) -> AclPolicy {
 /// A policy that allows what no rule names and denies, in the direction `flow`, a put on a key
 /// under `lab/secret/` of a face whose peer `subject` selects.
 fn denying_secret_puts(subject: SubjectSelector, flow: AclFlow) -> AclPolicy {
+    denying(subject, flow, AclMessage::Put, "lab/secret/**")
+}
+
+/// A policy that allows what no rule names and denies, in the direction `flow`, a `message` on a key
+/// `keys` includes of a face whose peer `subject` selects.
+pub(super) fn denying(
+    subject: SubjectSelector,
+    flow: AclFlow,
+    message: AclMessage,
+    keys: &str,
+) -> AclPolicy {
     AclPolicy::new(AclConfig {
         default_permission: Permission::Allow,
         rules: vec![AclRule {
             subject,
-            key_exprs: vec!["lab/secret/**".to_owned()],
-            messages: vec![AclMessage::Put],
+            key_exprs: vec![keys.to_owned()],
+            messages: vec![message],
             flow,
             permission: Permission::Deny,
             link_protocols: Vec::new(),
