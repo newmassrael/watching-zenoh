@@ -995,9 +995,7 @@ fn hand_unmet<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
             continue;
         }
         if frame.priority == crate::qos::Priority::DEFAULT {
-            dispatcher
-                .exclusive(held.hold())
-                .said_ahead(usize::MAX, now_ms);
+            dispatcher.exclusive(held.hold()).said_ahead(row, now_ms);
         }
         held.came_after(frame.given);
         let place = (true, crate::sn::to_wire(frame.sn), frame.priority);
@@ -3998,7 +3996,10 @@ mod batch_walk_tests {
             }
             encode_join(&p, &sent)
         };
-        let local = params(&[0x11; 4]);
+        let local = MulticastParams {
+            join_interval_ms: 100,
+            ..params(&[0x11; 4])
+        };
         // What the last of the units had the lines do.
         let told = |units: &[Vec<u8>]| {
             let (mut d, mut rows) = running_own();
