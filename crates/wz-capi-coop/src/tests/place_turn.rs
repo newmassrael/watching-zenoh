@@ -489,6 +489,75 @@ mod searches {
         }
     }
 
+    /// A droppable put that finds its link's place taken as the session closes, the place kept past the
+    /// put's wait, is heard where it was answered as sent, and told the close otherwise, none counted
+    /// lost, wherever either of the two threads stands still for a second. CONTROL: some order gives
+    /// each. Turned red by a put laid once the close looked at what lies laid for the last time
+    /// (`Session::end_kept_puts`).
+    #[cfg(all(feature = "link-facts", wz_lays_puts))]
+    #[test]
+    fn a_put_kept_out_of_its_links_place_beside_a_close_is_heard_or_told_the_close() {
+        const WAIT_US: u64 = 1_000;
+        const STILL_NS: u64 = 1_000_000_000;
+        for (by_the_library, close_stands) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let mut came_to = [0; 2];
+            for points in 0.. {
+                let (stood, sent) = in_one_order(move |sim| {
+                    let world = Linked::up(sim, 1, HeldPublishDrop::HeldFaces, Some(WAIT_US));
+                    let listener: &IpEngine = &world.listener;
+                    if by_the_library {
+                        listener.driven_by_the_library();
+                    }
+                    let mut made = None;
+                    let (own, stood) = scope(|threads| {
+                        holding(listener, || {
+                            let own = threads.spawn(|| {
+                                if !close_stands {
+                                    stand_back_after(points, STILL_NS);
+                                }
+                                (put(listener, CongestionControl::Drop), stood_back())
+                            });
+                            // Until the put sleeps for the place, stands still or is done.
+                            Parker::new().park_timeout_ns(1);
+                            let closed = threads.spawn(|| {
+                                if close_stands {
+                                    stand_back_after(points, STILL_NS);
+                                }
+                                wz_capi_port::SessionDrive::close(listener);
+                                stood_back()
+                            });
+                            Parker::new().park_timeout_ns(2 * WAIT_US * 1_000);
+                            made = Some((own, closed));
+                        });
+                        let (own, closed) = made.take().expect("made with the place held");
+                        let ((own, stood), closed) = (own.join(), closed.join());
+                        (own, stood || closed)
+                    });
+                    let case =
+                        format!("library {by_the_library}, {close_stands} {points}: {own:?}");
+                    let lost = listener.messages_lost_on_the_books();
+                    let heard = world.heard(sim)[0];
+                    assert_eq!((heard, lost), (usize::from(own.is_ok()), 0), "{case}");
+                    if let Err(told) = own {
+                        assert_eq!(told, FanoutError::SessionClosed, "{case}");
+                    }
+                    (stood, heard != 0)
+                });
+                if !stood {
+                    break;
+                }
+                came_to[usize::from(sent)] += 1;
+            }
+            let case = format!("library {by_the_library}, the close stands: {close_stands}");
+            assert!(
+                came_to.iter().all(|runs| *runs > 0),
+                "CONTROL: {case}: {came_to:?}"
+            );
+        }
+    }
+
     /// A droppable put of `payload` made on `listener` by a thread of its own while this one holds the place of
     /// its first client's link and runs no more: it is answered as sent.
     #[cfg(wz_lays_puts)]
