@@ -531,6 +531,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_congested/own_sends.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/program_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/program_wait/held.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/refused.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/send_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/turns.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/untold.rs` | excluded: test | Test-only file by its name. |
