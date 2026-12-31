@@ -8371,6 +8371,11 @@ const HELD_AT_LEAST: u32 = 256;
 /// [`HELD_AT_LEAST`], in microseconds: a socket a program gave more room holds more.
 const HELD_FOR_US: u64 = 1_000;
 
+/// The most units a read that waits for nothing takes, whatever its clock says: a program that moves
+/// the clock itself moves it in no step, so no time ends one there. A socket given sixteen times the
+/// usual room is still read whole in one step.
+const HELD_AT_MOST: u32 = 16 * HELD_AT_LEAST;
+
 /// What a read's wait leaves its turn of the rows (`Session::pump`), what its wait found
 /// ready lent for `'r` from the pump's set. What the wait found was marked where its readers read
 /// it as it ended (`Session::mark_found`), and nothing after reads the reader's rows.
@@ -15400,8 +15405,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// They end with the read's time. One that has none, a step of no wait or in a session whose program
     /// drives it, ends once it read what a socket held as it began ([`HELD_AT_LEAST`],
-    /// [`HELD_FOR_US`]), and a read asked for one unit with the pass that read it. What they leave is
-    /// told held (`Self::report_read`). The clock is read once a pass, which is the pass's own reading.
+    /// [`HELD_FOR_US`]) or [`HELD_AT_MOST`], and a read asked for one unit with the pass that read it.
+    /// What they leave is told held (`Self::report_read`). The clock is read once a pass, which is the pass's own reading.
     #[inline(never)]
     pub(super) fn read_what_is_there(
         &self,
@@ -15428,14 +15433,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             until_us = self.read_until(at.began_us, most_us);
         }
         let timed = until_us.is_some();
-        let mut may_hold = if timed { 0 } else { HELD_AT_LEAST };
+        let (least, most) = if timed {
+            (0, u32::MAX)
+        } else {
+            (HELD_AT_LEAST, HELD_AT_MOST)
+        };
+        let mut units = 0_u32;
         while last.units != 0 && last.left && self.left_input() {
             let now_us = self.read_begins();
             let left_us = until_us
                 .get_or_insert(now_us.saturating_add(HELD_FOR_US))
                 .saturating_sub(now_us);
-            may_hold = may_hold.saturating_sub(last.units);
-            if left_us == 0 && may_hold == 0 {
+            units = units.saturating_add(last.units);
+            if units >= most || (left_us == 0 && units >= least) {
                 break;
             }
             *at = StepRead::default();
