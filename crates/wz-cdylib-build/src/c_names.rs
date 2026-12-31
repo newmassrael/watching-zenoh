@@ -478,7 +478,11 @@ mod tests {
     /// place, the first map that holds a path deciding, or a name compared by case or separator.
     #[test]
     fn a_library_of_another_place_is_the_same_to_the_linker() {
-        let places = [r"C:\w", r"C:\Users\some one\checkouts\0", r"D:\a\bc"];
+        let places = [
+            r"C:\wz\tree",
+            r"C:\Users\some one\checkouts\0",
+            r"D:\a\bc\def",
+        ];
         let read = places.map(|place| {
             let mut library = library(place);
             let length = library.len();
