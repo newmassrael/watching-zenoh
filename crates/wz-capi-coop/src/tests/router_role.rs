@@ -1524,7 +1524,7 @@ fn put_riding(
 }
 
 /// The messages the links of `session` lost.
-#[cfg(feature = "link-facts")]
+#[cfg(all(feature = "link-facts", feature = "queryable", feature = "query"))]
 fn lost_on_links(session: &IpEngine) -> u64 {
     wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
 }
