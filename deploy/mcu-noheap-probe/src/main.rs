@@ -462,7 +462,7 @@ fn main() -> ! {
                 let encoded = LentDeclaration::TokenReply {
                     token_id,
                     keyexpr,
-                    interest_id,
+                    interest_id: Some(interest_id),
                 }
                 .written_as(DeclareQosExt::default())
                 .write_into(&mut buf);
