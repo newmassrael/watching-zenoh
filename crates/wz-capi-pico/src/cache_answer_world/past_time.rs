@@ -38,8 +38,9 @@ struct Late {
     publishers: usize,
     /// Whether they put on the first key, all of them.
     one_key: bool,
-    /// Whether they number their samples, and so tell a heartbeat.
+    /// Whether they number their samples, and so tell a heartbeat, but where they are `quiet`.
     numbered: bool,
+    quiet: bool,
     /// Whether the subscriber recovers what it missed.
     recovers: bool,
     /// Whether it asks each publisher as it is told of it, beside every one's history.
@@ -71,6 +72,7 @@ impl Late {
         publishers: 1,
         one_key: false,
         numbered: false,
+        quiet: false,
         recovers: false,
         detects: false,
         kept: 12,
@@ -129,6 +131,8 @@ unsafe fn publisher(of: &Late, serving: &Node, key: &CStr) -> ze_owned_advanced_
     options.publisher_detection = true;
     if of.numbered {
         options.sample_miss_detection.is_enabled = true;
+    }
+    if of.numbered && !of.quiet {
         options.sample_miss_detection.heartbeat_mode =
             crate::advanced::ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC;
         options.sample_miss_detection.heartbeat_period_ms = 100;
@@ -875,15 +879,19 @@ fn a_publisher_that_started_again_is_heard_in_its_order() {
         (false, false, false),
     ] {
         for (before, kept) in [(6, 2), (4, 3), (2, 6), (2, 3), (3, 2)] {
-            for (live, takes, between) in [
-                (1, None, Between::Ends),
-                (1, None, Between::Crashes),
-                (1, None, Between::LosesLink),
-                (12, None, Between::LosesLink),
-                (12, Some(16), Between::Ends),
-                (12, Some(16), Between::Crashes),
-                (12, Some(16), Between::LosesLink),
-            ] {
+            let each = |live, takes, is_late| {
+                [Between::Ends, Between::Crashes, Between::LosesLink]
+                    .map(|between| (live, takes, is_late, between))
+            };
+            for (live, takes, is_late, between) in [
+                each(1, None, false),
+                each(12, None, false),
+                each(12, None, true),
+                each(12, Some(16), false),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 let of = Lives {
                     numbered,
                     recovers,
@@ -892,6 +900,7 @@ fn a_publisher_that_started_again_is_heard_in_its_order() {
                     kept,
                     live,
                     takes,
+                    is_late,
                     between,
                 };
                 // SAFETY: the handles are of that frame, over sessions of its world's.
@@ -920,6 +929,8 @@ struct Lives {
     live: usize,
     /// The bytes a link takes at once from the second life on, where not all.
     takes: Option<usize>,
+    /// What the subscriber asks once it is told of the publisher comes to it after all it puts live.
+    is_late: bool,
     between: Between,
 }
 
@@ -945,16 +956,14 @@ unsafe fn heard_of_two_lives(lives: Lives) -> (Vec<usize>, u64) {
         kept,
         live,
         takes,
+        is_late,
         between,
     } = lives;
     let starts_again = between != Between::LosesLink;
     let of = Late {
         numbered,
-        kept: if starts_again {
-            kept.max(before)
-        } else {
-            before + kept + live
-        },
+        quiet: !recovers,
+        kept: before + kept + live,
         live,
         ..Late::PLAIN
     };
@@ -1040,15 +1049,24 @@ unsafe fn heard_of_two_lives(lives: Lives) -> (Vec<usize>, u64) {
         let unheard = crate::result::Z_ERR_TRANSPORT_TX_FAILED;
         assert!((before..last).all(|nth| put(&second, nth) == unheard));
         world.turns_until("the publisher's link", || up(&node) == 1);
+        let mut reads = true;
         for nth in last..last + live {
             // One put before the subscriber is told of reaches nobody, and is kept.
             let answer = put(&second, nth);
             assert!([Z_OK, unheard].contains(&answer), "{answer}");
+            if is_late && reads && answer == Z_OK {
+                world.stop_reading(&node, 0);
+                reads = false;
+            }
             if live != 1 {
                 world.turn();
             }
         }
         world.take_sends_whole();
+        if is_late {
+            assert!(!reads, "none was put live: {lives:?}");
+            world.read_again();
+        }
         world.turns_to_rest();
         let nths: Vec<usize> = (heard.lock().expect("no test failed in it").iter())
             .map(|bytes| u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes")) as usize)
