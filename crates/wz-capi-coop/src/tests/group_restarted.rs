@@ -25,6 +25,8 @@ use super::group_stack::{member_config, Network, Turns, GROUP};
 use super::group_wire::{beacon, hand_in};
 use super::group_wire::{hand_in_from, params, walk_datagram, Ask};
 
+mod life;
+
 const OLD: &str = "demo/alive/old";
 const NEW: &str = "demo/alive/new";
 /// The key of the session's liveliness subscriber.
