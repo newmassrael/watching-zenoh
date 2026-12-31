@@ -869,7 +869,7 @@ mod tests {
                 let read = unsafe { publisher_ext(at) }.map(|(storage, _)| storage);
                 // SAFETY: as above.
                 #[cfg(not(feature = "link-history-gate"))]
-                let read = unsafe { lent_by(at, |ext| ext.storage) };
+                let read = unsafe { lent_by(at, |ext| ext.storage, lent_span_bytes(1, 0)) };
                 answered(read)
             },
         );
@@ -886,7 +886,7 @@ mod tests {
                 let read = unsafe { subscriber_ext(at) }.map(|(storage, _)| storage);
                 // SAFETY: as above.
                 #[cfg(not(feature = "link-history-gate"))]
-                let read = unsafe { lent_by(at, |ext| ext.storage) };
+                let read = unsafe { lent_by(at, |ext| ext.storage, lent_span_bytes(1, 0)) };
                 answered(read)
             },
         );

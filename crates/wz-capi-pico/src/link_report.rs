@@ -615,10 +615,7 @@ mod tests {
         report.group_entries = ZEXT_GROUP_ENTRIES_PER_MEMBER;
         assert!(read(&mut report).expect("per member").by_member());
         report.group_entries = ZEXT_GROUP_ENTRIES_PER_MEMBER + 1;
-        assert_eq!(
-            read(&mut report).err(),
-            Some(crate::result::ZEXT_ERR_UNSUPPORTED)
-        );
+        assert_eq!(read(&mut report).err(), Some(crate::result::Z_EINVAL));
     }
 
     /// Each entry holds the code its operation answers for a send that came to its outcome: a send
