@@ -810,9 +810,10 @@ pub const JOIN_APART_MS: u64 = 100;
 /// node: past this many with no rest between them, one more is answered as one met again.
 const JOIN_SOON_MOST: u8 = 128;
 
-/// How much longer an ask waits for another member's with each member past the second, in
-/// milliseconds: more than a datagram takes to every member and its answer back, so most of those
-/// that would ask meanwhile hear the first that does.
+/// How much longer an ask waits with each member past the second, in milliseconds: more than a datagram
+/// takes to every member and its answer back, so the asks of members that want the same are not one
+/// burst. As long after the JOIN a session opened with, those that stood have answered it, and one ask is
+/// for them all.
 const ASK_APART_OF_MEMBER_MS: u64 = 10;
 
 /// How many beats a lease has: the longest pause between two asks of a group is one.
@@ -820,8 +821,8 @@ const BEATS_OF_LEASE: u64 = 8;
 
 /// The asks a session makes its group, one for all that is due by then of its nodes, whatever has each
 /// asked ([`crate::member_node::MemberNode`]): one leaves after a while drawn from the group's number
-/// ([`Self::apart_ms`]), so that of the members that want the same of one node one asks and the others
-/// hear its answers; and after a pause since the last, twice as long at each, up to a beat
+/// ([`Self::apart_ms`]), so that the members that want the same of one node do not ask it at one time;
+/// not before those that stood as the session opened were met ([`JoinDebt::met_by_ms`]); and after a pause since the last, twice as long at each, up to a beat
 /// ([`Self::pause_ms`]). A group whose sockets lose the answers would else ask the more, the more it
 /// loses. When the one that is set leaves, or the last left, the table holds beside
 /// (`MulticastDispatcher::ask_ms`).
@@ -867,7 +868,7 @@ impl NextAsk {
         }
     }
 
-    /// The longest an ask waits for another member's, in a group of `members` beside this one: none
+    /// The longest a drawn wait of an ask is, in a group of `members` beside this one: none
     /// where no third is there to ask.
     fn apart_ms(members: usize, beat_ms: u64) -> u64 {
         let others = members.saturating_sub(1) as u64;
@@ -973,6 +974,14 @@ impl JoinDebt {
     /// each that was has said a JOIN.
     fn stood(&self, lease_ms: u64, now_ms: u64) -> bool {
         self.opened_ms == 0 || now_ms <= self.opened_ms.saturating_add(lease_ms)
+    }
+
+    /// By when the members that stood as this session opened answered its JOIN: 0 before it left.
+    fn met_by_ms(&self) -> u64 {
+        match self.opened_ms {
+            0 => 0,
+            opened_ms => opened_ms.saturating_add(ASK_APART_OF_MEMBER_MS),
+        }
     }
 
     /// When a debt that waits leaves.
@@ -4419,7 +4428,8 @@ mod tests {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 1);
     pub(super) const SRC_B: SocketAddr =
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 2);
-    const SRC_C: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 3);
+    pub(super) const SRC_C: SocketAddr =
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 3);
 
     pub(super) const NO_LINK_DUTY: MulticastLinkDuties = MulticastLinkDuties {
         open: false,
