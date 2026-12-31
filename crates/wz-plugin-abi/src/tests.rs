@@ -95,6 +95,7 @@ fn a_field_a_host_needs_is_named_when_it_is_none() {
         start: Some(no_start),
         stop: Some(no_stop),
         status: None,
+        config_check: None,
     };
     let garbled = Text {
         ptr: b"\xff".as_ptr(),

@@ -16,7 +16,8 @@
 //! What it does is what a test can see: it says to the host's log that it started and that it stopped,
 //! and appends the same to the file its document names as `journal`. It refuses a document that states
 //! `"refuse": true`, so a host's way with a plugin that will not start is one a test can take. Asked
-//! what it states of itself, it has a report, one plugin of its own and one key of the admin space.
+//! what it states of itself, it has a report, one plugin of its own and one key of the admin space. It
+//! takes a change of its document while it runs, but keeps the journal it has.
 
 #[cfg(test)]
 use wz_test_panics as _;
@@ -30,6 +31,10 @@ use wz_library_abi::{
     STATUS_PLUGINS, STATUS_REPORT, STATUS_SPACE,
 };
 use wz_plugin_abi::PluginTable;
+
+/// What a document that asks the plugin to refuse has in it, and what the plugin then says.
+const REFUSE: &str = "\"refuse\":true";
+const REFUSAL: &str = "its document asks it to refuse";
 
 /// One started plugin. The host may start several of one library, each with a document of its own.
 struct Plugin {
@@ -126,11 +131,11 @@ unsafe extern "C" fn start(
         journal,
         lines: 0,
     };
-    if document.contains("\"refuse\":true") {
+    if document.contains(REFUSE) {
         // SAFETY: this call's table and sink.
         return unsafe {
             plugin.say(LOG_WARN, "refused to start");
-            refuse(why, "its document asks it to refuse")
+            refuse(why, REFUSAL)
         };
     }
     // SAFETY: the table of the plugin being started.
@@ -183,6 +188,38 @@ unsafe extern "C" fn status(
     unsafe { (to.say)(to.ctx, &line) }
 }
 
+/// Takes a change of the document, refuses one that asks the plugin to refuse, and answers one of the
+/// journal with the document it has: the journal is open.
+unsafe extern "C" fn config_check(
+    _plugin: Instance,
+    _path: Text,
+    current: Text,
+    new: Text,
+    to: Sink<Line>,
+) -> c_int {
+    // SAFETY: the host's texts, of this call.
+    let (current, new) = unsafe {
+        (
+            current.as_str().unwrap_or_default(),
+            new.as_str().unwrap_or_default(),
+        )
+    };
+    if new.contains(REFUSE) {
+        // SAFETY: this call's sink.
+        return unsafe { refuse(to, REFUSAL) };
+    }
+    if stated(current, "journal") == stated(new, "journal") {
+        return OK;
+    }
+    let line = Line {
+        size: size_of::<Line>() as u32,
+        key: Text::NONE,
+        value: Text::lend(current),
+    };
+    // SAFETY: the host's sink, of this call; the line outlives it.
+    unsafe { (to.say)(to.ctx, &line) }
+}
+
 static TABLE: PluginTable = PluginTable {
     name: Text::from_static("wz_example"),
     version: Text::from_static(env!("CARGO_PKG_VERSION")),
@@ -190,6 +227,7 @@ static TABLE: PluginTable = PluginTable {
     start: Some(start),
     stop: Some(stop),
     status: Some(status),
+    config_check: Some(config_check),
 };
 
 static ENTRY: Entry<PluginTable> = Entry::new(&TABLE);

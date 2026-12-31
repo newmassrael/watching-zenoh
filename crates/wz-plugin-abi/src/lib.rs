@@ -90,6 +90,24 @@ pub struct PluginTable {
             to: Sink<Line>,
         ) -> c_int,
     >,
+    /// Asks the plugin whether it takes a change of its document while it runs, before the change
+    /// lands. `path` is where below the document it is, and `current` and `new` are the document
+    /// before it and after, as JSON.
+    ///
+    /// `OK` with nothing said takes it. `OK` with one line would rather hold the document that is the
+    /// line's value, a JSON object. Any other answer refuses the change, which then does not land,
+    /// with the reason said to `to`.
+    ///
+    /// None where the plugin takes no change while it runs: each is refused.
+    pub config_check: Option<
+        unsafe extern "C" fn(
+            plugin: Instance,
+            path: Text,
+            current: Text,
+            new: Text,
+            to: Sink<Line>,
+        ) -> c_int,
+    >,
 }
 
 // SAFETY: `repr(C)`, every field a `Text` or an `Option` of a function pointer, and the first shape
@@ -146,7 +164,8 @@ const _: () = {
     assert!(offset_of!(PluginTable, start) == 6 * WORD);
     assert!(offset_of!(PluginTable, stop) == 7 * WORD);
     assert!(offset_of!(PluginTable, status) == 8 * WORD);
-    assert!(size_of::<PluginTable>() == 9 * WORD);
+    assert!(offset_of!(PluginTable, config_check) == 9 * WORD);
+    assert!(size_of::<PluginTable>() == 10 * WORD);
 };
 
 #[cfg(test)]

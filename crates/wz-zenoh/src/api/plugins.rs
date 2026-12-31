@@ -535,23 +535,24 @@ impl Started {
         self.libraries().apply(&section, &loader, &application)
     }
 
-    /// A change of the document of `name`, a plugin the application does not run, as upstream's
-    /// reader would load it: refused where that reader panics, and refused below a plugin that
-    /// runs from a library, which has no checker, as upstream's default checker refuses it.
+    /// The plugin `name` a change to `new` of its document is put to, of those the application does
+    /// not run: one that runs from a library, or none. The change is refused where upstream's reader
+    /// of the document panics.
     #[cfg(feature = "plugin-dynamic-loading")]
-    fn check_library_change(&self, name: &str, new: &Document) -> ZResult<()> {
+    fn library_plugin(
+        &self,
+        name: &str,
+        new: &Document,
+    ) -> ZResult<Option<Arc<crate::api::library_plugin::LibraryPlugin>>> {
         if crate::api::loader::composed(name) {
-            return Ok(());
+            return Ok(None);
         }
         if let Err(e) =
             crate::api::loader::LoadRequest::of(name, &serde_json::Value::Object(new.clone()))
         {
             bail!("{e}");
         }
-        if self.libraries().runs(name) {
-            bail!("Runtime configuration change not supported");
-        }
-        Ok(())
+        Ok(self.libraries().plugin(name))
     }
 }
 
@@ -596,7 +597,9 @@ impl zenoh_config::ConfigValidator for Started {
         // stops another one while it checks does not wait on itself.
         let Some(plugin) = self.lock().get(name).cloned() else {
             #[cfg(feature = "plugin-dynamic-loading")]
-            self.check_library_change(name, new)?;
+            if let Some(plugin) = self.library_plugin(name, new)? {
+                return plugin.config_check(path, current, new);
+            }
             tracing::warn!("Plugin `{}` is not started", name);
             return Ok(None);
         };
@@ -1275,6 +1278,49 @@ mod tests {
         fn plugin_long_version(&self) -> &'static str {
             "v0.0.1"
         }
+    }
+
+    /// A change below a plugin of a library lands as the plugin answers it: as written, as the document
+    /// it would rather hold, or not at all, and it goes on running as it is. Turned red by a change that
+    /// does not reach the plugin, or by one it took that starts it again.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
+    fn a_change_below_a_plugin_of_a_library_lands_as_the_plugin_answers() {
+        let (config, plugins) = node();
+        let so = crate::api::loader::tests::example_plugin();
+        let document = serde_json::json!({ "__path__": so.display().to_string() });
+        config
+            .insert_json5("plugins/wz_example", &document.to_string())
+            .expect("nobody checks it");
+        plugins.load_from(&config).expect("it loads");
+        let runs = || plugins.0.libraries().plugin("wz_example").expect("it runs");
+        let first = runs();
+        let held = || {
+            let text = config.lock().get_json("plugins/wz_example").expect("held");
+            serde_json::from_str::<serde_json::Value>(&text).expect("JSON")
+        };
+
+        config
+            .insert_json5("plugins/wz_example/a", "1")
+            .expect("taken");
+        let mut taken = document;
+        taken["a"] = serde_json::json!(1);
+        assert_eq!(held(), taken);
+        assert!(config
+            .insert_json5("plugins/wz_example/refuse", "true")
+            .is_err());
+        assert_eq!(held(), taken);
+        config
+            .insert_json5("plugins/wz_example/journal", r#""elsewhere""#)
+            .expect("answered with another document");
+        assert_eq!(held(), taken);
+        assert!(Arc::ptr_eq(&first, &runs()));
+        plugins.stop_all();
     }
 
     /// A started plugin's report stands in its record and each plugin it runs is listed at its own

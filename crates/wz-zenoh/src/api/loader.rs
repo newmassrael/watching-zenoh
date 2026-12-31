@@ -46,9 +46,6 @@
 //!   composes into its program (`wz-storage-host`), are not looked up as libraries;
 //! * the plugins it starts are recorded as running, where upstream's difference knows only those
 //!   started before its loop began, and starts again at every change a plugin it started itself;
-//! * a library has no `config_checker`, so a change below a running library plugin is refused, as
-//!   upstream's default checker refuses it (`zenoh/src/api/plugins.rs` @
-//!   `bail!("Runtime configuration change not supported");`);
 //! * a library is searched for under wz's plugin prefix
 //!   (`wz_open_plan::plugin_search_dirs::PLUGIN_LIBRARY_PREFIX`): a library built against upstream's
 //!   plugin ABI would only fail the gate;
@@ -433,9 +430,12 @@ impl Libraries {
         })
     }
 
-    /// Whether the plugin `id` runs from a library.
-    pub(crate) fn runs(&self, id: &str) -> bool {
-        self.running().any(|running| running == id)
+    /// The plugin `id` that runs from a library, to be asked once this value is let go of.
+    pub(crate) fn plugin(&self, id: &str) -> Option<Arc<LibraryPlugin>> {
+        match self.slots.get(id) {
+            Some(Slot::Live { running, .. }) => running.clone(),
+            _ => None,
+        }
     }
 
     /// The admin space's record of each plugin the section named, in key order: the library's
@@ -751,12 +751,12 @@ pub(super) mod tests {
             "{started:?}"
         );
         assert_eq!(libraries.running().collect::<Vec<_>>(), ["wz_example"]);
-        assert!(libraries.runs("wz_example"));
+        assert!(libraries.plugin("wz_example").is_some());
 
         // The same section again changes nothing.
         let again = libraries.apply(&the_example(&so), &LibLoader::empty(), &none());
         assert!(again.is_empty(), "{again:?}");
-        assert!(libraries.runs("wz_example"));
+        assert!(libraries.plugin("wz_example").is_some());
 
         // Dropped from the section: stopped, its library still loaded.
         let dropped = libraries.apply(&json!({}), &LibLoader::empty(), &none());
@@ -918,7 +918,7 @@ pub(super) mod tests {
         assert!(libraries
             .apply(&listed, &LibLoader::empty(), &none())
             .is_empty());
-        assert!(libraries.runs("wz_example"));
+        assert!(libraries.plugin("wz_example").is_some());
         let moved = json!({ "wz_example": { "__path__": "/nonexistent/b.so" } });
         let failures = libraries.apply(&moved, &LibLoader::empty(), &none());
         assert!(failures.is_empty(), "{failures:?}");
@@ -952,7 +952,7 @@ pub(super) mod tests {
         one.stop_all();
         assert_eq!(first.lines(), ["started", "stopped"]);
         assert_eq!(second.lines(), ["started"]);
-        assert!(two.runs("wz_example"));
+        assert!(two.plugin("wz_example").is_some());
         two.stop_all();
         assert_eq!(second.lines(), ["started", "stopped"]);
     }
