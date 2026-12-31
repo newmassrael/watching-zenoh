@@ -577,7 +577,7 @@ pub const ONLY_CAPI: &[OneSided] = &[
             "DELIBERATE. A consumer that asks a node's lifecycle verbs from one process and ",
             "receives the answers in an observer process that links this library and no ",
             "session library must read them with the reader the participant's library uses ",
-            "(`wz_capi_c_lifecycle_read`), into the same struct, rather than keep a second ",
+            "(`wz_capi_c_lifecycle_read`), member for member, rather than keep a second ",
             "reader of the node's spelling. The command line reads captures and is handed no ",
             "control-pipe line, so there is nothing on it for this to be parity with.",
         ),

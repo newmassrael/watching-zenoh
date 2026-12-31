@@ -5553,20 +5553,6 @@ register = []
 why = "9 members, the same set, in 2 crates"
 
 [[type_twin]]
-key = "shape:Handed=wz_capi_c_segment_result_t"
-count = 2
-bytes = 296
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-app-frame/src/segment_sender.rs:251",
-  "crates/wz-capi-c/src/segment_sender.rs:97",
-]
-source = "crates/wz-app-frame/src/segment_sender.rs"
-register = ["AC-3"]
-why = "3 members, the same set, in 2 crates"
-
-[[type_twin]]
 key = "shape:InboundReplyBody=PendingReply=SeenKind"
 count = 3
 bytes = 3538
@@ -5739,6 +5725,21 @@ sites = [
 source = ""
 register = []
 why = "4 members, the same set, in 2 crates"
+
+[[type_twin]]
+key = "shape:wz_capi_c_segment_result_t=zext_segment_result_t"
+count = 2
+bytes = 743
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+allow = "each C library states the type of the header it exports; the ABI names it once per library"
+sites = [
+  "crates/wz-capi-c/src/segment_sender.rs:103",
+  "crates/wz-capi-pico/src/segment_sender.rs:90",
+]
+source = ""
+register = []
+why = "5 members, the same set, in 2 crates"
 
 [[type_twin]]
 key = "shape:wz_capi_c_session_step_report_t=zext_session_step_report_t"
@@ -6380,6 +6381,21 @@ sites = [
 source = "crates/wz-capi-c/src/config.rs"
 register = []
 why = "3 field(s) copied by of"
+
+[[second_form]]
+key = "form:wz-capi-c::lifecycle::wz_capi_c_lifecycle_read_t~wz-session-core::lifecycle_wire::AnswerReading"
+count = 2
+bytes = 1765
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+allow = "the C ABI struct is the reading in the form a program sizes; the dissect library exports the other as it lies"
+sites = [
+  "crates/wz-capi-c/src/lifecycle.rs:105",
+  "crates/wz-session-core/src/lifecycle_wire.rs:1000",
+]
+source = "crates/wz-session-core/src/lifecycle_wire.rs"
+register = []
+why = "14 field(s) copied by from"
 
 [[second_form]]
 key = "form:wz-capi-c::events::LinkState~wz-session-core::face::LinkSnapshot"

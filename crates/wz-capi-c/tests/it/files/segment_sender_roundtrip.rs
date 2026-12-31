@@ -161,6 +161,7 @@ fn split(
         transfer: 99,
         pieces: 99,
         sent: 99,
+        ..Default::default()
     };
     let mut refusal = text_slot();
     let rc = unsafe {

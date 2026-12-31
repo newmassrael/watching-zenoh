@@ -51,7 +51,7 @@ use crate::result::{
     WZ_CAPI_C_E_LINK_KIND, WZ_CAPI_C_E_LINK_NOT_OPEN, WZ_CAPI_C_E_LINK_UNKNOWN,
     WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_ENULL, Z_OK,
 };
-use crate::sized::{read_in, SizedIn};
+use crate::sized_in::{read_in, SizedIn};
 
 /// A link of a transport the program supplies. 0 never names one.
 pub type wz_capi_c_link_t = u64;
@@ -115,7 +115,7 @@ pub const WZ_CAPI_C_DATAGRAM_FACT_INTERFACE: wz_capi_c_datagram_facts_t =
     DatagramFacts::INTERFACE.bits();
 
 /// The calls the program supplies. `open`, `send` and `close` are required; `drained` and `drop`
-/// may be NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized`): a call
+/// may be NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized_in`): a call
 /// added later lies past the base, and a program's table that ends before it has it as NULL.
 /// `datagram_facts`, past the base, is what the program hands with every group datagram
 /// (`WZ_CAPI_C_DATAGRAM_FACT_*`), 0 in a table that ends before it. `reserved` holds the bytes a
@@ -187,7 +187,7 @@ pub const WZ_CAPI_C_LINK_CAUSE_NO_SOCKET: wz_capi_c_link_cause_kind_t = 17;
 pub const WZ_CAPI_C_LINK_CAUSE_OTHER: wz_capi_c_link_cause_kind_t = 255;
 
 /// Why a link went, as the program states it of a link it ends (`wz_capi_c_transport_failed`),
-/// sized by the program (`crate::sized`). 16 bytes on a 64-bit target, 12 on a 32-bit one.
+/// sized by the program (`crate::sized_in`). 16 bytes on a 64-bit target, 12 on a 32-bit one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct wz_capi_c_link_cause_t {
@@ -303,7 +303,7 @@ pub(crate) unsafe fn transport_of<'a>(
 }
 
 /// A transport over the program's calls in `transport`, which is copied no further than its
-/// `struct_size` (`crate::sized`), lying in `storage`. `this_` holds the gravestone on every
+/// `struct_size` (`crate::sized_in`), lying in `storage`. `this_` holds the gravestone on every
 /// error, and `storage` is then untouched.
 ///
 /// `Z_OK`; `Z_ENULL` for a NULL `this_`, `storage` or `transport`, or a NULL `open`, `send` or

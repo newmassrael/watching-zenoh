@@ -13,8 +13,7 @@ use std::sync::atomic::Ordering::SeqCst;
 
 use crate::sim_world::{Node, World};
 use crate::switch_doors::{
-    wz_capi_c_get_ext, wz_capi_c_publish_ext_default, wz_capi_c_publish_ext_t, wz_capi_c_put_ext,
-    wz_capi_c_query_ext_default, wz_capi_c_query_ext_t,
+    wz_capi_c_get_ext, wz_capi_c_publish_ext_t, wz_capi_c_put_ext, wz_capi_c_query_ext_t,
 };
 
 const ON: &str = "wz/coop/switch";
@@ -43,8 +42,7 @@ fn heard_of_a_put(
         // SAFETY: the statement and the payload are locals, the payload moved in; the session and
         // the key stand for the call.
         unsafe {
-            let mut stated: wz_capi_c_publish_ext_t = std::mem::zeroed();
-            wz_capi_c_publish_ext_default(&mut stated);
+            let mut stated = wz_capi_c_publish_ext_t::default();
             state(&mut stated);
             let mut payload = payload_of(3);
             wz_capi_c_put_ext(
@@ -118,10 +116,11 @@ fn a_get_addressed_to_a_node_is_answered_by_that_node_alone() {
             // SAFETY: the statement, the options and the closure are locals, the closure moved in;
             // the session and the key stand for the call.
             unsafe {
-                let mut stated: wz_capi_c_query_ext_t = std::mem::zeroed();
-                wz_capi_c_query_ext_default(&mut stated);
-                stated.has_target = 1;
-                stated.target = target;
+                let stated = wz_capi_c_query_ext_t {
+                    has_target: 1,
+                    target,
+                    ..Default::default()
+                };
                 let mut options: crate::get::z_get_options_t = std::mem::zeroed();
                 crate::get::z_get_options_default(&mut options);
                 options.timeout_ms = GET_TIMEOUT_MS;

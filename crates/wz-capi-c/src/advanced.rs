@@ -106,7 +106,7 @@ use crate::result::{
     Z_EUNAVAILABLE, Z_OK,
 };
 use crate::session::{session_handle, EngineHold};
-use crate::sized::{read_in, SizedIn};
+use crate::sized_in::{read_in, SizedIn};
 use crate::sub::{
     let_go_placed, placed, z_subscriber_options_t, CClosure, StatePlace, SubscriberHolder,
     SUBSCRIBER_SET,
@@ -789,7 +789,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
 }
 
 /// What an advanced publisher's declaration states beside upstream's options
-/// ([`wz_capi_c_declare_advanced_publisher_ext`]), sized by the program (`crate::sized`): all
+/// ([`wz_capi_c_declare_advanced_publisher_ext`]), sized by the program (`crate::sized_in`): all
 /// zero states nothing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -842,7 +842,7 @@ pub unsafe extern "C" fn wz_capi_c_declare_advanced_publisher_ext(
 }
 
 /// The wait of each new link's gate `ext` states, `None` for none or a null `ext`: refused as
-/// `crate::sized::read_in` refuses the struct, and with `WZ_CAPI_C_E_UNSUPPORTED` for a reserved
+/// `crate::sized_in::read_in` refuses the struct, and with `WZ_CAPI_C_E_UNSUPPORTED` for a reserved
 /// byte set or, in a build without `link-history-gate`, a wait stated.
 ///
 /// # Safety

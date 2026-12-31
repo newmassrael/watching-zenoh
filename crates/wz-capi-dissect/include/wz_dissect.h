@@ -5882,9 +5882,9 @@ int wz_dissect_keyexpr_relate(const char *a, const char *b, char **out);
 #define WZ_DISSECT_LIFECYCLE_ERROR 3
 
 /* A node's answer about its sessions, read back. 104 bytes on a 64-bit
- * target, 8-aligned: member for member the struct wz_capi_c.h names
- * wz_capi_c_lifecycle_read_t, because both libraries fill it with the one
- * reader. The library's own tests, one of them an offsetof block compiled
+ * target, 8-aligned. The members are those of wz_capi_c.h's
+ * wz_capi_c_lifecycle_read_t, at places of their own, because the one reader
+ * fills both. The library's own tests, one of them an offsetof block compiled
  * from this header, hold the layout.
  *
  * Every `const char *` is a STATIC WORD (the memory rule's ABI 54 paragraph),
@@ -5922,7 +5922,7 @@ typedef struct wz_dissect_lifecycle_answer {
  * with arrives where the pipe's far end is held, and that process is an
  * observer. The library a participant links reads the same answer
  * (wz_capi_c_lifecycle_read); this is that reading, by the same function into
- * the same struct, for the half that only reads.
+ * the same members, for the half that only reads.
  *
  *     wz_dissect_lifecycle_answer a;
  *     wz_dissect_lifecycle_read(line, line_len, &a);

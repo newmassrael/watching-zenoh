@@ -19,7 +19,7 @@ use std::sync::Mutex;
 
 use crate::abi::z_view_string_t;
 use crate::group::*;
-use crate::result::{ZResult, Z_EINVAL};
+use crate::result::{ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL};
 use crate::string::{z_string_data, z_string_len, z_view_string_loan};
 
 const GROUP: &str = "wz/group";
@@ -57,8 +57,7 @@ fn member(
     on_key(id, |ke| {
         // SAFETY: the options and the member are locals; the id stands for the call, which copies it.
         unsafe {
-            let mut options: wz_capi_c_member_options_t = std::mem::zeroed();
-            wz_capi_c_member_options_default(&mut options);
+            let mut options = wz_capi_c_member_options_t::default();
             options.lease_ms = LEASE_MS;
             options.refresh_ratio = BEACON_MS as f32 / LEASE_MS as f32;
             state(&mut options);
@@ -312,6 +311,60 @@ fn two_clients_and_the_peer_between_them_are_one_group() {
     a.leave();
     m.leave();
     world.end([first, node]);
+}
+
+/// A member's options are the program's size: read no further than it, the defaults written no
+/// further, and their info taken with them even where a byte past this build's struct, or the
+/// reserved member, refuses them. Turned red by options read as this build's struct whatever their
+/// size, or by a refusal that leaves the info the program's.
+#[test]
+fn a_members_options_are_the_programs_size() {
+    let made = |options: *const wz_capi_c_member_options_t| {
+        on_key("a", |ke| {
+            // SAFETY: the member is a local, moved in where it was made; the id stands for the
+            // call, and the options hold their `struct_size` bytes.
+            unsafe {
+                let mut member: wz_capi_c_owned_member_t = std::mem::zeroed();
+                let code = wz_capi_c_member_new(&mut member, ke, options.cast_mut());
+                assert_eq!(wz_capi_c_internal_member_check(&member), code == Z_OK);
+                wz_capi_c_member_drop((&raw mut member).cast::<wz_capi_c_moved_member_t>());
+                code
+            }
+        })
+    };
+    let whole = wz_capi_c_member_options_t::default();
+    crate::sized_in::the_size_rule_holds(&whole, Z_OK, made);
+
+    for (reserved, past) in [(1, 0), (0, 1)] {
+        // The second struct's first word is the set byte past the first, where the first says it
+        // is longer.
+        let mut stated = [
+            wz_capi_c_member_options_t {
+                struct_size: whole.struct_size + past,
+                reserved,
+                ..Default::default()
+            },
+            wz_capi_c_member_options_t {
+                struct_size: usize::MAX,
+                ..Default::default()
+            },
+        ];
+        // SAFETY: the info is a local, moved into the options, which hold their `struct_size`
+        // bytes.
+        unsafe {
+            let mut info: crate::abi::z_owned_string_t = std::mem::zeroed();
+            assert_eq!(
+                crate::string::z_string_copy_from_str(&mut info, c"info".as_ptr()),
+                Z_OK
+            );
+            stated[0].info = (&raw mut info).cast();
+            assert_eq!(made(stated.as_ptr()), WZ_CAPI_C_E_UNSUPPORTED);
+            assert!(
+                !crate::string::z_internal_string_check(&info),
+                "the info was taken"
+            );
+        }
+    }
 }
 
 /// What no member or group is: an id that is a pattern, as upstream refuses it, and a priority

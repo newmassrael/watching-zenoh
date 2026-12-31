@@ -40,7 +40,7 @@ use wz_capi_c::offload::{
     WZ_CAPI_C_OVERLOAD_REJECT,
 };
 use wz_capi_c::put::z_put;
-use wz_capi_c::result::{ZResult, Z_EINVAL, Z_EUNAVAILABLE, Z_OK};
+use wz_capi_c::result::{ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_EUNAVAILABLE, Z_OK};
 use wz_capi_c::sample::z_sample_payload;
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{
@@ -181,12 +181,25 @@ unsafe fn declare_offloaded(
     ctx: &'static Ctx,
     overload: Option<u8>,
 ) -> (ZResult, z_owned_subscriber_t) {
+    let statement = overload.map(|overload| wz_capi_c_offload_options_t {
+        overload,
+        ..Default::default()
+    });
+    declare_stated(session, key, ctx, statement)
+}
+
+/// [`declare_offloaded`], with the statement as a struct; `None` passes NULL.
+unsafe fn declare_stated(
+    session: &z_owned_session_t,
+    key: &str,
+    ctx: &'static Ctx,
+    statement: Option<wz_capi_c_offload_options_t>,
+) -> (ZResult, z_owned_subscriber_t) {
     let mut sub: z_owned_subscriber_t = std::mem::zeroed();
     let mut closure = closure_of(ctx);
     let ke = CString::new(key).unwrap();
     let mut view: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut view, ke.as_ptr()), Z_OK);
-    let statement = overload.map(|overload| wz_capi_c_offload_options_t { overload });
     let rc = wz_capi_c_declare_subscriber_offloaded(
         z_session_loan(session),
         &mut sub,
@@ -442,7 +455,10 @@ fn a_declaration_that_states_nothing_takes_reject() {
     const KEY: &str = "wz/offload/unstated";
     // SAFETY: a fresh session owned by this test until it is closed.
     let session = unsafe { open_peer() };
-    let mut defaults = wz_capi_c_offload_options_t { overload: 9 };
+    let mut defaults = wz_capi_c_offload_options_t {
+        overload: 9,
+        ..Default::default()
+    };
     // SAFETY: a live local.
     unsafe { wz_capi_c_offload_options_default(&mut defaults) };
     for statement in [None, Some(defaults.overload)] {
@@ -486,6 +502,62 @@ fn a_value_that_names_no_answer_is_invalid() {
     assert_eq!(ctx.drops(), 1);
     // SAFETY: the session is live and owned here.
     unsafe { close_session(session) };
+}
+
+/// A statement the program sized wrong, or with a byte set that names no field, is refused with the
+/// closure consumed and nothing declared; the lane's snapshot is written no further than the
+/// program's struct. Turned red by a refusal that leaves the closure the program's, or a snapshot
+/// written as this build's struct whatever the program's size.
+#[test]
+fn the_statement_and_the_snapshot_are_the_programs_size() {
+    const KEY: &str = "wz/offload/sized";
+    // SAFETY: a fresh session owned by this test until it is closed.
+    let session = unsafe { open_peer() };
+    let whole = wz_capi_c_offload_options_t::default();
+    let mut reserved = whole;
+    reserved.reserved[0] = 1;
+    let mut short = whole;
+    short.struct_size -= 1;
+    for (statement, refused) in [(reserved, WZ_CAPI_C_E_UNSUPPORTED), (short, Z_EINVAL)] {
+        let ctx = new_ctx(false);
+        // SAFETY: the session is live.
+        let (rc, sub) = unsafe { declare_stated(&session, KEY, ctx, Some(statement)) };
+        assert_eq!(rc, refused);
+        // SAFETY: a local subscriber slot.
+        assert!(!unsafe { z_internal_subscriber_check(&sub) });
+        assert_eq!(ctx.drops(), 1, "the closure is consumed");
+    }
+    // SAFETY: the session is live.
+    let (rc, sub) = unsafe { declare_stated(&session, KEY, new_ctx(false), Some(whole)) };
+    assert_eq!(rc, Z_OK);
+    let untouched = wz_capi_c_offload_stats_t {
+        struct_size: whole.struct_size,
+        queued_events: 77,
+        ..Default::default()
+    };
+    let mut out = untouched;
+    // SAFETY: the subscriber is live, and `out` holds more bytes than its `struct_size`.
+    let rc = unsafe { wz_capi_c_subscriber_offload_stats(z_subscriber_loan(&sub), &mut out) };
+    assert_eq!((rc, out), (Z_EINVAL, untouched), "short of the base");
+    // The program's struct has a field after this build's.
+    let mut longer = [wz_capi_c_offload_stats_t::default(), untouched];
+    longer[0].struct_size += 8;
+    let after = longer[1];
+    // SAFETY: the subscriber is live, and the array holds the bytes its first struct declares.
+    let rc =
+        unsafe { wz_capi_c_subscriber_offload_stats(z_subscriber_loan(&sub), longer.as_mut_ptr()) };
+    assert_eq!(rc, Z_OK);
+    assert_eq!(
+        longer[0].struct_size,
+        core::mem::size_of::<wz_capi_c_offload_stats_t>(),
+        "the bytes written"
+    );
+    assert_eq!(longer[1], after, "the program's bytes are its own");
+    // SAFETY: the subscriber and the session are live and owned here.
+    unsafe {
+        undeclare(sub);
+        close_session(session);
+    }
 }
 
 /// A subscriber declared by `z_declare_subscriber` has no lane, and its stats are refused

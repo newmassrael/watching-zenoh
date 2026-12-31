@@ -2697,8 +2697,8 @@ pub const WZ_DISSECT_LIFECYCLE_WHOAMI: i32 = lifecycle_wire::READING_WHOAMI;
 pub const WZ_DISSECT_LIFECYCLE_ERROR: i32 = lifecycle_wire::READING_ERROR;
 
 /// `wz_dissect_lifecycle_answer`: the one C reading of a node's lifecycle answer, defined beside
-/// its reader in `wz_session_core::lifecycle_wire` and handed out by `wz_capi_c_lifecycle_read`
-/// too, so both libraries give a caller the same struct and the same branches.
+/// its reader in `wz_session_core::lifecycle_wire`, whose members `wz_capi_c_lifecycle_read` hands
+/// out too, so both libraries give a caller the same members and the same branches.
 pub type WzDissectLifecycleAnswer = lifecycle_wire::AnswerReading;
 
 /// (ABI 54) A NODE'S ANSWER ABOUT ITS SESSIONS, READ BY A PROCESS THAT LINKS NO SESSION.
@@ -2709,7 +2709,7 @@ pub type WzDissectLifecycleAnswer = lifecycle_wire::AnswerReading;
 /// the line a node's control pipe answered with reaches the process that holds the pipe's far
 /// end, and that process is an observer, which links this library and no library that opens a
 /// session. The participant's library already reads an answer (`wz_capi_c_lifecycle_read`); this
-/// is the same reading, by the same function over the same struct, for the half that only reads.
+/// is the same reading, by the same function, for the half that only reads.
 /// It is bytes in and a description out, which is what this library is.
 ///
 /// # Result

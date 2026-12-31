@@ -286,15 +286,7 @@ pub mod log;
 pub mod matching;
 #[path = "../../wz-capi-pico/src/option_defaults.rs"]
 mod option_defaults;
-// The defaults of an options struct the program sizes, the pico ABI's file, which names the
-// reader of such a struct by the pico ABI's path (`sized_in`).
-#[cfg(feature = "transfer-endpoint")]
-#[path = "../../wz-capi-pico/src/sized_options.rs"]
-mod sized_options;
-#[cfg(feature = "transfer-endpoint")]
-mod sized_in {
-    pub(crate) use crate::sized::SizedIn;
-}
+// The defaults of an options struct the program sizes, the pico ABI's file.
 pub mod platform;
 pub mod publisher;
 pub mod put;
@@ -302,6 +294,15 @@ pub mod put;
 pub mod querier;
 #[cfg(feature = "queryable")]
 pub mod query;
+#[cfg(any(
+    feature = "transfer-endpoint",
+    feature = "segment-sender",
+    feature = "switch-doors",
+    feature = "rx-callback-offload",
+    all(feature = "group", not(feature = "zenoh-c-no-unstable-api"))
+))]
+#[path = "../../wz-capi-pico/src/sized_options.rs"]
+mod sized_options;
 #[cfg(feature = "resource-snapshot")]
 pub mod snapshot;
 #[cfg(feature = "supervision")]
@@ -414,14 +415,31 @@ static TEST_HEAP: wz_host_test_support::heap_count::CountedHeap =
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 mod heap_after_open;
-// The program's own size of a struct it hands a door or has one fill.
+// The program's own size of a struct it has a door fill, and of one it hands a door.
 #[cfg(any(
-    feature = "app-transport",
     feature = "session-step",
     feature = "transfer-endpoint",
-    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+    feature = "segment-sender",
+    feature = "event-ring",
+    feature = "lifecycle-doors",
+    feature = "rx-callback-offload",
+    all(feature = "identity-make", unix)
 ))]
 mod sized;
+#[cfg(any(
+    feature = "app-transport",
+    feature = "transfer-endpoint",
+    feature = "segment-sender",
+    feature = "lifecycle-doors",
+    feature = "switch-doors",
+    feature = "rx-callback-offload",
+    feature = "time-base",
+    all(
+        any(feature = "advanced", feature = "group"),
+        not(feature = "zenoh-c-no-unstable-api")
+    )
+))]
+mod sized_in;
 // R311y573 — zenoh-ext's DEPRECATED standalone families
 // (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH
 // behind `#if defined(Z_FEATURE_UNSTABLE_API)` (`zenoh_commons.h:6083,6101,

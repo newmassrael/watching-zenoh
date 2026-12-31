@@ -29,6 +29,7 @@ use crate::ffi::guarded;
 use crate::result::{
     ZResult, WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_OPEN, WZ_CAPI_C_E_RELEASED, Z_ENULL, Z_OK,
 };
+use crate::sized::{Out, SizedOut};
 
 /// The code of a refusal of the log: its state's by name, a full log's `WZ_CAPI_C_E_FULL`.
 fn refused(refusal: LogRefusal) -> ZResult {
@@ -53,11 +54,16 @@ pub const WZ_CAPI_C_EVENT_SOURCE_LIBRARY: u16 = events::SOURCE_LIBRARY;
 /// A supervised checkpoint missed its deadline. One integer: the checkpoint's number.
 pub const WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED: u16 = events::SOURCE_SUPERVISION_EXPIRED;
 
-/// One event, as `wz_capi_c_event_read` gives it.
+/// One event, as `wz_capi_c_event_read` gives it, sized by the program (`crate::sized`).
 #[repr(C)]
 #[allow(non_camel_case_types)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct wz_capi_c_event_t {
+    /// The bytes of the struct the program was compiled with; what a read wrote of it after.
+    pub struct_size: usize,
+    /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
+    /// target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// `WZ_CAPI_C_EVENT_RECORD`, `WZ_CAPI_C_EVENT_EMPTY` or `WZ_CAPI_C_EVENT_LOST`.
     pub kind: u8,
     /// How serious it is, in the program's own scale.
@@ -74,6 +80,39 @@ pub struct wz_capi_c_event_t {
     /// When, as an NTP64 word, or `0` where the clock did not know the date.
     pub timestamp: u64,
 }
+
+impl Default for wz_capi_c_event_t {
+    /// No event, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            kind: 0,
+            level: 0,
+            arg_count: 0,
+            reserved: 0,
+            source: 0,
+            reserved2: 0,
+            sequence: 0,
+            timestamp: 0,
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+unsafe impl SizedOut for wz_capi_c_event_t {
+    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_event_t;
+}
+
+// The members lie where `wz_capi_c.h` lays them on every target, no byte of the struct is padding,
+// and the base ends with a member.
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(wz_capi_c_event_t, kind) == 8);
+    assert!(offset_of!(wz_capi_c_event_t, source) == 12);
+    assert!(offset_of!(wz_capi_c_event_t, sequence) == 16);
+    assert!(offset_of!(wz_capi_c_event_t, timestamp) + 8 == <wz_capi_c_event_t as SizedOut>::BASE);
+};
 
 /// Write an event: `args` is `arg_count` integers (null when it is 0), of which the log keeps as
 /// many as the build's `EVENT_RECORD_ARGS`. The time is the clock's now: the clocks the program
@@ -113,12 +152,13 @@ pub unsafe extern "C" fn wz_capi_c_event_emit(
 /// next, 0 at the start; it moves past the event read, or past the events that were lost. `out`
 /// receives the result; the event's integers go to `args`, up to `args_capacity` of them (`args`
 /// may be null when the capacity is 0). `Z_ENULL` for a null `cursor` or `out`, or a null `args`
-/// with a capacity; `WZ_CAPI_C_E_NOT_OPEN` or `WZ_CAPI_C_E_RELEASED` when there is no log to
-/// read, nothing written and the cursor where it was.
+/// with a capacity; `Z_EINVAL` for a `struct_size` short of the base; `WZ_CAPI_C_E_NOT_OPEN` or
+/// `WZ_CAPI_C_E_RELEASED` when there is no log to read. Nothing is written on a refusal, and the
+/// cursor stays where it was.
 ///
 /// # Safety
-/// `cursor` and `out` must be valid and writable, and `args` null or writable for `args_capacity`
-/// integers.
+/// `cursor` must be valid and writable, `out` a struct of `struct_size` writable bytes, and `args`
+/// null or writable for `args_capacity` integers.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_event_read(
     cursor: *mut u64,
@@ -130,19 +170,23 @@ pub unsafe extern "C" fn wz_capi_c_event_read(
         if cursor.is_null() || out.is_null() || (args.is_null() && args_capacity > 0) {
             return Z_ENULL;
         }
+        // SAFETY: `out` is a struct of its `struct_size` bytes, by the contract.
+        let out = match unsafe { Out::of(out) } {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
         let args: &mut [u64] = if args_capacity == 0 {
             &mut []
         } else {
             // SAFETY: non-null and writable for `args_capacity` integers, by the contract.
             unsafe { std::slice::from_raw_parts_mut(args, args_capacity) }
         };
-        // SAFETY: `cursor` and `out` are non-null and writable, by the contract.
-        let (cursor, out) = unsafe { (&mut *cursor, &mut *out) };
-        let read = match events::read(cursor, args) {
+        // SAFETY: `cursor` is non-null and writable, by the contract.
+        let read = match events::read(unsafe { &mut *cursor }, args) {
             Ok(read) => read,
             Err(refusal) => return refused(refusal),
         };
-        *out = match read {
+        out.put(&match read {
             Read::Record {
                 level,
                 arg_count,
@@ -167,7 +211,7 @@ pub unsafe extern "C" fn wz_capi_c_event_read(
                 sequence: missed,
                 ..Default::default()
             },
-        };
+        });
         Z_OK
     })
 }
@@ -269,6 +313,24 @@ mod tests {
         let (event, integers) = found.expect("the event written is in the log");
         assert_eq!(event.arg_count, 3);
         assert_eq!(&integers[..3], &args);
+    }
+
+    /// The event is written into a struct the program sized. Turned red by a read that writes this
+    /// build's struct whatever the program's size, or that reads the log before it.
+    #[test]
+    fn an_event_is_written_no_further_than_the_programs_struct() {
+        a_config_is_made();
+        let mut cursor = 0u64;
+        crate::sized::the_size_rule_holds::<wz_capi_c_event_t>(Z_OK, |out| {
+            let before = cursor;
+            // SAFETY: a writable cursor, and a struct of its `struct_size` bytes.
+            let code = unsafe { wz_capi_c_event_read(&mut cursor, out, std::ptr::null_mut(), 0) };
+            assert!(
+                code == Z_OK || cursor == before,
+                "a refused read moves nothing"
+            );
+            code
+        });
     }
 
     #[test]

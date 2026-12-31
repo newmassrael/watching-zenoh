@@ -46,22 +46,28 @@ static int failures = 0;
 #define STATED(rc) ((rc) == WZ_CAPI_C_E_POLICY_OFF || (rc) == Z_ENULL)
 
 static void check_layout(void) {
-    CHECK(sizeof(wz_capi_c_entity_ext_t) == 8, "entity ext size");
-    CHECK(offsetof(wz_capi_c_entity_ext_t, link_mask) == 0, "entity link_mask");
+    CHECK(sizeof(wz_capi_c_entity_ext_t) == 16, "entity ext size");
+    CHECK(offsetof(wz_capi_c_entity_ext_t, struct_size) == 0, "entity struct_size");
+    CHECK(offsetof(wz_capi_c_entity_ext_t, link_mask) == 8, "entity link_mask");
 
-    CHECK(sizeof(wz_capi_c_publish_ext_t) == 24, "publish ext size");
-    CHECK(offsetof(wz_capi_c_publish_ext_t, link_mask) == 0, "publish link_mask");
-    CHECK(offsetof(wz_capi_c_publish_ext_t, attempts) == 8, "publish attempts");
-    CHECK(offsetof(wz_capi_c_publish_ext_t, delay_ms) == 12, "publish delay_ms");
-    CHECK(offsetof(wz_capi_c_publish_ext_t, all_or_none) == 16, "publish all_or_none");
+    CHECK(sizeof(wz_capi_c_publish_ext_t) == 32, "publish ext size");
+    CHECK(offsetof(wz_capi_c_publish_ext_t, struct_size) == 0, "publish struct_size");
+    CHECK(offsetof(wz_capi_c_publish_ext_t, link_mask) == 8, "publish link_mask");
+    CHECK(offsetof(wz_capi_c_publish_ext_t, attempts) == 16, "publish attempts");
+    CHECK(offsetof(wz_capi_c_publish_ext_t, delay_ms) == 20, "publish delay_ms");
+    CHECK(offsetof(wz_capi_c_publish_ext_t, all_or_none) == 24, "publish all_or_none");
+    CHECK(offsetof(wz_capi_c_publish_ext_t, reserved) == 25, "publish reserved");
 
     /* z_id_t is sixteen bytes at alignment one, so the target follows the
-     * flag at once and the struct is padded to its eight-byte member. */
+     * flag at once, and the reserved bytes end the struct at a multiple of
+     * its eight-byte member. */
     CHECK(sizeof(z_id_t) == 16, "z_id_t size");
-    CHECK(sizeof(wz_capi_c_query_ext_t) == 32, "query ext size");
-    CHECK(offsetof(wz_capi_c_query_ext_t, link_mask) == 0, "query link_mask");
-    CHECK(offsetof(wz_capi_c_query_ext_t, has_target) == 8, "query has_target");
-    CHECK(offsetof(wz_capi_c_query_ext_t, target) == 9, "query target");
+    CHECK(sizeof(wz_capi_c_query_ext_t) == 40, "query ext size");
+    CHECK(offsetof(wz_capi_c_query_ext_t, struct_size) == 0, "query struct_size");
+    CHECK(offsetof(wz_capi_c_query_ext_t, link_mask) == 8, "query link_mask");
+    CHECK(offsetof(wz_capi_c_query_ext_t, has_target) == 16, "query has_target");
+    CHECK(offsetof(wz_capi_c_query_ext_t, target) == 17, "query target");
+    CHECK(offsetof(wz_capi_c_query_ext_t, reserved) == 33, "query reserved");
 }
 
 static void check_codes(void) {
@@ -74,12 +80,16 @@ static void check_codes(void) {
 static void check_defaults(void) {
     wz_capi_c_entity_ext_t entity;
     memset(&entity, 0xa5, sizeof entity);
+    entity.struct_size = sizeof entity;
     wz_capi_c_entity_ext_default(&entity);
+    CHECK(entity.struct_size == sizeof entity, "entity default struct_size");
     CHECK(entity.link_mask == 0, "entity default link_mask");
 
     wz_capi_c_publish_ext_t publish;
     memset(&publish, 0xa5, sizeof publish);
+    publish.struct_size = sizeof publish;
     wz_capi_c_publish_ext_default(&publish);
+    CHECK(publish.struct_size == sizeof publish, "publish default struct_size");
     CHECK(publish.link_mask == 0, "publish default link_mask");
     CHECK(publish.attempts == 0, "publish default attempts");
     CHECK(publish.delay_ms == 0, "publish default delay_ms");
@@ -87,7 +97,9 @@ static void check_defaults(void) {
 
     wz_capi_c_query_ext_t query;
     memset(&query, 0xa5, sizeof query);
+    query.struct_size = sizeof query;
     wz_capi_c_query_ext_default(&query);
+    CHECK(query.struct_size == sizeof query, "query default struct_size");
     CHECK(query.link_mask == 0, "query default link_mask");
     CHECK(query.has_target == 0, "query default has_target");
     uint8_t zero[16];
@@ -101,7 +113,7 @@ static void check_defaults(void) {
 }
 
 static void check_publish_doors(void) {
-    wz_capi_c_publish_ext_t none;
+    wz_capi_c_publish_ext_t none = {.struct_size = sizeof none};
     wz_capi_c_publish_ext_default(&none);
 
     /* Nothing stated: what z_put and z_delete answer for a handle that is not
@@ -153,8 +165,32 @@ static void check_publish_doors(void) {
     }
 }
 
+/* A statement is judged before the session it is made on: one whose struct_size
+ * is short of the base, one with a reserved byte set, and one of a later header
+ * that sets a member this library does not have; a later header's that sets
+ * none is taken, to the session that is not there. */
+static void check_sizes(void) {
+    struct {
+        wz_capi_c_publish_ext_t known;
+        uint64_t later;
+    } ext;
+    memset(&ext, 0, sizeof ext);
+    ext.known.struct_size = sizeof ext.known - 1;
+    CHECK(wz_capi_c_put_ext(NULL, NULL, NULL, NULL, &ext.known) == Z_EINVAL, "a short statement");
+    ext.known.struct_size = sizeof ext;
+    CHECK(wz_capi_c_put_ext(NULL, NULL, NULL, NULL, &ext.known) == Z_ENULL,
+          "a later statement of nothing new");
+    ext.later = 1;
+    CHECK(wz_capi_c_put_ext(NULL, NULL, NULL, NULL, &ext.known) == WZ_CAPI_C_E_UNSUPPORTED,
+          "a member this library does not have");
+    ext.known.struct_size = sizeof ext.known;
+    ext.known.reserved[6] = 1;
+    CHECK(wz_capi_c_put_ext(NULL, NULL, NULL, NULL, &ext.known) == WZ_CAPI_C_E_UNSUPPORTED,
+          "a reserved byte");
+}
+
 static void check_query_doors(void) {
-    wz_capi_c_query_ext_t none;
+    wz_capi_c_query_ext_t none = {.struct_size = sizeof none};
     wz_capi_c_query_ext_default(&none);
 
     z_moved_closure_reply_t reply;
@@ -192,10 +228,9 @@ static void check_query_doors(void) {
 }
 
 static void check_entity_doors(void) {
-    wz_capi_c_entity_ext_t none;
+    wz_capi_c_entity_ext_t none = {.struct_size = sizeof none};
     wz_capi_c_entity_ext_default(&none);
-    wz_capi_c_entity_ext_t links;
-    links.link_mask = 0x6;
+    wz_capi_c_entity_ext_t links = {.struct_size = sizeof links, .link_mask = 0x6};
 
     z_moved_closure_sample_t sample;
     memset(&sample, 0, sizeof sample);
@@ -226,10 +261,9 @@ static void check_entity_doors(void) {
 
 /* Revision 13: the two liveliness doors take the same entity statement. */
 static void check_liveliness_doors(void) {
-    wz_capi_c_entity_ext_t none;
+    wz_capi_c_entity_ext_t none = {.struct_size = sizeof none};
     wz_capi_c_entity_ext_default(&none);
-    wz_capi_c_entity_ext_t links;
-    links.link_mask = 0x6;
+    wz_capi_c_entity_ext_t links = {.struct_size = sizeof links, .link_mask = 0x6};
 
     z_owned_liveliness_token_t token;
     memset(&token, 0xa5, sizeof token);
@@ -260,10 +294,9 @@ static void check_liveliness_doors(void) {
 
 /* Revision 17: the liveliness get takes the same entity statement. */
 static void check_liveliness_get_door(void) {
-    wz_capi_c_entity_ext_t none;
+    wz_capi_c_entity_ext_t none = {.struct_size = sizeof none};
     wz_capi_c_entity_ext_default(&none);
-    wz_capi_c_entity_ext_t links;
-    links.link_mask = 0x6;
+    wz_capi_c_entity_ext_t links = {.struct_size = sizeof links, .link_mask = 0x6};
 
     z_moved_closure_reply_t reply;
     memset(&reply, 0, sizeof reply);
@@ -283,6 +316,7 @@ int main(void) {
     check_codes();
     check_defaults();
     check_publish_doors();
+    check_sizes();
     check_query_doors();
     check_entity_doors();
     check_liveliness_doors();
