@@ -840,11 +840,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Wait for the room the socket did not have for a datagram, and whether that is to be sent again:
-    /// waited for as long as the datagram's sender may and has not (`DatagramPeer::let_wait`), which
-    /// `left_us` holds between the tries of one datagram, none before the first. The wait it spends is
-    /// the sender's, so what the datagrams it sent wait between them is no longer. The one place a
-    /// datagram's send waits, a group's and a unicast link's, over every socket: the socket itself
-    /// answers at once, so no send is held by an interface that takes nothing.
+    /// waited for as long as the datagram's sender may and has not (`DatagramPeer::let_wait`), or
+    /// for what is left of a close of the session that stands, which `left_us` holds between the
+    /// tries of one datagram, none before the first. The wait it spends is the sender's, so what the
+    /// datagrams it sent wait between them is no longer. The one place a datagram's send waits, a
+    /// group's and a unicast link's, over every socket: the socket itself answers at once, so no send
+    /// is held by an interface that takes nothing.
     #[cfg(wz_sends_wait)]
     #[cold]
     #[inline(never)]
@@ -853,12 +854,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if may_us == 0 {
             return false;
         }
-        let (room, took_us) = self.datagram_socket().wait_writable(may_us);
+        let turn_us = self.turn_us(may_us);
+        let (room, took_us) = self.datagram_socket().wait_writable(turn_us);
         // Counted at least a tick, as a stream's wait is, so a socket whose answer of room its send
-        // does not bear out still spends the wait.
-        let left = match room {
-            true => may_us.saturating_sub(took_us.max(super::SERVICE_WAIT_US)),
-            false => 0,
+        // does not bear out still spends the wait; a turn that ended for its time took it.
+        let took_us = took_us.max(if room {
+            super::SERVICE_WAIT_US
+        } else {
+            turn_us
+        });
+        let left = match self.close_over(took_us) {
+            true => 0,
+            false => may_us.saturating_sub(took_us),
         };
         peer.let_wait(left);
         *left_us = Some(left);
