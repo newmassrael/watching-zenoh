@@ -41,9 +41,11 @@ use crate::atomic::AtomicPtr;
 use crate::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wz_capi_port::{AfterAnswer, AfterRefused, AfterRun, EngineCallbacks, FanoutError, QueryRow};
 use wz_platform::os::{self, Mutex};
+#[cfg(any(wz_prepared_puts, wz_owes_answers))]
+use wz_session_core::after_answer::LeftPut;
 #[cfg(wz_owes_answers)]
 use wz_session_core::after_answer::{AfterLink, LinkAsk, LinkOf, LinkRun, MOST_PUTS};
-use wz_session_core::after_answer::{AnswerWaits, LeftPut, OverAsk, MOST_QUERIES};
+use wz_session_core::after_answer::{AnswerWaits, OverAsk, MOST_QUERIES};
 #[cfg(wz_owes_answers)]
 use wz_session_core::wire_id::RequestId;
 

@@ -2077,7 +2077,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all(wz_puts_let_go, not(any(wz_face_places, wz_send_lock))),
         all(
             feature = "group",
-            any(wz_face_places, wz_atomic_tx, feature = "multicast-beside-unicast")
+            any(
+                wz_face_places,
+                wz_atomic_tx,
+                all(
+                    feature = "multicast-beside-unicast",
+                    any(wz_send_lock, all(feature = "admission-retry", feature = "listen"))
+                ),
+                all(
+                    feature = "replay-cache",
+                    wz_owes_answers,
+                    any(
+                        feature = "router",
+                        all(feature = "multicast-beside-unicast", wz_send_waits)
+                    )
+                )
+            )
         )
     ))]
     pub(in crate::engine) fn put_went_before(&self) -> bool {
