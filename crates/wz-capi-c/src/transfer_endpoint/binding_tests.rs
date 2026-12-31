@@ -309,10 +309,9 @@ unsafe fn put_plain(node: &Node, key: &CStr) {
     );
 }
 
-/// Wait until `from`'s puts reach `to` and `from` has read what `to` declared. A put that reaches
-/// `to` does not say the second: a session that is no node yet sends one on every link, whatever its
-/// peer declared, and the node it becomes sends one where it is subscribed alone. In a world at rest
-/// everything sent was read.
+/// Wait until `from`'s puts reach `to` and `from` knows what `to` declared, its binding's
+/// subscribers among it. A put is heard before that too: it goes on a link whose peer's declarations
+/// were not read yet, and a node routes by what it read alone, so the world is brought to rest after.
 unsafe fn ready(world: &World, from: &End, to: &End) {
     let count = AtomicUsize::new(0);
     let mut subscriber = counts(&to.node, READY, &count);

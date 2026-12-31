@@ -468,6 +468,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(test)]
         self.takes.stays_counted.fetch_add(1, Ordering::Relaxed);
+        #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
         let at = face.at();
         let tx = &actions.link.tx;
         tx.sends_nowhere(|| {

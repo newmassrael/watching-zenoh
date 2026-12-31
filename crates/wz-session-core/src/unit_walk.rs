@@ -96,6 +96,27 @@ pub(crate) fn read_link_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -
 /// stopped there and not before it.
 pub(crate) type UnitsStop<P> = (usize, Option<usize>, Option<P>);
 
+/// Whether the first record of the message at the front of `ahead`, or the one its offset `record`
+/// names, where a walk stopped inside it, is an end and no more
+/// ([`crate::network_message::ends_an_ask`]). A look alone, which judges nothing: no message but a
+/// `Frame`, or the bare records of a lean batch, has one.
+#[cold]
+pub(crate) fn begins_with_end(ahead: &[u8], record: Option<usize>) -> bool {
+    let at = match (record, ahead.first().map(|header| header & 0x1F)) {
+        (Some(at), _) => at,
+        (None, Some(wire_const::T_MID_FRAME)) => {
+            match crate::inbound::frame_head_in_place(crate::ext_admit::ChainRules::PICO, ahead) {
+                Ok((_, payload_at)) => payload_at,
+                Err(_) => return false,
+            }
+        }
+        (None, _) => 0,
+    };
+    ahead
+        .get(at..)
+        .is_some_and(crate::network_message::ends_an_ask)
+}
+
 /// Walk `datagram`'s transport messages one after the other where it lies, `read` reading each: it
 /// is handed the rest of the datagram from the message, and where the next record of a `Frame` an
 /// earlier read stopped in starts, and answers what it made of the message, how many bytes of the
@@ -105,8 +126,9 @@ pub(crate) type UnitsStop<P> = (usize, Option<usize>, Option<P>);
 ///
 /// `from` is where an earlier walk of the same datagram stopped. With `may_stop` (a receive that
 /// keeps its datagram) the host is asked before each message after the first whether it takes
-/// another. A datagram that holds no message is read by doing nothing, as both upstreams read one
-/// until none is left (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// another, and one whose read is over is read those that begin with an end where it takes these
+/// ([`EventSink::takes_ends`]). A datagram that holds no message is read by doing nothing, as both
+/// upstreams read one until none is left (`vendor/zenoh-pico/src/transport/unicast/read.c` @
 /// `while (_z_zbuf_len(&zbuf) > 0) {`, `io/zenoh-transport/src/unicast/universal/rx.rs` @
 /// `while !batch.is_empty() {`). Answers what the first message read came to and where the walk
 /// stopped, `None` where it went to the end.
@@ -146,11 +168,113 @@ pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
         }
         at = at.saturating_add(used);
         if at < datagram.len() {
-            if may_stop && !on_event.takes_another() {
+            if may_stop
+                && !crate::driver_loop::takes_next(&mut *on_event, || {
+                    datagram
+                        .get(at..)
+                        .is_some_and(|ahead| begins_with_end(ahead, None))
+                })
+            {
                 return (first, Some((at, None, None)));
             }
             on_event.goes_on(None);
         }
     }
     (first, None)
+}
+
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-push",
+    feature = "rx-push",
+    feature = "codec-declare",
+    feature = "rx-control",
+    feature = "codec-response-final",
+    feature = "rx-response"
+))]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+    use wz_codecs::wire_const::{
+        D_MID_FINAL, FLAG_N_DECLARE_I, FLAG_T_Z, N_MID_DECLARE, N_MID_RESPONSE_FINAL,
+        T_MID_KEEP_ALIVE,
+    };
+
+    const FINAL: [u8; 2] = [N_MID_RESPONSE_FINAL, 5];
+    const DECLARE_FINAL: [u8; 3] = [N_MID_DECLARE | FLAG_N_DECLARE_I, 7, D_MID_FINAL];
+
+    fn put() -> Vec<u8> {
+        crate::push_build::build_push_literal("demo/put", b"v")
+            .expect("a literal put")
+            .try_as_borrowed()
+            .expect("a view")
+            .encode_to_vec()
+    }
+
+    fn frame(records: &[&[u8]]) -> Vec<u8> {
+        [&[wire_const::T_MID_FRAME, 1][..], &records.concat()].concat()
+    }
+
+    /// A message begins with an end where its first record is one, whatever its head says beside its
+    /// number, or where the record a walk stopped before is one; a value, a KeepAlive and nothing do
+    /// not. Turned red by a look that reads the head's extensions for a record, or that reads the first
+    /// record where the walk stopped behind it.
+    #[test]
+    fn a_message_begins_with_an_end_where_its_next_record_is_one() {
+        for end in [&FINAL[..], &DECLARE_FINAL] {
+            assert!(begins_with_end(&frame(&[end, &put()]), None), "{end:?}");
+            assert!(begins_with_end(end, None), "of a lean batch");
+            // The QoS of the frame, an integer extension of its chain and the last.
+            let mut said = frame(&[end]);
+            said[0] |= FLAG_T_Z;
+            said.splice(2..2, [0x31, 5]);
+            assert!(begins_with_end(&said, None), "behind its extensions");
+        }
+        let put_first = frame(&[&put(), &FINAL]);
+        assert!(!begins_with_end(&put_first, None));
+        assert!(begins_with_end(&put_first, Some(2 + put().len())));
+        assert!(!begins_with_end(&frame(&[&FINAL, &put()]), Some(4)));
+        assert!(!begins_with_end(&[T_MID_KEEP_ALIVE], None));
+        assert!(!begins_with_end(&frame(&[]), None));
+        assert!(!begins_with_end(&[], None));
+    }
+
+    /// A batch walked for its ends is read message by message for as long as each begins with one. The
+    /// CONTROL is a host handed all. Turned red by a walk that asks its host alone between two messages.
+    #[test]
+    fn a_walk_for_ends_alone_reads_no_message_that_begins_with_a_value() {
+        struct Ends(bool);
+        impl EventSink for Ends {
+            fn event(&mut self, _event: crate::driver_loop::IterationEvent<'_, '_>) {}
+            fn takes_ends(&mut self) -> bool {
+                self.0
+            }
+            fn ends_alone(&self) -> bool {
+                self.0
+            }
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+        let (ends, puts) = (frame(&[&FINAL]), frame(&[&put()]));
+        let batch = [&ends[..], &ends, &puts].concat();
+        for (alone, stop, messages) in [(true, Some(2 * ends.len()), 2), (false, None, 3)] {
+            let mut read = 0;
+            let (_, stopped) = walk_units(
+                &batch,
+                None,
+                true,
+                &mut Ends(alone),
+                |rest: &[u8], _: Option<usize>, _: &mut Ends| {
+                    read += 1;
+                    let len = if rest.starts_with(&ends) {
+                        ends.len()
+                    } else {
+                        rest.len()
+                    };
+                    ((), len, false)
+                },
+            );
+            assert_eq!((stopped.map(|(at, ..)| at), read), (stop, messages));
+        }
+    }
 }

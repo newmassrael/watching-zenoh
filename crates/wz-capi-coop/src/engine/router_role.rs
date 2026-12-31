@@ -34,6 +34,7 @@
 
 mod becomes;
 mod own_put;
+pub(in crate::engine) use own_put::OwnWay;
 
 use super::push::PutOn;
 use super::*;
