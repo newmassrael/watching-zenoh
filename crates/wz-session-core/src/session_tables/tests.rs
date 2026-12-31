@@ -7462,6 +7462,47 @@ fn a_groups_member_is_heard_apart_from_the_others() {
     );
 }
 
+/// A member that leaves its group takes back the Final it owed a column's get, which ends once the others
+/// said theirs, cut short: not a second time, nor one it said already. A get no column asked waits for
+/// it. Turned red by a loss that takes the whole group's Finals or none (`SessionTables::lose_member`).
+#[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
+#[test]
+fn a_member_that_leaves_ends_what_it_owed_a_column() {
+    use crate::get_legs::LegOwes;
+    const SAID: u64 = 1;
+    const LEFT: u64 = 2;
+    let place = 7u32;
+    for owner in [Some(GetsOwner::of_column(&place, 100)), None] {
+        let mut tables = keys_open(latched_tables());
+        let get = tables
+            .reserve_get(&PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            })
+            .unwrap()
+            .fill(latched(1), false, owner, &[], GetArrival::default())
+            .0
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, LegOwes::Members(3)));
+        tables.end_member(get, ASKED_AT, SAID);
+        assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
+        for sender in [SAID, LEFT, LEFT] {
+            tables.lose_member(ASKED_AT, sender, &[sender as u8]);
+        }
+        let last = tables.answer_leg(get, ASKED_AT);
+        let (ended, fate) = if owner.is_some() {
+            (LegEnded::Over, GetFate::Lost)
+        } else {
+            (LegEnded::Owed, GetFate::Answered)
+        };
+        assert_eq!(last, Some(ended), "{owner:?}");
+        let row = tables.kept_pending_get(get).expect("not taken yet");
+        assert_eq!(row.over(), fate, "{owner:?}");
+    }
+}
+
 /// A member of a list of its own, beside whose tag a mark stands, is noted by its row as any is: what
 /// is lost of it once it said its Final is none of the get's. Turned red by the mark read as part of
 /// the row (`MembersOver::at`).
