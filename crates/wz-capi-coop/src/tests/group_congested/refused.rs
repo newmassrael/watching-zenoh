@@ -228,13 +228,19 @@ mod host {
             let marks = marks(SHORT + 2);
             let put = |nth: usize| -> Result<usize, FanoutError> {
                 let bytes = value(&marks[nth], self.bytes);
-                match filter {
+                let said = match filter {
                     None => member.publish_on_wire_all(KEY, &WireKey::literal(), &bytes, &opts),
                     Some(filter) => match put_by_door(&*member, filter, &bytes, &opts).0 {
                         FilteredPut::Sent(sent) => sent,
                         other => panic!("{self:?}: the publisher's put is {other:?}"),
                     },
-                }
+                };
+                #[cfg(all(wz_face_places, wz_send_waits))]
+                assert!(
+                    !member.groups_keep_a_calls_chain(),
+                    "{self:?}: put {nth}, answered {said:?}, left a chain no one comes back for"
+                );
+                said
             };
             #[cfg(feature = "link-facts")]
             let lost =

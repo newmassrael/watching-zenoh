@@ -4349,9 +4349,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     fn ends_first(&self) -> bool {
-        self.row.finals.is_empty()
-            || self.send_finals()
-            || self.actions.keeps_chain_of(&|sender| sender != 0)
+        self.row.finals.is_empty() || self.send_finals() || self.keeps_a_chain()
+    }
+
+    /// Whether the group's link keeps a chain its sender goes on with, which nothing the group owes its
+    /// members goes before: it was begun first.
+    fn keeps_a_chain(&self) -> bool {
+        self.actions.keeps_chain_of(&|sender| sender != 0)
     }
 
     /// [`Self::send`] of a message nothing the group owes goes before.
@@ -4498,10 +4502,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Answer `message`, whose members wait for a JOIN the group's link had no room for: with nothing
     /// offered, as a message that found none (`SessionLinkActions::refuse_message`), but for one that
     /// waits in place (`RoomAsk::Waits`), which waits for the JOIN's room first, for as long as it
-    /// would for its own. One that may be dropped has spent its wait then.
+    /// would for its own. One that may be dropped has spent its wait then. Where the link keeps a chain
+    /// its sender goes on with, the message is offered as if no JOIN waited: the chain was begun before
+    /// it, so its own message goes on or is cut there, and any other finds no room behind it.
     #[cold]
     #[inline(never)]
     fn send_behind_join(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
+        if self.keeps_a_chain() {
+            return self.actions.send_message(message, ask);
+        }
         #[cfg(any(wz_told_at_once, wz_one_send_place, wz_send_lock))]
         if ask == RoomAsk::Waits {
             use wz_session_core::link::{LinkRoom, RoomWait};
@@ -5083,9 +5092,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// The get that asked under the name `sender` asks this group no more, its own time over: a chain
-    /// the group's link keeps for it is no one's.
-    #[cfg(wz_request_waits)]
+    /// What was sent under the name `sender` is not come back with, a get's own time over or a put's
+    /// last pass made: a chain the group's link keeps for it is no one's, and gives way to the next
+    /// message.
+    #[cfg(any(wz_request_waits, all(wz_face_places, wz_send_waits)))]
     #[cold]
     pub(super) fn asks_no_more(&self, sender: u64) {
         self.actions.give_chain(&|kept| kept == sender, 0);
@@ -5225,6 +5235,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(all(wz_face_places, wz_send_waits))]
     pub(super) fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
         self.actions.kept_chain_sent(sender)
+    }
+
+    /// Whether the group's link keeps a chain under the name of a send whose call waits itself.
+    #[cfg(all(test, wz_face_places, wz_send_waits))]
+    pub(super) fn keeps_a_calls_chain(&self) -> bool {
+        self.actions.keeps_chain_of(&super::room_wait::waits_itself)
     }
 
     /// Whether the group's link keeps a chain of the send `sender` names, which it goes on with.
