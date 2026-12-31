@@ -1288,8 +1288,8 @@ pub struct GroupForms {
     pub names: bool,
     /// Whether the deployment vouches, by a form of the group, that its members share the list: one that
     /// says none is told what it may ask for by the list alone
-    /// (`MulticastDispatcher::shares_list`). What one says is read on no such word
-    /// ([`crate::peer_list::PeerList::is_read`]).
+    /// (`MulticastDispatcher::shares_list`), and read by the list until it declares a number of its own
+    /// ([`crate::peer_list::PeerList::may_hold`]).
     pub vouched: bool,
 }
 

@@ -3368,8 +3368,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         #[cfg(feature = "group-key-form")]
         if let Some(slot) = (self.key_list.as_ref()).and_then(|_| self.peers.get(peer_idx)) {
             // A build that hears nothing of what its members show reads those alone that say the list
-            // or are stated to hold it.
-            if !slot.list.is_read(reliable && cfg!(wz_hears_lists)) {
+            // or are stated to hold it, by its zid or by a form of the group.
+            let vouched = || {
+                self.key_list
+                    .as_ref()
+                    .is_some_and(|list| list.forms().vouched)
+            };
+            let reads = slot.list.is_read(reliable && cfg!(wz_hears_lists))
+                || (slot.list.may_hold() && vouched());
+            if !reads {
                 return sender.map(|sender| sender | crate::wire_id::HOLDS_NO_LIST);
             }
         }

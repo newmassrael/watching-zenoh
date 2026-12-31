@@ -5,7 +5,8 @@
 //! it sends: one that names keys by the numbers of the list and declares none of them, and one of
 //! zenoh-pico, which declares each number of its own ahead of its first use. The one goes unheard for a
 //! while and comes to be heard again; no value of the other is handed on under a key of the list; and
-//! each value that arrived is handed on or counted. The member is written by hand.
+//! each value that arrived is handed on or counted. A group whose form vouches that its nodes share the
+//! list hears the first from its JOIN on, through every loss. The member is written by hand.
 
 use super::*;
 use wz_session_core::frame_encode as frames;
@@ -246,8 +247,8 @@ fn a_member_that_names_by_the_list_is_heard_past_an_answer_with_no_key() {
         }) {
             let case = format!("{kind:?}, {sent} before, {lost} answers lost (seed {seed:#x})");
             let world = World::new(seed);
-            let names = [GroupKeyForm::Whole, GroupKeyForm::Shared][usize::from(sent == 0)];
-            let mut member = Silent::beside(&world, names, lost % 2 == 0, kind, sent);
+            let whole = GroupKeyForm::Whole;
+            let mut member = Silent::beside(&world, whole, lost % 2 == 0, kind, sent);
             member.joins();
             if sent == 0 {
                 member.puts(0, Channel::Reliable, false);
@@ -300,37 +301,40 @@ fn a_value_in_fragments_shows_the_list_too() {
     });
 }
 
-/// The values of a member whose first JOIN was lost are counted, and it is heard once the next was and it
-/// answered. Turned red by a frame ahead of its sender's JOIN that is passed over in silence
+/// The values of a member whose first JOIN was lost are counted, and it is heard once the next was: at
+/// once in a group whose form vouches for it, and in any other once it answered. Turned red by a frame ahead of its sender's JOIN that is passed over in silence
 /// (`MulticastDispatcher::turned_away_head`).
 #[test]
 fn the_values_ahead_of_a_members_first_join_are_counted() {
     each_seed(|seed| {
-        let world = World::new(seed);
-        let mut member = Silent::beside(&world, GroupKeyForm::Whole, false, Kind::Listed, 0);
-        for nth in 0..3 {
-            hand_in(
-                &world.network,
-                1,
-                NODE,
-                &frames::encode_frame_with_push(
-                    nth,
-                    build_push_aliased(NUMBER, None, b"early").expect("a put"),
-                    true,
-                ),
-            );
-            world.turns.for_ms(10);
+        for names in [GroupKeyForm::Whole, GroupKeyForm::Shared] {
+            let world = World::new(seed);
+            let mut member = Silent::beside(&world, names, false, Kind::Listed, 0);
+            for nth in 0..3 {
+                hand_in(
+                    &world.network,
+                    1,
+                    NODE,
+                    &frames::encode_frame_with_push(
+                        nth,
+                        build_push_aliased(NUMBER, None, b"early").expect("a put"),
+                        true,
+                    ),
+                );
+                world.turns.for_ms(10);
+            }
+            (member.sent[0], member.early) = (3, 3);
+            member.joins();
+            member.puts(0, Channel::Reliable, true);
+            let at_once = usize::from(names == GroupKeyForm::Shared);
+            assert_eq!(member.heard(), at_once, "{names:?} (seed {seed:#x})");
+            member.answers_next(true);
+            while member.answers(|| true) != 0 {}
+            member.puts(0, Channel::Reliable, true);
+            assert_eq!(member.heard(), at_once + 1, "{names:?} (seed {seed:#x})");
+            member.accounts("ahead of its JOIN");
+            close(&[&member.session]);
         }
-        (member.sent[0], member.early) = (3, 3);
-        member.joins();
-        member.puts(0, Channel::Reliable, true);
-        assert_eq!(member.heard(), 0, "(seed {seed:#x})");
-        member.answers_next(true);
-        while member.answers(|| true) != 0 {}
-        member.puts(0, Channel::Reliable, true);
-        assert_eq!(member.heard(), 1, "(seed {seed:#x})");
-        member.accounts("ahead of its JOIN");
-        close(&[&member.session]);
     });
 }
 
@@ -342,9 +346,10 @@ fn the_values_ahead_of_a_members_first_join_are_counted() {
 #[test]
 fn a_number_a_member_declares_past_its_answer_is_its_own() {
     each_seed(|seed| {
-        for (names, tokens) in [(GroupKeyForm::Whole, false), (GroupKeyForm::Shared, true)] {
+        for tokens in [false, true] {
             let world = World::new(seed);
-            let mut member = Silent::beside(&world, names, tokens, Kind::Stock, 40);
+            let whole = GroupKeyForm::Whole;
+            let mut member = Silent::beside(&world, whole, tokens, Kind::Stock, 40);
             member.joins();
             // Its key stood, went, and its end is said once the answer was: no key is in the answer.
             member.puts(0, Channel::Reliable, true);
@@ -392,7 +397,9 @@ fn no_loss_has_a_member_read_under_another_key() {
                 (mixed ^ (mixed >> 31)) % below
             };
             let world = World::new(seed);
-            let names = [GroupKeyForm::Whole, GroupKeyForm::Shared][usize::from(draw(2) == 0)];
+            // The word of a group's form is wrong of a member that numbers its keys itself.
+            let shared = kind != Kind::Stock && draw(2) == 0;
+            let names = [GroupKeyForm::Whole, GroupKeyForm::Shared][usize::from(shared)];
             let before = [0, 40][usize::from(draw(2) == 0)];
             let tokens = draw(2) == 0;
             let mut member = Silent::beside(&world, names, tokens, kind, before);
@@ -431,6 +438,13 @@ fn no_loss_has_a_member_read_under_another_key() {
                 }
             }
             member.accounts(&case);
+            if shared {
+                assert_eq!(
+                    member.heard(),
+                    member.values,
+                    "{case}: read through every loss"
+                );
+            }
             if kind != Kind::Stock {
                 let mut heard = member.heard();
                 for turn in 0.. {
@@ -474,6 +488,43 @@ fn a_member_met_late_is_named_in_full_past_a_number_of_its_own() {
             member.joins();
             let case = format!("{sent} before, answers: {answers} (seed {seed:#x})");
             assert_eq!(world.by_number(&member.session, 1), by_number, "{case}");
+            member.accounts(&case);
+            close(&[&member.session]);
+        }
+    });
+}
+
+/// The end of a member's answer that arrives ahead of its first JOIN is no word of what it declares after
+/// it: the declaration of a number is lost behind the JOIN, and the values named by it are counted, each
+/// and all, under no key of the list. The CONTROL is the member whose JOIN is heard first. Turned red by
+/// a member met whole whose next loss takes nothing back (`PeerList::missed`).
+#[test]
+fn an_answer_ahead_of_a_members_join_shows_nothing_of_a_number_lost_behind_it() {
+    each_seed(|seed| {
+        for ahead in [false, true] {
+            let world = World::new(seed);
+            let whole = GroupKeyForm::Whole;
+            let mut member = Silent::beside(&world, whole, false, Kind::Stock, 0);
+            if !ahead {
+                member.joins();
+            }
+            let end = fx::declare(fx::decl_final());
+            member.declares(true, fx::answering(end, 1));
+            if ahead {
+                member.joins();
+            }
+            member.holds_key(0, false);
+            for _ in 0..20 {
+                member.puts(0, Channel::Reliable, true);
+            }
+            let case = format!("answered ahead: {ahead} (seed {seed:#x})");
+            assert_eq!(member.heard(), 0, "{case}");
+            member.accounts(&case);
+            // It says its key in answer to the ask the drops brought, and is heard on it.
+            member.answers_next(true);
+            while member.answers(|| true) != 0 {}
+            member.puts(0, Channel::Reliable, true);
+            assert_eq!(member.heard(), 1, "{case}");
             member.accounts(&case);
             close(&[&member.session]);
         }

@@ -40,7 +40,9 @@
 //!   reliably was missed from its first message up to that one, or from the start of an answer it ended to
 //!   an ask for the keys it numbers. It says there each key it numbers, and one it gives a number later it
 //!   declares ahead of naming anything by it: a number of its own was so heard declared;
-//! - the deployment states that it holds the list ([`crate::shared_key_ids::ListHolders`]).
+//! - the deployment states that it holds the list ([`crate::shared_key_ids::ListHolders`]), or vouches by
+//!   a form of the group that every node does, and says so of a declaration lost on the way: it is read
+//!   as one that need not have been sent ([`PeerList::may_hold`]).
 //!
 //! What it showed so lasts as long as the member lives, past any loss, and a number of the list it
 //! declares or takes back ends it at once. Nothing else shows it. A number it named ahead of its answer may
@@ -383,6 +385,14 @@ impl PeerList {
     #[inline]
     pub fn awaits(&self) -> bool {
         self.said() == Said::Silent && !matches!(self.known(), Self::HELD | Self::OWN)
+    }
+
+    /// Whether it may hold the list for all it said: it says none, and declared no number of its own. The
+    /// numbers of such a member are read where the deployment vouches, by a form of the group, that the
+    /// group's nodes share the list, whatever was missed of it.
+    #[cfg(feature = "group-key-form")]
+    pub fn may_hold(&self) -> bool {
+        self.said() == Said::Silent && !self.numbers_own()
     }
 
     /// Whether a number of it that it declared no key by is read in the session's list, in a message on
