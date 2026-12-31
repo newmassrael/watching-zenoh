@@ -8,7 +8,6 @@
 use super::*;
 use wz_session_core::member_duty::Duty;
 use wz_session_core::multicast_member_scope::MemberRows;
-use wz_session_core::wire_id::EntityId;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     DirectSink<'_, L, C, Abi>
@@ -23,25 +22,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn member_lines(&mut self, member: u64, duty: Duty, every: bool) {
         match duty {
-            Duty::LinesUnsure => self.mark_lines(|row, _, given| {
-                row.peer.remote_mut().lines_unsure(member, given);
-            }),
-            Duty::DoubtLife => self.mark_lines(|row, _, given| {
-                row.peer.remote_mut().doubt_life(member, given);
-            }),
-            Duty::DoubtLifeAgain => self.mark_lines(|row, _, given| {
-                row.peer.remote_mut().doubt_life_again(member, given);
-            }),
-            Duty::KeepFormer => self.mark_lines(|row, _, _| {
-                row.peer.remote_mut().keep_former(member);
-            }),
-            Duty::SettleLines => self.mark_lines(|row, _, _| {
-                row.peer.remote_mut().settle_lines(member);
-            }),
+            Duty::LinesUnsure
+            | Duty::DoubtLife
+            | Duty::DoubtLifeAgain
+            | Duty::KeepFormer
+            | Duty::SettleLines => self.mark_lines(member, duty),
             Duty::EndLife => {
-                self.mark_lines(|row, asks, given| {
-                    row.peer.remote_mut().end_life(member, given, asks);
-                });
+                self.mark_lines(member, duty);
                 self.retract_rows(MemberRows::ended_of(member));
             }
             Duty::Went | Duty::TellHeld => {
@@ -64,12 +51,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Have `mark` mark lines of the row of the group's face, lent whether an ask of the group is for the
-    /// tokens on a key, and the last entity id the session handed out.
-    fn mark_lines(
-        &mut self,
-        mark: impl FnOnce(&mut super::registry::FaceRow, &dyn Fn(&str) -> bool, EntityId),
-    ) {
+    /// Mark the lines of the node tagged `member` in the row of the group's face as `duty` has it
+    /// (`TableViewMut::mark_member`), by which tokens an ask of the group is for.
+    fn mark_lines(&mut self, member: u64, duty: Duty) {
         #[cfg(feature = "threads")]
         self.let_go();
         let at = self.records.face.at();
@@ -85,7 +69,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "liveliness"))]
         let asks = |_: &str| false;
         if let Some(place) = core.faces.get_mut(at) {
-            mark(&mut place.row, &asks, tables.last_entity_id());
+            let mut remote = place.row.peer.remote_mut();
+            remote.mark_member(member, duty, tables.last_entity_id(), &asks);
         }
     }
 }
@@ -96,6 +81,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Tell each line of the node tagged by the first of `turned`, of the face `face`, gone, or there
     /// again (the second), each kept: its subscribers and its queryables to the matching listeners, its
     /// tokens to the liveliness subscribers.
+    #[cold]
+    #[inline(never)]
     fn turn_member(&self, face: HeldFace, turned: (u64, bool)) {
         let Some(mut held) = self.live() else {
             return;

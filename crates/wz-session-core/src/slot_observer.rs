@@ -3641,7 +3641,12 @@ mod tests {
         }
         take_from_member(&mut f, 2, &token(3, "home/alive"));
         for sender in [1, 2] {
-            f.peers.remote_mut().lines_unsure(sender, 9);
+            f.peers.remote_mut().mark_member(
+                sender,
+                crate::member_duty::Duty::LinesUnsure,
+                9,
+                &|_| false,
+            );
         }
         f.peers
             .remote_mut()
@@ -3658,7 +3663,9 @@ mod tests {
         assert!(retract(&mut f, MemberRows::former_of(1)).is_empty());
         let rest = MemberRows::asked_of(1, true);
         assert_eq!(retract(&mut f, rest), [("token", id(4), 1)], "of every key");
-        f.peers.remote_mut().doubt_life(1, 9);
+        f.peers
+            .remote_mut()
+            .mark_member(1, crate::member_duty::Duty::DoubtLife, 9, &|_| false);
         let former = retract(&mut f, MemberRows::former_of(1));
         let nameless = crate::declare::remote::nameless(5);
         assert_eq!(former, [("token", id(nameless), 1)]);

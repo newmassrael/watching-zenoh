@@ -4814,7 +4814,12 @@ mod tests {
                 (came, news.to)
             };
             assert_eq!(says(&mut peers, 1), (DeclareCame::MOVED, every), "{id}");
-            peers.views_mut().remote.doubt_life(1, 0);
+            peers.views_mut().remote.mark_member(
+                1,
+                crate::member_duty::Duty::DoubtLife,
+                0,
+                &|_| false,
+            );
             let former = |peers: &crate::peer_tables::PeerTables<_>| {
                 MemberRows::former_of(1).next_in(peers).is_some()
             };

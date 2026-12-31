@@ -377,6 +377,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Row `row` is of no address any more.
+    #[inline(never)]
     fn empties(&mut self, row: usize) {
         let Some(slot) = self.peers.get_mut(row) else {
             return;
