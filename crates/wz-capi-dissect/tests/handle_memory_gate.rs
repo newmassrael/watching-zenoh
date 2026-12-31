@@ -56,19 +56,24 @@ use std::ffi::{c_char, c_int, CStr, CString};
 use wz_capi_dissect::live::LiveDissection;
 use wz_capi_dissect::{
     wz_dissect_live_census, wz_dissect_live_close, wz_dissect_live_drain,
-    wz_dissect_live_field_values_since, wz_dissect_live_fields_since_window,
-    wz_dissect_live_health, wz_dissect_live_memory, wz_dissect_live_open_with,
-    wz_dissect_live_push, wz_dissect_live_row_facts_since_flagged, wz_dissect_live_selection_since,
-    wz_dissect_live_selection_since_declaring, wz_dissect_live_session_table_since,
-    wz_dissect_live_transfers_since, wz_dissect_pcap_replay, wz_dissect_pcap_replay_lent,
-    wz_dissect_string_free, WzDissectLiveOptions, WzDissectRecord, WZ_DISSECT_LIMITS_LIVE_TAP,
-    WZ_DISSECT_LIMITS_NONE, WZ_DISSECT_OK,
+    wz_dissect_live_field_values_since, wz_dissect_live_fields_since, wz_dissect_live_health,
+    wz_dissect_live_memory, wz_dissect_live_open, wz_dissect_live_push,
+    wz_dissect_live_row_facts_since, wz_dissect_live_selection_since,
+    wz_dissect_live_session_table_since, wz_dissect_live_transfers_since, wz_dissect_pcap_replay,
+    wz_dissect_pcap_replay_lent, wz_dissect_string_free, WzDissectLiveOptions, WzDissectRecord,
+    WzDissectValueQuestion, WZ_DISSECT_LIMITS_LIVE_TAP, WZ_DISSECT_LIMITS_NONE, WZ_DISSECT_OK,
 };
 use wz_capture::fixtures::{
     chain_sequence_capture, declared_push_run_capture, large_message_stream_capture,
     push_run_capture, stream_chain_sequence_capture, turning_over_capture, RunTransport,
 };
 use wz_capture::segment_profile::synthetic;
+
+/// The question the values door is asked: the whole payload, of every message.
+const WHOLE_PAYLOAD: WzDissectValueQuestion = WzDissectValueQuestion {
+    path: c"$".as_ptr(),
+    keyexpr: core::ptr::null(),
+};
 
 thread_local! {
     /// Bytes this thread has allocated and not yet freed. `const`-initialised, so
@@ -326,7 +331,7 @@ fn measure(pushes: usize, transport: RunTransport, door: Door) -> Measured {
     while after < last {
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_live_fields_since_window(
+            wz_dissect_live_fields_since(
                 handle,
                 core::ptr::null(),
                 0,
@@ -357,7 +362,13 @@ fn measure(pushes: usize, transport: RunTransport, door: Door) -> Measured {
     for _ in 0..2 {
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_live_selection_since(handle, c"kind == put".as_ptr(), cursor, &mut out)
+            wz_dissect_live_selection_since(
+                handle,
+                core::ptr::null(),
+                c"kind == put".as_ptr(),
+                cursor,
+                &mut out,
+            )
         };
         cursor = number_after(&take_string(rc, out, "selection"), "\"through_seq\":") as u64;
     }
@@ -645,21 +656,15 @@ fn hold(messages: usize, ceiling: usize) -> Held {
     let mut facts: Vec<u8> = Vec::with_capacity(16 * LARGE * HEAD_MESSAGES);
     let mut scratch = String::with_capacity(2048);
     let options = WzDissectLiveOptions {
-        size: core::mem::size_of::<WzDissectLiveOptions>(),
         limits: WZ_DISSECT_LIMITS_LIVE_TAP,
-        serial_link_type_count: 0,
-        serial_link_types: core::ptr::null(),
-        frames_per_flow: 0,
-        frames_total: 0,
-        stream_bytes_per_direction: 0,
-        reassembly_window_ms: 0,
         chain_bytes: 2 * LARGE as u64,
         stream_bytes_total: ceiling as u64,
+        ..WzDissectLiveOptions::ZERO
     };
     let base = outstanding();
     peak_from_here();
     let mut handle: *mut LiveDissection = core::ptr::null_mut();
-    let rc = unsafe { wz_dissect_live_open_with(&options, &mut handle) };
+    let rc = unsafe { wz_dissect_live_open(&options, &mut handle) };
     assert_eq!(rc, WZ_DISSECT_OK, "open rc");
     let declarations = c"large/**=text";
     let (mut drained, mut values) = (0, 0);
@@ -672,12 +677,13 @@ fn hold(messages: usize, ceiling: usize) -> Held {
         drained += written;
         let mut needed = 0;
         let rc = unsafe {
-            wz_dissect_live_row_facts_since_flagged(
+            wz_dissect_live_row_facts_since(
                 handle,
                 core::ptr::null(),
                 0,
                 declarations.as_ptr(),
                 selected,
+                0,
                 0,
                 0,
                 facts.as_mut_ptr(),
@@ -689,7 +695,13 @@ fn hold(messages: usize, ceiling: usize) -> Held {
         assert!(needed <= facts.capacity(), "the facts take {needed} B");
         let mut out: *mut c_char = core::ptr::null_mut();
         let rc = unsafe {
-            wz_dissect_live_selection_since(handle, c"kind == put".as_ptr(), selected, &mut out)
+            wz_dissect_live_selection_since(
+                handle,
+                core::ptr::null(),
+                c"kind == put".as_ptr(),
+                selected,
+                &mut out,
+            )
         };
         selected = number_after(&take_string(rc, out, "selection"), "\"through_seq\":") as u64;
         let mut out: *mut c_char = core::ptr::null_mut();
@@ -698,8 +710,11 @@ fn hold(messages: usize, ceiling: usize) -> Held {
                 handle,
                 declarations.as_ptr(),
                 c"".as_ptr(),
-                c"$".as_ptr(),
+                &WHOLE_PAYLOAD,
+                1,
+                0,
                 valued,
+                0,
                 &mut out,
             )
         };
@@ -825,8 +840,11 @@ unsafe fn ask_values(
             h,
             rules.as_ptr(),
             c"kind == put".as_ptr(),
-            c"$".as_ptr(),
+            &WHOLE_PAYLOAD,
+            1,
+            0,
             after,
+            0,
             out,
         )
     }
@@ -838,9 +856,7 @@ unsafe fn ask_fields(
     after: u64,
     out: &mut *mut c_char,
 ) -> c_int {
-    unsafe {
-        wz_dissect_live_fields_since_window(h, core::ptr::null(), 0, rules.as_ptr(), after, 0, out)
-    }
+    unsafe { wz_dissect_live_fields_since(h, core::ptr::null(), 0, rules.as_ptr(), after, 0, out) }
 }
 
 unsafe fn ask_selection(
@@ -850,13 +866,7 @@ unsafe fn ask_selection(
     out: &mut *mut c_char,
 ) -> c_int {
     unsafe {
-        wz_dissect_live_selection_since_declaring(
-            h,
-            rules.as_ptr(),
-            c"kind == put".as_ptr(),
-            after,
-            out,
-        )
+        wz_dissect_live_selection_since(h, rules.as_ptr(), c"kind == put".as_ptr(), after, out)
     }
 }
 
@@ -904,16 +914,9 @@ fn held_along(
     spans: &[core::ops::Range<usize>],
 ) -> Vec<(isize, String)> {
     let options = WzDissectLiveOptions {
-        size: core::mem::size_of::<WzDissectLiveOptions>(),
         limits: WZ_DISSECT_LIMITS_LIVE_TAP,
-        serial_link_type_count: 0,
-        serial_link_types: core::ptr::null(),
         frames_per_flow: KEPT,
-        frames_total: 0,
-        stream_bytes_per_direction: 0,
-        reassembly_window_ms: 0,
-        chain_bytes: 0,
-        stream_bytes_total: 0,
+        ..WzDissectLiveOptions::ZERO
     };
     let rules = run_rules();
     let mut records = vec![blank(); 4096];
@@ -924,7 +927,7 @@ fn held_along(
     let mut cursors = vec![0u64; doors.len()];
     let base = outstanding();
     let mut handle: *mut LiveDissection = core::ptr::null_mut();
-    let rc = unsafe { wz_dissect_live_open_with(&options, &mut handle) };
+    let rc = unsafe { wz_dissect_live_open(&options, &mut handle) };
     assert_eq!(rc, WZ_DISSECT_OK, "open rc");
     let (mut at, mut packets) = (24, 0usize);
     while at < file.len() {

@@ -902,15 +902,20 @@ impl AppTransport {
         self.held_then_performed(|table| answered(table.event(link, event)))
     }
 
-    /// The program says `link` failed for `cause`: stated and closed in one step under the
-    /// table's lock ([`HeldTable::fail`]), so no reach of the session finds the link ended
-    /// before its cause is there.
-    pub fn failed(
+    /// The program says `link` is gone, for `cause`, or by its peer where it says none. A cause is
+    /// stated and the link closed in one step under the table's lock ([`HeldTable::fail`]), so no
+    /// reach of the session finds the link ended before its cause is there.
+    pub fn closed(
         &self,
         link: LinkHandle,
-        cause: crate::link::LinkCause,
+        cause: Option<crate::link::LinkCause>,
     ) -> Result<(), InboundRefusal> {
-        self.held_then_performed(|table| answered(table.fail(link, cause)))
+        self.held_then_performed(|table| {
+            answered(match cause {
+                Some(cause) => table.fail(link, cause),
+                None => table.event(link, ProgramEvent::Closed),
+            })
+        })
     }
 
     /// The program accepted a stream on `listener`, whose remote end it names `remote`: the

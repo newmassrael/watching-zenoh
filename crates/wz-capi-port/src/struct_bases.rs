@@ -129,7 +129,7 @@ struct_bases! {
     zext_session_facts_t: 40, 28;
     zext_session_memory_row_t: 56, 32;
     zext_session_memory_t: 40, 24;
-    zext_session_region_state_t: 24, 12;
+    zext_session_region_state_t: 16, 8;
     zext_session_state_t: 16, 12;
     zext_session_step_report_t: 24, 20;
     zext_subscriber_options_t: 24, 24;

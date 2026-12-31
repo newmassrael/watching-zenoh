@@ -46,7 +46,7 @@ enum Feed {
     FollowLent,
     /// `wz_dissect_live_open`, then every packet of one link type pushed.
     Push,
-    /// `wz_dissect_live_open_bounded`, then every packet of one link type pushed.
+    /// `wz_dissect_live_open` with ceilings of its own, then every packet of one link type pushed.
     PushBounded,
 }
 
@@ -106,13 +106,21 @@ fuzz_target!(|data: &[u8]| {
             Feed::Replay => wz_dissect_pcap_replay(b, n, limits, &mut handle),
             Feed::ReplayLent => wz_dissect_pcap_replay_lent(b, n, limits, &mut handle),
             Feed::Follow | Feed::FollowLent | Feed::Push => {
-                wz_dissect_live_open(limits, &mut handle)
+                let options = WzDissectLiveOptions {
+                    limits,
+                    ..WzDissectLiveOptions::ZERO
+                };
+                wz_dissect_live_open(&options, &mut handle)
             }
-            Feed::PushBounded => wz_dissect_live_open_bounded(
-                u64::from(budgets & 0x0f),
-                u64::from(budgets >> 4) * 16,
-                &mut handle,
-            ),
+            Feed::PushBounded => {
+                let options = WzDissectLiveOptions {
+                    limits,
+                    frames_per_flow: u64::from(budgets & 0x0f),
+                    frames_total: u64::from(budgets >> 4) * 16,
+                    ..WzDissectLiveOptions::ZERO
+                };
+                wz_dissect_live_open(&options, &mut handle)
+            }
         }
     };
     assert!(is_dissect_code(rc), "open: answered {rc}");
@@ -235,38 +243,26 @@ fn question_everything(
         string_door("live_transfers_since_past", |o| {
             wz_dissect_live_transfers_since(handle, dec, u64::MAX, o)
         });
-        string_door("live_selection", |o| {
-            wz_dissect_live_selection(handle, sel, o)
-        });
-        string_door("live_selection_since", |o| {
-            wz_dissect_live_selection_since(handle, sel, 1, o)
-        });
-        string_door("live_selection_declaring", |o| {
-            wz_dissect_live_selection_declaring(handle, dec, sel, o)
-        });
-        string_door("live_selection_since_declaring", |o| {
-            wz_dissect_live_selection_since_declaring(handle, dec, sel, 1, o)
-        });
+        for text in [core::ptr::null(), dec] {
+            string_door("live_selection", |o| {
+                wz_dissect_live_selection(handle, text, sel, o)
+            });
+            string_door("live_selection_since", |o| {
+                wz_dissect_live_selection_since(handle, text, sel, 1, o)
+            });
+        }
         string_door("live_fields_where", |o| {
             wz_dissect_live_fields_where(handle, b, n, 4, sel, dec, o)
         });
-        string_door("live_fields_since", |o| {
-            wz_dissect_live_fields_since(handle, b, n, dec, 0, o)
-        });
-        string_door("live_fields_since_window", |o| {
-            wz_dissect_live_fields_since_window(handle, b, n, dec, 1, 3, o)
-        });
-        // One path in the shape a decoded field writes: the walk and the
-        // payload reading are what is reached, whatever the declarations decode.
-        let paths = c"1\n$.x".as_ptr();
-        string_door("live_field_values_since", |o| {
-            wz_dissect_live_field_values_since(handle, dec, sel, paths, 0, o)
-        });
-        string_door("live_field_values_since_window", |o| {
-            wz_dissect_live_field_values_since_window(handle, dec, sel, paths, 1, 3, o)
-        });
-        // The same paths, one of them asked of some keys only, and two bytes of
-        // each value: the cut a decoder makes inside a value.
+        for (after_seq, max_rows) in [(0, 0), (1, 3)] {
+            string_door("live_fields_since", |o| {
+                wz_dissect_live_fields_since(handle, b, n, dec, after_seq, max_rows, o)
+            });
+        }
+        // Two paths in the shape a decoded field writes, one of them asked of some
+        // keys only: the walk and the payload reading are what is reached, whatever
+        // the declarations decode. Values whole and a window of rows, then two bytes
+        // of each value: the cut a decoder makes inside a value.
         let questions = [
             WzDissectValueQuestion {
                 path: c"1".as_ptr(),
@@ -277,21 +273,23 @@ fn question_everything(
                 keyexpr: c"demo/**".as_ptr(),
             },
         ];
-        string_door("live_field_values_asked", |o| {
-            wz_dissect_live_field_values_asked(
-                handle,
-                dec,
-                sel,
-                questions.as_ptr(),
-                questions.len(),
-                2,
-                0,
-                0,
-                o,
-            )
-        });
+        for (max_value_bytes, after_seq, max_rows) in [(0, 0, 0), (0, 1, 3), (2, 0, 0)] {
+            string_door("live_field_values_since", |o| {
+                wz_dissect_live_field_values_since(
+                    handle,
+                    dec,
+                    sel,
+                    questions.as_ptr(),
+                    questions.len(),
+                    max_value_bytes,
+                    after_seq,
+                    max_rows,
+                    o,
+                )
+            });
+        }
         let mut needed = 0usize;
-        let rc = wz_dissect_live_row_facts_limited(
+        let rc = wz_dissect_live_row_facts_since(
             handle,
             b,
             n,
@@ -306,14 +304,14 @@ fn question_everything(
         );
         assert!(
             is_dissect_code(rc),
-            "live_row_facts_limited: answered {rc}, a code the crate does not define"
+            "live_row_facts_since: answered {rc}, a code the crate does not define"
         );
         assert_eq!(
             rc == WZ_DISSECT_OK,
             needed > 0,
-            "live_row_facts_limited: answered {rc} and stated {needed}"
+            "live_row_facts_since: answered {rc} and stated {needed}"
         );
-        row_facts_since_flagged(handle, (b, n), dec);
+        row_facts_since(handle, (b, n), dec);
         string_door("live_retention", |o| wz_dissect_live_retention(handle, o));
         string_door("live_memory", |o| wz_dissect_live_memory(handle, o));
         string_door("live_health", |o| wz_dissect_live_health(handle, o));
@@ -400,12 +398,12 @@ fn drain(handle: *mut LiveDissection) {
     }
 }
 
-/// The flagged row-facts door, which moves the handle's memory on every call and
+/// The row-facts door, which moves the handle's memory on every call and
 /// so is not held to a buffer door's ask-three-times contract: each document is
 /// sized and taken, from the start and then from past its end (where the heads
 /// the first one handed out are still held), under each set of the flags, and a
 /// flag no build knows is refused with nothing stated.
-fn row_facts_since_flagged(
+fn row_facts_since(
     handle: *mut LiveDissection,
     (b, n): (*const u8, usize),
     dec: *const core::ffi::c_char,
@@ -423,7 +421,7 @@ fn row_facts_since_flagged(
             let mut needed = usize::MAX;
             // SAFETY: a live handle, the fuzz input's bytes and a C string.
             let rc = unsafe {
-                wz_dissect_live_row_facts_since_flagged(
+                wz_dissect_live_row_facts_since(
                     handle,
                     b,
                     n,
@@ -431,6 +429,7 @@ fn row_facts_since_flagged(
                     after_seq,
                     0,
                     flags,
+                    0,
                     core::ptr::null_mut(),
                     0,
                     &mut needed,
@@ -438,19 +437,16 @@ fn row_facts_since_flagged(
             };
             assert!(
                 is_dissect_code(rc),
-                "live_row_facts_since_flagged: answered {rc}, a code the crate does not define"
+                "live_row_facts_since: answered {rc}, a code the crate does not define"
             );
             if rc != WZ_DISSECT_OK {
                 assert_eq!(
                     needed, 0,
-                    "live_row_facts_since_flagged: failed with {rc} and stated {needed}"
+                    "live_row_facts_since: failed with {rc} and stated {needed}"
                 );
                 continue;
             }
-            assert!(
-                needed > 0,
-                "live_row_facts_since_flagged: an empty document"
-            );
+            assert!(needed > 0, "live_row_facts_since: an empty document");
             if needed > MOST {
                 continue;
             }
@@ -470,7 +466,7 @@ fn row_facts_since_flagged(
     let mut needed = usize::MAX;
     // SAFETY: as above.
     let rc = unsafe {
-        wz_dissect_live_row_facts_since_flagged(
+        wz_dissect_live_row_facts_since(
             handle,
             b,
             n,
@@ -478,6 +474,7 @@ fn row_facts_since_flagged(
             0,
             0,
             1 << 31,
+            0,
             core::ptr::null_mut(),
             0,
             &mut needed,
@@ -486,6 +483,6 @@ fn row_facts_since_flagged(
     assert_eq!(
         (rc, needed),
         (WZ_DISSECT_ERR_INVALID_ARG, 0),
-        "live_row_facts_since_flagged: an unknown flag answered {rc} stating {needed}"
+        "live_row_facts_since: an unknown flag answered {rc} stating {needed}"
     );
 }

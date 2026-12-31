@@ -114,7 +114,8 @@ impl ArenaMemory for OpenMeasure {
 }
 
 /// What an open of `config` asks, and the code it answered: `config` is read as `z_open` reads it
-/// and left as it was, and nothing is opened, bound, joined or dialled. `Z_ERR_NULL` for none.
+/// and left as it was, and nothing is opened, bound, joined or dialled. `Z_ERR_NULL` for none. What
+/// the open told the library's log is the caller's to hand on (`crate::ffi::HandsOn`).
 ///
 /// # Safety
 /// `config` is null or a live loaned config nothing changes during the call.
@@ -137,7 +138,5 @@ pub(crate) unsafe fn measured(
             measure: lent,
         })
     };
-    // What the open told the library's log is handed on as it returns, as `z_open` does.
-    wz_session_core::diag::flush();
     Ok((measure, code))
 }

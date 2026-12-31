@@ -33,18 +33,17 @@ static int failures = 0;
     } while (0)
 
 static void check_layouts(void) {
-    /* The size, the words, then the flag and its reserved bytes before the
-     * number; the answer's words and its number, then what is narrower. No
+    /* The size, the words, the number, then what is narrower, of both. No
      * byte of either is padding, on any target. */
     CHECK(offsetof(wz_capi_c_lifecycle_words_t, struct_size) == 0, "words.struct_size");
     CHECK(offsetof(wz_capi_c_lifecycle_words_t, verb) == sizeof(void *), "words.verb");
     CHECK(offsetof(wz_capi_c_lifecycle_words_t, mode) == 5 * sizeof(void *), "words.mode");
-    CHECK(offsetof(wz_capi_c_lifecycle_words_t, has_generation) == 6 * sizeof(void *),
-          "words.has_generation");
-    CHECK(offsetof(wz_capi_c_lifecycle_words_t, reserved) == 6 * sizeof(void *) + 1,
-          "words.reserved");
-    CHECK(offsetof(wz_capi_c_lifecycle_words_t, generation) == 6 * sizeof(void *) + 8,
+    CHECK(offsetof(wz_capi_c_lifecycle_words_t, generation) == 6 * sizeof(void *),
           "words.generation");
+    CHECK(offsetof(wz_capi_c_lifecycle_words_t, has_generation) == 6 * sizeof(void *) + 8,
+          "words.has_generation");
+    CHECK(offsetof(wz_capi_c_lifecycle_words_t, reserved) == 6 * sizeof(void *) + 9,
+          "words.reserved");
     CHECK(sizeof(wz_capi_c_lifecycle_words_t) == 6 * sizeof(void *) + 16, "words");
     CHECK(offsetof(wz_capi_c_lifecycle_read_t, struct_size) == 0, "read.struct_size");
     CHECK(offsetof(wz_capi_c_lifecycle_read_t, verdict) == sizeof(void *), "read.verdict");

@@ -4,7 +4,7 @@
 //! The doors that judge what a program states at the call, before any session reads it: the
 //! sender of a segmented message (`zext_segment_*`) splitting messages it is handed, the process's
 //! object pools (`zext_object_pool_*`) and a session's region of the program's memory
-//! (`zext_config_set_session_region`, `zext_session_region_get_state`, which reads the region's head,
+//! (`zext_config_set_session_region`, `zext_session_region_get_state`
 //! and `zext_config_get_session_region_size`),
 //! what one link is opened with (`zext_config_set_link_settings`), an encoding's parts
 //! and name (`zext_encoding_get_parts`, `zext_encoding_name`), a closed key set
@@ -471,94 +471,69 @@ fn drop_config(mut config: z_owned_config_t) {
     unsafe { z_config_drop(z_config_move(&mut config)) };
 }
 
-fn region(a: &mut Reader) {
-    let head: Vec<u8> = (0..ZEXT_SESSION_REGION_HEAD_BYTES)
-        .map(|_| a.u8())
-        .collect();
-    let zero_head = a.u8() & 1 == 1;
-    let len = ZEXT_SESSION_REGION_HEAD_BYTES + usize::from(a.u8()) * 16;
-    let mut memory = aligned(len);
-    let base = memory.as_mut_ptr().cast::<u8>();
-    if !zero_head {
-        // SAFETY: `memory` holds at least the head's bytes.
-        unsafe { core::ptr::copy_nonoverlapping(head.as_ptr(), base, head.len()) };
-    }
-    let blank = zero_head || head.iter().all(|&b| b == 0);
+/// What is held of the region at `base`, which the door never reads.
+fn held(base: *const u8) -> usize {
     let mut state: zext_session_region_state_t = unsafe { core::mem::zeroed() };
     state.struct_size = core::mem::size_of::<zext_session_region_state_t>();
-    // SAFETY: `base` holds the head's bytes; `state` is writable.
+    // SAFETY: `state` is writable.
     let read = unsafe { zext_session_region_get_state(base.cast(), &mut state) };
-    stated("session_region_state", read, &[Z_OK, Z_EINVAL]);
+    stated("session_region_state", read, &[Z_OK]);
+    state.held_bytes
+}
+
+/// A config takes any memory longer than the library's record may fill, whatever lies in it, and only
+/// names it: nothing is written there and nothing held before an open.
+fn region(a: &mut Reader) {
+    let len = usize::from(a.u8()) * 16 + usize::from(a.u8() % 16);
+    let from = usize::from(a.u8() % 16);
+    let mut memory = aligned(from + len.max(1));
+    let whole = memory.as_mut_ptr().cast::<u8>();
+    let left: Vec<u8> = (0..from + len).map(|_| a.u8()).collect();
+    // SAFETY: `memory` holds `from + len` bytes.
+    let base = unsafe {
+        core::ptr::copy_nonoverlapping(left.as_ptr(), whole, left.len());
+        whole.add(from)
+    };
+    assert_eq!(held(base), 0, "memory no open was handed is held");
     let Some(mut config) = config() else {
         return;
     };
-    // SAFETY: a live config; `memory` outlives the config, which holds no session.
-    let rc =
-        unsafe { zext_config_set_session_region(z_config_loan_mut(&mut config), base.cast(), len) };
-    stated("config_session_region", rc, &[Z_OK, Z_EINVAL]);
+    let mut takes = |base: *mut u8, len: usize| {
+        // SAFETY: a live config, which opens no session.
+        let rc = unsafe {
+            zext_config_set_session_region(z_config_loan_mut(&mut config), base.cast(), len)
+        };
+        stated("config_session_region", rc, &[Z_OK, Z_EINVAL]);
+        rc == Z_OK
+    };
+    let took = takes(base, len);
+    assert!(!took || len > 0, "config_session_region took no bytes");
+    if len > 0 {
+        // SAFETY: as above, one byte on.
+        assert_eq!(
+            took,
+            takes(unsafe { base.add(len) }.wrapping_sub(len), len),
+            "one region, two answers"
+        );
+    }
     let mut bytes = 1;
     // SAFETY: a live config and a live local.
     let sized = unsafe { zext_config_get_session_region_size(z_config_loan(&config), &mut bytes) };
     stated("config_session_region_size", sized, &[Z_OK]);
+    assert!(bytes > 1, "config_session_region_size said {bytes}");
     assert!(
-        bytes > ZEXT_SESSION_REGION_HEAD_BYTES,
-        "config_session_region_size said {bytes}"
+        took || len < bytes,
+        "config_session_region refused {len} bytes, which hold a session"
     );
-    if len == ZEXT_SESSION_REGION_HEAD_BYTES {
-        assert_eq!(
-            rc, Z_EINVAL,
-            "config_session_region took a region no longer than its head"
-        );
-    } else if blank {
-        assert_eq!(
-            rc, Z_OK,
-            "config_session_region refused a zeroed head over {len} bytes"
-        );
-    } else if read == Z_EINVAL {
-        assert_eq!(
-            rc, Z_EINVAL,
-            "config_session_region took a head session_region_state refused"
-        );
-    }
-    let mut after: zext_session_region_state_t = unsafe { core::mem::zeroed() };
-    after.struct_size = core::mem::size_of::<zext_session_region_state_t>();
-    // SAFETY: `base` holds the head's bytes; `after` is writable.
-    let again = unsafe { zext_session_region_get_state(base.cast(), &mut after) };
-    stated("session_region_state", again, &[Z_OK, Z_EINVAL]);
-    // A record the fuzzer forged states what it likes; one the library wrote over a blank head is
-    // held to the region it was given.
-    if again == Z_OK && blank {
-        assert!(
-            after.held_bytes <= len,
-            "a region of {len} bytes holds {}",
-            after.held_bytes
-        );
-    }
-    // The head of a region a byte further on lies 16 bytes past this one's, in bytes left zero.
-    let skipped = ZEXT_SESSION_REGION_ALIGN - 1;
-    let holds = len > 1 + skipped + ZEXT_SESSION_REGION_HEAD_BYTES;
-    if blank && rc == Z_OK && holds {
-        // SAFETY: the region is the fuzzer's and no session lies in it; its head is written over.
-        unsafe { core::ptr::write_bytes(base, 0, len) };
-    }
-    // SAFETY: `len - 1` writable bytes; a length that may not hold a head is refused unread.
-    let off = unsafe {
-        zext_config_set_session_region(z_config_loan_mut(&mut config), base.add(1).cast(), len - 1)
-    };
-    let taken = if blank && holds {
-        &[Z_OK][..]
-    } else {
-        &[Z_OK, Z_EINVAL][..]
-    };
-    stated("config_session_region", off, taken);
-    if !holds {
-        assert_eq!(
-            off, Z_EINVAL,
-            "config_session_region took a length a head may fill"
-        );
-    }
     drop_config(config);
-    drop(memory);
+    assert_eq!(
+        held(base),
+        0,
+        "a config that opened nothing holds its region"
+    );
+    // SAFETY: `memory` holds what was copied there.
+    let now = unsafe { core::slice::from_raw_parts(whole, left.len()) };
+    assert_eq!(now, left.as_slice(), "a config wrote the region it names");
 }
 
 fn link_settings(a: &mut Reader) {

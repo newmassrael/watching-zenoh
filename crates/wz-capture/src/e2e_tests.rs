@@ -765,7 +765,7 @@ fn nesting_past_the_bound_is_refused_before_the_reader_can_recurse_on_it() {
         Err(DocError::Invalid { .. })
     ));
     // Through the door the same refusal is a diagnosis with a byte offset.
-    let doc = open_document(&"[".repeat(200_000), &[]);
+    let doc = open_document(&"[".repeat(200_000), None, None, &[]);
     assert!(doc.contains("\"profile_offset\":8,"), "{doc}");
     assert!(doc.contains("expected a shallower value"), "{doc}");
 }
@@ -1401,7 +1401,10 @@ fn the_wrap_document_is_pinned_byte_for_byte_on_a_small_profile() {
 #[test]
 fn the_open_document_is_pinned_byte_for_byte_on_a_small_profile() {
     let gold = &GOLDS[4];
-    assert_eq!(open_document(gold.profile, &unhex(gold.frame)), OPEN_E);
+    assert_eq!(
+        open_document(gold.profile, None, None, &unhex(gold.frame)),
+        OPEN_E
+    );
 }
 
 #[test]
@@ -1412,7 +1415,7 @@ fn what_wrap_writes_open_reads_back_through_the_documents() {
             wrapped.contains(&format!("\"frame\":\"{}\"", gold.frame)),
             "{wrapped}"
         );
-        let opened = open_document(gold.profile, &unhex(gold.frame));
+        let opened = open_document(gold.profile, None, None, &unhex(gold.frame));
         assert!(opened.contains("\"crc_ok\":true"), "{opened}");
         assert!(opened.contains("\"length_matches_frame\":true"), "{opened}");
     }
@@ -1430,14 +1433,14 @@ fn an_integer_past_2_to_the_53_is_a_decimal_string_and_below_it_a_number() {
         "{wrapped}"
     );
     let gold = &GOLDS[3];
-    let opened = open_document(gold.profile, &unhex(gold.frame));
+    let opened = open_document(gold.profile, None, None, &unhex(gold.frame));
     assert!(
         opened.contains(r#""raw":"6086144520448114621","value":"12360599553261436994""#),
         "{opened}"
     );
     // The CRC-64 of demo-b is past the line too.
     let gold = &GOLDS[1];
-    let opened = open_document(gold.profile, &unhex(gold.frame));
+    let opened = open_document(gold.profile, None, None, &unhex(gold.frame));
     assert!(
         opened.contains(r#""crc_computed":"12632476274075463732""#),
         "{opened}"
@@ -1481,7 +1484,7 @@ fn a_profile_refusal_names_the_place_and_the_input_by_the_key_it_carries() {
     assert!(doc.contains(r#""message":"profile /crc/field: "#), "{doc}");
     assert!(!doc.contains("profile_offset"), "{doc}");
     // The same refusal from the other door, with its own revision.
-    let doc = open_document(&bad, &[0u8; 16]);
+    let doc = open_document(&bad, None, None, &[0u8; 16]);
     assert!(
         doc.starts_with(
             r#"{"document":{"name":"e2e_open","revision":3},"ok":false,"profile_path":"/crc/field""#
@@ -1489,7 +1492,7 @@ fn a_profile_refusal_names_the_place_and_the_input_by_the_key_it_carries() {
         "{doc}"
     );
     // A profile that is not an object: the root is the empty path.
-    let doc = open_document("[]", &[]);
+    let doc = open_document("[]", None, None, &[]);
     assert!(doc.contains(r#""profile_path":"","reason":"expected an object, found an array","message":"profile: expected an object, found an array""#), "{doc}");
 }
 
@@ -1508,7 +1511,7 @@ fn a_values_refusal_is_named_by_values_keys_and_other_refusals_by_none() {
         "{doc}"
     );
     assert!(!doc.contains("_path") && !doc.contains("_offset"), "{doc}");
-    let doc = open_document(gold.profile, &[1, 2, 3]);
+    let doc = open_document(gold.profile, None, None, &[1, 2, 3]);
     assert!(doc.contains(r#""ok":false,"reason":"the frame is 3 bytes and the header alone is 8","message":"the frame is 3 bytes and the header alone is 8""#), "{doc}");
     assert!(!doc.contains("profile"), "{doc}");
 }
@@ -1521,9 +1524,9 @@ fn no_document_ever_writes_a_null_and_every_one_opens_with_its_own_revision() {
         wrap_document("{", "{}", &[]),
         wrap_document(gold.profile, "{", &[]),
         wrap_document(gold.profile, "{}", &[]),
-        open_document(gold.profile, &unhex(gold.frame)),
-        open_document("{", &[]),
-        open_document(gold.profile, &[]),
+        open_document(gold.profile, None, None, &unhex(gold.frame)),
+        open_document("{", None, None, &[]),
+        open_document(gold.profile, None, None, &[]),
     ];
     for doc in docs {
         assert!(!doc.contains("null"), "{doc}");
@@ -1561,10 +1564,10 @@ fn the_documents_use_exactly_the_keys_the_registry_pins() {
         wrap.extend(key_set(doc));
     }
     let opens = [
-        open_document(gold.profile, &unhex(gold.frame)),
-        open_document("{", &[]),
-        open_document(&bad_profile, &[]),
-        open_document(gold.profile, &[]),
+        open_document(gold.profile, None, None, &unhex(gold.frame)),
+        open_document("{", None, None, &[]),
+        open_document(&bad_profile, None, None, &[]),
+        open_document(gold.profile, None, None, &[]),
     ];
     for doc in &opens {
         open_keys.extend(key_set(doc));
@@ -1607,7 +1610,6 @@ fn the_fed_list_is_the_cover_in_its_own_order() {
 
 mod expectation {
     use super::*;
-    use crate::e2e_json::open_expecting_document;
 
     fn gold_frame(at: usize) -> (&'static str, Vec<u8>) {
         (GOLDS[at].profile, unhex(GOLDS[at].frame))
@@ -1615,7 +1617,7 @@ mod expectation {
 
     fn opened_under(expected: &str) -> String {
         let (profile, frame) = gold_frame(0);
-        open_expecting_document(profile, expected, &frame)
+        open_document(profile, None, Some(expected), &frame)
     }
 
     /// What the consumer asked about: a frame whose CRC, length and counter all
@@ -1677,12 +1679,12 @@ mod expectation {
     #[test]
     fn the_value_compared_is_the_logical_one_not_the_wire_one() {
         let (profile, frame) = gold_frame(1);
-        let right = open_expecting_document(profile, r#"{"cell": "0x00C0FFEE"}"#, &frame);
+        let right = open_document(profile, None, Some(r#"{"cell": "0x00C0FFEE"}"#), &frame);
         assert!(
             right.contains("\"expectation\":{\"ok\":true,\"checked\":1"),
             "{right}"
         );
-        let wire = open_expecting_document(profile, r#"{"cell": 2774882891}"#, &frame);
+        let wire = open_document(profile, None, Some(r#"{"cell": 2774882891}"#), &frame);
         assert!(
             wire.contains("\"expected\":2774882891,\"found\":12648430"),
             "the wire value is not the one a build takes: {wire}"
@@ -1742,16 +1744,16 @@ mod expectation {
     #[test]
     fn the_order_the_problems_are_reported_in_is_the_documented_one() {
         let (profile, frame) = gold_frame(0);
-        let bad_profile = open_expecting_document("{", "{", &frame);
+        let bad_profile = open_document("{", None, Some("{"), &frame);
         assert!(bad_profile.contains("\"profile_offset\""), "{bad_profile}");
-        let bad_text = open_expecting_document(profile, "{", &[]);
+        let bad_text = open_document(profile, None, Some("{"), &[]);
         assert!(bad_text.contains("\"expected_offset\""), "{bad_text}");
-        let short = open_expecting_document(profile, r#"{"nope": 1}"#, &frame[..4]);
+        let short = open_document(profile, None, Some(r#"{"nope": 1}"#), &frame[..4]);
         assert!(
             short.contains("the frame is 4 bytes") && !short.contains("expected_path"),
             "{short}"
         );
-        let names = open_expecting_document(profile, r#"{"nope": 1}"#, &frame);
+        let names = open_document(profile, None, Some(r#"{"nope": 1}"#), &frame);
         assert!(names.contains("\"expected_path\":\"/nope\""), "{names}");
     }
 
@@ -1760,8 +1762,8 @@ mod expectation {
     #[test]
     fn the_document_is_the_open_documents_with_the_expectation_added() {
         let (profile, frame) = gold_frame(0);
-        let plain = open_document(profile, &frame);
-        let expecting = open_expecting_document(profile, "{}", &frame);
+        let plain = open_document(profile, None, None, &frame);
+        let expecting = open_document(profile, None, Some("{}"), &frame);
         let body = plain.strip_suffix('}').expect("a closed object");
         assert!(expecting.starts_with(body), "{expecting}\n{plain}");
     }

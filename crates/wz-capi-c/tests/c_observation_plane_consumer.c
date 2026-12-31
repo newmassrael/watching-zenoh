@@ -48,12 +48,13 @@ static int failures = 0;
 static void check_layout(void) {
     CHECK(sizeof(wz_capi_c_event_t) == 32, "event is %zu bytes", sizeof(wz_capi_c_event_t));
     CHECK(offsetof(wz_capi_c_event_t, struct_size) == 0, "event struct_size");
-    CHECK(offsetof(wz_capi_c_event_t, kind) == 8, "kind");
-    CHECK(offsetof(wz_capi_c_event_t, level) == 9, "level");
-    CHECK(offsetof(wz_capi_c_event_t, arg_count) == 10, "arg_count");
-    CHECK(offsetof(wz_capi_c_event_t, source) == 12, "source");
-    CHECK(offsetof(wz_capi_c_event_t, sequence) == 16, "sequence");
-    CHECK(offsetof(wz_capi_c_event_t, timestamp) == 24, "timestamp");
+    CHECK(offsetof(wz_capi_c_event_t, sequence) == 8, "sequence");
+    CHECK(offsetof(wz_capi_c_event_t, timestamp) == 16, "timestamp");
+    CHECK(offsetof(wz_capi_c_event_t, source) == 24, "source");
+    CHECK(offsetof(wz_capi_c_event_t, kind) == 26, "kind");
+    CHECK(offsetof(wz_capi_c_event_t, level) == 27, "level");
+    CHECK(offsetof(wz_capi_c_event_t, arg_count) == 28, "arg_count");
+    CHECK(offsetof(wz_capi_c_event_t, reserved) == 29, "reserved");
 
     /* The lane is a 64-bit host, where struct_size takes 8 bytes. */
     CHECK(sizeof(wz_capi_c_resource_reading_t) == 32, "reading is %zu bytes",
@@ -169,10 +170,11 @@ typedef struct expiries_t {
     uint8_t checkpoint;
 } expiries_t;
 
-static void count_an_expiry(uint8_t checkpoint, void *context) {
+static void count_an_expiry(const wz_capi_c_supervision_expiry_t *expiry, void *context) {
     expiries_t *seen = context;
+    CHECK(expiry->struct_size == sizeof *expiry, "the whole expiry is lent");
     seen->calls++;
-    seen->checkpoint = checkpoint;
+    seen->checkpoint = expiry->checkpoint;
 }
 
 static void count_its_drop(void *context) { ((expiries_t *)context)->drops++; }

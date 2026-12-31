@@ -16,7 +16,7 @@ compiled, linked, passed every lane, and shipped a library whose version can no
 longer answer the only question a new symbol raises -- does this build have it?
 
 R311y748 nearly did exactly that: the round that added
-`wz_dissect_pcap_summary_bounded` first wrote "the ABI version does not move"
+a bounded twin of the summary function first wrote "the ABI version does not move"
 into its own doc comment, on the strength of the RUST doc, which had narrowed
 the committed contract to a symbol's SIGNATURE. Two statements of one rule had
 drifted, and the drift was only caught by reading the header. That is the shape
@@ -60,8 +60,7 @@ commit left it (`git show <commit>:scripts/lib/capi_abi_pin.py`). This gate made
 the two move in one commit from its first day, so that pair is the revision. The
 file's first commit pinned five symbols at revision 2; the crate's
 `wz_dissect_abi_version` at that commit's parent returns 1 and already exports
-four of them, so those four are 1 and `wz_dissect_pcap_summary_bounded`, the
-symbol that commit added, is 2. A new symbol is pinned at the revision its own
+four of them, so those four are 1. A new symbol is pinned at the revision its own
 commit moves `EXPECTED_VERSION` to, which `pin_findings` holds.
 """
 
@@ -77,7 +76,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 # The pinned pair. Edit BOTH halves deliberately -- see the module doc.
-EXPECTED_VERSION = 76
+EXPECTED_VERSION = 77
 
 # R2108 (open-debt item 525) -- THE RECORD'S LAYOUT, pinned HERE and read from
 # the artifact through `wz_dissect_record_layout`.
@@ -241,44 +240,8 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # R311y855 — the FIELD layer, which is the walk this header had described
     # since R311y586 and could not perform.
     "wz_dissect_pcap_fields": 5,
-    # R311y856 — the payload seam. The decoders lived in the command line, so
-    # the surface a product LINKS could not decode a payload at all; the
-    # diagnostic beside it answers "is this declaration text valid, and if not
-    # which line" with no capture, which is the question a UI asks while it is
-    # being typed.
-    "wz_dissect_pcap_fields_with_payloads": 6,
-    # R311y917 (unregistered item 366) — the field layer under a CEILING. The
-    # one read plane with no bounded form, and the one that walks every message
-    # in the capture; `max_messages_shown_per_flow` trims the output after the whole
-    # dissection is already built, so it was never the bound it looks like. One
-    # symbol on R311y887's pattern rather than a `_bounded` twin for each of the
-    # two existing field doors, which would have made four.
-    "wz_dissect_pcap_fields_limited": 10,
-    # R2766 (open debt 788, ABI 17) — the field document a selector narrows.
-    # ⚠ R2770 CORRECTS THE SENTENCE THAT STOOD HERE. It said this gate did not
-    # catch the absence and that no lane did. THE LANE DID: hosted run
-    # 35553888278 reddened Layer C1bo with this gate's own refusal, "exported
-    # but not pinned". The sentence was written while that run was still in
-    # flight, and read a PENDING verdict as NO verdict — which is the reusable
-    # half: a run that has not finished is not a lane that did not look.
-    #
-    # What is true is narrower, and more useful. This gate has no freshness
-    # check because it DELEGATES one. `run-ci.sh` places the call where the
-    # release cdylib has just been built, and says why: it reads the artifact
-    # "rather than out of the source an author just edited", so that an
-    # uncompiled edit cannot pass. That is a REASON, not an oversight — and it
-    # is a premise about the CALLER. On the lane it holds. Run straight from a
-    # dev box it evaporates, and the gate then grades whatever `.so` happens to
-    # be lying in `target/release/`: the local run that missed this
-    # symbol read one built before the symbol existed.
-    #
-    # So the defect was the caller's, not this file's, and the rule it broke is
-    # already written down in this tree — grade with the LANE, never with flags
-    # you chose yourself, because your own flags are always the more generous.
-    # ⚠ The standing hole is still real and still unpaid: presence is checked
-    # (`CDYLIB.is_file()` below FAILs, correctly), provenance is not. A gate
-    # that fails closed on ABSENCE can still be fooled by PRESENCE.
-    "wz_dissect_pcap_fields_where_limited": 17,
+    # Is this declaration text valid, and if not which line: with no capture,
+    # which is the question a UI asks while it is being typed.
     "wz_dissect_declarations_diagnose": 6,
     # (ABI 25) -- `.proto` schema text turned into DECLARATION text, so a
     # consumer that links this library never parses `.proto` itself: a second
@@ -299,14 +262,6 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # holds, nothing is retained between calls, and no callback runs.
     "wz_dissect_e2e_wrap": 26,
     "wz_dissect_e2e_open": 26,
-    # (ABI 31) -- a protected frame OPENED with its body READ by the types of a
-    # `.proto` schema, so a consumer that holds the schema never holds a second
-    # READER of the wire format beside the one writer. The schema crosses as
-    # JSON text (the keys the wrap door's `@body` member names it by), so no
-    # struct. The memory rule does not move: the verdict is a `char*` released by
-    # `wz_dissect_string_free`, the frame crosses as bytes the CALLER holds,
-    # nothing is retained between calls, and no callback runs.
-    "wz_dissect_e2e_open_body": 31,
     # (ABI 32) -- the STRUCTURAL REPORT of a transport message that ALREADY
     # EXISTS (a captured frame), in the rows `wz_dissect_transport_build` gives
     # the bytes it built, so a consumer that mutates a captured frame knows what
@@ -378,33 +333,10 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # Two symbols; nothing crosses allocated, so the memory rule does not move.
     "wz_dissect_live_row_facts_since": 55,
     "wz_dissect_live_row_facts_take": 55,
-    # (ABI 56) -- the structural report of a unit with the rows of the protected
-    # frame each message of a Frame carries under a profile: its CRC, length,
-    # counter and other header fields inside the `payload` row, so a consumer
-    # that mutates a frame's CRC finds it by a row. One symbol; the profile
-    # crosses as the C string the protected-frame doors take. The memory rule
-    # does not move: the document is a `char*` released by
-    # `wz_dissect_string_free`, nothing is retained between calls, and no
-    # callback runs.
-    "wz_dissect_transport_layout_e2e": 56,
-    # (ABI 57) -- the decryption pass behind the doors. Two document doors take
-    # an NSS key log's bytes beside what their older doors take, and an open
-    # handle takes one. Three symbols. The memory rule does not move: the
-    # documents are `char*` released by `wz_dissect_string_free`, the key bytes
-    # are read in the call and not retained, and the secrets a handle keeps are
+    # (ABI 57) -- an NSS key log's bytes handed to an open handle. The memory
+    # rule does not move: the key bytes are read in the call and not retained, and the secrets a handle keeps are
     # released with it by `wz_dissect_live_close`.
-    "wz_dissect_pcap_summary_keyed": 57,
-    "wz_dissect_pcap_session_table_keyed": 57,
     "wz_dissect_live_add_keylog": 57,
-    # (ABI 58) -- the two selection documents with the samples read by a
-    # declaration text, so a selector's `e2e` terms are decided under a profile
-    # rule. Two symbols; the text crosses as the C string the field doors take.
-    # The memory rule does not move: the documents are `char*` released by
-    # `wz_dissect_string_free`, and the selection memory a handle keeps (now per
-    # selector and declaration text) is released with it by
-    # `wz_dissect_live_close`.
-    "wz_dissect_live_selection_declaring": 58,
-    "wz_dissect_live_selection_since_declaring": 58,
     # (ABI 35) -- the NODE NAMES of a selector resolved to the zids a caller's
     # table gives them. A `node` term names a node the way the application's own
     # list does, and a record carries only the zid its sender announced; this is
@@ -423,14 +355,6 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # to revision 4 on the same step (an option's `origin`), which moves no
     # symbol.
     "wz_dissect_proto_messages": 36,
-    # (ABI 37) -- a protected frame OPENED AND ITS HEADER COMPARED with the values
-    # a caller expects (a Data ID it declared): the open document and an
-    # `expectation`. One symbol and one document, the `e2e_open` one at revision
-    # 3. The memory rule does not move: the document is a `char*` released by
-    # `wz_dissect_string_free`, the profile and the expected values cross as C
-    # strings the CALLER holds, the frame as the bytes the open door takes,
-    # nothing is retained between calls, and no callback runs.
-    "wz_dissect_e2e_open_expecting": 37,
     # (ABI 38) -- the selector's verdict over the rows AFTER A CURSOR, and the
     # earlier rows whose word has moved since the handle last said one. One symbol
     # and one new document, `selection_since` at revision 1. The memory rule does
@@ -450,35 +374,11 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # effect written through a pointer the CALLER owns. Default one, which is the
     # behaviour before the door; no document changes at any count.
     "wz_dissect_live_set_selector_memories": 40,
-    # (ABI 41) -- the since document for at most `max_rows` sequence numbers. The
-    # same document and the same cursor as `wz_dissect_live_fields_since` with one
-    # more integer in; the window's last number is `window.through_seq`, the cursor
-    # for the next window. `0` is no limit.
-    "wz_dissect_live_fields_since_window": 41,
     # (ABI 53) -- the typed values of a few payload field paths for the records
     # after a cursor a selector picks: the `field_values` document. Three strings
     # and a cursor in, one string out, released by `wz_dissect_string_free`; the
     # memory rule does not move.
     "wz_dissect_live_field_values_since": 53,
-    # (ABI 59) -- the same values document for the records of at most
-    # `max_rows` sequence numbers. One more integer in than the door above; the
-    # window's last number is `window.through_seq`, the cursor for the next
-    # window, and `0` is no limit. The memory rule does not move: the document
-    # is a `char*` released by `wz_dissect_string_free`, and the payloads past a
-    # window are the ones the handle already kept for the door above.
-    "wz_dissect_live_field_values_since_window": 59,
-    # (ABI 60) -- the binder with the offset a caller shows times in, written
-    # onto every `time` literal that has none. One integer more in than
-    # `wz_dissect_selector_bind`; the document is that door's `selector_bind`,
-    # a `char*` released by `wz_dissect_string_free`. The memory rule does not
-    # move.
-    "wz_dissect_selector_bind_in_zone": 60,
-    # (ABI 65) -- the binder with a POSIX TZ rule: the offset in force written
-    # onto each date and the rule onto each clock time. One string more in than
-    # `wz_dissect_selector_bind`; the document is that door's `selector_bind`
-    # (revision 2 for its three refusals), a `char*` released by
-    # `wz_dissect_string_free`. The memory rule does not move.
-    "wz_dissect_selector_bind_in_tz": 65,
     # (ABI 42) -- the callback a long call asks how it is going and that can stop it.
     # One symbol: a function pointer and a `void *` the CALLER owns go in, nothing
     # comes out, and a null pointer clears the hook. A stopped call answers
@@ -540,28 +440,6 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # C strings the CALLER holds, the verb as an `int`, nothing is retained
     # between calls, and no callback runs.
     "wz_dissect_selector_term": 52,
-    # (ABI 43) -- a live handle whose two ceilings on decoded messages the caller
-    # sets: how many one flow keeps, and how many the handle keeps in all. One
-    # symbol: two integers in and the handle through a pointer the CALLER owns,
-    # released by `wz_dissect_live_close` as every live handle is; `0` for either
-    # leaves the live-tap preset's figure. The `caps` group of every document that
-    # carries `dropped_by_limits` gained `frames_total` on the same step.
-    "wz_dissect_live_open_bounded": 43,
-    # (ABI 61) -- a live handle opened under options: a preset, the frame
-    # ceilings the caller chooses over it, and the pcap link types read as raw
-    # zenoh serial bytes. One symbol: a sized struct the CALLER owns in, read
-    # under the `size` it writes and kept no part of (the link types are copied),
-    # and the handle through a pointer the caller owns, released by
-    # `wz_dissect_live_close`. The memory rule does not move. ABI 62 brought no
-    # symbol: the struct this door reads grew two fields at its end (the byte
-    # ceiling of each stream direction and the reassembly window), and a caller
-    # compiled against 61 is read as having left them zero. ABI 64 brought none
-    # either: the same struct grew `chain_bytes`, the bytes one fragment chain
-    # may join, read as zero (the preset's 65,536) from an older caller. ABI 67
-    # brought none either: the same struct grew `stream_bytes_total`, the bytes
-    # every TCP flow keeps together, read as zero (the preset's) from an older
-    # caller.
-    "wz_dissect_live_open_with": 61,
     # (ABI 63) -- a live handle told that the container it follows has ended,
     # and handed the next container of the same capture: the dissection goes on
     # and the packet numbers run on. One symbol: a container's bytes in, read
@@ -582,13 +460,9 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # the CALLER owns out, nothing retained. One symbol; the memory rule does
     # not move, and the containers below that number are the caller's again.
     "wz_dissect_live_release_containers": 68,
-    # (ABI 69) -- the row-facts door with flags, the first of them leaving out
-    # the flow heads the caller holds: the buffer rule of the door it extends,
-    # and the handle keeps the heads it handed out. And the session table rows
-    # that moved after a cursor, a `char*` released by
-    # `wz_dissect_string_free`; the handle keeps the rows it wrote. Two
-    # symbols; the memory rule does not move.
-    "wz_dissect_live_row_facts_since_flagged": 69,
+    # (ABI 69) -- the session table rows that moved after a cursor, a `char*`
+    # released by `wz_dissect_string_free`; the handle keeps the rows it wrote.
+    # The memory rule does not move.
     "wz_dissect_live_session_table_since": 69,
     # (ABI 71) -- the instant before which a handle hands out no further
     # record: a `uint64_t` the CALLER owns out, nothing retained. One symbol;
@@ -600,18 +474,6 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # symbols; the memory rule does not move.
     "wz_dissect_pcap_transfers": 72,
     "wz_dissect_live_transfers_since": 72,
-    # (ABI 73) -- one declaration text for many keys of one `.proto` schema: a
-    # list of a new struct, `wz_dissect_proto_binding`, beside the file list the
-    # one-key door takes, both read during the call, and a `char*` released by
-    # `wz_dissect_string_free`. One symbol; the memory rule does not move.
-    "wz_dissect_declarations_from_proto_many": 73,
-    # (ABI 74) -- the values and the row facts with at most a given number of
-    # bytes of each value: the values asked for by a list of a new struct,
-    # `wz_dissect_value_question`, read during the call, into a `char*` released
-    # by `wz_dissect_string_free`; the row facts into the caller's buffer, as
-    # their flagged door. Two symbols; the memory rule does not move.
-    "wz_dissect_live_field_values_asked": 74,
-    "wz_dissect_live_row_facts_limited": 74,
     # (ABI 75) -- a protobuf message built in steps: a schema read into a handle,
     # a message planned from it around bytes the CALLER lends, and the plan written
     # into the CALLER's buffer. Five symbols, and the memory rule moves with them:
@@ -626,35 +488,21 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # R311y851 — the four analysis planes' door. Both halves moved together,
     # which is the whole of what this gate asks.
     "wz_dissect_pcap_census": 3,
-    # R311y885 — the census under the live-tap ceilings. The bounded SUMMARY
-    # had existed since R311y748 while the analysis planes stayed unbounded,
-    # so the document a live tap needs was the one that could not be capped.
-    "wz_dissect_pcap_census_bounded": 7,
-    # R311y854 — the selector: one door that narrows the census, one that
-    # diagnoses the expression without a capture.
-    "wz_dissect_pcap_census_where": 4,
-    # R311y887 — the census with the selector AND the limit preset as
-    # arguments, which is the shape that stops a `_bounded` twin per document.
-    # The three census doors above are kept, not replaced: a published symbol is
-    # one a consumer links.
-    "wz_dissect_pcap_census_where_limited": 8,
+    # (ABI 77) -- no symbol came. The functions that differed by an argument
+    # became the one that takes it, so 25 left this table and the ones that took
+    # their arguments changed signature: a program built against 76 does not run
+    # against 77, which is what the revision is for.
     "wz_dissect_pcap_summary": 1,
-    "wz_dissect_pcap_summary_bounded": 2,
     "wz_dissect_selector_diagnose": 4,
     "wz_dissect_string_free": 1,
     "wz_dissect_transport_message": 1,
-    # (ABI 27) -- ONE message read in the light of its session's `context`
-    # object: on a LowLatency session the data after the handshake is bare
-    # network messages, which the context-free door above reads as `Unknown`.
-    # The memory rule does not move: a `char*` released by
-    # `wz_dissect_string_free`, and the context crosses as NUL-terminated text
-    # the CALLER holds. It is its own symbol and not an argument of the door
-    # above, whose published signature a consumer already links.
-    "wz_dissect_transport_message_in": 27,
 }
 
 # A product, so it is where the artifact root rule puts it; the header below is
 # source and stays relative to the checkout.
+#
+# Nothing here asks how old it is: `run-ci.sh` calls this gate where the release
+# cdylib was just built, and a run by hand grades whatever library lies there.
 CDYLIB = artifact("target/release/libwz_capi_dissect.so")
 
 # R2775 (open debt 804) — the header this revision is published in. Until this

@@ -109,9 +109,6 @@ extern "C" {
  *
  *     if (wz_capi_c_abi_version() != WZ_CAPI_C_ABI_REVISION) { ... }
  *
- * Starts at 1: this function set had no revision before, so there is
- * no earlier number to be compatible with.
- *
  * WARNING: THIS PAIR IS NOT A FEATURE PROBE, and the check above is the wrong
  * shape for "does this library have function X".
  *
@@ -171,15 +168,6 @@ int32_t wz_capi_c_abi_version(void);
  *   - a struct_size short of the base, the members the struct had when it
  *     took its size, is refused with Z_EINVAL and nothing is written; a
  *     _default function writes nothing then.
- *
- * Until revision @abi-revision(sized-structs-c) these had no struct_size,
- * and a program built with an earlier header must be built again:
- * wz_capi_c_segment_result_t, wz_capi_c_segment_put_options_t,
- * wz_capi_c_member_options_t, wz_capi_c_event_t,
- * wz_capi_c_lifecycle_words_t, wz_capi_c_lifecycle_read_t,
- * wz_capi_c_identity_t, wz_capi_c_entity_ext_t, wz_capi_c_publish_ext_t,
- * wz_capi_c_query_ext_t, wz_capi_c_offload_options_t,
- * wz_capi_c_offload_stats_t and wz_capi_c_time_base_t.
  * ------------------------------------------------------------------ */
 
 /* ------------------------------------------------------------------ *
@@ -265,9 +253,8 @@ typedef uint8_t wz_capi_c_config_disposition_t;
 
 /* What this build says about the config key `path`, written through
  * `out` as one of the four above. `out` is a wz_capi_c_config_disposition_t,
- * one byte, since revision @abi-revision(config-disposition-one-byte-c):
- * declare the variable as one. An int32_t handed there draws a warning
- * alone, and three of its bytes keep what they held.
+ * one byte: declare the variable as one. An int32_t handed there draws a
+ * warning alone, and three of its bytes keep what they held.
  *
  * `path` is NUL-terminated and uses `/` SEPARATORS --
  * "transport/unicast/max_sessions", not a dotted or JSON-pointer
@@ -322,40 +309,6 @@ z_result_t wz_capi_c_config_disposition(const char *path,
 z_result_t wz_capi_c_config_to_json5(const z_loaned_config_t *config,
                                      z_owned_string_t *out_config_string);
 
-/* Every reason this config cannot work, ONE PER LINE, judged as a stock
- * zenohd would -- every link scheme zenoh carries is assumed available.
- *
- * A line is
- *
- *     <VariantName>: <a human-readable message>
- *
- * The NAME is the stable half: it moves only when the defect enum gains
- * or renames a variant, which is an ABI-visible event. The MESSAGE is
- * prose and may be reworded in any release. Branch on the name; show
- * the message.
- *
- * An empty string is a clean verdict ON A Z_OK RETURN, and only there:
- * a config that could not be READ returns Z_ENULL / Z_EPARSE and writes
- * the reason into the same string. An unchecked reader therefore sees a
- * defect it does not recognise rather than a clean bill, which is the
- * direction of that mistake worth having -- but check the return. */
-z_result_t wz_capi_c_config_validate(const z_loaned_config_t *config,
-                                     z_owned_string_t *out_defects);
-
-/* wz_capi_c_config_validate, plus the one verdict that depends on who
- * is reading: an endpoint whose scheme THIS BUILD was not compiled with
- * collects ProtocolNotCompiledIn here and nothing there.
- *
- * A caller standing a wz node up from a config wants this; a caller
- * writing a config for a stock zenohd wants the other. The two are
- * separate functions rather than one function with a flag because the
- * question differs, not a parameter.
- *
- * Use wz_capi_c_config_link_scheme to find out what this build does
- * carry. */
-z_result_t wz_capi_c_config_validate_for_build(const z_loaned_config_t *config,
-                                               z_owned_string_t *out_defects);
-
 /* What an open of this config would ask of the operating system
  * (revision @abi-revision(config-device-requires)), as ONE JSON object with
  * these keys:
@@ -373,80 +326,30 @@ z_result_t wz_capi_c_config_validate_for_build(const z_loaned_config_t *config,
 z_result_t wz_capi_c_config_device_requires(const z_loaned_config_t *config,
                                             z_owned_string_t *out_requirement);
 
-/* Every reason this SET of configs cannot work TOGETHER, one per line,
- * in the same <VariantName>: <message> form.
- *
- * The questions one config cannot answer: a node dialling an endpoint
- * nobody listens on, two nodes claiming one address, a set in which
- * nothing accepts. Each node would start cleanly and nothing would
- * attach.
- *
- * `configs` is an array of `count` loaned configs. A count of zero is a
- * valid question with an empty answer. A NULL `configs` with a non-zero
- * count is Z_ENULL. An element that is NULL or unreadable fails the
- * WHOLE call rather than being skipped -- a verdict over a subset is a
- * different verdict, and narrowing the set silently is how a green
- * answer stops meaning anything.
- *
- * This reads the set as CLOSED: "nobody listens on it" means nobody
- * HERE. For a set that attaches to a zenoh node you do not own, use the
- * function below -- a closed reading of a fragment reports every outward
- * dial as dangling. */
-z_result_t wz_capi_c_config_validate_topology(const z_loaned_config_t *const *configs,
-                                              size_t count,
-                                              z_owned_string_t *out_defects);
-
-/* The same question for a set that attaches to listeners YOU DO NOT
- * OWN -- a handful of nodes talking to a zenohd somebody else runs,
- * which is the most ordinary fragment there is.
- *
- * `external` is an array of `external_count` NUL-terminated endpoint
- * strings: the addresses of those outside nodes. Declaring them changes
- * three verdicts, and each is a real failure of a real deployment:
- *
- *   - a dial answered by a declared listener is no longer dangling;
- *   - a declaration ANSWERING NO DIAL is UnusedExternalListener: the
- *     deployment believes it attaches somewhere it does not;
- *   - a declaration the set ALREADY answers is ExternalShadowsListener,
- *     and one that does not parse is MalformedExternalListener.
- *
- * With `external_count` zero this is exactly the closed reading above.
- * A non-UTF-8 declaration is Z_EPARSE naming its index, rather than
- * being decoded lossily: an endpoint is matched by STRING, and a
- * replacement character would compare unequal to what you meant while
- * looking plausible in the report. */
-z_result_t wz_capi_c_config_validate_topology_with_external(
-    const z_loaned_config_t *const *configs,
-    size_t count,
-    const char *const *external,
-    size_t external_count,
-    z_owned_string_t *out_defects);
-
 /* ------------------------------------------------------------------ *
- * The config verdict as ROWS. Revision @abi-revision(config-verdict-rows).
+ * What a config, or a set of them, cannot work for. Revision
+ * @abi-revision(config-verdict-rows).
  *
- * The verdict functions above answer in lines,
- * `<VariantName>: <message>`, and a line is for a person. A caller that attaches each
- * reason to the config field it is about would have to parse the
- * message to find the key, and the message is prose that may be
- * reworded in any release. These functions answer in a TABLE instead,
- * read a column at a time from one owned handle.
+ * The verdict is a TABLE, read a column at a time from one owned handle,
+ * so that a caller attaches each reason to the config field it is about
+ * and parses no prose. One that shows it to a person joins the variant
+ * and the message of each finding.
  *
- * A verdict is a list of FINDINGS, one per defect (the count of lines
- * the string functions would have written), and a finding can point at
- * several places: Unreachable at the three keys that could have given a
+ * A verdict is a list of FINDINGS, one per defect, and a finding can point
+ * at several places: Unreachable at the three keys that could have given a
  * node a peer, a listen collision at every node claiming the address.
  * So the table is FLAT: one ROW per (finding, place), the finding's own
  * columns repeated. Walk the rows for places; group them by
- * wz_capi_c_config_verdict_row_finding for defects.
+ * wz_capi_c_config_verdict_row_finding for defects. A verdict of no row
+ * is a clean one ON A Z_OK RETURN, and only there.
  *
  * COLUMNS. variant and message are on every row. The other three are on
  * a row only when the finding has one, and their readers say so: they
  * return false, with an EMPTY view, when it has none.
  *
- *   variant   the stable name, the same one the string functions put
- *             before the colon. Branch on this.
- *   message   the prose. Show this.
+ *   variant   the stable name: it moves only when a defect is added or
+ *             renamed. Branch on this.
+ *   message   the prose, which any release may word anew. Show this.
  *   node      the node, under the name YOU gave it, else its `id`, else
  *             node[<index>]. Absent for a config judged on its own and
  *             for a declaration typed at argv.
@@ -456,9 +359,9 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
  *             about an endpoint declared at argv.
  *   endpoint  the endpoint the defect is about, as given.
  *
- * A REFUSAL IS A ROW. A config that cannot be READ returns the code its
- * string function returns (Z_EPARSE for a config the reader refuses,
- * Z_ENULL for none) AND the reason as rows, with the key at fault in
+ * A REFUSAL IS A ROW. A config that cannot be READ returns its code
+ * (Z_EPARSE for a config the reader refuses, Z_ENULL for none) AND the
+ * reason as rows, with the key at fault in
  * the key column when the refusal is about one. The set function
  * reports EVERY refusal in the call, not the first; the code is the
  * first's, and no verdict is produced while anything is refused. A
@@ -478,9 +381,7 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
  *
  * A heap with no room for the rows leaves a gravestone and never a part
  * of the table: WZ_CAPI_C_E_FULL for a verdict, and the refusal's own
- * code for a refusal. The string functions above do the same with their
- * string. WZ_CAPI_C_E_FULL and not Z_EINVAL since revision
- * @abi-revision(no-room-is-full-c).
+ * code for a refusal.
  * ------------------------------------------------------------------ */
 
 /* Owned / loaned / moved. One pointer each: wz's own types, with no
@@ -491,27 +392,50 @@ typedef struct wz_capi_c_moved_config_verdict_t {
   wz_capi_c_owned_config_verdict_t _this;
 } wz_capi_c_moved_config_verdict_t;
 
-/* wz_capi_c_config_validate, in rows. A config that cannot be read
- * returns the code that function returns and ONE refusal row. */
-z_result_t wz_capi_c_config_validate_rows(const z_loaned_config_t *config,
-                                          wz_capi_c_owned_config_verdict_t *out);
+/* Every reason this config cannot work, judged as a stock zenohd would:
+ * every link scheme zenoh carries is assumed available. The question of a
+ * caller writing a config FOR a stock zenohd. A config that cannot be
+ * read returns its code and ONE refusal row. */
+z_result_t wz_capi_c_config_validate(const z_loaned_config_t *config,
+                                     wz_capi_c_owned_config_verdict_t *out);
 
-/* wz_capi_c_config_validate_for_build, in rows: the same verdict plus
- * ProtocolNotCompiledIn for a scheme this build lacks. */
-z_result_t wz_capi_c_config_validate_for_build_rows(
-    const z_loaned_config_t *config,
-    wz_capi_c_owned_config_verdict_t *out);
+/* wz_capi_c_config_validate, plus the one verdict that depends on who is
+ * reading: ProtocolNotCompiledIn for an endpoint whose scheme THIS BUILD
+ * was not compiled with. The question of a caller standing a wz node up
+ * from the config. wz_capi_c_config_link_scheme tells what this build
+ * carries. */
+z_result_t wz_capi_c_config_validate_for_build(const z_loaned_config_t *config,
+                                               wz_capi_c_owned_config_verdict_t *out);
 
-/* wz_capi_c_config_validate_topology_with_external, in rows and with
- * YOUR names for the nodes.
+/* Every reason this SET of configs cannot work TOGETHER, which one config
+ * cannot answer: a node dialling an endpoint nobody listens on, two nodes
+ * claiming one address, a set in which nothing accepts. Each node would
+ * start cleanly and nothing would attach.
+ *
+ * `configs` is an array of `count` loaned configs. A count of zero is a
+ * valid question with an empty answer. An element that is NULL or
+ * unreadable is refused and no verdict is produced: a verdict over a
+ * subset is a different verdict.
  *
  * `names` is NULL, or an array of `count` entries, each NULL or a
  * NUL-terminated, non-empty UTF-8 name. A NULL array or entry leaves that
  * node to its default name. A name is a label and not an identity: two
- * nodes given one name are still two nodes. `external` is NULL or an
- * array of `external_count` NUL-terminated UTF-8 endpoints, as for the
- * function above; zero of them is the closed reading. */
-z_result_t wz_capi_c_config_validate_topology_rows(
+ * nodes given one name are still two nodes.
+ *
+ * `external` is NULL or an array of `external_count` NUL-terminated UTF-8
+ * endpoints: the listeners of nodes YOU DO NOT OWN that the set attaches
+ * to. Zero of them reads the set as CLOSED: "nobody listens on it" means
+ * nobody HERE. Declaring them changes three verdicts:
+ *
+ *   - a dial answered by a declared listener is no longer dangling;
+ *   - a declaration ANSWERING NO DIAL is UnusedExternalListener: the
+ *     deployment believes it attaches somewhere it does not;
+ *   - a declaration the set ALREADY answers is ExternalShadowsListener,
+ *     and one that does not parse is MalformedExternalListener.
+ *
+ * An endpoint is matched by STRING, so one that is not UTF-8 is refused
+ * and never decoded lossily. */
+z_result_t wz_capi_c_config_validate_topology(
     const z_loaned_config_t *const *configs,
     const char *const *names,
     size_t count,
@@ -571,7 +495,7 @@ bool wz_capi_c_internal_config_verdict_check(
  * access_control of `config` lets it through, which rule decided, and
  * when the answer depends on something about the sender you did not
  * state, what that is. The verdict is the one a node opened from the same
- * config enforces: the config is read as wz_capi_c_config_validate_rows
+ * config enforces: the config is read as wz_capi_c_config_validate
  * reads it, access_control is compiled as the node's enforcer compiles it,
  * and every answer is that enforcer's own decision, not a second reading
  * of the rules.
@@ -671,7 +595,7 @@ bool wz_capi_c_internal_config_verdict_check(
  * empty `out_answers`, and reports EVERY refusal in the call as a row:
  *
  *   - a config that cannot be read: the code and the row
- *     wz_capi_c_config_validate_rows gives for it;
+ *     wz_capi_c_config_validate gives for it;
  *   - an access_control that reads and cannot become a policy (a policy
  *     naming a rule or subject no entry defines, an id given twice, a blank
  *     username, ...): Z_EPARSE, the row named after the reason
@@ -765,8 +689,7 @@ const char *wz_capi_c_config_zenoh_link_scheme(size_t index);
  * counter field the profile names.
  * ------------------------------------------------------------------ */
 
-/* What the counter does after the frame that carried its largest value. One
- * byte since revision @abi-revision(one-type-each-family-c). */
+/* What the counter does after the frame that carried its largest value. */
 typedef uint8_t wz_capi_c_e2e_rollover_t;
 #define WZ_CAPI_C_E2E_ROLLOVER_REFUSE ((wz_capi_c_e2e_rollover_t)0)
 #define WZ_CAPI_C_E2E_ROLLOVER_WRAP ((wz_capi_c_e2e_rollover_t)1)
@@ -865,7 +788,7 @@ bool wz_capi_c_internal_e2e_sender_check(
  * A split callback must not call its own sender.
  * ------------------------------------------------------------------ */
 
-/* One byte since revision @abi-revision(one-type-each-family-c). */
+/* What a sender does after the last stream value. */
 typedef uint8_t wz_capi_c_segment_rollover_t;
 #define WZ_CAPI_C_SEGMENT_ROLLOVER_REFUSE ((wz_capi_c_segment_rollover_t)0)
 #define WZ_CAPI_C_SEGMENT_ROLLOVER_RESTART ((wz_capi_c_segment_rollover_t)1)
@@ -896,8 +819,7 @@ typedef struct wz_capi_c_segment_put_options_t {
 } wz_capi_c_segment_put_options_t;
 
 /* What a split hands each piece to. Anything but Z_OK stops the split,
- * which returns it. `piece` is valid only during the call. The context is
- * last since revision @abi-revision(segment-piece-context-last-c). */
+ * which returns it. `piece` is valid only during the call. */
 typedef z_result_t (*wz_capi_c_segment_piece_fn)(const uint8_t *piece,
                                                  size_t len, void *context);
 
@@ -976,8 +898,7 @@ bool wz_capi_c_internal_segment_sender_check(
  *
  * A z_put, z_delete, z_publisher_put or z_publisher_delete whose message
  * is larger than this session sends is refused BEFORE anything leaves,
- * with WZ_CAPI_C_E_VALUE_TOO_LARGE rather than the Z_EINVAL it used to
- * share with every other refusal. A refused message uses no sequence
+ * with WZ_CAPI_C_E_VALUE_TOO_LARGE. A refused message uses no sequence
  * number: the next value goes out as if this one had not been asked, and
  * the session carries on. The same code answers a key the codec cannot
  * carry. The number is outside zenoh-c's Z_E* range, so no upstream code
@@ -1116,8 +1037,7 @@ typedef struct wz_capi_c_moved_closure_group_event_t {
 /* zenoh-ext Member's builder. `info` is consumed by
  * wz_capi_c_member_new on every path but that of a struct_size short of
  * the base; NULL for none. 40 bytes on a 64-bit target, 32 on a 32-bit
- * one. liveliness is one byte, after priority, since revision
- * @abi-revision(member-liveliness-one-byte-c). */
+ * one. */
 typedef struct wz_capi_c_member_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   z_moved_string_t *info;
@@ -1289,8 +1209,7 @@ bool wz_capi_c_internal_group_check(const wz_capi_c_owned_group_t *this_);
  * clock is running then, it runs as the last of them returns, on that
  * thread. It runs with no lock of the library held. `context` must stay
  * valid until then, and with no `drop` until the program knows that no read
- * runs. A clock may unregister itself from inside its read. Since revision
- * @abi-revision(sources-are-closures-c).
+ * runs. A clock may unregister itself from inside its read.
  *
  * The library cannot tell whether the clock follows a reference. The
  * program can, and reports it; a build whose clock-quality-stamping
@@ -1299,9 +1218,7 @@ bool wz_capi_c_internal_group_check(const wz_capi_c_owned_group_t *this_);
  * which carries a time, refuses its put (Z_EGENERIC) and its delete
  * (Z_EINVAL) until then. `z_timestamp_new` is a program reading the
  * clock and is answered whatever the clock's standing: the policy is the
- * stamper's, and upstream's clock always gives a time. Since revision
- * @abi-revision(node-clock-timestamp); before it `z_timestamp_new` read the
- * system clock.
+ * stamper's, and upstream's clock always gives a time.
  *
  * The registry is the process's instruments', which the program's first
  * config opens, its places as many as the runtime limits stated before it
@@ -1356,9 +1273,7 @@ typedef uint8_t wz_capi_c_event_kind_t;
 typedef uint16_t wz_capi_c_event_source_t;
 #define WZ_CAPI_C_EVENT_LEVEL_LIBRARY ((uint8_t)255)
 #define WZ_CAPI_C_EVENT_SOURCE_LIBRARY ((wz_capi_c_event_source_t)0xFF00)
-/* A supervised checkpoint missed its deadline; one integer, its number.
- * 0xFF01, which is the number of another event, until revision
- * @abi-revision(supervision-expired-source-c). */
+/* A supervised checkpoint missed its deadline; one integer, its number. */
 #define WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED ((wz_capi_c_event_source_t)0xFF00)
 
 /* One event: 32 bytes on every target. */
@@ -1367,14 +1282,13 @@ typedef struct wz_capi_c_event_t {
 #if SIZE_MAX == 0xFFFFFFFFu
     uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
+    uint64_t sequence; /* the event's number; for LOST, how many are gone */
+    uint64_t timestamp; /* NTP64, or 0 where the clock did not know the date */
+    wz_capi_c_event_source_t source;
     wz_capi_c_event_kind_t kind;
     uint8_t level;
     uint8_t arg_count; /* integers the event carries (more than fit the buffer is allowed) */
-    uint8_t reserved;
-    wz_capi_c_event_source_t source;
-    uint16_t reserved2;
-    uint64_t sequence; /* the event's number; for LOST, how many are gone */
-    uint64_t timestamp; /* NTP64, or 0 where the clock did not know the date */
+    uint8_t reserved[3]; /* zero */
 } wz_capi_c_event_t;
 
 /* The log is the process's instruments', as the clock registry is, which
@@ -1425,8 +1339,20 @@ uint32_t wz_capi_c_event_dropped(void);
  * The expiry is written to the event log first, in a build that has it.
  */
 
-/* A checkpoint missed its deadline: its number. */
-typedef void (*wz_capi_c_supervision_callback_fn)(uint8_t checkpoint, void *context);
+/* A supervised checkpoint that missed its deadline, lent to the callback
+ * for the call only. 16 bytes on a 64-bit target, 12 on a 32-bit one.
+ * struct_size is the bytes the library filled: a later revision appends
+ * members at the end, so a callback reads a member only when it ends at or
+ * under struct_size. @abi-revision(supervision-expiry-lent-c). */
+typedef struct wz_capi_c_supervision_expiry_t {
+    size_t struct_size;  /* the bytes the library filled */
+    uint8_t checkpoint;  /* the checkpoint's number */
+    uint8_t reserved[7]; /* zero */
+} wz_capi_c_supervision_expiry_t;
+
+/* A checkpoint missed its deadline. */
+typedef void (*wz_capi_c_supervision_callback_fn)(const wz_capi_c_supervision_expiry_t *expiry,
+                                                  void *context);
 
 typedef uint8_t wz_capi_c_supervision_state_t;
 #define WZ_CAPI_C_SUPERVISION_DISARMED ((wz_capi_c_supervision_state_t)0)
@@ -1441,8 +1367,7 @@ typedef uint8_t wz_capi_c_supervision_state_t;
  * as clock_source_register does: `drop`, which may be NULL, runs once with
  * `context`, after the last call has returned, when another callback takes its
  * place or it is cleared, and before this returns for a NULL `call`. A
- * callback may set another, or clear itself, from inside its call. Since
- * revision @abi-revision(supervision-callback-closure-c). */
+ * callback may set another, or clear itself, from inside its call. */
 z_result_t wz_capi_c_supervision_set_callback(wz_capi_c_supervision_callback_fn call,
                                               void (*drop)(void *context), void *context);
 /* A deadline `timeout_ms` after now and after each feed. Z_EINVAL for a
@@ -1490,8 +1415,7 @@ typedef uint16_t wz_capi_c_snapshot_parts_t;
  * compiled before it leaves it unanswered. A reserved byte the source
  * left other than zero, or a bit of `available` this library does not
  * know, makes the whole answer no answer: what it means, this library
- * cannot tell. 32 bytes on every target. Since revision
- * @abi-revision(sources-are-closures-c). */
+ * cannot tell. 32 bytes on every target. */
 typedef struct wz_capi_c_resource_reading_t {
     size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -1516,8 +1440,7 @@ typedef z_result_t (*wz_capi_c_snapshot_source_fn)(wz_capi_c_resource_reading_t 
  * as clock_source_register does: `drop`, which may be NULL, runs once with
  * `context`, after the last read has returned, when another source takes its
  * place or it is cleared, and before this returns for a NULL `read`. A source
- * may set another, or clear itself, from inside its read. Since revision
- * @abi-revision(sources-are-closures-c). */
+ * may set another, or clear itself, from inside its read. */
 z_result_t wz_capi_c_snapshot_set_source(wz_capi_c_snapshot_source_fn read,
                                          void (*drop)(void *context), void *context);
 /* 1 when a snapshot was taken, 0 when none was due, Z_ENULL for a NULL
@@ -1581,9 +1504,9 @@ typedef struct wz_capi_c_lifecycle_words_t {
   const char *about;
   const char *whatami;
   const char *mode;
+  uint64_t generation;
   bool has_generation;
   uint8_t reserved[7]; /* zero */
-  uint64_t generation;
 } wz_capi_c_lifecycle_words_t;
 
 /* Make the key `@/<of>/<whatami>/session/<verb>/<about>`, with
@@ -1593,8 +1516,7 @@ typedef struct wz_capi_c_lifecycle_words_t {
  * no-such-verb, no-such-role, no-such-mode, of-is-no-zid, about-is-no-zid,
  * reset-takes-a-generation, only-reset-takes-a-generation,
  * only-open-is-passive, or NULL for a struct_size short of the base;
- * WZ_CAPI_C_E_FULL, `*refusal` NULL, for a buffer shorter than the key (since
- * revision @abi-revision(no-room-is-full-c)); Z_ENULL
+ * WZ_CAPI_C_E_FULL, `*refusal` NULL, for a buffer shorter than the key; Z_ENULL
  * for a NULL `words`, `verb`, `of`, `about` or `out`, or a word that is not
  * UTF-8; WZ_CAPI_C_E_UNSUPPORTED for a reserved byte that is not zero, or a
  * member set that this library does not have. Nothing is written to `out` on a
@@ -1627,7 +1549,7 @@ typedef uint8_t wz_capi_c_lifecycle_kind_t;
  * for member and place for place, is wz_dissect_lifecycle_answer in
  * wz_dissect.h, filled by wz_dissect_lifecycle_read: one reading, for a process
  * that links no session library. 96 bytes on a 64-bit target, 80 on a 32-bit
- * one. Since revision @abi-revision(lifecycle-answer-one-shape-c). */
+ * one. */
 typedef struct wz_capi_c_lifecycle_read_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   const char *verdict;
@@ -2066,8 +1988,7 @@ typedef struct wz_capi_c_loaned_time_base_t { void *_handle; } wz_capi_c_loaned_
 typedef struct wz_capi_c_moved_time_base_t { wz_capi_c_owned_time_base_t _this; } wz_capi_c_moved_time_base_t;
 
 /* The bytes of storage a time base takes, wherever the storage starts,
- * written to out (WHO OWNS WHAT). Z_OK; Z_ENULL for a NULL out. Since
- * revision @abi-revision(storage-told-its-length-c). */
+ * written to out (WHO OWNS WHAT). Z_OK; Z_ENULL for a NULL out. */
 z_result_t wz_capi_c_time_base_storage_size(size_t *out);
 
 /* A time base over the calls in time_base, which are copied, lying in the
@@ -2075,8 +1996,7 @@ z_result_t wz_capi_c_time_base_storage_size(size_t *out);
  * error, and storage is then untouched. Z_OK; Z_ENULL for a NULL this_,
  * storage or time_base, or a NULL now_ns; Z_EINVAL for a struct_size short
  * of now_ns, or a len short of what wz_capi_c_time_base_storage_size says;
- * WZ_CAPI_C_E_UNSUPPORTED for a call set that this library does not have.
- * Since revision @abi-revision(storage-told-its-length-c). */
+ * WZ_CAPI_C_E_UNSUPPORTED for a call set that this library does not have. */
 z_result_t wz_capi_c_time_base_new_in(wz_capi_c_owned_time_base_t *this_,
                                       void *storage, size_t len,
                                       const wz_capi_c_time_base_t *time_base);
@@ -2116,8 +2036,8 @@ bool wz_capi_c_internal_time_base_check(
  * THE TRANSPORT. A program with a network stack of its own gives the
  * session that stack in place of the system's sockets: the session calls
  * open, send and close; the program hands in what arrives
- * (wz_capi_c_transport_received, _received_meta), what happens to a link
- * (wz_capi_c_transport_event, _failed) and the streams it accepts
+ * (wz_capi_c_transport_received), what happens to a link
+ * (wz_capi_c_transport_event, _closed) and the streams it accepts
  * (wz_capi_c_transport_accepted). The session names every link: open is
  * handed the handle of the link it opens, which the transport holds
  * before open is called. A handle is never reused; 0 names none.
@@ -2207,9 +2127,10 @@ typedef int8_t wz_capi_c_link_result_t;
 #define WZ_CAPI_C_LINK_CLOSED ((wz_capi_c_link_result_t)2)
 #define WZ_CAPI_C_LINK_FAILED ((wz_capi_c_link_result_t)3)
 
+/* What the program tells of a link that stands (wz_capi_c_transport_event);
+ * a link that is gone is told with wz_capi_c_transport_closed. */
 typedef uint8_t wz_capi_c_link_event_t;
 #define WZ_CAPI_C_LINK_EVENT_CONNECTED ((wz_capi_c_link_event_t)0)
-#define WZ_CAPI_C_LINK_EVENT_CLOSED ((wz_capi_c_link_event_t)1)
 #define WZ_CAPI_C_LINK_EVENT_WRITABLE ((wz_capi_c_link_event_t)2)
 
 typedef uint32_t wz_capi_c_datagram_facts_t;
@@ -2267,14 +2188,14 @@ typedef uint8_t wz_capi_c_link_cause_kind_t;
                                              memory for it */
 #define WZ_CAPI_C_LINK_CAUSE_OTHER ((wz_capi_c_link_cause_kind_t)255)
 
-/* Why a link went (wz_capi_c_transport_failed): a kind, and the stack's
+/* Why a link went (wz_capi_c_transport_closed): a kind, and the stack's
  * own number (errno, a Winsock code), 0 for none. reserved is 0; a byte of it
  * set is WZ_CAPI_C_E_UNSUPPORTED. */
 typedef struct wz_capi_c_link_cause_t {
   size_t struct_size;
+  int32_t native;
   wz_capi_c_link_cause_kind_t kind;
   uint8_t reserved[3];
-  int32_t native;
 } wz_capi_c_link_cause_t;
 
 typedef struct wz_capi_c_owned_transport_t { void *_handle; } wz_capi_c_owned_transport_t;
@@ -2282,8 +2203,7 @@ typedef struct wz_capi_c_loaned_transport_t { void *_handle; } wz_capi_c_loaned_
 typedef struct wz_capi_c_moved_transport_t { wz_capi_c_owned_transport_t _this; } wz_capi_c_moved_transport_t;
 
 /* The bytes of storage a transport takes, wherever the storage starts,
- * written to out (WHO OWNS WHAT). Z_OK; Z_ENULL for a NULL out. Since
- * revision @abi-revision(storage-told-its-length-c). */
+ * written to out (WHO OWNS WHAT). Z_OK; Z_ENULL for a NULL out. */
 z_result_t wz_capi_c_transport_storage_size(size_t *out);
 
 /* A transport over the calls in transport, read no further than its
@@ -2292,8 +2212,7 @@ z_result_t wz_capi_c_transport_storage_size(size_t *out);
  * Z_ENULL for a NULL this_, storage, transport, open, send or close;
  * Z_EINVAL for a size short of close, an unnamed fact, or a len short of
  * what wz_capi_c_transport_storage_size says; WZ_CAPI_C_E_UNSUPPORTED for a
- * reserved that is not 0. Since revision
- * @abi-revision(storage-told-its-length-c). */
+ * reserved that is not 0. */
 z_result_t wz_capi_c_transport_new_in(wz_capi_c_owned_transport_t *this_,
                                       void *storage, size_t len,
                                       const wz_capi_c_transport_t *transport);
@@ -2304,15 +2223,10 @@ z_result_t wz_capi_c_config_transport(
     z_loaned_config_t *config,
     const wz_capi_c_loaned_transport_t *transport);
 
-/* len bytes arrived on link; source is the locator a datagram came from,
- * or NULL. The bytes are copied before this returns. */
+/* len bytes arrived on link, copied before this returns; meta is what the
+ * program knows of the datagram they are, or NULL where it knows nothing of
+ * them, as of a stream's. */
 z_result_t wz_capi_c_transport_received(
-    const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
-    const uint8_t *data, size_t len, const char *source);
-
-/* wz_capi_c_transport_received with what the program hands with the
- * datagram in meta. */
-z_result_t wz_capi_c_transport_received_meta(
     const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
     const uint8_t *data, size_t len, const wz_capi_c_datagram_meta_t *meta);
 
@@ -2321,9 +2235,9 @@ z_result_t wz_capi_c_transport_event(
     const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
     wz_capi_c_link_event_t event);
 
-/* link failed for cause; it is closed as WZ_CAPI_C_LINK_EVENT_CLOSED
- * closes it, the bytes not yet read still read first. */
-z_result_t wz_capi_c_transport_failed(
+/* link is gone, or its open failed, for cause; NULL for a link its peer
+ * closed. The bytes not yet read are still read first. */
+z_result_t wz_capi_c_transport_closed(
     const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
     const wz_capi_c_link_cause_t *cause);
 
@@ -2354,7 +2268,7 @@ z_result_t wz_capi_c_config_drive(z_loaned_config_t *config,
 /* What a step did and left: when the session is next due, in
  * milliseconds of its clock (UINT32_MAX with nothing due), the datagrams
  * and the writes not sent since the last report, and the links up, in 32
- * bits since revision @abi-revision(one-type-each-family-c). */
+ * bits. */
 typedef struct wz_capi_c_session_step_report_t {
   size_t struct_size;
   uint32_t next_due_ms;

@@ -9,7 +9,7 @@
 //! each write filter read link by link (`zext_*_get_matching_links`); writes retried for links with
 //! no room (the `retry` of each write's options); a config's table of the sets of links its entities name
 //! (`zext_config_set_link_sets`); a link the program says failed, and why
-//! (`zext_transport_failed`), told to a link events listener that reads the cause
+//! (`zext_transport_closed`), told to a link events listener that reads the cause
 //! (`zext_declare_link_events_listener`, `zext_link_event_get_cause`, `zext_link_event_with_cause_*`);
 //! channels laid out in the program's memory (`zext_channel_*`); and the history doors: an advanced
 //! publisher's cache and an advanced subscriber's hold-back in bytes the program lends
@@ -1454,7 +1454,7 @@ fn fail(far: &mut FarEnd, a: &mut Reader) {
     };
     let rc = far.fail(&cause);
     if shape & 1 != 0 || !contract::stack_states(cause.kind) {
-        assert_eq!(rc, Z_EINVAL, "transport_failed of a cause it cannot read");
+        assert_eq!(rc, Z_EINVAL, "transport_closed of a cause it cannot read");
     }
 }
 

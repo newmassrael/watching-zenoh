@@ -927,7 +927,7 @@ zext_query_get_request_id(const z_loaned_query_t *query, uint32_t *out);
  * (zext_declare_link_events_listener) is handed a link event of its own,
  * zext_loaned_link_event_with_cause_t: pico's event, and why its link left
  * beside it, the cause the session was told (zext_link_cause_t), as the
- * program's transport stated it (zext_transport_failed) or as the library read
+ * program's transport stated it (zext_transport_closed) or as the library read
  * it from its socket's failure. A PUT, and a link whose session was told no
  * cause, carry ZEXT_LINK_CAUSE_UNSTATED.
  *

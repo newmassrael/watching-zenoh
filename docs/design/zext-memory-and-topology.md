@@ -140,57 +140,53 @@ program choose it.
 memory as well; the cooperative engine):
 
 ```c
-#define ZEXT_SESSION_REGION_ALIGN 16
-#define ZEXT_SESSION_REGION_HEAD_BYTES 64
-
 z_result_t zext_config_set_session_region(z_loaned_config_t *config, void *base, size_t len);
 
 typedef struct zext_session_region_state_t {
   size_t struct_size;
-  size_t asked_bytes; /* what the last open asked of it, head included, fit or not */
-  size_t held_bytes;  /* what a session's arena holds of it, head included; 0: free */
+  size_t held_bytes;  /* what an open under way or a session holds of it, the record included; 0: free */
 } zext_session_region_state_t;
 
 z_result_t zext_session_region_get_state(const void *base, zext_session_region_state_t *out);
 ```
 
 The session opened from the config reserves its arena in the region at `base`, which may start at
-any address. The library keeps its record of the region in the region's head, the
-`ZEXT_SESSION_REGION_HEAD_BYTES` from its first address on `ZEXT_SESSION_REGION_ALIGN`, and lays the
-arena after it. The head's place hangs on `base` alone, so whoever names the base again finds the
-record there, and what lies before the head is neither read nor written. The bytes a region is asked
-count what the alignment may skip, so whether a length holds a session never hangs on the address. The region is the session's from the open until the arena is given back, which is when
-the session and every entity of it are dropped; `held_bytes` says when that has happened.
+any address and hold anything: none of it is read before an open takes it. While an open or a session
+holds the region, the library's record of it lies in the region's head, on the record's alignment, and
+the arena after it; what lies before the head is neither read nor written. The bytes a region is asked
+count what the alignment may skip, so whether a length holds a session never hangs on the address. The
+region is the session's from the open until the arena is given back, which is when the session and every
+entity of it are dropped; `held_bytes` says when that has happened.
 
 **Sizing.** The bytes an arena takes depend on the config's limits and endpoints, which the open
 computes once. The open asks the region for that many bytes: a region too short refuses the open
-with `_Z_ERR_SYSTEM_OUT_OF_MEMORY` before anything is bound or dialled, as a memory with none to give
-does, and `asked_bytes` holds what it asked. A program sizes its region by an open that asks, as
-`snprintf` sizes a buffer, or by `zext_session_get_memory` of a session opened under the same limits.
+with `Z_EINVAL` before anything is bound or dialled, and the calling thread is told how many bytes it
+lacks. A program sizes its region by `zext_config_get_session_region_size` of the config, which opens
+nothing.
 
-**The record.** A region's head is zero when the program first hands it, or holds the record of an
-earlier use: the head is the library's from the first config that names the region. Two opens over
-one region are refused while one holds it.
+**The regions held.** The records of the regions held are one linked list, an intrusive one: each node
+lies in its region's own head, written as an open takes the region, and the library's memory holds the
+first one's address and a lock. Whether a region is held is asked of the list and never of the region's
+bytes, so no value a program leaves there can be read as a record, and an open whose region shares a
+byte with one on the list is refused, wherever the two start.
 
 **Answers.** `zext_config_set_session_region`: `Z_OK`; `Z_ERR_NULL` for a NULL config or base;
-`Z_EINVAL` for a `len` a head may fill, or a head that holds no record of the library's; `ZEXT_ERR_UNSUPPORTED` on the tokio engine, whose
+`Z_EINVAL` for a `len` a head may fill; `ZEXT_ERR_UNSUPPORTED` on the tokio engine, whose
 session lies in no arena. A second call replaces the first. `z_open`: as today, and
-`_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a region too short or held by another session.
+`Z_EINVAL` for a region too short, or that shares a byte with one held.
 `zext_session_region_get_state`: `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a short
-struct, or a head that holds no record.
+struct. Memory no session holds answers 0 bytes.
 
-**The record's word.** The head holds a mark and two bits: an open is under way (from its claim
-until it ends, opened or refused) and an arena lies there (from its reserve until it is given
-back). Each bit changes by one atomic step, so an arena given back while its open is still ending,
-or an open ending while its arena lives on, leaves the other's bit as it is; the region is free
-when neither is set.
+**When a region is free.** A region on the list is held by an open under way (from its claim until it
+ends, opened or refused), by an arena (from its reserve until it is given back), or by both, and leaves
+the list with the last of the two, whichever goes first. Each step is taken under the list's lock.
 
 **Tests.** An open over a region of exactly what an open asked lays its arena in it (`held_bytes`
 is what it asked, the head included); the arena goes back when the session is dropped
-(`held_bytes` 0) and the region opens again; a region one byte short refuses the open with what it
-asked written; a region a session holds refuses a second open; a region is found again and asked
-the same from every address; a length a head may fill and a head that is neither zero nor the library's are refused, the last left as it was;
-the region is free only once both its open has ended and its arena is given back, in either order;
+(`held_bytes` 0) and the region opens again; a region one byte short refuses the open; a region that
+shares a byte with one held refuses a second open, and one beside it does not; a region is asked the
+same from every address and with anything in it; a length a head may fill is refused; the region is free
+only once both its open has ended and its arena is given back, in either order;
 the tokio engine refuses the door.
 
 ## 4. The session's tasks, run on the program's threads

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! Why a link went, across the C ABI (`zext_link_cause_t`): what a program's transport states of a
-//! link it ends (`zext_transport_failed`), and what wz's link events listener tells of a link that
+//! link it ends (`zext_transport_closed`), and what wz's link events listener tells of a link that
 //! left (`zext_loaned_link_event_with_cause_t`). The kinds' numbers are `wz_link_cause`'s, the one
 //! table every engine reads a socket's failure through.
 //!

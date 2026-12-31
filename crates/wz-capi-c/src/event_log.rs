@@ -71,6 +71,12 @@ pub struct wz_capi_c_event_t {
     /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
     /// target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The event's number in the log; for a `WZ_CAPI_C_EVENT_LOST` read, how many events are gone.
+    pub sequence: u64,
+    /// When, as an NTP64 word, or `0` where the clock did not know the date.
+    pub timestamp: u64,
+    /// What said it, in the program's own numbering.
+    pub source: wz_capi_c_event_source_t,
     /// `WZ_CAPI_C_EVENT_RECORD`, `WZ_CAPI_C_EVENT_EMPTY` or `WZ_CAPI_C_EVENT_LOST`.
     pub kind: wz_capi_c_event_kind_t,
     /// How serious it is, in the program's own scale.
@@ -78,14 +84,8 @@ pub struct wz_capi_c_event_t {
     /// How many integers the event carries (the ones written into the program's buffer are the
     /// smaller of this and the buffer's size).
     pub arg_count: u8,
-    pub reserved: u8,
-    /// What said it, in the program's own numbering.
-    pub source: wz_capi_c_event_source_t,
-    pub reserved2: u16,
-    /// The event's number in the log; for a `WZ_CAPI_C_EVENT_LOST` read, how many events are gone.
-    pub sequence: u64,
-    /// When, as an NTP64 word, or `0` where the clock did not know the date.
-    pub timestamp: u64,
+    /// Zero.
+    pub reserved: [u8; 3],
 }
 
 impl Default for wz_capi_c_event_t {
@@ -94,14 +94,13 @@ impl Default for wz_capi_c_event_t {
         Self {
             struct_size: core::mem::size_of::<Self>(),
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            sequence: 0,
+            timestamp: 0,
+            source: 0,
             kind: 0,
             level: 0,
             arg_count: 0,
-            reserved: 0,
-            source: 0,
-            reserved2: 0,
-            sequence: 0,
-            timestamp: 0,
+            reserved: [0; 3],
         }
     }
 }
@@ -112,10 +111,10 @@ crate::sized::sized_out!(unsafe wz_capi_c_event_t);
 // and the base ends with a member.
 const _: () = {
     use core::mem::offset_of;
-    assert!(offset_of!(wz_capi_c_event_t, kind) == 8);
-    assert!(offset_of!(wz_capi_c_event_t, source) == 12);
-    assert!(offset_of!(wz_capi_c_event_t, sequence) == 16);
-    assert!(offset_of!(wz_capi_c_event_t, timestamp) + 8 == crate::struct_bases::wz_capi_c_event_t);
+    assert!(offset_of!(wz_capi_c_event_t, sequence) == 8);
+    assert!(offset_of!(wz_capi_c_event_t, source) == 24);
+    assert!(offset_of!(wz_capi_c_event_t, kind) == 26);
+    assert!(offset_of!(wz_capi_c_event_t, reserved) + 3 == crate::struct_bases::wz_capi_c_event_t);
 };
 
 /// Write an event: `args` is `arg_count` integers (null when it is 0), of which the log keeps as

@@ -683,20 +683,20 @@ fn a_lent_place_holds_its_transport_until_the_last_commit() {
     }
 }
 
-/// A session's region starts at any address, takes the session in exactly what an open asked of it
-/// there and refuses a byte less, and is the program's once the session's drop returned, though
-/// `z_close` did before. Turned red by a region that asks an alignment, a length that hangs on the
-/// address, or an arena reached after its session's drop.
+/// A session's region starts at any address with anything in it, takes the session in exactly what the
+/// library says its config takes and refuses a byte less, and is the program's once the session's drop returned, though
+/// `z_close` did before. Turned red by a region that asks an alignment or to be zero, a length that hangs
+/// on the address, or an arena reached after its session's drop.
 #[cfg(feature = "object-pool-region")]
 #[test]
 fn a_sessions_region_starts_anywhere_and_is_free_after_its_drop() {
     use wz_capi_pico::result::Z_EINVAL;
     use wz_capi_pico::session_region::{
-        zext_config_set_session_region, zext_session_region_get_state, zext_session_region_state_t,
-        ZEXT_SESSION_REGION_ALIGN, ZEXT_SESSION_REGION_HEAD_BYTES,
+        zext_config_get_session_region_size, zext_config_set_session_region,
+        zext_session_region_get_state, zext_session_region_state_t,
     };
-    /// The bytes of the region: too few for a session, then what an open asked.
-    static BYTES: AtomicUsize = AtomicUsize::new(4096);
+    /// The bytes of the region: what the session's config takes.
+    static BYTES: AtomicUsize = AtomicUsize::new(0);
     unsafe extern "C" fn bytes(out: *mut usize) -> ZResult {
         // SAFETY: the storage's own count.
         unsafe { out.write(BYTES.load(Ordering::SeqCst)) };
@@ -712,7 +712,7 @@ fn a_sessions_region_starts_anywhere_and_is_free_after_its_drop() {
         assert_eq!(read, Z_OK);
         state
     }
-    /// The session `supplied` opens over the first `len` bytes of `region`, whose head is zero.
+    /// The session `supplied` opens over the first `len` bytes of `region`.
     fn over(
         supplied: &Supplied,
         region: &ProgramStorage,
@@ -726,31 +726,25 @@ fn a_sessions_region_starts_anywhere_and_is_free_after_its_drop() {
         assert_eq!(named, Z_OK);
         opened(config)
     }
-    fn zeroed(from: usize) -> ProgramStorage {
-        let region = ProgramStorage::closed_from(bytes, from);
-        let start = region.at().cast::<u8>();
-        let skipped = start.align_offset(ZEXT_SESSION_REGION_ALIGN);
-        // SAFETY: a region's head lies in it.
-        unsafe {
-            start
-                .add(skipped)
-                .write_bytes(0, ZEXT_SESSION_REGION_HEAD_BYTES)
-        };
-        region
-    }
     let _program = crate::programs::admit();
     let supplied = Supplied::new(true);
-    let short = zeroed(1);
-    let refused = over(&supplied, &short, short.bytes()).err();
-    assert_eq!(refused, Some(Z_EINVAL));
-    let asked = state(&short).asked_bytes;
+    let mut config = supplied.config(LISTEN);
+    let mut asked = 0;
+    // SAFETY: a live config, dropped once, and a live local.
+    unsafe {
+        let sized = zext_config_get_session_region_size(z_config_loan(&config), &mut asked);
+        assert_eq!(sized, Z_OK);
+        z_config_drop(z_config_move(&mut config));
+    }
     BYTES.store(asked, Ordering::SeqCst);
     for from in [1, 8] {
-        let region = zeroed(from);
+        let region = ProgramStorage::closed_from(bytes, from);
+        // SAFETY: the region is the test's until an open takes it.
+        unsafe { region.at().cast::<u8>().write_bytes(0xA5, asked) };
         let refused = over(&supplied, &region, asked - 1).err();
         assert_eq!(refused, Some(Z_EINVAL), "from {from}");
-        assert_eq!(state(&region).asked_bytes, asked, "from {from}");
-        let mut session = over(&supplied, &region, asked).expect("what an open asked holds it");
+        assert_eq!(state(&region).held_bytes, 0, "from {from}");
+        let mut session = over(&supplied, &region, asked).expect("what its config takes holds it");
         assert_eq!(state(&region).held_bytes, asked, "from {from}");
         // SAFETY: a live session.
         let closed = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };

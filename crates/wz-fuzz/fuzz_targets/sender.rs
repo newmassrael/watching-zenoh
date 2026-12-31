@@ -204,9 +204,18 @@ fn one_frame(
     // The frame opens under the profile with its CRC checking.
     let frame = frame_of(&document).expect("a document that says ok has a frame");
     let mut opened: *mut c_char = core::ptr::null_mut();
+    let none = core::ptr::null();
     // SAFETY: both are valid for the call; `opened` is writable.
-    let rc =
-        unsafe { wz_dissect_e2e_open(profile.as_ptr(), frame.as_ptr(), frame.len(), &mut opened) };
+    let rc = unsafe {
+        wz_dissect_e2e_open(
+            profile.as_ptr(),
+            none,
+            none,
+            frame.as_ptr(),
+            frame.len(),
+            &mut opened,
+        )
+    };
     assert_eq!(
         rc, WZ_DISSECT_OK,
         "e2e_sender_wrap built a frame the profile does not open ({rc}): {document}"

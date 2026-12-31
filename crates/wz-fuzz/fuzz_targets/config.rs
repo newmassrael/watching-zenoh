@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The doors that judge a zenoh config a person wrote, answered in rows:
-//! `wz_capi_c_config_validate_rows`, `_validate_for_build_rows` and
-//! `_validate_topology_rows`, and the `wz_capi_c_config_verdict_*` readers a
+//! `wz_capi_c_config_validate`, `_validate_for_build` and
+//! `_validate_topology`, and the `wz_capi_c_config_verdict_*` readers a
 //! caller walks the answer with.
 //!
 //! Input: a count (taken modulo five), that many config texts and then that
@@ -85,7 +85,7 @@ fuzz_target!(|data: &[u8]| {
     // SAFETY: both arrays are valid for their counts and outlive the call; each
     // entry is null or a live loaned config or a NUL-terminated string.
     let rc = unsafe {
-        wz_capi_c_config_validate_topology_rows(
+        wz_capi_c_config_validate_topology(
             loaned.as_ptr(),
             name_ptrs.as_ptr(),
             nodes,
@@ -94,13 +94,13 @@ fuzz_target!(|data: &[u8]| {
             &mut verdict,
         )
     };
-    hold("config_validate_topology_rows", rc, &mut verdict);
+    hold("config_validate_topology", rc, &mut verdict);
 
     // A caller passing no names array at all is as well formed.
     let mut verdict = empty_verdict();
     // SAFETY: as above; `names` and `external` may be null.
     let rc = unsafe {
-        wz_capi_c_config_validate_topology_rows(
+        wz_capi_c_config_validate_topology(
             loaned.as_ptr(),
             core::ptr::null(),
             nodes,
@@ -109,7 +109,7 @@ fuzz_target!(|data: &[u8]| {
             &mut verdict,
         )
     };
-    hold("config_validate_topology_rows (no names)", rc, &mut verdict);
+    hold("config_validate_topology (no names)", rc, &mut verdict);
 
     for slot in &mut configs {
         // SAFETY: a config slot, dropped once; a gravestone drops as a no-op.
@@ -121,12 +121,12 @@ fuzz_target!(|data: &[u8]| {
 fn for_build_or_not(config: *const z_loaned_config_t) {
     let mut verdict = empty_verdict();
     // SAFETY: `config` is null or a live loaned config; `verdict` is writable.
-    let rc = unsafe { wz_capi_c_config_validate_rows(config, &mut verdict) };
-    hold("config_validate_rows", rc, &mut verdict);
+    let rc = unsafe { wz_capi_c_config_validate(config, &mut verdict) };
+    hold("config_validate", rc, &mut verdict);
     let mut verdict = empty_verdict();
     // SAFETY: as above.
-    let rc = unsafe { wz_capi_c_config_validate_for_build_rows(config, &mut verdict) };
-    hold("config_validate_for_build_rows", rc, &mut verdict);
+    let rc = unsafe { wz_capi_c_config_validate_for_build(config, &mut verdict) };
+    hold("config_validate_for_build", rc, &mut verdict);
 }
 
 fn empty_verdict() -> wz_capi_c_owned_config_verdict_t {

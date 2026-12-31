@@ -13,14 +13,13 @@
 //! A session's arena over a region of the program's memory (`zext_config_set_session_region`),
 //! reached through the exported `z_*` and `zext_*` symbols as a C program would reach them.
 //!
-//! What is held: an open over a region too short is refused with `Z_EINVAL`, what it asked recorded
-//! and told, and is what `zext_config_get_session_region_size` answers of the config; a region of
-//! exactly that many bytes holds the arena; a region a session holds refuses
-//! a second open; the region is the program's again once the session is dropped, and opens again.
+//! What is held: a region of exactly what `zext_config_get_session_region_size` answers of the config
+//! holds the arena, whatever lay in it, and an open over a byte less is refused with `Z_EINVAL`, told
+//! what it lacks; a second open over any part of a region a session holds is refused; the region is the program's again once the session is dropped, and opens again.
 //! A queryable declared on a session in a region is a row of the region (`queryables`).
 //!
 //! RED reproduction: with the open reserving the build's memory whatever the config names, the
-//! short region's open succeeds and the record holds nothing.
+//! short region's open succeeds and nothing is held of the region.
 //!
 //! Each session listens in the simulated world (`world`) over streams of the program's transport
 //! (`streams`), at a locator of its own: the arena is the subject, and no socket of the host is
@@ -45,7 +44,7 @@ use std::sync::Arc;
 use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::session_region::{
     zext_config_get_session_region_size, zext_config_set_session_region,
-    zext_session_region_get_state, zext_session_region_state_t, ZEXT_SESSION_REGION_HEAD_BYTES,
+    zext_session_region_get_state, zext_session_region_state_t,
 };
 use wz_capi_pico::{
     z_config_default, z_config_drop, z_config_loan, z_config_loan_mut, z_config_move,
@@ -60,9 +59,10 @@ use world::{Node, World};
 #[repr(C, align(16))]
 struct Block([u8; 16]);
 
-/// A region of at least `bytes`, zero, leaked so that it outlives any arena laid in it.
+/// A region of at least `bytes`, what a program left in it still there, leaked so that it outlives
+/// any arena laid in it.
 fn region(bytes: usize) -> *mut u8 {
-    let blocks = vec![Block([0; 16]); bytes.div_ceil(16)].leak();
+    let blocks = vec![Block([0xA5; 16]); bytes.div_ceil(16)].leak();
     blocks.as_mut_ptr().cast()
 }
 
@@ -155,14 +155,16 @@ fn a_sessions_arena_lies_in_the_region_its_config_names() {
     unsafe {
         let endpoint = Streams::at(7447);
 
-        // Too short: refused before anything is bound, what it asked recorded.
-        let short_len = ZEXT_SESSION_REGION_HEAD_BYTES + 1024;
+        // Too short: refused before anything is bound, the region the program's again.
+        let asked = told(&streams, &endpoint);
+        let short_len = 1024;
+        assert!(
+            asked > short_len,
+            "CONTROL: a session asks for more: {asked}"
+        );
         let short = region(short_len);
         let code = refusal(open_over(&world, &streams, &endpoint, short, short_len));
         assert_eq!(code, Z_EINVAL);
-        let asked = state(short).asked_bytes;
-        assert!(asked > short_len, "the open asked for more: {asked}");
-        assert_eq!(told(&streams, &endpoint), asked, "what a program is told");
         #[cfg(feature = "call-cause")]
         told_short(asked - short_len);
         assert_eq!(state(short).held_bytes, 0);
@@ -174,36 +176,32 @@ fn a_sessions_arena_lies_in_the_region_its_config_names() {
         assert_eq!(code, Z_EINVAL);
         #[cfg(feature = "call-cause")]
         told_short(1);
-        assert_eq!(
-            state(exact).asked_bytes,
-            asked,
-            "the same open asks the same"
-        );
+        assert_eq!(state(exact).held_bytes, 0);
 
         // Exactly what it asked: the arena lies there.
         let session = open_over(&world, &streams, &endpoint, exact, asked)
             .expect("an open over exactly what it asked");
         assert_eq!(state(exact).held_bytes, asked);
 
-        // Held: a second open over it is refused, and the first keeps it.
+        // Held: a second open over it, or over a part of it, is refused, and the first keeps it.
         let other = Streams::at(7448);
-        let code = refusal(open_over(&world, &streams, &other, exact, asked));
-        assert_eq!(code, Z_EINVAL);
-        #[cfg(feature = "call-cause")]
-        assert_eq!(
-            short_storage::cause(),
-            (link_cause::ZEXT_CAUSE_WRONG_STATE, 0)
-        );
-        assert_eq!(state(exact).held_bytes, asked);
+        for from in [0, asked / 2] {
+            let code = refusal(open_over(&world, &streams, &other, exact.add(from), asked));
+            assert_eq!(code, Z_EINVAL, "from {from}");
+            #[cfg(feature = "call-cause")]
+            assert_eq!(
+                short_storage::cause(),
+                (link_cause::ZEXT_CAUSE_WRONG_STATE, 0)
+            );
+            assert_eq!(state(exact).held_bytes, asked);
+        }
 
         // Dropped, the region is the program's again, and opens again.
         world.close(session);
         assert_eq!(state(exact).held_bytes, 0);
         let session =
             open_over(&world, &streams, &other, exact, 2 * asked).expect("the region opens again");
-        let again = state(exact);
-        assert!(again.held_bytes > ZEXT_SESSION_REGION_HEAD_BYTES);
-        assert_eq!(again.held_bytes, again.asked_bytes);
+        assert_eq!(state(exact).held_bytes, told(&streams, &other));
         world.close(session);
         assert_eq!(state(exact).held_bytes, 0);
     }
@@ -370,12 +368,7 @@ mod queryables {
             let streams = Streams::new();
             let endpoint = Streams::at(7447);
 
-            let short_len = ZEXT_SESSION_REGION_HEAD_BYTES + 1024;
-            let short = region(short_len);
-            let code = refusal(open_over(&world, &streams, &endpoint, short, short_len));
-            assert_eq!(code, Z_EINVAL);
-            let bytes = state(short).asked_bytes;
-
+            let bytes = told(&streams, &endpoint);
             let base = region(bytes);
             let listener = open_over(&world, &streams, &endpoint, base, bytes)
                 .expect("an open over exactly what it asked");
@@ -412,7 +405,7 @@ mod queryables {
                     );
                 }
             }
-            let arena = base as usize + ZEXT_SESSION_REGION_HEAD_BYTES..base as usize + bytes;
+            let arena = base as usize..base as usize + bytes;
             assert!(
                 in_region.keys.iter().all(|key| arena.contains(key)),
                 "each key lies in the region"

@@ -167,10 +167,10 @@ pub unsafe extern "C" fn zext_transport_receive_commit(
 mod tests {
     use super::*;
     use crate::app_transport::{
-        zext_link_kind_t, zext_link_result_t, zext_owned_transport_t, zext_transport_drop,
-        zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new_in,
-        zext_transport_received, zext_transport_storage_size, zext_transport_t,
-        ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_FAILED, ZEXT_LINK_OK,
+        zext_link_kind_t, zext_link_result_t, zext_owned_transport_t, zext_transport_closed,
+        zext_transport_drop, zext_transport_loan, zext_transport_move, zext_transport_new_in,
+        zext_transport_received, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_FAILED,
+        ZEXT_LINK_OK,
     };
     use crate::result::{
         ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_FULL, ZEXT_ERR_LINK_KIND, ZEXT_ERR_LINK_UNKNOWN,
@@ -418,8 +418,7 @@ mod tests {
             let mut place = lend(&this, link);
             if closed_by_the_program {
                 // SAFETY: a live transport.
-                let code =
-                    unsafe { zext_transport_event(loan(&this), link, ZEXT_LINK_EVENT_CLOSED) };
+                let code = unsafe { zext_transport_closed(loan(&this), link, core::ptr::null()) };
                 assert_eq!(code, Z_OK);
             }
             if let_go_by_the_session {

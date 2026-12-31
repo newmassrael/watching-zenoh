@@ -32,6 +32,30 @@
         }                                                                      \
     } while (0)
 
+/* A live handle under `limits` and nothing else chosen. */
+static int open_live(wz_dissect_limits_t limits, wz_dissect_live **out) {
+    wz_dissect_live_options options;
+    memset(&options, 0, sizeof options);
+    options.struct_size = sizeof options;
+    options.limits = limits;
+    return wz_dissect_live_open(&options, out);
+}
+
+/* The declarations of one key. */
+static int from_proto_one(const char *key_pattern, const char *root_message,
+                          const wz_dissect_proto_file *files, size_t file_count,
+                          size_t root_file, char **out) {
+    wz_dissect_proto_binding binding;
+    binding.key_pattern = key_pattern;
+    binding.root_message = root_message;
+    return wz_dissect_declarations_from_proto(&binding, 1, files, file_count,
+                                              root_file, out);
+}
+
+/* Path `1` of every message, and the path that names no field. */
+static const wz_dissect_value_question path_one[1] = {{"1", NULL}};
+static const wz_dissect_value_question path_empty[1] = {{"", NULL}};
+
 /* R2102 -- Ethernet + IPv4 + UDP carrying `payload`, built HERE in C.
  *
  * The Rust tests build the same frame from the same rules, and that is not a
@@ -206,15 +230,15 @@ static int check_live_door(void) {
 
     /* An unknown preset is REFUSED. A consumer that believes it asked for a
      * ceiling must not be handed an unbounded read of a link that never ends. */
-    rc = wz_dissect_live_open(9, &h);
+    rc = open_live(9, &h);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "unknown preset rc=%d", rc);
     CHECK(h == NULL, "a refused open handed back a handle");
 
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_LIVE_TAP, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_LIVE_TAP, &h);
     CHECK(rc == WZ_DISSECT_OK, "live_open rc=%d", rc);
     CHECK(h != NULL, "OK came back with no handle");
 
-    /* (ABI 71) No packet yet, so no instant is settled: the sentinel, not 0. */
+    /* No packet yet, so no instant is settled: the sentinel, not 0. */
     {
         uint64_t settled = 0;
         rc = wz_dissect_live_settled_ns(h, &settled);
@@ -283,7 +307,7 @@ static int check_live_door(void) {
     CHECK(wz_dissect_live_lost(h) == 0, "lost=%llu with no ceiling reached",
           (unsigned long long)wz_dissect_live_lost(h));
 
-    /* (ABI 71) A datagram is read whole, so nothing is in progress and the
+    /* A datagram is read whole, so nothing is in progress and the
      * settled instant is the latest instant pushed; the unstamped push moved
      * nothing. */
     {
@@ -367,7 +391,7 @@ static int check_live_door(void) {
         wz_dissect_string_free(census);
     }
 
-    /* (ABI 23) -- WHAT THIS HANDLE STILL HOLDS. Five keepalives went in above
+    /* WHAT THIS HANDLE STILL HOLDS. Five keepalives went in above
      * (three, then two), one packet on an unreadable link was skipped, and two
      * drains handed the five out. A drain reads and removes nothing, so the
      * window still holds all five, and the oldest instant is the first push's
@@ -396,7 +420,7 @@ static int check_live_door(void) {
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out retention rc=%d", rc);
     }
 
-    /* (ABI 24) -- WHAT THIS HANDLE HAS LOST OR DOUBTED. The same five
+    /* WHAT THIS HANDLE HAS LOST OR DOUBTED. The same five
      * keepalives and the one packet on an unreadable link, which the skip
      * census counts. Every push was a datagram, so the handle has held one
      * datagram flow and no stream flow: `flows_seen.stream` is 0, and the
@@ -449,7 +473,7 @@ static int check_live_door(void) {
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null buffer drain rc=%d", rc);
     rc = wz_dissect_live_drain(h, records, 8, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null written drain rc=%d", rc);
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_LIVE_TAP, NULL);
+    rc = open_live(WZ_DISSECT_LIMITS_LIVE_TAP, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out open rc=%d", rc);
     CHECK(wz_dissect_live_lost(NULL) == 0, "a null handle has lost nothing");
     {
@@ -471,7 +495,7 @@ static int check_live_door(void) {
      * handle, because on the one above the clock HAD been set and the value
      * would be that reading rather than this distinction. */
     h = NULL;
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK, "second live_open rc=%d", rc);
     rc = wz_dissect_live_push(h, 1, WZ_DISSECT_NO_TIMESTAMP, frame, frame_len);
     CHECK(rc == WZ_DISSECT_OK, "clockless push rc=%d", rc);
@@ -524,7 +548,7 @@ static int check_live_door(void) {
         char *doc = NULL;
         const char *at;
         unsigned long long through = 0;
-        rc = wz_dissect_live_fields_since(h, NULL, 0, "", 0, &doc);
+        rc = wz_dissect_live_fields_since(h, NULL, 0, "", 0, 0, &doc);
         CHECK(rc == WZ_DISSECT_OK, "fields_since rc=%d", rc);
         CHECK(doc != NULL && strstr(doc, "\"seq\":") != NULL,
               "a live row must carry its sequence number");
@@ -540,13 +564,13 @@ static int check_live_door(void) {
         CHECK(through > 0, "through_seq=%llu after rows were issued", through);
         wz_dissect_string_free(doc);
         doc = NULL;
-        rc = wz_dissect_live_fields_since(h, NULL, 0, "", through, &doc);
+        rc = wz_dissect_live_fields_since(h, NULL, 0, "", through, 0, &doc);
         CHECK(rc == WZ_DISSECT_OK, "fields_since past the last row rc=%d", rc);
         CHECK(doc != NULL && strstr(doc, "\"seq\":") == NULL,
               "nothing is left to number after through_seq");
         wz_dissect_string_free(doc);
         doc = NULL;
-        rc = wz_dissect_live_fields_since(NULL, NULL, 0, "", 0, &doc);
+        rc = wz_dissect_live_fields_since(NULL, NULL, 0, "", 0, 0, &doc);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle since rc=%d", rc);
     }
     wz_dissect_live_close(h);
@@ -561,7 +585,7 @@ static int check_live_door(void) {
      * wz_dissect_live_lost a measurement rather than a field that is always
      * zero. */
     h = NULL;
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_LIVE_TAP, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_LIVE_TAP, &h);
     CHECK(rc == WZ_DISSECT_OK, "ceiling live_open rc=%d", rc);
     frame_len = udp_keepalive_frame(frame);
     for (i = 0; i < 10002; i++) {
@@ -587,7 +611,7 @@ static int check_live_door(void) {
     return 0;
 }
 
-/* (ABI 38) -- THE SELECTOR'S VERDICT OVER THE ROWS AFTER A CURSOR, driven from C.
+/* THE SELECTOR'S VERDICT OVER THE ROWS AFTER A CURSOR, driven from C.
  *
  * What only C can say: the cursor is a `uint64_t` this translation unit passes by
  * value and reads back out of a document it owns, the selector crosses as a C
@@ -609,7 +633,7 @@ static int check_selection_since_door(void) {
     unsigned long long cursor;
     int rc;
 
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK, "since live_open rc=%d", rc);
     rc = wz_dissect_live_push(h, 1, 1000000u, frame, frame_len);
     CHECK(rc == WZ_DISSECT_OK, "since push rc=%d", rc);
@@ -617,7 +641,7 @@ static int check_selection_since_door(void) {
     CHECK(rc == WZ_DISSECT_OK, "since second push rc=%d", rc);
 
     /* From zero: every row, numbered, with the window to ask next. */
-    rc = wz_dissect_live_selection_since(h, "bytes >= 0", 0, &doc);
+    rc = wz_dissect_live_selection_since(h, NULL, "bytes >= 0", 0, &doc);
     CHECK(rc == WZ_DISSECT_OK && doc != NULL, "since from 0 rc=%d", rc);
     CHECK(strstr(doc, "\"document\":{\"name\":\"selection_since\",\"revision\":8") !=
               NULL,
@@ -641,7 +665,7 @@ static int check_selection_since_door(void) {
     /* A third row arrives; asked at the cursor, only it is written. */
     rc = wz_dissect_live_push(h, 1, 3000000u, frame, frame_len);
     CHECK(rc == WZ_DISSECT_OK, "since third push rc=%d", rc);
-    rc = wz_dissect_live_selection_since(h, "bytes >= 0", cursor, &doc);
+    rc = wz_dissect_live_selection_since(h, NULL, "bytes >= 0", cursor, &doc);
     CHECK(rc == WZ_DISSECT_OK && doc != NULL, "since at the cursor rc=%d", rc);
     CHECK(strstr(doc, "\"seq\":3,") != NULL && strstr(doc, "\"seq\":2,") == NULL &&
               strstr(doc, "\"seq\":1,") == NULL,
@@ -656,7 +680,7 @@ static int check_selection_since_door(void) {
     doc = NULL;
 
     /* Quiet: nothing is new and nothing moved. */
-    rc = wz_dissect_live_selection_since(h, "bytes >= 0", cursor, &doc);
+    rc = wz_dissect_live_selection_since(h, NULL, "bytes >= 0", cursor, &doc);
     CHECK(rc == WZ_DISSECT_OK && doc != NULL, "quiet since rc=%d", rc);
     CHECK(strstr(doc, "\"rows\":[]") != NULL && strstr(doc, "\"revised\":[]") != NULL,
           "a quiet call writes nothing: %s", doc);
@@ -664,7 +688,7 @@ static int check_selection_since_door(void) {
     doc = NULL;
 
     /* An empty selector is the identity: coordinates and no verdict. */
-    rc = wz_dissect_live_selection_since(h, "", 0, &doc);
+    rc = wz_dissect_live_selection_since(h, NULL, "", 0, &doc);
     CHECK(rc == WZ_DISSECT_OK && doc != NULL, "empty selector since rc=%d", rc);
     CHECK(strstr(doc, "\"selected\"") == NULL,
           "an empty selector asks nothing and says no word: %s", doc);
@@ -672,44 +696,44 @@ static int check_selection_since_door(void) {
     doc = NULL;
 
     /* A selector that does not parse is a SELECTOR error, and no string. */
-    rc = wz_dissect_live_selection_since(h, "kind ==", 0, &doc);
+    rc = wz_dissect_live_selection_since(h, NULL, "kind ==", 0, &doc);
     CHECK(rc == WZ_DISSECT_ERR_SELECTOR && doc == NULL,
           "a bad selector must be ERR_SELECTOR and no string, rc=%d", rc);
 
     /* Caller bugs. */
-    rc = wz_dissect_live_selection_since(NULL, "bytes >= 0", 0, &doc);
+    rc = wz_dissect_live_selection_since(NULL, NULL, "bytes >= 0", 0, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle rc=%d", rc);
-    rc = wz_dissect_live_selection_since(h, NULL, 0, &doc);
+    rc = wz_dissect_live_selection_since(h, NULL, NULL, 0, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null selector rc=%d", rc);
-    rc = wz_dissect_live_selection_since(h, "bytes >= 0", 0, NULL);
+    rc = wz_dissect_live_selection_since(h, NULL, "bytes >= 0", 0, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out rc=%d", rc);
 
-    /* (ABI 58) -- the two doors that read samples by declarations. KeepAlive
-     * rows carry no sample, so the words are the older doors' words; what the
-     * declarations decide is held where samples can be built (the Rust tests). */
+    /* Samples read by declarations. KeepAlive rows carry no sample, so the words
+     * are the ones no text gets; what the declarations decide is held where
+     * samples can be built (the Rust tests). */
     {
-        char *older = NULL;
+        char *undeclared = NULL;
         char *declaring = NULL;
 
-        rc = wz_dissect_live_selection(h, "bytes >= 0", &older);
-        CHECK(rc == WZ_DISSECT_OK && older != NULL, "selection rc=%d", rc);
-        rc = wz_dissect_live_selection_declaring(h, "", "bytes >= 0", &declaring);
+        rc = wz_dissect_live_selection(h, NULL, "bytes >= 0", &undeclared);
+        CHECK(rc == WZ_DISSECT_OK && undeclared != NULL, "selection rc=%d", rc);
+        rc = wz_dissect_live_selection(h, "", "bytes >= 0", &declaring);
         CHECK(rc == WZ_DISSECT_OK && declaring != NULL,
-              "selection_declaring rc=%d", rc);
-        CHECK(strcmp(older, declaring) == 0,
-              "rows that carry no sample read the same words:\n%s\n%s", older,
-              declaring);
+              "selection under a text rc=%d", rc);
+        CHECK(strcmp(undeclared, declaring) == 0,
+              "rows that carry no sample read the same words:\n%s\n%s",
+              undeclared, declaring);
         wz_dissect_string_free(declaring);
-        wz_dissect_string_free(older);
+        wz_dissect_string_free(undeclared);
         declaring = NULL;
 
         /* The same selector under a declaration text is another memory: the
          * one memory the handle keeps was the no-text one, so this call
          * begins its own. */
-        rc = wz_dissect_live_selection_since_declaring(h, "", "bytes >= 0", 0,
-                                                       &declaring);
+        rc = wz_dissect_live_selection_since(h, "", "bytes >= 0", 0,
+                                             &declaring);
         CHECK(rc == WZ_DISSECT_OK && declaring != NULL,
-              "selection_since_declaring rc=%d", rc);
+              "selection_since under a text rc=%d", rc);
         CHECK(strstr(declaring,
                      "\"document\":{\"name\":\"selection_since\",\"revision\":8") !=
                   NULL,
@@ -718,8 +742,8 @@ static int check_selection_since_door(void) {
               "a declaration text begins a memory of its own: %s", declaring);
         wz_dissect_string_free(declaring);
         declaring = NULL;
-        rc = wz_dissect_live_selection_since_declaring(h, "", "bytes >= 0", 0,
-                                                       &declaring);
+        rc = wz_dissect_live_selection_since(h, "", "bytes >= 0", 0,
+                                             &declaring);
         CHECK(rc == WZ_DISSECT_OK && declaring != NULL &&
                   strstr(declaring, "\"continued\":true") != NULL,
               "the same selector and text find their memory: rc=%d %s", rc,
@@ -728,35 +752,32 @@ static int check_selection_since_door(void) {
         declaring = NULL;
 
         /* Refusals: no string with any of them. */
-        rc = wz_dissect_live_selection_declaring(h, "not a declaration",
-                                                 "bytes >= 0", &declaring);
+        rc = wz_dissect_live_selection(h, "not a declaration", "bytes >= 0",
+                                       &declaring);
         CHECK(rc == WZ_DISSECT_ERR_DECLARATION && declaring == NULL,
               "a refused text is ERR_DECLARATION, rc=%d", rc);
-        rc = wz_dissect_live_selection_since_declaring(h, "not a declaration",
-                                                       "bytes >= 0", 0, &declaring);
+        rc = wz_dissect_live_selection_since(h, "not a declaration",
+                                             "bytes >= 0", 0, &declaring);
         CHECK(rc == WZ_DISSECT_ERR_DECLARATION && declaring == NULL,
               "a refused text on the since door is ERR_DECLARATION, rc=%d", rc);
-        rc = wz_dissect_live_selection_declaring(h, "", "kind ==", &declaring);
+        rc = wz_dissect_live_selection(h, "", "kind ==", &declaring);
         CHECK(rc == WZ_DISSECT_ERR_SELECTOR && declaring == NULL,
               "a bad selector is ERR_SELECTOR, rc=%d", rc);
-        rc = wz_dissect_live_selection_since_declaring(h, "", "kind ==", 0,
-                                                       &declaring);
+        rc = wz_dissect_live_selection_since(h, "", "kind ==", 0, &declaring);
         CHECK(rc == WZ_DISSECT_ERR_SELECTOR && declaring == NULL,
               "a bad selector on the since door is ERR_SELECTOR, rc=%d", rc);
-        rc = wz_dissect_live_selection_declaring(h, NULL, "bytes >= 0", &declaring);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null declarations rc=%d", rc);
-        rc = wz_dissect_live_selection_declaring(NULL, "", "bytes >= 0", &declaring);
+        rc = wz_dissect_live_selection(NULL, "", "bytes >= 0", &declaring);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle rc=%d", rc);
-        rc = wz_dissect_live_selection_since_declaring(h, "", NULL, 0, &declaring);
+        rc = wz_dissect_live_selection_since(h, "", NULL, 0, &declaring);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null selector rc=%d", rc);
-        rc = wz_dissect_live_selection_since_declaring(h, "", "bytes >= 0", 0, NULL);
+        rc = wz_dissect_live_selection_since(h, "", "bytes >= 0", 0, NULL);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out rc=%d", rc);
     }
     wz_dissect_live_close(h);
     return 0;
 }
 
-/* (ABI 45) -- THE SELECTED PACKETS DOOR, driven from C: the summary is the
+/* THE SELECTED PACKETS DOOR, driven from C: the summary is the
  * header's 80-byte struct, the count crosses as a size_t the caller owns, and a
  * NULL buffer with capacity 0 asks for the count alone. Three keepalives judged
  * under a record term are three `no` rows and no packet. Which packets a picked
@@ -778,7 +799,7 @@ static int check_selected_packets_door(void) {
     CHECK(offsetof(wz_dissect_selected_packets, context_unplaced) == 72,
           "context_unplaced offset");
 
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK, "selected live_open rc=%d", rc);
     rc = wz_dissect_live_push(h, 1, 1000000u, frame, frame_len);
     CHECK(rc == WZ_DISSECT_OK, "selected push rc=%d", rc);
@@ -820,7 +841,7 @@ static int check_selected_packets_door(void) {
     return 0;
 }
 
-/* (ABI 46) -- THE PACKETS OF ONE LINK TYPE, driven from C: the record is the
+/* THE PACKETS OF ONE LINK TYPE, driven from C: the record is the
  * header's 48-byte struct, and the count and the cut cross as a size_t and an
  * int the caller owns. Bytes that are not a container are refused with zeros.
  * Records with flags need a pcapng to read, and that is built where the writer
@@ -855,7 +876,7 @@ static int check_packets_of_link_type_door(void) {
     return 0;
 }
 
-/* (ABI 47) -- THE CUSTOM OPTIONS OF THE PACKETS OF ONE LINK TYPE, driven from C
+/* THE CUSTOM OPTIONS OF THE PACKETS OF ONE LINK TYPE, driven from C
  * over containers assembled HERE, byte by byte, from the pcapng layout and not by
  * the library's own writer: a reader and a writer that agree prove only that
  * they share a belief. One section in each byte order, each with a LINKTYPE_USER0
@@ -876,7 +897,7 @@ static const unsigned char custom_option_le[] = {
     0x06, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
     0x04, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04,
-    /* the option: 2989, length 16, organization, twelve bytes of data, end */
+    /* The option: 2989, length 16, organization, twelve bytes of data, end */
     0xAD, 0x0B, 0x10, 0x00, 0x04, 0x03, 0x02, 0x01, 0xAA, 0xAA, 0xAA, 0xAA,
     0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0x00, 0x00, 0x00, 0x00,
     0x3C, 0x00, 0x00, 0x00,
@@ -1009,7 +1030,7 @@ static int check_custom_options_door(void) {
     return 0;
 }
 
-/* (ABI 49) -- THE LOCAL-USE OPTIONS OF THE PACKETS OF ONE LINK TYPE, driven from
+/* THE LOCAL-USE OPTIONS OF THE PACKETS OF ONE LINK TYPE, driven from
  * C over containers assembled HERE, byte by byte, as above. One section in each
  * byte order, each with a LINKTYPE_USER0 (147) interface and one packet of four
  * bytes whose block carries ONE option with a code for local use: 0x8001, a value
@@ -1025,7 +1046,7 @@ static const unsigned char local_option_le[] = {
     0x06, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
     0x04, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04,
-    /* the option: 0x8001, length 16, "WZLO", the number, eight bytes, end */
+    /* The option: 0x8001, length 16, "WZLO", the number, eight bytes, end */
     0x01, 0x80, 0x10, 0x00, 0x57, 0x5A, 0x4C, 0x4F, 0x04, 0x03, 0x02, 0x01,
     0x0B, 0x0B, 0x0B, 0x0B, 0x0B, 0x0B, 0x0B, 0x0B, 0x00, 0x00, 0x00, 0x00,
     0x3C, 0x00, 0x00, 0x00,
@@ -1163,24 +1184,29 @@ static int check_local_options_door(void) {
     return 0;
 }
 
-/* (ABI 43) -- THE BOUNDED OPEN, driven from C: the two ceilings on decoded
- * messages are the caller's. Twelve keepalives on ONE flow under a per-flow
- * ceiling of 4 and a total of 5 leave four held (the per-flow ceiling is the
- * stricter), eight taken, and the retention document names both figures; a null
- * `out` is refused. */
+/* THE TWO CEILINGS ON DECODED MESSAGES, driven from C. Twelve keepalives on ONE
+ * flow under a per-flow ceiling of 4 and a total of 5 leave four held (the
+ * per-flow ceiling is the stricter), eight taken, and the retention document
+ * names both figures; a null `out` is refused. */
 static int check_open_bounded_door(void) {
     wz_dissect_live *h = NULL;
     unsigned char frame[64];
     size_t frame_len = udp_keepalive_frame(frame);
+    wz_dissect_live_options o;
     char *doc = NULL;
     unsigned i;
     int rc;
 
-    rc = wz_dissect_live_open_bounded(4, 5, NULL);
+    memset(&o, 0, sizeof o);
+    o.struct_size = sizeof o;
+    o.limits = WZ_DISSECT_LIMITS_LIVE_TAP;
+    o.frames_per_flow = 4;
+    o.frames_total = 5;
+    rc = wz_dissect_live_open(&o, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out rc=%d", rc);
 
-    rc = wz_dissect_live_open_bounded(4, 5, &h);
-    CHECK(rc == WZ_DISSECT_OK && h != NULL, "open_bounded rc=%d", rc);
+    rc = wz_dissect_live_open(&o, &h);
+    CHECK(rc == WZ_DISSECT_OK && h != NULL, "open under two ceilings rc=%d", rc);
     for (i = 0; i < 12; i++) {
         rc = wz_dissect_live_push(h, 1, 1000000u + i, frame, frame_len);
         CHECK(rc == WZ_DISSECT_OK, "bounded push %u rc=%d", i, rc);
@@ -1202,60 +1228,71 @@ static int check_open_bounded_door(void) {
 static size_t pcap_of_frames(unsigned char *out, const unsigned char *frame,
                              size_t frame_len, size_t n);
 
-/* (ABI 61) -- THE OPTIONS DOOR, driven from C: a sized struct the caller owns,
- * zeroed and given its own size. It refuses a NULL struct, a size below the
- * first published one and a link-type count with no list; and a declared link
+/* THE OPTIONS DOOR, driven from C: a sized struct the caller owns,
+ * zeroed and given its own size. It refuses a NULL struct, a size below its own,
+ * a reserved byte that is not zero and a link-type count with no list; and a declared link
  * type is read as a serial line where the same packet on an undeclared handle
  * is skipped. The packet is not a valid serial frame, which the declaration
  * does not need: what moves is whether the link type is read at all. */
 static int check_open_with_door(void) {
     static const unsigned char not_a_frame[] = {0x11, 0x22, 0x33};
-    static const unsigned int serial[] = {147};
+    static const uint32_t serial[] = {147};
     wz_dissect_live_options o;
     wz_dissect_live *h = NULL;
     char *doc = NULL;
     int rc;
 
     if (sizeof(void *) == 8) {
-        CHECK(sizeof(wz_dissect_live_options) >= 40,
-              "the options are %zu bytes", sizeof(wz_dissect_live_options));
-        CHECK(offsetof(wz_dissect_live_options, limits) == 8, "limits offset");
-        CHECK(offsetof(wz_dissect_live_options, serial_link_type_count) == 12,
-              "serial_link_type_count offset");
-        CHECK(offsetof(wz_dissect_live_options, serial_link_types) == 16,
+        CHECK(sizeof(wz_dissect_live_options) == 80,
+              "the options are %zu bytes, expected 80",
+              sizeof(wz_dissect_live_options));
+        CHECK(offsetof(wz_dissect_live_options, struct_size) == 0,
+              "struct_size offset");
+        CHECK(offsetof(wz_dissect_live_options, serial_link_types) == 8,
               "serial_link_types offset");
+        CHECK(offsetof(wz_dissect_live_options, serial_link_type_count) == 16,
+              "serial_link_type_count offset");
         CHECK(offsetof(wz_dissect_live_options, frames_per_flow) == 24,
               "frames_per_flow offset");
         CHECK(offsetof(wz_dissect_live_options, frames_total) == 32,
               "frames_total offset");
         CHECK(offsetof(wz_dissect_live_options, stream_bytes_per_direction) == 40,
               "stream_bytes_per_direction offset");
-        CHECK(offsetof(wz_dissect_live_options, reassembly_window_ms) == 48,
-              "reassembly_window_ms offset");
+        CHECK(offsetof(wz_dissect_live_options, stream_bytes_total) == 48,
+              "stream_bytes_total offset");
         CHECK(offsetof(wz_dissect_live_options, chain_bytes) == 56,
               "chain_bytes offset");
-        CHECK(offsetof(wz_dissect_live_options, stream_bytes_total) == 64,
-              "stream_bytes_total offset");
-        CHECK(sizeof(wz_dissect_live_options) == 72,
-              "the options are %zu bytes, expected 72",
-              sizeof(wz_dissect_live_options));
+        CHECK(offsetof(wz_dissect_live_options, reassembly_window_ms) == 64,
+              "reassembly_window_ms offset");
+        CHECK(offsetof(wz_dissect_live_options, limits) == 72, "limits offset");
+        CHECK(offsetof(wz_dissect_live_options, reserved) == 73,
+              "reserved offset");
     }
 
-    rc = wz_dissect_live_open_with(NULL, &h);
+    rc = wz_dissect_live_open(NULL, &h);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null options rc=%d", rc);
 
     memset(&o, 0, sizeof o);
-    rc = wz_dissect_live_open_with(&o, &h);
+    rc = wz_dissect_live_open(&o, &h);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "a size of zero rc=%d", rc);
 
-    o.size = sizeof o;
+    o.struct_size = sizeof o - 1;
+    rc = wz_dissect_live_open(&o, &h);
+    CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "a size below the struct's rc=%d", rc);
+
+    o.struct_size = sizeof o;
+    o.reserved[6] = 1;
+    rc = wz_dissect_live_open(&o, &h);
+    CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "a reserved byte set rc=%d", rc);
+    o.reserved[6] = 0;
+
     o.limits = WZ_DISSECT_LIMITS_NONE;
     o.serial_link_type_count = 1;
-    rc = wz_dissect_live_open_with(&o, &h);
+    rc = wz_dissect_live_open(&o, &h);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "a count with no list rc=%d", rc);
 
     o.serial_link_types = serial;
-    rc = wz_dissect_live_open_with(&o, &h);
+    rc = wz_dissect_live_open(&o, &h);
     CHECK(rc == WZ_DISSECT_OK && h != NULL, "open_with rc=%d", rc);
     rc = wz_dissect_live_push(h, 147, 1000000u, not_a_frame, sizeof not_a_frame);
     CHECK(rc == WZ_DISSECT_OK, "declared push rc=%d", rc);
@@ -1276,13 +1313,13 @@ static int check_open_with_door(void) {
     wz_dissect_live_close(h);
     h = NULL;
 
-    /* (ABI 62) The byte ceiling is the caller's, and the document that names
+    /* The byte ceiling is the caller's, and the document that names
      * the ceilings echoes it. */
     memset(&o, 0, sizeof o);
-    o.size = sizeof o;
+    o.struct_size = sizeof o;
     o.limits = WZ_DISSECT_LIMITS_LIVE_TAP;
     o.stream_bytes_per_direction = 3;
-    rc = wz_dissect_live_open_with(&o, &h);
+    rc = wz_dissect_live_open(&o, &h);
     CHECK(rc == WZ_DISSECT_OK && h != NULL, "byte ceiling open rc=%d", rc);
     rc = wz_dissect_live_retention(h, &doc);
     CHECK(rc == WZ_DISSECT_OK && doc != NULL, "byte ceiling retention rc=%d", rc);
@@ -1293,7 +1330,7 @@ static int check_open_with_door(void) {
     wz_dissect_live_close(h);
     h = NULL;
 
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK && h != NULL, "undeclared open rc=%d", rc);
     rc = wz_dissect_live_push(h, 147, 1000000u, not_a_frame, sizeof not_a_frame);
     CHECK(rc == WZ_DISSECT_OK, "undeclared push rc=%d", rc);
@@ -1306,7 +1343,7 @@ static int check_open_with_door(void) {
     return 0;
 }
 
-/* (ABI 63) -- ONE CAPTURE AS TWO CONTAINERS, driven from C: a handle that
+/* ONE CAPTURE AS TWO CONTAINERS, driven from C: a handle that
  * read the first goes on into the second, numbers its packets on from the
  * first's, hands out the messages of both, and is lent no container after it
  * moved. */
@@ -1325,7 +1362,7 @@ static int check_follow_next_door(void) {
     size_t n = 0;
     int rc;
 
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK && h != NULL, "follow_next open rc=%d", rc);
     rc = wz_dissect_live_follow_next(h, second, second_len, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null first_packet rc=%d", rc);
@@ -1348,10 +1385,10 @@ static int check_follow_next_door(void) {
           (unsigned long long)oldest, (unsigned long long)current);
     wz_dissect_live_close(h);
 
-    /* (ABI 66) -- the same capture lent as two containers: the handle goes on
+    /* The same capture lent as two containers: the handle goes on
      * reading the first for the datagrams it keeps there. */
     h = NULL;
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK && h != NULL, "lent open rc=%d", rc);
     rc = wz_dissect_live_follow_lent(h, first, first_len);
     CHECK(rc == WZ_DISSECT_OK, "first lent container rc=%d", rc);
@@ -1368,7 +1405,7 @@ static int check_follow_next_door(void) {
     rc = wz_dissect_live_oldest_container(h, NULL, &current);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null oldest rc=%d", rc);
 
-    /* (ABI 68) -- the tool deleted the first container: the handle lets go of
+    /* The tool deleted the first container: the handle lets go of
      * its three keep-alives and reads only the second. */
     {
         uint64_t released = 99;
@@ -1425,7 +1462,7 @@ static int check_message_bytes_door(void) {
     size_t needed = 999;
     int rc;
 
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK, "bytes live_open rc=%d", rc);
 
     /* 1 -- A STREAM MESSAGE. Its anchor is a byte offset into a stream this
@@ -1492,7 +1529,7 @@ static int check_message_bytes_door(void) {
      * failure this rules out is the one that costs data rather than time: a
      * lookup that fell through to some list of THIS handle would hand back
      * another message's bytes with no error anywhere. */
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &other);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &other);
     CHECK(rc == WZ_DISSECT_OK, "second live_open rc=%d", rc);
     needed = 999;
     rc = wz_dissect_live_message_bytes(other, &stream_rec, buf, sizeof buf, &needed);
@@ -1512,7 +1549,7 @@ static int check_message_bytes_door(void) {
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG,
           "a null buffer with a non-zero cap is a caller bug, rc=%d", rc);
 
-    /* (ABI 19) -- THE JOINED-BUFFER DOOR, on the refusals a C caller
+    /* THE JOINED-BUFFER DOOR, on the refusals a C caller
      * branches on. A KeepAlive completed no fragment chain, so it has no joined
      * buffer: refused PER RECORD, with nothing to size for. The positive arm --
      * a completing Fragment answering the record that was split -- is driven in
@@ -1543,7 +1580,7 @@ static int check_message_bytes_door(void) {
      * it is the slice the field walker itself was handed, which is what makes a
      * message-relative span out of the `fields` document index it directly. */
     h = NULL;
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK, "batch live_open rc=%d", rc);
     frame_len = tcp_batch_frame(frame, 2000);
     rc = wz_dissect_live_push(h, 1, 3000000u, frame, frame_len);
@@ -1680,7 +1717,7 @@ static int check_replay_door(void) {
 
     /* The same three frames, at the same instants, through the door that was
      * already there. */
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &live);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &live);
     CHECK(rc == WZ_DISSECT_OK, "control live_open rc=%d", rc);
     for (i = 0; i < 3; i++) {
         rc = wz_dissect_live_push(live, 1 /* ETHERNET */,
@@ -1801,7 +1838,7 @@ static int check_follow_door(void) {
 
     /* What the whole container yields in ONE call, which every split must
      * reproduce. */
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK, "follow live_open rc=%d", rc);
     rc = wz_dissect_live_follow(h, file, file_len);
     CHECK(rc == WZ_DISSECT_OK, "one-shot follow rc=%d", rc);
@@ -1817,7 +1854,7 @@ static int check_follow_door(void) {
     for (cut = 0; cut <= file_len; cut++) {
         size_t total = 0;
         h = NULL;
-        rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+        rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
         CHECK(rc == WZ_DISSECT_OK, "live_open at cut %zu rc=%d", cut, rc);
 
         /* EVERY prefix is legal, whatever it ends in. A door that refused one
@@ -1825,7 +1862,7 @@ static int check_follow_door(void) {
          * which is pcap format knowledge outside this library again. */
         rc = wz_dissect_live_follow(h, file, cut);
         CHECK(rc == WZ_DISSECT_OK, "follow of a %zu-byte prefix rc=%d", cut, rc);
-        /* (ABI 39) -- and the figure that tells a cut from a boundary: what was
+        /* And the figure that tells a cut from a boundary: what was
          * read never exceeds what was handed over, falls short of the whole
          * container for every prefix of it, and equals it for the whole one. */
         read = 999;
@@ -1889,7 +1926,7 @@ static int check_follow_door(void) {
      * is a different one, and reporting it as a parse failure would send a
      * consumer to inspect bytes that are correct. */
     h = NULL;
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK, "shrink live_open rc=%d", rc);
     rc = wz_dissect_live_follow(h, file, file_len);
     CHECK(rc == WZ_DISSECT_OK, "shrink setup follow rc=%d", rc);
@@ -1904,11 +1941,11 @@ static int check_follow_door(void) {
     rc = wz_dissect_live_follow(NULL, file, file_len);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle follow rc=%d", rc);
     h = NULL;
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK, "null-arg live_open rc=%d", rc);
     rc = wz_dissect_live_follow(h, NULL, 0);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null bytes follow rc=%d", rc);
-    /* (ABI 39) -- the figure's own nulls, and 0 for a handle that has read
+    /* The figure's own nulls, and 0 for a handle that has read
      * nothing, which is not an error. */
     read = 999;
     rc = wz_dissect_live_followed(h, &read);
@@ -1918,7 +1955,7 @@ static int check_follow_door(void) {
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle followed rc=%d", rc);
     rc = wz_dissect_live_followed(h, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out followed rc=%d", rc);
-    /* (ABI 40) -- the selector memories: nulls refused, `*out` untouched on a
+    /* The selector memories: nulls refused, `*out` untouched on a
      * refusal, the count held to 1..=64 and the number in effect written. */
     {
         size_t in_effect = 999;
@@ -1937,56 +1974,70 @@ static int check_follow_door(void) {
         CHECK(rc == WZ_DISSECT_OK && in_effect == 64,
               "1000 selector memories rc=%d in effect %zu", rc, in_effect);
     }
-    /* (ABI 42) -- the progress hook: a null handle is refused, and a null callback
+    /* The progress hook: a null handle is refused, and a null callback
      * clears the hook and is accepted. */
     rc = wz_dissect_live_set_progress(NULL, NULL, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle set_progress rc=%d", rc);
     rc = wz_dissect_live_set_progress(h, NULL, NULL);
     CHECK(rc == WZ_DISSECT_OK, "clearing the progress hook rc=%d", rc);
     CHECK(WZ_DISSECT_ERR_CANCELLED == -11, "the cancelled code moved");
-    /* (ABI 41) -- the windowed since door refuses what the door it widens refuses,
-     * and hands back no string on a refusal. */
+    /* The since door hands back no string on a refusal. */
     {
         char *doc = NULL;
-        rc = wz_dissect_live_fields_since_window(NULL, NULL, 0, "", 0, 3, &doc);
+        rc = wz_dissect_live_fields_since(NULL, NULL, 0, "", 0, 3, &doc);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
-              "null handle fields_since_window rc=%d", rc);
-        rc = wz_dissect_live_fields_since_window(h, NULL, 0, NULL, 0, 3, &doc);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
-              "null declarations fields_since_window rc=%d", rc);
-        rc = wz_dissect_live_fields_since_window(h, NULL, 0, "", 0, 3, NULL);
+              "null handle fields_since rc=%d", rc);
+        rc = wz_dissect_live_fields_since(h, NULL, 0, NULL, 0, 3, &doc);
+        CHECK(rc == WZ_DISSECT_OK && doc != NULL,
+              "null declarations declare nothing: fields_since rc=%d", rc);
+        wz_dissect_string_free(doc);
+        doc = NULL;
+        rc = wz_dissect_live_fields_since(h, NULL, 0, "", 0, 3, NULL);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG,
-              "null out fields_since_window rc=%d", rc);
+              "null out fields_since rc=%d", rc);
     }
-    /* (ABI 53) -- the values door: each pointer refused when null, a path list
+    /* The values door: each pointer refused when null, a path list
      * that names nothing and a selector that does not parse refused by their own
      * codes, and a good call answers the document with its revision. */
     {
         char *doc = NULL;
-        rc = wz_dissect_live_field_values_since(NULL, "", "", "1", 0, &doc);
+        rc = wz_dissect_live_field_values_since(NULL, "", "", path_one, 1, 0,
+                                                0, 0, &doc);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
               "null handle field_values_since rc=%d", rc);
-        rc = wz_dissect_live_field_values_since(h, NULL, "", "1", 0, &doc);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
+        rc = wz_dissect_live_field_values_since(h, NULL, "", path_one, 1, 0, 0,
+                                                0, &doc);
+        CHECK(rc == WZ_DISSECT_OK && doc != NULL,
               "null declarations field_values_since rc=%d", rc);
-        rc = wz_dissect_live_field_values_since(h, "", NULL, "1", 0, &doc);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
+        wz_dissect_string_free(doc);
+        doc = NULL;
+        rc = wz_dissect_live_field_values_since(h, "", NULL, path_one, 1, 0, 0,
+                                                0, &doc);
+        CHECK(rc == WZ_DISSECT_OK && doc != NULL,
               "null selector field_values_since rc=%d", rc);
-        rc = wz_dissect_live_field_values_since(h, "", "", NULL, 0, &doc);
+        wz_dissect_string_free(doc);
+        doc = NULL;
+        rc = wz_dissect_live_field_values_since(h, "", "", NULL, 0, 0, 0, 0,
+                                                &doc);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
-              "null paths field_values_since rc=%d", rc);
-        rc = wz_dissect_live_field_values_since(h, "", "", "1", 0, NULL);
+              "no question field_values_since rc=%d", rc);
+        rc = wz_dissect_live_field_values_since(h, "", "", path_one, 1, 0, 0,
+                                                0, NULL);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out field_values_since rc=%d", rc);
-        rc = wz_dissect_live_field_values_since(h, "", "", "", 0, &doc);
+        rc = wz_dissect_live_field_values_since(h, "", "", path_empty, 1, 0, 0,
+                                                0, &doc);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
-              "empty path list field_values_since rc=%d", rc);
-        rc = wz_dissect_live_field_values_since(h, "", "key ==", "1", 0, &doc);
+              "a path of no letters field_values_since rc=%d", rc);
+        rc = wz_dissect_live_field_values_since(h, "", "key ==", path_one, 1,
+                                                0, 0, 0, &doc);
         CHECK(rc == WZ_DISSECT_ERR_SELECTOR && doc == NULL,
               "bad selector field_values_since rc=%d", rc);
-        rc = wz_dissect_live_field_values_since(h, "demo/**=nosuch", "", "1", 0, &doc);
+        rc = wz_dissect_live_field_values_since(h, "demo/**=nosuch", "",
+                                                path_one, 1, 0, 0, 0, &doc);
         CHECK(rc == WZ_DISSECT_ERR_DECLARATION && doc == NULL,
               "bad declarations field_values_since rc=%d", rc);
-        rc = wz_dissect_live_field_values_since(h, "demo/**=protobuf", "", "1", 0, &doc);
+        rc = wz_dissect_live_field_values_since(h, "demo/**=protobuf", "",
+                                                path_one, 1, 0, 0, 0, &doc);
         CHECK(rc == WZ_DISSECT_OK && doc != NULL, "field_values_since rc=%d", rc);
         CHECK(strncmp(doc,
                       "{\"document\":{\"name\":\"field_values\",\"revision\":10},",
@@ -1996,37 +2047,7 @@ static int check_follow_door(void) {
         wz_dissect_string_free(doc);
         doc = NULL;
 
-        /* (ABI 59) -- the windowed values door refuses what the door it widens
-         * refuses, with no string, and a window of 0 is that door's document. */
-        rc = wz_dissect_live_field_values_since_window(NULL, "", "", "1", 0, 3, &doc);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
-              "null handle field_values_since_window rc=%d", rc);
-        rc = wz_dissect_live_field_values_since_window(h, "", "", NULL, 0, 3, &doc);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
-              "null paths field_values_since_window rc=%d", rc);
-        rc = wz_dissect_live_field_values_since_window(h, "", "", "1", 0, 3, NULL);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG,
-              "null out field_values_since_window rc=%d", rc);
-        rc = wz_dissect_live_field_values_since_window(h, "", "key ==", "1", 0, 3, &doc);
-        CHECK(rc == WZ_DISSECT_ERR_SELECTOR && doc == NULL,
-              "bad selector field_values_since_window rc=%d", rc);
-        rc = wz_dissect_live_field_values_since_window(h, "demo/**=nosuch", "", "1", 0, 3,
-                                                       &doc);
-        CHECK(rc == WZ_DISSECT_ERR_DECLARATION && doc == NULL,
-              "bad declarations field_values_since_window rc=%d", rc);
-        rc = wz_dissect_live_field_values_since_window(h, "demo/**=protobuf", "", "1", 0,
-                                                       0, &doc);
-        CHECK(rc == WZ_DISSECT_OK && doc != NULL,
-              "field_values_since_window rc=%d", rc);
-        CHECK(strncmp(doc,
-                      "{\"document\":{\"name\":\"field_values\",\"revision\":10},",
-                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":10},")) ==
-                  0,
-              "the windowed door writes the same document: %s", doc);
-        wz_dissect_string_free(doc);
-        doc = NULL;
-
-        /* (ABI 74) -- the values asked for by questions that name their keys:
+        /* Questions that name their keys:
          * the struct at the offsets the library reads it by, a question without
          * a path and a key expression that is none refused, a question without
          * a key taken, and the document at its revision. */
@@ -2041,27 +2062,23 @@ static int check_follow_door(void) {
                   "value_question path offset");
             CHECK(offsetof(wz_dissect_value_question, keyexpr) == sizeof(void *),
                   "value_question keyexpr offset");
-            rc = wz_dissect_live_field_values_asked(NULL, "", "", ask, 2, 16, 0, 3, &doc);
-            CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
-                  "null handle field_values_asked rc=%d", rc);
-            rc = wz_dissect_live_field_values_asked(h, "", "", NULL, 0, 16, 0, 3, &doc);
-            CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
-                  "no question field_values_asked rc=%d", rc);
-            rc = wz_dissect_live_field_values_asked(h, "", "", no_path, 1, 16, 0, 3, &doc);
+            rc = wz_dissect_live_field_values_since(h, "", "", no_path, 1, 16,
+                                                    0, 3, &doc);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
                   "a question without a path rc=%d", rc);
-            rc = wz_dissect_live_field_values_asked(h, "", "", bad_key, 1, 16, 0, 3, &doc);
+            rc = wz_dissect_live_field_values_since(h, "", "", bad_key, 1, 16,
+                                                    0, 3, &doc);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
                   "a question whose key is none rc=%d", rc);
-            rc = wz_dissect_live_field_values_asked(h, "demo/**=protobuf", "", ask, 2, 16,
-                                                    0, 3, &doc);
+            rc = wz_dissect_live_field_values_since(h, "demo/**=protobuf", "",
+                                                    ask, 2, 16, 0, 3, &doc);
             CHECK(rc == WZ_DISSECT_OK && doc != NULL &&
                       strstr(doc, "\"name\":\"field_values\",\"revision\":10}") != NULL,
-                  "field_values_asked rc=%d", rc);
+                  "a limit and a window rc=%d", rc);
             wz_dissect_string_free(doc);
         }
     }
-    /* (ABI 55) -- the row-facts door: each pointer refused when null, a refused
+    /* The row-facts door: each pointer refused when null, a refused
      * declaration text leaves `needed` at 0, a short buffer is written nothing
      * and the handle keeps the document for the take, and the bytes are a CBOR
      * map that names the document. */
@@ -2069,23 +2086,27 @@ static int check_follow_door(void) {
         unsigned char small[4] = {0xEE, 0xEE, 0xEE, 0xEE};
         unsigned char big[4096];
         size_t needed = 999;
-        rc = wz_dissect_live_row_facts_since(NULL, NULL, 0, "", 0, 0, NULL, 0, &needed);
+        rc = wz_dissect_live_row_facts_since(NULL, NULL, 0, "", 0, 0, 0, 0,
+                                             NULL, 0, &needed);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle row_facts_since rc=%d", rc);
-        rc = wz_dissect_live_row_facts_since(h, NULL, 0, NULL, 0, 0, NULL, 0, &needed);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null declarations row_facts_since rc=%d",
-              rc);
-        rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0, NULL, 0, NULL);
+        rc = wz_dissect_live_row_facts_since(h, NULL, 0, NULL, 0, 0, 0, 0,
+                                             NULL, 0, &needed);
+        CHECK(rc == WZ_DISSECT_OK && needed > 0,
+              "null declarations row_facts_since rc=%d", rc);
+        rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0, 0, 0, NULL,
+                                             0, NULL);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null needed row_facts_since rc=%d", rc);
-        rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0, NULL, 3, &needed);
+        rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0, 0, 0, NULL,
+                                             3, &needed);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out with a cap row_facts_since rc=%d",
               rc);
         needed = 999;
-        rc = wz_dissect_live_row_facts_since(h, NULL, 0, "demo/**=nosuch", 0, 0, NULL, 0,
-                                             &needed);
+        rc = wz_dissect_live_row_facts_since(h, NULL, 0, "demo/**=nosuch", 0,
+                                             0, 0, 0, NULL, 0, &needed);
         CHECK(rc == WZ_DISSECT_ERR_DECLARATION && needed == 0,
               "bad declarations row_facts_since rc=%d needed=%zu", rc, needed);
-        rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0, small, sizeof small,
-                                             &needed);
+        rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0, 0, 0, small,
+                                             sizeof small, &needed);
         CHECK(rc == WZ_DISSECT_OK && needed > sizeof small && needed <= sizeof big,
               "row_facts_since rc=%d needed=%zu", rc, needed);
         CHECK(small[0] == 0xEE, "a short buffer was written");
@@ -2118,7 +2139,8 @@ static int check_follow_door(void) {
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null needed take rc=%d", rc);
         }
         /* A buffer that holds it: written at once, and nothing left to take. */
-        rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0, big, sizeof big, &needed);
+        rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0, 0, 0, big,
+                                             sizeof big, &needed);
         CHECK(rc == WZ_DISSECT_OK && needed > 0 && (big[0] >> 5) == 5,
               "row_facts_since into a big buffer rc=%d needed=%zu", rc, needed);
         {
@@ -2126,63 +2148,47 @@ static int check_follow_door(void) {
             rc = wz_dissect_live_row_facts_take(h, NULL, 0, &held);
             CHECK(rc == WZ_DISSECT_OK && held == 0, "nothing kept rc=%d held=%zu", rc, held);
         }
-        /* (ABI 69) -- the flagged door: with no flag it is the door above, byte
-         * for byte; a bit this build does not know is refused with `needed`
-         * 0; the flag that leaves out the heads a consumer holds is known. */
+        /* The flags: a bit this build does not know is refused with `needed` 0,
+         * and the flag that leaves out the heads a consumer holds is known. */
         {
             static unsigned char flagged[4096];
             size_t flagged_needed = 999;
-            rc = wz_dissect_live_row_facts_since_flagged(h, NULL, 0, "", 0, 0, 0, flagged,
-                                                         sizeof flagged, &flagged_needed);
-            CHECK(rc == WZ_DISSECT_OK && flagged_needed == needed &&
-                      memcmp(flagged, big, needed) == 0,
-                  "row_facts_since_flagged with no flag rc=%d needed=%zu, %zu before", rc,
-                  flagged_needed, needed);
-            flagged_needed = 999;
-            rc = wz_dissect_live_row_facts_since_flagged(h, NULL, 0, "", 0, 0, 0x80000000u,
-                                                         flagged, sizeof flagged,
-                                                         &flagged_needed);
+            rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0,
+                                                 0x80000000u, 0, flagged,
+                                                 sizeof flagged,
+                                                 &flagged_needed);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && flagged_needed == 0,
                   "an unknown flag rc=%d needed=%zu", rc, flagged_needed);
-            rc = wz_dissect_live_row_facts_since_flagged(
-                h, NULL, 0, "", 0, 0, WZ_DISSECT_ROW_FACTS_CHANGED_HEADS, flagged,
-                sizeof flagged, &flagged_needed);
+            rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0,
+                                                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+                                                 0, flagged, sizeof flagged,
+                                                 &flagged_needed);
             CHECK(rc == WZ_DISSECT_OK && flagged_needed > 0 && (flagged[0] >> 5) == 5,
-                  "row_facts_since_flagged with the flag rc=%d needed=%zu", rc,
+                  "row_facts_since with the flag rc=%d needed=%zu", rc,
                   flagged_needed);
-            rc = wz_dissect_live_row_facts_since_flagged(NULL, NULL, 0, "", 0, 0, 0, NULL, 0,
-                                                         &flagged_needed);
-            CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle flagged rc=%d", rc);
-            /* (ABI 74) -- the limited door: with no limit it is the flagged
-             * door, byte for byte, and it refuses what that door refuses. */
-            rc = wz_dissect_live_row_facts_since_flagged(h, NULL, 0, "", 0, 0, 0, big,
-                                                         sizeof big, &needed);
-            CHECK(rc == WZ_DISSECT_OK, "row_facts_since_flagged again rc=%d", rc);
-            rc = wz_dissect_live_row_facts_limited(h, NULL, 0, "", 0, 0, 0, 0, flagged,
-                                                   sizeof flagged, &flagged_needed);
-            CHECK(rc == WZ_DISSECT_OK && flagged_needed == needed &&
-                      memcmp(flagged, big, needed) == 0,
-                  "row_facts_limited with no limit rc=%d needed=%zu, %zu before", rc,
-                  flagged_needed, needed);
-            rc = wz_dissect_live_row_facts_limited(h, NULL, 0, "", 0, 0, 0x80000000u, 16,
-                                                   flagged, sizeof flagged, &flagged_needed);
+            /* A limit on each value. */
+            rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0,
+                                                 0x80000000u, 16, flagged,
+                                                 sizeof flagged,
+                                                 &flagged_needed);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && flagged_needed == 0,
                   "an unknown flag under a limit rc=%d needed=%zu", rc, flagged_needed);
-            rc = wz_dissect_live_row_facts_limited(h, NULL, 0, "", 0, 0, 0, 16, flagged,
-                                                   sizeof flagged, &flagged_needed);
+            rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0, 0, 16,
+                                                 flagged, sizeof flagged,
+                                                 &flagged_needed);
             CHECK(rc == WZ_DISSECT_OK && flagged_needed > 0 && (flagged[0] >> 5) == 5,
-                  "row_facts_limited rc=%d needed=%zu", rc, flagged_needed);
-            /* (ABI 70) Numbered keys: the document named in text, whose last
+                  "row_facts_since under a limit rc=%d needed=%zu", rc, flagged_needed);
+            /* Numbered keys: the document named in text, whose last
              * member is the key table, at the revision of the text-key document
              * in `big`, as the header promises. The revision is this consumer's
              * own literal, as the documents' further down are: 47, where a
              * key let go of for a ceiling was told from one never declared. */
-            rc = wz_dissect_live_row_facts_since_flagged(
-                h, NULL, 0, "", 0, 0,
-                WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
-                flagged, sizeof flagged, &flagged_needed);
+            rc = wz_dissect_live_row_facts_since(h, NULL, 0, "", 0, 0,
+                                                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
+                                                 0, flagged, sizeof flagged,
+                                                 &flagged_needed);
             CHECK(rc == WZ_DISSECT_OK && flagged_needed > 0 && (flagged[0] >> 5) == 5,
-                  "row_facts_since_flagged with numbered keys rc=%d needed=%zu", rc,
+                  "row_facts_since with numbered keys rc=%d needed=%zu", rc,
                   flagged_needed);
             {
                 static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i', 's',
@@ -2218,7 +2224,7 @@ static int check_follow_door(void) {
     return 0;
 }
 
-/* (ABI 25) -- THE LAYOUT OF wz_dissect_proto_file, and it runs FIRST in main,
+/* THE LAYOUT OF wz_dissect_proto_file, and it runs FIRST in main,
  * before any call that hands the library one. The struct is raw memory a
  * consumer fills by offset: a field moved in the header would not fail to
  * compile, it would make the library read a length as a pointer. Checked ahead
@@ -2241,7 +2247,7 @@ static int check_proto_file_layout(void) {
     return 0;
 }
 
-/* (ABI 25) -- THE .proto DOOR, driven from C the way a consumer with an "add
+/* THE .proto DOOR, driven from C the way a consumer with an "add
  * from file" will: the files are bytes it already read, the schema reaches the
  * existing declaration doors unchanged, and a refusal is a verdict with a
  * place in a file. The Rust side owns the language (what is read, what is
@@ -2273,13 +2279,12 @@ static int check_proto_door(void) {
     files[1].text = (const unsigned char *)stamp_text;
     files[1].text_len = sizeof stamp_text - 1;
 
-    rc = wz_dissect_declarations_from_proto("demo/temp", "m.Root", files, 2, 0,
-                                            &doc);
+    rc = from_proto_one("demo/temp", "m.Root", files, 2, 0, &doc);
     CHECK(rc == WZ_DISSECT_OK, "from_proto rc=%d", rc);
     CHECK(doc != NULL, "OK came back with no string");
     CHECK(strstr(doc, "\"ok\":true") != NULL, "a valid schema was refused: %s",
           doc);
-    /* Document revision 2: the text opens with one line per schema file the
+    /* The text opens with one line per schema file the
      * root file reaches, in the order they were handed over, and the rule
      * names the root message, so the payload is read by its types. */
     CHECK(strstr(doc, "\"declarations\":\"#@m/root.proto=\\\"") != NULL,
@@ -2314,8 +2319,7 @@ static int check_proto_door(void) {
 
     /* An import the list does not hold is a verdict naming the import. */
     doc = NULL;
-    rc = wz_dissect_declarations_from_proto("demo/temp", "m.Root", files, 1, 0,
-                                            &doc);
+    rc = from_proto_one("demo/temp", "m.Root", files, 1, 0, &doc);
     CHECK(rc == WZ_DISSECT_OK, "refused schema rc=%d", rc);
     CHECK(strstr(doc, "\"ok\":false") != NULL &&
               strstr(doc, "\"file\":\"m/root.proto\",\"line\":3,\"column\":1") !=
@@ -2334,7 +2338,7 @@ static int check_proto_door(void) {
         loop.text = (const unsigned char *)loop_text;
         loop.text_len = sizeof loop_text - 1;
         doc = NULL;
-        rc = wz_dissect_declarations_from_proto("k", "Node", &loop, 1, 0, &doc);
+        rc = from_proto_one("k", "Node", &loop, 1, 0, &doc);
         CHECK(rc == WZ_DISSECT_OK, "recursive schema rc=%d", rc);
         CHECK(strstr(doc, "contains itself") != NULL &&
                   strstr(doc, "Node -> Node") != NULL,
@@ -2342,7 +2346,7 @@ static int check_proto_door(void) {
         wz_dissect_string_free(doc);
     }
 
-    /* (ABI 73) -- TWO KEYS OF ONE SCHEMA, AND ONE NO MESSAGE IS NAMED FOR: the
+    /* TWO KEYS OF ONE SCHEMA, AND ONE NO MESSAGE IS NAMED FOR: the
      * files once, then each pair's lines, and the third pair a row. */
     {
         static const wz_dissect_proto_binding pairs[3] = {
@@ -2351,8 +2355,8 @@ static int check_proto_door(void) {
             {"demo/none", "m.None"},
         };
         doc = NULL;
-        rc = wz_dissect_declarations_from_proto_many(pairs, 3, files, 2, 0, &doc);
-        CHECK(rc == WZ_DISSECT_OK && doc != NULL, "from_proto_many rc=%d", rc);
+        rc = wz_dissect_declarations_from_proto(pairs, 3, files, 2, 0, &doc);
+        CHECK(rc == WZ_DISSECT_OK && doc != NULL, "two keys and a refused one rc=%d", rc);
         CHECK(strstr(doc, "\"ok\":true,\"declarations\":\"#@m/root.proto=") != NULL,
               "the files open the text: %s", doc);
         CHECK(strstr(doc, "demo/temp:3.2=value\\n"
@@ -2365,7 +2369,7 @@ static int check_proto_door(void) {
         wz_dissect_string_free(doc);
 
         doc = NULL;
-        rc = wz_dissect_declarations_from_proto_many(NULL, 0, files, 2, 0, &doc);
+        rc = wz_dissect_declarations_from_proto(NULL, 0, files, 2, 0, &doc);
         CHECK(rc == WZ_DISSECT_OK && doc != NULL &&
                   strstr(doc, "\"declarations\":\"\",\"installed\":0,"
                               "\"refused\":[]}") != NULL,
@@ -2373,26 +2377,26 @@ static int check_proto_door(void) {
         wz_dissect_string_free(doc);
 
         doc = NULL;
-        rc = wz_dissect_declarations_from_proto_many(NULL, 3, files, 2, 0, &doc);
+        rc = wz_dissect_declarations_from_proto(NULL, 3, files, 2, 0, &doc);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
               "a null list with a count rc=%d", rc);
     }
 
     /* Caller bugs are the argument error, with no string handed back. */
     doc = NULL;
-    rc = wz_dissect_declarations_from_proto("k", "m.Root", files, 2, 2, &doc);
+    rc = from_proto_one("k", "m.Root", files, 2, 2, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "a root file outside the list rc=%d", rc);
-    rc = wz_dissect_declarations_from_proto("k", "m.Root", NULL, 2, 0, &doc);
+    rc = from_proto_one("k", "m.Root", NULL, 2, 0, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "a null file list rc=%d", rc);
-    rc = wz_dissect_declarations_from_proto("k", "m.Root", files, 0, 0, &doc);
+    rc = from_proto_one("k", "m.Root", files, 0, 0, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "an empty file list rc=%d", rc);
     return 0;
 }
 
-/* (ABI 54) -- A NODE'S LIFECYCLE ANSWER, read the way an observer that holds a
+/* A NODE'S LIFECYCLE ANSWER, read the way an observer that holds a
  * node's control pipe reads the line it answered with: the struct's layout as
  * the header spells it, a refusal's sentence and a status's members, a whoami
  * zid, an error word, the node's members in another order, and the argument
@@ -2469,7 +2473,7 @@ static int check_lifecycle_door(void) {
     return 0;
 }
 
-/* (ABI 34) -- THE THREE DOORS OF A WRITE, driven from C the way a consumer that
+/* THE THREE DOORS OF A WRITE, driven from C the way a consumer that
  * builds a value and checks a key before sending it will: two key expressions
  * related, the declaration rule that covers a key, and a root message described
  * field by field. The Rust side owns the engines and the reader; this owns that
@@ -2625,7 +2629,7 @@ static int check_relate_match_describe_doors(void) {
     return 0;
 }
 
-/* (ABI 29) -- THE VALUE DOOR, driven from C the way a consumer that lets a
+/* THE VALUE DOOR, driven from C the way a consumer that lets a
  * person fill in a message will: the schema is the file list the declaration
  * door takes, the values are the JSON text the person's form produced, the
  * bytes come back as hex in a document, and a refusal is a verdict with a place
@@ -2726,7 +2730,7 @@ static int check_proto_encode_door(void) {
     return 0;
 }
 
-/* (ABI 75) -- THE SAME MESSAGE IN STEPS, driven from C the way a consumer that
+/* THE SAME MESSAGE IN STEPS, driven from C the way a consumer that
  * sends a large field will: one schema handle, a plan around a buffer it lends,
  * and the bytes in a buffer of its own. */
 static int check_proto_plan_doors(void) {
@@ -2783,7 +2787,7 @@ static int check_proto_plan_doors(void) {
     return 0;
 }
 
-/* (ABI 26) -- THE PROTECTED-FRAME DOORS, driven from C the way a consumer that
+/* THE PROTECTED-FRAME DOORS, driven from C the way a consumer that
  * both produces and analyses such frames will: the profile is text it holds,
  * the frame crosses as bytes, and a refusal is a verdict with a place in a
  * text. The Rust side owns the arithmetic (the CRC, the order it is fed, the
@@ -2866,7 +2870,7 @@ static int check_e2e_doors(void) {
     wz_dissect_string_free(doc);
 
     doc = NULL;
-    rc = wz_dissect_e2e_open(e2e_profile, frame, frame_len, &doc);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, NULL, frame, frame_len, &doc);
     CHECK(rc == WZ_DISSECT_OK, "e2e_open rc=%d", rc);
     CHECK(strstr(doc, "\"crc_ok\":true") != NULL, "the frame must verify: %s",
           doc);
@@ -2878,22 +2882,22 @@ static int check_e2e_doors(void) {
     /* One flipped bit in the body is a CRC failure and not a length one. */
     frame[frame_len - 1] ^= 0x01;
     doc = NULL;
-    rc = wz_dissect_e2e_open(e2e_profile, frame, frame_len, &doc);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, NULL, frame, frame_len, &doc);
     CHECK(rc == WZ_DISSECT_OK, "damaged frame rc=%d", rc);
     CHECK(strstr(doc, "\"crc_ok\":false") != NULL &&
               strstr(doc, "\"length_matches_frame\":true") != NULL,
           "damage must be a CRC fact only: %s", doc);
     wz_dissect_string_free(doc);
 
-    /* (ABI 37) -- the header compared with the values a caller expects. The
+    /* The header compared with the values a caller expects. The
      * frame above carries ident hi=1, lo=2 (the header is intact, the damage is
      * in the body), so an expectation of the right part is ok and one of the
      * wrong value is a DIFFERENCE, not a refusal: the call still answers OK and
      * the document is the open document with `expectation` last. */
     doc = NULL;
-    rc = wz_dissect_e2e_open_expecting(e2e_profile, "{\"ident\":{\"lo\":2}}",
-                                       frame, frame_len, &doc);
-    CHECK(rc == WZ_DISSECT_OK, "e2e_open_expecting rc=%d", rc);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, "{\"ident\":{\"lo\":2}}",
+                             frame, frame_len, &doc);
+    CHECK(rc == WZ_DISSECT_OK, "e2e_open with an expectation rc=%d", rc);
     CHECK(doc != NULL, "OK came back with no string");
     CHECK(strstr(doc, "\"revision\":3") != NULL, "e2e_open is at 3: %s", doc);
     CHECK(strstr(doc, "\"expectation\":{\"ok\":true,\"checked\":1,"
@@ -2902,8 +2906,8 @@ static int check_e2e_doors(void) {
     wz_dissect_string_free(doc);
 
     doc = NULL;
-    rc = wz_dissect_e2e_open_expecting(e2e_profile, "{\"ident\":{\"lo\":3}}",
-                                       frame, frame_len, &doc);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, "{\"ident\":{\"lo\":3}}",
+                             frame, frame_len, &doc);
     CHECK(rc == WZ_DISSECT_OK, "different value rc=%d", rc);
     CHECK(strstr(doc, "\"ok\":true,\"profile\"") != NULL,
           "a difference is not a refusal of the frame: %s", doc);
@@ -2918,8 +2922,8 @@ static int check_e2e_doors(void) {
     /* The CRC has nothing to expect: crc_ok judges it. Refused, with the place
      * in the EXPECTED text. */
     doc = NULL;
-    rc = wz_dissect_e2e_open_expecting(e2e_profile, "{\"crc\":1}", frame,
-                                       frame_len, &doc);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, "{\"crc\":1}", frame,
+                             frame_len, &doc);
     CHECK(rc == WZ_DISSECT_OK, "expected crc rc=%d", rc);
     CHECK(strstr(doc, "\"ok\":false") != NULL &&
               strstr(doc, "\"expected_path\":\"/crc\"") != NULL &&
@@ -2929,24 +2933,20 @@ static int check_e2e_doors(void) {
 
     /* A caller bug is an error and no string. */
     doc = NULL;
-    rc = wz_dissect_e2e_open_expecting(e2e_profile, NULL, frame, frame_len,
-                                       &doc);
-    CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
-          "a null expectation must be INVALID_ARG, rc=%d", rc);
-    rc = wz_dissect_e2e_open_expecting(NULL, "{}", frame, frame_len, &doc);
+    rc = wz_dissect_e2e_open(NULL, NULL, "{}", frame, frame_len, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "a null profile must be INVALID_ARG, rc=%d", rc);
-    rc = wz_dissect_e2e_open_expecting(e2e_profile, "{}", NULL, 3, &doc);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, "{}", NULL, 3, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "a null frame with a length must be INVALID_ARG, rc=%d", rc);
-    rc = wz_dissect_e2e_open_expecting(e2e_profile, "{}", frame, frame_len,
-                                       NULL);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, "{}", frame, frame_len, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG,
           "a null out must be INVALID_ARG, rc=%d", rc);
 
     /* A profile with no fields is refused at its root, by a path. */
     doc = NULL;
-    rc = wz_dissect_e2e_open("{\"name\":\"x\"}", frame, frame_len, &doc);
+    rc = wz_dissect_e2e_open("{\"name\":\"x\"}", NULL, NULL, frame, frame_len,
+                             &doc);
     CHECK(rc == WZ_DISSECT_OK, "refused profile rc=%d", rc);
     CHECK(strstr(doc, "\"ok\":false") != NULL &&
               strstr(doc, "\"profile_path\":\"\"") != NULL &&
@@ -3015,7 +3015,7 @@ static int check_e2e_doors(void) {
               "the described body must build the bytes-in frame:\n%s\n%s",
               bytes_doc, doc);
 
-        /* (ABI 31) -- the frame opened with its body read by the schema, in one
+        /* The frame opened with its body read by the schema, in one
          * call: the header's verdict and the body's field, typed, at its place
          * in the frame (the six header bytes, then 08 96 01). */
         {
@@ -3033,8 +3033,8 @@ static int check_e2e_doors(void) {
                 built_len++;
             }
             CHECK(built_len == 9, "the described frame is %zu bytes", built_len);
-            rc = wz_dissect_e2e_open_body(e2e_profile, schema, built, built_len,
-                                          &read);
+            rc = wz_dissect_e2e_open(e2e_profile, schema, NULL, built,
+                                     built_len, &read);
             CHECK(rc == WZ_DISSECT_OK && read != NULL, "open_body rc=%d", rc);
             CHECK(strstr(read, "\"crc_ok\":true") != NULL &&
                       strstr(read, "\"body_message\":\"T\"") != NULL &&
@@ -3049,8 +3049,8 @@ static int check_e2e_doors(void) {
 
             /* A description that is not one is a verdict about YOUR text. */
             read = NULL;
-            rc = wz_dissect_e2e_open_body(e2e_profile, "[]", built, built_len,
-                                          &read);
+            rc = wz_dissect_e2e_open(e2e_profile, "[]", NULL, built, built_len,
+                                     &read);
             CHECK(rc == WZ_DISSECT_OK && read != NULL &&
                       strstr(read, "\"ok\":false,\"stage\":\"body\","
                                    "\"body_path\":\"\"") != NULL,
@@ -3059,11 +3059,7 @@ static int check_e2e_doors(void) {
 
             /* Caller bugs are the argument error, with no string. */
             read = NULL;
-            rc = wz_dissect_e2e_open_body(e2e_profile, NULL, built, built_len,
-                                          &read);
-            CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && read == NULL,
-                  "open_body: a null description rc=%d", rc);
-            rc = wz_dissect_e2e_open_body(e2e_profile, schema, NULL, 3, &read);
+            rc = wz_dissect_e2e_open(e2e_profile, schema, NULL, NULL, 3, &read);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && read == NULL,
                   "open_body: a null frame with a length rc=%d", rc);
         }
@@ -3101,7 +3097,7 @@ static int check_e2e_doors(void) {
 
     /* A frame shorter than the header is a verdict. */
     doc = NULL;
-    rc = wz_dissect_e2e_open(e2e_profile, frame, 5, &doc);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, NULL, frame, 5, &doc);
     CHECK(rc == WZ_DISSECT_OK && doc != NULL &&
               strstr(doc, "\"ok\":false") != NULL &&
               strstr(doc, "the frame is 5 bytes and the header alone is 6") !=
@@ -3122,21 +3118,22 @@ static int check_e2e_doors(void) {
           "a null body with a length rc=%d", rc);
     rc = wz_dissect_e2e_wrap(e2e_profile, "{}", body, sizeof body, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "a null out rc=%d", rc);
-    rc = wz_dissect_e2e_open(NULL, frame, frame_len, &doc);
+    rc = wz_dissect_e2e_open(NULL, NULL, NULL, frame, frame_len, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "open: a null profile rc=%d", rc);
-    rc = wz_dissect_e2e_open(e2e_profile, NULL, 3, &doc);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, NULL, NULL, 3, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "open: a null frame with a length rc=%d", rc);
-    rc = wz_dissect_e2e_open(e2e_profile, frame, frame_len, NULL);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, NULL, frame, frame_len, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "open: a null out rc=%d", rc);
-    rc = wz_dissect_e2e_open("{\"name\":\"\xff\"}", frame, frame_len, &doc);
+    rc = wz_dissect_e2e_open("{\"name\":\"\xff\"}", NULL, NULL, frame,
+                             frame_len, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "a profile that is not UTF-8 rc=%d", rc);
     return 0;
 }
 
-/* (ABI 30) -- A TRANSPORT MESSAGE BUILT FROM FIELDS, and a field of it replaced
+/* A TRANSPORT MESSAGE BUILT FROM FIELDS, and a field of it replaced
  * using only the report.
  *
  * What the Rust tests hold is the mechanism (the independent oracle, the round
@@ -3190,7 +3187,7 @@ static int check_transport_build_door(void) {
           "the unit must be the length prefix then the body");
 
     /* The reading door reads what was built, to the field that was given. */
-    rc = wz_dissect_transport_message(body, body_len, 0, &json);
+    rc = wz_dissect_transport_message(NULL, body, body_len, 0, &json);
     CHECK(rc == WZ_DISSECT_OK, "reading the built body rc=%d", rc);
     CHECK(strstr(json, "{\"name\":\"sn\",\"start\":1,\"end\":2,"
                        "\"selector_path\":\"Frame.sn\",\"kind\":\"uint\","
@@ -3210,7 +3207,7 @@ static int check_transport_build_door(void) {
                                    "\"max\":127") != NULL,
           "the row must say the sn is a one-byte VLE that 0..127 keeps: %s", at);
     body[offset] = 9;
-    rc = wz_dissect_transport_message(body, body_len, 0, &json);
+    rc = wz_dissect_transport_message(NULL, body, body_len, 0, &json);
     CHECK(rc == WZ_DISSECT_OK, "reading the replaced body rc=%d", rc);
     CHECK(strstr(json, "\"name\":\"sn\",\"start\":1,\"end\":2,"
                        "\"selector_path\":\"Frame.sn\",\"kind\":\"uint\","
@@ -3244,7 +3241,7 @@ static int check_transport_build_door(void) {
     return 0;
 }
 
-/* (ABI 32) -- the SAME report for a unit the consumer already holds.
+/* the SAME report for a unit the consumer already holds.
  *
  * The unit is a captured Frame typed by hand (a 16-bit prefix, then R set,
  * sequence number 5, payload dead). What is held here is what a LINKING
@@ -3253,7 +3250,7 @@ static int check_transport_build_door(void) {
  * and nothing else is, the report is the build door's for the same message, a
  * lie about the length is a refusal that says so, and a caller's bug is a code
  * and no string. */
-/* (ABI 56) -- THE REPORT REACHES INTO THE PROTECTED FRAME. A Frame carrying a
+/* THE REPORT REACHES INTO THE PROTECTED FRAME. A Frame carrying a
  * Put whose payload is a frame under `e2e_profile`, laid by hand: the CRC is
  * found by its row and made wrong from the row alone, and the open door says
  * the CRC fails and nothing else does. */
@@ -3285,9 +3282,9 @@ static int check_transport_layout_e2e_door(void) {
     wz_dissect_string_free(doc);
 
     doc = NULL;
-    rc = wz_dissect_transport_layout_e2e(unit, payload_at + 9,
-                                         WZ_DISSECT_FRAMING_DATAGRAM, NULL,
-                                         e2e_profile, &doc);
+    rc = wz_dissect_transport_layout(unit, payload_at + 9,
+                                     WZ_DISSECT_FRAMING_DATAGRAM, NULL,
+                                     e2e_profile, &doc);
     CHECK(rc == WZ_DISSECT_OK && doc != NULL, "transport_layout_e2e rc=%d", rc);
     CHECK(strncmp(doc,
                   "{\"document\":{\"name\":\"transport_layout\",\"revision\":2},"
@@ -3314,7 +3311,8 @@ static int check_transport_layout_e2e_door(void) {
     /* Make the checksum wrong by its row alone. */
     unit[offset] ^= 0x01;
     doc = NULL;
-    rc = wz_dissect_e2e_open(e2e_profile, unit + payload_at, 9, &doc);
+    rc = wz_dissect_e2e_open(e2e_profile, NULL, NULL, unit + payload_at, 9,
+                             &doc);
     CHECK(rc == WZ_DISSECT_OK, "e2e_open rc=%d", rc);
     CHECK(strstr(doc, "\"crc_ok\":false") != NULL &&
               strstr(doc, "\"length_matches_frame\":true") != NULL,
@@ -3324,17 +3322,17 @@ static int check_transport_layout_e2e_door(void) {
     /* A profile that does not read is a refusal at its place; a null one is a
      * caller's bug. */
     doc = NULL;
-    rc = wz_dissect_transport_layout_e2e(unit, payload_at + 9,
-                                         WZ_DISSECT_FRAMING_DATAGRAM, NULL, "{",
-                                         &doc);
+    rc = wz_dissect_transport_layout(unit, payload_at + 9,
+                                     WZ_DISSECT_FRAMING_DATAGRAM, NULL, "{",
+                                     &doc);
     CHECK(rc == WZ_DISSECT_OK && strstr(doc, "\"ok\":false,\"profile_offset\":") != NULL,
           "a profile that is not JSON is refused at a byte: rc=%d %s", rc,
           doc ? doc : "(null)");
     wz_dissect_string_free(doc);
     doc = NULL;
-    rc = wz_dissect_transport_layout_e2e(unit, payload_at + 9,
-                                         WZ_DISSECT_FRAMING_DATAGRAM, NULL, NULL,
-                                         &doc);
+    rc = wz_dissect_transport_layout(unit, payload_at + 9,
+                                     WZ_DISSECT_FRAMING_DATAGRAM, NULL, NULL,
+                                     &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "a null profile rc=%d", rc);
     return 0;
@@ -3360,7 +3358,8 @@ static int check_transport_layout_door(void) {
 
     memcpy(unit, captured, sizeof unit);
     rc = wz_dissect_transport_layout(unit, sizeof unit,
-                                     WZ_DISSECT_FRAMING_TCP_STREAM, NULL, &doc);
+                                     WZ_DISSECT_FRAMING_TCP_STREAM, NULL, NULL,
+                                     &doc);
     CHECK(rc == WZ_DISSECT_OK, "transport_layout rc=%d", rc);
     CHECK(doc != NULL, "OK came back with no string");
     CHECK(strncmp(doc, opening, sizeof opening - 1) == 0,
@@ -3395,7 +3394,8 @@ static int check_transport_layout_door(void) {
     unit[2 + offset] = 9;
     doc = NULL;
     rc = wz_dissect_transport_layout(unit, sizeof unit,
-                                     WZ_DISSECT_FRAMING_TCP_STREAM, "16bit", &doc);
+                                     WZ_DISSECT_FRAMING_TCP_STREAM, "16bit",
+                                     NULL, &doc);
     CHECK(rc == WZ_DISSECT_OK, "mutated unit rc=%d", rc);
     at = strstr(doc, "{\"name\":\"sn\",\"kind\":\"sequence_number\"");
     CHECK(at != NULL && strstr(at, "\"value\":9,\"min\":0,\"max\":127") != NULL &&
@@ -3403,7 +3403,8 @@ static int check_transport_layout_door(void) {
           "the replaced unit must report sn 9 on the named ring: %s", doc);
     wz_dissect_string_free(doc);
     /* The reading door agrees: only the sequence number changed. */
-    rc = wz_dissect_transport_message(unit + 2, sizeof unit - 2, 0, &json);
+    rc = wz_dissect_transport_message(NULL, unit + 2, sizeof unit - 2, 0,
+                                      &json);
     CHECK(rc == WZ_DISSECT_OK, "reading the mutated body rc=%d", rc);
     CHECK(strstr(json, "\"name\":\"sn\",\"start\":1,\"end\":2,"
                        "\"selector_path\":\"Frame.sn\",\"kind\":\"uint\","
@@ -3417,7 +3418,8 @@ static int check_transport_layout_door(void) {
     unit[0] = 5;
     doc = NULL;
     rc = wz_dissect_transport_layout(unit, sizeof unit,
-                                     WZ_DISSECT_FRAMING_TCP_STREAM, NULL, &doc);
+                                     WZ_DISSECT_FRAMING_TCP_STREAM, NULL, NULL,
+                                     &doc);
     CHECK(rc == WZ_DISSECT_OK, "a lying prefix is answered, rc=%d", rc);
     CHECK(strstr(doc, "\"ok\":false,\"reason\":\"") != NULL &&
               strstr(doc, "announces 5 bytes and 4 follow it") != NULL &&
@@ -3430,7 +3432,8 @@ static int check_transport_layout_door(void) {
     doc = NULL;
     /* The Frame's header byte alone: its sequence number is missing. */
     rc = wz_dissect_transport_layout(captured + 2, 1,
-                                     WZ_DISSECT_FRAMING_DATAGRAM, NULL, &doc);
+                                     WZ_DISSECT_FRAMING_DATAGRAM, NULL, NULL,
+                                     &doc);
     CHECK(rc == WZ_DISSECT_OK &&
               strstr(doc, "\"ok\":false,\"reason\":\"") != NULL &&
               strstr(doc, "\"layout\"") == NULL,
@@ -3440,7 +3443,8 @@ static int check_transport_layout_door(void) {
         static const unsigned char join[8] = {0x07, 0, 0, 0, 0, 0, 0, 0};
         doc = NULL;
         rc = wz_dissect_transport_layout(join, sizeof join,
-                                         WZ_DISSECT_FRAMING_DATAGRAM, NULL, &doc);
+                                         WZ_DISSECT_FRAMING_DATAGRAM, NULL,
+                                         NULL, &doc);
         CHECK(rc == WZ_DISSECT_OK && strstr(doc, "\"ok\":false") != NULL &&
                   strstr(doc, "`Join`") != NULL,
               "a Join is refused by name: rc=%d %s", rc, doc ? doc : "(null)");
@@ -3449,29 +3453,32 @@ static int check_transport_layout_door(void) {
 
     /* A caller's bug is a code and no string. */
     doc = NULL;
-    rc = wz_dissect_transport_layout(captured, sizeof captured, 3, NULL, &doc);
+    rc = wz_dissect_transport_layout(captured, sizeof captured, 3, NULL, NULL,
+                                     &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "an unnamed framing rc=%d", rc);
     rc = wz_dissect_transport_layout(captured, sizeof captured,
-                                     WZ_DISSECT_FRAMING_TCP_STREAM, "7bit", &doc);
+                                     WZ_DISSECT_FRAMING_TCP_STREAM, "7bit",
+                                     NULL, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "an unknown ring rc=%d", rc);
-    rc = wz_dissect_transport_layout(NULL, 3, WZ_DISSECT_FRAMING_DATAGRAM, NULL,
-                                     &doc);
+    rc = wz_dissect_transport_layout(NULL, 3, WZ_DISSECT_FRAMING_DATAGRAM,
+                                     NULL, NULL, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
           "null bytes with a length rc=%d", rc);
     rc = wz_dissect_transport_layout(captured, sizeof captured,
-                                     WZ_DISSECT_FRAMING_TCP_STREAM, NULL, NULL);
+                                     WZ_DISSECT_FRAMING_TCP_STREAM, NULL, NULL,
+                                     NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out rc=%d", rc);
-    rc = wz_dissect_transport_layout(NULL, 0, WZ_DISSECT_FRAMING_DATAGRAM, NULL,
-                                     &doc);
+    rc = wz_dissect_transport_layout(NULL, 0, WZ_DISSECT_FRAMING_DATAGRAM,
+                                     NULL, NULL, &doc);
     CHECK(rc == WZ_DISSECT_OK && strstr(doc, "\"ok\":false") != NULL,
           "no bytes at all is a refusal: rc=%d", rc);
     wz_dissect_string_free(doc);
     return 0;
 }
 
-/* (ABI 33) -- the capture read as sessions, from a container and from a
+/* the capture read as sessions, from a container and from a
  * handle.
  *
  * What this asserts is that the two halves write the SAME document for the
@@ -3523,7 +3530,7 @@ static int check_session_table_doors(void) {
     file_len = pcap_of_frames(file, frame, frame_len, 3);
 
     rc = wz_dissect_pcap_session_table(file, file_len, WZ_DISSECT_LIMITS_NONE,
-                                       &from_file);
+                                       NULL, 0, &from_file);
     CHECK(rc == WZ_DISSECT_OK, "pcap_session_table rc=%d", rc);
     CHECK(from_file != NULL, "OK came back with no string");
     CHECK(strncmp(from_file, opening, sizeof opening - 1) == 0,
@@ -3557,7 +3564,7 @@ static int check_session_table_doors(void) {
           "the evicted share is stated: %s", from_file);
 
     /* THE HANDLE'S HALF, fed the same three frames at the same instants. */
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK, "session table handle rc=%d", rc);
     for (i = 0; i < 3; i++) {
         rc = wz_dissect_live_push(h, 1 /* ETHERNET */,
@@ -3571,7 +3578,7 @@ static int check_session_table_doors(void) {
           from_live ? from_live : "(null)");
     wz_dissect_string_free(from_live);
 
-    /* (ABI 69) -- THE ROWS SINCE A CURSOR. From 0 the whole table, each row
+    /* THE ROWS SINCE A CURSOR. From 0 the whole table, each row
      * behind its row_id and change_seq; from the cursor it hands back, no row,
      * since nothing moved. */
     {
@@ -3609,14 +3616,14 @@ static int check_session_table_doors(void) {
 
     /* A bad container is a REFUSAL, a document and not an error code. */
     rc = wz_dissect_pcap_session_table(junk, sizeof junk - 1,
-                                       WZ_DISSECT_LIMITS_NONE, &doc);
+                                       WZ_DISSECT_LIMITS_NONE, NULL, 0, &doc);
     CHECK(rc == WZ_DISSECT_OK, "junk rc=%d", rc);
     CHECK(strstr(doc, "\"ok\":false,\"refusal\":\"not_a_capture\"") != NULL,
           "junk must be refused by name: %s", doc);
     wz_dissect_string_free(doc);
     doc = NULL;
     rc = wz_dissect_pcap_session_table(file, file_len - 5,
-                                       WZ_DISSECT_LIMITS_NONE, &doc);
+                                       WZ_DISSECT_LIMITS_NONE, NULL, 0, &doc);
     CHECK(rc == WZ_DISSECT_OK, "truncated rc=%d", rc);
     CHECK(strstr(doc, "\"ok\":false,\"refusal\":\"truncated\"") != NULL,
           "a container cut inside a record is `truncated`: %s", doc);
@@ -3624,60 +3631,33 @@ static int check_session_table_doors(void) {
 
     /* A caller's bug is a code and no string. */
     doc = NULL;
-    rc = wz_dissect_pcap_session_table(file, file_len, 9, &doc);
+    rc = wz_dissect_pcap_session_table(file, file_len, 9, NULL, 0, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL, "unknown preset rc=%d", rc);
-    rc = wz_dissect_pcap_session_table(NULL, file_len, WZ_DISSECT_LIMITS_NONE, &doc);
+    rc = wz_dissect_pcap_session_table(NULL, file_len, WZ_DISSECT_LIMITS_NONE,
+                                       NULL, 0, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL, "null bytes rc=%d", rc);
-    rc = wz_dissect_pcap_session_table(file, file_len, WZ_DISSECT_LIMITS_NONE, NULL);
+    rc = wz_dissect_pcap_session_table(file, file_len, WZ_DISSECT_LIMITS_NONE,
+                                       NULL, 0, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out rc=%d", rc);
     rc = wz_dissect_live_session_table(NULL, &doc);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL, "null handle rc=%d", rc);
     rc = wz_dissect_live_session_table(h, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null live out rc=%d", rc);
 
-    /* (ABI 57) -- the keyed doors. With no key log they answer what the older
-     * doors answer; a length with no bytes is a caller's bug. */
+    /* A key log beside the capture: a length with no bytes is a caller's bug. */
     {
         static const unsigned char not_keys[] = "not a key log";
-        char *older = NULL;
         char *keyed = NULL;
         size_t named = 99;
 
-        rc = wz_dissect_pcap_session_table(file, file_len, WZ_DISSECT_LIMITS_NONE,
-                                           &older);
-        CHECK(rc == WZ_DISSECT_OK, "session table again rc=%d", rc);
-        rc = wz_dissect_pcap_session_table_keyed(file, file_len,
-                                                 WZ_DISSECT_LIMITS_NONE, NULL, 0,
-                                                 &keyed);
-        CHECK(rc == WZ_DISSECT_OK && keyed != NULL, "keyed session table rc=%d", rc);
-        CHECK(strcmp(older, keyed) == 0,
-              "no key log answers what the older door answers:\n%s\n%s", older,
-              keyed);
-        wz_dissect_string_free(keyed);
-        wz_dissect_string_free(older);
-        older = NULL;
-        keyed = NULL;
-
-        rc = wz_dissect_pcap_summary(file, file_len, &older);
-        CHECK(rc == WZ_DISSECT_OK, "summary rc=%d", rc);
-        rc = wz_dissect_pcap_summary_keyed(file, file_len, WZ_DISSECT_LIMITS_NONE,
-                                           NULL, 0, &keyed);
-        CHECK(rc == WZ_DISSECT_OK && keyed != NULL, "keyed summary rc=%d", rc);
-        CHECK(strcmp(older, keyed) == 0,
-              "no key log answers what the older summary answers:\n%s\n%s",
-              older, keyed);
-        wz_dissect_string_free(keyed);
-        wz_dissect_string_free(older);
-        keyed = NULL;
-
-        rc = wz_dissect_pcap_session_table_keyed(file, file_len,
-                                                 WZ_DISSECT_LIMITS_NONE, NULL, 3,
-                                                 &keyed);
+        rc = wz_dissect_pcap_session_table(file, file_len,
+                                           WZ_DISSECT_LIMITS_NONE, NULL, 3,
+                                           &keyed);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && keyed == NULL,
               "a length with no key bytes rc=%d", rc);
-        rc = wz_dissect_pcap_summary_keyed(file, file_len, 9, NULL, 0, &keyed);
+        rc = wz_dissect_pcap_summary(file, file_len, 9, NULL, 0, &keyed);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && keyed == NULL,
-              "unknown preset on the keyed summary rc=%d", rc);
+              "unknown preset on the summary rc=%d", rc);
 
         rc = wz_dissect_live_add_keylog(h, not_keys, sizeof not_keys - 1, &named);
         CHECK(rc == WZ_DISSECT_OK && named == 0,
@@ -3742,7 +3722,8 @@ static int check_session_table_doors(void) {
         tls_file_len = pcap_of_frames(tls_file, tls_frame, tls_frame_len, 1);
 
         rc = wz_dissect_pcap_session_table(tls_file, tls_file_len,
-                                           WZ_DISSECT_LIMITS_NONE, &unread);
+                                           WZ_DISSECT_LIMITS_NONE, NULL, 0,
+                                           &unread);
         CHECK(rc == WZ_DISSECT_OK && unread != NULL, "tls session table rc=%d", rc);
         CHECK(strstr(unread, "\"encrypted\":\"encrypted_unreadable\","
                              "\"decryption\":\"no_keys\",\"key_source\":null,"
@@ -3753,9 +3734,10 @@ static int check_session_table_doors(void) {
               "and names why it has no source: %s", unread);
         wz_dissect_string_free(unread);
 
-        rc = wz_dissect_pcap_session_table_keyed(
-            tls_file, tls_file_len, WZ_DISSECT_LIMITS_NONE,
-            (const unsigned char *)other_keys, sizeof other_keys - 1, &unmatched);
+        rc = wz_dissect_pcap_session_table(tls_file, tls_file_len,
+                                           WZ_DISSECT_LIMITS_NONE,
+                                           (const unsigned char *)other_keys,
+                                           sizeof other_keys - 1, &unmatched);
         CHECK(rc == WZ_DISSECT_OK && unmatched != NULL,
               "keyed tls session table rc=%d", rc);
         CHECK(strstr(unmatched, "\"decryption\":\"no_matching_key\","
@@ -3767,7 +3749,7 @@ static int check_session_table_doors(void) {
     return 0;
 }
 
-/* (ABI 27) -- ONE message, read in the light of its session's context.
+/* ONE message, read in the light of its session's context.
  *
  * The messages are the smallest complete ones of two network MIDs, laid out
  * byte by byte from the wire layout: a ResponseFinal is a header and a VLE
@@ -3787,8 +3769,8 @@ static int check_message_in_door(void) {
     int rc;
 
     /* The context turns a bare network message into the message it is. */
-    rc = wz_dissect_transport_message_in(lean, response_final,
-                                         sizeof response_final, 0, &json);
+    rc = wz_dissect_transport_message(lean, response_final,
+                                      sizeof response_final, 0, &json);
     CHECK(rc == WZ_DISSECT_OK && json != NULL, "lean ResponseFinal rc=%d", rc);
     CHECK(strstr(json, "\"name\":\"ResponseFinal\"") != NULL &&
               strstr(json, "\"name\":\"request_id\",\"start\":1,\"end\":2,"
@@ -3798,7 +3780,7 @@ static int check_message_in_door(void) {
     wz_dissect_string_free(json);
 
     json = NULL;
-    rc = wz_dissect_transport_message_in(lean, push, sizeof push, 0, &json);
+    rc = wz_dissect_transport_message(lean, push, sizeof push, 0, &json);
     CHECK(rc == WZ_DISSECT_OK && json != NULL, "lean Push rc=%d", rc);
     CHECK(strstr(json, "\"name\":\"Push\"") != NULL &&
               strstr(json, "\"name\":\"put\"") != NULL,
@@ -3808,7 +3790,7 @@ static int check_message_in_door(void) {
     /* The same bytes through the door with no session are the gap this door
      * closes, and they stay so: that door is unchanged. */
     json = NULL;
-    rc = wz_dissect_transport_message(push, sizeof push, 0, &json);
+    rc = wz_dissect_transport_message(NULL, push, sizeof push, 0, &json);
     CHECK(rc == WZ_DISSECT_OK && strstr(json, "\"name\":\"Unknown\"") != NULL,
           "the context-free door reads a bare Push as Unknown: rc=%d", rc);
     wz_dissect_string_free(json);
@@ -3826,10 +3808,11 @@ static int check_message_in_door(void) {
         for (i = 0; i < sizeof unknown / sizeof unknown[0]; i++) {
             char *blind = NULL;
             json = NULL;
-            rc = wz_dissect_transport_message_in(unknown[i], push, sizeof push,
-                                                 0, &json);
+            rc = wz_dissect_transport_message(unknown[i], push, sizeof push, 0,
+                                              &json);
             CHECK(rc == WZ_DISSECT_OK, "context %s rc=%d", unknown[i], rc);
-            rc = wz_dissect_transport_message(push, sizeof push, 0, &blind);
+            rc = wz_dissect_transport_message(NULL, push, sizeof push, 0,
+                                              &blind);
             CHECK(rc == WZ_DISSECT_OK && strcmp(json, blind) == 0,
                   "context %s must read as the context-free door: %s vs %s",
                   unknown[i], json, blind);
@@ -3841,16 +3824,16 @@ static int check_message_in_door(void) {
     /* The messages that carry no network header read the same from the same
      * context, so one context serves a whole flow. */
     json = NULL;
-    rc = wz_dissect_transport_message_in(lean, keepalive, sizeof keepalive, 0,
-                                         &json);
+    rc = wz_dissect_transport_message(lean, keepalive, sizeof keepalive, 0,
+                                      &json);
     CHECK(rc == WZ_DISSECT_OK && strstr(json, "\"name\":\"KeepAlive\"") != NULL,
           "a KeepAlive reads from the lowlatency context too: rc=%d", rc);
     wz_dissect_string_free(json);
 
     /* Spans are in `base`'s coordinate. */
     json = NULL;
-    rc = wz_dissect_transport_message_in(lean, response_final,
-                                         sizeof response_final, 1000, &json);
+    rc = wz_dissect_transport_message(lean, response_final,
+                                      sizeof response_final, 1000, &json);
     CHECK(rc == WZ_DISSECT_OK &&
               strstr(json, "\"name\":\"ResponseFinal\",\"start\":1000,"
                            "\"end\":1002") != NULL,
@@ -3859,11 +3842,11 @@ static int check_message_in_door(void) {
 
     /* Bytes that are not one message do not decode, and hand back no string. */
     json = NULL;
-    rc = wz_dissect_transport_message_in(lean, two_messages,
-                                         sizeof two_messages, 0, &json);
+    rc = wz_dissect_transport_message(lean, two_messages, sizeof two_messages,
+                                      0, &json);
     CHECK(rc == WZ_DISSECT_ERR_DECODE && json == NULL,
           "a network message with a tail rc=%d", rc);
-    rc = wz_dissect_transport_message_in(lean, response_final, 0, 0, &json);
+    rc = wz_dissect_transport_message(lean, response_final, 0, 0, &json);
     CHECK(rc == WZ_DISSECT_ERR_DECODE && json == NULL, "empty bytes rc=%d", rc);
 
     /* A context that is not the object the field document writes is the
@@ -3882,24 +3865,22 @@ static int check_message_in_door(void) {
         size_t i;
         for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
             json = NULL;
-            rc = wz_dissect_transport_message_in(bad[i], push, sizeof push, 0,
-                                                 &json);
+            rc = wz_dissect_transport_message(bad[i], push, sizeof push, 0,
+                                              &json);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && json == NULL,
                   "context %s rc=%d", bad[i], rc);
         }
     }
 
     /* Nulls are refused before anything is dereferenced. */
-    rc = wz_dissect_transport_message_in(NULL, push, sizeof push, 0, &json);
-    CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null context rc=%d", rc);
-    rc = wz_dissect_transport_message_in(lean, NULL, 0, 0, &json);
+    rc = wz_dissect_transport_message(lean, NULL, 0, 0, &json);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null bytes rc=%d", rc);
-    rc = wz_dissect_transport_message_in(lean, push, sizeof push, 0, NULL);
+    rc = wz_dissect_transport_message(lean, push, sizeof push, 0, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out rc=%d", rc);
     return 0;
 }
 
-/* (ABI 50, open-debt item 924) -- the records and the message bytes a handle
+/* The records and the message bytes a handle
  * reads through `lent_door` over `lent`, against what one HANDED `file` reads.
  * Returns 0 when every record and every message's bytes agree. */
 static int lent_reads_as_handed(wz_dissect_live *lent_h,
@@ -3945,7 +3926,7 @@ static int lent_reads_as_handed(wz_dissect_live *lent_h,
     return 0;
 }
 
-/* (ABI 50, open-debt item 924) -- A CAPTURE THE CALLER LENDS THE HANDLE.
+/* A CAPTURE THE CALLER LENDS THE HANDLE.
  *
  * A stream of TCP batches, so there are payloads for the handle to remember the
  * place of rather than copy. Read through wz_dissect_pcap_replay_lent from a
@@ -3991,7 +3972,7 @@ static int check_lent_doors(void) {
     free(container);
 
     h = NULL;
-    rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &h);
+    rc = open_live(WZ_DISSECT_LIMITS_NONE, &h);
     CHECK(rc == WZ_DISSECT_OK, "lent live_open rc=%d", rc);
     half = (unsigned char *)malloc(file_len / 2);
     CHECK(half != NULL, "allocating the first lent container");
@@ -4028,75 +4009,8 @@ static int check_lent_doors(void) {
 
 int main(void) {
     /* The symbol/memory-contract revision. A consumer refuses a library whose
-     * memory rules moved; this asserts the value the header was written for. */
-    /* R311y887 -- 8 since wz_dissect_pcap_census_where_limited joined the
-     * symbol set. This header's contract is the symbol SET, not a symbol's
-     * signature, so adding one moves the revision; the two statements of that
-     * contract had drifted and were reconciled in R311y748. The census DOCUMENT
-     * gained a dropped_by_limits key in R311y885 and the WZ_DISSECT_LIMITS_*
-     * constants arrived here, and neither moves this number: a document key is
-     * read by name and a constant is compiled in, while a symbol is linked. */
-    /* R311y913 -- 9 since wz_dissect_readable_surfaces joined it.
-     * R311y917 -- 10 since wz_dissect_pcap_fields_limited joined it.
-     * R2102 -- 11, and this is the first bump that moves for BOTH halves of
-     * the rule: five wz_dissect_live_* symbols, AND the memory contract, which
-     * now admits exactly one handle that outlives its call. The second half is
-     * why the number is the right place to publish it -- a consumer that
-     * refuses a library whose memory rules moved has nothing else to ask.
-     * R2108 -- 12, for a THIRD reason: the record's LAYOUT changed. `list_id`
-     * widened it 48 -> 56 and moved every field after `flow_id`. A consumer
-     * reading by offset cannot notice that, which is why the revision is where
-     * it is published -- and why the sizeof/offsetof block above is a pin on
-     * THIS side of the boundary rather than a restatement of the Rust one.
-     * R2171 -- 13 since wz_dissect_pcap_replay joined the set: the door that
-     * reads a capture FILE into the LIVE handle, which is what let a frozen
-     * capture drive the binary record family at all. A symbol, so the number
-     * moves; the memory rule does not, because the handle it returns is the
-     * one wz_dissect_live_close already took back.
-     * R2205 -- 14 since wz_dissect_live_message_bytes joined it: the door that
-     * hands back the BYTES a record was decoded from. One symbol, and the
-     * memory rule deliberately left where it stands -- the bytes go into a
-     * buffer the caller owns, so there is nothing new to give back.
-     * R2373 -- 15 since wz_dissect_live_follow joined it: the door that feeds a
-     * GROWING container into a handle that already exists. One symbol, and
-     * neither the memory rule nor the record layout moved. It answers the half
-     * of the file question the replay door left open -- that one hands back a
-     * NEW handle, and a capture still being written has no moment at which a
-     * new handle is the right answer.
-     * R2453 -- 16 since wz_dissect_live_census and wz_dissect_live_end joined
-     * it: the analysis planes read off an OPEN handle, and the call that
-     * declares its feed over. TWO symbols and ONE revision, because they are
-     * one capability -- measured, a capture that stops on an unfilled gap
-     * reads 32 walked records before the feed is declared over and 94 after,
-     * so a census door without the second could not give the answer the
-     * container doors give for the same bytes. Neither the memory rule nor the
-     * record layout moved: both act on the handle wz_dissect_live_open made,
-     * and the one allocation is a string wz_dissect_string_free releases.
-     * R2766 -- 17 since wz_dissect_pcap_fields_where_limited joined it: the
-     * field document a SELECTOR narrows, which is the row-level answer the
-     * census doors could only count. ONE symbol, and neither the memory rule
-     * nor the record layout moved.
-     * R2773 -- and this line is WHY that revision cost a second hosted round.
-     * The commit that moved the library to 17 moved the GATE's pin with it and
-     * left this one, the consumer's own assertion, still reading 16. So the
-     * exact discipline the header presses on a consumer -- pin the revision,
-     * it moves when a symbol does -- was broken by the tree that publishes it,
-     * in the same commit that published the move. No local lane sees this
-     * file: it is C, compiled by Layer C1bo, which is hosted-only, so the push
-     * that moved the number had nothing that could tell it.
-     * R2775 (open debt 804) -- and so this line no longer holds a number at
-     * all. The header now carries WZ_DISSECT_ABI_REVISION beside the function,
-     * and a C consumer's job is the comparison that header recommends: what
-     * it COMPILED against, against what it is RUNNING against. The literal
-     * this replaced was a fourth place the same fact had to be moved by hand
-     * -- the Rust constant, the header macro and the pin gate's
-     * EXPECTED_VERSION are the other three -- and the redundancy bought
-     * nothing: every way the number could be moved wrongly is already refused
-     * by the gate, which reads the define and calls the function. What it DID
-     * buy was a stale copy, and a hosted round spent finding it. The
-     * deliberate-bump forcing function stays where it belongs, in the gate's
-     * pin; this comment keeps its paragraphs as the record of why each
-     * revision moved. */
+     * memory rules, symbols or layouts moved: what it COMPILED against, held to
+     * what it is RUNNING against. */
     CHECK(wz_dissect_abi_version() == WZ_DISSECT_ABI_REVISION,
           "abi version is %d but this build was compiled against %d",
           wz_dissect_abi_version(), WZ_DISSECT_ABI_REVISION);
@@ -4110,7 +4024,8 @@ int main(void) {
      * so what is under test is the boundary and not a codec. */
     unsigned char keepalive[1] = {0x04};
     char *json = NULL;
-    int rc = wz_dissect_transport_message(keepalive, sizeof keepalive, 0, &json);
+    int rc = wz_dissect_transport_message(NULL, keepalive, sizeof keepalive, 0,
+                                          &json);
     CHECK(rc == WZ_DISSECT_OK, "transport_message rc=%d", rc);
     CHECK(json != NULL, "OK came back with no string");
     CHECK(strstr(json, "\"name\"") != NULL, "no field names in %s", json);
@@ -4127,14 +4042,14 @@ int main(void) {
      * extern "C" is undefined behaviour, and this call is what would trip it. */
     char *none = NULL;
     unsigned char empty[1] = {0};
-    rc = wz_dissect_transport_message(empty, 0, 0, &none);
+    rc = wz_dissect_transport_message(NULL, empty, 0, 0, &none);
     CHECK(rc == WZ_DISSECT_ERR_DECODE, "empty input rc=%d, expected DECODE", rc);
     CHECK(none == NULL, "an error handed back a string");
 
     /* Nulls are refused before anything is dereferenced. */
-    rc = wz_dissect_transport_message(NULL, 0, 0, &none);
+    rc = wz_dissect_transport_message(NULL, NULL, 0, 0, &none);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null bytes rc=%d", rc);
-    rc = wz_dissect_transport_message(keepalive, 1, 0, NULL);
+    rc = wz_dissect_transport_message(NULL, keepalive, 1, 0, NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out rc=%d", rc);
 
     /* A DAMAGED capture is diagnosed, not crashed on and not silently empty.
@@ -4145,7 +4060,8 @@ int main(void) {
      * malformed file comes back as a CODE rather than unwinding through it. */
     unsigned char truncated[8] = {0x0A, 0x0D, 0x0D, 0x0A, 0, 0, 0, 0};
     char *summary = NULL;
-    rc = wz_dissect_pcap_summary(truncated, sizeof truncated, &summary);
+    rc = wz_dissect_pcap_summary(truncated, sizeof truncated,
+                                 WZ_DISSECT_LIMITS_NONE, NULL, 0, &summary);
     CHECK(rc == WZ_DISSECT_ERR_BAD_CAPTURE, "truncated pcapng rc=%d", rc);
     CHECK(summary == NULL, "a bad capture handed back a string");
 
@@ -4162,16 +4078,17 @@ int main(void) {
     unsigned char pcap[24 + 16 + 4] = {
         0xD4, 0xC3, 0xB2, 0xA1, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00,
-        /* record: ts_sec=0, ts_usec=0, caplen=4, origlen=4 */
+        /* Record: ts_sec=0, ts_usec=0, caplen=4, origlen=4 */
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
         0x04, 0x00, 0x00, 0x00,
-        /* the four packet bytes */
+        /* The four packet bytes */
         0x00, 0x00, 0x00, 0x00};
-    rc = wz_dissect_pcap_summary(pcap, sizeof pcap, &summary);
+    rc = wz_dissect_pcap_summary(pcap, sizeof pcap, WZ_DISSECT_LIMITS_NONE,
+                                 NULL, 0, &summary);
     CHECK(rc == WZ_DISSECT_OK, "whole pcap rc=%d", rc);
     CHECK(summary != NULL, "OK came back with no string");
     CHECK(strstr(summary, "\"health\"") != NULL, "no health report: %s", summary);
-    /* null and 0 are different answers: the classic format has nowhere to
+    /* Null and 0 are different answers: the classic format has nowhere to
      * record a drop count, so silence must not read as a clean bill. */
     CHECK(strstr(summary, "\"capture_reported_drops\":null") != NULL,
           "silence reported as a figure: %s", summary);
@@ -4188,7 +4105,8 @@ int main(void) {
      * here -- what is under test is the symbol and its contract, not the
      * bound. */
     char *bounded = NULL;
-    rc = wz_dissect_pcap_summary_bounded(pcap, sizeof pcap, &bounded);
+    rc = wz_dissect_pcap_summary(pcap, sizeof pcap, WZ_DISSECT_LIMITS_LIVE_TAP,
+                                 NULL, 0, &bounded);
     CHECK(rc == WZ_DISSECT_OK, "bounded summary rc=%d", rc);
     CHECK(bounded != NULL, "OK came back with no string");
     CHECK(strstr(bounded, "\"dropped_by_limits\"") != NULL,
@@ -4197,13 +4115,15 @@ int main(void) {
 
     /* Same memory rule, same refusals: a bad capture is a code here too. */
     bounded = NULL;
-    rc = wz_dissect_pcap_summary_bounded(truncated, sizeof truncated, &bounded);
+    rc = wz_dissect_pcap_summary(truncated, sizeof truncated,
+                                 WZ_DISSECT_LIMITS_LIVE_TAP, NULL, 0, &bounded);
     CHECK(rc == WZ_DISSECT_ERR_BAD_CAPTURE, "bounded truncated rc=%d", rc);
     CHECK(bounded == NULL, "a bad capture handed back a string");
-    rc = wz_dissect_pcap_summary_bounded(NULL, 0, &bounded);
+    rc = wz_dissect_pcap_summary(NULL, 0, WZ_DISSECT_LIMITS_LIVE_TAP, NULL, 0,
+                                 &bounded);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "bounded null bytes rc=%d", rc);
 
-    /* (ABI 21) -- THE CAPTURED-FRAME DOOR, reachable from C at all and
+    /* THE CAPTURED-FRAME DOOR, reachable from C at all and
      * on the answers a C caller branches on. The Rust side owns the claims that
      * need a real capture (every packet, every prefix, the join against a field
      * row); this file owns the symbol surviving into the cdylib and the contract
@@ -4291,7 +4211,8 @@ int main(void) {
      * that indexes a key which is absent for an idle capture crashes on the
      * quietest network rather than on the busiest. */
     char *census = NULL;
-    rc = wz_dissect_pcap_census(pcap, sizeof pcap, &census);
+    rc = wz_dissect_pcap_census(pcap, sizeof pcap, NULL,
+                                WZ_DISSECT_LIMITS_NONE, &census);
     CHECK(rc == WZ_DISSECT_OK, "census rc=%d", rc);
     CHECK(census != NULL, "OK came back with no string");
     CHECK(strstr(census, "\"keyexprs\"") != NULL, "no keyexpr plane: %s",
@@ -4305,7 +4226,8 @@ int main(void) {
           census);
     /* The control for the four above: the SUMMARY door must not carry them, or
      * they would not be evidence that this door is what added them. */
-    rc = wz_dissect_pcap_summary(pcap, sizeof pcap, &summary);
+    rc = wz_dissect_pcap_summary(pcap, sizeof pcap, WZ_DISSECT_LIMITS_NONE,
+                                 NULL, 0, &summary);
     CHECK(rc == WZ_DISSECT_OK, "summary rc=%d", rc);
     CHECK(strstr(summary, "\"keyexprs\"") == NULL,
           "the summary carries the keyexpr plane, so the census door is not "
@@ -4323,13 +4245,14 @@ int main(void) {
      * rather than the summary -- a door that bounded correctly and returned the
      * wrong document would satisfy every assertion made about the number.
      *
-     * dropped_by_limits is asserted on BOTH doors deliberately. It is zero here
+     * dropped_by_limits is asserted with a ceiling and without deliberately. It is zero here
      * because this pcap is one packet, and a key that only appeared when a cap
      * bit would leave a consumer unable to tell "no caps" from "caps that did
      * not bite" -- which is the whole reason the group is emitted. */
     char *capped = NULL;
-    rc = wz_dissect_pcap_census_bounded(pcap, sizeof pcap, &capped);
-    CHECK(rc == WZ_DISSECT_OK, "census_bounded rc=%d", rc);
+    rc = wz_dissect_pcap_census(pcap, sizeof pcap, NULL,
+                                WZ_DISSECT_LIMITS_LIVE_TAP, &capped);
+    CHECK(rc == WZ_DISSECT_OK, "bounded census rc=%d", rc);
     CHECK(capped != NULL, "OK came back with no string");
     CHECK(strstr(capped, "\"keyexprs\"") != NULL,
           "the bounded door did not hand back a census: %s", capped);
@@ -4343,54 +4266,22 @@ int main(void) {
     wz_dissect_string_free(capped);
     wz_dissect_string_free(census);
 
-    /* R311y887 -- the PARAMETERISED census door, and the claim that matters at
-     * this boundary: the preset really is an argument.
-     *
-     * The Rust side owns the byte-for-byte equalities against the three named
-     * doors. This file owns what only C can say: that the symbol is in the
-     * cdylib with the signature the header declares, that the two
-     * WZ_DISSECT_LIMITS_* macros a consumer compiles in are the values the
-     * library reads, and that an UNKNOWN preset is refused rather than falling
-     * back to unbounded -- the failure that would hand a caller an uncapped
-     * read while it believed otherwise. */
+    /* An UNKNOWN preset is refused rather than falling back to unbounded, the
+     * failure that would hand a caller an uncapped read while it believed
+     * otherwise. */
     char *limited = NULL;
-    rc = wz_dissect_pcap_census_where_limited(pcap, sizeof pcap, "",
-                                              WZ_DISSECT_LIMITS_LIVE_TAP,
-                                              &limited);
-    CHECK(rc == WZ_DISSECT_OK, "census_where_limited rc=%d", rc);
-    CHECK(limited != NULL, "OK came back with no string");
-    CHECK(strstr(limited, "\"keyexprs\"") != NULL,
-          "the limited door did not hand back a census: %s", limited);
-    CHECK(strstr(limited, "\"dropped_by_limits\"") != NULL,
-          "a bounded census that cannot say what it dropped is silent: %s",
-          limited);
-    wz_dissect_string_free(limited);
-
-    limited = NULL;
-    rc = wz_dissect_pcap_census_where_limited(pcap, sizeof pcap, "",
-                                              WZ_DISSECT_LIMITS_NONE, &limited);
-    CHECK(rc == WZ_DISSECT_OK, "census_where_limited NONE rc=%d", rc);
-    CHECK(limited != NULL, "OK came back with no string");
-    wz_dissect_string_free(limited);
-
-    limited = NULL;
-    rc = wz_dissect_pcap_census_where_limited(pcap, sizeof pcap, "", 12345,
-                                              &limited);
+    rc = wz_dissect_pcap_census(pcap, sizeof pcap, "", 99, &limited);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG,
           "an unknown preset must be refused, not read as unbounded: rc=%d",
           rc);
     CHECK(limited == NULL, "a refused preset handed back a string");
 
-    /* R311y917 -- the FIELD layer under a ceiling, on the same claim: the
-     * symbol is in the cdylib with the signature the header declares, the
-     * preset really is an argument, and an unknown one is refused rather than
-     * read as unbounded. The Rust side owns the byte-for-byte equalities
-     * against the two field doors this one subsumes. */
+    /* The FIELD layer under a ceiling, on the same claim: the preset really is an
+     * argument, and an unknown one is refused rather than read as unbounded. */
     char *bounded_fields = NULL;
-    rc = wz_dissect_pcap_fields_limited(pcap, sizeof pcap, 0, "",
-                                        WZ_DISSECT_LIMITS_LIVE_TAP,
-                                        &bounded_fields);
-    CHECK(rc == WZ_DISSECT_OK, "fields_limited rc=%d", rc);
+    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL, "",
+                                WZ_DISSECT_LIMITS_LIVE_TAP, &bounded_fields);
+    CHECK(rc == WZ_DISSECT_OK, "bounded fields rc=%d", rc);
     CHECK(bounded_fields != NULL, "OK came back with no string");
     CHECK(strstr(bounded_fields, "\"stream_flows\"") != NULL,
           "the limited door did not hand back a field document: %s",
@@ -4401,35 +4292,37 @@ int main(void) {
     wz_dissect_string_free(bounded_fields);
 
     bounded_fields = NULL;
-    rc = wz_dissect_pcap_fields_limited(pcap, sizeof pcap, 0, "",
-                                        WZ_DISSECT_LIMITS_NONE,
-                                        &bounded_fields);
-    CHECK(rc == WZ_DISSECT_OK, "fields_limited NONE rc=%d", rc);
+    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL, "",
+                                WZ_DISSECT_LIMITS_NONE, &bounded_fields);
+    CHECK(rc == WZ_DISSECT_OK, "bounded fields NONE rc=%d", rc);
     CHECK(bounded_fields != NULL, "OK came back with no string");
     wz_dissect_string_free(bounded_fields);
 
     bounded_fields = NULL;
-    rc = wz_dissect_pcap_fields_limited(pcap, sizeof pcap, 0, "", 12345,
-                                        &bounded_fields);
+    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL, "", 99,
+                                &bounded_fields);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG,
           "an unknown preset must be refused on the field door too: rc=%d", rc);
     CHECK(bounded_fields == NULL, "a refused preset handed back a string");
 
-    /* Same memory rule, same refusals -- through BOTH census doors. */
+    /* Same memory rule, same refusals -- under a ceiling and without. */
     capped = NULL;
-    rc = wz_dissect_pcap_census_bounded(truncated, sizeof truncated, &capped);
-    CHECK(rc == WZ_DISSECT_ERR_BAD_CAPTURE, "census_bounded truncated rc=%d",
+    rc = wz_dissect_pcap_census(truncated, sizeof truncated, NULL,
+                                WZ_DISSECT_LIMITS_LIVE_TAP, &capped);
+    CHECK(rc == WZ_DISSECT_ERR_BAD_CAPTURE, "bounded census truncated rc=%d",
           rc);
     CHECK(capped == NULL, "a bad capture handed back a string");
-    rc = wz_dissect_pcap_census_bounded(NULL, 0, &capped);
-    CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "census_bounded null bytes rc=%d",
+    rc = wz_dissect_pcap_census(NULL, 0, NULL, WZ_DISSECT_LIMITS_LIVE_TAP,
+                                &capped);
+    CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "bounded census null bytes rc=%d",
           rc);
 
     census = NULL;
-    rc = wz_dissect_pcap_census(truncated, sizeof truncated, &census);
+    rc = wz_dissect_pcap_census(truncated, sizeof truncated, NULL,
+                                WZ_DISSECT_LIMITS_NONE, &census);
     CHECK(rc == WZ_DISSECT_ERR_BAD_CAPTURE, "census truncated rc=%d", rc);
     CHECK(census == NULL, "a bad capture handed back a string");
-    rc = wz_dissect_pcap_census(NULL, 0, &census);
+    rc = wz_dissect_pcap_census(NULL, 0, NULL, WZ_DISSECT_LIMITS_NONE, &census);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "census null bytes rc=%d", rc);
 
     /* R311y854 -- the SELECTOR doors are reachable from C, and the two halves
@@ -4444,7 +4337,8 @@ int main(void) {
      * consumer that could not tell those two apart would either leak or free a
      * pointer it never received. */
     char *narrowed = NULL;
-    rc = wz_dissect_pcap_census_where(pcap, sizeof pcap, "", &narrowed);
+    rc = wz_dissect_pcap_census(pcap, sizeof pcap, "", WZ_DISSECT_LIMITS_NONE,
+                                &narrowed);
     CHECK(rc == WZ_DISSECT_OK, "empty selector rc=%d", rc);
     CHECK(narrowed != NULL, "OK came back with no string");
     CHECK(strstr(narrowed, "\"narrowed_by_selector\":false") != NULL,
@@ -4452,7 +4346,8 @@ int main(void) {
     wz_dissect_string_free(narrowed);
 
     narrowed = NULL;
-    rc = wz_dissect_pcap_census_where(pcap, sizeof pcap, "key === x", &narrowed);
+    rc = wz_dissect_pcap_census(pcap, sizeof pcap, "key === x",
+                                WZ_DISSECT_LIMITS_NONE, &narrowed);
     CHECK(rc == WZ_DISSECT_ERR_SELECTOR, "bad selector rc=%d, expected %d", rc,
           WZ_DISSECT_ERR_SELECTOR);
     CHECK(narrowed == NULL, "a refused selector handed back a string");
@@ -4506,7 +4401,8 @@ int main(void) {
      * are there for an idle capture too -- a consumer that indexes a key which
      * is absent on quiet traffic crashes on the quietest network. */
     char *fields = NULL;
-    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &fields);
+    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL, NULL,
+                                WZ_DISSECT_LIMITS_NONE, &fields);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
     CHECK(fields != NULL, "OK came back with no string");
     CHECK(strstr(fields, "\"stream_flows\"") != NULL, "no stream half: %s",
@@ -4520,10 +4416,12 @@ int main(void) {
 
     /* Same memory rule, same refusals. */
     fields = NULL;
-    rc = wz_dissect_pcap_fields(truncated, sizeof truncated, 0, &fields);
+    rc = wz_dissect_pcap_fields(truncated, sizeof truncated, 0, NULL, NULL,
+                                WZ_DISSECT_LIMITS_NONE, &fields);
     CHECK(rc == WZ_DISSECT_ERR_BAD_CAPTURE, "fields truncated rc=%d", rc);
     CHECK(fields == NULL, "a bad capture handed back a string");
-    rc = wz_dissect_pcap_fields(NULL, 0, 0, &fields);
+    rc = wz_dissect_pcap_fields(NULL, 0, 0, NULL, NULL, WZ_DISSECT_LIMITS_NONE,
+                                &fields);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "fields null bytes rc=%d", rc);
 
     /* R311y856 -- the payload seam a program LINKS. The Rust side owns the
@@ -4534,8 +4432,9 @@ int main(void) {
      * the silence that would leave a reader blaming the traffic for their own
      * rule. */
     char *decoded = NULL;
-    rc = wz_dissect_pcap_fields_with_payloads(pcap, sizeof pcap, 0,
-                                              "demo/temp=protobuf", &decoded);
+    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL,
+                                "demo/temp=protobuf", WZ_DISSECT_LIMITS_NONE,
+                                &decoded);
     CHECK(rc == WZ_DISSECT_OK, "fields_with_payloads rc=%d", rc);
     CHECK(decoded != NULL, "OK came back with no string");
     CHECK(strstr(decoded, "\"stream_flows\"") != NULL,
@@ -4543,9 +4442,9 @@ int main(void) {
     wz_dissect_string_free(decoded);
 
     decoded = NULL;
-    rc = wz_dissect_pcap_fields_with_payloads(pcap, sizeof pcap, 0,
-                                              "demo/temp=nosuchformat",
-                                              &decoded);
+    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL,
+                                "demo/temp=nosuchformat",
+                                WZ_DISSECT_LIMITS_NONE, &decoded);
     CHECK(rc == WZ_DISSECT_ERR_DECLARATION,
           "an unknown format must be its own refusal, got rc=%d", rc);
     CHECK(decoded == NULL, "a refused declaration handed back a string");
@@ -4562,8 +4461,8 @@ int main(void) {
     snprintf(profile_decl, sizeof profile_decl,
              "#c-demo=%s\ndemo/temp=c-demo@pkg.Msg\n", e2e_profile);
     decoded = NULL;
-    rc = wz_dissect_pcap_fields_with_payloads(pcap, sizeof pcap, 0,
-                                              profile_decl, &decoded);
+    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL, profile_decl,
+                                WZ_DISSECT_LIMITS_NONE, &decoded);
     CHECK(rc == WZ_DISSECT_OK, "a profile declaration rc=%d", rc);
     CHECK(decoded != NULL, "OK came back with no string");
     CHECK(strstr(decoded, "\"stream_flows\"") != NULL,
@@ -4581,8 +4480,9 @@ int main(void) {
     wz_dissect_string_free(profile_verdict);
 
     decoded = NULL;
-    rc = wz_dissect_pcap_fields_with_payloads(
-        pcap, sizeof pcap, 0, "#c-demo={\"name\":\"other\"}\n", &decoded);
+    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL,
+                                "#c-demo={\"name\":\"other\"}\n",
+                                WZ_DISSECT_LIMITS_NONE, &decoded);
     CHECK(rc == WZ_DISSECT_ERR_DECLARATION,
           "a profile that does not read must be refused, got rc=%d", rc);
     CHECK(decoded == NULL, "a refused profile handed back a string");
@@ -4625,7 +4525,7 @@ int main(void) {
           "each line must say the kind it was read as: %s", declared);
     wz_dissect_string_free(declared);
 
-    /* (ABI 28) One key expression, judged. A pattern the drop-in's constructor
+    /* One key expression, judged. A pattern the drop-in's constructor
      * refuses is refused here, and the verdict names the chunk, the byte and the
      * reason; the declaration door agrees. */
     {
@@ -4717,7 +4617,7 @@ int main(void) {
         const char *name;
         unsigned revision;
         char *doc;
-    } revisioned[24];
+    } revisioned[23];
     revisioned[0].name = "census";
     /* R2119 (open-debt item 455) -- 2: the census announced `first_packet`'s
      * retirement beside its successor `first_anchor`.
@@ -4856,7 +4756,8 @@ int main(void) {
      * retires. */
     revisioned[0].revision = 32;
     revisioned[0].doc = NULL;
-    rc = wz_dissect_pcap_census(pcap, sizeof pcap, &revisioned[0].doc);
+    rc = wz_dissect_pcap_census(pcap, sizeof pcap, NULL,
+                                WZ_DISSECT_LIMITS_NONE, &revisioned[0].doc);
     CHECK(rc == WZ_DISSECT_OK, "census rc=%d", rc);
     revisioned[1].name = "summary";
     /* R2121 (item 460) -- 2 when the skip census gained `inert_counters`.
@@ -4894,7 +4795,8 @@ int main(void) {
      * nothing retires. */
     revisioned[1].revision = 13;
     revisioned[1].doc = NULL;
-    rc = wz_dissect_pcap_summary(pcap, sizeof pcap, &revisioned[1].doc);
+    rc = wz_dissect_pcap_summary(pcap, sizeof pcap, WZ_DISSECT_LIMITS_NONE,
+                                 NULL, 0, &revisioned[1].doc);
     CHECK(rc == WZ_DISSECT_OK, "summary rc=%d", rc);
     revisioned[2].name = "fields";
     /* R2175 (item 552) -- 2 when the PAYLOAD PLANE joined the pin. Revision 1
@@ -5254,7 +5156,8 @@ int main(void) {
      * nothing retires. */
     revisioned[2].revision = 106;
     revisioned[2].doc = NULL;
-    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
+    rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL, NULL,
+                                WZ_DISSECT_LIMITS_NONE, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
     revisioned[3].name = "readable_surfaces";
     /* R2175 (item 552) -- 3 when it gained `value_families`: which keys carry a
@@ -5265,13 +5168,13 @@ int main(void) {
      * word decides none.
      * 5 when it gained `payload_formats`: the names of the payload formats this
      * build decodes without a declared layout. An addition; nothing retires.
-     * 6 when the function list took the key `functions`, its old key carrying
-     * the same rows once more as it retires. */
-    revisioned[3].revision = 6;
+     * 6 when the function list took the key `functions`; 7 when its old key and
+     * each row's `subsumed_by` went. */
+    revisioned[3].revision = 7;
     revisioned[3].doc = NULL;
     rc = wz_dissect_readable_surfaces(&revisioned[3].doc);
     CHECK(rc == WZ_DISSECT_OK, "surfaces rc=%d", rc);
-    /* (ABI 23) -- built by a door that takes a handle, so it comes from one; an
+    /* Built by a door that takes a handle, so it comes from one; an
      * empty handle still answers, which is the cheapest way to hold the
      * document's opening to the revision this consumer was written against. */
     revisioned[4].name = "retention";
@@ -5300,13 +5203,13 @@ int main(void) {
     revisioned[4].doc = NULL;
     {
         wz_dissect_live *retained = NULL;
-        rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &retained);
+        rc = open_live(WZ_DISSECT_LIMITS_NONE, &retained);
         CHECK(rc == WZ_DISSECT_OK, "retention handle rc=%d", rc);
         rc = wz_dissect_live_retention(retained, &revisioned[4].doc);
         CHECK(rc == WZ_DISSECT_OK, "retention rc=%d", rc);
         wz_dissect_live_close(retained);
     }
-    /* (ABI 24) -- the health document, from an empty handle for the same
+    /* The health document, from an empty handle for the same
      * reason: an empty handle still answers. */
     revisioned[5].name = "health";
     /* 2 when it gained `datagram_sequence`; 3 on the summary's move to 6, the
@@ -5322,19 +5225,20 @@ int main(void) {
     revisioned[5].doc = NULL;
     {
         wz_dissect_live *healthy = NULL;
-        rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &healthy);
+        rc = open_live(WZ_DISSECT_LIMITS_NONE, &healthy);
         CHECK(rc == WZ_DISSECT_OK, "health handle rc=%d", rc);
         rc = wz_dissect_live_health(healthy, &revisioned[5].doc);
         CHECK(rc == WZ_DISSECT_OK, "health rc=%d", rc);
         wz_dissect_live_close(healthy);
     }
-    /* (ABI 25) -- the .proto door's document. 1: the first revision a consumer
+    /* The .proto door's document. 1: the first revision a consumer
      * could read. 2: the text carries the schema files and its rule names the
-     * root message; no key moves. Built from a one-message schema, which is
+     * root message; no key moves. 3: the pairs are a list, and `refused` says
+     * which were not declared. Built from a one-message schema, which is
      * the cheapest way to hold the document's opening to the revision this
      * consumer was written against. */
     revisioned[6].name = "declarations_from_proto";
-    revisioned[6].revision = 2;
+    revisioned[6].revision = 3;
     revisioned[6].doc = NULL;
     {
         static const char tiny[] = "syntax = \"proto3\"; message M { int32 a = 1; }";
@@ -5342,18 +5246,16 @@ int main(void) {
         one.name = "a.proto";
         one.text = (const unsigned char *)tiny;
         one.text_len = sizeof tiny - 1;
-        rc = wz_dissect_declarations_from_proto("k", "M", &one, 1, 0,
-                                                &revisioned[6].doc);
+        rc = from_proto_one("k", "M", &one, 1, 0, &revisioned[6].doc);
         CHECK(rc == WZ_DISSECT_OK, "from_proto document rc=%d", rc);
     }
-    /* (ABI 26) -- the two protected-frame documents. 1: the first revision a
+    /* The two protected-frame documents. 1: the first revision a
      * consumer could read. Each is built from the smallest profile there is,
      * which is the cheapest way to hold the document's opening to the revision
      * this consumer was written against. e2e_wrap is at 2 since its body could
      * be described (an `@body` member of the values text); e2e_open is at 3
-     * since its header could be compared with expected values
-     * (wz_dissect_e2e_open_expecting; at 2 its body could be read by its
-     * schema), and the first open door writes that revision too. */
+     * since its header could be compared with expected values (at 2 its body
+     * could be read by its schema). */
     revisioned[7].name = "e2e_wrap";
     revisioned[7].revision = 2;
     revisioned[7].doc = NULL;
@@ -5366,11 +5268,11 @@ int main(void) {
     revisioned[8].doc = NULL;
     {
         static const unsigned char header_only[6] = {0, 0, 6, 1, 0, 255};
-        rc = wz_dissect_e2e_open(e2e_profile, header_only, sizeof header_only,
-                                 &revisioned[8].doc);
+        rc = wz_dissect_e2e_open(e2e_profile, NULL, NULL, header_only,
+                                 sizeof header_only, &revisioned[8].doc);
         CHECK(rc == WZ_DISSECT_OK, "e2e_open document rc=%d", rc);
     }
-    /* (ABI 29) -- the value door's document. 1: the first revision a consumer
+    /* The value door's document. 1: the first revision a consumer
      * could read. Built from a one-message schema and an empty object, which is
      * the cheapest way to hold the document's opening to the revision this
      * consumer was written against. */
@@ -5386,7 +5288,7 @@ int main(void) {
         rc = wz_dissect_proto_encode("M", &one, 1, 0, "{}", &revisioned[9].doc);
         CHECK(rc == WZ_DISSECT_OK, "proto_encode document rc=%d", rc);
     }
-    /* (ABI 30) -- the transport build document. 1: the first revision a
+    /* The transport build document. 1: the first revision a
      * consumer could read. 2: every layout row's `within` and `covered_by`.
      * Built from a KeepAlive, the smallest message there is. */
     revisioned[10].name = "transport_build";
@@ -5396,9 +5298,9 @@ int main(void) {
                                     WZ_DISSECT_FRAMING_DATAGRAM,
                                     &revisioned[10].doc);
     CHECK(rc == WZ_DISSECT_OK, "transport_build document rc=%d", rc);
-    /* (ABI 32) -- the layout document of a unit already held. 1: the first
+    /* The layout document of a unit already held. 1: the first
      * revision a consumer could read. 2: a protected frame's rows under a
-     * profile (ABI 56), the two row keys, `checksum` and `big_endian`. Built
+     * profile, the two row keys, `checksum` and `big_endian`. Built
      * from a KeepAlive, the smallest message there is, as the build document
      * above is. */
     revisioned[11].name = "transport_layout";
@@ -5408,10 +5310,10 @@ int main(void) {
         static const unsigned char keepalive_unit[1] = {0x04};
         rc = wz_dissect_transport_layout(keepalive_unit, sizeof keepalive_unit,
                                          WZ_DISSECT_FRAMING_DATAGRAM, NULL,
-                                         &revisioned[11].doc);
+                                         NULL, &revisioned[11].doc);
         CHECK(rc == WZ_DISSECT_OK, "transport_layout document rc=%d", rc);
     }
-    /* (ABI 33) -- the session table. 1: the first revision a consumer could
+    /* The session table. 1: the first revision a consumer could
      * read. Built from a container that is not a capture, which is the cheapest
      * way to hold the document's opening to the revision this consumer was
      * written against: a refusal is the same document, under the same envelope.
@@ -5457,11 +5359,11 @@ int main(void) {
     revisioned[12].name = "session_table";
     revisioned[12].revision = 19;
     revisioned[12].doc = NULL;
-    rc = wz_dissect_pcap_session_table((const unsigned char *)"not a capture", 13,
-                                       WZ_DISSECT_LIMITS_NONE,
+    rc = wz_dissect_pcap_session_table((const unsigned char *)"not a capture",
+                                       13, WZ_DISSECT_LIMITS_NONE, NULL, 0,
                                        &revisioned[12].doc);
     CHECK(rc == WZ_DISSECT_OK, "session_table document rc=%d", rc);
-    /* (ABI 34) -- the three documents of the write doors, each at 1, the first
+    /* The three documents of the write doors, each at 1, the first
      * revision a consumer could read. Built from the cheapest input each door
      * answers: a refusal is the same document under the same envelope. */
     revisioned[13].name = "keyexpr_relate";
@@ -5490,63 +5392,43 @@ int main(void) {
         rc = wz_dissect_proto_describe("M", &one, 1, 0, &revisioned[15].doc);
     }
     CHECK(rc == WZ_DISSECT_OK, "proto_message document rc=%d", rc);
-    /* (ABI 35) -- the binder's verdict, at 1. A selector with no node term and
+    /* The binder's verdict, at 1. A selector with no node term and
      * no table is the cheapest input it answers; the same envelope opens a
      * refusal.
      * 2: the rule binder's three refusals join; no key moves. */
     revisioned[16].name = "selector_bind";
     revisioned[16].revision = 2;
     revisioned[16].doc = NULL;
-    rc = wz_dissect_selector_bind("kind == put", NULL, &revisioned[16].doc);
+    rc = wz_dissect_selector_bind("kind == put", NULL, NULL,
+                                  &revisioned[16].doc);
     CHECK(rc == WZ_DISSECT_OK, "selector_bind document rc=%d", rc);
-    /* (ABI 60) -- the zone binder writes the binder's document, with the
-     * caller's offset after a `time` literal that carries none, and refuses an
-     * offset no zone has with no string. */
-    {
-        char *zoned = NULL;
-        rc = wz_dissect_selector_bind_in_zone("time > 12:04", NULL, 540, &zoned);
-        CHECK(rc == WZ_DISSECT_OK && zoned != NULL, "selector_bind_in_zone rc=%d", rc);
-        if (zoned != NULL) {
-            CHECK(strncmp(zoned, "{\"document\":{\"name\":\"selector_bind\",\"revision\":2},",
-                          strlen("{\"document\":{\"name\":\"selector_bind\",\"revision\":2},")) ==
-                      0,
-                  "the zone binder writes the binder's document: %s", zoned);
-            CHECK(strstr(zoned, "\"selector\":\"time > 12:04+09:00\"") != NULL,
-                  "the offset is not written after the literal: %s", zoned);
-            wz_dissect_string_free(zoned);
-        }
-        zoned = NULL;
-        rc = wz_dissect_selector_bind_in_zone("time > 12:04", NULL, 1440, &zoned);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && zoned == NULL,
-              "an offset past 23:59 rc=%d", rc);
-        rc = wz_dissect_selector_bind_in_zone(NULL, NULL, 0, &zoned);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && zoned == NULL,
-              "a null selector rc=%d", rc);
-    }
-    /* (ABI 65) -- the rule binder writes the offset in force onto a date, the
-     * rule onto a clock time, refuses a date the clock skips with its span, and
-     * refuses a null with no string. */
+    /* A zone's rule writes the offset in force onto a date, the rule onto a clock
+     * time and the one offset of a zone that never changes onto either, and
+     * refuses a date the clock skips with its span. No rule leaves the literal as
+     * it is, and a null selector is refused with no string. */
     {
         static const char cet[] = "CET-1CEST,M3.5.0,M10.5.0/3";
         char *ruled = NULL;
-        rc = wz_dissect_selector_bind_in_tz("time > 2026-07-15T12:00", NULL, cet, &ruled);
-        CHECK(rc == WZ_DISSECT_OK && ruled != NULL, "selector_bind_in_tz rc=%d", rc);
+        rc = wz_dissect_selector_bind("time > 2026-07-15T12:00", NULL, cet,
+                                      &ruled);
+        CHECK(rc == WZ_DISSECT_OK && ruled != NULL, "selector_bind under a rule rc=%d", rc);
         if (ruled != NULL) {
             CHECK(strstr(ruled, "\"selector\":\"time > 2026-07-15T12:00+02:00\"") != NULL,
                   "the summer offset is not written after the date: %s", ruled);
             wz_dissect_string_free(ruled);
         }
         ruled = NULL;
-        rc = wz_dissect_selector_bind_in_tz("time > 12:04", NULL, cet, &ruled);
-        CHECK(rc == WZ_DISSECT_OK && ruled != NULL, "selector_bind_in_tz clock rc=%d", rc);
+        rc = wz_dissect_selector_bind("time > 12:04", NULL, cet, &ruled);
+        CHECK(rc == WZ_DISSECT_OK && ruled != NULL, "selector_bind under a rule clock rc=%d", rc);
         if (ruled != NULL) {
             CHECK(strstr(ruled, "12:04[CET-1CEST,M3.5.0,M10.5.0/3]") != NULL,
                   "the rule is not written onto the clock time: %s", ruled);
             wz_dissect_string_free(ruled);
         }
         ruled = NULL;
-        rc = wz_dissect_selector_bind_in_tz("time > 2026-03-29T02:30", NULL, cet, &ruled);
-        CHECK(rc == WZ_DISSECT_OK && ruled != NULL, "selector_bind_in_tz skipped rc=%d", rc);
+        rc = wz_dissect_selector_bind("time > 2026-03-29T02:30", NULL, cet,
+                                      &ruled);
+        CHECK(rc == WZ_DISSECT_OK && ruled != NULL, "selector_bind under a rule skipped rc=%d", rc);
         if (ruled != NULL) {
             CHECK(strstr(ruled, "\"refusal\":\"skipped_time\"") != NULL &&
                       strstr(ruled, "\"start\":7,\"end\":23") != NULL,
@@ -5554,10 +5436,25 @@ int main(void) {
             wz_dissect_string_free(ruled);
         }
         ruled = NULL;
-        rc = wz_dissect_selector_bind_in_tz("time > 12:04", NULL, NULL, &ruled);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && ruled == NULL, "a null rule rc=%d", rc);
+        rc = wz_dissect_selector_bind("time > 12:04", NULL, "<+09>-9", &ruled);
+        CHECK(rc == WZ_DISSECT_OK && ruled != NULL &&
+                  strstr(ruled, "\"selector\":\"time > 12:04+09:00\"") != NULL,
+              "one offset is not written after the literal: rc=%d %s", rc,
+              ruled ? ruled : "(null)");
+        wz_dissect_string_free(ruled);
+        ruled = NULL;
+        rc = wz_dissect_selector_bind("time > 12:04", NULL, NULL, &ruled);
+        CHECK(rc == WZ_DISSECT_OK && ruled != NULL &&
+                  strstr(ruled, "\"selector\":\"time > 12:04\"") != NULL,
+              "with no rule the literal is not as it was typed: rc=%d %s", rc,
+              ruled ? ruled : "(null)");
+        wz_dissect_string_free(ruled);
+        ruled = NULL;
+        rc = wz_dissect_selector_bind(NULL, NULL, cet, &ruled);
+        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && ruled == NULL,
+              "a null selector rc=%d", rc);
     }
-    /* (ABI 36) -- the message list, at 1: the cheapest input it answers is one
+    /* The message list, at 1: the cheapest input it answers is one
      * file with one message. */
     revisioned[17].name = "proto_message_list";
     revisioned[17].revision = 1;
@@ -5572,7 +5469,7 @@ int main(void) {
         rc = wz_dissect_proto_messages(&one, 1, &revisioned[17].doc);
     }
     CHECK(rc == WZ_DISSECT_OK, "proto_message_list document rc=%d", rc);
-    /* (ABI 38) -- the since document, at 3: an empty handle still answers, the
+    /* The since document, at 3: an empty handle still answers, the
      * cheapest way to hold the document's opening to the revision this
      * consumer was written against.
      * 2: its `window` gains `continued`, whether the call found the selector's
@@ -5594,18 +5491,18 @@ int main(void) {
     revisioned[18].doc = NULL;
     {
         wz_dissect_live *quiet = NULL;
-        rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &quiet);
+        rc = open_live(WZ_DISSECT_LIMITS_NONE, &quiet);
         CHECK(rc == WZ_DISSECT_OK, "since handle rc=%d", rc);
-        rc = wz_dissect_live_selection_since(quiet, "bytes >= 0", 0,
+        rc = wz_dissect_live_selection_since(quiet, NULL, "bytes >= 0", 0,
                                              &revisioned[18].doc);
         CHECK(rc == WZ_DISSECT_OK, "selection_since document rc=%d", rc);
         wz_dissect_live_close(quiet);
     }
-    /* (ABI 44) -- the field list, at 4: it takes no input at all. 2: the row's
+    /* The field list, at 4: it takes no input at all. 2: the row's
      * facts join the fixed fields. 3: `zenoh`, the flow's word, joins them.
      * 4: its words become the sequential test's three. */
     revisioned[19].name = "selector_fields";
-    /* 5: `renamed`, the renames of published paths, joined; empty here.
+    /* 5: `renamed`, the renames of published paths, joined.
      * 6: the end-to-end judge's four fields join the fixed fields; no key
      * moves.
      * 7: `row`, the row's place in the documents, joins them; no key moves.
@@ -5616,8 +5513,9 @@ int main(void) {
      * 10: `iface` and `iface.all`, the capture interfaces, join the fixed
      * fields; no key moves.
      * 11: `time` reads a fraction to nine places and `iface` the interface
-     * of the row's packet; no key moves. */
-    revisioned[19].revision = 11;
+     * of the row's packet; no key moves.
+     * 12: `renamed` goes: a path is read by the name it has. */
+    revisioned[19].revision = 12;
     revisioned[19].doc = NULL;
     rc = wz_dissect_selector_fields(&revisioned[19].doc);
     CHECK(rc == WZ_DISSECT_OK, "selector_fields document rc=%d", rc);
@@ -5662,7 +5560,7 @@ int main(void) {
         wz_dissect_string_free(taken);
     }
 
-    /* (ABI 51) -- WHAT A HANDLE HOLDS IN MEMORY, from an empty handle for the
+    /* WHAT A HANDLE HOLDS IN MEMORY, from an empty handle for the
      * reason the retention document is: an empty handle still answers, and the
      * opening is what this consumer pins. 1: the first revision a consumer could
      * read. The document says what it counts (`scope`), in what unit, and the
@@ -5678,7 +5576,7 @@ int main(void) {
     {
         wz_dissect_live *kept = NULL;
         char *refused = NULL;
-        rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &kept);
+        rc = open_live(WZ_DISSECT_LIMITS_NONE, &kept);
         CHECK(rc == WZ_DISSECT_OK, "memory handle rc=%d", rc);
         rc = wz_dissect_live_memory(kept, &revisioned[20].doc);
         CHECK(rc == WZ_DISSECT_OK && revisioned[20].doc != NULL,
@@ -5696,7 +5594,7 @@ int main(void) {
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out memory rc=%d", rc);
         wz_dissect_live_close(kept);
     }
-    /* (ABI 72) -- the transfers a declaration text describes, at 1.
+    /* The transfers a declaration text describes, at 1.
      * 2: a `role` widens by `key` and `version`, with the field document's
      * 101. No key arrives; nothing retires.
      * 3: a receiver gains `ended_as`, `reopened` and `offer_seen`, which the
@@ -5716,7 +5614,7 @@ int main(void) {
     {
         wz_dissect_live *moving = NULL;
         char *since = NULL;
-        rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &moving);
+        rc = open_live(WZ_DISSECT_LIMITS_NONE, &moving);
         CHECK(rc == WZ_DISSECT_OK, "transfers handle rc=%d", rc);
         rc = wz_dissect_live_transfers_since(moving, "", 0, &since);
         CHECK(rc == WZ_DISSECT_OK && since != NULL &&
@@ -5725,25 +5623,13 @@ int main(void) {
         wz_dissect_string_free(since);
         since = NULL;
         rc = wz_dissect_live_transfers_since(moving, NULL, 0, &since);
-        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && since == NULL,
-              "null declarations rc=%d", rc);
+        CHECK(rc == WZ_DISSECT_OK && since != NULL &&
+                  strstr(since, "\"transfers\":[]") != NULL,
+              "null declarations describe no transfer: rc=%d", rc);
+        wz_dissect_string_free(since);
         wz_dissect_live_close(moving);
     }
-    /* (ABI 73) -- one text for many keys of a schema, at 1. */
-    revisioned[23].name = "declarations_from_proto_many";
-    revisioned[23].revision = 1;
-    revisioned[23].doc = NULL;
-    {
-        static const char tiny[] = "syntax = \"proto3\"; message M { int32 a = 1; }";
-        wz_dissect_proto_file one;
-        one.name = "a.proto";
-        one.text = (const unsigned char *)tiny;
-        one.text_len = sizeof tiny - 1;
-        rc = wz_dissect_declarations_from_proto_many(NULL, 0, &one, 1, 0,
-                                                     &revisioned[23].doc);
-        CHECK(rc == WZ_DISSECT_OK, "from_proto_many document rc=%d", rc);
-    }
-    /* (ABI 52) -- the sentence a node of the field document offers, at 1. The
+    /* The sentence a node of the field document offers, at 1. The
      * node object is the one the field document above writes for a Frame's
      * `sn`, handed back as this consumer read it; the sentence is the
      * library's, so this file holds no quoting or tail rule of its own. */
@@ -5808,7 +5694,7 @@ int main(void) {
         wz_dissect_string_free(revisioned[i].doc);
     }
 
-    /* (ABI 35) -- A NODE NAME BOUND TO THE ZID IT STANDS FOR, driven from C the
+    /* A NODE NAME BOUND TO THE ZID IT STANDS FOR, driven from C the
      * way a consumer holding a list of named nodes does it: the table crosses as
      * text, the selector that comes back is the language's own, and a door never
      * sees a name. The refusal of a name the table lacks is a successful verdict
@@ -5818,9 +5704,9 @@ int main(void) {
         char *bound = NULL;
         char *unnamed = NULL;
         char *doc = NULL;
-        rc = wz_dissect_selector_bind(
-            "kind == put and node == \"front camera\"",
-            "{\"front camera\":\"ff0eedd0c0b0a0908070605040302011\"}", &bound);
+        rc = wz_dissect_selector_bind("kind == put and node == \"front camera\"",
+                                      "{\"front camera\":\"ff0eedd0c0b0a0908070605040302011\"}",
+                                      NULL, &bound);
         CHECK(rc == WZ_DISSECT_OK, "selector_bind rc=%d", rc);
         CHECK(bound != NULL && strstr(bound, "\"ok\":true") != NULL &&
                   strstr(bound,
@@ -5830,7 +5716,7 @@ int main(void) {
               bound ? bound : "(null)");
         wz_dissect_string_free(bound);
 
-        rc = wz_dissect_selector_bind("node == radar", "{}", &unnamed);
+        rc = wz_dissect_selector_bind("node == radar", "{}", NULL, &unnamed);
         CHECK(rc == WZ_DISSECT_OK, "selector_bind (unknown name) rc=%d", rc);
         CHECK(unnamed != NULL && strstr(unnamed, "\"ok\":false") != NULL &&
                   strstr(unnamed, "\"refusal\":\"unknown_node\"") != NULL &&
@@ -5840,14 +5726,14 @@ int main(void) {
               unnamed ? unnamed : "(null)");
         wz_dissect_string_free(unnamed);
 
-        rc = wz_dissect_pcap_census_where(pcap, sizeof pcap, "node == radar",
-                                          &doc);
+        rc = wz_dissect_pcap_census(pcap, sizeof pcap, "node == radar",
+                                    WZ_DISSECT_LIMITS_NONE, &doc);
         CHECK(rc == WZ_DISSECT_ERR_SELECTOR && doc == NULL,
               "a door must refuse a selector that still holds a node name, "
               "not read it as a miss (rc=%d)", rc);
     }
 
-    /* (ABI 36) -- THE MESSAGES OF A SCHEMA LISTED AND AN OPTION'S ORIGIN, driven
+    /* THE MESSAGES OF A SCHEMA LISTED AND AN OPTION'S ORIGIN, driven
      * from C the way a consumer that lets a person pick a message does it: the
      * list needs no root, every full name it gives is a root the description
      * door takes, and an option says where it is defined. */
@@ -5929,9 +5815,9 @@ int main(void) {
      * already there, so the header's "no callbacks run" is untouched. */
     {
         char *described = NULL;
-        rc = wz_dissect_pcap_fields_with_payloads(
-            pcap, sizeof pcap, 0,
-            "#profile=tag:u8,rest_of_it:rest\ndemo/temp=profile", &described);
+        rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL,
+                                    "#profile=tag:u8,rest_of_it:rest\ndemo/temp=profile",
+                                    WZ_DISSECT_LIMITS_NONE, &described);
         CHECK(rc == WZ_DISSECT_OK, "described fields rc=%d", rc);
         CHECK(described != NULL, "OK came back with no string");
         wz_dissect_string_free(described);
@@ -5940,9 +5826,9 @@ int main(void) {
          * the same code an unknown format name gets, because both are the
          * caller's text rather than the traffic. */
         described = NULL;
-        rc = wz_dissect_pcap_fields_with_payloads(pcap, sizeof pcap, 0,
-                                                  "#profile=tag:u24le",
-                                                  &described);
+        rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, NULL,
+                                    "#profile=tag:u24le",
+                                    WZ_DISSECT_LIMITS_NONE, &described);
         CHECK(rc == WZ_DISSECT_ERR_DECLARATION,
               "an unreadable layout must be its own refusal, got rc=%d", rc);
         CHECK(described == NULL, "a refused declaration handed back a string");
@@ -5958,140 +5844,140 @@ int main(void) {
         wz_dissect_string_free(verdict);
     }
 
-    /* R2102 (ABI 11) -- the LIVE door, which is the one capability in this
+    /* R2102 the LIVE door, which is the one capability in this
      * header that is not a call over a buffer the caller already holds whole. */
     if (check_live_door() != 0) {
         return 1;
     }
 
-    /* R2171 (ABI 13) -- and the door that joins the two halves, so a FROZEN
+    /* R2171 and the door that joins the two halves, so a FROZEN
      * capture can drive the record door a live tap uses. */
     if (check_replay_door() != 0) {
         return 1;
     }
 
-    /* R2373 (ABI 15) -- and the container that is still being WRITTEN, which
+    /* R2373 and the container that is still being WRITTEN, which
      * the replay door cannot serve: it hands back a new handle, and a growing
      * capture has no moment at which that is the right answer. */
     if (check_follow_door() != 0) {
         return 1;
     }
 
-    /* (ABI 50) -- and both over a capture the caller LENDS the handle, which
+    /* And both over a capture the caller LENDS the handle, which
      * keeps no copy of the TCP payloads in it. */
     if (check_lent_doors() != 0) {
         return 1;
     }
 
-    /* (ABI 25) -- and a .proto schema turned into the declarations the doors
+    /* And a .proto schema turned into the declarations the doors
      * above take, so a consumer offering "add from file" never reads .proto. */
     if (check_proto_door() != 0) {
         return 1;
     }
 
-    /* (ABI 29) -- and field values, as JSON, turned into the protobuf bytes of
+    /* And field values, as JSON, turned into the protobuf bytes of
      * that schema's message, so a consumer that sends never writes the wire
      * format itself. */
     if (check_proto_encode_door() != 0) {
         return 1;
     }
 
-    /* (ABI 75) -- the same bytes, from a schema read once, around a buffer this
+    /* The same bytes, from a schema read once, around a buffer this
      * program lends. */
     if (check_proto_plan_doors() != 0) {
         return 1;
     }
 
-    /* (ABI 34) -- and the three doors that let a consumer build and check a write
+    /* And the three doors that let a consumer build and check a write
      * without reading a .proto or judging a key expression itself. */
     if (check_relate_match_describe_doors() != 0) {
         return 1;
     }
 
-    /* (ABI 54) -- and a node's lifecycle answer read with no session library
+    /* And a node's lifecycle answer read with no session library
      * linked, into the struct the participant's library fills. */
     if (check_lifecycle_door() != 0) {
         return 1;
     }
 
-    /* (ABI 26) -- and a protected frame built and opened under a profile the
+    /* And a protected frame built and opened under a profile the
      * consumer passes as text, so it never carries the arithmetic itself. */
     if (check_e2e_doors() != 0) {
         return 1;
     }
 
-    /* (ABI 30) -- and a transport message built from the fields the consumer
+    /* And a transport message built from the fields the consumer
      * sets, whose report says where each of them sits. */
     if (check_transport_build_door() != 0) {
         return 1;
     }
 
-    /* (ABI 32) -- and the same report for a unit the consumer already holds,
+    /* And the same report for a unit the consumer already holds,
      * which is what a program that mutates captured frames asks. */
     if (check_transport_layout_door() != 0) {
         return 1;
     }
 
-    /* (ABI 56) -- and the protected frame a carried message's payload holds,
+    /* And the protected frame a carried message's payload holds,
      * under a profile, so a checksum is found by its row. */
     if (check_transport_layout_e2e_door() != 0) {
         return 1;
     }
 
-    /* (ABI 33) -- and the capture read as sessions, from a container and from
+    /* And the capture read as sessions, from a container and from
      * a handle, one row per zid pair. */
     if (check_session_table_doors() != 0) {
         return 1;
     }
 
-    /* (ABI 27) -- and ONE message read in the light of the session it came
+    /* And ONE message read in the light of the session it came
      * out of, so a lowlatency session's data is not a blob of `Unknown`. */
     if (check_message_in_door() != 0) {
         return 1;
     }
 
-    /* R2205 (ABI 14) -- and the BYTES under the description, which is the one
+    /* R2205 and the BYTES under the description, which is the one
      * output of this library that is neither a document nor a scalar. */
     if (check_message_bytes_door() != 0) {
         return 1;
     }
 
-    /* (ABI 38) -- and the verdict over the rows AFTER A CURSOR. */
+    /* And the verdict over the rows AFTER A CURSOR. */
     if (check_selection_since_door() != 0) {
         return 1;
     }
 
-    /* (ABI 43) -- and the open that takes the two message ceilings. */
+    /* And the open that takes the two message ceilings. */
     if (check_open_bounded_door() != 0) {
         return 1;
     }
 
-    /* (ABI 61) -- and the open that takes its options as a sized struct. */
+    /* And the open that takes its options as a sized struct. */
     if (check_open_with_door() != 0) {
         return 1;
     }
 
-    /* (ABI 63) -- and one capture read as two containers by one handle. */
+    /* And one capture read as two containers by one handle. */
     if (check_follow_next_door() != 0) {
         return 1;
     }
 
-    /* (ABI 45) -- and the packets that carried the rows a selector picks. */
+    /* And the packets that carried the rows a selector picks. */
     if (check_selected_packets_door() != 0) {
         return 1;
     }
 
-    /* (ABI 46) -- and every packet of one link type in a container. */
+    /* And every packet of one link type in a container. */
     if (check_packets_of_link_type_door() != 0) {
         return 1;
     }
 
-    /* (ABI 47) -- and the Custom Options of those packets. */
+    /* And the Custom Options of those packets. */
     if (check_custom_options_door() != 0) {
         return 1;
     }
 
-    /* (ABI 49) -- and the options of those packets that are for local use. */
+    /* And the options of those packets that are for local use. */
     if (check_local_options_door() != 0) {
         return 1;
     }

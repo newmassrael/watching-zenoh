@@ -53,12 +53,12 @@ pub struct wz_capi_c_lifecycle_words_t {
     pub whatami: *const c_char,
     /// `dial` or `passive` (an open's); NULL is `dial`.
     pub mode: *const c_char,
+    /// A reset's generation.
+    pub generation: u64,
     /// Whether `generation` is given: a reset takes one, every other verb none.
     pub has_generation: bool,
     /// Zero.
     pub reserved: [u8; 7],
-    /// A reset's generation.
-    pub generation: u64,
 }
 
 impl Default for wz_capi_c_lifecycle_words_t {
@@ -71,9 +71,9 @@ impl Default for wz_capi_c_lifecycle_words_t {
             about: core::ptr::null(),
             whatami: core::ptr::null(),
             mode: core::ptr::null(),
+            generation: 0,
             has_generation: false,
             reserved: [0; 7],
-            generation: 0,
         }
     }
 }
@@ -102,9 +102,9 @@ crate::sized::sized_out!(unsafe wz_capi_c_lifecycle_read_t);
 const _: () = {
     use core::mem::{offset_of, size_of};
     const WORD: usize = size_of::<usize>();
-    assert!(offset_of!(wz_capi_c_lifecycle_words_t, has_generation) == 6 * WORD);
+    assert!(offset_of!(wz_capi_c_lifecycle_words_t, generation) == 6 * WORD);
     assert!(
-        offset_of!(wz_capi_c_lifecycle_words_t, generation) + 8
+        offset_of!(wz_capi_c_lifecycle_words_t, reserved) + 7
             == crate::struct_bases::wz_capi_c_lifecycle_words_t
     );
     assert!(AnswerReading::BASE == crate::struct_bases::wz_capi_c_lifecycle_read_t);

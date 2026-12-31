@@ -300,8 +300,8 @@ mod tests {
         assert!(plan.object_pool_bytes > 0, "the pools are reserved");
         #[cfg(feature = "object-pool-region")]
         assert!(
-            plan.region_bytes
-                >= plan.session_bytes + crate::session_region::ZEXT_SESSION_REGION_HEAD_BYTES
+            plan.region_bytes > plan.session_bytes,
+            "the record beside it"
         );
         #[cfg(not(feature = "object-pool-region"))]
         assert_eq!((plan.region_bytes, plan.region_align), (0, 0));

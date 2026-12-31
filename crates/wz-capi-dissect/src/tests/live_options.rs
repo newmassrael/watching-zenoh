@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `wz_dissect_live_open_with` across the boundary: the sized options a live
+//! `wz_dissect_live_open` across the boundary: the sized options a live
 //! handle is opened under, the refusals of options this library cannot honour,
 //! and a serial line declared through them read as a session.
 //!
@@ -11,21 +11,11 @@
 
 use super::*;
 
-/// The options a test opens a handle under: `limits` and nothing else set,
-/// with `size` the size this crate was compiled against.
-fn options(limits: c_int) -> WzDissectLiveOptions {
-    WzDissectLiveOptions {
-        size: core::mem::size_of::<WzDissectLiveOptions>(),
-        limits,
-        ..WzDissectLiveOptions::ZERO
-    }
-}
-
-/// `wz_dissect_live_open_with` the way C calls it, with the refusal code when
-/// it refuses.
+/// `wz_dissect_live_open` the way C calls it, with the refusal code when it
+/// refuses.
 fn open_with(options: *const WzDissectLiveOptions) -> Result<*mut live::LiveDissection, c_int> {
     let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
-    let rc = unsafe { wz_dissect_live_open_with(options, &mut handle) };
+    let rc = unsafe { wz_dissect_live_open(options, &mut handle) };
     if rc != WZ_DISSECT_OK {
         assert!(handle.is_null(), "a refused open handed back a handle");
         return Err(rc);
@@ -58,60 +48,54 @@ fn read_file(handle: *mut live::LiveDissection, file: &[u8]) {
     unsafe { wz_dissect_live_end(handle) };
 }
 
-/// THE LAYOUT IS THE ONE THE HEADER DECLARES on a 64-bit target, with no
-/// padding inside it, and the first published size is the whole of it.
+/// THE LAYOUT IS THE ONE THE HEADER DECLARES, with no padding inside it, on a
+/// 64-bit target; every field from `frames_per_flow` on stands at the same place
+/// on a 32-bit one less the eight bytes its pointer and count are narrower.
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn the_options_layout_is_the_one_the_header_declares() {
     use core::mem::{offset_of, size_of};
     type O = WzDissectLiveOptions;
-    assert_eq!(offset_of!(O, size), 0);
-    assert_eq!(offset_of!(O, limits), 8);
-    assert_eq!(offset_of!(O, serial_link_type_count), 12);
-    assert_eq!(offset_of!(O, serial_link_types), 16);
+    assert_eq!(offset_of!(O, struct_size), 0);
+    assert_eq!(offset_of!(O, serial_link_types), 8);
+    assert_eq!(offset_of!(O, serial_link_type_count), 16);
     assert_eq!(offset_of!(O, frames_per_flow), 24);
     assert_eq!(offset_of!(O, frames_total), 32);
     assert_eq!(offset_of!(O, stream_bytes_per_direction), 40);
-    assert_eq!(offset_of!(O, reassembly_window_ms), 48);
+    assert_eq!(offset_of!(O, stream_bytes_total), 48);
     assert_eq!(offset_of!(O, chain_bytes), 56);
-    assert_eq!(offset_of!(O, stream_bytes_total), 64);
-    assert_eq!(
-        size_of::<O>(),
-        72,
-        "ABI 62 appended two fields, ABI 64 one, ABI 67 one"
-    );
-    assert_eq!(
-        LIVE_OPTIONS_FIRST_SIZE, 40,
-        "the six fields the first published struct holds"
-    );
+    assert_eq!(offset_of!(O, reassembly_window_ms), 64);
+    assert_eq!(offset_of!(O, limits), 72);
+    assert_eq!(offset_of!(O, reserved), 73);
+    assert_eq!(size_of::<O>(), 80);
 }
 
 /// EVERY OPTION THIS LIBRARY CANNOT HONOUR IS REFUSED, and none quietly
 /// becomes a handle that ignores what was asked.
 ///
-/// A null pointer either side, a size below the first published struct, an
-/// unknown preset, a link-type count with no list, and a byte past this
-/// library's struct that a newer header set. Zero bytes past it are a caller
+/// A null pointer either side, a size below this library's struct, an unknown
+/// preset, a link-type count with no list, a reserved byte that is set, and a
+/// byte past this library's struct that a newer header set. Zero bytes past it are a caller
 /// compiled against a longer struct that set nothing this library does not
 /// know, and open.
 #[test]
 fn the_options_door_refuses_what_it_cannot_honour() {
     let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
     assert_eq!(
-        unsafe { wz_dissect_live_open_with(core::ptr::null(), &mut handle) },
+        unsafe { wz_dissect_live_open(core::ptr::null(), &mut handle) },
         WZ_DISSECT_ERR_INVALID_ARG,
         "a null options"
     );
-    let none = options(WZ_DISSECT_LIMITS_NONE);
+    let none = under(WZ_DISSECT_LIMITS_NONE);
     assert_eq!(
-        unsafe { wz_dissect_live_open_with(&none, core::ptr::null_mut()) },
+        unsafe { wz_dissect_live_open(&none, core::ptr::null_mut()) },
         WZ_DISSECT_ERR_INVALID_ARG,
         "a null out"
     );
 
     let short = WzDissectLiveOptions {
-        size: LIVE_OPTIONS_FIRST_SIZE - 1,
-        ..options(WZ_DISSECT_LIMITS_NONE)
+        struct_size: core::mem::size_of::<WzDissectLiveOptions>() - 1,
+        ..under(WZ_DISSECT_LIMITS_NONE)
     };
     assert_eq!(
         open_with(&short),
@@ -119,22 +103,31 @@ fn the_options_door_refuses_what_it_cannot_honour() {
         "a short size"
     );
     let zero = WzDissectLiveOptions {
-        size: 0,
-        ..options(WZ_DISSECT_LIMITS_NONE)
+        struct_size: 0,
+        ..under(WZ_DISSECT_LIMITS_NONE)
     };
     assert_eq!(
         open_with(&zero),
         Err(WZ_DISSECT_ERR_INVALID_ARG),
         "no size at all"
     );
+    let reserved = WzDissectLiveOptions {
+        reserved: [0, 0, 0, 0, 0, 0, 1],
+        ..under(WZ_DISSECT_LIMITS_NONE)
+    };
     assert_eq!(
-        open_with(&options(7)),
+        open_with(&reserved),
+        Err(WZ_DISSECT_ERR_INVALID_ARG),
+        "a reserved byte that is set"
+    );
+    assert_eq!(
+        open_with(&under(7)),
         Err(WZ_DISSECT_ERR_INVALID_ARG),
         "a preset this build does not know"
     );
     let listless = WzDissectLiveOptions {
         serial_link_type_count: 1,
-        ..options(WZ_DISSECT_LIMITS_NONE)
+        ..under(WZ_DISSECT_LIMITS_NONE)
     };
     assert_eq!(
         open_with(&listless),
@@ -149,8 +142,8 @@ fn the_options_door_refuses_what_it_cannot_honour() {
         let known = core::mem::size_of::<WzDissectLiveOptions>();
         let mut words = [0u64; 16];
         let front = WzDissectLiveOptions {
-            size: known + 8,
-            ..options(WZ_DISSECT_LIMITS_NONE)
+            struct_size: known + 8,
+            ..under(WZ_DISSECT_LIMITS_NONE)
         };
         // SAFETY: the buffer is 128 bytes, 8-aligned, and the struct is smaller.
         unsafe { core::ptr::write(words.as_mut_ptr().cast::<WzDissectLiveOptions>(), front) };
@@ -169,14 +162,13 @@ fn the_options_door_refuses_what_it_cannot_honour() {
     unsafe { wz_dissect_live_close(handle) };
 }
 
-/// THE OPTIONS DOOR IS THE TWO OPEN DOORS WITH THE OTHER FIELDS ZERO: the preset
-/// alone opens what `wz_dissect_live_open` opens, and the two frame ceilings
-/// arrive in `caps` and bite as `wz_dissect_live_open_bounded`'s do. Twelve
+/// A FIELD LEFT ZERO KEEPS THE PRESET'S FIGURE, and the two frame ceilings
+/// arrive in `caps` and bite. Twelve
 /// keep-alives over three flows under a per-flow ceiling of 4 and a total of 5
 /// leave five held and seven taken.
 #[test]
-fn the_options_door_is_the_two_open_doors_with_the_other_fields_zero() {
-    let preset = open_with(&options(WZ_DISSECT_LIMITS_LIVE_TAP)).expect("the preset opens");
+fn a_field_left_zero_keeps_the_presets_figure_and_the_ceilings_bite() {
+    let preset = open_with(&under(WZ_DISSECT_LIMITS_LIVE_TAP)).expect("the preset opens");
     let doc = live_retention(preset).expect("a fresh handle");
     assert_eq!(
         in_group(&doc, "frames_per_flow", "frames_per_flow"),
@@ -190,7 +182,7 @@ fn the_options_door_is_the_two_open_doors_with_the_other_fields_zero() {
     );
     unsafe { wz_dissect_live_close(preset) };
 
-    let none = open_with(&options(WZ_DISSECT_LIMITS_NONE)).expect("the preset opens");
+    let none = open_with(&under(WZ_DISSECT_LIMITS_NONE)).expect("the preset opens");
     let doc = live_retention(none).expect("a fresh handle");
     assert_eq!(
         in_group(&doc, "frames_per_flow", "frames_per_flow"),
@@ -207,7 +199,7 @@ fn the_options_door_is_the_two_open_doors_with_the_other_fields_zero() {
     let bounded = open_with(&WzDissectLiveOptions {
         frames_per_flow: 4,
         frames_total: 5,
-        ..options(WZ_DISSECT_LIMITS_LIVE_TAP)
+        ..under(WZ_DISSECT_LIMITS_LIVE_TAP)
     })
     .expect("the ceilings open");
     for i in 0..12u8 {
@@ -261,7 +253,7 @@ fn a_declared_serial_capture_reads_as_records_and_an_undeclared_one_is_skipped()
     let declared = open_with(&WzDissectLiveOptions {
         serial_link_type_count: 1,
         serial_link_types: link_types.as_ptr(),
-        ..options(WZ_DISSECT_LIMITS_NONE)
+        ..under(WZ_DISSECT_LIMITS_NONE)
     })
     .expect("a declaration opens");
     read_file(declared, &file);
@@ -326,7 +318,7 @@ fn a_serial_capture_on_one_interface_says_its_directions_are_unknown() {
     let handle = open_with(&WzDissectLiveOptions {
         serial_link_type_count: 1,
         serial_link_types: link_types.as_ptr(),
-        ..options(WZ_DISSECT_LIMITS_NONE)
+        ..under(WZ_DISSECT_LIMITS_NONE)
     })
     .expect("a declaration opens");
     read_file(handle, &file);
@@ -352,7 +344,7 @@ fn a_per_direction_ceiling_bounds_the_stream_and_keeps_every_messages_bytes() {
     for ceiling in [one, 1 << 20] {
         let handle = open_with(&WzDissectLiveOptions {
             stream_bytes_per_direction: ceiling as u64,
-            ..options(WZ_DISSECT_LIMITS_LIVE_TAP)
+            ..under(WZ_DISSECT_LIMITS_LIVE_TAP)
         })
         .expect("the ceiling opens");
         for (i, unit) in units.iter().enumerate() {
@@ -380,40 +372,19 @@ fn a_per_direction_ceiling_bounds_the_stream_and_keeps_every_messages_bytes() {
     }
 }
 
-/// THE TWO FIELDS ABI 62 APPENDED REACH THE DISSECTION, and a caller compiled
-/// against the struct before them keeps the preset's figures whatever lies past
-/// the size it wrote.
+/// THE STREAM CEILING AND THE REASSEMBLY WINDOW REACH THE DISSECTION.
 #[test]
-fn the_appended_fields_reach_the_handle_and_an_older_caller_keeps_the_presets() {
+fn the_stream_ceiling_and_the_window_reach_the_handle() {
     let chosen = open_with(&WzDissectLiveOptions {
         stream_bytes_per_direction: 4096,
         reassembly_window_ms: 1_500,
-        ..options(WZ_DISSECT_LIMITS_LIVE_TAP)
+        ..under(WZ_DISSECT_LIMITS_LIVE_TAP)
     })
     .expect("the options open");
     let limits = unsafe { (*chosen).dissection().limits() };
     assert_eq!(limits.stream_bytes_per_direction, Some(4096));
     assert_eq!(limits.reassembly_window_ms, Some(1_500));
     unsafe { wz_dissect_live_close(chosen) };
-
-    let older = open_with(&WzDissectLiveOptions {
-        size: LIVE_OPTIONS_FIRST_SIZE,
-        stream_bytes_per_direction: 4096,
-        reassembly_window_ms: 1_500,
-        ..options(WZ_DISSECT_LIMITS_LIVE_TAP)
-    })
-    .expect("the first published size opens");
-    let limits = unsafe { (*older).dissection().limits() };
-    let preset = wz_capture::DissectionLimits::for_live_tap();
-    assert_eq!(
-        limits.stream_bytes_per_direction, preset.stream_bytes_per_direction,
-        "a caller compiled before the field keeps the preset's byte ceiling"
-    );
-    assert_eq!(
-        limits.reassembly_window_ms, preset.reassembly_window_ms,
-        "and the preset's window"
-    );
-    unsafe { wz_dissect_live_close(older) };
 }
 
 /// A RAISED CHAIN CEILING REASSEMBLES A MESSAGE THE DEFAULT GIVES UP ON: two
@@ -427,7 +398,7 @@ fn a_raised_chain_ceiling_reassembles_what_the_default_gives_up_on() {
     let read_under = |chain_bytes: u64| {
         let handle = open_with(&WzDissectLiveOptions {
             chain_bytes,
-            ..options(WZ_DISSECT_LIMITS_NONE)
+            ..under(WZ_DISSECT_LIMITS_NONE)
         })
         .expect("the ceiling opens");
         read_file(handle, &file);
@@ -461,7 +432,7 @@ fn a_raised_chain_ceiling_reassembles_what_the_default_gives_up_on() {
 
     let past = WzDissectLiveOptions {
         chain_bytes: wz_capture::MAX_CHAIN_BYTES as u64 + 1,
-        ..options(WZ_DISSECT_LIMITS_NONE)
+        ..under(WZ_DISSECT_LIMITS_NONE)
     };
     assert_eq!(
         open_with(&past),
@@ -483,7 +454,7 @@ fn a_total_byte_ceiling_takes_the_oldest_bytes_over_both_directions() {
     let feed = |total: usize| {
         let handle = open_with(&WzDissectLiveOptions {
             stream_bytes_total: total as u64,
-            ..options(WZ_DISSECT_LIMITS_NONE)
+            ..under(WZ_DISSECT_LIMITS_NONE)
         })
         .expect("the ceiling opens");
         for (i, unit) in units.iter().enumerate() {
@@ -555,7 +526,7 @@ fn what_arrived_since_the_last_step_is_readable_up_to_the_ceiling() {
     let one = units[0].len();
     let handle = open_with(&WzDissectLiveOptions {
         stream_bytes_total: 8 * one as u64 + 1,
-        ..options(WZ_DISSECT_LIMITS_NONE)
+        ..under(WZ_DISSECT_LIMITS_NONE)
     })
     .expect("the ceiling opens");
     let mut at = 0usize;
@@ -604,7 +575,7 @@ fn a_step_under_half_the_ceiling_loses_no_body_whatever_older_messages_left() {
     let half = STEP * one + 1;
     let handle = open_with(&WzDissectLiveOptions {
         stream_bytes_total: 2 * half as u64,
-        ..options(WZ_DISSECT_LIMITS_NONE)
+        ..under(WZ_DISSECT_LIMITS_NONE)
     })
     .expect("the ceiling opens");
     let mut at = 0usize;
@@ -641,7 +612,7 @@ fn a_joined_message_is_handed_back_until_the_ceiling_takes_its_fragments() {
     let handle = open_with(&WzDissectLiveOptions {
         chain_bytes: 1 << 20,
         stream_bytes_total: 5 * PAYLOAD as u64 / 2,
-        ..options(WZ_DISSECT_LIMITS_NONE)
+        ..under(WZ_DISSECT_LIMITS_NONE)
     })
     .expect("the ceilings open");
     read_file(

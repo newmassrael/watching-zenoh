@@ -1041,12 +1041,12 @@ static void *pt_read(void *arg) {
             if (n > 0) {
                 if (pt_hand_in(l, buf, (size_t)n) != 0) {
                     // Bytes the session did not take leave the stream cut: it hears the link go.
-                    if (!atomic_load(&l->closing)) zext_transport_event(pt_loan(), l->link, ZEXT_LINK_EVENT_CLOSED);
+                    if (!atomic_load(&l->closing)) zext_transport_closed(pt_loan(), l->link, NULL);
                     break;
                 }
             } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
                 // The other end went: the session hears it as a socket the peer closed.
-                if (!atomic_load(&l->closing)) zext_transport_event(pt_loan(), l->link, ZEXT_LINK_EVENT_CLOSED);
+                if (!atomic_load(&l->closing)) zext_transport_closed(pt_loan(), l->link, NULL);
                 break;
             }
         }

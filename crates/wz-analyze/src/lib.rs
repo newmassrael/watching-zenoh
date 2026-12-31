@@ -176,12 +176,8 @@ pub struct Options {
     ///
     /// `dropped_by_limits` — the group that says what staying inside the caps
     /// cost — was STRUCTURALLY zero on both consumption surfaces, because
-    /// neither built a bounded dissection: this crate calls
-    /// `from_capture_declaring`, which takes no limits, and the ABI's
-    /// `wz_dissect_pcap_summary` calls `from_capture`. The one door that could
-    /// make it non-zero, `wz_dissect_pcap_summary_bounded`, emits the SUMMARY
-    /// and not the health group. So a cap biting was invisible everywhere, and
-    /// its zeros read as evidence that nothing was dropped.
+    /// neither built a bounded dissection. So a cap biting was invisible
+    /// everywhere, and its zeros read as evidence that nothing was dropped.
     ///
     /// The preset is `DissectionLimits::for_live_tap()` — the SAME one the ABI
     /// door uses, so the two surfaces answer one question rather than two.
@@ -627,11 +623,10 @@ OPTIONS:
                       plane prints. A name the file does not hold, or holds for
                       two zids, is refused at its term
     --bounded         read the capture under the live-tap ceilings instead of
-                      unbounded -- the same preset the C ABI's
-                      wz_dissect_pcap_summary_bounded uses. Without it the
-                      `dropped_by_limits` group is zero because no cap exists
-                      to bite, which is not the same fact as nothing having
-                      been dropped. WITH it that group is reported on its own,
+                      unbounded -- the C ABI's WZ_DISSECT_LIMITS_LIVE_TAP.
+                      Without it the `dropped_by_limits` group is zero because
+                      no cap exists to bite, which is not the same fact as
+                      nothing having been dropped. WITH it that group is reported on its own,
                       whether or not --health was asked for: a ceiling you
                       asked for tells you when it bites
     --health          every loss counter this reader keeps, GROUPED BY WHO LOST
@@ -5987,10 +5982,8 @@ mod tests {
     ///
     /// `dropped_by_limits` is the group that says what staying inside this
     /// reader's ceilings cost, and it was zero everywhere for a structural
-    /// reason rather than a measured one: `wz-analyze` built its dissection
-    /// through `from_capture_declaring`, which takes no limits, and the ABI's
-    /// `wz_dissect_pcap_summary` through `from_capture`, which takes none
-    /// either. With no cap in place nothing can be dropped by one, so the zeros
+    /// reason rather than a measured one: every dissection was built with no
+    /// limits. With no cap in place nothing can be dropped by one, so the zeros
     /// were true and told a reader nothing — and a reader cannot tell that kind
     /// of zero from the kind that means "nothing was dropped".
     ///

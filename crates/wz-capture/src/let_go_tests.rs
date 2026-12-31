@@ -18,7 +18,7 @@ use crate::census_json::{census_json_where, census_json_where_resumable};
 use crate::datagram_tests::{frame_carrying, push, sender_space, udp_packet};
 use crate::e2e_row_tests::{self, Link, Wire, LINKS};
 use crate::exchange::tests::declare_kexpr;
-use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
+use crate::field_values::{field_values_since, of_every_message, ValuesAsk, ValuesMemory};
 use crate::fields_json::fields_json_where_coordinated;
 use crate::filter::Filter;
 use crate::link::LINKTYPE_ETHERNET;
@@ -135,7 +135,7 @@ impl Tap {
                 declarations: JSON_RULE,
                 selector: "",
                 filter: &Filter::any(),
-                asked: "$.mark".into(),
+                asked: &of_every_message("$.mark"),
                 limit: crate::value_limit::ValueLimit::NONE,
                 after_seq: after,
                 through_seq: self.numbering.issued,

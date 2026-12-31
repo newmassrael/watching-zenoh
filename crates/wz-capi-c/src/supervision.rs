@@ -25,15 +25,19 @@
 
 use std::ffi::c_void;
 
-use wz_node_time::observation::supervision::{self as supervisor, ExpiryCall};
+use wz_node_time::observation::supervision as supervisor;
 use wz_node_time::observation::Refusal;
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_OK};
 
+/// A checkpoint that missed its deadline, lent to the callback for the call only.
+#[allow(non_camel_case_types)]
+pub type wz_capi_c_supervision_expiry_t = supervisor::Expiry;
+
 /// The program's callback: called once for each checkpoint that missed its deadline.
 #[allow(non_camel_case_types)]
-pub type wz_capi_c_supervision_callback_fn = supervisor::NumberFn;
+pub type wz_capi_c_supervision_callback_fn = supervisor::CallbackFn;
 
 /// What a checkpoint is doing (`WZ_CAPI_C_SUPERVISION_DISARMED` and the four after it).
 #[allow(non_camel_case_types)]
@@ -82,7 +86,7 @@ pub unsafe extern "C" fn wz_capi_c_supervision_set_callback(
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract.
-        unsafe { supervisor::set_callback(call.map(ExpiryCall::Number), drop, context) };
+        unsafe { supervisor::set_callback(call, drop, context) };
         Z_OK
     })
 }
@@ -170,16 +174,28 @@ mod tests {
         }
     }
 
-    unsafe extern "C" fn tells(checkpoint: u8, context: *mut c_void) {
+    unsafe extern "C" fn tells(
+        expiry: *const wz_capi_c_supervision_expiry_t,
+        context: *mut c_void,
+    ) {
         let told = &*(context as *const Told);
+        // The whole of what is lent: the size a program reads by, the number, and zeros.
+        assert_eq!(*expiry, supervisor::Expiry::of((*expiry).checkpoint));
+        assert_eq!(
+            (*expiry).struct_size,
+            size_of::<wz_capi_c_supervision_expiry_t>()
+        );
         told.checkpoint
-            .store(u32::from(checkpoint), Ordering::SeqCst);
+            .store(u32::from((*expiry).checkpoint), Ordering::SeqCst);
         told.calls.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Tells, and clears itself from inside its call.
-    unsafe extern "C" fn tells_and_clears(checkpoint: u8, context: *mut c_void) {
-        tells(checkpoint, context);
+    unsafe extern "C" fn tells_and_clears(
+        expiry: *const wz_capi_c_supervision_expiry_t,
+        context: *mut c_void,
+    ) {
+        tells(expiry, context);
         assert_eq!(
             wz_capi_c_supervision_set_callback(None, None, std::ptr::null_mut()),
             Z_OK
