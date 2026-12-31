@@ -21,7 +21,7 @@
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
-use wz_session_core::close_confirm::CloseQuestion;
+use wz_session_core::close_confirm::CloseAsks;
 use wz_session_core::link::{BoxedLinkDriver, LostCause};
 
 #[cfg(any(
@@ -674,8 +674,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.read_out_turn(now_us)
     }
 
-    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
-        self.0.asking_turn(question, reads, now_us)
+    fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
+        self.0.asking_turn(asks, now_us)
     }
 
     fn wait_to_read_out(&self) {

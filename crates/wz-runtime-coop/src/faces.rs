@@ -27,7 +27,9 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, SeqsGrow, Storage, Z
 #[cfg(feature = "listen")]
 use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
-use wz_session_core::close_confirm::CloseQuestion;
+#[cfg(any(test, feature = "listen", feature = "group"))]
+use wz_session_core::close_confirm::CloseAsks;
+use wz_session_core::close_confirm::{CloseAnswer, CloseQuestion};
 use wz_session_core::close_reason::CloseReason;
 #[cfg(feature = "link-capacity")]
 use wz_session_core::diag::Doublings;
@@ -158,9 +160,14 @@ pub trait FaceSession {
 
     /// What the link's session asked its peer ahead of its Close as it told the link its end
     /// ([`Self::tell_end`], `SessionLinkActions::end_question`): the turns of its close write it where
-    /// the link kept it, and hear its answer (`SessionDatagramLink::asking_turn`). The provided form
-    /// asked nothing.
+    /// the link kept it (`SessionDatagramLink::asking_turn`). The provided form asked nothing.
     fn end_question(&self) -> Option<CloseQuestion> {
+        None
+    }
+
+    /// What the peer answers it by, for the turns that read the peer
+    /// (`SessionLinkActions::answer_awaited`). The provided form asked nothing.
+    fn answer_awaited(&self) -> Option<CloseAnswer> {
         None
     }
 
@@ -889,7 +896,10 @@ impl<S: FaceSession> LentLink<'_, S> {
             self.session.tell_end();
             self.session.offer_kept();
             match self.session.end_question() {
-                Some(question) => self.facts.fact_asking_turn(&question, false, now_us),
+                Some(question) => {
+                    let writes = CloseAsks::Writes(&question);
+                    self.facts.fact_asking_turn(writes, now_us)
+                }
                 None => self.facts.fact_close_turn(now_us),
             }
         }
@@ -909,8 +919,11 @@ impl<S: FaceSession> LentLink<'_, S> {
         if !self.session.established() {
             return CloseTurn::Ended;
         }
-        match self.session.end_question() {
-            Some(question) => self.facts.fact_asking_turn(&question, true, now_us),
+        match self.session.answer_awaited() {
+            Some(answer) => {
+                let hears = CloseAsks::Hears(&answer);
+                self.facts.fact_asking_turn(hears, now_us)
+            }
             None => self.facts.fact_read_out_turn(now_us),
         }
     }
@@ -4383,6 +4396,14 @@ impl<T> Listening<T> {
         }
     }
 
+    /// Let go of the port's listener, which gives nothing more: the port stands as `state` says.
+    fn end_listener(&mut self, state: PortState) {
+        self.listener = None;
+        self.state = state;
+        self.on = None;
+        self.sleep(false);
+    }
+
     /// Have the port sleep or not, in a build where one may.
     fn sleep(&mut self, asleep: bool) {
         #[cfg(any(feature = "quic", feature = "serial"))]
@@ -4483,8 +4504,9 @@ enum PortState {
     /// Its open was under way when it was kept: its listener is asked how the open went at each
     /// step, and for no connection before it listens.
     UnderWay,
-    /// Its open was refused after the session listened on it (`Accepted::Refused`), and the
-    /// session has not said yet whether it listens on it again or lets go of it.
+    /// Its open was refused after the session listened on it (`Accepted::Refused`), or its listener
+    /// broke (`Accepted::Broken`), and the session has not said yet whether it listens on it again or
+    /// lets go of it.
     Refused,
     /// It is listened on again at this time, in microseconds of the session's clock; its
     /// listener, refused, is asked for nothing.
@@ -4533,8 +4555,10 @@ pub enum Accepted<M> {
     /// stack had nothing left to take one with, or the ports are held
     /// (`LinkSupervisor::hold_ports`).
     Idle,
-    /// The port is broken for good, and let go of: its row is free.
-    Broken,
+    /// The port listened, and its listener is broken for good and let go of. The port is kept, asked for
+    /// nothing, as one refused is, until the session says of it what it says of that. Its row in the list
+    /// the session listens on.
+    Broken(usize),
     /// The port's open, under way when it was kept, was refused: it never listened. It is kept,
     /// asked for nothing, until the session listens on it again
     /// (`LinkSupervisor::port_refused`) or lets go of it ([`LinkSupervisor::let_go_port`]).
@@ -5581,7 +5605,8 @@ impl<
     /// next try read by `next` off the pace the port's row keeps (`None` for its first refusal),
     /// the port kept, asked for nothing, to be listened on again then; once `next` answers none
     /// the port is let go of. Whether the port is kept. A row past the ports' rows keeps nothing.
-    /// Only the `listen-in-background` policy listens on a refused port again.
+    /// Only the `listen-in-background` policy listens on a refused port again, and one that broke is
+    /// whatever the policy.
     #[cfg(feature = "listen-in-background")]
     pub fn port_refused(
         &mut self,
@@ -5602,11 +5627,8 @@ impl<
         let mut ports = self.ports.edit();
         match ports.rows().get_mut(row) {
             Some(PortRow::Held(listening)) => {
-                listening.listener = None;
-                listening.state = PortState::Again(at_us);
+                listening.end_listener(PortState::Again(at_us));
                 listening.pace = Some(pace);
-                listening.on = None;
-                listening.sleep(false);
                 self.moves = self.moves.wrapping_add(1);
             }
             // A port that never listened has no listener to hold its row: it is kept apart.
@@ -5686,6 +5708,19 @@ impl<
     pub fn port_tries_at(&self, row: usize, now_us: u64) -> bool {
         self.port_kept_pace(row)
             .is_none_or(|pace| pace.tries_at(now_us))
+    }
+
+    /// Whether the open left the port in `row` listening or on its way to, and it is held since: what
+    /// its stack answered of it then says that its endpoint is one to listen on.
+    #[cfg(feature = "listen-in-background")]
+    pub fn port_stood(&self, row: usize) -> bool {
+        matches!(self.ports.rows().get(row), Some(PortRow::Held(_)))
+    }
+
+    /// Whether the port in `row` is retried: refused, or broken, and not listening since.
+    #[cfg(feature = "listen-in-background")]
+    pub fn port_retried(&self, row: usize) -> bool {
+        self.port_kept_pace(row).is_some()
     }
 
     /// How many times in a row the port in `row`, to be listened on again, was refused so far
@@ -5814,8 +5849,8 @@ impl<
     /// ports' rows,
     /// and `Idle` for a row that holds no port, or one kept to be listened on again, for a port
     /// a wait names that the read's wait did not find ready, and for a port that listens
-    /// while the ports are held ([`Self::hold_ports`]). A port broken for good is let go of, its
-    /// row left free. A port whose open is still under way is asked for no connection; its open
+    /// while the ports are held ([`Self::hold_ports`]). A port broken for good keeps its row, its
+    /// listener let go of, for the session to judge. A port whose open is still under way is asked for no connection; its open
     /// is looked at held or not, so a refusal is answered while the handshakes run.
     #[cfg(feature = "listen")]
     pub fn accept_at<H: MadeHold<L::Body, N>>(
@@ -5851,10 +5886,7 @@ impl<
                 }
                 PortOpen::UnderWay => return Some(Accepted::Idle),
                 PortOpen::Refused(why) => {
-                    listening.listener = None;
-                    listening.state = PortState::Refused;
-                    listening.on = None;
-                    listening.sleep(false);
+                    listening.end_listener(PortState::Refused);
                     return Some(Accepted::Refused(at, why));
                 }
             },
@@ -5893,8 +5925,8 @@ impl<
             // memory had no room for goes, and the port that took it stands as well.
             (_, Taken::NoRoom) => Accepted::Idle,
             (_, Taken::Gone) => {
-                *slot = PortRow::Free;
-                Accepted::Broken
+                listening.end_listener(PortState::Refused);
+                Accepted::Broken(at)
             }
         })
     }
@@ -10174,7 +10206,7 @@ mod tests {
             CloseTurn::Ended
         }
 
-        fn fact_asking_turn(&self, _asks: &CloseQuestion, _reads: bool, _now_us: u64) -> CloseTurn {
+        fn fact_asking_turn(&self, _asks: CloseAsks<'_>, _now_us: u64) -> CloseTurn {
             CloseTurn::Ended
         }
 
@@ -17366,7 +17398,7 @@ mod tests {
                 "{refused:?}"
             );
             assert_eq!(
-                matches!(accepted, Some(Accepted::Broken)),
+                matches!(accepted, Some(Accepted::Broken(0))),
                 !stands,
                 "{refused:?}"
             );
@@ -17397,19 +17429,37 @@ mod tests {
     }
 
     /// A port whose stack wrote no link took nothing: the ask is idle and the port stands, and one
-    /// gone for good is let go, its row free for the next port. A stack writes its place exactly
+    /// gone for good is asked no more, its row the session's to judge. A stack writes its place exactly
     /// when it answers `Link` (`LinkListener::accept_in`), so no answer of a link unwritten is
     /// asked here. Turned red by an `accept_at` that answers `Link` or `Broken` for a port that
-    /// found nothing, and by a `Gone` that leaves the row held.
+    /// found nothing, and by a `Gone` that leaves the port listening or lets its row go unjudged.
     #[cfg(feature = "listen")]
     #[test]
-    fn a_port_that_wrote_no_link_took_nothing_and_one_gone_frees_its_row() {
+    fn a_port_that_wrote_no_link_took_nothing_and_one_gone_is_left_to_the_session() {
         let mut faces = says_port(Taken::Nothing);
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         assert!(faces.listens(), "the port stands");
         let mut faces = says_port(Taken::Gone);
-        assert!(matches!(faces.accept_at(0), Some(Accepted::Broken)));
-        assert!(!faces.listens(), "the broken port's row is free");
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Broken(0))));
+        assert!(!faces.links.ports_listening(), "the broken port is no port");
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert!(faces.listens(), "its row waits for the session");
+        #[cfg(feature = "listen-in-background")]
+        {
+            use wz_session_core::link_life::{OpenRetry, PaceRule};
+
+            assert!(faces.links.port_stood(0) && !faces.links.port_retried(0));
+            assert!(faces.links.port_refused(0, |kept| {
+                assert!(kept.is_none(), "its first loss has no pace yet");
+                let pace = RetryPace::from(OpenRetry::Endless, PaceRule::PICO, 0);
+                Some((pace, 5))
+            }));
+            assert!(faces.links.port_stood(0) && faces.links.port_retried(0));
+            assert_eq!(faces.links.port_due_again(4), None);
+            assert_eq!(faces.links.port_due_again(5), Some(0));
+        }
+        faces.links.let_go_port(0);
+        assert!(!faces.listens(), "CONTROL: the session let go of it");
     }
 
     /// A holder that hands the accept a place of its own and owns nothing written there: a stack
@@ -17449,9 +17499,9 @@ mod tests {
         let mut faces = says_port(Taken::Gone);
         assert!(matches!(
             faces.links.accept_at(0, true, &mut HoldsNone),
-            Some(Accepted::Broken)
+            Some(Accepted::Broken(0))
         ));
-        assert!(!faces.listens(), "the broken port's row is free");
+        assert!(!faces.links.ports_listening(), "the broken port is no port");
     }
 
     /// A port's wait names its row, one past it in a tag held in the room the entry's flags leave,

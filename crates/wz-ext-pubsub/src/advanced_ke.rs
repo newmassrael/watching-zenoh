@@ -21,34 +21,9 @@ use crate::advanced_contract::AdvancedContract;
 
 use crate::prelude::*;
 
-/// The `@adv` namespace prefix (zenoh `KE_ADV_PREFIX`, admin.rs:48).
-pub const KE_ADV_PREFIX: &str = "@adv";
-
-/// The publisher kind chunk under `@adv` (zenoh `pub`): `@adv/pub/...`.
-pub const KE_ADV_PUB: &str = "pub";
-
-/// R2552 — the `<eid|uhlc>` discriminator's TIMESTAMPED spelling, i.e. the
-/// chunk that says a publisher orders by the timestamp's own id rather than by
-/// a sequence number. Upstream's is a key expression constant,
-/// `zenoh-ext/src/advanced_cache.rs` @ `pub(crate) static KE_UHLC: &keyexpr = ke!("uhlc");`,
-/// compared at `zenoh-ext/src/advanced_subscriber.rs` @ `if parsed.eid() == KE_UHLC {`.
-///
-/// IT BELONGS HERE BECAUSE BOTH SIDES OF ONE WIRE TOKEN MUST SPELL IT ONCE.
-/// The publisher wrote the literal inline while the subscriber had no reading
-/// for it at all, which is how a shared vocabulary drifts: this module is the
-/// `@adv` SSOT precisely so the emit and the parse cannot disagree, and the
-/// chunk that decides WHICH SHAPE a token names is the last one that should
-/// have been left to two independent string literals.
-pub const KE_ADV_UHLC: &str = "uhlc";
-
-/// The subscriber kind chunk under `@adv` (zenoh `KE_SUB`, admin.rs:56):
-/// `@adv/sub/...`. The sibling of [`KE_ADV_PUB`] — a subscriber that opts into
-/// detection publishes a liveliness token here so a third party can see it,
-/// exactly as a publisher does under `pub`.
-///
-/// R2819 — upstream keeps `.subscriber_detection()` independent of `.recovery()`, so the
-/// reading of this chunk does not depend on the recovery plane.
-pub const KE_ADV_SUB: &str = "sub";
+/// The chunks of an advanced entity's keys, spelled once for the writers here, the readers of
+/// `advanced_subscriber` and the closed key set, which judges such a key by the one it is made of.
+pub use wz_session_core::advanced_key::{KE_ADV_PREFIX, KE_ADV_PUB, KE_ADV_SUB, KE_ADV_UHLC};
 
 /// The trailing empty meta chunk zenoh appends to the `@adv` suffix
 /// (`KE_EMPTY = ke!("_")`, zenoh admin.rs:58) "because of a routing matching bug"

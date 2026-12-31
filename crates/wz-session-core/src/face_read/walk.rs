@@ -483,8 +483,8 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.record(record);
     }
 
-    fn late_key(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
-        self.0.late_key(record);
+    fn takes_late_key(&mut self, id: crate::wire_id::ExprId) -> bool {
+        self.0.takes_late_key(id)
     }
 
     fn takes_asks(&self) -> bool {
