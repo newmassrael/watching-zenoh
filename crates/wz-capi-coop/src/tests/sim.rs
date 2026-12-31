@@ -9349,6 +9349,12 @@ impl HandedSession {
         feature = "router",
         all(feature = "listen", feature = "liveliness-get"),
         all(
+            feature = "push",
+            feature = "interest-answer",
+            feature = "liveliness",
+            feature = "remote-declaration-watch"
+        ),
+        all(
             feature = "listen",
             feature = "query",
             feature = "queryable",

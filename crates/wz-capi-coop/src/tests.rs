@@ -950,6 +950,22 @@ enum Command {
         wz_session_core::session_actions::InterestAsk,
         &'static str,
     ),
+    /// Interest `.0` as `.1` says on key `.2`, and the declaration of a subscriber of id `.3` on key
+    /// `.4` behind it, in one batch window, so that one frame carries both.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        feature = "interest-answer",
+        feature = "liveliness",
+        feature = "remote-declaration-watch"
+    ))]
+    AskThenSubscribe(
+        u64,
+        wz_session_core::session_actions::InterestAsk,
+        &'static str,
+        wz_session_core::wire_id::EntityId,
+        &'static str,
+    ),
     /// CURRENT Interests for subscriber declarations, each of id `.0` on key `.1`, made in one
     /// batch window, so that one frame carries them all: what the tests of an id asked again in a
     /// frame send (`repeated-current-interest`).
@@ -2766,6 +2782,19 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     true,
                     false,
                 );
+            }
+            #[cfg(all(
+                feature = "listen",
+                feature = "push",
+                feature = "interest-answer",
+                feature = "liveliness",
+                feature = "remote-declaration-watch"
+            ))]
+            Command::AskThenSubscribe(id, ask, asked, subscriber, key) => {
+                let _ = self.actions.batch_start();
+                self.apply(Command::Ask(id, ask, asked));
+                self.apply(Command::DeclareSubscriber(subscriber, key));
+                let _ = self.actions.batch_stop();
             }
             #[cfg(all(
                 feature = "std",

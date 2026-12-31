@@ -3485,6 +3485,137 @@ fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pu
     });
 }
 
+/// A client that asks for the tokens and declares its subscriber in one frame, as a node whose link
+/// came up tells both, hears of the listener's token before what the listener's program puts as it
+/// is told of that subscriber, whichever way the listener answers an Interest asked again. Where the
+/// link has no room as the frame comes, so the answer is owed still, a blocking put of that program
+/// ends, whatever its answer, with the link standing: the read that owes the answer is the one the
+/// program holds. The answer goes as the room comes, and a put then. Turned red by
+/// a subscriber's declaration read before the answers its frame put off are written
+/// (`DirectSink::on_declare`), or by a put that waits for an answer its own read owes.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "liveliness",
+    feature = "push",
+    feature = "remote-declaration-watch"
+))]
+#[test]
+fn an_asked_for_token_goes_before_a_put_made_as_the_subscriber_behind_its_ask_is_read() {
+    use crate::EngineHold;
+    use wz_capi_port::DeclWatchSink;
+    use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
+    use wz_session_core::policy::RepeatedCurrentInterest;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+
+    const LIVE: &str = "pub/live";
+    const ASKED: u64 = 31;
+    // Whether the link has no room as the frame comes, but once the put made then ended.
+    for (value, room_late) in [
+        RepeatedCurrentInterest::AnswerEach,
+        RepeatedCurrentInterest::AnswerOnce,
+    ]
+    .into_iter()
+    .flat_map(|value| [false, cfg!(wz_send_waits)].map(|late| (value, late)))
+    {
+        each_seed(|seed| {
+            let case = format!("{value:?}, room late {room_late}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let mut policy = answering();
+            policy
+                .select_repeated_current_interest(value)
+                .expect("a test build admits either value");
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
+                })
+                .listen(vec![format!("tcp/{LISTENER_AT}")]);
+            let listener = sim.open_handed_under(SESSION_HOST, config, policy);
+            hold_token(&listener, "alive/pub");
+            let client = sim.tcp_stand_in_dialling_with(
+                CLIENT_HOST,
+                LISTENER_AT,
+                0xc1,
+                WhatAmI::Peer,
+                CatchAll::Held,
+            );
+            sim.turns_until("the listener to hold the client's face", || {
+                listener.faces_up() == 1
+            });
+            sim.turns_to_rest();
+            let told_before = client.seen(|s| s.entity_changes.len());
+            let put = Arc::new(std::sync::Mutex::new(None));
+            let (session, answer) = (EngineHold::downgrade(listener.holder()), put.clone());
+            listener
+                .declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey {
+                        keyexpr: Some(LIVE),
+                    },
+                    DeclWatchSink::Shared(Arc::new(move |event: DeclWatchEvent<'_>| {
+                        if let (DeclWatchEvent::Declared { .. }, Some(session)) =
+                            (event, session.upgrade())
+                        {
+                            let sent = session.publish_on_wire_all(
+                                LIVE,
+                                &WireKey::literal(),
+                                b"live",
+                                &PublishOptions::put()
+                                    .with_locality(Locality::Remote)
+                                    .with_congestion_control(CongestionControl::Block),
+                            );
+                            *answer.lock().unwrap() = Some(sent);
+                        }
+                    })),
+                )
+                .expect("a watch of the subscribers");
+            let at = sim
+                .dialled_from(CLIENT_HOST, LISTENER_AT)
+                .expect("the client dialled");
+            if room_late {
+                sim.withhold_room(at);
+            }
+            let ask = InterestAsk {
+                kinds: InterestKinds::TOKENS,
+                current: true,
+                future: true,
+                aggregate: false,
+            };
+            client.send(Command::AskThenSubscribe(ASKED, ask, "alive/**", 9, LIVE));
+            sim.turns_until(&format!("{case}: the put's end"), || {
+                put.lock().unwrap().is_some()
+            });
+            assert_eq!(listener.faces_up(), 1, "{case}: the link stands");
+            sim.give_room(at);
+            sim.turns_until(&format!("{case}: the answer's end"), || {
+                client.seen(|s| s.interest_finals.contains(&ASKED))
+            });
+            if room_late {
+                let later = listener.publish_on_wire_all(
+                    LIVE,
+                    &WireKey::literal(),
+                    b"later",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                later.expect("a put the link carries");
+            }
+            sim.turns_until(&format!("{case}: a put"), || {
+                client.seen(|s| !s.samples.is_empty())
+            });
+            let puts_before = client.seen(|s| {
+                let mut told = s.entity_changes[told_before..].iter();
+                told.find(|(kind, _)| *kind == "token").map(|told| told.1)
+            });
+            assert_eq!(puts_before, Some(0), "{case}: the puts before the token");
+        });
+    }
+}
+
 /// What the checker searches of a listener's read that comes to its client's Interest while a send
 /// of another thread holds the place of the client's face (`wz_host_sync::model`).
 #[cfg(all(
