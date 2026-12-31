@@ -347,6 +347,7 @@ unsafe fn wrong_beside(
             (c"peer-drop-told", c"on"),
         ],
     );
+    told_of_drops_next_open(&world);
     let own = world.listening();
     world.peer_next_open();
     let other = world.dialling();
@@ -359,7 +360,7 @@ unsafe fn wrong_beside(
     let later = matches!(whose, Puts::OwnLater | Puts::ElsewhereLater);
     let third = elsewhere.then(|| {
         world.peer_next_open();
-        crate::redial_world::policies_next_open(&world, &[(c"peer-drop-told", c"on")]);
+        told_of_drops_next_open(&world);
         world.dialling()
     });
     let of = third.as_ref().unwrap_or(&own);
@@ -699,8 +700,7 @@ unsafe fn heard_past_a_full_link(stands: bool) -> (Vec<usize>, usize, u64) {
     /// More puts than a link that nobody reads has room for.
     const FILL_AT_MOST: usize = 10_000;
     let world = World::moving(STEP_MS);
-    // The put that finds the link full says so.
-    crate::redial_world::policies_next_open(&world, &[(c"peer-drop-told", c"on")]);
+    told_of_drops_next_open(&world);
     let own = world.listening();
     world.peer_next_open();
     let other = world.dialling();

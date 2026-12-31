@@ -164,8 +164,7 @@ struct Took {
 /// [`heard_of`], and what it took.
 unsafe fn heard_in(of: Late) -> (Came, Took) {
     let world = World::moving(STEP_MS);
-    // What a put's link had no room for is told apart from what was lost.
-    crate::redial_world::policies_next_open(&world, &[(c"peer-drop-told", c"on")]);
+    told_of_drops_next_open(&world);
     let listening = world.listening();
     let (serving, asking) = if of.dials {
         (world.dialling(), Some(listening))

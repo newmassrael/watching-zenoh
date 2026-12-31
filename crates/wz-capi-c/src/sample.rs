@@ -257,6 +257,12 @@ impl SampleMarshal {
         self
     }
 
+    /// This marshal as the borrowed `z_loaned_sample_t` one call of the C side is handed, which may
+    /// take the sample out of it ([`take_sample`]).
+    pub(crate) fn lend(&mut self) -> *mut z_loaned_sample_t {
+        core::ptr::from_mut(self).cast()
+    }
+
     /// This marshal viewed as the borrowed `z_loaned_sample_t` the C side gets.
     pub(crate) fn as_loaned(&self) -> *const z_loaned_sample_t {
         self as *const SampleMarshal as *const z_loaned_sample_t
@@ -285,7 +291,8 @@ impl SampleMarshal {
     /// drop of a whole marshal.
     ///
     /// # Safety
-    /// [`Self::release`] runs before `view`'s borrow ends: until then the marshal reads it.
+    /// [`Self::release`] runs before `view`'s borrow ends: until then the marshal reads it, and
+    /// nothing else reads its payload after when the view says this is the last call that does.
     unsafe fn reload(&mut self, view: &SampleRef<'_>) {
         self.loaned_keyexpr = z_loaned_keyexpr_t::alias(view.keyexpr);
         #[cfg(feature = "transfer-endpoint")]
@@ -293,8 +300,21 @@ impl SampleMarshal {
             self.link_peer = view.link_peer;
         }
         // The stream's common case, a plain Put after a plain Put, asks the view ONE question
-        // and not six: everything it varies in comes back together.
-        if self.plain {
+        // and not six: everything it varies in comes back together. A chunk of shared memory is
+        // held by the path below.
+        #[cfg(all(
+            feature = "zenoh-c-shared-memory",
+            not(feature = "zenoh-c-no-unstable-api")
+        ))]
+        let in_a_frame = !view
+            .payload_shared
+            .is_some_and(wz_session_core::link::RxBytes::is_shared_memory);
+        #[cfg(not(all(
+            feature = "zenoh-c-shared-memory",
+            not(feature = "zenoh-c-no-unstable-api")
+        )))]
+        let in_a_frame = true;
+        if self.plain && in_a_frame {
             if let Some(facts) = view.plain_facts() {
                 let payload = Payload::Shared(facts.payload);
                 match facts.single_run_len {
@@ -376,12 +396,28 @@ impl SampleMarshal {
     }
 }
 
-/// The payload a marshal holds for `view` for the length of its callback: a second reference to
-/// the storage the session delivered it in when the view has one, its bytes lent when it has not.
+/// The payload a marshal holds for `view` for the length of its callback: what [`Payload::received`]
+/// holds of the storage the session delivered it in when the view has one, its bytes lent when it
+/// has not.
 ///
 /// # Safety
-/// The holder lets the payload go before `view`'s borrow ends.
+/// The holder lets the payload go before `view`'s borrow ends, and `view`'s payload is read by
+/// nothing after a last call.
 unsafe fn lent_payload_of(view: &SampleRef<'_>) -> Payload {
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    let last = view.last_call == wz_session_core::sink::LastCall::Now;
+    #[cfg(not(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    )))]
+    let last = false;
+    if let Some(shared) = view.payload_shared {
+        // SAFETY: the caller's contract.
+        return unsafe { Payload::received(shared, last) };
+    }
     match view.payload_shared_owned() {
         Some(shared) => Payload::Shared(shared),
         // SAFETY: the caller's contract.
@@ -424,9 +460,9 @@ impl MarshalCache {
         let Some(marshal) = self.0.as_mut() else {
             return with_marshalled(view, body);
         };
-        // SAFETY: released below, inside the borrow of `view`.
+        // SAFETY: released below, inside the borrow of `view`, whose payload the marshal alone reads.
         unsafe { marshal.reload(view) };
-        let result = body(marshal.as_loaned());
+        let result = body(marshal.lend());
         marshal.release();
         result
     }
@@ -791,9 +827,9 @@ pub(crate) fn with_marshalled<R>(
     // Bind AFTER the move out of `empty` — the marshal is at its final address
     // only here. See `SampleMarshal::bind`.
     marshal.bind();
-    // SAFETY: released below, inside the borrow of `view`.
+    // SAFETY: released below, inside the borrow of `view`, whose payload the marshal alone reads.
     unsafe { marshal.reload(view) };
-    let result = body(marshal.as_loaned());
+    let result = body(marshal.lend());
     marshal.release();
     result
 }
@@ -1410,6 +1446,21 @@ impl SampleMarshal {
     /// What a callback's marshal lends (the key, the payload, the attachment) is copied here,
     /// its room asked of the heap: `None` when the heap has none.
     pub(crate) fn deep_copy(&self) -> Option<Self> {
+        self.copy_over(BytesState::of(self.payload.payload.kept()?))
+    }
+
+    /// [`Self::deep_copy`] with the payload moved out of this marshal and not shared with it
+    /// ([`BytesState::taken`]): what upstream does with a callback's argument, by
+    /// `std::mem::replace`. This marshal is left with no payload.
+    pub(crate) fn taken(&mut self) -> Option<Self> {
+        // The payload last, so a heap with no room for the rest leaves it where it is.
+        let mut copy = self.copy_over(BytesState::of(Payload::Owned(Vec::new())))?;
+        copy.payload = self.payload.taken()?;
+        Some(copy)
+    }
+
+    /// The copy [`Self::deep_copy`] describes, over `payload`.
+    fn copy_over(&self, payload: BytesState) -> Option<Self> {
         // The key through the view the accessor hands out, which a callback's marshal lends and
         // a built one aims at its own state; the state's text before the view is bound.
         // SAFETY: the view is this marshal's, live while it is.
@@ -1422,7 +1473,7 @@ impl SampleMarshal {
         Some(Self {
             me: 0,
             keyexpr: KeyexprState::new(wz_session_core::bounded::heap_text_copy(key)?),
-            payload: BytesState::of(self.payload.payload.kept()?),
+            payload,
             attachment,
             kind: self.kind,
             // `Copy`, and owned by value — the deep copy carries the same
@@ -1453,30 +1504,53 @@ impl SampleMarshal {
     }
 }
 
-/// Escape a borrowed sample onto the heap, bound at its final address — what a
-/// sample CHANNEL does when the callback hands it a sample.
-///
-/// # Safety
-/// `src` must be null or a pointer this crate handed to a sample callback.
-pub(crate) unsafe fn escape_sample(src: *const z_loaned_sample_t) -> crate::abi::Handle {
-    // SAFETY: the caller's contract, delegated.
-    let Some(m) = (unsafe { marshal(src) }) else {
-        return std::ptr::null_mut();
-    };
-    let Some(copy) = m.deep_copy() else {
-        return std::ptr::null_mut();
-    };
-    let Ok(mut boxed) = heap_box(|| copy) else {
-        return std::ptr::null_mut();
-    };
+/// `sample` on the heap, bound at its final address; `None` for no sample and for a heap with no
+/// room.
+fn boxed(sample: Option<SampleMarshal>) -> Option<Box<SampleMarshal>> {
+    let sample = sample?;
+    let mut boxed = heap_box(|| sample).ok()?;
     boxed.bind();
-    Box::into_raw(boxed) as crate::abi::Handle
+    Some(boxed)
 }
 
-/// A sample copied out of a callback and kept, bound at its final address and
+/// The sample `src` names taken onto the heap, its payload moved out of it
+/// ([`SampleMarshal::taken`]).
+///
+/// # Safety
+/// `src` must be null or a pointer this crate handed to a sample callback, which nothing else
+/// reaches for the length of this call.
+unsafe fn taken_sample(src: *mut z_loaned_sample_t) -> Option<Box<SampleMarshal>> {
+    // SAFETY: the caller's contract; the first word is the marshal's address.
+    let at = unsafe { crate::loan_at::state_at(src.cast_const().cast()) };
+    if at.is_null() {
+        return None;
+    }
+    // SAFETY: as above, a live marshal this call alone reaches.
+    boxed(unsafe { &mut *at.cast_mut().cast::<SampleMarshal>() }.taken())
+}
+
+/// The handle of a boxed sample, null for none.
+fn handle_of(sample: Option<Box<SampleMarshal>>) -> crate::abi::Handle {
+    sample.map_or(std::ptr::null_mut(), |sample| {
+        Box::into_raw(sample) as crate::abi::Handle
+    })
+}
+
+/// Take a callback's sample onto the heap: what a sample CHANNEL does when the callback hands it a
+/// sample, as upstream's channels do. What the callback was handed alone the holder then holds
+/// alone, a chunk of shared memory among it.
+///
+/// # Safety
+/// As [`taken_sample`].
+pub(crate) unsafe fn take_sample(src: *mut z_loaned_sample_t) -> crate::abi::Handle {
+    // SAFETY: the caller's contract, delegated.
+    handle_of(unsafe { taken_sample(src) })
+}
+
+/// A sample taken out of a callback and kept, bound at its final address and
 /// owned by whoever holds the value.
 ///
-/// [`escape_sample`] is the same copy handed to C as a `z_owned_sample_t`; this is
+/// [`take_sample`] is the same taking handed to C as a `z_owned_sample_t`; this is
 /// it for code inside the crate that has to hold a sample past its callback and
 /// give it back to a user closure later, which wants a `z_loaned_sample_t`. The
 /// zenoh-ext querying subscriber is the first such holder: it parks live samples
@@ -1504,17 +1578,13 @@ unsafe impl Send for EscapedSample {}
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 impl EscapedSample {
-    /// A deep copy of a borrowed sample, or `None` for a null one.
+    /// The sample `src` names, taken, or `None` for a null one.
     ///
     /// # Safety
-    /// `src` must be null or a pointer this crate handed to a sample callback.
-    pub(crate) unsafe fn copy_of(src: *const z_loaned_sample_t) -> Option<Self> {
+    /// As [`taken_sample`].
+    pub(crate) unsafe fn taken_from(src: *mut z_loaned_sample_t) -> Option<Self> {
         // SAFETY: the caller's contract.
-        let source = unsafe { marshal(src) }?;
-        let copy = source.deep_copy()?;
-        let mut copy = heap_box(|| copy).ok()?;
-        copy.bind();
-        Some(Self(copy))
+        unsafe { taken_sample(src) }.map(Self)
     }
 
     /// The sample's own timestamp, or `None` when it carries none.
@@ -1529,8 +1599,8 @@ impl EscapedSample {
     }
 
     /// The borrowed sample a user closure is called with.
-    pub(crate) fn as_loaned(&self) -> *const z_loaned_sample_t {
-        self.0.as_loaned()
+    pub(crate) fn lend(&mut self) -> *mut z_loaned_sample_t {
+        self.0.lend()
     }
 }
 
@@ -1573,16 +1643,16 @@ pub unsafe extern "C" fn z_sample_loan_mut(
 /// Take ownership of a mutably borrowed sample (zenoh-c
 /// `z_sample_take_from_loaned`).
 ///
-/// ## A MOVE out of an owned value, a COPY out of a callback's argument
+/// ## A MOVE out of an owned value, and out of a callback's argument
 ///
 /// Upstream MOVES the sample out of the loaned slot and leaves a gravestone there. A
 /// `z_loaned_sample_t*` names one of two things (`crate::loan_at`): an owned value, which a
 /// mutable loan (`z_loan_mut(v)`) is the address of, and which this empties: the handle goes
 /// to `dst` and `src` reads as a gravestone, so dropping it afterwards frees nothing twice
 /// (`z_api_null_drop_test` takes from an owned value filled with garbage and drops it). Or a
-/// marshal that a callback stands on, whose storage is the dispatcher's, which cannot be
-/// stolen, so `dst` gets a deep copy of it, through the same `escape_sample` every channel
-/// handler uses.
+/// marshal that a callback stands on, whose place is the dispatcher's: `dst` gets a marshal of its
+/// own with the payload moved out of the callback's (`take_sample`), as a channel's sample is, and
+/// what the callback reads there after is an empty payload.
 ///
 /// # Safety
 /// `dst` must be null or valid and writable; `src` must be null, a live owned sample, or a
@@ -1606,8 +1676,15 @@ pub unsafe extern "C" fn z_sample_take_from_loaned(
             // SAFETY: the caller's contract — `dst` is writable. The word moved is not followed.
             unsafe { *dst = crate::abi::z_owned_sample_t::from_handle(handle) }
         }
-        // SAFETY: the caller's contract, delegated — the copy reads only.
-        None => unsafe { z_sample_clone(dst, src as *const z_loaned_sample_t) },
+        None => guard_val((), || {
+            // The gravestone first, so a null sample leaves an empty owned value.
+            // SAFETY: the caller's contract.
+            unsafe { *dst = crate::abi::z_owned_sample_t::null_value() };
+            // SAFETY: the caller's contract, delegated.
+            let handle = unsafe { take_sample(src) };
+            // SAFETY: as above; a null handle is the gravestone.
+            unsafe { *dst = crate::abi::z_owned_sample_t::from_handle(handle) };
+        }),
     }
 }
 
@@ -1630,7 +1707,8 @@ pub unsafe extern "C" fn z_sample_clone(
         // SAFETY: the caller's contract.
         unsafe { *dst = crate::abi::z_owned_sample_t::null_value() };
         // SAFETY: the caller's contract, delegated.
-        let handle = unsafe { escape_sample(this_) };
+        let copy = unsafe { marshal(this_) }.and_then(SampleMarshal::deep_copy);
+        let handle = handle_of(boxed(copy));
         if !handle.is_null() {
             // SAFETY: as above.
             unsafe { *dst = crate::abi::z_owned_sample_t::from_handle(handle) };

@@ -59,6 +59,16 @@ use crate::sync::Mutex;
 pub use wz_capi_port::column::{Job, JobOut};
 #[cfg(feature = "engine-host")]
 use wz_capi_port::GetOutcome;
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(
+        test,
+        feature = "callback-outlet",
+        feature = "cache-heap",
+        not(feature = "engine-host")
+    )
+))]
+use wz_heap::Block;
 use wz_host_sync::CalledGuard;
 #[cfg(feature = "engine-host")]
 use wz_session_core::bounded::left_empty;
@@ -2084,6 +2094,17 @@ impl PendingSpan {
 }
 
 #[cfg(all(
+    feature = "engine-host",
+    feature = "advanced-recovery",
+    any(test, feature = "cache-heap")
+))]
+impl core::fmt::Debug for PendingSpan {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("PendingSpan")
+    }
+}
+
+#[cfg(all(
     feature = "advanced-recovery",
     any(test, feature = "callback-outlet", not(feature = "engine-host"))
 ))]
@@ -2130,9 +2151,9 @@ pub struct HoldBack {
 pub(crate) enum HoldFrom {
     /// Bytes its host lent, shared whole, and where the host keeps how far they are committed.
     Lent(NonNull<[u8]>, LateAt),
-    /// A span of [`PendingSpan`]'s size its part keeps, shared whole.
+    /// A span of the heap its part keeps, shared whole.
     #[cfg(any(test, feature = "cache-heap"))]
-    Heap,
+    Heap(Block<PendingSpan>),
 }
 
 #[cfg(feature = "engine-host")]
@@ -2154,13 +2175,23 @@ impl HoldBack {
         }
     }
 
-    /// A span its part keeps, which gives up the wait once it has no room.
+    /// A span its part keeps, taken here, which gives up the wait once it has no room; `None`
+    /// where the heap has none for the span.
     #[cfg(any(test, feature = "cache-heap"))]
-    pub(crate) fn heap() -> Self {
-        Self {
-            from: HoldFrom::Heap,
+    pub(crate) fn heap() -> Option<Self> {
+        // SAFETY: any bytes are a span.
+        let span = unsafe { Block::<PendingSpan>::try_zeroed() }?;
+        // An arena's holder promises nothing of what it held, so a test's span is no zeroes.
+        #[cfg(test)]
+        let span = {
+            let mut span = span;
+            span.0.fill(0xA5);
+            span
+        };
+        Some(Self {
+            from: HoldFrom::Heap(span),
             overflow: Overflow::EvictOldest,
-        }
+        })
     }
 
     /// The span a host lends a subscriber, which does what `overflow` says once it has no
@@ -2975,7 +3006,7 @@ pub struct State {
         feature = "advanced-recovery",
         any(test, feature = "callback-outlet", not(feature = "engine-host"))
     ))]
-    _own_hold: Option<super::held::Leaked<OwnHold>>,
+    _own_hold: Option<Block<OwnHold>>,
     /// What the hold-back does with a sample it has no room for (`HoldBack`).
     #[cfg(feature = "advanced-recovery")]
     overflow: Overflow,
@@ -3202,37 +3233,34 @@ impl State {
 impl State {
     /// A machine that delivers to `on_sample` and reports holes to `miss_handlers`, with
     /// forward gaps reported and delivered past (the plain subscriber) and no history get in
-    /// flight. [`Self::with_retransmission`] and [`Self::with_history`] configure the rest.
+    /// flight. [`Self::with_retransmission`] and [`Self::with_history`] configure the rest. `None`
+    /// where the heap has no room for what the machine holds samples back in.
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn new(
         on_sample: Box<dyn FnMut(Delivery<'_>) + Send>,
         miss_handlers: MissHandlers,
-    ) -> Self {
+    ) -> Option<Self> {
         Self::delivering_to(OnSample::boxed_mut(on_sample), miss_handlers)
     }
 
     /// [`Self::new`] over a sample callback in either of its forms.
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
-    pub fn delivering_to(on_sample: OnSample, miss_handlers: MissHandlers) -> Self {
-        // Kept where it is as it moves into the state, and the share with it.
+    pub fn delivering_to(on_sample: OnSample, miss_handlers: MissHandlers) -> Option<Self> {
+        // Reached by its address alone until the block keeps it: a reference to the whole of it would
+        // end the share's pointer into the span, and the hold-back's into the share.
         #[cfg(feature = "advanced-recovery")]
-        let own = {
-            let made = |at: NonNull<OwnHold>| {
-                let at = at.as_ptr();
-                // SAFETY: a place of zeroes for an `OwnHold`, whose span they are and whose share is
-                // written here; the span is the share's alone while the state lives.
-                unsafe {
-                    let span = NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).span));
-                    core::ptr::addr_of_mut!((*at).share).write(lent_table(PendingSpan::at(span)));
-                }
-            };
-            // SAFETY: `made` writes the share, and zeroes are a span.
-            unsafe { super::held::Leaked::<OwnHold>::zeroed(made) }
+        // SAFETY: the block is an `OwnHold` once its share is written, as its span is any bytes; it
+        // stays where it is as the state moves, and is the state's alone.
+        let (own, held) = unsafe {
+            let at = Block::into_raw(Block::<core::mem::MaybeUninit<OwnHold>>::try_zeroed()?)
+                .cast::<OwnHold>();
+            let own = at.as_ptr();
+            let span = NonNull::new_unchecked(core::ptr::addr_of_mut!((*own).span));
+            core::ptr::addr_of_mut!((*own).share).write(lent_table(PendingSpan::at(span)));
+            let held = Held::over(&mut (*own).share);
+            (Block::from_raw(at), held)
         };
-        // SAFETY: the share stays where it is; `own` is this frame's alone until the state keeps it.
-        #[cfg(feature = "advanced-recovery")]
-        let held = unsafe { Held::over(&mut (*own.at().as_ptr()).share) };
-        Self {
+        Some(Self {
             sources: Sources::new(),
             #[cfg(feature = "advanced-recovery")]
             held,
@@ -3285,7 +3313,7 @@ impl State {
             on_job: None,
             #[cfg(feature = "advanced-recovery")]
             contract: AdvancedContract::default(),
-        }
+        })
     }
 
     /// Buffer forward gaps and ask for a retransmission (the recovering subscriber), where the

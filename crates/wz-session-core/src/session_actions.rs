@@ -14185,12 +14185,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params: &crate::multicast_params::MulticastParams,
         #[cfg(feature = "group-key-form")] list: Option<u64>,
     ) -> bool {
-        // No handshake offers a group's compression: its members read every datagram of the link
-        // as the group's parameters say, the JOIN that establishes it among them.
-        #[cfg(feature = "transport-compression")]
+        // No handshake offers a group's compression or its conduits: its members read every
+        // datagram of the link as the group's parameters say, the JOIN that establishes it among
+        // them.
+        #[cfg(any(feature = "transport-compression", feature = "transport-qos"))]
         if !self.is_established() {
-            self.fact_is_compression(|compresses| *compresses = params.compression);
-            self.link.tx.settle_compression(params.compression);
+            #[cfg(feature = "transport-compression")]
+            {
+                self.fact_is_compression(|compresses| *compresses = params.compression);
+                self.link.tx.settle_compression(params.compression);
+            }
+            #[cfg(feature = "transport-qos")]
+            self.fact_is_qos(|conduits| *conduits = params.is_qos);
         }
         let route = self.route();
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());

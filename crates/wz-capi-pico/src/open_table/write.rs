@@ -17,6 +17,11 @@ use crate::config::{
     Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY,
     Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
 };
+#[cfg(any(
+    feature = "key-wire-forms",
+    feature = "link-settings",
+    feature = "session-groups"
+))]
 use crate::config_beside::Beside;
 use crate::protections::PASSWORD_KEY;
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -449,7 +454,6 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
 #[cfg(feature = "link-settings")]
 fn write_path(out: &mut Out, path: &wz_session_core::link_settings::LinkPath) {
     use super::state::path_task::{LEASE_APART, RECEIVE};
-    use wz_session_core::policy_binding::PolicyValue;
     let wz_session_core::link_settings::PathTasks {
         receive,
         lease_apart,
