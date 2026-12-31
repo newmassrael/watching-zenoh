@@ -13,7 +13,7 @@
 //!
 //! So one scenario (`crates/wz-capi-pico/tests/c/additional_split_scenario.c`: the interface
 //! version, an end-to-end sender and receiver, a replay cache served to a subscriber that comes
-//! later) is compiled against each form and run through a recording relay between its two
+//! later, a subscriber let go of while its query stands) is compiled against each form and run through a recording relay between its two
 //! sessions, and the network messages each side sent are compared. The zenoh ids are fixed in the
 //! scenario, so the ids and the sequence numbers derived from them are the same in every run.
 //!

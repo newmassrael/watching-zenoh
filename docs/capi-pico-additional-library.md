@@ -121,6 +121,11 @@ state, allocator and runtime.
    body as the program's call, and each core function it calls as a step of that call or aside from
    it (`zext_interface_call`), so a refusal inside a door is told as in the one library: of the
    door's call where the door answers its code, and of no call otherwise.
+6. **A get a door asks ends with the door.** A replay subscriber asks its queries under a
+   cancellation token the core makes for it (`zext_interface_cancellation_token_new`), none of those
+   the program's pools state for itself, and cancels it as it goes, inside
+   `zext_interface_run_in_callback`, so it waits for no callback of theirs. The body is the door's
+   own, compiled into either library over the same C functions.
 
 ## 4. How the two forms are held to one behaviour
 
@@ -136,7 +141,8 @@ state, allocator and runtime.
 - **The wire is the same.** `crates/wz-integration-tests/tests/it/files/pico_additional_split_wire.rs`
   compiles one scenario (`crates/wz-capi-pico/tests/c/additional_split_scenario.c`: the interface
   version, why a refused call failed, an end-to-end sender and receiver, a replay cache served to
-  a subscriber that comes later, a refusal string dropped across the boundary) against each form, runs it through a
+  a subscriber that comes later, a subscriber let go of while its query stands, a refusal string
+  dropped across the boundary) against each form, runs it through a
   recording relay between its two sessions, and compares the network messages each side sent. The
   scenario's zenoh ids are fixed, so the ids and the sequence numbers derived from them are the same
   in every run; the messages are compared as a multiset per side and channel, since which of two

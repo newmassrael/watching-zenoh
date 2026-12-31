@@ -84,7 +84,11 @@ use wz_session_core::session_zid::ZID_MAX;
 use wz_session_core::try_sentence;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_view_keyexpr_t};
-use crate::cancellation::OwnToken;
+use crate::cancellation::{
+    z_cancellation_token_cancel, z_cancellation_token_clone, z_cancellation_token_drop,
+    z_cancellation_token_loan, z_cancellation_token_move, z_moved_cancellation_token_t,
+    z_owned_cancellation_token_t,
+};
 use crate::closures::{
     zext_closure_replay_sample_call, zext_closure_replay_sample_drop,
     zext_closure_replay_sample_loan, zext_closure_replay_sample_move,
@@ -107,7 +111,8 @@ use crate::e2e::{
 use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ext_interface::{
-    zext_interface_bytes_view, zext_interface_run_in_callback, zext_interface_tell_subscriber_first,
+    zext_interface_bytes_view, zext_interface_cancellation_token_new,
+    zext_interface_run_in_callback, zext_interface_tell_subscriber_first,
 };
 use crate::ffi::{catch, guard_val, guarded};
 use crate::get::{
@@ -476,6 +481,63 @@ struct Shared {
     /// What every query is asked under, which ends them all as the subscriber goes.
     queries: OwnToken,
     places: AskPlaces,
+}
+
+/// A cancellation token of the subscriber's own, none of those the program states for itself: reached
+/// through the core's C doors alone, so the library that holds the subscriber's doors apart from the core
+/// ends its queries as the one library does.
+struct OwnToken(z_owned_cancellation_token_t);
+
+// SAFETY: the handle is a count of a token the core shares, read through the core's doors, which any
+// thread may call.
+unsafe impl Send for OwnToken {}
+// SAFETY: as `Send`; the handle itself is written as it is made and as it goes, and at no other time.
+unsafe impl Sync for OwnToken {}
+
+impl OwnToken {
+    /// One no get is asked under yet, or `None` where the heap has no room for it.
+    fn new() -> Option<Self> {
+        // SAFETY: two pointers, null as the core's null token holds them.
+        let mut token: z_owned_cancellation_token_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a local the core writes.
+        let made =
+            unsafe { crate::ffi::step(|| zext_interface_cancellation_token_new(&mut token)) };
+        (made == Z_OK).then(|| Self(token))
+    }
+
+    /// `ask`, handed a moved token for the get it asks, which takes it.
+    fn with<R>(&self, ask: impl FnOnce(*mut z_moved_cancellation_token_t) -> R) -> R {
+        // SAFETY: as in `Self::new`; the token this holds is live, and the clone is a local until `ask`
+        // moves it on.
+        unsafe {
+            let mut clone: z_owned_cancellation_token_t = core::mem::zeroed();
+            crate::ffi::aside(|| {
+                z_cancellation_token_clone(&mut clone, z_cancellation_token_loan(&self.0))
+            });
+            ask(z_cancellation_token_move(&mut clone))
+        }
+    }
+
+    /// End every get asked under the token, and refuse each asked after. Waits for no callback of
+    /// theirs, as a cancel made in a callback does: the subscriber may be let go of under a lock of the
+    /// program's that one of them takes, and one that runs ends its get as it returns.
+    fn cancel(&self) {
+        unsafe extern "C" fn cancel(token: *mut c_void) {
+            crate::ffi::aside(|| z_cancellation_token_cancel(token.cast()));
+        }
+        // SAFETY: the token this holds, live for the call; the cancel reads the handle and writes none.
+        unsafe {
+            let token = z_cancellation_token_loan(&self.0).cast_mut();
+            crate::ffi::aside(|| zext_interface_run_in_callback(Some(cancel), token.cast()));
+        }
+    }
+}
+
+impl Drop for OwnToken {
+    fn drop(&mut self) {
+        // SAFETY: the token made with this, let go of once.
+        unsafe { z_cancellation_token_drop(z_cancellation_token_move(&mut self.0)) };
+    }
 }
 
 /// The place of each row's query, made with the subscriber, so asking takes no memory for it.
@@ -1612,8 +1674,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_move(
 /// Stop the subscriber and leave the gravestone: nothing is handed on once this returns, the
 /// watch and the subscription are undeclared, the program's storage is its own again, as is the
 /// time base's hold once the last of the session's callbacks lets go, and the closure's drop has
-/// run. Its queries still in flight are ended; those a library built beside the core asked end at their
-/// deadline, with nothing told. A second drop, and a drop of the gravestone, do nothing.
+/// run. Its queries still in flight are ended. A second drop, and a drop of the gravestone, do nothing.
 ///
 /// # Safety
 /// `this_` is null or a moved subscriber.
