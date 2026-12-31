@@ -250,6 +250,49 @@ pub(super) fn still_said<
     holders
 }
 
+/// Have each other token on the key of the one `news` says is over, the face at `at`'s, be held by
+/// those that one was told to (`TableViewMut::tell_for`): the key is told gone to none of them while
+/// another says it (`still_said`), and one no word confirms ends for those alone that hold it.
+#[cfg(all(feature = "liveliness", feature = "group", wz_counts_others))]
+#[cold]
+#[inline(never)]
+pub(super) fn left_on_key<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &mut EngineState<L, C, Abi>,
+    news: &TokenNews,
+    at: usize,
+) {
+    let said = news.sample();
+    if news.said_alone() || said.kind != LivelinessSampleKind::Delete {
+        return;
+    }
+    let mut passed = 0;
+    loop {
+        // SAFETY: the session's state is borrowed for the whole of the walk, which ends before the row
+        // it found is written.
+        let left = unsafe { registry::tokens_on(&LentKeys::from(core.keys), said.keyexpr) }
+            .filter_map(|token| match token {
+                TokenRow::Peer {
+                    face,
+                    id,
+                    gone: false,
+                } if (face, id) != (at, said.token_id) => Some((face, id)),
+                _ => None,
+            })
+            .nth(passed);
+        let Some((face, id)) = left else {
+            return;
+        };
+        if let Some(place) = core.faces.get_mut(face) {
+            (place.row.peer.tokens_mut()).tell_for(id, said.keyexpr, news);
+        }
+        passed = passed.saturating_add(1);
+    }
+}
+
 /// The other links the node that declared the token `news` tells of, read over the face at place
 /// `at`, tells the same token over: a node held by two links, each dialled by one of the two nodes, or by a link and a
 /// group, tells each of its tokens over both under the one id it gave it, and
@@ -287,11 +330,9 @@ pub(super) fn said_by_node<
         let stood = if taken_back {
             place.row.peer.tokens_mut().take_back(id, said.keyexpr)
         } else {
-            place
-                .row
-                .peer
-                .tokens()
-                .holds(id, said.keyexpr, EntityId::MAX)
+            // Told there, whether or not its node is known to say it still.
+            let row = place.row.peer.tokens().said_on(id, said.keyexpr);
+            row.is_some_and(|row| !row.is_gone())
         };
         if stood {
             links.hold(link_sets::face_link(&place.row));
@@ -362,13 +403,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Hand the liveliness subscribers the tokens of the group's member tagged `member`, of the face at
-    /// `at`, that its loss told gone, as ones that are there again: it goes on in the life it said them
-    /// in, and sent nothing since that this node did not hear, or is asked for none. Whether any was.
+    /// Hand the liveliness subscribers the tokens of the group's member tagged by the first of `turned`, of
+    /// the face at `at`, as ones that are gone, as the member is silent past its lease, or are there
+    /// again, where the second is `true`, as it goes on in the life it said them in. Whether any was.
     #[cfg(all(feature = "liveliness", feature = "group"))]
     #[cold]
     #[inline(never)]
-    pub(super) fn hand_let_go_tokens(&self, at: usize, member: u64) -> bool {
+    pub(super) fn hand_turned_tokens(&self, at: usize, turned: (u64, bool)) -> bool {
         let mut news = TokenNews::default();
         let mut after = None;
         while let Some(mut held) = self.live() {
@@ -379,7 +420,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             };
             let peer = &mut place.row.peer;
-            let taken = peer.tokens_mut().take_let_go(member, &mut news, after);
+            let taken = peer.tokens_mut().take_turned(turned, &mut news, after);
             let Some((id, told)) = taken else {
                 break;
             };
@@ -404,6 +445,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let holders = KeyHolders::default();
         #[cfg(wz_counts_others)]
         let holders = still_said(core, news, at, holders);
+        #[cfg(all(feature = "group", wz_counts_others))]
+        left_on_key(core, news, at);
         #[cfg(not(wz_counts_others))]
         let _ = (core, at);
         // Every row hears every link in a build that keeps no set.
@@ -450,7 +493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sample = news.sample();
         let fan = PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
         #[cfg(feature = "group")]
-        let fan = fan.came_after(news.came());
+        let fan = fan.came_after(news.came()).told_to(news.audience());
         #[cfg(all(feature = "liveliness-by-key", not(feature = "link-sets")))]
         let fan = fan.beside(holders);
         #[cfg(feature = "link-sets")]

@@ -54,6 +54,9 @@ pub mod queryable;
 // over a kind passed as a value.
 pub mod remote;
 
+// What the row of a peer's declaration states beside its key.
+pub mod row_said;
+
 // R311ek — the pure-data liveliness sample types (`LivelinessSample` /
 // `LivelinessSampleKind` / `LivelinessSampleSink`) are codec-agnostic.
 // R311gb (Track 2) — un-gated from `alloc`: the sample view + sink trait

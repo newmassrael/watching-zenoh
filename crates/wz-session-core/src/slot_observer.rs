@@ -2486,6 +2486,52 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let _ = (peers, others);
     }
 
+    /// The member of a group tagged by the first of `turned` is silent past its lease, or is heard again
+    /// in the life it was in, where the second is `true`: each of its subscribers and queryables is told
+    /// gone, or there again, its rows kept, and the matching watches are re-evaluated so, as
+    /// [`Self::let_go_unheard_among`] re-evaluates them. Whether anything was told. Its tokens are its
+    /// caller's to turn, one at a time (`TableViewMut::take_turned`).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub fn turn_member_among<O: OtherPeers, T: Storage>(
+        &mut self,
+        peers: &mut PeerTables<T>,
+        others: &O,
+        turned: (u64, bool),
+    ) -> bool {
+        #[allow(unused_mut)]
+        let mut any = false;
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own_tables = &self.tables;
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own = |criterion: &crate::declare::remote::Criterion| {
+            Self::own_half(own_tables, others, criterion)
+        };
+        #[cfg(feature = "declare-subscriber")]
+        {
+            any |= self.remote_subscribers.turn_member_of_kind(
+                peers.remote_subscribers_mut(),
+                crate::declare::remote::LocalMatch::new(&own),
+                turned,
+            );
+        }
+        #[cfg(feature = "declare-queryable")]
+        {
+            any |= self.remote_queryables.turn_member_of_kind(
+                peers.remote_queryables_mut(),
+                crate::declare::remote::LocalMatch::new(&own),
+                turned,
+            );
+        }
+        let _ = (peers, others, turned);
+        any
+    }
+
     /// An Interest of the session's ended: each subscriber and queryable the peer said in answer to
     /// one alone (`TableViewMut::mark_answer`) that none left asks its link for is taken as undeclared,
     /// and the matching watches are re-evaluated so, as [`Self::let_go_unheard_among`] re-evaluates
@@ -3555,12 +3601,11 @@ mod tests {
         );
     }
 
-    /// Of what a member did not say again as its group was asked, a walk takes the subscribers and the
-    /// queryables whatever its answer said of its tokens, and of those the ones on a key it was asked for on
-    /// where it said such, every one where it said all, and none where nothing says that it did. The
-    /// CONTROLs are a token said again and another member's. Turned red by a mark that reads no key
-    /// (`RemoteDeclPeer::mark_asked`), or by a walk that takes what no ask was for
-    /// (`MemberRows::next_in`).
+    /// Of what a member did not say again as it was asked, one walk takes the tokens on a key it was asked
+    /// for on, and another its subscribers and queryables; of one that began again both leave what it
+    /// was in the life before to a third. The CONTROLs are a token said again and another member's.
+    /// Turned red by a mark that reads no key (`RemoteDeclPeer::asked_lines`), or by a walk that takes
+    /// what no ask was for (`MemberRows::next_in`).
     #[cfg(all(
         feature = "alloc",
         feature = "rx-control",
@@ -3577,34 +3622,41 @@ mod tests {
     #[test]
     fn an_answer_lets_go_of_the_tokens_it_was_the_end_of_alone() {
         use crate::multicast_member_scope::MemberRows;
-        use crate::multicast_member_scope::TokensTold;
         let token = |id, key| fx::stamped(fx::declare(fx::decl_token(id, 0, Some(key))));
         let id = |id: u64| (1 << 32) | id;
-        let entities = [("subscriber", id(1), 1), ("queryable", id(2), 1)];
-        for (told, tokens) in [
-            (TokensTold::Unknown, &[][..]),
-            (TokensTold::Asked, &[("token", id(3), 1)]),
-            (
-                TokensTold::Every,
-                &[("token", id(3), 1), ("token", id(4), 1)],
-            ),
+        let mut f = fixture(false);
+        for declare in [
+            fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some("@home/sub")))),
+            fx::stamped(fx::declare(fx::decl_queryable(2, 0, Some("home/ask")))),
+            token(3, "home/alive"),
+            token(4, "home/@one/alive"),
+            token(5, "home/again"),
         ] {
-            let mut f = fixture(false);
-            for declare in [
-                fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some("@home/sub")))),
-                fx::stamped(fx::declare(fx::decl_queryable(2, 0, Some("home/ask")))),
-                token(3, "home/alive"),
-                token(4, "home/@one/alive"),
-                token(5, "home/again"),
-            ] {
-                take_from_member(&mut f, 1, &declare);
-            }
-            take_from_member(&mut f, 2, &token(3, "home/alive"));
-            f.peers.remote_mut().mark_asked(&|key| !key.contains('@'));
-            take_from_member(&mut f, 1, &token(5, "home/again"));
-            let gone = retract(&mut f, MemberRows::unheard_of(1, told));
-            assert_eq!(gone, [&entities[..], tokens].concat(), "{told:?}");
+            take_from_member(&mut f, 1, &declare);
         }
+        take_from_member(&mut f, 2, &token(3, "home/alive"));
+        for sender in [1, 2] {
+            f.peers.remote_mut().lines_unsure(sender, 9);
+        }
+        f.peers
+            .remote_mut()
+            .asked_lines(1, &|key| !key.contains('@'));
+        take_from_member(&mut f, 1, &token(5, "home/again"));
+        assert_eq!(
+            retract(&mut f, MemberRows::asked_of(1, false)),
+            [("token", id(3), 1)]
+        );
+        assert_eq!(
+            retract(&mut f, MemberRows::rest_of(1)),
+            [("subscriber", id(1), 1), ("queryable", id(2), 1)]
+        );
+        assert!(retract(&mut f, MemberRows::former_of(1)).is_empty());
+        let rest = MemberRows::asked_of(1, true);
+        assert_eq!(retract(&mut f, rest), [("token", id(4), 1)], "of every key");
+        f.peers.remote_mut().doubt_life(1, 9);
+        let former = retract(&mut f, MemberRows::former_of(1));
+        let nameless = crate::declare::remote::nameless(5);
+        assert_eq!(former, [("token", id(nameless), 1)]);
     }
 
     /// What a departed member still has declared is retracted kind by kind (its subscribers, its

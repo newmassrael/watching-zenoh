@@ -333,6 +333,8 @@ impl StepCalls {
     }
 }
 pub(super) mod last_writes;
+#[cfg(feature = "group")]
+mod member_lines;
 #[cfg(feature = "listen")]
 mod peer_turns;
 mod row_site;
@@ -3346,6 +3348,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if room.returned || self.group.as_ref().is_some_and(|group| group.left) {
             let at = self.records.face.at();
             let holders = super::pinned::still_said(core, &room.news, at, holders);
+            super::pinned::left_on_key(core, &room.news, at);
             return (holders, false);
         }
         // A session told of keys counts each row that holds one, whichever node said it.

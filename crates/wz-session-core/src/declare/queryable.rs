@@ -1156,6 +1156,25 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         self.0.let_go_unheard(KIND, &mut peer.0, lent.keys(), local);
     }
 
+    /// Tell what a group's member declared of the kind gone, or there again, its rows kept
+    /// (`RemoteDeclTable::turn_member`), with the session's own half of every kind's verdict, as
+    /// [`Self::dispatch_record_of_kind`] takes it. Whether anything was told.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    pub fn turn_member_of_kind<Q: Storage>(
+        &mut self,
+        peer: crate::table_view::TableViewMut<'_, RemoteQueryables<Q>>,
+        local: super::remote::LocalMatch<'_>,
+        turned: (u64, bool),
+    ) -> bool {
+        let (peer, lent) = peer.into_lent();
+        self.0
+            .turn_member(KIND, &mut peer.0, lent.keys(), local, turned)
+    }
+
     /// Let go of what the peer declared of the kind in answer to an Interest alone and none left
     /// `asks` for (`RemoteDeclTable::let_go_answers`), with the session's own half of every kind's
     /// verdict, as [`Self::dispatch_record_of_kind`] takes it. Whether anything went.
