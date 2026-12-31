@@ -65,20 +65,31 @@ fn ip(line: &str) {
 
 /// Make the device `name` that carries multicast and holds `addresses`.
 fn device(name: &str, addresses: &[&str]) {
-    ip(&format!("link add {name} type dummy"));
-    // No address but the test's own.
-    ip(&format!("link set {name} addrgenmode none"));
-    ip(&format!("link set {name} multicast on"));
-    for address in addresses {
-        hold(name, address);
-    }
-    ip(&format!("link set {name} up"));
+    making(name, addresses).iter().for_each(|line| ip(line));
+}
+
+/// The words of `ip` that make that device ([`device`]).
+fn making(name: &str, addresses: &[&str]) -> Vec<String> {
+    let mut lines = vec![
+        format!("link add {name} type dummy"),
+        // No address but the test's own.
+        format!("link set {name} addrgenmode none"),
+        format!("link set {name} multicast on"),
+    ];
+    lines.extend(addresses.iter().map(|address| holding(name, address)));
+    lines.push(format!("link set {name} up"));
+    lines
 }
 
 /// Give the device `name` `address`, usable at once.
 fn hold(name: &str, address: &str) {
+    ip(&holding(name, address));
+}
+
+/// The words of `ip` that give it ([`hold`]).
+fn holding(name: &str, address: &str) -> String {
     let no_wait = if address.contains(':') { " nodad" } else { "" };
-    ip(&format!("addr add {address} dev {name}{no_wait}"));
+    format!("addr add {address} dev {name}{no_wait}")
 }
 
 /// A view of [`KEY`].
@@ -390,6 +401,212 @@ fn a_member_that_sends_nothing_hears_its_group_on_a_device_made_again() {
             drop((listens, puts));
             ip("link del wzmove0");
         }
+    }
+}
+
+/// What a host that refuses some of its calls is made of, for a test that runs in a process of its
+/// own (`enter_network`).
+#[cfg(target_os = "linux")]
+mod refusing {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+    /// A shell started before anything is refused, whose `ip` is therefore refused nothing.
+    pub(super) struct Hand {
+        shell: Child,
+        says: Option<ChildStdin>,
+        hears: BufReader<ChildStdout>,
+    }
+
+    impl Hand {
+        pub(super) fn of() -> Self {
+            let mut shell = Command::new("sh")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("run sh");
+            let (says, hears) = (shell.stdin.take(), shell.stdout.take());
+            Self {
+                shell,
+                says,
+                hears: BufReader::new(hears.expect("its output is piped")),
+            }
+        }
+
+        /// Run `ip` with each of `lines` as its words.
+        pub(super) fn ip(&mut self, lines: &[String]) {
+            let says = self.says.as_mut().expect("its input is piped");
+            for line in lines {
+                writeln!(says, "ip {line} </dev/null >&2; echo $?").expect("the shell reads");
+                let mut answer = String::new();
+                self.hears.read_line(&mut answer).expect("it answers");
+                assert_eq!(answer.trim(), "0", "ip {line}");
+            }
+        }
+    }
+
+    impl Drop for Hand {
+        fn drop(&mut self) {
+            // The shell ends with its input.
+            self.says = None;
+            let _ = self.shell.wait();
+        }
+    }
+
+    /// Have the kernel answer `EPERM` to the system call `call` of this thread and of each it starts
+    /// from now on, where its first argument is `first` if one is stated.
+    pub(super) fn refuse(call: libc::c_long, first: Option<libc::c_int>) {
+        let step = |code: u32, unless: u8, k: u32| libc::sock_filter {
+            code: code as u16,
+            jt: 0,
+            jf: unless,
+            k,
+        };
+        let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+        let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+        let answer = libc::BPF_RET | libc::BPF_K;
+        // `struct seccomp_data`: the call's number, then at 16 its arguments, 64 bits each.
+        let argument = 16 + if cfg!(target_endian = "big") { 4 } else { 0 };
+        let mut program = vec![step(load, 0, 0)];
+        match first {
+            Some(first) => program.extend([
+                step(equal, 3, call as u32),
+                step(load, 0, argument),
+                step(equal, 1, first as u32),
+            ]),
+            None => program.push(step(equal, 1, call as u32)),
+        }
+        program.push(step(
+            answer,
+            0,
+            libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
+        ));
+        program.push(step(answer, 0, libc::SECCOMP_RET_ALLOW));
+        let filter = libc::sock_fprog {
+            len: program.len() as u16,
+            filter: program.as_mut_ptr(),
+        };
+        // SAFETY: two calls of plain values and of a filter that is live for the call, which copies
+        // it.
+        let taken = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                && libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    std::ptr::from_ref(&filter),
+                ) == 0
+        };
+        assert!(taken, "the kernel takes a filter of a thread's own calls");
+    }
+}
+
+/// The warnings the library's log handed on that say the host gives no notice of its interfaces.
+#[cfg(all(target_os = "linux", feature = "log-sink"))]
+static NO_NOTICE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(all(target_os = "linux", feature = "log-sink"))]
+unsafe extern "C" fn on_record(
+    _context: *mut c_void,
+    record: *const wz_capi_pico::log_sink::zext_log_record_t,
+) {
+    let message = CStr::from_ptr((*record).message).to_string_lossy();
+    if message.contains("no notice of its interfaces") {
+        NO_NOTICE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A host that refuses the descriptor its notices are waited for by has its groups open and heard, and
+/// a member that only listens hears again on a device made again, at its own next beacon; the log
+/// says once in the process that no notice is given. Turned red by a link that is refused with its
+/// notices, and by a wait on notices that were refused (`Notices::beside`).
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn a_group_goes_on_where_the_host_refuses_its_notices() {
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_group_goes_on_where_the_host_refuses_its_notices),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    goes_on_without(libc::SYS_epoll_create1);
+}
+
+/// A process refused every routing socket finds no device by its name, so a group on one is not
+/// opened, and the open says which: no link, and not a group that hears nothing. Turned red by an
+/// open that goes on without the device its endpoint names.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn a_group_on_a_device_the_host_does_not_list_is_not_opened() {
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_group_on_a_device_the_host_does_not_list_is_not_opened),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    device("wzmove0", &["10.251.43.1/24"]);
+    let endpoint = c"udp/239.255.77.90:7447#iface=wzmove0";
+    drop(Member::of(endpoint));
+    refusing::refuse(libc::SYS_socket, Some(libc::AF_NETLINK));
+    // SAFETY: every value is made here and handed on by move, and the drop of a session no open
+    // made is none.
+    let answer = unsafe {
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let mut cfg = config_of(endpoint, &[]);
+        let answer = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+        z_session_drop(z_session_move(&mut session));
+        answer
+    };
+    assert_eq!(answer, wz_capi_pico::result::Z_ERR_TRANSPORT_OPEN_FAILED);
+}
+
+/// Two members of a group in a process refused the system call `call` ([`refusing::refuse`]): one
+/// that only listens hears the other, and again on the device made again.
+#[cfg(target_os = "linux")]
+fn goes_on_without(call: libc::c_long) {
+    const ENDPOINT: &CStr = c"udp/239.255.77.89:7447#iface=wzmove0";
+    const ADDRESS: &str = "10.251.42.1/24";
+    #[cfg(feature = "log-sink")]
+    {
+        let sink = wz_capi_pico::log_sink::zext_log_sink_t {
+            struct_size: std::mem::size_of::<wz_capi_pico::log_sink::zext_log_sink_t>(),
+            context: std::ptr::null_mut(),
+            write: Some(on_record),
+            drop: None,
+        };
+        // SAFETY: a whole table of a call that may run on any thread.
+        let set = unsafe { wz_capi_pico::log_sink::zext_log_set_callback(&sink) };
+        assert_eq!(set, Z_OK);
+    }
+    let mut hand = refusing::Hand::of();
+    refusing::refuse(call, None);
+    let gone = [String::from("link del wzmove0")];
+    hand.ip(&making("wzmove0", &[ADDRESS]));
+    let (listens, puts) = (Member::of(ENDPOINT), Member::of(ENDPOINT));
+    let hears = |says: &CStr, when: &str| {
+        stall::until(format_args!("the listening member to hear {when}"), || {
+            listens.heard(says) || {
+                puts.puts(says);
+                false
+            }
+        });
+    };
+    hears(c"before", "on the device as it was");
+    hand.ip(&gone);
+    hand.ip(&making("wzmove0", &[ADDRESS]));
+    hears(c"after", "on the device made again");
+    #[cfg(feature = "log-sink")]
+    {
+        wz_session_core::diag::flush();
+        let said = NO_NOTICE.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(said, 1, "said once in the process, not once a link");
     }
 }
 
