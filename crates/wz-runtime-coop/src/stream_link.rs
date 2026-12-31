@@ -5584,12 +5584,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// is dropped unwritten. The failure is kept and REPORTED, not swallowed, as the link's cause
     /// once its receive has read what the stream still holds (`Self::receive`).
     fn fail(&self, tx: &TxHold<'_, C>, error: SocketFault) {
-        // The session learns the link's end from its next read: the write that met it is answered
-        // before.
-        #[cfg(feature = "call-cause")]
-        if let Some(lost) = error.lost {
-            wz_session_core::write_failure::send_refused(lost.link_cause());
-        }
         self.error.set(error);
         self.discard(tx);
     }
@@ -7341,6 +7335,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     pub(crate) fn lost(&self) -> Option<LostCause> {
         match self.stream() {
+            // A write told how the connection failed once the receive had read the bare end says
+            // more of it.
+            #[cfg(feature = "call-cause")]
+            Some(state) => state.lost.get().map(|end| {
+                self.error
+                    .get()
+                    .map(|first| first.cause())
+                    .filter(|met| {
+                        let ended = end.link_cause();
+                        ended.met_by_a_send(met.link_cause()) != ended
+                    })
+                    .unwrap_or(end)
+            }),
+            #[cfg(not(feature = "call-cause"))]
             Some(state) => state.lost.get(),
             // A datagram link is lost where its socket's failure ends it
             // (`DatagramSocket::lost_cause_of`): asked once a step finds nothing to receive, so
@@ -11776,6 +11784,32 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(&b"sent before"[..]));
         assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
+    }
+
+    /// A link whose receive read the bare end of its stream while a write beside it was told that the
+    /// connection was reset is lost for the reset, whichever of the two is kept first: a host tells a
+    /// reset once, to whichever call asks first. A write that found the pipe broken says nothing of
+    /// why, so the end stands. Turned red by a link told by its first end alone, or by its write's
+    /// failure whatever it says (`StreamFlow::lost`).
+    #[cfg(all(feature = "call-cause", target_os = "linux"))]
+    #[test]
+    fn a_link_that_read_a_bare_end_is_lost_for_the_reset_its_write_met() {
+        const EPIPE: i32 = 32;
+        let reset = LostCause::OsError(BROKEN_NUMBER);
+        for (met, told) in [
+            (reset, reset),
+            (LostCause::OsError(EPIPE), LostCause::PeerClosed),
+        ] {
+            let link = link();
+            link.end(LostCause::PeerClosed);
+            assert_eq!(link.lost(), Some(LostCause::PeerClosed), "CONTROL");
+            link.error.set(SocketFault {
+                lost: Some(met),
+                lost_datagram: None,
+            });
+            assert_eq!(link.lost(), Some(told), "{met:?}");
+            assert_eq!(link.failed_for(), told.link_cause(), "{met:?}");
+        }
     }
 
     /// A link that failed a write and then reads why its peer ended the secure channel is lost for

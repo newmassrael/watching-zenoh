@@ -2403,7 +2403,7 @@ mod tests {
     /// Nodes of one host on one port, the kernel copying each datagram to every socket of the port:
     /// each hears its own group on its own network, and a node on another interface of that network,
     /// whose datagram reaches it as the copy its sender's interface looped back. Two cards on two
-    /// networks, one card with two groups, the two ends of one cable, and a link of several groups.
+    /// networks, one card with two groups, and the two ends of one cable.
     /// Heard by none: another host's datagram that came by another card though that card's network has
     /// the same addresses, one sent to an address of the host's own, and one looped back from
     /// another network. Turned red by a filter that reads no group, no interface or no subnet, or
@@ -2413,15 +2413,9 @@ mod tests {
     fn nodes_of_one_host_on_one_port_hear_their_own_group_on_their_own_network() {
         const ONE: [u8; 4] = [224, 0, 0, 231];
         const TWO: [u8; 4] = [224, 0, 0, 232];
-        let link = |groups: &[[u8; 4]], index, address: [u8; 4]| {
-            let joins: std::vec::Vec<IpAddr> = groups
-                .iter()
-                .skip(1)
-                .map(|&group| IpAddr::from(group))
-                .collect();
+        let link = |group: [u8; 4], index, address: [u8; 4]| {
             let hears = Hears {
-                group: IpAddr::from(groups[0]),
-                joins: &joins,
+                group: IpAddr::from(group),
                 on: Some(Ipv4Addr::from(address)),
                 own: None,
             };
@@ -2441,10 +2435,7 @@ mod tests {
         let looped = |from, to, by| Shown::v4((from, 40_000), to, by, true);
 
         // Two cards, each on a network of its own.
-        let (mut near, mut far) = (
-            link(&[ONE], 2, [10, 9, 0, 1]),
-            link(&[ONE], 3, [10, 9, 1, 1]),
-        );
+        let (mut near, mut far) = (link(ONE, 2, [10, 9, 0, 1]), link(ONE, 3, [10, 9, 1, 1]));
         for (shown, by_near, by_far) in [
             (wire([10, 9, 0, 2], ONE, 2), true, false),
             (wire([10, 9, 1, 2], ONE, 3), false, true),
@@ -2465,10 +2456,7 @@ mod tests {
         }
 
         // One card, two groups.
-        let (mut one, mut two) = (
-            link(&[ONE], 2, [10, 9, 0, 1]),
-            link(&[TWO], 2, [10, 9, 0, 1]),
-        );
+        let (mut one, mut two) = (link(ONE, 2, [10, 9, 0, 1]), link(TWO, 2, [10, 9, 0, 1]));
         for (to, by_one, by_two) in [(ONE, true, false), (TWO, false, true)] {
             for shown in [wire([10, 9, 0, 2], to, 2), looped([10, 9, 0, 1], to, 2)] {
                 let heard = (hears(&mut one, &shown), hears(&mut two, &shown));
@@ -2477,36 +2465,15 @@ mod tests {
         }
 
         // The two ends of one cable in one host.
-        let (mut end, mut other) = (
-            link(&[ONE], 2, [10, 9, 8, 1]),
-            link(&[ONE], 3, [10, 9, 8, 2]),
-        );
+        let (mut end, mut other) = (link(ONE, 2, [10, 9, 8, 1]), link(ONE, 3, [10, 9, 8, 2]));
         for shown in [looped([10, 9, 8, 1], ONE, 2), looped([10, 9, 8, 2], ONE, 3)] {
             assert!(hears(&mut end, &shown) && hears(&mut other, &shown));
         }
-
-        // A link of three groups, and one of the most an endpoint can name.
-        let mut several = link(&[ONE, TWO, [224, 0, 0, 233]], 2, [10, 9, 0, 1]);
-        for (last, heard) in [(231, true), (232, true), (233, true), (234, false)] {
-            let shown = wire([10, 9, 0, 2], [224, 0, 0, last], 2);
-            assert_eq!(hears(&mut several, &shown), heard, "group {last}");
-        }
-        let most: std::vec::Vec<[u8; 4]> = (0
-            ..=wz_session_core::group_locator::GROUP_JOIN_CAPACITY)
-            .map(|n| [224, 0, 1, u8::try_from(n).expect("a byte")])
-            .collect();
-        let mut fullest = link(&most, 2, [10, 9, 0, 1]);
-        for group in &most {
-            assert!(hears(&mut fullest, &wire([10, 9, 0, 2], *group, 2)));
-            assert!(!hears(&mut fullest, &wire([10, 9, 0, 2], *group, 3)));
-        }
-        assert!(!hears(&mut fullest, &wire([10, 9, 0, 2], ONE, 2)));
     }
 
     /// No filter is made that would not say what a link hears: of an IPv4 link whose interface the
-    /// host did not name, of more groups than an endpoint names, of a group of the other family, or of
-    /// an IPv6 link with no send socket to drop. Turned red by one that hears every interface, or
-    /// leaves a group out.
+    /// host did not name, or of an IPv6 link with no send socket to drop. Turned red by one that hears
+    /// every interface.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_filter_that_cannot_say_what_a_link_hears_is_not_made() {
@@ -2516,22 +2483,18 @@ mod tests {
             address: Ipv4Addr::new(10, 9, 0, 1),
             prefix: 24,
         };
-        let made = |group, joins: &[IpAddr], on: Option<JoinedOn>| {
+        let made = |group, on: Option<JoinedOn>| {
             let hears = Hears {
                 group,
-                joins,
                 on: on.map(|on| on.address),
                 own: None,
             };
             GroupFilter::of(&hears, on).is_some()
         };
-        assert!(made(group, &[], Some(on)), "CONTROL");
-        assert!(!made(group, &[], None), "no interface");
-        let many = [group; wz_session_core::group_locator::GROUP_JOIN_CAPACITY + 1];
-        assert!(!made(group, &many, Some(on)), "too many groups");
+        assert!(made(group, Some(on)), "CONTROL");
+        assert!(!made(group, None), "no interface");
         let v6 = IpAddr::from(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x4321));
-        assert!(!made(group, &[v6], Some(on)), "the other family");
-        assert!(!made(v6, &[], None), "an IPv6 link with nothing to drop");
+        assert!(!made(v6, None), "an IPv6 link with nothing to drop");
     }
 
     /// The subnet of an address is what its prefix says, from none of its bits to all. Turned red by a
@@ -2567,7 +2530,6 @@ mod tests {
         let v4 = |own| {
             let hears = Hears {
                 group: IpAddr::from(GROUP),
-                joins: &[],
                 on: Some(Ipv4Addr::new(10, 0, 0, 5)),
                 own: Some(SocketAddr::from(own)),
             };
@@ -2595,7 +2557,6 @@ mod tests {
         let v6 = |own| {
             let hears = Hears {
                 group: IpAddr::from(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x4321)),
-                joins: &[],
                 on: None,
                 own: Some(own),
             };
@@ -2675,7 +2636,6 @@ mod tests {
         };
         let hears = |on| Hears {
             group: IpAddr::from([224, 0, 0, 231]),
-            joins: &[],
             on,
             own: None,
         };

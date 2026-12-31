@@ -28,6 +28,7 @@ use std::ffi::{c_void, CStr};
 use std::sync::Mutex;
 
 use wz_capi_pico::advanced::*;
+use wz_capi_pico::query::{z_loaned_query_t, z_owned_query_t, z_query_clone};
 use wz_capi_pico::*;
 
 use crate::streams::Streams;
@@ -53,6 +54,10 @@ const KEPT: usize = {
 };
 /// What each value begins with, by which it is found in a datagram.
 const MARK: &[u8; 8] = b"history:";
+/// The values a cache beside another member keeps.
+const HELD: usize = 3;
+/// How long a history is waited for.
+const TIMEOUT_MS: u64 = 5_000;
 /// Fewer than a datagram of the least batch a group opens with holds of them.
 const EACH_DATAGRAM: usize = 8;
 
@@ -116,12 +121,15 @@ unsafe fn member(world: &World, streams: &std::sync::Arc<Streams>, paced: bool) 
         .expect("a member opens")
 }
 
-/// A publisher of `node` whose cache is full of the values, which says nothing of their numbers.
-unsafe fn full_cache(node: &Node) -> ze_owned_advanced_publisher_t {
+/// A publisher of `node` whose cache is full of the first `kept` values, which says their numbers where
+/// they are `numbered`.
+unsafe fn full_cache(node: &Node, kept: usize, numbered: bool) -> ze_owned_advanced_publisher_t {
     let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
     ze_advanced_publisher_options_default(&mut options);
     options.cache.is_enabled = true;
-    options.cache.max_samples = KEPT;
+    options.cache.max_samples = kept;
+    options.sample_miss_detection.is_enabled = numbered;
+    options.publisher_detection = true;
     let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
     let declared = ze_declare_advanced_publisher(
         z_session_loan(&**node),
@@ -130,25 +138,35 @@ unsafe fn full_cache(node: &Node) -> ze_owned_advanced_publisher_t {
         &options,
     );
     assert_eq!(declared, Z_OK);
-    for at in 0..KEPT {
-        let mut payload = std::mem::zeroed();
-        let copied = z_bytes_copy_from_buf(&mut payload, value(at).as_ptr(), BYTES);
-        assert_eq!(copied, Z_OK);
-        // It is kept, whomever it reached.
-        let _ = ze_advanced_publisher_put(
-            ze_advanced_publisher_loan(&publisher),
-            z_bytes_move(&mut payload),
-            std::ptr::null_mut(),
-        );
-    }
+    (0..kept).for_each(|at| put(&publisher, at));
     publisher
 }
 
-/// A subscriber of `node` that asks for what was put before it, which `told` is told.
-unsafe fn late(node: &Node, told: &Told) -> ze_owned_advanced_subscriber_t {
+/// Put the `at`th value: it is kept, whomever it reached.
+unsafe fn put(publisher: &ze_owned_advanced_publisher_t, at: usize) {
+    let mut payload = std::mem::zeroed();
+    let copied = z_bytes_copy_from_buf(&mut payload, value(at).as_ptr(), BYTES);
+    assert_eq!(copied, Z_OK);
+    let _ = ze_advanced_publisher_put(
+        ze_advanced_publisher_loan(publisher),
+        z_bytes_move(&mut payload),
+        std::ptr::null_mut(),
+    );
+}
+
+/// A subscriber of `node` that asks for what was put before it, each question over in `limit_ms`, and of
+/// each publisher it hears the token of where it `detects`; `told` is told.
+unsafe fn late(
+    node: &Node,
+    told: &Told,
+    limit_ms: u64,
+    detects: bool,
+) -> ze_owned_advanced_subscriber_t {
     let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
     ze_advanced_subscriber_options_default(&mut options);
     options.history.is_enabled = true;
+    options.history.detect_late_publishers = detects;
+    options.query_timeout_ms = limit_ms;
     let mut closure = std::mem::zeroed();
     let context = std::ptr::from_ref(told).cast_mut().cast();
     let made = z_closure_sample(&mut closure, Some(on_sample), None, context);
@@ -180,7 +198,7 @@ fn asked_late(paced: bool, keeps: usize) -> (Vec<Vec<usize>>, Vec<usize>) {
         let serving = streams.next_session();
         streams.record_next();
         let holds = member(&world, &streams, paced);
-        let mut publisher = full_cache(&holds);
+        let mut publisher = full_cache(&holds, KEPT, false);
         world.for_ms(100);
         let live = streams.sent_by(serving).len();
         let asks = member(&world, &streams, false);
@@ -189,8 +207,8 @@ fn asked_late(paced: bool, keeps: usize) -> (Vec<Vec<usize>>, Vec<usize>) {
                 .iter()
                 .all(|node| crate::group_peers::members(node).len() == 1)
         });
-        let mut subscriber = late(&asks, &told);
-        world.for_ms(5_000);
+        let mut subscriber = late(&asks, &told, TIMEOUT_MS, false);
+        world.for_ms(TIMEOUT_MS);
 
         let sent = streams.sent_by(serving);
         let answers = sent[live..].iter().map(|sent| values_in(sent));
@@ -207,6 +225,475 @@ fn asked_late(paced: bool, keeps: usize) -> (Vec<Vec<usize>>, Vec<usize>) {
     };
     let heard = told.lock().unwrap().clone();
     (answers, heard)
+}
+
+/// What a second member does with each question it is asked, beside the one whose cache answers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beside {
+    /// It ends each with nothing said.
+    Ends,
+    /// It keeps each to the end: what it holds is not heard of.
+    Keeps,
+    /// It leaves the group with the first of them unanswered.
+    Leaves,
+    /// So do it and one more.
+    TwoLeave,
+    /// Its program stops with the first of them unanswered, and its lease runs out.
+    Dies,
+    /// It leaves so, and a node comes in the time of the question, as one that is back does: it is asked.
+    LeavesOneComes,
+}
+
+/// The questions a member keeps, or with none those it ended.
+type Kept = Mutex<(Vec<z_owned_query_t>, usize)>;
+
+unsafe extern "C" fn keeps(query: *const z_loaned_query_t, kept: *mut c_void) {
+    let kept = &*kept.cast_const().cast::<Kept>();
+    let mut own: z_owned_query_t = std::mem::zeroed();
+    assert_eq!(z_query_clone(&mut own, query), Z_OK);
+    kept.lock().unwrap().0.push(own);
+}
+
+unsafe extern "C" fn ends(_: *const z_loaned_query_t, kept: *mut c_void) {
+    (*kept.cast_const().cast::<Kept>()).lock().unwrap().1 += 1;
+}
+
+/// A queryable of `node` that gives `kept` each question asked of the caches of the key, and keeps it where
+/// it `keeps_them`.
+unsafe fn declare_other(node: &Node, kept: &Kept, keeps_them: bool) {
+    let mut asked: z_view_keyexpr_t = std::mem::zeroed();
+    let on = z_view_keyexpr_from_str(&mut asked, c"demo/group/history/@adv/**".as_ptr());
+    assert_eq!(on, Z_OK);
+    let call = if keeps_them { keeps } else { ends };
+    let mut closure = std::mem::zeroed();
+    let context = std::ptr::from_ref(kept).cast_mut().cast();
+    let made = z_closure_query(&mut closure, Some(call), None, context);
+    assert_eq!(made, Z_OK);
+    let declared = z_declare_background_queryable(
+        z_session_loan(&**node),
+        z_view_keyexpr_loan(&asked),
+        z_closure_query_move(&mut closure),
+        std::ptr::null(),
+    );
+    assert_eq!(declared, Z_OK);
+}
+
+/// Turn `world` until each of `nodes` holds the others for members of its group.
+unsafe fn meet(world: &World, nodes: &[&Node]) {
+    let others = nodes.len() - 1;
+    world.until("the members to meet", || {
+        (nodes.iter()).all(|node| crate::group_peers::members(node).len() == others)
+    });
+}
+
+/// How many losses `subscriber` counts that no number names.
+unsafe fn counted(subscriber: &ze_owned_advanced_subscriber_t) -> u32 {
+    let mut losses = zext_advanced_subscriber_losses_t {
+        struct_size: size_of::<zext_advanced_subscriber_losses_t>(),
+        ..std::mem::zeroed()
+    };
+    let read =
+        zext_advanced_subscriber_get_losses(ze_advanced_subscriber_loan(subscriber), &mut losses);
+    assert_eq!(read, Z_OK);
+    losses.unattributed as u32
+}
+
+/// Take back `subscriber` and `publisher`, let go of the questions `kept`, and close `nodes`.
+unsafe fn over(
+    world: &World,
+    mut subscriber: ze_owned_advanced_subscriber_t,
+    mut publisher: ze_owned_advanced_publisher_t,
+    kept: &Kept,
+    nodes: impl IntoIterator<Item = Node>,
+) {
+    for mut query in std::mem::take(&mut kept.lock().unwrap().0) {
+        z_query_drop(z_query_move(&mut query));
+    }
+    let retracted = ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+    assert_eq!(retracted, Z_OK);
+    let retracted = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher));
+    assert_eq!(retracted, Z_OK);
+    nodes.into_iter().for_each(|node| world.close(node));
+}
+
+/// What a member that came late heard of one whose cache keeps so many values, `numbered` or with a time
+/// alone, and that puts two more once the history's time is over, and how many it counts lost: another does
+/// `beside` with each question, each over in `limit_ms`, and one more comes to the group while the first
+/// is out where `joins`.
+fn beside_another(beside: Beside, joins: bool, limit_ms: u64, numbered: bool) -> (Vec<usize>, u32) {
+    let (told, kept) = (Told::default(), Kept::default());
+    let world = World::new();
+    let streams = Streams::new();
+    streams.keep_refused(KEPT * 1_024);
+    // SAFETY: each handle is made here and let go of once; `told` and `kept` outlive what lends them.
+    let lost = unsafe {
+        let holds = member(&world, &streams, false);
+        let publisher = full_cache(&holds, HELD, numbered);
+        let others = 1 + usize::from(beside == Beside::TwoLeave);
+        let mut others: Vec<Node> = (0..others)
+            .map(|_| {
+                let node = member(&world, &streams, false);
+                declare_other(&node, &kept, beside != Beside::Ends);
+                node
+            })
+            .collect();
+        let asks = member(&world, &streams, false);
+        let all: Vec<&Node> = others.iter().chain([&holds, &asks]).collect();
+        meet(&world, &all);
+        let subscriber = late(&asks, &told, limit_ms, false);
+        world.until("the others to be asked", || {
+            let kept = kept.lock().unwrap();
+            kept.0.len() + kept.1 >= others.len()
+        });
+        let mut later = joins.then(|| member(&world, &streams, false));
+        match beside {
+            Beside::Leaves | Beside::TwoLeave | Beside::LeavesOneComes => {
+                others.drain(..).for_each(|node| world.close(node));
+            }
+            Beside::Dies => world.stands(&others[0]),
+            Beside::Ends | Beside::Keeps => {}
+        }
+        if beside == Beside::LeavesOneComes {
+            world.for_ms(100);
+            later = Some(member(&world, &streams, false));
+        }
+        world.for_ms(3 * limit_ms);
+        for at in HELD..HELD + 2 {
+            put(&publisher, at);
+            world.for_ms(100);
+        }
+        let lost = counted(&subscriber);
+        let nodes = [asks].into_iter().chain(later).chain(others).chain([holds]);
+        over(&world, subscriber, publisher, &kept, nodes);
+        lost
+    };
+    let heard = told.lock().unwrap().clone();
+    (heard, lost)
+}
+
+/// The history of a member whose own answer ends is no debt of it, and that of each other that was asked
+/// is until its node ends its answer: a member that keeps the question to its end, leaves with it or dies
+/// of it is counted, one history that came short, whatever the numbers or the times of another's values
+/// tell, and whoever comes to the group meanwhile, who was asked nothing. Not where one left and a node
+/// comes to ask in its place, as beside a link that ended. The CONTROL is a member that ends each
+/// question: none is counted. Turned red by a group's leg that names nobody
+/// (`Session::tell_legs`) as a question ends that no silence is shorter than, by questions given up for
+/// silent that name nobody, by a question that goes on past the member that left with it
+/// (`SessionTables::lose_member`), by a member that said its Final or came since named as silent, and by one
+/// counted as the node of the numbers that came.
+#[test]
+fn a_member_that_keeps_the_question_is_counted_beside_one_that_answers() {
+    const PAST_LEASE_MS: u64 = 3 * wz_session_core::caps::PICO_LEASE_MS as u64;
+    let _program = crate::programs::admit();
+    let mut wrong = Vec::new();
+    let sides = [Beside::Ends, Beside::Keeps].into_iter();
+    let alone = sides
+        .clone()
+        .chain([Beside::Leaves, Beside::TwoLeave, Beside::LeavesOneComes]);
+    let runs = [500, TIMEOUT_MS]
+        .into_iter()
+        .flat_map(|limit_ms| alone.clone().map(move |beside| (beside, false, limit_ms)))
+        .chain(sides.map(|beside| (beside, true, TIMEOUT_MS)))
+        .chain([(Beside::Dies, false, PAST_LEASE_MS)]);
+    for (beside, joins, limit_ms) in runs {
+        for numbered in [true, false] {
+            let (heard, lost) = beside_another(beside, joins, limit_ms, numbered);
+            let whole: Vec<usize> = (0..HELD + 2).collect();
+            let expected = u32::from(!matches!(beside, Beside::Ends | Beside::LeavesOneComes));
+            if (&heard, lost) != (&whole, expected) {
+                wrong.push(format!(
+                    "{beside:?}, joins {joins}, {limit_ms} ms, numbered {numbered}: {heard:?}, \
+                     {lost} not {expected}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A member whose program stands before its cache is asked and puts on meanwhile: its history is counted,
+/// one that came short, from the end of the question on, and no number it puts after tells that nothing was
+/// before the first that came, as its cache said nothing. Turned red by the end of a question that its node
+/// did not answer read as an answer that brought nothing (`State::note_ends`).
+#[test]
+fn a_member_that_never_answers_stays_counted_past_the_numbers_it_puts() {
+    // Within a question's silence, and asked again in it for as long as a lease.
+    const LIMITS_MS: [u64; 2] = [1_000, wz_session_core::caps::PICO_LEASE_MS as u64];
+    let _program = crate::programs::admit();
+    let mut wrong = Vec::new();
+    // Whether the values are numbered, the subscriber detects a late publisher, and its member was there
+    // before the publisher, whose token it heard as it was declared.
+    let kinds = (0..8).map(|kind: u8| [kind & 1 != 0, kind & 2 != 0, kind & 4 != 0]);
+    let runs = kinds.flat_map(|kind| LIMITS_MS.map(|limit_ms| (limit_ms, kind)));
+    for (limit_ms, [numbered, detects, stood]) in runs {
+        let every_ms = limit_ms / 10;
+        let (told, kept) = (Told::default(), Kept::default());
+        let world = World::new();
+        let streams = Streams::new();
+        streams.keep_refused(KEPT * 1_024);
+        // SAFETY: each handle is made here and let go of once; `told` and `kept` outlive what lends them.
+        unsafe {
+            let holds = member(&world, &streams, false);
+            let asks = stood.then(|| member(&world, &streams, false));
+            asks.iter().for_each(|asks| meet(&world, &[&holds, asks]));
+            let publisher = full_cache(&holds, HELD, numbered);
+            let asks = asks.unwrap_or_else(|| member(&world, &streams, false));
+            meet(&world, &[&holds, &asks]);
+            world.for_ms(100);
+            world.stands(&holds);
+            let subscriber = late(&asks, &told, limit_ms, detects);
+            let mut counts = Vec::new();
+            let puts = 40;
+            for at in HELD..HELD + puts {
+                put(&publisher, at);
+                world.for_ms(every_ms);
+                counts.push(counted(&subscriber));
+            }
+            counts.dedup();
+            let heard = told.lock().unwrap().clone();
+            let live: Vec<usize> = (HELD..HELD + puts).collect();
+            if (&counts[..], &heard) != (&[0, 1], &live) {
+                wrong.push(format!(
+                    "{limit_ms} ms, numbered {numbered}, detects {detects}, stood {stood}: \
+                     counted {counts:?}, {heard:?}"
+                ));
+            }
+            world.goes_on(&holds);
+            over(&world, subscriber, publisher, &kept, [asks, holds]);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a publisher that came after the subscriber puts is handed on once its own cache gave all of its
+/// answer, and not once another member, whose cache keeps its questions, was waited for. Turned red by a
+/// question of one source's history that every member of its group is waited for (`ask_node_of`).
+#[cfg(feature = "get-to-peer")]
+#[test]
+fn a_late_publishers_values_wait_for_its_own_answer_alone() {
+    const LIMIT_MS: u64 = 1_000;
+    let _program = crate::programs::admit();
+    let mut wrong = Vec::new();
+    for numbered in [true, false] {
+        let (told, kept) = (Told::default(), Kept::default());
+        let world = World::new();
+        let streams = Streams::new();
+        streams.keep_refused(KEPT * 1_024);
+        // SAFETY: each handle is made here and let go of once; `told` and `kept` outlive what lends them.
+        unsafe {
+            let silent = member(&world, &streams, false);
+            declare_other(&silent, &kept, true);
+            let holds = member(&world, &streams, false);
+            let asks = member(&world, &streams, false);
+            meet(&world, &[&silent, &holds, &asks]);
+            let subscriber = late(&asks, &told, LIMIT_MS, true);
+            world.for_ms(6 * LIMIT_MS);
+            let before = counted(&subscriber);
+            let publisher = full_cache(&holds, HELD, numbered);
+            world.for_ms(LIMIT_MS / 10);
+            put(&publisher, HELD);
+            world.for_ms(LIMIT_MS / 10);
+            let soon = told.lock().unwrap().clone();
+            world.for_ms(6 * LIMIT_MS);
+            let counts = (before, counted(&subscriber));
+            let whole: Vec<usize> = (0..=HELD).collect();
+            if (&soon, counts) != (&whole, (1, 1)) {
+                wrong.push(format!(
+                    "numbered {numbered}: heard {soon:?}, counted {counts:?}"
+                ));
+            }
+            over(&world, subscriber, publisher, &kept, [asks, holds, silent]);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[cfg(feature = "link-tcp")]
+unsafe extern "C" fn on_nothing(_: *const z_loaned_sample_t, _: *mut c_void) {}
+
+/// What the values of [`two_linked`]'s publishers were heard as: whose, and its place.
+#[cfg(feature = "link-tcp")]
+type Placed = Mutex<[Vec<usize>; 2]>;
+
+#[cfg(feature = "link-tcp")]
+unsafe extern "C" fn on_placed(sample: *const z_loaned_sample_t, placed: *mut c_void) {
+    let mut slice = std::mem::zeroed();
+    assert_eq!(z_bytes_to_slice(z_sample_payload(sample), &mut slice), Z_OK);
+    let bytes = *z_slice_data(z_slice_loan(&slice)).cast::<[u8; 3]>();
+    z_slice_drop(z_slice_move(&mut slice));
+    let placed = &*placed.cast_const().cast::<Placed>();
+    let at = u16::from_le_bytes([bytes[1], bytes[2]]);
+    placed.lock().unwrap()[usize::from(bytes[0])].push(usize::from(at));
+}
+
+/// The values the second publisher of [`two_linked`] keeps, and those it puts since.
+#[cfg(feature = "link-tcp")]
+const KEEPS: usize = 20;
+/// The bytes of each value the first publisher of [`two_linked`] puts.
+#[cfg(feature = "link-tcp")]
+const LARGE: usize = 4_000;
+#[cfg(feature = "link-tcp")]
+const SINCE: usize = 5;
+
+/// What a subscriber heard and counted of two publishers with numbers, a link to the node of each, whose
+/// history it asks for as the second's program stands and puts on: the first keeps `many` of [`LARGE`]
+/// bytes and says them at once. What was heard of each, and each count that was read in turn.
+#[cfg(feature = "link-tcp")]
+fn two_linked(many: usize) -> ([Vec<usize>; 2], Vec<u32>) {
+    const LIMIT_MS: u64 = 1_000;
+    const EVERY_MS: u64 = 100;
+    /// How long the second's program stands.
+    const STANDS_MS: u64 = 4_000;
+    let placed = Placed::default();
+    let world = World::new();
+    let streams = Streams::new();
+    streams.keep_refused(2 * many * LARGE);
+    // SAFETY: each handle is made here and let go of once; `placed` outlives the subscriber.
+    let counts = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        let asks = streams.open_listening(&world, &mut cfg);
+        let nodes = [0, 1].map(|_| {
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            streams.open_dialling(&world, &mut cfg)
+        });
+        world.until("both links to come up", || {
+            world.faces_up(&asks) == 2 && nodes.iter().all(|node| world.faces_up(node) == 1)
+        });
+        let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+        ze_advanced_publisher_options_default(&mut options);
+        options.cache.is_enabled = true;
+        options.cache.max_samples = many + KEEPS + SINCE;
+        // zenoh-pico's `Z_CONGESTION_CONTROL_BLOCK`: no value of the history is dropped for its link's room.
+        options.cache.congestion_control = 1;
+        options.sample_miss_detection.is_enabled = true;
+        options.publisher_detection = true;
+        // Told of before the second's program stands, which hears of no later one that somebody listens.
+        let mut every: z_view_keyexpr_t = std::mem::zeroed();
+        let on = z_view_keyexpr_from_str(&mut every, c"demo/linked/*".as_ptr());
+        assert_eq!(on, Z_OK);
+        let mut closure = std::mem::zeroed();
+        let made = z_closure_sample(&mut closure, Some(on_nothing), None, std::ptr::null_mut());
+        assert_eq!(made, Z_OK);
+        let declared = z_declare_background_subscriber(
+            z_session_loan(&*asks),
+            z_view_keyexpr_loan(&every),
+            z_closure_sample_move(&mut closure),
+            std::ptr::null(),
+        );
+        assert_eq!(declared, Z_OK);
+        // Each step's work done before the time moves on.
+        let pass = |ms: u64| {
+            let by_ms = world.now_ms() + ms;
+            while world.now_ms() < by_ms {
+                world.settle();
+                world.advance_ms(1);
+            }
+        };
+        pass(EVERY_MS);
+        let keys = [c"demo/linked/0", c"demo/linked/1"];
+        let mut publishers = [0, 1].map(|of| {
+            let mut key: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, keys[of].as_ptr()), Z_OK);
+            let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+            let declared = ze_declare_advanced_publisher(
+                z_session_loan(&*nodes[of]),
+                &mut publisher,
+                z_view_keyexpr_loan(&key),
+                &options,
+            );
+            assert_eq!(declared, Z_OK);
+            publisher
+        });
+        let put = |of: usize, at: usize| {
+            let mut bytes = vec![0x5a; if of == 0 { LARGE } else { BYTES }];
+            bytes[0] = of as u8;
+            bytes[1..3].copy_from_slice(&(at as u16).to_le_bytes());
+            let mut payload = std::mem::zeroed();
+            let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+            assert_eq!(copied, Z_OK);
+            let put = ze_advanced_publisher_put(
+                ze_advanced_publisher_loan(&publishers[of]),
+                z_bytes_move(&mut payload),
+                std::ptr::null_mut(),
+            );
+            assert_eq!(put, Z_OK);
+        };
+        for (of, keeps) in [(0, many), (1, KEEPS)] {
+            for at in 0..keeps {
+                put(of, at);
+                pass(1);
+            }
+        }
+        world.stands(&nodes[1]);
+        let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+        ze_advanced_subscriber_options_default(&mut options);
+        options.history.is_enabled = true;
+        options.query_timeout_ms = LIMIT_MS;
+        let mut closure = std::mem::zeroed();
+        let context = std::ptr::from_ref(&placed).cast_mut().cast();
+        let made = z_closure_sample(&mut closure, Some(on_placed), None, context);
+        assert_eq!(made, Z_OK);
+        let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+        let declared = ze_declare_advanced_subscriber(
+            z_session_loan(&*asks),
+            &mut subscriber,
+            z_view_keyexpr_loan(&every),
+            z_closure_sample_move(&mut closure),
+            &mut options,
+        );
+        assert_eq!(declared, Z_OK);
+        let mut counts = Vec::new();
+        for step in 0..3 * STANDS_MS / EVERY_MS {
+            if step == STANDS_MS / EVERY_MS {
+                world.goes_on(&nodes[1]);
+            }
+            if step < SINCE as u64 {
+                put(1, KEEPS + step as usize);
+            }
+            pass(EVERY_MS);
+            counts.push(counted(&subscriber));
+        }
+        counts.dedup();
+        let retracted =
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+        assert_eq!(retracted, Z_OK);
+        for publisher in &mut publishers {
+            let retracted = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(publisher));
+            assert_eq!(retracted, Z_OK);
+        }
+        nodes
+            .into_iter()
+            .chain([asks])
+            .for_each(|node| world.close(node));
+        counts
+    };
+    let heard = placed.lock().unwrap().clone();
+    (heard, counts)
+}
+
+/// The history of a node that stands while it is asked is counted, one that came short, and stays so past
+/// the numbers it puts, whether another's history is more than the room values wait in or less: what is
+/// asked for once more of that one, for the room, says nothing of the node that stands. Turned red by a
+/// count left out as another's history was let go of for the room, or taken back by another's numbers.
+#[cfg(feature = "link-tcp")]
+#[test]
+fn a_history_past_the_room_hides_no_other_that_never_came() {
+    let _program = crate::programs::admit();
+    let mut wrong = Vec::new();
+    // As many as leave room in the MiB values wait in, and past it.
+    for many in [20, 240, 260, 280, 400] {
+        let ([first, second], counts) = two_linked(many);
+        let kept: Vec<usize> = (0..many).collect();
+        let since: Vec<usize> = (KEEPS..KEEPS + SINCE).collect();
+        if (&first, &second, &counts[..]) != (&kept, &since, &[0, 1]) {
+            wrong.push(format!(
+                "{many} kept: {} heard, {second:?}, counted {counts:?}",
+                first.len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Every value, in the order put.

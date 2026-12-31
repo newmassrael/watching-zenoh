@@ -1285,7 +1285,7 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 
     /// Count one frame more that this link did not write ([`Self::lost_frames`]).
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(all(feature = "link-loss-count", any(wz_emits_bytes, wz_ring_place)))]
     pub(crate) fn count_lost_frame(&self) {
         crate::runtime_cell::WordCell::fetch_add(
             &self.lost,

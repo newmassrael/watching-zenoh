@@ -143,10 +143,8 @@ use core::sync::atomic::AtomicU8 as SharedBits;
 #[cfg(all(feature = "interest-answer", not(target_has_atomic = "8")))]
 use portable_atomic::AtomicU8 as SharedBits;
 
-#[cfg(all(feature = "group-key-form", wz_group_frames))]
-use crate::peer_list::Shown;
 #[cfg(feature = "group-key-form")]
-use crate::peer_list::{GroupNaming, PeerList, Said};
+use crate::peer_list::{GroupNaming, PeerList, Said, Shown};
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 /// The ids the multicast machines are built under (SCE ADR 0045: the host gives a machine its

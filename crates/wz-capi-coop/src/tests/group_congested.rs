@@ -6,10 +6,9 @@
 //! makes of it is the session's `multicast-send-hold` policy, which only a build with the hold
 //! can turn on: on, the link keeps the frame and the next put offers it first and waits for the
 //! socket within its own wait; off, the put waits within that wait for the socket to take the
-//! frame, and is a counted drop past it, where zenoh-pico's waits in its socket for good. The
-//! member and its socket are the simulated world's (`tests::world_group`),
-//! so a wait spends the world's clock alone and its length is read to the microsecond, and what
-//! another thread or the network card does while a sender waits runs inside that wait
+//! frame, and is a counted drop past it. The member and its socket are the simulated world's
+//! (`tests::world_group`), so a wait spends the world's clock alone and its length is read to the
+//! microsecond, and what another thread or the network card does while a sender waits runs inside that wait
 //! (`Sim::beside_withheld_room`). Each test runs under every seed, in both forms of the engine's
 //! calls: one a read task steps (`threads`) and one whose own reads do; either way nothing reads
 //! the session until a test does. The replies a program's transport has no room for run over that
