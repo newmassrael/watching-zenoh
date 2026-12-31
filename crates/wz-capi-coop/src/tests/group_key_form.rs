@@ -842,7 +842,7 @@ fn beacon_past(member: u8, list: Option<u64>, sent: [u64; 2]) -> Vec<u8> {
     let mut out = [0; JOIN_MAX_BYTES];
     let len = encode_join_saying(
         &params,
-        &MulticastTxConduits::new(mask),
+        &tx,
         &JoinSays {
             list,
             ..JoinSays::default()

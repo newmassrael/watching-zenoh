@@ -1833,13 +1833,13 @@ mod tests {
         assert_eq!((d.active_peers(), d.members_met()), (2, 1));
         assert_eq!((d.sender_at(0), d.sender_at(1)), (tag, tag));
         // What it names by number at one is no name at the other.
-        let senders = [0, 1].map(|row| d.member_sender(row).expect("kept apart"));
+        let senders = [0, 1].map(|row| d.member_sender(row, true).expect("kept apart"));
         let ids = senders.map(|sender| crate::wire_id::sender_entity_id(sender, 7));
         assert_eq!(ids[0], crate::wire_id::sender_entity_id(tag, 7));
         assert_ne!(ids[0], ids[1]);
         assert_eq!(d.row_tagged(tag), Some(1), "met there last");
         let since = crate::wire_id::MET_ELSEWHERE_SINCE;
-        let from = |row| d.member_sender(row).map(|sender| sender & since != 0);
+        let from = |row| d.member_sender(row, true).map(|sender| sender & since != 0);
         assert_eq!((from(0), from(1)), (Some(true), Some(false)));
 
         let one = d.close_by_src(SRC_B, 1_000).expect("it stood there");

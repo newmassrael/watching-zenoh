@@ -4592,14 +4592,11 @@ mod tests {
         }
     }
 
-    /// A member whose first message was lost is read by the session's list again once it ended an answer to
-    /// this session's own ask for the keys it numbers, whichever of the asks that are for them it ends,
-    /// and not by one that says a number of its own. What it said by a number meanwhile is owed still, by
-    /// the ask it answered so or by the one behind that. The CONTROLs are an ask for no keys, one whose
-    /// answer something was lost of, one made before the member was met, and another member's, which is not
-    /// taken. Turned red by any of them that settles the member (`PeerList::heard_whole`,
-    /// `MulticastDispatcher::takes_anothers`), or by an answer taken for the whole that names what was
-    /// dropped (`MulticastDispatcher::note_answered`).
+    /// A member something was missed of is read by the session's list again once it ended an answer to the
+    /// ask for the keys it numbers, and not one that says a number of its own. The CONTROLs are an answer
+    /// that ends with no such ask, one something was missed of after the ask, and that of another member,
+    /// met since. Turned red by any of them that settles the member (`PeerList::heard_whole`,
+    /// `MulticastDispatcher::keys_told`).
     #[cfg(wz_hears_lists)]
     #[test]
     fn a_member_doubted_by_a_loss_is_settled_by_an_answer_with_its_keys() {
@@ -4615,104 +4612,74 @@ mod tests {
             d.member_sender(row, true).expect("members kept apart") & HOLDS_NO_LIST == 0
         };
         let reads = |d: &MulticastDispatcher<2>| reads_at(d, 0);
-        let loses = |d: &MulticastDispatcher<2>, src, sn| {
+        let loses = |d: &mut MulticastDispatcher<2>, src, sn| {
             let heard = d.admit_member_head(src, frame_head(true, sn), 1);
-            assert!(matches!(heard.verdict(), Some(RxAdmit::Gap { .. })));
+            assert!(matches!(heard.judged.verdict(), Some(RxAdmit::Gap { .. })));
         };
-        let doubted = || {
+        let met = |from| {
             let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
             d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
-            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            let first = JoinBaseline {
+                next_sn_reliable: from,
+                ..sn0()
+            };
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, first, 0), JoinOutcome::Admitted);
             d.hear_list(SRC_A, None);
-            assert!(reads(&d) && !d.asks_keyexprs(), "CONTROL: nothing lost");
-            loses(&d, SRC_A, 1);
-            assert!(!reads(&d) && d.asks_keyexprs());
             d
         };
-        let d = doubted();
-        d.wants_ask();
-        assert!(!d.takes_anothers(100_000, true), "it may have begun before");
-        d.note_asked(false);
-        assert!(d.note_answered(0), "CONTROL: what it declares is whole");
-        assert!(!reads(&d) && d.asks_keyexprs(), "it was asked for no key");
-
-        let d = doubted();
-        d.note_asked(false);
-        d.note_keyexprs_asked(false);
-        loses(&d, SRC_A, 3);
-        assert!(!d.note_answered(0));
-        assert!(!reads(&d), "its answer may have begun with a key");
-        d.note_asked(false);
-        d.note_keyexprs_asked(false);
-        assert!(d.note_answered(0));
-        assert!(reads(&d) && !d.asks_keyexprs());
-
-        let d = doubted();
-        assert!(!d.asks_keys_ahead(), "nothing it named is owed");
-        d.note_dropped(0);
-        d.note_unread(0);
-        assert!(d.asks_returned() && d.asks_keys_ahead());
-        d.note_asked(false);
-        d.note_keyexprs_asked(false);
-        d.note_dropped(0);
-        assert!(!d.asks_returned(), "it is asked already");
-        assert!(!d.note_answered(0), "what it said by number was dropped");
-        assert!(reads(&d), "and is read from here on");
-        d.note_asked(false);
-        assert!(d.note_answered(0));
-
-        // One met late that nothing was lost of is asked for its keys alone first.
-        let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
-        d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
-        let late = JoinBaseline {
-            next_sn_reliable: 40,
-            ..sn0()
+        let doubted = || {
+            let mut d = met(0);
+            assert!(reads(&d) && !d.asks_keys(), "CONTROL: nothing lost");
+            loses(&mut d, SRC_A, 1);
+            assert!(!reads(&d) && d.asks_keys());
+            d
         };
-        assert_eq!(d.ingest_join(ZID_A, SRC_A, late, 0), JoinOutcome::Admitted);
-        d.hear_list(SRC_A, None);
-        d.note_dropped(0);
-        assert!(d.asks_keyexprs() && !d.asks_keys_ahead());
-        d.note_asked(false);
-        d.note_keyexprs_asked(false);
-        assert!(d.asks_keys_ahead(), "it is yet to answer");
-        assert!(!d.note_answered(0), "what it said by number was dropped");
-        assert!(!d.asks_keyexprs() && !d.asks_keys_ahead());
+        let mut d = doubted();
+        d.keys_told(d.sender_at(0));
+        assert!(!reads(&d) && d.asks_keys(), "it was asked for no key");
 
-        let d = doubted();
-        d.note_dropped(0);
-        d.note_asked(false);
-        d.note_keyexprs_asked(true);
-        assert!(d.asked_keys_ahead() && !reads(&d));
-        assert!(d.note_keys_told(0) && reads(&d), "by the ask ahead");
-        assert!(!d.note_keys_told(0), "once");
-        assert!(d.note_answered(0), "the ask behind it says the rest");
+        d.keys_asked();
+        loses(&mut d, SRC_A, 3);
+        d.keys_told(d.sender_at(0));
+        assert!(!reads(&d), "its answer may have begun with a key");
+        d.keys_asked();
+        d.keys_told(d.sender_at(0));
+        assert!(reads(&d) && !d.asks_keys());
 
+        // Every node is to end an answer once something of a member was dropped that was asked or lost.
         let d = doubted();
-        d.note_asked(false);
-        d.note_keyexprs_asked(true);
-        assert!(d.note_answered(0));
-        assert!(!reads(&d), "the ask behind it names no key");
+        assert!(!d.asks_keys_of_all(), "nothing it named is owed");
+        d.number_unread(d.sender_at(0), 1);
+        assert!(d.asks_keys_of_all());
+        d.keys_asked();
+        assert!(d.asks_keys_of_all(), "it is yet to answer");
+        d.keys_told(d.sender_at(0));
+        assert!(reads(&d) && !d.asks_keys_of_all());
+        let late = met(40);
+        late.number_unread(late.sender_at(0), 1);
+        assert!(!reads(&late) && late.asks_keys() && !late.asks_keys_of_all());
+        late.keys_asked();
+        assert!(late.asks_keys_of_all(), "it is yet to answer");
+        late.keys_told(late.sender_at(0));
+        assert!(reads(&late) && !late.asks_keys() && !late.asks_keys_of_all());
 
         let mut d = doubted();
-        d.note_asked(false);
-        d.note_keyexprs_asked(true);
-        let met = d.ingest_join(ZID_B, SRC_B, sn0(), 0);
-        assert_eq!(met, JoinOutcome::Admitted);
+        d.keys_asked();
+        let other = d.ingest_join(ZID_B, SRC_B, sn0(), 0);
+        assert_eq!(other, JoinOutcome::Admitted);
         d.hear_list(SRC_B, None);
-        loses(&d, SRC_B, 1);
-        assert!(
-            !d.note_keys_told(1) && !reads_at(&d, 1),
-            "met since the ask"
-        );
-        assert!(d.note_keys_told(0) && reads(&d), "CONTROL");
+        loses(&mut d, SRC_B, 1);
+        d.keys_told(d.sender_at(1));
+        assert!(!reads_at(&d, 1) && !reads(&d), "met since the ask");
+        d.keys_told(d.sender_at(0));
+        assert!(reads(&d) && !reads_at(&d, 1), "CONTROL");
 
         let d = doubted();
-        d.note_asked(false);
-        d.note_keyexprs_asked(false);
+        d.keys_asked();
         let row = d.peers.get(0).expect("its row");
         row.list.hears(Evidence::Declared);
-        assert!(d.note_answered(0), "it says what it declares");
-        assert!(!reads(&d) && !d.asks_keyexprs(), "for its life");
+        d.keys_told(d.sender_at(0));
+        assert!(!reads(&d) && !d.asks_keys(), "for its life");
     }
 
     /// A member the deployment states to hold the session's list is held to and read by it from its first
