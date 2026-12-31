@@ -90,24 +90,33 @@ pub trait AnswersRouted: Send + Sync {
 /// How a query the router handed a hosted queryable is answered.
 pub type RoutedReply = Arc<dyn AnswersRouted>;
 
+/// One thing the session is owed, kept in [`LocalFace`] in the order it came.
+pub enum Kept {
+    /// A sample the router handed the subscriber of the row, which it hosts for the session.
+    Sample(DeclaredRow, Sample),
+    /// A query the router handed a queryable it hosts for the session.
+    Query(RoutedQuery),
+    /// What the router told the session of its gets or of the tokens of other nodes.
+    Told(LocalFaceEvent),
+    /// The changes of the session's faces numbered below this are owed to its watchers: a face
+    /// that goes is told after what the router was handed of it before, as upstream tells it from
+    /// the read that called the session with each message.
+    Faces(u64),
+}
+
 /// The session as the router's local face. `H` is what the engine hosts an entity of the session
 /// as, kept by the row's word (`DeclaredRow::to_bits`) so the engine can let go of it by its row.
 pub struct LocalFace<H> {
-    /// Each sample the router handed a subscriber it hosts for the session, with that
-    /// subscriber's row, oldest first.
-    owed: Mutex<VecDeque<(DeclaredRow, Sample)>>,
+    /// What the session is owed, oldest first: one queue for every kind, so no kind is handed out
+    /// ahead of another that came before it.
+    kept: Mutex<VecDeque<Kept>>,
     hosted: Mutex<Vec<(u64, H)>>,
-    /// Each query the router handed a queryable it hosts for the session, oldest first.
-    queries: Mutex<VecDeque<RoutedQuery>>,
     /// What answers each query handed to a queryable's callback, by the request id it is answered
     /// under. Who holds the query, and what its answer came to, the session's own ledger says
     /// (`wz_session_core::query_plane::FinalHolds`).
     answering: Mutex<Vec<(RequestId, RoutedReply)>>,
     /// The request id the next query the router hands is answered under.
     next_rid: AtomicU32,
-    /// What the router told the session of its gets and of the tokens of other nodes, oldest
-    /// first.
-    told: Mutex<VecDeque<LocalFaceEvent>>,
     /// What the session's liveliness subscribers and liveliness gets know of the tokens the router
     /// told it: empty in a build whose session keeps no tokens.
     tokens: Mutex<RoutedTokens>,
@@ -123,12 +132,10 @@ pub struct LocalFace<H> {
 impl<H> Default for LocalFace<H> {
     fn default() -> Self {
         Self {
-            owed: Mutex::new(VecDeque::new()),
+            kept: Mutex::new(VecDeque::new()),
             hosted: Mutex::new(Vec::new()),
-            queries: Mutex::new(VecDeque::new()),
             answering: Mutex::new(Vec::new()),
             next_rid: AtomicU32::new(0),
-            told: Mutex::new(VecDeque::new()),
             tokens: Mutex::new(RoutedTokens::default()),
             handing_tokens: HandOut::default(),
             next_interest: std::sync::atomic::AtomicU64::new(0),
@@ -140,12 +147,21 @@ impl<H> Default for LocalFace<H> {
 impl<H> LocalFace<H> {
     /// Keep `sample`, which the router handed the subscriber of `row`.
     pub fn owe(&self, row: DeclaredRow, sample: Sample) {
-        self.owed.lock().push_back((row, sample));
+        self.keep(Kept::Sample(row, sample));
     }
 
-    /// The oldest sample kept for a subscriber, taken.
-    pub fn next_owed(&self) -> Option<(DeclaredRow, Sample)> {
-        self.owed.lock().pop_front()
+    /// Keep the mark that the changes of the session's faces numbered below `bar` are owed.
+    pub fn owe_faces(&self, bar: u64) {
+        self.keep(Kept::Faces(bar));
+    }
+
+    fn keep(&self, kept: Kept) {
+        self.kept.lock().push_back(kept);
+    }
+
+    /// The oldest of what the session is owed, taken.
+    pub fn next_kept(&self) -> Option<Kept> {
+        self.kept.lock().pop_front()
     }
 
     /// Host the row whose word is `word` as what `make` returns, `make` called under the hold of
@@ -184,12 +200,7 @@ impl<H> LocalFace<H> {
 
     /// Keep `query`, which the router handed a queryable it hosts.
     pub fn hand_query(&self, query: RoutedQuery) {
-        self.queries.lock().push_back(query);
-    }
-
-    /// The oldest query kept for a queryable, taken.
-    pub fn next_query(&self) -> Option<RoutedQuery> {
-        self.queries.lock().pop_front()
+        self.keep(Kept::Query(query));
     }
 
     /// A query is answered under `rid` through `reply` until [`Self::end_answer`].
@@ -217,19 +228,21 @@ impl<H> LocalFace<H> {
     /// holds of the face: what an engine does as it lets go of the router, since the router keeps
     /// the handlers that keep the face.
     pub fn let_go_of_queries(&self) {
-        let queries = core::mem::take(&mut *self.queries.lock());
+        let queries: VecDeque<Kept> = {
+            let mut kept = self.kept.lock();
+            let (queries, rest) = core::mem::take(&mut *kept)
+                .into_iter()
+                .partition(|kept| matches!(kept, Kept::Query(_)));
+            *kept = rest;
+            queries
+        };
         let answering = core::mem::take(&mut *self.answering.lock());
         drop((queries, answering));
     }
 
     /// Keep `event`, which the router told the session.
     pub fn tell(&self, event: LocalFaceEvent) {
-        self.told.lock().push_back(event);
-    }
-
-    /// The oldest of what the router told the session, taken.
-    pub fn next_told(&self) -> Option<LocalFaceEvent> {
-        self.told.lock().pop_front()
+        self.keep(Kept::Told(event));
     }
 
     /// What the session's liveliness subscribers and liveliness gets know of the tokens the router
@@ -1067,6 +1080,40 @@ mod tests {
             face.answer_reply(6).is_some(),
             "the other is answered still"
         );
+    }
+
+    /// What the session is owed comes out in the order it was kept, whatever its kind. Turned red
+    /// by a queue of its own for a kind (`LocalFace::keep`), whose kind comes out ahead of what
+    /// came before it.
+    #[test]
+    fn what_the_session_is_owed_comes_out_in_the_order_it_was_kept() {
+        let face = LocalFace::<u8>::default();
+        let end = |interest| LocalFaceEvent::InterestFinal { interest };
+        face.tell(end(1));
+        face.owe_faces(4);
+        face.tell(end(2));
+        face.owe_faces(5);
+        let kept: Vec<u64> = std::iter::from_fn(|| face.next_kept())
+            .map(|kept| match kept {
+                Kept::Told(LocalFaceEvent::InterestFinal { interest }) => interest,
+                Kept::Faces(bar) => bar,
+                _ => unreachable!("neither was kept"),
+            })
+            .collect();
+        assert_eq!(kept, [1, 4, 2, 5]);
+    }
+
+    /// Letting go of the queries leaves what else is kept, in its order. Turned red by
+    /// `LocalFace::let_go_of_queries` emptying the queue.
+    #[test]
+    fn letting_go_of_the_queries_leaves_the_rest_kept() {
+        let face = LocalFace::<u8>::default();
+        face.owe_faces(1);
+        face.owe_faces(2);
+        face.let_go_of_queries();
+        assert!(matches!(face.next_kept(), Some(Kept::Faces(1))));
+        assert!(matches!(face.next_kept(), Some(Kept::Faces(2))));
+        assert!(face.next_kept().is_none());
     }
 
     /// Letting go of the queries drops every hold of the router's. Turned red by

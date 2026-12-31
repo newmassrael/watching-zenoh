@@ -28673,19 +28673,19 @@ layer_e13_apfull_storage_plane_pico() {
 # ─── Layer E13c — the storage plane on the cooperative engine against a real zenoh-pico ───
 #
 # Layer E13's legs 1 to 4 on the storage host of the zenoh API over the cooperative engine
-# (`--coop-engine --storage-host`), the storage manager a plugin of its node. The demo is built
-# here with what the legs read and no more, `engine-coop` and the filesystem volume legs 2 and 3
-# discriminate on, over the same shared demo path, and each leg asserts that build first.
+# (`--coop-engine --storage-host`), the storage manager a plugin of its node. The demo is the test
+# fixture of the features the legs name, `engine-coop` and the filesystem volume legs 2 and 3
+# discriminate on, and each leg asserts that build first.
 # Leg 5 (the garbage collection flags) stays E13's: the cooperative host takes a storage's
 # collection from its document and refuses the flags by name.
 layer_e13c_storage_plane_coop_pico() {
     _runci_fixture zenoh-pico || return 1
-    _e13c_cargo() {
-        (cd crates && cargo "$@")
+    # The build of the demo this lane's tests name (`wz_ap_demo_binary_with`).
+    _e13c_demo() {
+        WZ_FIXTURE_FEATURES=engine-coop,storage-backend-filesystem _runci_fixture wz-ap-demo
     }
     _runci_legs_open E13c || return 1
-    _runci_leg demo -- _e13c_cargo build -p wz-ap-demo \
-        --features engine-coop,storage-backend-filesystem --quiet
+    _runci_leg demo -- _e13c_demo
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
         _runci_leg pico-cli -- _pico_fixture_lacks "Layer E13c"
     else

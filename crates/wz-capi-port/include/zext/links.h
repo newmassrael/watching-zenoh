@@ -578,12 +578,13 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * this link while its peer declared no match. SESSION: as the session's
  * write-filter-scope says. ON: held back from this link by what this link's
  * peer declared, once that peer said it told all it holds. OFF: never held back
- * from this link, whatever its peer declared. The entity's matching status is
- * the same under each. A node's statement may state it, over its endpoint's,
- * and a group's; a group is sent every write under each, as no member of it
- * speaks for the others. z_open refuses one stated in a session that routes for
- * other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose routing tables decide
- * where its writes go.
+ * from this link, whatever its peer declared. To replace a subscriber and miss
+ * no value, declare the new one first and undeclare the old one after it. The
+ * entity's matching status is the same under each. A node's statement may state
+ * it, over its endpoint's, and a group's; a group is sent every write under
+ * each, as no member of it speaks for the others. z_open refuses one stated in
+ * a session that routes for other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose
+ * routing tables decide where its writes go.
  *
  * Since the same revision, max_links says how many links taken on this endpoint
  * the session holds at once, 1 to 65535; a peer past them is refused in place
@@ -1050,7 +1051,8 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * network message of its own. A put that may be dropped and that another link
  * took answers as sent, and so does one of a peer that no link took, unless its
  * peer-drop-told policy is on (ZEXT_SEND_DROPPED, zext/publication.h): this
- * count, and the write's own report, tell of a link that did not take it. A put or a delete that may not be dropped, refused its caller for want of
+ * count, and the write's own report, tell of a link that did not take it. A put,
+ * a delete or a get that may not be dropped, refused its caller for want of
  * room, is counted on each link that had none where another link or a group took
  * it, and on none where neither did: it is its caller's still. A reply refused
  * for want of room is counted as its answer ends, or its
