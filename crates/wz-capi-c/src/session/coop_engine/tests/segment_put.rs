@@ -300,6 +300,7 @@ fn a_piece_one_reader_missed(at_reader: &[(&str, &str)]) {
 }
 
 /// The first match of a publisher, told to the channel its context is the sender of.
+#[cfg(feature = "time-base")]
 unsafe extern "C" fn matched(
     status: *const crate::matching::z_matching_status_t,
     context: *mut c_void,
@@ -313,6 +314,7 @@ unsafe extern "C" fn matched(
 }
 
 /// A sample heard, told to the channel its context is the sender of.
+#[cfg(feature = "time-base")]
 unsafe extern "C" fn tell_heard(_: *const z_loaned_sample_t, context: *mut c_void) {
     // SAFETY: the context is a leaked sender of the test's.
     let _ = unsafe { (*context.cast::<std::sync::mpsc::Sender<()>>()).send(()) };

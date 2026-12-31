@@ -436,6 +436,15 @@ fn main() {
     if takes_faces {
         println!("cargo:rustc-cfg=wz_face_spans");
     }
+    // Whether what a peer writes by its own choice lies in pools of the session's arena, held to the
+    // bounds its open was given: wherever the faces share them, and where the block is the host's
+    // pages, of which a row nothing took is an address, for the dial role's face alone too. Elsewhere
+    // a session of that face alone holds a few rows of each kind in the face's own tables, each of
+    // them memory from the open on.
+    println!("cargo:rustc-check-cfg=cfg(wz_peer_pools)");
+    if takes_faces || set("CARGO_FEATURE_HOST_PAGES") {
+        println!("cargo:rustc-cfg=wz_peer_pools");
+    }
     // Whether a row says what it holds (`FaceMarks`): a session of the dial role's face alone has
     // one row, which holds a face, and keeps no word of it.
     println!("cargo:rustc-check-cfg=cfg(wz_row_marks)");
