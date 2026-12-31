@@ -12608,6 +12608,10 @@
 "wz-session-core:lent_response:::eba6f4e1 query-reply-err" = ""
 "wz-session-core:lent_response:::eba6f4e1 shared-key-ids" = ""
 
+# How several divide a store, which the account and the send lanes share.
+"wz-session-core:lent_share:::5999bc73" = "wz-session-core|hook|lent_share::|"
+"wz-session-core:lent_share:::5999bc73 receiver-credit" = ""
+
 # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
 # through a link that proved only a router no grant names (the heap queries and the fixed
 # node's verbs), and the verifier's echo after a start.
@@ -13169,6 +13173,12 @@
 "wz-session-core:sealed_command:::fb23acb7 secure-channel" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-close-ingress" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-unicast" = ""
+
+# The send lanes of a session, and the two threads that lay and write in one, searched by the model
+# checker (`model`).
+"wz-session-core:send_lane:::c19f0629" = "wz-session-core|hook|send_lane::|"
+"wz-session-core:send_lane:::c19f0629 model" = ""
+"wz-session-core:send_lane:::c19f0629 storage-profile" = ""
 
 # The messages a batch its send place gave up held, and the one message a chain of fragments
 # carried, counted lost once (`link-loss-count`, `transport-fragmentation` for the chain), with
