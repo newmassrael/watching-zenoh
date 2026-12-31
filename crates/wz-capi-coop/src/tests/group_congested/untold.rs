@@ -361,61 +361,87 @@ fn a_telling_the_full_socket_refuses_again_is_told_at_its_room() {
     use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
     use wz_runtime_coop::ClockSource;
     use wz_session_core::app_link_table::ProgramEvent;
+    #[cfg(feature = "push")]
+    use wz_session_core::{
+        locality::Locality, publish_options::PublishOptions, qos::CongestionControl,
+    };
 
     use super::{each_seed, Sim};
 
     /// The token told with room, and the one declared while there is none.
     const KEYS: [&str; 2] = ["demo/untold/standing", "demo/untold/refused"];
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (socket, transport, member) = super::open_on_program_socket(&sim, false);
-        // The session's read, as many times as leaves it nothing due at this reading of the clock.
-        let step = || {
-            for _ in 0..8 {
-                SessionDrive::step_once(&*member, 0).expect("the session steps");
-            }
-        };
-        let told = || {
-            let took = socket.took.lock().unwrap();
-            KEYS.map(|key| {
-                let names = |datagram: &&Vec<u8>| {
-                    let mut texts = datagram.windows(key.len());
-                    texts.any(|bytes| bytes == key.as_bytes())
-                };
-                took.iter().filter(names).count()
-            })
-        };
-        let declare = |key: &str| {
-            member
-                .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
-                .expect("the token is declared");
-        };
-        declare(KEYS[0]);
-        step();
-        assert_eq!(told(), [1, 0], "CONTROL: told as it was declared");
-        let tick = u64::from(crate::engine::GROUP_TICK_MS) * 1_000;
-        let due_on_tick = || {
-            let due = member.group_row_due_us().expect("the group's row");
-            due <= sim.clock().now_us() + tick
-        };
-        assert!(!due_on_tick(), "a row owed nothing");
-        socket.full.store(true, SeqCst);
-        declare(KEYS[1]);
-        step();
-        assert_eq!(told(), [1, 0], "CONTROL: the full socket takes nothing");
-        assert!(!due_on_tick(), "the row waits for the room");
-        socket.full.store(false, SeqCst);
-        let link = socket.link.lock().unwrap().expect("the group was joined");
-        let _ = transport.event(link, ProgramEvent::Writable);
-        step();
-        assert_eq!(told(), [1, 1], "told at the room");
-        for _ in 0..3 {
-            sim.advance_ms(tick / 1_000);
+    // What the full socket refuses first: the telling, or a put ahead of it.
+    for put_first in [false, true] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+            // The session's read, as many times as leaves it nothing due at this reading of the clock.
+            let step = || {
+                for _ in 0..8 {
+                    SessionDrive::step_once(&*member, 0).expect("the session steps");
+                }
+            };
+            let told = || {
+                let took = socket.took.lock().unwrap();
+                KEYS.map(|key| {
+                    let names = |datagram: &&Vec<u8>| {
+                        let mut texts = datagram.windows(key.len());
+                        texts.any(|bytes| bytes == key.as_bytes())
+                    };
+                    took.iter().filter(names).count()
+                })
+            };
+            let declare = |key: &str| {
+                member
+                    .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                    .expect("the token is declared");
+            };
+            declare(KEYS[0]);
             step();
-        }
-        assert_eq!(told(), [1, 1], "and none told again");
-        SessionDrive::close(&*member);
-    });
+            assert_eq!(told(), [1, 0], "CONTROL: told as it was declared");
+            let tick = u64::from(crate::engine::GROUP_TICK_MS) * 1_000;
+            let due_on_tick = || {
+                let due = member.group_row_due_us().expect("the group's row");
+                due <= sim.clock().now_us() + tick
+            };
+            assert!(!due_on_tick(), "a row owed nothing");
+            socket.full.store(true, SeqCst);
+            #[cfg(feature = "push")]
+            if put_first {
+                let refused = member.publish_on_wire_all(
+                    KEYS[0],
+                    &WireKey::literal(),
+                    b"refused",
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Drop),
+                );
+                assert!(
+                    refused.is_err(),
+                    "CONTROL: the put finds no room: {refused:?}"
+                );
+                step();
+            }
+            declare(KEYS[1]);
+            step();
+            assert_eq!(told(), [1, 0], "CONTROL: the full socket takes nothing");
+            assert!(
+                !due_on_tick(),
+                "the row waits for the room, a put first: {put_first}"
+            );
+            socket.full.store(false, SeqCst);
+            let link = socket.link.lock().unwrap().expect("the group was joined");
+            let _ = transport.event(link, ProgramEvent::Writable);
+            step();
+            assert_eq!(told(), [1, 1], "told at the room");
+            for _ in 0..3 {
+                sim.advance_ms(tick / 1_000);
+                step();
+            }
+            assert_eq!(told(), [1, 1], "and none told again");
+            SessionDrive::close(&*member);
+        });
+    }
 }
 
 /// A close says in its one line the declarations its group was never told, each by its number and with

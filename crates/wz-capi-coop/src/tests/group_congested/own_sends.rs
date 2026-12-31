@@ -161,7 +161,9 @@ fn a_full_group_is_waited_for_by_what_its_session_owes_it() {
                 let steps = steps_for(&sim, &own, FULL_MS);
                 let offered = sim.refused_of_group(GROUP_AT);
                 let lost = lost(&own) - counted;
-                let of = format!("{steps} steps, {offered} offers, {lost} lost, {of}");
+                let mut waits = sim.take_waits();
+                waits.sort();
+                let of = format!("{steps} steps, {offered} offers, {lost} lost, {of} {waits:?}");
                 assert!(steps < STEPS, "the reads wait for nothing: {of}");
                 assert!(offered <= OFFERS, "offered again and again: {of}");
                 assert!(lost <= 1, "more than the put: {of}");
