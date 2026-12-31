@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The release commit moves once more, so that a node whose group is laid again says its tokens again.
+
+A listener on the group alone was told that both tokens of a live node were gone and never that they stood: ten of ten where the node's device was removed and made again for 300 ms, measured at 6cd3aab53874. The first candidate had the same scene wrong in seven of ten. The owner asked for the repair in this release. Nothing else enters.
+'''
+changes = '''
+- A node says the tokens it holds behind the first JOIN of a group it joined anew or whose socket it laid again, and once more behind the next beacon.
+- The second telling reads the table as it is then: a token let go of between the two is not said, one declared between them is.
+- A listener that holds a token hears nothing of either telling.
+- The expectation that had taken the loss for right is put back.
+'''
+verification = '''
+- The restored expectation and the new scenes were run before the repair, in the form customers get with many threads: five of five red, the measured scene among them as told, then told gone.
+- With the repair the five pass in that form.
+- The shipped library's type check passes for both Windows platforms at ed8018cac1d.
+- The whole bundle of the group's scenes in both forms and the scenes played over real sockets had not ended as this was written.
+'''
+carry = '''
+- A stretch of lost datagrams longer than a JOIN interval behind the return takes both tellings, and the listener is left with the tokens gone until they are said again.
+- A returned node whose first 200 ms of datagrams are lost was once read as holding no subscriber for two seconds; its cause is not known, and it is looked at after this.
+'''
