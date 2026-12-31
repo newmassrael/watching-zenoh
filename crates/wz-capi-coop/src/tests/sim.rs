@@ -651,12 +651,14 @@ struct NetState {
     /// The times a socket began to receive each group (`Sim::joins_of_group`).
     #[cfg(all(
         feature = "group",
-        feature = "app-transport",
+        any(
+            all(feature = "app-transport", feature = "std"),
+            all(feature = "session-counts", feature = "udp-listen")
+        ),
         feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "std",
         feature = "threads"
     ))]
     joins_of_groups: BTreeMap<SocketAddr, usize>,
@@ -687,6 +689,10 @@ struct NetState {
     /// The datagrams each group's senders sent, whoever received them (`Sim::sent_to_group`).
     #[cfg(feature = "group")]
     sent_to_groups: BTreeMap<SocketAddr, usize>,
+    /// The datagrams the full sockets that send to each group were offered and refused
+    /// (`Sim::refused_of_group`).
+    #[cfg(feature = "group")]
+    refused_of_groups: BTreeMap<SocketAddr, usize>,
     /// The hosts the resolver of the world answers, each with its addresses in the order it answers
     /// them, behind how many askings it answers with none first (`Sim::name_host_after`).
     named: BTreeMap<String, (usize, Vec<IpAddr>)>,
@@ -4183,12 +4189,14 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
             let mut state = self.net.state();
             state.members.entry(group).or_default().insert(self.local);
             #[cfg(all(
-                feature = "app-transport",
+                any(
+                    all(feature = "app-transport", feature = "std"),
+                    all(feature = "session-counts", feature = "udp-listen")
+                ),
                 feature = "push",
                 feature = "listen",
                 feature = "query",
                 feature = "queryable",
-                feature = "std",
                 feature = "threads"
             ))]
             {
@@ -4226,6 +4234,10 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
             return true;
         };
         if bytes > sender.fits && self.net.state().group_is_full(sender.group) {
+            uncounted(|| {
+                let mut state = self.net.state();
+                *state.refused_of_groups.entry(sender.group).or_default() += 1;
+            });
             return false;
         }
         uncounted(|| {
@@ -7892,15 +7904,37 @@ impl Sim {
         state.sent_to_groups.get(&group).copied().unwrap_or(0)
     }
 
+    /// The datagrams the sockets that send to `group` refused, full, since the simulation began.
+    #[cfg(all(
+        feature = "group",
+        feature = "link-facts",
+        feature = "listen",
+        feature = "multicast-beside-unicast",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "udp-listen",
+        wz_face_places,
+        wz_peer_progress,
+        not(feature = "multicast-send-hold")
+    ))]
+    pub(super) fn refused_of_group(&self, group: SocketAddr) -> usize {
+        let state = self.net.state();
+        state.refused_of_groups.get(&group).copied().unwrap_or(0)
+    }
+
     /// The times a member began to receive `group`, its first join and each join again.
     #[cfg(all(
         feature = "group",
-        feature = "app-transport",
+        any(
+            all(feature = "app-transport", feature = "std"),
+            all(feature = "session-counts", feature = "udp-listen")
+        ),
         feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "std",
         feature = "threads"
     ))]
     pub(super) fn joins_of_group(&self, group: SocketAddr) -> usize {
@@ -8352,7 +8386,13 @@ impl Sim {
 
     /// Whether the stream a wait names by the number asked is open yet, for a readiness set of a
     /// test's own, which holds no closed one, as a host's kernel does.
-    #[cfg(wz_owners)]
+    #[cfg(all(
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(super) fn open_streams(&self) -> impl Fn(WaitOn) -> bool + Send + Sync + 'static {
         let net = self.net.clone();
         move |on| {

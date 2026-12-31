@@ -12,6 +12,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{FanoutError, GetOf, GetOrder, GetsOwner, Refusal, ReplyCallback, WireKey};
+#[cfg(wz_asks_again)]
+use wz_capi_port::{LegLeft, LegsLeft};
 #[cfg(any(feature = "app-transport", wz_request_waits, wz_asks_again))]
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
@@ -1173,8 +1175,8 @@ fn a_get_whose_session_is_closed_in_its_wait_is_refused_as_closed() {
 
 #[cfg(wz_asks_again)]
 std::thread_local! {
-    /// How each get [`of_a_column`] asked on this thread's world ended, by its tag.
-    static ENDED: std::cell::RefCell<Vec<(u64, wz_capi_port::GetOutcome)>> =
+    /// How each get [`of_a_column`] asked on this thread's world ended and with which legs, by its tag.
+    static ENDED: std::cell::RefCell<Vec<(u64, wz_capi_port::GetOutcome, Vec<LegLeft>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -1213,8 +1215,14 @@ pub(super) fn of_a_column(
     tag: u64,
     timeout_ms: u32,
 ) -> Result<usize, Refusal> {
-    unsafe fn ends(_: *mut core::ffi::c_void, tag: u64, end: wz_capi_port::GetOutcome) {
-        ENDED.with(|ended| ended.borrow_mut().push((tag, end)));
+    unsafe fn ends(
+        _: *mut core::ffi::c_void,
+        tag: u64,
+        end: wz_capi_port::GetOutcome,
+        mut left: LegsLeft<'_>,
+    ) {
+        let legs = core::iter::from_fn(|| left.call()).collect();
+        ENDED.with(|ended| ended.borrow_mut().push((tag, end, legs)));
     }
     unsafe fn replies(_: *mut core::ffi::c_void, _: &ReplyRef<'_>) {}
 
@@ -1236,20 +1244,36 @@ pub(super) fn of_a_column(
 pub(super) fn ended(tag: u64) -> Option<wz_capi_port::GetOutcome> {
     ENDED.with(|ended| {
         let ended = ended.borrow();
-        let mut of_it = ended.iter().filter(|(of, _)| *of == tag);
-        let end = of_it.next().map(|(_, end)| *end);
+        let mut of_it = ended.iter().filter(|(of, _, _)| *of == tag);
+        let end = of_it.next().map(|(_, end, _)| *end);
         assert!(of_it.next().is_none(), "one end a get");
         end
     })
 }
 
+/// The legs the get tagged `tag` ended with, in the order it was told them.
+#[cfg(wz_asks_again)]
+pub(super) fn left(tag: u64) -> Vec<LegLeft> {
+    ENDED.with(|ended| {
+        let ended = ended.borrow();
+        let of_it = ended.iter().find(|(of, _, _)| *of == tag);
+        of_it.map_or_else(Vec::new, |(_, _, legs)| legs.clone())
+    })
+}
+
+/// The node whose zid's first byte is `zid`, as a leg names it: in a build that asks a get of one node.
+#[cfg(wz_asks_again)]
+pub(super) fn named(zid: u8) -> Option<wz_session_core::session_zid::SessionZid> {
+    config_zid(zid).filter(|_| cfg!(feature = "get-to-peer"))
+}
+
 /// A column's get stands while a peer's link has no room for its request, whether or not the other
-/// peer answered it, and ends as one a peer was not asked by once a full link has room: each peer left
-/// out is one with room since, by its identity, and none that came, and the one asked is neither. The
-/// CONTROL is the same get of links with room, which ends answered with no peer come since. Asked by the
+/// peer answered it, and ends as one a peer was not asked by once a full link has room, with the leg of
+/// each peer left out, by its identity, and of none that was asked; and no peer came by that. The
+/// CONTROL is the same get of links with room, which ends answered with no leg left. Asked by the
 /// program's own call and by a session its program drives. Turned red by a leg taken back with its
-/// peer's name (`unasked::leave_unasked`), by a look that ends with the first that finds no room, or by
-/// a peer with room again counted as one that came (`HeldFacts::has_room_again`).
+/// peer's name (`unasked::leave_unasked`), or as the first link has room
+/// (`SessionTables::links_have_room`).
 #[cfg(wz_asks_again)]
 #[test]
 fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
@@ -1289,8 +1313,7 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 );
                 if stalled.is_empty() {
                     assert_eq!(ended(1), Some(GetOutcome::Answered), "CONTROL: {case}");
-                    let next = world.engine.node_after(since, Comers::Roomed);
-                    assert_eq!(next, NextNode::Awaited, "CONTROL: {case}");
+                    assert_eq!(left(1), [], "CONTROL: {case}");
                     continue;
                 }
                 assert_eq!(ended(1), None, "{case}: it stands");
@@ -1301,23 +1324,15 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                     .sim
                     .steps_with_time(&world.engine, 1, "the get to end", || ended(1).is_some());
                 assert_eq!(ended(1), Some(GetOutcome::UNASKED), "{case}");
-                let mut after = since;
-                let mut came = Vec::new();
-                while let NextNode::Came { count, node } =
-                    world.engine.node_after(after, Comers::Roomed)
-                {
-                    assert!(count > after, "{case}");
-                    after = count;
-                    came.push(node);
-                }
-                let mut left: Vec<_> = stalled
+                let mut legs = left(1);
+                let mut unasked: Vec<_> = stalled
                     .iter()
-                    // Named where a get may be asked of one node (`Session::node_after`).
-                    .map(|&n| config_zid([0xc1, 0xc2][n]).filter(|_| cfg!(feature = "get-to-peer")))
+                    .map(|&n| LegLeft::Unasked(named([0xc1, 0xc2][n])))
                     .collect();
-                came.sort_by_key(|node| node.map(|zid| zid.to_padded()));
-                left.sort_by_key(|node| node.map(|zid| zid.to_padded()));
-                assert_eq!(came, left, "{case}");
+                let by_name = |leg: &LegLeft| format!("{leg:?}");
+                legs.sort_by_key(by_name);
+                unasked.sort_by_key(by_name);
+                assert_eq!(legs, unasked, "{case}");
                 let next = world.engine.node_after(since, Comers::Later);
                 assert_eq!(next, NextNode::Awaited, "{case}: none came");
             }
@@ -1358,13 +1373,13 @@ fn a_columns_get_is_asked_of_clients_that_told_of_no_queryable() {
 
 /// A column's get whose peer's full link is lost ends as one that link was lost to, that peer none the
 /// session reaches any more; and one whose link has no room to the end of its time ends out of time, that
-/// peer one that was not asked. Turned red by a loss that leaves the leg the get stands on
+/// peer the one leg left of it. Turned red by a loss that leaves the leg the get stands on
 /// (`SessionTables::lose_face_legs`), which ends it by its time alone, by a leg with no deadline, or by a
 /// peer never asked that nothing says of (`GetRow::short`).
 #[cfg(wz_asks_again)]
 #[test]
 fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
-    use wz_capi_port::{Comers, GetOutcome, NextNode, ShortOf};
+    use wz_capi_port::{GetOutcome, ShortOf};
 
     each_seed(|seed| {
         for lost in [true, false] {
@@ -1374,7 +1389,6 @@ fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
             let column = a_column(&world.engine);
             world.stands_for(100);
             world.stall(&[0]);
-            let since = world.engine.nodes_came();
             assert_eq!(
                 of_a_column(&world.engine, &column, 1, 1_000),
                 Ok(2),
@@ -1393,15 +1407,56 @@ fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
                     .sim
                     .steps_until(&world.engine, 0, "the get to end", || ended(1).is_some());
                 assert_eq!(ended(1), Some(GetOutcome::CUT), "{case}");
-                let next = world.engine.node_after(since, Comers::Roomed);
-                assert_eq!(next, NextNode::Awaited, "{case}");
+                assert_eq!(left(1), [], "{case}");
             } else {
                 world
                     .sim
                     .steps_with_time(&world.engine, 10, "the get to end", || ended(1).is_some());
                 let short = ShortOf::TIMED_OUT.with(ShortOf::UNASKED);
                 assert_eq!(ended(1), Some(GetOutcome::Short(short)), "{case}");
+                assert_eq!(left(1), [LegLeft::Full(named(0xc1))], "{case}");
             }
+        }
+    });
+}
+
+/// A column's get that ends by its time is told each peer it was asked of that sent no Final, by its
+/// identity, and none that did, one beside or not. The CONTROL is the get both answer. Turned red by a leg
+/// that goes with the get's row (`TakenGet::asked`), or by one taken for a link with no room
+/// (`Session::tell_legs`).
+#[cfg(wz_asks_again)]
+#[test]
+fn a_columns_get_is_told_each_peer_silent_to_its_time() {
+    use wz_capi_port::GetOutcome;
+
+    each_seed(|seed| {
+        for silent in [&[][..], &[0], &[1], &[0, 1]] {
+            let case = format!("seed {seed:#x}, silent {silent:?}");
+            ENDED.with(|ended| ended.borrow_mut().clear());
+            let world = World::new(seed, true);
+            let column = a_column(&world.engine);
+            for &n in silent {
+                world.peers[n].0.send(Command::Silence);
+            }
+            world.stands_for(100);
+            let asked = of_a_column(&world.engine, &column, 1, 1_000);
+            assert_eq!(asked, Ok(2), "CONTROL: {case}");
+            world
+                .sim
+                .steps_with_time(&world.engine, 10, "the get to end", || ended(1).is_some());
+            let end = if silent.is_empty() {
+                GetOutcome::Answered
+            } else {
+                GetOutcome::TIMED_OUT
+            };
+            assert_eq!(ended(1), Some(end), "{case}");
+            let mut legs = left(1);
+            legs.sort_by_key(|leg| format!("{leg:?}"));
+            let left: Vec<_> = silent
+                .iter()
+                .map(|&n| LegLeft::Silent(named([0xc1, 0xc2][n])))
+                .collect();
+            assert_eq!(legs, left, "{case}");
         }
     });
 }
