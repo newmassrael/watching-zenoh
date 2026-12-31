@@ -452,8 +452,9 @@ on a finding.
   one rustc makes for each link under a name drawn at random) stands under a token, with the
   environment's linker variables ignored: the symbols record no path of the build, so their GUID,
   which is a digest of them, and the time stamps that follow it are the same for two builds of one
-  commit. Mbed TLS and its C side are compiled with the packaging rule's directories mapped to the
-  same tokens (`wz_cdylib_build::target_c_path_map_flags`), and every crate of it is
+  commit, wherever each was made. In the objects of Mbed TLS and its C side the packaging rule's
+  directories are named by the same tokens after `cl` wrote them, and a build whose C names one still
+  is refused (`wz_cdylib_build::target_c_names_by_token`), and every crate of it is
   compiled with the packaging rule of `build_normalization.py`: each source file of the library's
   graph maps to one neutral name, so no path of the build host, no crate and no file name is in a
   packaged file. Each packaged file (every DLL and import library, the headers and the
@@ -11084,19 +11085,20 @@ def selftest() -> int:
     trimmed = built_statement([THREAD_SWITCH, "multicast-transport", "time-base", "session-step", "app-transport",
                                "config-document", "config-policy", "query", "queryable"])
     trimmed_shipped, trimmed_left = build_examples(True, trimmed)
-    expect("a build without end-to-end protection, supervision, instances and the replay cache leaves out "
-           "the examples of them, each with the capabilities it lacks, and carries the rest",
+    expect("a build without end-to-end protection, supervision, instances, the replay cache and open tables "
+           "leaves out the examples of them, each with the capabilities it lacks, and carries the rest",
            trimmed_left == {"e2e.c": ["e2e-receiver", "e2e-sender"],
                             "history.c": ["e2e-receiver", "e2e-sender", "replay-cache"],
-                            "keyed.c": ["instance-key"], "supervision.c": ["e2e-supervision"]}
+                            "keyed.c": ["instance-key"], "open_table.c": ["open-table", "open-table-tool"],
+                            "supervision.c": ["e2e-supervision"]}
            and sorted(path.name for path in trimmed_shipped)
            == sorted(path.name for path in shipped_multi
-                     if path.name not in ("e2e.c", "history.c", "keyed.c", "supervision.c")))
+                     if path.name not in ("e2e.c", "history.c", "keyed.c", "open_table.c", "supervision.c")))
     expect("a build of every capability the examples call leaves none out",
            build_examples(True, built_statement(
                [THREAD_SWITCH, "time-base", "session-step", "app-transport", "config-document", "config-policy",
                 "query", "queryable", "e2e-sender", "e2e-receiver", "e2e-supervision", "instance-key",
-                "replay-cache"]))[1] == {})
+                "replay-cache", "open-table", "open-table-tool"]))[1] == {})
     expect("one example of the single-threaded arm needs nothing a build of that arm may lack, and a build with "
            "the step carries the group's beside it, with the headers it includes",
            build_examples(False, built_statement([]))

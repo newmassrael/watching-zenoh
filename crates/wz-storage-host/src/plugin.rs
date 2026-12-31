@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-use wz_admin::adminspace::WZ_STATIC_PLUGIN_PATH;
+use wz_admin::adminspace::{NOT_LOADED_PLUGIN_PATH, WZ_STATIC_PLUGIN_PATH};
 use wz_host_sync::ThreadRole;
 use wz_session_core::json5::{self, Json5Value};
 use wz_storage::storage_plugin_config::{
@@ -46,6 +46,7 @@ use zenoh::Session;
 use zenoh_util::ffi::JsonKeyValueMap;
 
 use crate::manager::HostedStorageManager;
+use crate::volumes::volume_build::{DeclaredVolumeError, VolumeBuildError};
 
 /// Why one step of the storage manager's document could not be applied. The texts are upstream's
 /// log lines for the same failures.
@@ -101,22 +102,42 @@ const LONG_VERSION: &str = env!("WZ_PLUGIN_LONG_VERSION");
 /// What the admin space reports of the manager, as its thread left it after the last step.
 #[derive(Default)]
 struct Status {
-    /// Each registered volume.
-    volumes: Vec<VolumeStatus>,
+    /// Each volume the manager ever had or was asked for, by id.
+    volumes: BTreeMap<String, VolumeStatus>,
     /// Each hosted storage's name and the body of its config.
     storages: Vec<(String, serde_json::Value)>,
 }
 
-/// What the admin space reports of a registered volume.
+/// A volume as upstream's plugins manager keeps one: declared by the step that asks for it, loaded
+/// once its backend was found, started while the manager has it, and never forgotten.
+#[derive(Clone)]
 struct VolumeStatus {
-    id: String,
     /// The backend the document names for it, the name upstream's record of a volume carries, and
     /// the id of a volume the program registered itself.
     name: String,
-    /// Where its implementation came from.
+    /// Where its implementation came from; [`NOT_LOADED_PLUGIN_PATH`] of one never found.
     path: String,
-    /// Its own body.
-    body: serde_json::Value,
+    state: PluginState,
+    /// Why it did not come up, since it was last let go of.
+    report: PluginReport,
+    /// Its own body while it runs, when that is JSON: upstream's space replies only what
+    /// serializes.
+    body: Option<serde_json::Value>,
+}
+
+impl VolumeStatus {
+    /// The running `volume`, named `name`.
+    fn started(name: &str, volume: &dyn Volume) -> Self {
+        VolumeStatus {
+            name: name.to_owned(),
+            path: volume
+                .admin_path()
+                .unwrap_or_else(|| WZ_STATIC_PLUGIN_PATH.to_owned()),
+            state: PluginState::Started,
+            report: PluginReport::new(),
+            body: serde_json::from_str(&volume.admin_status(VERSION)).ok(),
+        }
+    }
 }
 
 /// A change of the document, and where its outcome goes.
@@ -140,10 +161,12 @@ impl StorageManagerPlugin {
     ///
     /// The manager `manager` makes, on the manager's own thread, is given the memory volume
     /// ([`MEMORY_VOLUME`]) when it has none of that id, then each volume the node's document
-    /// declares, which `build_volume` builds, then each storage it declares. A step that fails is
-    /// returned and the others still run, upstream's rule ("Failure of loading of one volume or
-    /// storage should not affect others"), so the plugin runs whatever the list says. A document
-    /// the manager cannot read refuses the start, as upstream's plugin refuses it.
+    /// declares, which `build_volume` builds (this crate's own builder is
+    /// [`build_declared_volume`](crate::volumes::volume_build::build_declared_volume)), then each
+    /// storage it declares. A step that fails is returned and the others still run, upstream's rule
+    /// ("Failure of loading of one volume or storage should not affect others"), so the plugin runs
+    /// whatever the list says. A document the manager cannot read refuses the start, as upstream's
+    /// plugin refuses it.
     pub fn start<M, B>(
         session: &Session,
         manager: M,
@@ -151,7 +174,7 @@ impl StorageManagerPlugin {
     ) -> zenoh::Result<Vec<StepError>>
     where
         M: FnOnce() -> HostedStorageManager + Send + 'static,
-        B: FnMut(&VolumeDecl) -> Result<Box<dyn Volume>, String> + Send + 'static,
+        B: FnMut(&VolumeDecl) -> Result<Box<dyn Volume>, DeclaredVolumeError> + Send + 'static,
     {
         let document = match session
             .config()
@@ -171,13 +194,18 @@ impl StorageManagerPlugin {
                 manager: manager(),
                 session: weak,
                 build_volume,
-                backends: BTreeMap::new(),
+                volumes: BTreeMap::new(),
                 status: reported,
             };
             if !host.manager.volumes().any(|(id, _)| id == MEMORY_VOLUME) {
                 host.manager
                     .register_volume(MEMORY_VOLUME, Box::new(MemoryVolume));
             }
+            host.volumes = host
+                .manager
+                .volumes()
+                .map(|(id, volume)| (id.to_owned(), VolumeStatus::started(id, volume)))
+                .collect();
             let failures: Vec<StepError> = document
                 .volumes
                 .iter()
@@ -218,25 +246,25 @@ impl StorageManagerPlugin {
 }
 
 impl PluginControl for StorageManagerPlugin {
-    /// The record of each registered volume `names` reaches, which runs while it is registered. A
-    /// volume built into the program carries the manager's versions, as upstream's memory backend
-    /// does; one of a library states none.
+    /// The record of each volume `names` reaches, those that did not come up and those let go of
+    /// among them. A volume built into the program carries the manager's versions, as upstream's
+    /// memory backend does; one of a library, and one that was never found, states none.
     fn plugins_status(&self, names: &keyexpr) -> Vec<PluginStatusRec<'_>> {
         let status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
         status
             .volumes
             .iter()
-            .filter(|volume| keyexpr::new(&volume.id).is_ok_and(|id| names.includes(id)))
-            .map(|volume| {
+            .filter(|(id, _)| keyexpr::new(*id).is_ok_and(|id| names.includes(id)))
+            .map(|(id, volume)| {
                 let built_in = volume.path == WZ_STATIC_PLUGIN_PATH;
                 PluginStatusRec {
                     name: volume.name.clone().into(),
-                    id: volume.id.clone().into(),
+                    id: id.clone().into(),
                     version: built_in.then(|| VERSION.into()),
                     long_version: built_in.then(|| LONG_VERSION.into()),
                     path: volume.path.clone().into(),
-                    state: PluginState::Started,
-                    report: PluginReport::new(),
+                    state: volume.state,
+                    report: volume.report.clone(),
                 }
             })
             .collect()
@@ -282,7 +310,7 @@ impl RunningPluginTrait for StorageManagerPlugin {
         Ok(None)
     }
 
-    /// The manager's version, each registered volume's path and body and each hosted storage's
+    /// The manager's version, each running volume's path and body and each hosted storage's
     /// config, under `plugin_status_key`, those the query reaches.
     fn adminspace_getter<'a>(
         &'a self,
@@ -294,12 +322,17 @@ impl RunningPluginTrait for StorageManagerPlugin {
             format!("{plugin_status_key}/version"),
             serde_json::Value::from(VERSION),
         )];
-        for VolumeStatus { id, path, body, .. } in &status.volumes {
+        for (id, volume) in &status.volumes {
+            if volume.state != PluginState::Started {
+                continue;
+            }
             leaves.push((
                 format!("{plugin_status_key}/volumes/{id}/__path__"),
-                serde_json::Value::from(path.as_str()),
+                serde_json::Value::from(volume.path.as_str()),
             ));
-            leaves.push((format!("{plugin_status_key}/volumes/{id}"), body.clone()));
+            if let Some(body) = &volume.body {
+                leaves.push((format!("{plugin_status_key}/volumes/{id}"), body.clone()));
+            }
         }
         for (name, body) in &status.storages {
             leaves.push((format!("{plugin_status_key}/storages/{name}"), body.clone()));
@@ -329,34 +362,77 @@ struct Host<B> {
     // Weak, so that the manager, which the node holds through its plugin, does not hold the node.
     session: WeakSession,
     build_volume: B,
-    /// The backend of each volume the document declares, by the volume's id.
-    backends: BTreeMap<String, String>,
+    /// Each volume the manager has, had or was asked for, by id, as the last step left it.
+    volumes: BTreeMap<String, VolumeStatus>,
     status: Arc<Mutex<Status>>,
+}
+
+/// Where the implementation of a volume that `error` kept from being built came from: nothing of
+/// one that was not found, which is what tells a volume declared from one loaded.
+fn found_at(error: &DeclaredVolumeError) -> Option<&str> {
+    match error {
+        DeclaredVolumeError::Backend(VolumeBuildError::UnknownBackend(_))
+        | DeclaredVolumeError::Library(_) => None,
+        DeclaredVolumeError::Backend(
+            VolumeBuildError::Unavailable { .. } | VolumeBuildError::UnknownParameters { .. },
+        ) => Some(WZ_STATIC_PLUGIN_PATH),
+        DeclaredVolumeError::LibraryRefused { path, .. } => Some(path),
+    }
 }
 
 impl<B> Host<B>
 where
-    B: FnMut(&VolumeDecl) -> Result<Box<dyn Volume>, String>,
+    B: FnMut(&VolumeDecl) -> Result<Box<dyn Volume>, DeclaredVolumeError>,
 {
     /// One step of the document, upstream's `update` arms.
     fn apply(&mut self, step: &ConfigDiff) -> Result<(), StepError> {
         match step {
             // Upstream's `kill_volume`: the storages the volume made go with it.
             ConfigDiff::DeleteVolume(volume) => {
-                self.backends.remove(&volume.name);
                 self.manager
                     .remove_volume(&volume.name)
-                    .map(|_| ())
-                    .ok_or_else(|| StepError::UnknownVolume(volume.name.clone()))
+                    .ok_or_else(|| StepError::UnknownVolume(volume.name.clone()))?;
+                if let Some(stopped) = self.volumes.get_mut(&volume.name) {
+                    stopped.state = PluginState::Loaded;
+                    stopped.report.clear();
+                    stopped.body = None;
+                }
+                Ok(())
             }
             ConfigDiff::AddVolume(volume) => {
-                let built = (self.build_volume)(volume).map_err(|reason| StepError::Volume {
-                    volume: volume.name.clone(),
-                    reason,
-                })?;
+                let built = match (self.build_volume)(volume) {
+                    Ok(built) => built,
+                    Err(error) => {
+                        let reason = error.to_string();
+                        let asked = self.volumes.entry(volume.name.clone()).or_insert_with(|| {
+                            VolumeStatus {
+                                name: volume.backend().to_owned(),
+                                path: NOT_LOADED_PLUGIN_PATH.to_owned(),
+                                state: PluginState::Declared,
+                                report: PluginReport::new(),
+                                body: None,
+                            }
+                        });
+                        // The volume of that id goes on running where there is one.
+                        if asked.state != PluginState::Started {
+                            if let Some(path) = found_at(&error) {
+                                asked.name = volume.backend().to_owned();
+                                asked.path = path.to_owned();
+                                asked.state = PluginState::Loaded;
+                            }
+                            asked.report.add_error(reason.clone());
+                        }
+                        return Err(StepError::Volume {
+                            volume: volume.name.clone(),
+                            reason,
+                        });
+                    }
+                };
+                self.volumes.insert(
+                    volume.name.clone(),
+                    VolumeStatus::started(volume.backend(), built.as_ref()),
+                );
                 self.manager.register_volume(volume.name.clone(), built);
-                self.backends
-                    .insert(volume.name.clone(), volume.backend().to_owned());
                 Ok(())
             }
             // Upstream's `kill_storage` stops a storage it finds and says nothing of one it does
@@ -375,25 +451,10 @@ where
         }
     }
 
-    /// Leave what the admin space reports of the manager as it stands. A body that is no JSON is
-    /// left out, as upstream's space replies only what serializes.
+    /// Leave what the admin space reports of the manager as it stands. The body of a storage that
+    /// is no JSON is left out, as upstream's space replies only what serializes.
     fn report(&self) {
-        let volumes = self
-            .manager
-            .volumes()
-            .filter_map(|(id, volume)| {
-                let path = volume
-                    .admin_path()
-                    .unwrap_or_else(|| WZ_STATIC_PLUGIN_PATH.to_owned());
-                let body = serde_json::from_str(&volume.admin_status(VERSION)).ok()?;
-                Some(VolumeStatus {
-                    id: id.to_owned(),
-                    name: self.backends.get(id).map_or(id, String::as_str).to_owned(),
-                    path,
-                    body,
-                })
-            })
-            .collect();
+        let volumes = self.volumes.clone();
         let storages = self
             .manager
             .storage_configs()

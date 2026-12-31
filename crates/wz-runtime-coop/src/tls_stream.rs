@@ -1338,6 +1338,10 @@ mod tests {
         type Error = Fault;
         type Carried = crate::erased_socket::Present;
 
+        fn lost_cause_of(_: &Fault) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
                 proto: LinkProto::Tcp,
@@ -1501,6 +1505,10 @@ mod tests {
     impl StreamSocket for Waited {
         type Error = Fault;
         type Carried = crate::erased_socket::Present;
+
+        fn lost_cause_of(_: &Fault) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
 
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
@@ -1725,6 +1733,10 @@ mod tests {
     impl StreamSocket for Quiet {
         type Error = Fault;
         type Carried = crate::erased_socket::Present;
+
+        fn lost_cause_of(_: &Fault) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
 
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
@@ -2029,6 +2041,10 @@ mod tests {
     impl StreamSocket for Connected {
         type Error = Fault;
         type Carried = crate::erased_socket::Present;
+
+        fn lost_cause_of(_: &Fault) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
 
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {

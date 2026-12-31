@@ -2627,6 +2627,18 @@
 "wz-capi-coop:tests::close_drain:::d6b26028 query" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028 queryable" = ""
 "wz-capi-coop:tests::close_drain:::d6b26028 std" = ""
+
+# How long a close listens to a peer, in a build whose close may ask that peer what it read
+# (`close-confirm`).
+"wz-capi-coop:tests::close_quiet:::62fbfd12" = "wz-capi-coop|hook|tests::close_quiet::|"
+"wz-capi-coop:tests::close_quiet:::62fbfd12 close-tells-peers" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 listen" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 push" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 query" = ""
+"wz-capi-coop:tests::close_quiet:::62fbfd12 queryable" = ""
+
+# What the close of a session waits for and says of what never left, in the two builds of
+# `tests::close_drain` above.
 "wz-capi-coop:tests::close_rest:::6a163cc5" = "wz-capi-coop|hook|tests::close_rest::|"
 "wz-capi-coop:tests::close_rest:::6a163cc5 -default" = ""
 "wz-capi-coop:tests::close_rest:::6a163cc5 connectivity" = ""
@@ -2729,6 +2741,13 @@
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 local-subscriber" = ""
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 model" = ""
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 read-team" = ""
+
+# The machine of a column (`advanced`) told of the last call that reads a sample's payload, which a
+# build with shared memory says (`transport-shm`), of the session's own put (`local-subscriber`).
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f" = "wz-capi-coop|hook|tests::column::a_columns_machine_is_told_the_last_call_of_a_sample|"
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f advanced" = ""
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f local-subscriber" = ""
+"wz-capi-coop:tests::column::a_columns_machine_is_told_the_last_call_of_a_sample:71f2543f transport-shm" = ""
 
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
@@ -11155,11 +11174,13 @@
 "wz-runtime-coop:stream_link::tests::session_room:::7b6de42f wz-session-core/transport-tx-lend" = ""
 
 # The close of a session over a link whose session looks at how long the stream took nothing
-# (`reader-never-waits`): the look and the close keep their number in one word of the link.
+# (`reader-never-waits`): the look and the close keep their number in one word of the link, and so
+# does what a close that ended tells of its peer (`link-loss-count`).
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608" = "wz-runtime-coop|hook|stream_link::tests::session_room::a_close_|"
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 alloc" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 codec-close" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 link-loss-count" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 reader-never-waits" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 switchboard" = ""
 

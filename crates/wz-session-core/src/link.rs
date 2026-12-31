@@ -1926,12 +1926,13 @@ pub trait BoxedLinkDriver {
         LostFrames::NONE
     }
 
-    /// Whether the link's close came to its limit with a peer that lived and had not ended its
-    /// stream, since this was last asked: what the peer's end still held unread may be lost, and is
-    /// in no count of this end's. The default is a link whose close waits for no peer.
+    /// What the link's stream took and the peer's host had not acknowledged as the link's close came
+    /// to its limit with a peer that lived and had not ended its stream, since this was last asked:
+    /// none, too, where the peer's host has every byte. The default is a link whose close waits for no
+    /// peer.
     #[cfg(feature = "link-loss-count")]
-    fn take_unread(&self) -> bool {
-        false
+    fn take_unacknowledged(&self) -> Unacknowledged {
+        Unacknowledged::NONE
     }
 
     /// [`Self::tx_slot_send_carrying`] of a frame its sender can keep: `None` where the link cannot begin a
@@ -2298,9 +2299,9 @@ pub struct NeverLeft {
     pub messages: u64,
     /// Their bytes on the wire: with their frames where they were framed, else the messages' own.
     pub bytes: u64,
-    /// Whether a link's close gave up on a peer that lived and had not read all it was sent
-    /// ([`BoxedLinkDriver::take_unread`]).
-    pub unread: bool,
+    /// What did leave, of the links whose close gave up on a peer that lived
+    /// ([`BoxedLinkDriver::take_unacknowledged`]).
+    pub unacknowledged: Unacknowledged,
 }
 
 #[cfg(feature = "link-loss-count")]
@@ -2309,7 +2310,98 @@ impl NeverLeft {
     pub fn add(&mut self, more: Self) {
         self.messages = self.messages.saturating_add(more.messages);
         self.bytes = self.bytes.saturating_add(more.bytes);
-        self.unread |= more.unread;
+        self.unacknowledged.add(more.unacknowledged);
+    }
+}
+
+/// What the streams of closed links took for peers that lived at the close's limit, and those peers'
+/// hosts had not acknowledged then. An acknowledgement is the host's: what its program read of it only
+/// the end of its stream tells, and what it did not acknowledge may reach it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Unacknowledged {
+    /// How many bytes, of the links whose stack counts them.
+    pub bytes: u32,
+    /// Whether a link's stack holds some, or may, and counts none.
+    pub untold: bool,
+}
+
+impl Unacknowledged {
+    /// Each peer's host has every byte it was sent.
+    pub const NONE: Self = Self {
+        bytes: 0,
+        untold: false,
+    };
+
+    /// `more` beside it.
+    pub fn add(&mut self, more: Self) {
+        self.bytes = self.bytes.saturating_add(more.bytes);
+        self.untold |= more.untold;
+    }
+}
+
+/// The one line the log has of what the close of links left: what never left this end, what left it and
+/// the peer's host did not acknowledge, and, of a peer such a thing is said of, that its program may not
+/// have read the rest. Lost it calls none of it, which this end cannot tell of what left.
+#[derive(Debug, Clone, Copy)]
+pub struct CloseLeft {
+    /// How many messages or frames, answered as sent, never left.
+    pub never_left: u64,
+    /// Which of the two they are, by the word for them.
+    pub of: &'static str,
+    /// Their bytes.
+    pub bytes: u64,
+    /// What did leave.
+    pub unacknowledged: Unacknowledged,
+    /// The close's limit, in microseconds, which the peer's host did not acknowledge it within.
+    pub limit_us: u64,
+}
+
+impl CloseLeft {
+    /// Whether there is nothing to say: all that was sent left, and each peer that lived at the limit
+    /// has it in its host.
+    pub fn is_none(&self) -> bool {
+        self.never_left == 0 && self.unacknowledged == Unacknowledged::NONE
+    }
+}
+
+impl core::fmt::Display for CloseLeft {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let Self {
+            never_left,
+            of,
+            bytes,
+            unacknowledged,
+            limit_us,
+        } = *self;
+        let limit_ms = limit_us / 1_000;
+        if never_left != 0 {
+            write!(
+                f,
+                "{never_left} {of} of {bytes} bytes, taken to be sent, never left: \
+                 their link ended first"
+            )?;
+        }
+        if unacknowledged == Unacknowledged::NONE {
+            return Ok(());
+        }
+        if never_left != 0 {
+            f.write_str("; ")?;
+        }
+        if unacknowledged.bytes != 0 {
+            write!(
+                f,
+                "{} bytes the stream took were not acknowledged by the peer's host within \
+                 {limit_ms} ms: whether they reach it is not known; ",
+                unacknowledged.bytes
+            )?;
+        }
+        if unacknowledged.untold {
+            write!(
+                f,
+                "nothing tells what the peer's host has acknowledged within {limit_ms} ms; "
+            )?;
+        }
+        f.write_str("what it did acknowledge, its program may not have read")
     }
 }
 
@@ -3558,8 +3650,7 @@ impl RxStorage for SlicedStorage {
 /// What a host's buffer plane needs to know of a payload that is a chunk of shared
 /// memory a peer sent (R3052): upstream's `ZShm` / `ZShmMut` pair on the receiving
 /// side. Read-only on purpose: the view exposes no way to change what the storage
-/// holds except [`Self::writable_ptr`], whose caller has been told by
-/// [`Self::is_unique`] that nothing else reads the chunk.
+/// holds, whose host writes it through a hold of its own type ([`RxStorage::as_any`]).
 #[cfg(feature = "rx-shared-bytes")]
 pub trait ShmChunkView: Send + Sync {
     /// Whether this receiver holds the ONLY reference to the chunk: the sender has
@@ -3570,12 +3661,6 @@ pub trait ShmChunkView: Send + Sync {
     /// `value.inner.is_unique() && value.inner.is_valid()`), because a write to a
     /// chunk another party reads is a write to its data.
     fn is_unique(&self) -> bool;
-
-    /// A pointer to the first byte of the STORAGE that may be written through, or
-    /// `None` when the chunk cannot be mapped writable here. Valid for as long as
-    /// the storage lives; the caller owns the question of whether a write is
-    /// allowed, which is [`Self::is_unique`].
-    fn writable_ptr(&self) -> Option<*mut u8>;
 }
 
 #[cfg(feature = "rx-shared-bytes")]
@@ -3806,21 +3891,6 @@ impl RxBytes {
             } => storage.as_any().map(|any| (any, *start..*end)),
             _ => None,
         }
-    }
-
-    /// A pointer to the first byte of THESE bytes through which they may be written,
-    /// when they are a range of a shared-memory chunk that can be mapped writable.
-    /// Whether a write is allowed is [`ShmChunkView::is_unique`]'s to say, and the
-    /// caller asks it first.
-    #[cfg(feature = "rx-shared-bytes")]
-    pub fn shm_writable_ptr(&self) -> Option<*mut u8> {
-        let RxRepr::Shared { storage, start, .. } = &self.0 else {
-            return None;
-        };
-        let base = storage.shm_chunk()?.writable_ptr()?;
-        // SAFETY: `start` is a position inside the storage this range was made of,
-        // and `writable_ptr` is valid for the whole storage.
-        Some(unsafe { base.add(*start) })
     }
 
     /// `bytes` as storage that can be shared: lent behind an `Arc` where there
@@ -4197,7 +4267,7 @@ pub enum LinkEvent {
     Lost { cause: LostCause },
 }
 
-pub use wz_link_cause::{LinkCause, LinkCauseKind};
+pub use wz_link_cause::{kind_of_socket_error, LinkCause, LinkCauseKind};
 
 /// What a link's close waits for ([`BoxedLinkDriver::close`]) once it has written what its stream
 /// takes at once. A link whose peer is gone waits for neither ([`BoxedLinkDriver::peer_gone`]).
@@ -4467,6 +4537,38 @@ impl LostCause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The line of a close names apart what never left, what left and the peer's host did not
+    /// acknowledge, and that nothing tells; what the peer's program read it names wherever it says
+    /// either of the last two, and it calls none of it lost. A close that left none of them has no
+    /// line. Turned red by one of the three left out of the line, or said where there is none of it.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_line_of_a_close_names_apart_what_this_end_can_tell() {
+        let left = |never_left, bytes, untold| CloseLeft {
+            never_left,
+            of: "messages",
+            bytes: 40,
+            unacknowledged: Unacknowledged { bytes, untold },
+            limit_us: 10_000_000,
+        };
+        assert!(left(0, 0, false).is_none());
+        let never = "2 messages of 40 bytes, taken to be sent, never left: their link ended first";
+        let held = "7 bytes the stream took were not acknowledged by the peer's host within \
+                    10000 ms: whether they reach it is not known";
+        let untold = "nothing tells what the peer's host has acknowledged within 10000 ms";
+        let read = "what it did acknowledge, its program may not have read";
+        for (left, parts) in [
+            (left(2, 0, false), &[never][..]),
+            (left(0, 7, false), &[held, read][..]),
+            (left(0, 0, true), &[untold, read][..]),
+            (left(2, 7, false), &[never, held, read][..]),
+            (left(2, 7, true), &[never, held, untold, read][..]),
+        ] {
+            assert!(!left.is_none(), "{left:?}");
+            assert_eq!(alloc::format!("{left}"), parts.join("; "));
+        }
+    }
 
     /// A secure channel's failure is told as such, with the channel's number, and lets the peer be
     /// told a Close as a failed read does. Turned red by one told as another failure of the host's.

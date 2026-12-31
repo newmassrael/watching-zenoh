@@ -123,6 +123,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::{align_of, needs_drop, size_of};
+use core::ops::RangeInclusive;
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};
@@ -4050,12 +4051,12 @@ mod tests {
                 let from = u64::from(draw(40)) << (4 * draw(3));
                 let end = from.saturating_add(u64::from(draw(600)));
                 for takes in [1, 3] {
-                    let mut which = |value: &u32| value % takes == 0;
+                    let mut which = |value: &u32| value.is_multiple_of(takes);
                     assert_eq!(
                         table.least_id(from..=end, &mut which),
                         model
                             .range(from..=end)
-                            .find(|(_, value)| *value % takes == 0)
+                            .find(|(_, value)| value.is_multiple_of(takes))
                             .map(|(id, value)| (*id, value)),
                         "step {step}, {from} to {end}"
                     );

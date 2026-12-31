@@ -1359,7 +1359,8 @@ mod tests {
         for (text, hidden) in [
             ("tcp/h:1#iface=lo;tout=5", [].as_slice()),
             ("tls/h:1#psk=S#1;iface=lo", &["S#1"]),
-            ("tls/h:1#iface=lo;SECRET;psk=", &["SECRET", ""]),
+            // A name the build does not know, written with no value, may be a padded secret.
+            ("tls/h:1#iface=lo;SECRET;psk=", &["SECRET", "psk="]),
             ("", &[]),
         ] {
             assert!(

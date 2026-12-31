@@ -267,7 +267,9 @@ mod searches {
                 });
                 calls.entered.park();
                 put(&second, KEY, b"v");
-                reads.map(|read| read.join());
+                for read in reads {
+                    read.join();
+                }
             });
             whole(session, calls);
             assert!(

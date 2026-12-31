@@ -14,8 +14,14 @@ use super::frame::{Out, Part, Put, ASKS_TRANSPORT, ASKS_VALUES};
 use super::values::is_a_value;
 use crate::config::{
     ConfigState, MULTICAST_LOCATOR_KEY, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-    Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+    Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY,
+    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
 };
+#[cfg(any(
+    feature = "key-wire-forms",
+    feature = "link-settings",
+    feature = "session-groups"
+))]
 use crate::config_beside::Beside;
 use crate::protections::PASSWORD_KEY;
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -68,29 +74,53 @@ fn secret(what: core::fmt::Arguments<'_>) -> ZResult {
     Z_ERR_CONFIG_INVALID_VALUE
 }
 
-/// `locator` once every value it holds that a log would hide (`ShownEndpoint`) is the device's.
-fn no_secret_in(locator: &str) -> Result<(), ZResult> {
-    if ShownEndpoint(locator).hidden_values().all(is_a_value) {
-        return Ok(());
-    }
-    Err(secret(format_args!(
-        "a value in {}",
-        ShownEndpoint(locator)
-    )))
+/// Which of a text a table holds, or would, is a secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Secret {
+    /// None of it.
+    None,
+    /// A value within it, which `ShownEndpoint` hides.
+    Within,
+    /// All of it.
+    Whole,
 }
 
-/// The value `value` of `key` once it holds no secret.
-fn no_secret_of(key: u8, value: &str) -> Result<(), ZResult> {
-    match key {
-        PASSWORD_KEY
-        | Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY
-        | Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY
-            if !is_a_value(value) =>
-        {
-            Err(secret(format_args!("the value of the key {key:#04x}")))
+/// What of `text`, the value of `key` or a locator of no key, is a secret and not a value of the
+/// device's. The one rule of what no table is made of, and of what a table's text does not show.
+pub(super) fn secret_of(key: Option<u8>, text: &str) -> Secret {
+    let whole = match key {
+        Some(
+            PASSWORD_KEY
+            | Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY
+            | Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
+        ) => !is_a_value(text),
+        // The path of a file, where a program may have written the key itself.
+        Some(Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY | Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY) => {
+            text.contains("-----BEGIN")
         }
-        Z_CONFIG_CONNECT_KEY | Z_CONFIG_LISTEN_KEY | MULTICAST_LOCATOR_KEY => no_secret_in(value),
-        _ => Ok(()),
+        Some(Z_CONFIG_CONNECT_KEY | Z_CONFIG_LISTEN_KEY | MULTICAST_LOCATOR_KEY) | None => {
+            let mut hidden = ShownEndpoint(text).hidden_values();
+            return if hidden.all(is_a_value) {
+                Secret::None
+            } else {
+                Secret::Within
+            };
+        }
+        Some(_) => false,
+    };
+    if whole {
+        Secret::Whole
+    } else {
+        Secret::None
+    }
+}
+
+/// `text`, the value of `key` or a locator of no key, once none of it is a secret.
+fn no_secret(key: Option<u8>, text: &str) -> Result<(), ZResult> {
+    match (secret_of(key, text), key) {
+        (Secret::None, _) => Ok(()),
+        (Secret::Whole, Some(key)) => Err(secret(format_args!("the value of the key {key:#04x}"))),
+        _ => Err(secret(format_args!("a value in {}", ShownEndpoint(text)))),
     }
 }
 
@@ -198,7 +228,7 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
     });
     for key in 0..=u8::MAX {
         for value in state.values(key).iter() {
-            no_secret_of(key, value)?;
+            no_secret(Some(key), value)?;
         }
     }
     out.part(Part::Keys, |out| {
@@ -258,7 +288,7 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
             }
         });
         for (locator, _) in &key_ids.links {
-            no_secret_in(locator)?;
+            no_secret(None, locator)?;
         }
         out.part(Part::KeyForms, |out| {
             for (locator, form) in &key_ids.links {
@@ -269,12 +299,12 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
     #[cfg(feature = "link-settings")]
     {
         for (locator, _) in link_settings.links() {
-            no_secret_in(locator)?;
+            no_secret(None, locator)?;
         }
         for path in link_settings.paths() {
             path.members()
                 .iter()
-                .try_for_each(|link| no_secret_in(link))?;
+                .try_for_each(|link| no_secret(None, link))?;
         }
         out.part(Part::Links, |out| {
             for (locator, settings) in link_settings.links() {
@@ -304,7 +334,7 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
             (group_from::LISTENED, listed_groups.rows()),
         ];
         for group in rows.iter().flat_map(|(_, rows)| *rows) {
-            no_secret_in(&group.endpoint)?;
+            no_secret(None, &group.endpoint)?;
         }
         out.part(Part::Groups, |out| {
             for (from, rows) in rows {
@@ -424,7 +454,6 @@ pub(super) fn write_config(state: &ConfigState, out: &mut Out) -> Result<(), ZRe
 #[cfg(feature = "link-settings")]
 fn write_path(out: &mut Out, path: &wz_session_core::link_settings::LinkPath) {
     use super::state::path_task::{LEASE_APART, RECEIVE};
-    use wz_session_core::policy_binding::PolicyValue;
     let wz_session_core::link_settings::PathTasks {
         receive,
         lease_apart,

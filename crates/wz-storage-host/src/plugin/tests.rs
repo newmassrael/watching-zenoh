@@ -7,16 +7,7 @@ use zenoh::Wait;
 
 use super::*;
 use crate::tests::{answers, world};
-
-/// The volumes a test's documents declare: the memory backend, and no other.
-fn memory_volumes(volume: &VolumeDecl) -> Result<Box<dyn Volume>, String> {
-    match volume.backend() {
-        "memory" => Ok(Box::new(MemoryVolume)),
-        other => Err(format!(
-            "no storage backend '{other}' is compiled into this build"
-        )),
-    }
-}
+use crate::volumes::volume_build::build_declared_volume;
 
 /// A peer of `world` that listens on its first locator, whose admin space is on and grants the
 /// write, opened with `plugin` as its storage manager's document when it names one.
@@ -47,7 +38,7 @@ fn dialler(world: &Arc<World>) -> Node {
 
 /// The manager started on `session` with no volume of its own; what failed of its document.
 fn start(session: &Session) -> Vec<StepError> {
-    StorageManagerPlugin::start(session, HostedStorageManager::new, memory_volumes)
+    StorageManagerPlugin::start(session, HostedStorageManager::new, build_declared_volume)
         .expect("the manager starts")
 }
 
@@ -229,10 +220,7 @@ fn a_storage_added_without_a_volume_is_placed_on_the_node_s_filesystem_volume() 
     let root_text = serde_json::to_string(&root.path().to_string_lossy()).expect("a path as JSON");
     let world = world();
     let node = admin_peer(&world, None);
-    let failed = StorageManagerPlugin::start(&node, HostedStorageManager::new, |volume| {
-        crate::volumes::volume_build::build_declared_volume(volume).map_err(|e| e.to_string())
-    })
-    .expect("the manager starts");
+    let failed = start(&node);
     assert_eq!(failed, Vec::new());
     node.config()
         .insert_json5(
@@ -354,10 +342,11 @@ fn the_admin_space_reports_the_managers_volumes_and_storages() {
 
 /// The record of each volume the manager holds stands beside the manager's own, under the volume's
 /// id, with the name of its backend below the manager's, as upstream's node lists the sub-plugins
-/// of a plugin it runs; a volume the document lets go of is listed no more, and a query of one
-/// chunk below `plugins` reaches no sub-plugin, as upstream's does not. Turned red by a manager
-/// that states no volume (`plugins_status`), by a record under the manager's key, or by a name
-/// without the manager's before it.
+/// of a plugin it runs; one the document lets go of stays listed as loaded and has no part of the
+/// space any more, and a query of one chunk below `plugins` reaches no sub-plugin, as upstream's
+/// does not. Turned red by a manager that states no volume (`plugins_status`), by a record under
+/// the manager's key, by a name without the manager's before it, or by a volume forgotten when it
+/// is let go of.
 #[test]
 fn the_admin_space_lists_the_managers_volumes_beside_it() {
     let world = world();
@@ -391,12 +380,161 @@ fn the_admin_space_lists_the_managers_volumes_beside_it() {
     );
     assert_eq!(
         admin(&world, &session, &format!("{records}/*")),
-        [manager.clone()]
+        std::slice::from_ref(&manager)
     );
 
     session
         .config()
         .insert_json5("plugins/storage_manager/volumes", "{}")
         .expect("the manager lets the volume go");
-    assert_eq!(admin(&world, &session, &every), [memory, manager]);
+    let mut stopped = record("storage_manager/memory", "v");
+    stopped.1["state"] = "Loaded".into();
+    assert_eq!(admin(&world, &session, &every), [memory, manager, stopped]);
+    let volumes = format!(
+        "@/{}/peer/status/plugins/{STORAGE_MANAGER_PLUGIN}/volumes",
+        session.zid()
+    );
+    assert_eq!(
+        admin(&world, &session, &format!("{volumes}/v/**")),
+        Vec::new()
+    );
+}
+
+/// A volume that did not come up is listed as declared, with why in its report, as upstream's node
+/// lists one whose library did not load; it has no part of the space. A volume let go of that does
+/// not come up again stays loaded, and reports why, until it does: then it runs and reports nothing.
+/// One that runs has nothing to report of a write that would have put another in its place. Turned
+/// red by a failure that leaves no record, by a report without the reason, by a failure that makes a
+/// loaded volume declared again, or by one written into the record of a volume that runs.
+#[test]
+fn a_volume_that_does_not_come_up_is_listed_with_why() {
+    let why = "no storage backend 'absent' is compiled into this build";
+    let world = world();
+    let session = admin_peer(
+        &world,
+        Some(r#"{ volumes: { v: { backend: "memory" }, w: { backend: "absent" } } }"#),
+    );
+    assert_eq!(
+        start(&session),
+        [StepError::Volume {
+            volume: "w".to_owned(),
+            reason: why.to_owned()
+        }]
+    );
+    let node = format!("@/{}/peer", session.zid());
+    let one = |id: &str| -> serde_json::Value {
+        let key = format!("{node}/plugins/{id}");
+        admin(&world, &session, &format!("{node}/plugins/**"))
+            .into_iter()
+            .find(|(at, _)| *at == key)
+            .expect("the volume is listed")
+            .1
+    };
+    assert_eq!(
+        one("w"),
+        serde_json::json!({
+            "name": "storage_manager/absent",
+            "id": "w",
+            "long_version": null,
+            "path": "__not_loaded__",
+            "state": "Declared",
+            "report": { "level": "Error", "messages": [why] },
+        })
+    );
+    assert_eq!(
+        admin(
+            &world,
+            &session,
+            &format!("{node}/status/plugins/{STORAGE_MANAGER_PLUGIN}/volumes/w/**")
+        ),
+        Vec::new()
+    );
+
+    let write = |path: &str, document: &str| {
+        session
+            .config()
+            .insert_json5(&format!("plugins/storage_manager/{path}"), document)
+    };
+    write("volumes", r#"{ w: { backend: "absent" } }"#).expect("the volume is let go of");
+    assert!(write("volumes/v", r#"{ backend: "absent" }"#).is_err());
+    let loaded = one("v");
+    assert_eq!(loaded["state"], "Loaded");
+    assert_eq!(loaded["path"], "__static_lib__");
+    assert_eq!(
+        loaded["report"],
+        serde_json::json!({ "level": "Error", "messages": [why] })
+    );
+    write("volumes/v", r#"{ backend: "memory" }"#).expect("the volume comes up");
+    let running = one("v");
+    assert_eq!(running["state"], "Started");
+    assert_eq!(running["report"], serde_json::json!({ "level": "Info" }));
+    assert!(write("volumes/memory", r#"{ backend: "absent" }"#).is_err());
+    assert_eq!(one("memory")["state"], "Started");
+    assert_eq!(
+        one("memory")["report"],
+        serde_json::json!({ "level": "Info" })
+    );
+}
+
+/// A volume whose backend is there and refuses what the document asks of it is loaded, with why in
+/// its report, as upstream's node lists one whose library loaded and did not start; it is listed
+/// with the backend's path and versions, whether or not an earlier declaration of it found none.
+/// Turned red by a refusal of the settings kept as one of a backend that is not there, by one that
+/// leaves the earlier declaration's name, or by one that forgets what was reported before it.
+#[test]
+fn a_volume_whose_backend_refuses_its_settings_is_loaded() {
+    let why = "storage backend 'memory' does not read size";
+    let world = world();
+    let session = admin_peer(
+        &world,
+        Some(r#"{ volumes: { m: { backend: "memory", size: 3 } } }"#),
+    );
+    let failed = start(&session);
+    assert_eq!(
+        failed,
+        [StepError::Volume {
+            volume: "m".to_owned(),
+            reason: why.to_owned()
+        }]
+    );
+    let node = format!("@/{}/peer", session.zid());
+    let one = |id: &str| -> serde_json::Value {
+        let key = format!("{node}/plugins/{id}");
+        admin(&world, &session, &format!("{node}/plugins/**"))
+            .into_iter()
+            .find(|(at, _)| *at == key)
+            .expect("the volume is listed")
+            .1
+    };
+    let loaded = |id: &str, messages: &[&str]| {
+        serde_json::json!({
+            "name": "storage_manager/memory",
+            "id": id,
+            "version": VERSION,
+            "long_version": LONG_VERSION,
+            "path": "__static_lib__",
+            "state": "Loaded",
+            "report": { "level": "Error", "messages": messages },
+        })
+    };
+    assert_eq!(one("m"), loaded("m", &[why]));
+
+    let write = |document: &str| {
+        session
+            .config()
+            .insert_json5("plugins/storage_manager/volumes/n", document)
+    };
+    assert!(write(r#"{ backend: "absent" }"#).is_err());
+    assert_eq!(one("n")["state"], "Declared");
+    assert!(write(r#"{ backend: "memory", size: 3 }"#).is_err());
+    assert_eq!(
+        one("n"),
+        loaded(
+            "n",
+            &[
+                "no storage backend 'absent' is compiled into this build",
+                why
+            ]
+        )
+    );
 }

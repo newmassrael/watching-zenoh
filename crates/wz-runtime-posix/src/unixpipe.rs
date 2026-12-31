@@ -82,6 +82,11 @@ pub struct PosixFifo {
 impl Fifo for PosixFifo {
     type Error = PosixFifoError;
 
+    fn lost_cause_of(error: &PosixFifoError) -> wz_session_core::link::LostCause {
+        let (PosixFifoError::Write(errno) | PosixFifoError::Read(errno)) = *error;
+        wz_session_core::link::LostCause::OsError(errno)
+    }
+
     // One `write` on the non-blocking descriptor, taken again when a signal interrupts it: a full
     // FIFO is `EAGAIN`, nothing taken.
     fn write(&self, bytes: &[u8]) -> Result<usize, PosixFifoError> {
@@ -351,6 +356,22 @@ mod tests {
         );
         drop(read);
         assert!(!exists(&path));
+    }
+
+    /// A FIFO that failed is lost for the `errno` its read or its write kept. Turned red by one
+    /// of the two told with no number.
+    #[test]
+    fn a_fifo_is_lost_for_the_errno_of_its_call() {
+        for error in [
+            PosixFifoError::Write(libc::EPIPE),
+            PosixFifoError::Read(libc::EPIPE),
+        ] {
+            assert_eq!(
+                PosixFifo::lost_cause_of(&error),
+                wz_session_core::link::LostCause::OsError(libc::EPIPE),
+                "{error:?}"
+            );
+        }
     }
 
     /// Two suffixes in a row are not the same one. Turned red by a suffix drawn from nothing that

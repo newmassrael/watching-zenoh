@@ -12105,8 +12105,8 @@ so its program learns of the drop from the call and may make the put again. Each
 of those links counts it lost under either value, and one that any link took is
 sent under either. A client, and a session its program drives by steps, are told
 of such a drop whatever this says. A session whose send-without-link policy is
-accept, one whose queue tells no drop, and a router's put that asks for no report
-of its sends, are told under neither value.
+accept, one whose queue tells no drop, and, in a session the library drives, a
+router's put that asks for no report of its sends, are told under neither value.
 '''
 
 [policy.original_default]

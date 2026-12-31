@@ -10,10 +10,8 @@ use super::door::{state_open, table_at, zext_open_device_t, zext_open_from, zext
 use super::frame::{own_digest, Table, BOUND, HEAD_BYTES, NO_TABLE, REVISION};
 use super::revision_1;
 use super::values::zext_open_value_t;
-use crate::abi::{z_loaned_keyexpr_t, z_owned_config_t, z_owned_session_t};
-use crate::config::{
-    ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY,
-};
+use crate::abi::{z_loaned_keyexpr_t, z_owned_config_t};
+use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY};
 use crate::config_policy::tests::Config;
 use crate::open_declared::tests::{counted_closure, subscriber};
 use crate::open_declared::{zext_open_options_t, ZEXT_DECLARE_SUBSCRIBER};
@@ -21,6 +19,7 @@ use crate::prelude::*;
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
 };
+use crate::session::z_owned_session_t;
 use crate::zid::z_id_t;
 
 /// The bytes of a number.
@@ -501,8 +500,10 @@ fn a_table_that_waits_for_a_transport_is_refused_without_one() {
 #[cfg(feature = "open-table-tool")]
 mod made {
     use super::*;
+    use crate::config::ConfigState;
     use crate::open_table::door::{
-        zext_open_table_from_config, ZEXT_OPEN_TABLE_ASKS_VALUES, ZEXT_OPEN_TABLE_BOUND,
+        zext_open_table_from_config, zext_open_table_to_text, ZEXT_OPEN_TABLE_ASKS_VALUES,
+        ZEXT_OPEN_TABLE_BOUND,
     };
     use crate::open_table::frame::Out;
     use crate::open_table::write::{table_of, write_config};
@@ -579,6 +580,40 @@ mod made {
         assert_eq!(table[10..], kept[10..]);
         assert_eq!(u32::from_le(table[11]), ZEXT_OPEN_TABLE_ASKS_VALUES);
         assert_eq!(bytes_of(&table)[8..40], own_digest());
+    }
+
+    /// A document leaves an endpoint of its lists and its scouting group's address to the device by
+    /// naming a value in it, and is refused for a name that is none and for an endpoint beside one that
+    /// no open reads. Turned red by a document whose endpoints are judged before the device filled them
+    /// (`crate::config_members`), or by one that takes whatever holds the mark of a name.
+    #[test]
+    fn a_document_leaves_an_endpoint_to_the_device() {
+        let taken = |endpoints: &str, address: &str| {
+            Config::new().document(&format!(
+                r#"{{ connect: {{ endpoints: [{endpoints}] }}, listen: {{ endpoints: [{endpoints}] }},
+                    scouting: {{ multicast: {{ address: "{address}" }} }} }}"#
+            ))
+        };
+        let address = "${device:group}:7446";
+        for endpoints in [
+            r#""${device:whole}""#,
+            r#""tcp/${device:host}:${device:port}""#,
+            r#""tcp/192.0.2.1:\u0024{device:port}#iface=${device:iface}""#,
+        ] {
+            assert_eq!(taken(endpoints, address), Z_OK, "{endpoints}");
+        }
+        for (endpoints, address) in [
+            (r#""tcp/${device:no name}:7447""#, address),
+            (r#""tcp/${device:port""#, address),
+            (r#""tcp/${device:host}:7447", "nowhere""#, address),
+            (r#""tcp/${device:host}:7447""#, "${device:}:7446"),
+        ] {
+            assert_eq!(
+                taken(endpoints, address),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{endpoints}, {address}"
+            );
+        }
     }
 
     /// The locators of a key are read in the order the config reads them. Turned red by an order that
@@ -802,6 +837,201 @@ mod made {
             assert_eq!(made, bytes_of(&table_as(1, own_digest(), BOUND, &[])));
             crate::bytes::z_slice_drop(crate::bytes::z_slice_move(&mut slice));
         }
+    }
+
+    /// The text the door writes of the `len` bytes at `at`, or its code, the string then null.
+    fn told_at(at: *const u8, len: usize) -> Result<String, ZResult> {
+        let mut text = crate::abi::z_owned_string_t::null_value();
+        // SAFETY: a live string that owns nothing, and as many bytes as each caller lends.
+        unsafe {
+            let code = zext_open_table_to_text(&mut text, at.cast(), len);
+            if code != Z_OK {
+                assert!(!crate::bytes::z_internal_string_check(&text));
+                return Err(code);
+            }
+            let loan = crate::bytes::z_string_loan(&text);
+            let told = core::slice::from_raw_parts(
+                crate::bytes::z_string_data(loan).cast::<u8>(),
+                crate::bytes::z_string_len(loan),
+            );
+            let told = core::str::from_utf8(told).expect("a text").to_owned();
+            crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut text));
+            Ok(told)
+        }
+    }
+
+    fn told(table: &[u32]) -> Result<String, ZResult> {
+        told_at(table.as_ptr().cast(), core::mem::size_of_val(table))
+    }
+
+    /// The text of a table has a line for each thing it states, by the names the layout gives its
+    /// fields, and shows a value the device brings by its name. Turned red by a part the text drops, or
+    /// by one line for two of them.
+    #[test]
+    fn the_text_of_a_table_tells_each_thing_it_states() {
+        let told = told(&revision_1::TABLE).expect("a kept table");
+        let head = format!(
+            "open table: revision {}, {} bytes, ",
+            KEPT[0].0,
+            4 * revision_1::TABLE.len()
+        );
+        assert!(told.starts_with(&head), "{told}");
+        for line in [
+            "asks for values of the device's",
+            r#"states a policy: id = "send-without-link", value = "refuse""#,
+            r#"states a limit: id = "MAX_SUBSCRIPTIONS", unbounded = 0, value = 1"#,
+            r#"states a key's value: key = 0x40, value = "client""#,
+            r#"states a key's value: key = 0x41, value = "tcp/${device:router}:7447""#,
+            "states the node's own address: address = c0000207",
+            "states a wait of transport/link/tx: wait = 1, us = 500000",
+            "leaves the profile unsaid: none here",
+        ] {
+            assert_eq!(
+                told.lines().filter(|told| *told == line).count(),
+                1,
+                "{line}\n{told}"
+            );
+        }
+        assert!(told.ends_with('\n'));
+    }
+
+    /// Each policy an open decides and each limit is told once: as stated, or as unsaid with the value a
+    /// session of this library has of it. Turned red by one left out, or by one told as unsaid that the
+    /// table states.
+    #[test]
+    fn the_text_of_a_table_tells_what_it_leaves_unsaid() {
+        use wz_session_core::limits::SESSION_LIMITS;
+        use wz_session_core::policy::POLICIES;
+        use wz_session_core::policy_binding::Binding;
+        let told = told(&revision_1::TABLE).expect("a kept table");
+        let lines = |start: String| told.lines().filter(|line| line.starts_with(&start)).count();
+        let mut unsaid = 0;
+        for entry in &POLICIES {
+            let id = entry.id();
+            let stated = lines(format!("states a policy: id = \"{id}\""));
+            assert_eq!(stated, usize::from(id == "send-without-link"), "{id}");
+            let left = lines(format!("leaves a policy unsaid: id = \"{id}\""));
+            let decided_at_open = entry.binding() != Binding::Build;
+            assert_eq!(left, usize::from(decided_at_open && stated == 0), "{id}");
+            unsaid += left;
+        }
+        let limits = crate::session::opening_limits();
+        for entry in &SESSION_LIMITS {
+            let id = entry.id();
+            let line = format!(
+                "leaves a limit unsaid: id = \"{id}\", {} here",
+                entry.value_in(&limits)
+            );
+            assert_eq!(lines(line), usize::from(id != "MAX_SUBSCRIPTIONS"), "{id}");
+        }
+        assert!(unsaid > 0, "a build whose opens decide no policy");
+    }
+
+    /// The text holds no secret of a table made by another hand: a password, a private key, as the key's
+    /// value or in a locator, wherever the locator stands. Turned red by a text that writes a field as
+    /// it stands.
+    #[test]
+    fn the_text_of_a_table_holds_no_secret() {
+        use crate::config::{
+            Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+        };
+        const LINK: &str = "tcp/192.0.2.1:7447#connect_private_key_base64=c2VjcmV0";
+        const PEM: &str = "-----BEGIN PRIVATE KEY-----c2VjcmV0";
+        let told = told(&table(&[
+            part(
+                4,
+                &[
+                    key(Z_CONFIG_CONNECT_KEY, LINK),
+                    key(crate::protections::PASSWORD_KEY, "c2VjcmV0"),
+                    key(Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, "c2VjcmV0"),
+                    key(Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY, PEM),
+                    // No key of a config's: what it holds is not known.
+                    joined(&[word(0x144), text("c2VjcmV0")]),
+                ],
+            ),
+            part(12, &[joined(&[text(LINK), text("shared")])]),
+            part(
+                15,
+                &[joined(&[
+                    text("cell"),
+                    joined(&[joined(&[text(LINK)])]),
+                    joined(&[]),
+                ])],
+            ),
+            part(16, &[joined(&[word(1), text(""), text(LINK)])]),
+        ]))
+        .expect("a table");
+        assert!(!told.contains("c2VjcmV0"), "{told}");
+        assert_eq!(told.matches("tcp/192.0.2.1:7447#").count(), 4, "{told}");
+        assert_eq!(told.matches("value = <8 bytes>").count(), 3, "{told}");
+    }
+
+    /// What a later library wrote is told by its number and its length and refuses no text, and no
+    /// character of a text ends its line. A statement this library has nothing for is told as one it
+    /// refuses. Turned red by a text of the known parts alone: a person would read it as the whole.
+    #[test]
+    fn the_text_tells_what_this_library_does_not_know() {
+        let told = told(&table(&[
+            part(2, &[joined(&[text("no-such-policy"), text("on")])]),
+            part(4, &[joined(&[word(0x40), text("a\nb"), word(7)])]),
+            part(900, &[word(7)]),
+            [word(901), joined(&[word(7), word(8)])].concat(),
+        ]))
+        .expect("a table");
+        for line in [
+            r#"states a policy: id = "no-such-policy", value = "on", not in this library, which refuses the table"#,
+            r#"states a key's value: key = 0x40, value = "a\nb", and 4 bytes unknown to this library, which refuses the table"#,
+            "states the part numbered 900, 4 bytes, unknown to this library, which refuses the table",
+            "states the part numbered 901, 8 bytes, unknown to this library, which passes it over",
+        ] {
+            assert!(told.lines().any(|told| told == line), "{line}\n{told}");
+        }
+    }
+
+    /// The door of the text takes a table at any address and refuses what is none, the string null.
+    /// Turned red by a table read where it lies, or by a text of the whole parts before a broken one.
+    #[test]
+    fn the_door_of_the_text_takes_any_address_and_refuses_what_is_no_table() {
+        let whole = bytes_of(&revision_1::TABLE);
+        let shifted = [&[0u8], whole.as_slice()].concat();
+        assert_eq!(
+            told_at(shifted[1..].as_ptr(), whole.len()),
+            told(&revision_1::TABLE)
+        );
+        assert_eq!(told_at(core::ptr::null(), 0), Err(Z_ERR_NULL));
+        assert_eq!(told_at(whole.as_ptr(), usize::MAX), Err(NO_TABLE));
+        for short in [0, 4, whole.len() - 4, whole.len() - 1] {
+            assert_eq!(told_at(whole.as_ptr(), short), Err(NO_TABLE), "{short}");
+        }
+        let later = table_as(REVISION + 1, own_digest(), 0, &[]);
+        assert_eq!(told(&later), Err(ZEXT_ERR_UNSUPPORTED));
+        // A row whose text goes past its part, after one that is whole.
+        let broken = joined(&[word(0x41), word(40)]);
+        let broken = table(&[part(4, &[key(Z_CONFIG_MODE_KEY, "client"), broken])]);
+        assert_eq!(told(&broken), Err(NO_TABLE));
+        // SAFETY: a null string is refused before anything is read.
+        let code = unsafe {
+            zext_open_table_to_text(core::ptr::null_mut(), whole.as_ptr().cast(), whole.len())
+        };
+        assert_eq!(code, Z_ERR_NULL);
+    }
+
+    /// Each allocation of the text refused alone is answered as a heap with no room. Turned red by a
+    /// text cut short and answered as whole.
+    #[test]
+    fn a_full_heap_is_answered_in_the_text() {
+        let told = crate::test_heap::each_refused(|given| {
+            let mut text = crate::abi::z_owned_string_t::null_value();
+            let table = aligned(&revision_1::TABLE);
+            // SAFETY: a live string that owns nothing, and the bytes of a table.
+            let answer = crate::test_heap::refused_at(given, || unsafe {
+                zext_open_table_to_text(&mut text, table.as_ptr().cast(), table.len())
+            });
+            // SAFETY: a string the door wrote, or a null one.
+            unsafe { crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut text)) };
+            answer
+        });
+        assert!(told > 0, "the text is the heap's: {told}");
     }
 
     /// Each allocation of the making and of the reading refused alone is answered as a heap with no
