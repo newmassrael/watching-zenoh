@@ -13,8 +13,8 @@
 //! after is claimed after. The order of what is taken is so the order in which the puts were made, for
 //! each thread and for threads that wait for each other.
 //!
-//! The one reader is who holds the place of a link, or, of a place that holds none, the session's
-//! lock. A writer that finds the session over once it published takes its put back
+//! The one reader is who holds the place of a link. Threads that let go of the puts of a link that went
+//! may do so beside each other and beside it, as each put is taken by one of them. A writer that finds the session over once it published takes its put back
 //! ([`LaidRow::take_back`]) where the reader has not taken it, so each put is answered by one of the
 //! two.
 
@@ -258,7 +258,7 @@ impl LaidPuts {
         false
     }
 
-    /// Let go of the first rows whose puts are no one's any more, by the one reader.
+    /// Let go of the first rows whose puts are no one's any more.
     fn pass_void(&self) {
         loop {
             let span = Span::of(self.word.load(Ordering::Acquire));
@@ -266,13 +266,20 @@ impl LaidPuts {
                 return;
             }
             let row = self.row(span.head);
-            if row.holds() != VOID {
+            let state = row.state.load(Ordering::Acquire);
+            // The row goes on to its next round by one thread's hand, and only as the first row: one of
+            // this round is passed nowhere else.
+            let next = (state.wrapping_add(ROUND) & !HOLDS) | EMPTY;
+            let passes = state & HOLDS == VOID
+                && row
+                    .state
+                    .compare_exchange(state, next, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok();
+            if !passes {
                 return;
             }
-            // SAFETY: a void row's cells are the reader's until its head moves past it.
+            // SAFETY: no writer claims the row until the head moves past it below.
             let end = unsafe { (*row.at.get()).1 } as usize;
-            let round = row.state.load(Ordering::Relaxed).wrapping_add(ROUND);
-            row.state.store((round & !HOLDS) | EMPTY, Ordering::Relaxed);
             // Writers move the tail beside this, so the head moves by the word as it is found.
             let _ = self
                 .word
@@ -548,6 +555,23 @@ mod tests {
                 let ones: Vec<u8> = seen.iter().copied().filter(|byte| *byte < 20).collect();
                 assert_eq!(ones, [10, 11], "{seen:?}");
                 assert_eq!(seen.len(), 3, "{seen:?}");
+            });
+        }
+
+        /// Two threads that let the puts of a link that went go take each once between them, and the room
+        /// of all comes back. Turned red by a void row passed by both (`LaidPuts::pass_void`).
+        #[test]
+        fn two_that_let_puts_go_take_each_once_between_them() {
+            check(|| {
+                let ring = ring();
+                assert!(lay(&ring, 1, 1) && lay(&ring, 1, 2));
+                let all = || core::iter::from_fn(|| take(&ring)).count();
+                let taken = scope(|threads| {
+                    let other = threads.spawn(all);
+                    all() + other.join()
+                });
+                assert_eq!(taken, 2);
+                assert!(lay(&ring, PUT_BYTES, 3), "every byte came back");
             });
         }
 
