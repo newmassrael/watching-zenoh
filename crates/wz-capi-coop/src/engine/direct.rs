@@ -27040,8 +27040,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[cold]
     #[inline(never)]
-    pub(super) fn linked_faces(&self) -> super::answered::PutFaces {
-        let mut up = super::answered::PutFaces::none(0);
+    pub(super) fn linked_faces(
+        &self,
+    ) -> wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WORDS }> {
+        let mut up = wz_session_core::handed::FaceSlots::none(0);
         for (at, face) in self.direct.slots().enumerate() {
             let is_up = face.is_some_and(|face| {
                 #[cfg(feature = "group")]
@@ -27068,7 +27070,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the link of `face` stands: not one that ended, though no look let go of it yet, but where
     /// another link of the face goes on for it.
-    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    #[cfg(all(
+        wz_owes_answers,
+        any(
+            feature = "replay-cache",
+            all(feature = "push", wz_beats_wait, feature = "router")
+        )
+    ))]
     fn has_a_link(face: &DirectFace<L, C, Abi>) -> bool {
         #[cfg(wz_face_joins)]
         let goes_on = face.words.joined_links.load(Ordering::Acquire) != 0;
