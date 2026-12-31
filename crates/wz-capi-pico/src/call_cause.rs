@@ -174,8 +174,6 @@ pub struct zext_call_cause_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
-    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_size: [u8; 8 - size_of::<usize>()],
     /// How many calls failed on the thread, wrapping.
     pub serial: u32,
     /// The system's own number for it, 0 for none.
@@ -194,14 +192,16 @@ pub struct zext_call_cause_t {
 
 // The layout `zext.h` declares, the same on every target.
 const _: () = {
-    use core::mem::offset_of;
-    assert!(offset_of!(zext_call_cause_t, serial) == 8);
-    assert!(offset_of!(zext_call_cause_t, native) == 12);
-    assert!(offset_of!(zext_call_cause_t, links_failed) == 16);
-    assert!(offset_of!(zext_call_cause_t, result) == 20);
-    assert!(offset_of!(zext_call_cause_t, kind) == 21);
-    assert!(offset_of!(zext_call_cause_t, slot) == 22);
-    assert!(size_of::<zext_call_cause_t>() == 24);
+    use core::mem::{offset_of, size_of};
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_call_cause_t, serial) == WORD);
+    assert!(offset_of!(zext_call_cause_t, native) == 4 + WORD);
+    assert!(offset_of!(zext_call_cause_t, links_failed) == 8 + WORD);
+    assert!(offset_of!(zext_call_cause_t, result) == 12 + WORD);
+    assert!(offset_of!(zext_call_cause_t, kind) == 13 + WORD);
+    assert!(offset_of!(zext_call_cause_t, slot) == 14 + WORD);
+    assert!(offset_of!(zext_call_cause_t, reserved) == 15 + WORD);
+    assert!(size_of::<zext_call_cause_t>() == 16 + WORD);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
@@ -213,7 +213,6 @@ impl zext_call_cause_t {
     fn of(failure: Failure) -> Self {
         Self {
             struct_size: size_of::<Self>(),
-            reserved_size: [0; 8 - size_of::<usize>()],
             serial: failure.serial,
             native: failure.why.native,
             links_failed: failure.why.links_failed,

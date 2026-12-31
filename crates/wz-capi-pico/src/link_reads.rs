@@ -191,21 +191,21 @@ pub struct zext_entity_links_t {
     pub struct_size: usize,
     /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// Whether the entity states a set; `false` for one that reaches every link.
-    pub restricted: bool,
-    /// Zero: the bytes a C compiler would pad `links` with, named.
-    pub reserved: [u8; 7],
     /// Its set while `restricted`; no slot otherwise.
     pub links: zext_link_set_t,
+    /// Whether the entity states a set; `false` for one that reaches every link.
+    pub restricted: bool,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
 
 // The layout `zext.h` declares, the same on every target.
 #[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(offset_of!(zext_entity_links_t, restricted) == 8);
-    assert!(offset_of!(zext_entity_links_t, reserved) == 9);
-    assert!(offset_of!(zext_entity_links_t, links) == 16);
+    assert!(offset_of!(zext_entity_links_t, links) == 8);
+    assert!(offset_of!(zext_entity_links_t, restricted) == 16);
+    assert!(offset_of!(zext_entity_links_t, reserved) == 17);
     assert!(size_of::<zext_entity_links_t>() == 24);
 };
 

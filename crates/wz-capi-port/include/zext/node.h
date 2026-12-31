@@ -55,9 +55,7 @@ typedef uint8_t zext_event_kind_t;
  * from 0xFF00 up, so a program keeps its sources below
  * ZEXT_EVENT_SOURCE_LIBRARY and a reader that filters by level keeps 255 to
  * see what the node says about itself. A source is assigned once and never
- * reused; the integers of each are written beside it. A source, the program's
- * and the library's, is a zext_event_source_t since revision
- * @abi-revision(constant-types). */
+ * reused; the integers of each are written beside it. */
 typedef uint16_t zext_event_source_t;
 #define ZEXT_EVENT_LEVEL_LIBRARY ((uint8_t)255)
 #define ZEXT_EVENT_SOURCE_LIBRARY ((zext_event_source_t)0xFF00)
@@ -124,8 +122,7 @@ typedef uint8_t zext_supervision_state_t;
 #define ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT ((zext_supervision_state_t)255)
 
 /* Which readings a resource source answers (zext_resource_reading_t's
- * available), one bit each. Since revision @abi-revision(zext-final-form),
- * of 16 bits since revision @abi-revision(sources-are-closures). */
+ * available), one bit each. */
 typedef uint16_t zext_snapshot_parts_t;
 #define ZEXT_SNAPSHOT_HAS_CPU ((zext_snapshot_parts_t)1)
 #define ZEXT_SNAPSHOT_HAS_HEAP ((zext_snapshot_parts_t)2)
@@ -151,20 +148,18 @@ typedef z_result_t ZEXT_CALL zext_clock_read_fn(uint64_t *secs,
 typedef struct zext_event_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every
-                             target */
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  zext_event_kind_t kind; /* ZEXT_EVENT_RECORD, _EMPTY or _LOST */
-  uint8_t level;          /* how serious, in the program's own scale */
-  uint8_t arg_count;      /* how many integers the event carries */
-  uint8_t reserved;       /* zero */
-  zext_event_source_t source; /* what said it: the program's own number, or a
-                                 ZEXT_EVENT_SOURCE_* */
-  uint16_t reserved2;     /* zero */
   uint64_t sequence;  /* the event's number in the log; for _LOST, how many are
                          gone */
   uint64_t timestamp; /* an NTP64 word, 0 where the clock did not know the
                          date */
+  zext_event_source_t source; /* what said it: the program's own number, or a
+                                 ZEXT_EVENT_SOURCE_* */
+  zext_event_kind_t kind; /* ZEXT_EVENT_RECORD, _EMPTY or _LOST */
+  uint8_t level;          /* how serious, in the program's own scale */
+  uint8_t arg_count;      /* how many integers the event carries */
+  uint8_t reserved[3];    /* zero */
 } zext_event_t;
 
 /* One record of the library's log, lent to the sink's write for the call
@@ -175,14 +170,6 @@ typedef struct zext_event_t {
  * @abi-revision(zextlog-1207). */
 typedef struct zext_log_record_t {
   size_t struct_size;     /* the bytes the library filled */
-  zext_log_level_t level; /* ZEXT_LOG_LEVEL_ERROR to _TRACE */
-  bool truncated;         /* the message was cut at the build's
-                             LOG_MESSAGE_BYTES, at its last whole
-                             character */
-  uint16_t reserved;      /* zero */
-  uint32_t dropped;       /* how many records a full ring dropped before this
-                             one, stopping at the highest: set on the record a
-                             delivery hands on first when it dropped any, 0 on every other */
   const char *module;     /* the part of the library that wrote it,
                              NUL-terminated, one of: "session" (the
                              session's own work), "link" (a link's end and
@@ -191,6 +178,14 @@ typedef struct zext_log_record_t {
                              the state machines that run the session's
                              protocol) */
   const char *message;    /* NUL-terminated */
+  uint32_t dropped;       /* how many records a full ring dropped before this
+                             one, stopping at the highest: set on the record a
+                             delivery hands on first when it dropped any, 0 on every other */
+  zext_log_level_t level; /* ZEXT_LOG_LEVEL_ERROR to _TRACE */
+  bool truncated;         /* the message was cut at the build's
+                             LOG_MESSAGE_BYTES, at its last whole
+                             character */
+  uint8_t reserved[2];    /* zero */
 } zext_log_record_t;
 
 /* The program's sink (zext_log_set_callback). write is required; drop may be
@@ -224,21 +219,21 @@ typedef struct zext_supervision_expiry_t {
  * struct_size: a field is only ever added at the end, so a source compiled
  * before it leaves it unanswered. A reserved byte the source left other than
  * zero, or a bit of available this library does not know, makes the whole
- * answer no answer: what it means, this library cannot tell. 32 bytes on
+ * answer no answer: what it means, this library cannot tell, which its log is
+ * told once for each source. 32 bytes on
  * every target: struct_size takes 8 on each. Since revision
  * @abi-revision(sources-are-closures). */
 typedef struct zext_resource_reading_t {
   size_t struct_size; /* set by the library; see above */
 #if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every
-                             target */
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
+  uint64_t heap_in_use;     /* bytes on the heap in use now */
+  uint64_t heap_high_water; /* the most bytes there have been in use */
   zext_snapshot_parts_t available; /* the ZEXT_SNAPSHOT_HAS_* bits */
   uint16_t cpu_permille; /* busy share since the last reading, in thousandths */
   uint16_t tasks;        /* how many tasks the node runs */
   uint16_t reserved;     /* zero */
-  uint64_t heap_in_use;     /* bytes on the heap in use now */
-  uint64_t heap_high_water; /* the most bytes there have been in use */
 } zext_resource_reading_t;
 
 /* The program's resource source (zext_snapshot_set_source): fills out and
@@ -275,8 +270,11 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
  * zext_clock_source_register returns when it refuses the clock; where a read
  * of the clock is running then, it runs as the last of them returns, on that
  * thread. It runs with no lock of the library held. context must stay valid
- * until then, and with no drop until the program knows that no read runs.
- * Since revision @abi-revision(sources-are-closures).
+ * until then, and with no drop until the program knows that no read runs. So
+ * a program lets go of what context points to in drop, and not because
+ * zext_clock_source_unregister or zext_object_pool_release returned: a read
+ * may still run then. Since revision @abi-revision(sources-are-closures);
+ * before it, both waited for the reads.
  *
  * The registry is the process's instruments', its places laid in the block
  * the process's first object reserves (z_config_default, or any other first
@@ -549,8 +547,9 @@ zext_supervision_get_state(uint8_t checkpoint);
  * running then, as the last of them returns, on that thread; for a NULL read,
  * before this returns. It runs with no lock of the library held. context must
  * stay valid until then, and with no drop until the program knows that no
- * read runs. A source may set another or clear itself from inside its read.
- * Z_OK. Since revision @abi-revision(sources-are-closures). */
+ * read runs: a program lets go of what context points to in drop, and not
+ * because this returned. A source may set another or clear itself from inside
+ * its read. Z_OK. Since revision @abi-revision(sources-are-closures). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_snapshot_set_source(zext_snapshot_source_fn *read,
                          z_closure_drop_callback_t drop, void *context);
@@ -738,7 +737,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_clock_source_unregister_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_clock_report_t)(
     zext_clock_event_t event);
 typedef z_result_t (ZEXT_CALL *zext_pfn_event_emit_t)(uint8_t level,
-                                                      uint16_t source,
+                                                      zext_event_source_t source,
                                                       const uint64_t *args,
                                                       size_t arg_count);
 typedef z_result_t (ZEXT_CALL *zext_pfn_event_read_t)(uint64_t *cursor,

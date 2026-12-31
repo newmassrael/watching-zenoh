@@ -47,13 +47,6 @@ pub struct zext_link_facts_t {
     pub struct_size: usize,
     /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// Which end opened the link: `ZEXT_LINK_ROLE_*`.
-    pub role: zext_link_role_t,
-    /// Whether both ends have told each other what they held when the link came up.
-    pub declarations_synced: bool,
-    /// Zero. It names the bytes a C compiler would pad the struct with, so a field a later build
-    /// appends lies past every byte this build's `struct_size` covers.
-    pub reserved: [u8; 6],
     /// The frames the session handed the link that it did not write, counted since the link
     /// came up; `ZEXT_COUNT_UNREAD` for a link whose count the session does not keep.
     pub frames_lost_this_life: u64,
@@ -74,6 +67,12 @@ pub struct zext_link_facts_t {
     /// its own life alone. `ZEXT_COUNT_UNREAD` for a count the session does not
     /// keep, a group's member's among them.
     pub messages_lost_every_life: u64,
+    /// Which end opened the link: `ZEXT_LINK_ROLE_*`.
+    pub role: zext_link_role_t,
+    /// Whether both ends have told each other what they held when the link came up.
+    pub declarations_synced: bool,
+    /// Zero.
+    pub reserved: [u8; 6],
 }
 
 impl zext_link_facts_t {
@@ -97,13 +96,13 @@ impl zext_link_facts_t {
 // pointer wide each.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(offset_of!(zext_link_facts_t, role) == 8);
-    assert!(offset_of!(zext_link_facts_t, declarations_synced) == 9);
-    assert!(offset_of!(zext_link_facts_t, reserved) == 10);
-    assert!(offset_of!(zext_link_facts_t, frames_lost_this_life) == 16);
-    assert!(offset_of!(zext_link_facts_t, messages_lost_this_life) == 24);
-    assert!(offset_of!(zext_link_facts_t, dispatch_dropped) == 32);
-    assert!(offset_of!(zext_link_facts_t, messages_lost_every_life) == 40);
+    assert!(offset_of!(zext_link_facts_t, frames_lost_this_life) == 8);
+    assert!(offset_of!(zext_link_facts_t, messages_lost_this_life) == 16);
+    assert!(offset_of!(zext_link_facts_t, dispatch_dropped) == 24);
+    assert!(offset_of!(zext_link_facts_t, messages_lost_every_life) == 32);
+    assert!(offset_of!(zext_link_facts_t, role) == 40);
+    assert!(offset_of!(zext_link_facts_t, declarations_synced) == 41);
+    assert!(offset_of!(zext_link_facts_t, reserved) == 42);
     assert!(size_of::<zext_link_facts_t>() == 48);
     assert!(offset_of!(zext_session_links_t, counts.dialled) == 8);
     #[cfg(target_pointer_width = "64")]
@@ -327,9 +326,9 @@ mod tests {
         assert_eq!(ZEXT_COUNT_UNREAD, u64::MAX);
     }
 
-    /// A struct that ends before any of its counts is refused untouched, a link's facts as the links'
-    /// counts, and one a later build grew is written this build's fields alone. Turned red by a base
-    /// short of the base, or a write past this build's.
+    /// A struct that ends before any of its members is refused untouched, a link's facts as the
+    /// links' counts, and one a later build grew is written this build's fields alone. Turned red by
+    /// a base short of the struct, or a write past this build's.
     #[test]
     fn a_program_is_written_every_count_of_a_link_or_nothing() {
         assert_eq!(

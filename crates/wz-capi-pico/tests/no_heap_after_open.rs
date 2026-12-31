@@ -6277,13 +6277,12 @@ impl GroupWrites {
         let mut entries: [zext_link_outcome_t; 1] = std::mem::zeroed();
         let mut links = zext_link_report_t {
             struct_size: std::mem::size_of::<zext_link_report_t>(),
-            reserved_size: [0; 8 - std::mem::size_of::<usize>()],
             entries: entries.as_mut_ptr(),
             capacity: entries.len(),
             count: 0,
             past_capacity: 0,
             group_entries: 0,
-            reserved_group_entries: [0; 7],
+            reserved: [0; 7],
         };
         let ext = zext_put_options_t {
             destination: &self.receiver_id,
@@ -8294,13 +8293,12 @@ impl Stated {
         let mut entries: [zext_link_outcome_t; 1] = std::mem::zeroed();
         let mut links = zext_link_report_t {
             struct_size: std::mem::size_of::<zext_link_report_t>(),
-            reserved_size: [0; 8 - std::mem::size_of::<usize>()],
             entries: entries.as_mut_ptr(),
             capacity: entries.len(),
             count: 0,
             past_capacity: 0,
             group_entries: 0,
-            reserved_group_entries: [0; 7],
+            reserved: [0; 7],
         };
         self.put_stated(zext_put_options_t {
             targets: list.as_ptr(),

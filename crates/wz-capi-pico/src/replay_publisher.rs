@@ -150,9 +150,6 @@ pub const ZEXT_REPLAY_DEFERRED: zext_replay_dispatch_t = 3;
 /// The same, and the storage gave up an earlier one for it.
 pub const ZEXT_REPLAY_DEFERRED_OVERWROTE: zext_replay_dispatch_t = 4;
 
-/// The name [`zext_replay_serving_phase_t`] and a round's phase
-/// (`crate::replay_subscriber::zext_replay_round_phase_t`) had first, one for the two.
-pub type zext_replay_phase_t = u8;
 /// Where a publisher's cache stands.
 pub type zext_replay_serving_phase_t = u8;
 /// No answer is in progress, and nothing held is waiting.

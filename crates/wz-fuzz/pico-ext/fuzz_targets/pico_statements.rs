@@ -574,9 +574,7 @@ fn link_settings(a: &mut Reader) {
     settings.initial_sn = a.u64();
     let cut = usize::from(a.u8() % 4);
     if cut > 0 {
-        // A byte short of the whole is a program built before the members at its end, which is
-        // taken: the first version ends where `batch_size` begins.
-        settings.struct_size = core::mem::offset_of!(zext_link_settings_t, batch_size) - cut;
+        settings.struct_size -= cut;
     }
     let locator = a.c_field();
     let Some(mut config) = config() else {
@@ -601,7 +599,7 @@ fn link_settings(a: &mut Reader) {
     if cut > 0 {
         assert_eq!(
             rc, Z_EINVAL,
-            "config_link_settings took a statement short of its first version"
+            "config_link_settings took a statement short of its struct"
         );
     } else if locator.as_bytes().is_empty()
         || settings.sn_resolution > ZEXT_SN_RESOLUTION_BITS_64
@@ -676,14 +674,12 @@ fn encoding(text: &[u8]) {
             text.len()
         );
     }
-    // A struct past the base and short of the whole is an older program's, written as far as it
-    // holds; one a byte short of the base is refused.
     let mut short: zext_encoding_parts_t = unsafe { core::mem::zeroed() };
-    short.struct_size = core::mem::offset_of!(zext_encoding_parts_t, text_mime) - 1;
+    short.struct_size = core::mem::size_of::<zext_encoding_parts_t>() - 1;
     let refused = unsafe { zext_encoding_get_parts(z_encoding_loan(&owned), &mut short) };
     assert_eq!(
         refused, Z_EINVAL,
-        "encoding_parts into a struct short of its base"
+        "encoding_parts into a struct a byte short"
     );
     // SAFETY: the owned encoding, dropped once.
     unsafe { z_encoding_drop(z_encoding_move(&mut owned)) };

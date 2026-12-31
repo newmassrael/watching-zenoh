@@ -421,8 +421,7 @@ fn step_report(far: &mut FarEnd, cut: u8) {
         next_due_ms: u32::MAX,
         sends_not_made: u32::MAX,
         writes_not_sent: u32::MAX,
-        faces_up: u16::MAX,
-        reserved: u16::MAX,
+        faces_up: u32::MAX,
     };
     // SAFETY: the session is live; `report` is writable for its size.
     let rc = unsafe { zext_session_step(far.session(), 0, &mut report) };
@@ -436,7 +435,7 @@ fn step_report(far: &mut FarEnd, cut: u8) {
             rc, Z_EINVAL,
             "session_step with a report short of its own struct"
         );
-        assert_eq!(report.faces_up, u16::MAX, "a refused report was written");
+        assert_eq!(report.faces_up, u32::MAX, "a refused report was written");
         return;
     }
     if rc == Z_OK {
@@ -446,7 +445,7 @@ fn step_report(far: &mut FarEnd, cut: u8) {
             report.faces_up
         );
     } else {
-        assert_eq!(report.faces_up, u16::MAX, "a report was written with {rc}");
+        assert_eq!(report.faces_up, u32::MAX, "a report was written with {rc}");
         far.step();
     }
 }
@@ -873,9 +872,7 @@ fn publisher(far: &FarEnd, entities: &Entities, a: &mut Reader) {
     let cut = last % 2 == 1;
     settings.is_matching = last >> 1 & 1;
     if cut {
-        // A byte short of the whole is a program built before `retry`, which is taken: the first
-        // version ends where `is_timestamped` begins.
-        settings.struct_size = core::mem::offset_of!(zext_publisher_settings_t, is_timestamped) - 1;
+        settings.struct_size -= 1;
     }
     // SAFETY: a live publisher; `settings` is readable for its size.
     let rc = unsafe { zext_publisher_set_settings(publisher, &settings) };
@@ -894,7 +891,7 @@ fn publisher(far: &FarEnd, entities: &Entities, a: &mut Reader) {
     if cut {
         assert_eq!(
             rc, Z_EINVAL,
-            "publisher_set_settings of a struct short of its first version"
+            "publisher_set_settings of a struct short of its size"
         );
     }
     let mut after: zext_publisher_settings_t = unsafe { core::mem::zeroed() };

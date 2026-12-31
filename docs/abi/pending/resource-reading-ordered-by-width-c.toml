@@ -1,0 +1,9 @@
+summary = '''
+`wz_capi_c_resource_reading_t` has `heap_in_use` and `heap_high_water` before `available`,
+`cpu_permille` and `tasks`: its members lie from the widest to the narrowest and its reserved one at the
+end. It is 32 bytes as it was.
+'''
+change = "break"
+family = "capi-c"
+reason = '''decided under the owner's standing instruction of 2026-12-31.'''
+approved_by = "the owner's delegate, 2026-12-31"

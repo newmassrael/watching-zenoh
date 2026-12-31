@@ -85,6 +85,11 @@ use crate::result::{
 pub struct zext_stream_loss_t {
     /// The bytes of this struct the library filled: its size.
     pub struct_size: usize,
+    /// Under `last-value`, the payload the stream last carried, valid only during the call; null
+    /// under `status-only` and when no payload was kept.
+    pub value: *const u8,
+    /// The length of `value`; 0 when it is null.
+    pub value_len: usize,
     /// The number `zext_stream_supervisor_add` gave the stream.
     pub stream: u32,
     /// The sender the stream was added with.
@@ -93,27 +98,22 @@ pub struct zext_stream_loss_t {
     pub errors: u8,
     /// The node's error count, this loss included; it stops at 255.
     pub node_errors: u8,
-    /// Zero: `value` lies at a whole word on every target.
+    /// Zero.
     pub reserved: [u8; core::mem::size_of::<usize>() - 2],
-    /// Under `last-value`, the payload the stream last carried, valid only during the call; null
-    /// under `status-only` and when no payload was kept.
-    pub value: *const u8,
-    /// The length of `value`; 0 when it is null.
-    pub value_len: usize,
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_stream_loss_t, stream) == W);
-    assert!(offset_of!(zext_stream_loss_t, sender) == W + 4);
-    assert!(offset_of!(zext_stream_loss_t, errors) == W + 8);
-    assert!(offset_of!(zext_stream_loss_t, node_errors) == W + 9);
-    assert!(offset_of!(zext_stream_loss_t, reserved) == W + 10);
-    assert!(offset_of!(zext_stream_loss_t, value) == 2 * W + 8);
-    assert!(offset_of!(zext_stream_loss_t, value_len) == 3 * W + 8);
-    assert!(size_of::<zext_stream_loss_t>() == 4 * W + 8);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_stream_loss_t, value) == WORD);
+    assert!(offset_of!(zext_stream_loss_t, value_len) == 2 * WORD);
+    assert!(offset_of!(zext_stream_loss_t, stream) == 3 * WORD);
+    assert!(offset_of!(zext_stream_loss_t, sender) == 4 + 3 * WORD);
+    assert!(offset_of!(zext_stream_loss_t, errors) == 8 + 3 * WORD);
+    assert!(offset_of!(zext_stream_loss_t, node_errors) == 9 + 3 * WORD);
+    assert!(offset_of!(zext_stream_loss_t, reserved) == 10 + 3 * WORD);
+    assert!(size_of::<zext_stream_loss_t>() == 8 + 4 * WORD);
 };
 
 impl zext_stream_loss_t {
@@ -1252,33 +1252,13 @@ mod tests {
         });
         assert_eq!(told.struct_size, size_of::<zext_stream_loss_t>());
         assert!(
-            offset_of!(zext_stream_loss_t, value_len) + size_of::<usize>() <= told.struct_size,
+            offset_of!(zext_stream_loss_t, reserved) + told.reserved.len() <= told.struct_size,
             "every member is filled"
         );
         assert_eq!(
             (told.stream, told.value_len, told.reserved),
             (2, 3, [0; core::mem::size_of::<usize>() - 2])
         );
-    }
-
-    /// A loss is sized by its first field, a `size_t`, its last
-    /// field ending the struct, so a field a later build appends lies past every byte this build
-    /// fills. Turned red by a field put before `struct_size`, or a `struct_size` narrower than
-    /// a word.
-    #[test]
-    fn a_loss_has_the_layout_the_header_declares() {
-        use core::mem::{offset_of, size_of};
-        let word = size_of::<usize>();
-        assert_eq!(offset_of!(zext_stream_loss_t, struct_size), 0);
-        assert_eq!(offset_of!(zext_stream_loss_t, stream), word);
-        assert_eq!(offset_of!(zext_stream_loss_t, sender), word + 4);
-        assert_eq!(offset_of!(zext_stream_loss_t, errors), word + 8);
-        assert_eq!(offset_of!(zext_stream_loss_t, node_errors), word + 9);
-        assert_eq!(offset_of!(zext_stream_loss_t, reserved), word + 10);
-        let value = (word + 12).next_multiple_of(word);
-        assert_eq!(offset_of!(zext_stream_loss_t, value), value);
-        assert_eq!(offset_of!(zext_stream_loss_t, value_len), value + word);
-        assert_eq!(size_of::<zext_stream_loss_t>(), value + 2 * word);
     }
 
     #[test]

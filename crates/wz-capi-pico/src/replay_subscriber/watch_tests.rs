@@ -383,13 +383,12 @@ impl Watched {
             kind: ZEXT_DECLARATION_LOST,
             entity: ZEXT_ENTITY_QUERYABLE,
             zid_len: 0,
-            reserved: [0; 5],
+            reserved: [0; 4],
             id: 1,
             keyexpr: core::ptr::null(),
             keyexpr_len: 0,
             zid: [0; ZID_MAX],
             phase: 0,
-            reserved_tail: [0; 7],
         };
         let context = Counted::as_ptr(self.shared()).as_ptr().cast::<c_void>();
         // SAFETY: the share this borrows is the handle's, which stands for the call.

@@ -324,35 +324,34 @@ crate::sized::sized_out!(unsafe zext_transfer_counts_t);
 pub struct zext_transfer_event_t {
     /// The bytes of this struct the library filled: its size.
     pub struct_size: usize,
-    /// Zero: `struct_size` takes 8 bytes on every target.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The transfer's number.
-    pub transfer: u64,
     /// The stream it was joined in.
     pub stream: usize,
-    /// `ZEXT_TRANSFER_ENDING_NONE` for a completed transfer, else what let it go.
-    pub ending: zext_transfer_ending_t,
-    /// Zero: `message` lies at a whole word on every target.
-    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
     /// The joined message when it completed, valid only during the call; null when it was let go.
     pub message: *const u8,
     /// The bytes it had received: the whole message when it completed.
     pub received: usize,
+    /// The transfer's number.
+    pub transfer: u64,
     /// The message's whole length.
     pub total: u64,
+    /// `ZEXT_TRANSFER_ENDING_NONE` for a completed transfer, else what let it go.
+    pub ending: zext_transfer_ending_t,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_transfer_event_t, transfer) == 8);
-    assert!(offset_of!(zext_transfer_event_t, stream) == 16);
-    assert!(offset_of!(zext_transfer_event_t, ending) == 16 + W);
-    assert!(offset_of!(zext_transfer_event_t, message) == 16 + 2 * W);
-    assert!(offset_of!(zext_transfer_event_t, received) == 16 + 3 * W);
-    assert!(offset_of!(zext_transfer_event_t, total) == 16 + 4 * W);
-    assert!(size_of::<zext_transfer_event_t>() == 24 + 4 * W);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_transfer_event_t, stream) == WORD);
+    assert!(offset_of!(zext_transfer_event_t, message) == 2 * WORD);
+    assert!(offset_of!(zext_transfer_event_t, received) == 3 * WORD);
+    assert!(offset_of!(zext_transfer_event_t, transfer) == 4 * WORD);
+    assert!(offset_of!(zext_transfer_event_t, total) == 8 + 4 * WORD);
+    assert!(offset_of!(zext_transfer_event_t, ending) == 16 + 4 * WORD);
+    assert!(offset_of!(zext_transfer_event_t, reserved) == 17 + 4 * WORD);
+    assert!(size_of::<zext_transfer_event_t>() == 24 + 4 * WORD);
 };
 
 // The size and alignment the core states for the doors' library, whose view holds an event as
@@ -387,11 +386,10 @@ impl zext_transfer_event_t {
     fn blank(transfer: u64, stream: usize) -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             transfer,
             stream,
             ending: ZEXT_TRANSFER_ENDING_NONE,
-            reserved: [0; core::mem::size_of::<usize>() - 1],
+            reserved: [0; 7],
             message: core::ptr::null(),
             received: 0,
             total: 0,

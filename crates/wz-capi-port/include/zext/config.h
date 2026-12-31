@@ -397,7 +397,7 @@ zext_config_apply_file(z_loaned_config_t *config, const char *path);
  * Text that is no JSON5 object, a document nested deeper than
  * CONFIG_DOCUMENT_DEPTH (the outermost object being 1), as
  * zext_config_apply_document refuses one, a zext member of a refused shape,
- * the zext member under its former name, a profile, a policy, key ids, a limit
+ * a profile, a policy, key ids, a limit
  * of a session, a limit
  * the build does not have or decides alone, and a value the build's domain
  * leaves out or that is over the build's value answer

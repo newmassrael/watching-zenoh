@@ -397,26 +397,35 @@ pub struct zext_transfer_endpoint_event_t {
     pub struct_size: usize,
     /// Zero: `struct_size` takes 8 bytes on every target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The message received whole, in the program's storage until it is given back; null for
+    /// another event.
+    pub whole: *const u8,
+    /// The length of `whole`.
+    pub whole_len: usize,
     /// The id of the transfer received; 0 for a protocol that states none.
     pub id: u64,
-    /// The number its sender is known by, when a message said it.
-    pub sender: u64,
     /// The number of the message it moved, when a message said it.
     pub target: u64,
-    /// The bytes it moved, when a message said it.
-    pub total: u64,
-    /// The reason its sender gave a transfer up for, when it said one.
-    pub reason: u64,
-    /// How many bytes of a message that failed had arrived.
-    pub bytes: u64,
+    /// The key of the instance of the message received, when a message said it.
+    pub key: u64,
+    /// The number its sender is known by, when a message said it.
+    pub sender: u64,
     /// The number of the receiver a message sent is over for.
     pub receiver: u64,
+    /// The bytes it moved, when a message said it.
+    pub total: u64,
+    /// How many bytes of a message that failed had arrived.
+    pub bytes: u64,
+    /// The reason its sender gave a transfer up for, when it said one.
+    pub reason: u64,
     /// What that receiver last said of it, when it said something.
     pub result: u64,
     /// The message sent, by the number its send gave it.
     pub message: u32,
     /// The place a message received whole lies in, until it is given back.
     pub place: u32,
+    /// The `ZEXT_TRANSFER_HAS_*` bits of the numbers a message said.
+    pub has: zext_transfer_has_t,
     /// A `ZEXT_TRANSFER_EVENT_*`.
     pub kind: zext_transfer_endpoint_event_kind_t,
     /// For `ZEXT_TRANSFER_EVENT_RECEIVER_ENDED`, a `ZEXT_TRANSFER_END_*`.
@@ -426,42 +435,42 @@ pub struct zext_transfer_endpoint_event_t {
     /// For `ZEXT_TRANSFER_EVENT_RECEIVER_ENDED`, the `ZEXT_TRANSFER_ANSWER_*` of the receiver's
     /// answer to the offer.
     pub answer: zext_transfer_answer_t,
-    /// The `ZEXT_TRANSFER_HAS_*` bits of the numbers a message said.
-    pub has: zext_transfer_has_t,
-    /// For `ZEXT_TRANSFER_EVENT_OFFERED`, 1 when the program is to take or refuse the transfer
-    /// with `zext_transfer_endpoint_admit`; 0 for one of a protocol with no offer, which opened
+    /// For `ZEXT_TRANSFER_EVENT_OFFERED`, true when the program is to take or refuse the transfer
+    /// with `zext_transfer_endpoint_admit`; false for one of a protocol with no offer, which opened
     /// with its first piece, is received, and is given up with
-    /// `zext_transfer_endpoint_cancel_received`. For `ZEXT_TRANSFER_EVENT_RECEIVED`, 1 when the
+    /// `zext_transfer_endpoint_cancel_received`. For `ZEXT_TRANSFER_EVENT_RECEIVED`, true when the
     /// program is to keep or reject the message with `zext_transfer_endpoint_judge`, which it does
     /// not give back until then.
-    pub asks: u8,
-    pub reserved: [u8; 1],
-    /// The message received whole, in the program's storage until it is given back; null for
-    /// another event.
-    pub whole: *const u8,
-    /// The length of `whole`.
-    pub whole_len: usize,
-    /// The key of the instance of the message received, when a message said it.
-    pub key: u64,
+    pub asks: bool,
+    /// Zero.
+    pub reserved: u8,
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    const W: usize = size_of::<usize>();
-    assert!(offset_of!(zext_transfer_endpoint_event_t, id) == 8);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, result) == 64);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, message) == 72);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, place) == 76);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, kind) == 80);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, answer) == 83);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, has) == 84);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, asks) == 86);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, reserved) == 87);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, whole) == 88);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, whole_len) == 88 + W);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, key) == 88 + 2 * W);
-    assert!(size_of::<zext_transfer_endpoint_event_t>() == 96 + 2 * W);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_transfer_endpoint_event_t, whole) == 8);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, whole_len) == 8 + WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, id) == 8 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, target) == 16 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, key) == 24 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, sender) == 32 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, receiver) == 40 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, total) == 48 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, bytes) == 56 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, reason) == 64 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, result) == 72 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, message) == 80 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, place) == 84 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, has) == 88 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, kind) == 90 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, end) == 91 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, failure) == 92 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, answer) == 93 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, asks) == 94 + 2 * WORD);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, reserved) == 95 + 2 * WORD);
+    assert!(size_of::<zext_transfer_endpoint_event_t>() == 96 + 2 * WORD);
 };
 
 impl Default for zext_transfer_endpoint_event_t {
@@ -485,8 +494,8 @@ impl Default for zext_transfer_endpoint_event_t {
             failure: 0,
             answer: ZEXT_TRANSFER_ANSWER_NONE,
             has: 0,
-            asks: 0,
-            reserved: [0; 1],
+            asks: false,
+            reserved: 0,
             whole: core::ptr::null(),
             whole_len: 0,
             key: 0,
@@ -557,7 +566,7 @@ impl zext_transfer_endpoint_event_t {
     ) {
         self.kind = kind;
         self.place = u32::try_from(place).unwrap_or(u32::MAX);
-        self.asks = u8::from(asks);
+        self.asks = asks;
         self.say(offer);
     }
 }

@@ -877,7 +877,7 @@ static int role_ask(const z_loaned_session_t *session, const char *key) {
     printf("ready\n");
 
     const zext_loaned_replay_subscriber_t *loaned = zext_replay_subscriber_loan(&subscriber);
-    zext_replay_phase_t phase = ZEXT_REPLAY_ROUND_IDLE;
+    zext_replay_round_phase_t phase = ZEXT_REPLAY_ROUND_IDLE;
     for (int waited = 0; waited < WAIT_MS; waited += STEP_MS) {
         zext_replay_subscriber_poll(loaned);
         phase = zext_replay_subscriber_get_phase(loaned);

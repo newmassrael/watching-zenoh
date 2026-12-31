@@ -68,8 +68,6 @@ const _: () = {
 pub struct zext_open_device_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
-    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The session's id, in place of the table's; or NULL.
     pub zid: *const z_id_t,
     /// A `zext_loaned_transport_t`, as `zext_config_set_transport` takes it; or NULL. A pointer of
@@ -99,18 +97,24 @@ pub struct zext_open_device_t {
 const _: () = {
     use core::mem::{offset_of, size_of};
     const WORD: usize = size_of::<usize>();
-    assert!(offset_of!(zext_open_device_t, zid) == 8);
-    assert!(offset_of!(zext_open_device_t, value_count) == 8 + 7 * WORD);
-    assert!(offset_of!(zext_open_device_t, owned_address) == 8 + 8 * WORD);
-    assert!(offset_of!(zext_open_device_t, owned_address_len) == 24 + 8 * WORD);
-    assert!(size_of::<zext_open_device_t>() == 32 + 8 * WORD);
+    assert!(offset_of!(zext_open_device_t, zid) == WORD);
+    assert!(offset_of!(zext_open_device_t, transport) == 2 * WORD);
+    assert!(offset_of!(zext_open_device_t, time_base) == 3 * WORD);
+    assert!(offset_of!(zext_open_device_t, entropy) == 4 * WORD);
+    assert!(offset_of!(zext_open_device_t, region) == 5 * WORD);
+    assert!(offset_of!(zext_open_device_t, region_len) == 6 * WORD);
+    assert!(offset_of!(zext_open_device_t, values) == 7 * WORD);
+    assert!(offset_of!(zext_open_device_t, value_count) == 8 * WORD);
+    assert!(offset_of!(zext_open_device_t, owned_address) == 9 * WORD);
+    assert!(offset_of!(zext_open_device_t, owned_address_len) == 16 + 9 * WORD);
+    assert!(offset_of!(zext_open_device_t, reserved) == 17 + 9 * WORD);
+    assert!(size_of::<zext_open_device_t>() == 24 + 9 * WORD);
 };
 
 impl zext_open_device_t {
     /// Nothing brought.
     pub(crate) const NOTHING: Self = Self {
         struct_size: core::mem::size_of::<Self>(),
-        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         zid: core::ptr::null(),
         transport: core::ptr::null(),
         time_base: core::ptr::null(),
@@ -126,7 +130,7 @@ impl zext_open_device_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero brings nothing.
-crate::sized_in::sized_in!(unsafe zext_open_device_t, reserved: [reserved_size, reserved]);
+crate::sized_in::sized_in!(unsafe zext_open_device_t, reserved: [reserved]);
 
 /// The table the `len` bytes at `table` are, none read past them.
 ///
@@ -251,7 +255,7 @@ pub(super) unsafe fn state_open(
     } else {
         crate::sized_in::read_in(device)?
     };
-    if device.reserved != [0; 7] || device.reserved_size.iter().any(|byte| *byte != 0) {
+    if device.reserved != [0; 7] {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     if !matches!(device.owned_address_len, 0 | 4 | 16) {

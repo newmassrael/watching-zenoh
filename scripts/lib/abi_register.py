@@ -169,7 +169,8 @@ layout, which a new member moves.
 The table is held to what it says (base_findings). A row the base's table has keeps its numbers and
 its place in the table, unless a change that its approver approved (a meaning or a break) names the
 struct in backticks. A struct the baselines hold ends its base where a member begins, or at its end, and
-at the same member for both widths. Each struct with a struct_size that a function takes, or that such
+at the same member for both widths; one a pending break names is judged so from its filing on, which writes
+the baselines it is laid out in. Each struct with a struct_size that a function takes, or that such
 a struct points to, has a row; a closure's call hands its struct on and reads none of it, and a struct
 only a callback is given is sized by the library, so neither asks one. And each row is read by a source
 of the library, whose sources state no base another way.
@@ -1673,9 +1674,11 @@ def sized_by_programs(baselines: list[dict], layouts: dict) -> set[str]:
 
 
 def base_findings(family: Family, rows: dict[str, tuple[int, int]], was: dict[str, tuple[int, int]],
-                  baselines: list[dict], sources: dict[str, str], said: list[str]) -> list[str]:
+                  baselines: list[dict], sources: dict[str, str], said: list[str],
+                  unfiled: tuple[str, ...] = ()) -> list[str]:
     """What the table of struct bases 'rows' says wrong of the structs of 'family' (check 6g): 'was' is the
-    base's table, 'sources' the family's doors by path, 'said' what each approved change tells a reader."""
+    base's table, 'sources' the family's doors by path, 'said' what each approved change tells a reader and
+    'unfiled' the summaries of the pending breaks among them."""
     out = []
     mine = {name: row for name, row in rows.items() if name.startswith(family.sized)}
     for name, old in was.items():
@@ -1686,6 +1689,8 @@ def base_findings(family: Family, rows: dict[str, tuple[int, int]], was: dict[st
                    f"sized by the old one, and no approved change (a meaning or a break) names `{name}`")
     layouts = sized_layouts(baselines)
     for name, row in mine.items():
+        if not untold(list(unfiled), name):
+            continue  # the baselines hold the layout before the break until its filing writes them
         widths = layouts.get(name, {})
         shared = set.intersection(*({member for member, _ in members} for laid in widths.values() for _, members in laid)) \
             if widths else set()
@@ -1871,7 +1876,8 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
                         family, struct_bases(table, str(STRUCT_BASES)), was,
                         [json.loads(body) for path, body in held_by[family.name].items()
                          if family.baselines and path.endswith(".json")],
-                        doors, approved_words(base, register, mine))
+                        doors, approved_words(base, register, mine),
+                        tuple(record["summary"] for record in mine if record["change"] == "break"))
         except Refusal as err:
             findings.append(str(err))
         findings += told_findings(register, mine, family)
@@ -3462,8 +3468,8 @@ def struct_base_arms(arm) -> None:
     held = {"zext_a_t": (24, 12), "zext_b_t": (16, 8)}
     source = {"a.rs": "sized_in!(unsafe zext_a_t);\nlet n = crate::struct_bases::zext_b_t;\n"}
 
-    def found(rows=held, was=held, baselines=(wide, narrow), sources=source, said=()) -> list[str]:
-        return base_findings(PICO, rows, was, list(baselines), sources, list(said))
+    def found(rows=held, was=held, baselines=(wide, narrow), sources=source, said=(), unfiled=()) -> list[str]:
+        return base_findings(PICO, rows, was, list(baselines), sources, list(said), unfiled)
 
     arm("struct bases: the table is read, its comments are not rows",
         struct_bases(table("zext_a_t: 24, 12;", "zext_b_t: 16, 8;"), "t") == held)
@@ -3490,6 +3496,10 @@ def struct_base_arms(arm) -> None:
     apart = found({**held, "zext_a_t": (24, 8)}, was={})
     arm("struct bases: two widths that end before different members are refused",
         len(apart) == 1 and "before different members: in, late" in apart[0], apart)
+    laid = {name: found({**held, "zext_a_t": (24, 8)}, was={}, unfiled=(f"`{name}` is laid out again.",))
+            for name in ("zext_a_t", "zext_b_t")}
+    arm("struct bases: a struct a pending break names is not held to the layout before it, and another is",
+        laid["zext_a_t"] == [] and len(laid["zext_b_t"]) == 1, laid)
     rowless = found({"zext_a_t": (24, 12)}, was={}, sources={"a.rs": "sized_in!(unsafe zext_a_t);"})
     arm("struct bases: a struct another points to is one a program sizes; one a closure's call hands on is not",
         len(rowless) == 1 and "zext_b_t is a struct a program sizes" in rowless[0], rowless)

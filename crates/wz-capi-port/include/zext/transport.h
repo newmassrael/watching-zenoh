@@ -55,28 +55,24 @@ typedef uint8_t zext_link_event_t;
  * endpoint, one of 64 to 127 a cause of a call, and a program treats either as
  * it treats ZEXT_LINK_CAUSE_OTHER. */
 typedef uint8_t zext_cause_kind_t;
-/* The name the kind of a link's cause had first. */
-typedef zext_cause_kind_t zext_link_cause_kind_t;
-#define ZEXT_LINK_CAUSE_UNSTATED ((zext_link_cause_kind_t)0) /* no cause told */
-#define ZEXT_LINK_CAUSE_REFUSED ((zext_link_cause_kind_t)1)  /* the far end
+#define ZEXT_LINK_CAUSE_UNSTATED ((zext_cause_kind_t)0) /* no cause told */
+#define ZEXT_LINK_CAUSE_REFUSED ((zext_cause_kind_t)1)  /* the far end
                                                                 refused it */
-#define ZEXT_LINK_CAUSE_RESET ((zext_link_cause_kind_t)2)    /* reset or
+#define ZEXT_LINK_CAUSE_RESET ((zext_cause_kind_t)2)    /* reset or
                                                                 aborted */
-#define ZEXT_LINK_CAUSE_TIMEOUT ((zext_link_cause_kind_t)3)  /* timed out */
-#define ZEXT_LINK_CAUSE_UNREACHABLE ((zext_link_cause_kind_t)4) /* no route to
+#define ZEXT_LINK_CAUSE_TIMEOUT ((zext_cause_kind_t)3)  /* timed out */
+#define ZEXT_LINK_CAUSE_UNREACHABLE ((zext_cause_kind_t)4) /* no route to
                                                           the network or host */
-#define ZEXT_LINK_CAUSE_CLOSED_BY_PEER ((zext_link_cause_kind_t)5) /* the peer
+#define ZEXT_LINK_CAUSE_CLOSED_BY_PEER ((zext_cause_kind_t)5) /* the peer
                                                           ended it in order */
-#define ZEXT_LINK_CAUSE_RESYNC ((zext_link_cause_kind_t)6) /* the session ended
+#define ZEXT_LINK_CAUSE_RESYNC ((zext_cause_kind_t)6) /* the session ended
                     it to tell its peer its declarations again over the next
                     link: a change of them found no room it could wait for */
-#define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
+#define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_cause_kind_t)7) /* the session
                     closed it in order, or gave up waiting for that close to
                     end */
-/* 8 to 20 and 64 to 74, since revision @abi-revision(call-cause); 75 since a
- * later one, stated there. Told in
- * builds with call-cause: without it a link's end is told as _CLOSED_BY_PEER
- * or _OTHER, as before. */
+/* 8 to 20 and 64 to 75 are told in builds with call-cause: without it a link's
+ * end is told as _CLOSED_BY_PEER or _OTHER. */
 #define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
                     transport said it wrote more bytes than the place it was
                     lent holds, or sent more than it was offered: the session
@@ -189,7 +185,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     program gave to hold an object or a session is short of what
                     it takes. native: how many bytes it lacks, 2^31 - 1 for more.
                     Since revision @abi-revision(cause-short-storage) */
-#define ZEXT_LINK_CAUSE_OTHER ((zext_link_cause_kind_t)255) /* another
+#define ZEXT_LINK_CAUSE_OTHER ((zext_cause_kind_t)255) /* another
                                                       failure: see native */
 
 /* The family of an address of a group's binding (zext_link_address_t). */
@@ -407,7 +403,7 @@ typedef uint32_t zext_datagram_facts_t;
  * and drop may be NULL. struct_size is sizeof(zext_transport_t) as the
  * program's header declares it, and the table is read no further (THE SIZE
  * OF A TABLE, below). datagram_facts, optional, is what the program hands
- * with every group datagram, 0 (none) in a table built before it: with a fact
+ * with every group datagram, 0 for none: with a fact
  * stated, a group datagram handed without it is refused with Z_EINVAL.
  * reserved is 0: it holds the bytes a 64-bit target would leave as padding
  * after datagram_facts, so every byte of the table is a member the library
@@ -474,8 +470,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transport_storage_size(size_t *out);
  *
  * THE SIZE OF A TABLE. A table of the program's calls (this one and
  * zext_time_base_t) is read no further than its struct_size; a call past it
- * is read as NULL, so a program built before an optional call was added
- * still hands a whole table. Its base, the struct_size every program gives at
+ * is read as NULL. Its base, the struct_size every program gives at
  * least, ends after its last required call; a call added later is optional.
  * A table longer than the library's is taken when every byte past the
  * library's table is zero: a call the program sets and the library does not
@@ -544,9 +539,9 @@ zext_transport_event(const zext_loaned_transport_t *transport, zext_link_t link,
  * sizeof(zext_link_cause_t) when written. */
 typedef struct zext_link_cause_t {
   size_t struct_size;
-  zext_link_cause_kind_t kind; /* a ZEXT_LINK_CAUSE_* */
-  uint8_t reserved[3];         /* zero */
   int32_t native;
+  zext_cause_kind_t kind; /* a ZEXT_LINK_CAUSE_* */
+  uint8_t reserved[3];         /* zero */
 } zext_link_cause_t;
 
 /* link failed, for cause (read no further than its struct_size): the link is

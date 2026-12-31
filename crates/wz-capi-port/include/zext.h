@@ -32,7 +32,7 @@
  * function writes no byte past struct_size and sets struct_size to the bytes
  * it wrote; it reads no field past struct_size, reading such a field as 0 (a
  * call as NULL); it refuses a struct_size short of the struct's base (the
- * struct as it was when it took its size, or as its own text says) with
+ * struct at this major of the ABI, or as its own text says) with
  * Z_EINVAL, writing nothing; and it refuses a struct read from the program
  * that is longer than the library's and sets a byte past it with
  * ZEXT_ERR_UNSUPPORTED.

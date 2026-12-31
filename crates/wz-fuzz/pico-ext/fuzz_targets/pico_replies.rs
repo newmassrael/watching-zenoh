@@ -201,7 +201,7 @@ struct GetOptions {
     fallback: u8,
     /// The end is asked for in a struct the door reads.
     told: bool,
-    /// The struct is cut short of its first version, which the size rule refuses.
+    /// The struct is cut a byte short, which the size rule refuses.
     cut: bool,
 }
 
@@ -248,9 +248,7 @@ impl GetOptions {
         options.destination = self.destination();
         options.fallback = self.fallback;
         if self.cut {
-            // A byte short of the whole is a program built before `link_report`, which is taken: the
-            // first version ends where `link_report` begins (zext/routing.h, get-link-report).
-            options.struct_size = core::mem::offset_of!(zext_get_options_t, link_report) - 1;
+            options.struct_size -= 1;
         }
         options
     }

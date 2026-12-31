@@ -23,11 +23,9 @@
 //! reserves its own pools states the configs it makes, the hellos it keeps and the bytes its
 //! payloads carry as well.
 //!
-//! The counts carry their own size (`struct_size`), because a count is added at the end of the
-//! struct as the library learns to pool another object: a program compiled before it hands a
-//! shorter struct, whose bytes past its size are not the library's to read. A count past
-//! `struct_size` is read as zero, which for an entity is its limit's bound, as it was before the
-//! count was added.
+//! The counts carry their own size (`struct_size`): a count a later library adds is at the end of
+//! the struct, and one past a program's `struct_size` is read as zero, which for an entity is its
+//! limit's bound.
 //!
 //! # Reading
 //!
@@ -60,8 +58,7 @@ use crate::lent::Lent;
 use core::alloc::Layout;
 #[cfg(feature = "object-pool-region")]
 use core::ffi::c_void;
-use core::mem::{offset_of, size_of};
-use core::ptr;
+use core::mem::size_of;
 
 use crate::ffi::guarded;
 use crate::process_pool::{self, Counts, KindNotReported, Plan, Refused, Unplanned};
@@ -70,6 +67,7 @@ use crate::result::{
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::sized::Out;
+use crate::sized_in::read_in;
 
 /// How many size classes the pools are reported by, the largest slot of the smallest 16 bytes and
 /// each one's twice the one before's, up to 16 KiB.
@@ -117,13 +115,12 @@ pub const ZEXT_OBJECT_POOL_KINDS: usize = process_pool::KIND_NUMBERS;
 /// `transport_events_listeners`, `link_events_listeners`, `bytes` and `writers`, which are of no
 /// effect.
 /// Zero is read as the module says: the bound of the session's limit where one bounds
-/// the object, none where none does. Every field is a `usize`, so the struct has no padding and a
-/// count lies whole before `struct_size` or past it.
+/// the object, none where none does. Every field is a `usize`, so the struct has no padding.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_object_pool_counts_t {
     /// The bytes of the struct the program was compiled with, `sizeof` of it: the counts past them
-    /// are read as zero, and a size short of the counts up to `encodings` is refused.
+    /// are read as zero, and a size short of the struct is refused.
     pub struct_size: usize,
     /// Sessions open at once: an open past them is refused as out of memory, before it dials. On
     /// the cooperative engine they are rows of its table of engines and take no slot of the pools.
@@ -183,7 +180,7 @@ pub struct zext_object_pool_counts_t {
     /// into the call it describes or its drop; a declared publisher keeps the one it was given.
     pub encodings: usize,
     /// Gets each session holds pending, its queriers' among them; with [`Self::liveliness_gets`] at
-    /// most its `MAX_PENDING_QUERIES`. The first count read only when `struct_size` holds it.
+    /// most its `MAX_PENDING_QUERIES`.
     pub gets: usize,
     /// Liveliness gets each session holds pending, more of [`Self::gets`]: one limit bounds the two
     /// together, and either left zero takes its bound for both. Not read in a build without them.
@@ -212,18 +209,13 @@ pub struct zext_object_pool_counts_t {
     /// struct keeps its layout and a program that states it is not refused.
     pub writers: usize,
     /// Cancellation tokens (`z_cancellation_token_new`), for all sessions together, each from its
-    /// new to the drop of its last handle and of the last get it was handed to; zero for none. A
-    /// program whose `struct_size` ends before it holds one for each get its sessions hold
-    /// pending, `gets` and `liveliness_gets` as they are read.
+    /// new to the drop of its last handle and of the last get it was handed to; zero for none.
     pub cancellation_tokens: usize,
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: no count
 // stated.
 crate::sized_in::sized_in!(unsafe zext_object_pool_counts_t);
-
-/// The bytes of one count of the struct: a word of the host.
-const WORD_BYTES: usize = size_of::<usize>();
 
 impl Default for zext_object_pool_counts_t {
     /// No count stated, in a struct of this build's size.
@@ -280,9 +272,7 @@ impl zext_object_pool_counts_t {
             // `MAX_ADVANCED_SUBSCRIBERS`, which the program states no count of.
             advanced_publishers: 0,
             advanced_subscribers: 0,
-            cancellation_tokens: (self.struct_size
-                >= offset_of!(Self, cancellation_tokens).saturating_add(WORD_BYTES))
-            .then_some(self.cancellation_tokens),
+            cancellation_tokens: self.cancellation_tokens,
         }
     }
 }
@@ -359,7 +349,7 @@ pub struct zext_object_pool_kind_t {
     /// as they are first taken (`commit-rows`, and every library on Windows).
     pub committed_bytes: usize,
     /// The bytes of the payload arena's largest free block, which a payload of no more is handed;
-    /// zero for every other kind. Written only when `struct_size` holds it.
+    /// zero for every other kind.
     pub largest_free_bytes: usize,
 }
 
@@ -407,35 +397,14 @@ fn told(plan: &Plan) -> Result<usize, ZResult> {
     laid.map_or(Err(Z_ERR_SYSTEM_OUT_OF_MEMORY), |laid| Ok(Lent::told(laid)))
 }
 
-/// The counts the program states at `counts`, read as every sized struct is
-/// (`crate::sized_in::read_in`) but for one the struct holds only in part, which is zero.
-///
-/// # Safety
-/// `counts` is null or points at a struct of at least `struct_size` readable bytes, `struct_size`
-/// its first field.
-unsafe fn stated(
-    counts: *const zext_object_pool_counts_t,
-) -> Result<zext_object_pool_counts_t, ZResult> {
-    let mut read = crate::sized_in::read_in(counts)?;
-    // The bytes of the whole words the struct holds, a word's bytes being a power of two.
-    let whole = read.struct_size & !(WORD_BYTES - 1);
-    if whole < size_of::<zext_object_pool_counts_t>() {
-        // SAFETY: `whole` is a word's boundary inside `read`, whose words any bytes are values of.
-        ptr::addr_of_mut!(read)
-            .cast::<u8>()
-            .add(whole)
-            .write_bytes(0, WORD_BYTES);
-    }
-    Ok(read)
-}
-
 /// The pools `counts` make, and the sessions they state open at once, which on the cooperative
 /// engine no pool holds (`process_pool::reserve`).
 ///
 /// # Safety
-/// As [`stated`].
+/// `counts` is null or points at a struct of at least `struct_size` readable bytes, `struct_size`
+/// its first field.
 unsafe fn planned(counts: *const zext_object_pool_counts_t) -> Result<(Plan, usize), ZResult> {
-    let stated = stated(counts)?;
+    let stated = read_in(counts)?;
     let plan = process_pool::plan_of(&stated.counts()).map_err(code_of)?;
     Ok((plan, stated.sessions))
 }
@@ -449,7 +418,7 @@ unsafe fn planned(counts: *const zext_object_pool_counts_t) -> Result<(Plan, usi
 /// the first object), and the bytes count them. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
 /// `_Z_ERR_CONFIG_INVALID_VALUE` for counts that make no pool (a count left at zero whose limit
 /// holds no bound, or no slot at all); `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for more than the address
-/// space holds; `Z_EINVAL` for a `struct_size` short of the counts up to `encodings`;
+/// space holds; `Z_EINVAL` for a `struct_size` short of the struct;
 /// `ZEXT_ERR_UNSUPPORTED` for a longer struct with a byte set past this build's.
 #[no_mangle]
 pub unsafe extern "C" fn zext_object_pool_storage_size(
@@ -474,7 +443,7 @@ pub unsafe extern "C" fn zext_object_pool_storage_size(
 /// Reserve the pools of `counts` from the heap, in one allocation. `Z_OK`; `Z_ERR_NULL` for a
 /// NULL `counts`; `_Z_ERR_CONFIG_INVALID_VALUE` for counts that make no pool;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has not the memory; `Z_EINVAL` when pools are
-/// reserved already, or for a `struct_size` short of the counts up to `encodings`. Every refusal
+/// reserved already, or for a `struct_size` short of the struct. Every refusal
 /// leaves the heap as it was.
 #[no_mangle]
 pub unsafe extern "C" fn zext_object_pool_reserve(
@@ -491,8 +460,8 @@ pub unsafe extern "C" fn zext_object_pool_reserve(
 /// Reserve the pools of `counts` over the `len` bytes the program hands over at `base`, any address,
 /// which the library uses until `zext_object_pool_release` and the program must not touch meanwhile.
 /// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `_Z_ERR_CONFIG_INVALID_VALUE` for counts that make
-/// no pool; `Z_EINVAL` when pools are reserved already, for a `struct_size` short of the counts up to
-/// `encodings`, or for a `len` under what `zext_object_pool_storage_size` answers;
+/// no pool; `Z_EINVAL` when pools are reserved already, for a `struct_size` short of the
+/// struct, or for a `len` under what `zext_object_pool_storage_size` answers;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for pools past the address space, or when the heap has no room for the
 /// table of the sessions stated. A refused call writes nothing at `base`.
 #[cfg(feature = "object-pool-region")]
@@ -617,7 +586,7 @@ pub extern "C" fn zext_object_pool_release() -> ZResult {
 mod tests {
     use super::*;
 
-    /// The bytes of the counts every program states, `struct_size` to `encodings`.
+    /// The bytes of the counts every program states.
     const COUNTS_BASE_BYTES: usize = crate::struct_bases::zext_object_pool_counts_t;
 
     /// Each count a program states is read into the count of the same object, and the counts of
@@ -671,7 +640,7 @@ mod tests {
                 },
                 advanced_publishers: 0,
                 advanced_subscribers: 0,
-                cancellation_tokens: Some(24),
+                cancellation_tokens: 24,
             }
         );
     }
@@ -783,82 +752,13 @@ mod tests {
         }
     }
 
-    /// The base is the struct up to `encodings`, the counts every program states.
-    #[test]
-    fn the_base_ends_where_the_counts_added_later_begin() {
-        assert_eq!(COUNTS_BASE_BYTES, 17 * size_of::<usize>());
-        assert_eq!(
-            size_of::<zext_object_pool_counts_t>(),
-            COUNTS_BASE_BYTES + size_of::<[usize; 8]>()
-        );
-        assert_eq!(
-            zext_object_pool_counts_t::default().struct_size,
-            size_of::<zext_object_pool_counts_t>()
-        );
-    }
-
-    /// A program compiled before `gets` was added hands a struct that ends at `encodings`: its
-    /// counts are read, and the bytes past its size, which are not its struct's, are not, so the
-    /// eight later counts read as zero (their limits' bounds, and no writers and no stated tokens).
-    #[test]
-    fn an_older_struct_has_only_its_own_counts_read() {
-        let older = every_count(COUNTS_BASE_BYTES);
-        // SAFETY: `older` is a live, aligned struct of at least its `struct_size`.
-        let read = unsafe { stated(&older) }.expect("a struct of the base size is read");
-        assert_eq!(
-            read,
-            zext_object_pool_counts_t {
-                gets: 0,
-                liveliness_gets: 0,
-                matching_listeners: 0,
-                decl_watches: 0,
-                transport_events_listeners: 0,
-                link_events_listeners: 0,
-                writers: 0,
-                cancellation_tokens: 0,
-                ..every_count(COUNTS_BASE_BYTES)
-            }
-        );
-        assert_eq!(
-            read.counts().cancellation_tokens,
-            None,
-            "a token for each pending get, not none"
-        );
-        let with_writers = offset_of!(zext_object_pool_counts_t, cancellation_tokens);
-        // SAFETY: as above.
-        let read = unsafe { stated(&every_count(with_writers)) }.expect("read");
-        assert_eq!(
-            read.counts().cancellation_tokens,
-            None,
-            "ends at the writers"
-        );
-        // SAFETY: as above.
-        let read =
-            unsafe { stated(&every_count(with_writers + size_of::<usize>())) }.expect("read");
-        assert_eq!(
-            read.counts().cancellation_tokens,
-            Some(24),
-            "holds the tokens"
-        );
-        // One count past the base: `gets` is the program's, the counts after it are not.
-        let one_more = COUNTS_BASE_BYTES + size_of::<usize>();
-        // SAFETY: as above.
-        let read = unsafe { stated(&every_count(one_more)) }.expect("read");
-        assert_eq!((read.gets, read.liveliness_gets), (17, 0));
-        // A size that holds part of a count does not have that count read.
-        let part = COUNTS_BASE_BYTES + size_of::<usize>() / 2;
-        // SAFETY: as above.
-        let read = unsafe { stated(&every_count(part)) }.expect("read");
-        assert_eq!(read.gets, 0);
-    }
-
     /// A struct of this build's size, or of a later build's larger one whose later counts are zero,
     /// has every count this build knows read; one with a later count set is refused.
     #[test]
     fn a_struct_of_this_size_or_larger_has_every_count_read() {
         let full = size_of::<zext_object_pool_counts_t>();
         // SAFETY: `every_count` is a live struct of this build's size.
-        let read = unsafe { stated(&every_count(full)) }.expect("read");
+        let read = unsafe { read_in(&every_count(full)) }.expect("read");
         assert_eq!(read, every_count(full));
 
         #[repr(C)]
@@ -873,7 +773,7 @@ mod tests {
             };
             assert_eq!(later.added, added);
             // SAFETY: `later` holds `struct_size` bytes from its first field on.
-            unsafe { stated(ptr::addr_of!(later).cast()) }
+            unsafe { read_in(core::ptr::from_ref(&later).cast::<zext_object_pool_counts_t>()) }
         };
         let read = later(0).expect("read");
         assert_eq!(read, every_count(full + size_of::<usize>()));
@@ -909,14 +809,15 @@ mod tests {
         ] {
             let counts = every_count(short);
             // SAFETY: `counts` is a live struct, longer than the size it states.
-            assert_eq!(unsafe { stated(&counts) }, Err(Z_EINVAL), "{short}");
+            assert_eq!(unsafe { read_in(&counts) }, Err(Z_EINVAL), "{short}");
             let mut bytes = 7usize;
             // SAFETY: both arguments are live locals.
             let code = unsafe { zext_object_pool_storage_size(&counts, &mut bytes) };
             assert_eq!((code, bytes), (Z_EINVAL, 0), "{short}");
         }
         // SAFETY: a null pointer is the case under test.
-        assert_eq!(unsafe { stated(ptr::null()) }, Err(Z_ERR_NULL));
+        let none = unsafe { read_in(core::ptr::null::<zext_object_pool_counts_t>()) };
+        assert_eq!(none, Err(Z_ERR_NULL));
     }
 
     /// The report of a class is refused, untouched, to a struct a byte short of the base.
@@ -1008,7 +909,9 @@ mod tests {
     fn a_number_no_kept_kind_has_is_refused() {
         // SAFETY: null is the case the door handles itself.
         assert_eq!(
-            unsafe { zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_SAMPLE, ptr::null_mut()) },
+            unsafe {
+                zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_SAMPLE, core::ptr::null_mut())
+            },
             Z_ERR_NULL
         );
         for gap in [1, 5, 9, 17, 25, 26, ZEXT_OBJECT_POOL_KINDS, usize::MAX] {
@@ -1074,19 +977,6 @@ mod tests {
         assert_eq!(out.slot_bytes, 1);
         assert_eq!((out.bytes, out.committed_bytes), (out.slots, out.slots));
         assert!(out.largest_free_bytes <= out.slots);
-        let older = offset_of!(zext_object_pool_kind_t, largest_free_bytes);
-        let mut short = zext_object_pool_kind_t {
-            struct_size: older,
-            largest_free_bytes: 7,
-            ..Default::default()
-        };
-        // SAFETY: `short` is a live struct of this build's size, longer than it states.
-        let code = unsafe { zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_PAYLOAD, &mut short) };
-        assert_eq!((code, short.struct_size), (Z_OK, older));
-        assert_eq!(
-            short.largest_free_bytes, 7,
-            "not the older struct's to write"
-        );
     }
 
     /// Each number the header names is the kind's own, and the payload arena's is 24; a kind whose

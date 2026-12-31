@@ -180,14 +180,14 @@ typedef struct zext_stream_loss_t {
   size_t struct_size;   /* the bytes the library filled (THE STRUCTS A
                            CALLBACK IS HANDED, at zext_declaration_event_t in
                            routing.h) */
+  const uint8_t *value; /* under last-value the stream's last payload; NULL
+                           under status-only or when none was kept */
+  size_t value_len;
   uint32_t stream;      /* the number zext_stream_supervisor_add gave it */
   uint32_t sender;      /* the sender it was added with */
   uint8_t errors;       /* the stream's error count, this loss included */
   uint8_t node_errors;  /* the node's error count, this loss included */
-  uint8_t reserved[sizeof(size_t) - 2]; /* zero; value at one word */
-  const uint8_t *value; /* under last-value the stream's last payload; NULL
-                           under status-only or when none was kept */
-  size_t value_len;
+  uint8_t reserved[sizeof(size_t) - 2]; /* zero */
 } zext_stream_loss_t;
 
 typedef struct zext_owned_stream_supervisor_t {
@@ -553,9 +553,17 @@ zext_e2e_receiver_options_default(zext_e2e_receiver_options_t *this_);
  * the frame's first ones, before the header, and these are the rest. */
 typedef struct zext_e2e_verdict_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
+  size_t stream;     /* the stream or slot it was judged in */
+  size_t payload_offset;
+  size_t payload_len;
+  uint64_t counter;
+  uint64_t step;     /* from the stream's baseline */
+  uint64_t kind;     /* the message cell's parts */
+  uint64_t result;
+  uint64_t sender;
+  uint64_t silence_ms;
+  zext_e2e_failed_t failed;       /* ZEXT_E2E_FAILED_* bits */
+  zext_e2e_has_t has;             /* ZEXT_E2E_HAS_* bits */
   zext_e2e_status_t status;       /* ZEXT_E2E_OK ... _NO_NEW_DATA */
   bool timeout;                   /* the stream is silent past the profile's
                                      timeout, this frame judged: never for one
@@ -567,23 +575,9 @@ typedef struct zext_e2e_verdict_t {
                                      zext_e2e_receiver_judge_no_data. Never
                                      when the profile's timeout_ms is 0, which
                                      states no timeout */
-  zext_e2e_failed_t failed;       /* ZEXT_E2E_FAILED_* bits */
-  zext_e2e_has_t has;             /* ZEXT_E2E_HAS_* bits */
   zext_e2e_unslotted_t unslotted; /* ZEXT_E2E_SLOTTED, _NOT_LISTED or
                                      _SLOTS_FULL */
-  uint8_t reserved[1];
-  uint64_t counter;
-  uint64_t step;     /* from the stream's baseline */
-  uint64_t kind;     /* the message cell's parts */
-  uint64_t result;
-  uint64_t sender;
-  uint64_t silence_ms;
-  size_t stream;     /* the stream or slot it was judged in */
-  size_t payload_offset;
-  size_t payload_len;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_tail; /* zero; the size a whole number of 8 bytes */
-#endif
+  uint8_t reserved;
 } zext_e2e_verdict_t;
 
 /* The intact frames a receiver judged in no slot, by reason

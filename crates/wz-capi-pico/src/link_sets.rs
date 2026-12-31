@@ -126,18 +126,14 @@ struct StatedHead {
     reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     links: zext_link_set_t,
     link_rule: zext_link_rule_t,
-    reserved_rule: [u8; 6],
+    reserved: [u8; 6],
 }
-
-/// The bytes of the head every program of a declaring door's options has, the size and the set: the
-/// one base of them all, which `declare_options!` holds each to.
-const STATED_BASE: usize = crate::struct_bases::zext_subscriber_options_t;
 
 /// How a declaring door's options are read as the head ([`StatedHead`]).
 #[derive(Clone, Copy)]
 pub(crate) struct Shape {
-    /// The bytes of this build's struct: the head whole for options with a rule, its base for
-    /// options without one.
+    /// The bytes of the struct, which are its base as well (`declare_options!`): the head whole for
+    /// options with a rule, the head up to it for options without one.
     own: usize,
     /// Whether the entity hears samples, which a rule that hears every link is stated for alone.
     hears: bool,
@@ -155,16 +151,16 @@ pub(crate) trait DeclareOptions: SizedIn + Default {
 }
 
 /// The options `$options` read as the head, their layout checked against it at compile time:
-/// `ruled` options are the head whole, `plain` ones its base, each with the head's base.
+/// `ruled` options are the head whole, `plain` ones the head up to its rule, each its own base.
 macro_rules! declare_options {
     ($options:ty, ruled, hears: $hears:expr) => {
         const _: () = {
             let rule = core::mem::offset_of!($options, link_rule);
-            let reserved = core::mem::offset_of!($options, reserved_rule);
+            let reserved = core::mem::offset_of!($options, reserved);
             assert!(
                 core::mem::size_of::<$options>() == core::mem::size_of::<StatedHead>()
                     && rule == core::mem::offset_of!(StatedHead, link_rule)
-                    && reserved == core::mem::offset_of!(StatedHead, reserved_rule)
+                    && reserved == core::mem::offset_of!(StatedHead, reserved)
             );
         };
         declare_options!(@shape $options, $hears);
@@ -180,7 +176,7 @@ macro_rules! declare_options {
             let links = core::mem::offset_of!($options, links);
             assert!(
                 links == core::mem::offset_of!(StatedHead, links)
-                    && <$options as SizedIn>::BASE == STATED_BASE
+                    && <$options as SizedIn>::BASE == core::mem::size_of::<$options>()
             );
         };
         impl DeclareOptions for $options {
@@ -222,21 +218,21 @@ unsafe fn stated_in(zs: *const z_loaned_session_t, ext: *const u8, shape: Shape)
         return DoorLinks::NONE;
     }
     // SAFETY: the caller's.
-    let code = unsafe { judge_size(ext, shape.own, STATED_BASE) };
+    let code = unsafe { judge_size(ext, shape.own, shape.own) };
     if code != Z_OK {
         return DoorLinks::of(Err(code));
     }
     let mut head = core::mem::MaybeUninit::<StatedHead>::zeroed();
     // SAFETY: options judged neither null nor short, read into the head, which is no shorter than
     // `shape.own` (`declare_options!`).
-    unsafe { read_judged(ext, head.as_mut_ptr().cast::<u8>(), shape.own, STATED_BASE) };
+    unsafe { read_judged(ext, head.as_mut_ptr().cast::<u8>(), shape.own, shape.own) };
     // SAFETY: all-zero bytes are a head, and the bytes read over them are the program's options,
     // laid out as the head's first `shape.own` bytes.
     let head = unsafe { head.assume_init() };
     if head
         .reserved_size
         .iter()
-        .chain(&head.reserved_rule)
+        .chain(&head.reserved)
         .any(|byte| *byte != 0)
     {
         return DoorLinks::of(Err(ZEXT_ERR_UNSUPPORTED));
@@ -323,11 +319,10 @@ pub struct zext_subscriber_options_t {
     /// The set of links; one of no slot states none.
     pub links: zext_link_set_t,
     /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
-    /// no rule, either name of a link admitting it, which a struct of a program built before the
-    /// member reads.
+    /// no rule, either name of a link admitting it.
     pub link_rule: zext_link_rule_t,
     /// Zero.
-    pub reserved_rule: [u8; 6],
+    pub reserved: [u8; 6],
 }
 
 impl Default for zext_subscriber_options_t {
@@ -338,17 +333,16 @@ impl Default for zext_subscriber_options_t {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
             link_rule: 0,
-            reserved_rule: [0; 6],
+            reserved: [0; 6],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
-// rule. `link_rule` was added past the struct as it was made, so a program built before it hands
-// the base and is read with no rule.
+// rule.
 crate::sized_in::sized_in!(unsafe zext_subscriber_options_t, reserved: [
     reserved_size,
-    reserved_rule,
+    reserved,
 ]);
 
 declare_options!(zext_subscriber_options_t, ruled, hears: true);
@@ -375,11 +369,10 @@ pub struct zext_queryable_options_t {
     /// The set of links; one of no slot states none.
     pub links: zext_link_set_t,
     /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
-    /// no rule, either name of a link admitting it, which a struct of a program built before the
-    /// member reads.
+    /// no rule, either name of a link admitting it.
     pub link_rule: zext_link_rule_t,
     /// Zero.
-    pub reserved_rule: [u8; 6],
+    pub reserved: [u8; 6],
 }
 
 impl Default for zext_queryable_options_t {
@@ -390,17 +383,16 @@ impl Default for zext_queryable_options_t {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
             link_rule: 0,
-            reserved_rule: [0; 6],
+            reserved: [0; 6],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
-// rule. `link_rule` was added past the struct as it was made, so a program built before it hands
-// the base and is read with no rule.
+// rule.
 crate::sized_in::sized_in!(unsafe zext_queryable_options_t, reserved: [
     reserved_size,
-    reserved_rule,
+    reserved,
 ]);
 
 declare_options!(zext_queryable_options_t, ruled, hears: false);
@@ -427,11 +419,10 @@ pub struct zext_querier_options_t {
     /// The set of links; one of no slot states none.
     pub links: zext_link_set_t,
     /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
-    /// no rule, either name of a link admitting it, which a struct of a program built before the
-    /// member reads.
+    /// no rule, either name of a link admitting it.
     pub link_rule: zext_link_rule_t,
     /// Zero.
-    pub reserved_rule: [u8; 6],
+    pub reserved: [u8; 6],
 }
 
 impl Default for zext_querier_options_t {
@@ -442,15 +433,14 @@ impl Default for zext_querier_options_t {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
             link_rule: 0,
-            reserved_rule: [0; 6],
+            reserved: [0; 6],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
-// rule. `link_rule` was added past the struct as it was made, so a program built before it hands
-// the base and is read with no rule.
-crate::sized_in::sized_in!(unsafe zext_querier_options_t, reserved: [reserved_size, reserved_rule]);
+// rule.
+crate::sized_in::sized_in!(unsafe zext_querier_options_t, reserved: [reserved_size, reserved]);
 
 declare_options!(zext_querier_options_t, ruled, hears: false);
 
@@ -476,11 +466,10 @@ pub struct zext_liveliness_token_options_t {
     /// The set of links; one of no slot states none.
     pub links: zext_link_set_t,
     /// How the set is read (`ZEXT_LINK_RULE_*`, `entity-link-rules`): zero for the reading with
-    /// no rule, either name of a link admitting it, which a struct of a program built before the
-    /// member reads.
+    /// no rule, either name of a link admitting it.
     pub link_rule: zext_link_rule_t,
     /// Zero.
-    pub reserved_rule: [u8; 6],
+    pub reserved: [u8; 6],
 }
 
 impl Default for zext_liveliness_token_options_t {
@@ -491,17 +480,16 @@ impl Default for zext_liveliness_token_options_t {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: zext_link_set_t { slots: 0 },
             link_rule: 0,
-            reserved_rule: [0; 6],
+            reserved: [0; 6],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults: no set and no
-// rule. `link_rule` was added past the struct as it was made, so a program built before it hands
-// the base and is read with no rule.
+// rule.
 crate::sized_in::sized_in!(unsafe zext_liveliness_token_options_t, reserved: [
     reserved_size,
-    reserved_rule,
+    reserved,
 ]);
 
 declare_options!(zext_liveliness_token_options_t, ruled, hears: false);
@@ -1080,67 +1068,39 @@ pub(crate) mod tests {
         }
     }
 
-    /// A program built before `link_rule` hands the struct short of it, whatever lies past its
-    /// `struct_size`, and is read with no rule: its set by either name of a link, as it was. A
-    /// reserved byte of the rule set is refused by name, as every reserved byte is. Turned red by a
-    /// base past `link_rule` (an old struct refused `Z_EINVAL`), a read past `struct_size` (the rule
-    /// behind it taken), or a `reserved_zero` that skips `reserved_rule`.
+    /// Options short of their struct are refused whatever they state, and so is a reserved byte past
+    /// the rule. Turned red by a door whose base ends before the rule (the rule behind it dropped
+    /// unread), or a read that skips `reserved`.
     #[test]
-    fn an_old_struct_reads_no_rule_and_a_reserved_byte_of_it_is_refused() {
-        use wz_session_core::link_restriction::EntityLinks;
-        fn old<T: DeclareOptions>(mut full: T) -> T {
-            // SAFETY: `struct_size` is the struct's first member, a `usize` (`SizedIn`).
+    fn options_that_end_before_the_rule_and_a_reserved_byte_are_refused() {
+        fn short<T: DeclareOptions>() {
+            let mut full = T::default();
+            // SAFETY: `struct_size` is the struct's first member, a `usize` (`SizedIn`), and the
+            // options are a live value of this frame, longer than they state.
             unsafe {
                 core::ptr::from_mut(&mut full)
                     .cast::<usize>()
-                    .write(T::BASE)
-            };
-            full
-        }
-        let subscriber = old(zext_subscriber_options_t {
-            link_rule: 0xFF,
-            ..zext_subscriber_options_t::default()
-        });
-        let querier = old(zext_querier_options_t {
-            link_rule: 0xFF,
-            ..zext_querier_options_t::default()
-        });
-        let queryable = old(zext_queryable_options_t {
-            link_rule: 0xFF,
-            ..zext_queryable_options_t::default()
-        });
-        let token = old(zext_liveliness_token_options_t {
-            link_rule: 0xFF,
-            ..zext_liveliness_token_options_t::default()
-        });
-        assert_eq!(
-            crate::struct_bases::zext_subscriber_options_t,
-            core::mem::offset_of!(zext_subscriber_options_t, link_rule),
-            "the base ends where the rule starts"
-        );
-        // SAFETY: no session is read but for null; the options are live values of this frame.
-        unsafe {
-            for read in [
-                stated_on(core::ptr::null(), &subscriber),
-                stated_on(core::ptr::null(), &querier),
-                stated_on(core::ptr::null(), &queryable),
-                stated_on(core::ptr::null(), &token),
-            ] {
+                    .write(T::BASE - 1);
                 assert_eq!(
-                    read.admitted_links(),
-                    Ok(EntityLinks::ANY),
-                    "no rule, no set"
+                    stated_on(core::ptr::null(), &full).admitted(),
+                    Err(Z_EINVAL)
                 );
             }
-            let reserved = zext_subscriber_options_t {
-                reserved_rule: [0, 0, 0, 0, 0, 1],
-                ..zext_subscriber_options_t::default()
-            };
-            assert_eq!(
-                stated_on(core::ptr::null(), &reserved).admitted(),
-                Err(ZEXT_ERR_UNSUPPORTED)
-            );
         }
+        short::<zext_subscriber_options_t>();
+        short::<zext_queryable_options_t>();
+        short::<zext_querier_options_t>();
+        short::<zext_liveliness_token_options_t>();
+        short::<zext_liveliness_subscriber_options_t>();
+        let reserved = zext_subscriber_options_t {
+            reserved: [0, 0, 0, 0, 0, 1],
+            ..zext_subscriber_options_t::default()
+        };
+        // SAFETY: no session is read but for null; the options are live values of this frame.
+        assert_eq!(
+            unsafe { stated_on(core::ptr::null(), &reserved) }.admitted(),
+            Err(ZEXT_ERR_UNSUPPORTED)
+        );
     }
 
     /// Every declaring door's options are read as the one head, each by its own shape: a set stated

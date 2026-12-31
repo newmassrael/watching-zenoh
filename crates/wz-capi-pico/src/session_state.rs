@@ -34,21 +34,19 @@ pub const ZEXT_SESSION_CLOSED: zext_session_phase_t = 5;
 
 /// Where a session is in its life (`zext_session_get_state`). Sized by the program: a later build
 /// appends its fields at the end, and the door writes no further than `struct_size`. 16 bytes on
-/// every target.
+/// a 64-bit target, 12 on a 32-bit one.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_session_state_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
-    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// `ZEXT_SESSION_*`.
     pub phase: zext_session_phase_t,
-    /// 1 while the session owes its program a get's end or a query's Final (a query a callback is
+    /// True while the session owes its program a get's end or a query's Final (a query a callback is
     /// answering, one the program keeps, a Final not sent yet), which `zext_close` under
-    /// `ZEXT_CLOSE_PENDING_REFUSE` waits for; 0 otherwise, and for a closed session.
-    pub busy: u8,
+    /// `ZEXT_CLOSE_PENDING_REFUSE` waits for; false otherwise, and for a closed session.
+    pub busy: bool,
     /// Why the opening of the links ended the session, where the open returned before them
     /// (`link-activation` `at-first-run`): the code `z_open` would have answered. 0 for none
     /// failed, and for a session whose open, or whose start, answered itself.
@@ -70,22 +68,23 @@ impl zext_session_state_t {
         };
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             phase,
-            busy: u8::from(!settled),
+            busy: !settled,
             open_failure,
             reserved: [0; 5],
         }
     }
 }
 
-// The layout `zext.h` declares, the same on every target.
+// The layout `zext.h` declares.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(offset_of!(zext_session_state_t, phase) == 8);
-    assert!(offset_of!(zext_session_state_t, busy) == 9);
-    assert!(offset_of!(zext_session_state_t, open_failure) == 10);
-    assert!(size_of::<zext_session_state_t>() == 16);
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_session_state_t, phase) == WORD);
+    assert!(offset_of!(zext_session_state_t, busy) == 1 + WORD);
+    assert!(offset_of!(zext_session_state_t, open_failure) == 2 + WORD);
+    assert!(offset_of!(zext_session_state_t, reserved) == 3 + WORD);
+    assert!(size_of::<zext_session_state_t>() == 8 + WORD);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
@@ -154,11 +153,10 @@ mod tests {
         ];
         for (phase, code) in phases {
             let written = zext_session_state_t::of(phase, true, Z_OK);
-            assert_eq!((written.phase, written.busy), (code, 0), "{phase:?}");
+            assert_eq!((written.phase, written.busy), (code, false), "{phase:?}");
             assert_eq!(written.open_failure, 0, "{phase:?}");
-            assert_eq!(
+            assert!(
                 zext_session_state_t::of(phase, false, Z_OK).busy,
-                1,
                 "{phase:?}"
             );
         }

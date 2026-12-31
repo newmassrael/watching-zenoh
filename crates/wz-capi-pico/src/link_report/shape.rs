@@ -13,7 +13,7 @@ pub const ZEXT_LINK_SLOT_NONE: u8 = u8::MAX;
 /// Why a send came to its outcome, where the engine judged more than the outcome says (a
 /// `ZEXT_SEND_REASON_*` value).
 pub type zext_send_reason_t = u8;
-/// `reason`: nothing judged beyond the outcome; what a library before the member writes.
+/// `reason`: nothing judged beyond the outcome.
 pub const ZEXT_SEND_REASON_NONE: zext_send_reason_t = 0;
 /// `reason`: the link was up when the operation was decided for it and ended within the call that
 /// sent it, or before, so whether the send reached the peer is not known; the outcome no route.
@@ -28,13 +28,13 @@ pub const ZEXT_SEND_REASON_NO_PEER: zext_send_reason_t = 2;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct zext_link_outcome_t {
+    pub node: crate::zid::z_id_t,
     pub slot: u8,
     pub outcome: u8,
     pub result: crate::result::ZResult,
     pub reason: zext_send_reason_t,
-    /// Written zero.
+    /// Zero.
     pub reserved: [u8; 4],
-    pub node: crate::zid::z_id_t,
 }
 
 /// How a report notes a group's send (`ZEXT_GROUP_ENTRIES_*`).
@@ -51,8 +51,6 @@ pub const ZEXT_GROUP_ENTRIES_PER_MEMBER: zext_group_entries_t = 1;
 #[derive(Clone, Copy)]
 pub struct zext_link_report_t {
     pub struct_size: usize,
-    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The program's array of `capacity` entries; NULL with a capacity of zero.
     pub entries: *mut zext_link_outcome_t,
     pub capacity: usize,
@@ -60,9 +58,8 @@ pub struct zext_link_report_t {
     pub count: usize,
     /// The sends that found no room left in the array.
     pub past_capacity: usize,
-    /// How a group's send is noted: `ZEXT_GROUP_ENTRIES_ONCE`, a program's built before the
-    /// member, or `ZEXT_GROUP_ENTRIES_PER_MEMBER`.
+    /// How a group's send is noted: `ZEXT_GROUP_ENTRIES_ONCE` or `ZEXT_GROUP_ENTRIES_PER_MEMBER`.
     pub group_entries: zext_group_entries_t,
     /// Zero.
-    pub reserved_group_entries: [u8; 7],
+    pub reserved: [u8; 7],
 }

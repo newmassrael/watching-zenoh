@@ -40,7 +40,8 @@ type BuildSnapshot = Snapshot<{ wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKET
 /// zeroed, and the source writes no byte past them. A field is only ever added at the end, so a
 /// source compiled before it leaves it unanswered. A reserved byte the source left other than zero,
 /// or a bit of `available` this build does not know, is what a later build says there: the whole
-/// answer is then no answer, as this build cannot tell what it means.
+/// answer is then no answer, as this build cannot tell what it means, and the log is told so once
+/// for each source.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceReading {
@@ -49,6 +50,10 @@ pub struct SourceReading {
     /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
     /// target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// Bytes on the heap in use now.
+    pub heap_in_use: u64,
+    /// The most bytes there have been in use.
+    pub heap_high_water: u64,
     /// Which of the readings the source answers.
     pub available: u16,
     /// How much of the time the CPU was busy since the last reading, in thousandths.
@@ -57,10 +62,6 @@ pub struct SourceReading {
     pub tasks: u16,
     /// Zero.
     pub reserved: u16,
-    /// Bytes on the heap in use now.
-    pub heap_in_use: u64,
-    /// The most bytes there have been in use.
-    pub heap_high_water: u64,
 }
 
 impl Default for SourceReading {
@@ -80,17 +81,17 @@ impl Default for SourceReading {
 }
 
 impl SourceReading {
-    /// What the source answered, or nothing for an answer this build cannot read whole.
-    fn answered(&self) -> ResourceReading {
+    /// What the source answered, or [`Unreadable`] for an answer this build cannot read whole.
+    fn answered(&self) -> Result<ResourceReading, Unreadable> {
         const KNOWN: u16 = AVAILABLE_CPU | AVAILABLE_HEAP | AVAILABLE_TASKS;
         if self.available & !KNOWN != 0
             || self.reserved != 0
             || self.reserved_size.iter().any(|byte| *byte != 0)
         {
-            return ResourceReading::default();
+            return Err(Unreadable);
         }
         let has = |part| self.available & part != 0;
-        ResourceReading {
+        Ok(ResourceReading {
             cpu_permille: has(AVAILABLE_CPU).then_some(self.cpu_permille),
             heap: has(AVAILABLE_HEAP).then_some(HeapReading {
                 in_use: self.heap_in_use,
@@ -98,7 +99,31 @@ impl SourceReading {
             }),
             tasks: has(AVAILABLE_TASKS).then_some(self.tasks),
             events_dropped: None,
-        }
+        })
+    }
+}
+
+/// A source's answer that sets a reserved byte or a part this build does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unreadable;
+
+/// The source that stands, by twice how many were set, and in the low bit whether the program was
+/// told that it answers what this build cannot read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Standing(u32);
+
+impl Standing {
+    /// Another source stands, or none does.
+    fn moved(&mut self) {
+        self.0 = (self.0 | 1).wrapping_add(1);
+    }
+
+    /// Whether the program is told now of an answer that the source standing `at` a read's start
+    /// gave: once for each source, and not of one that has gone since.
+    fn tells(&mut self, at: Self) -> bool {
+        let first = *self == at && self.0 & 1 == 0;
+        self.0 |= u32::from(first);
+        first
     }
 }
 
@@ -113,9 +138,9 @@ pub const AVAILABLE_HEAP: u16 = HAS_HEAP as u16;
 /// The source answers the task count.
 pub const AVAILABLE_TASKS: u16 = HAS_TASKS as u16;
 
-/// What the source `read` answers called with `context`, a closure's, or nothing for a source that
+/// What the source `read` answers called with `context`, a closure's: no part for a source that
 /// could not.
-fn read_source(read: SourceFn, context: *mut c_void) -> ResourceReading {
+fn read_source(read: SourceFn, context: *mut c_void) -> Result<ResourceReading, Unreadable> {
     // Sized as this build's struct, so a source compiled against a shorter one writes its own
     // prefix and the fields past it stay unanswered.
     let mut out = SourceReading::default();
@@ -125,13 +150,14 @@ fn read_source(read: SourceFn, context: *mut c_void) -> ResourceReading {
     if code == 0 {
         out.answered()
     } else {
-        ResourceReading::default()
+        Ok(ResourceReading::default())
     }
 }
 
 struct Doors {
     sampler: BuildSampler,
     source: Place<SourceFn>,
+    standing: Standing,
     origin: Instant,
 }
 
@@ -187,6 +213,7 @@ fn doors() -> &'static Mutex<Doors> {
             // own: the sampler takes the build's period.
             sampler: sampler(&wz_session_core::limits::RuntimeLimits::BUILD),
             source: Place::new(),
+            standing: Standing::default(),
             origin: Instant::now(),
         })
     })
@@ -210,7 +237,11 @@ fn locked() -> MutexGuard<'static, Doors> {
 pub unsafe fn set_source(read: Option<SourceFn>, drop: Option<DropFn>, context: *mut c_void) {
     // SAFETY: the contract of this function is the closure's.
     let source = unsafe { Closure::new(read, drop, context) }.with_its_call();
-    let let_go = locked().source.put(source);
+    let let_go = {
+        let mut doors = locked();
+        doors.standing.moved();
+        doors.source.put(source)
+    };
     core::mem::drop(let_go);
 }
 
@@ -228,15 +259,28 @@ pub fn poll(messages: impl FnOnce() -> Option<BuildMessageReading>) -> bool {
             if !doors.sampler.is_due(now) {
                 return None;
             }
-            due = Some(now);
+            due = Some((now, doors.standing));
             Some(())
         },
         read_source,
     );
-    let Some(now) = due else {
+    let Some((now, at)) = due else {
         return false;
     };
-    let reading = reading.unwrap_or_default();
+    let reading = match reading {
+        Some(Ok(reading)) => reading,
+        Some(Err(Unreadable)) => {
+            let tells = locked().standing.tells(at);
+            if tells {
+                wz_session_core::diag_warn!(
+                    "the resource source answers a reserved byte that is not zero or a part this \
+                     library does not know: its answers are read as none"
+                );
+            }
+            ResourceReading::default()
+        }
+        None => ResourceReading::default(),
+    };
     let reading = with_events_dropped(reading);
     let messages = messages().unwrap_or_else(BuildMessageReading::empty);
     locked().sampler.take(now, reading, messages);
@@ -300,6 +344,10 @@ mod tests {
         }
 
         fn read(&mut self) -> ResourceReading {
+            self.answers().expect("an answer this build reads")
+        }
+
+        fn answers(&mut self) -> Result<ResourceReading, Unreadable> {
             read_source(answer, self.context())
         }
     }
@@ -352,12 +400,12 @@ mod tests {
         use core::mem::{offset_of, size_of};
         assert_eq!(offset_of!(SourceReading, struct_size), 0);
         assert_eq!(offset_of!(SourceReading, reserved_size), size_of::<usize>());
-        assert_eq!(offset_of!(SourceReading, available), 8);
-        assert_eq!(offset_of!(SourceReading, cpu_permille), 10);
-        assert_eq!(offset_of!(SourceReading, tasks), 12);
-        assert_eq!(offset_of!(SourceReading, reserved), 14);
-        assert_eq!(offset_of!(SourceReading, heap_in_use), 16);
-        assert_eq!(offset_of!(SourceReading, heap_high_water), 24);
+        assert_eq!(offset_of!(SourceReading, heap_in_use), 8);
+        assert_eq!(offset_of!(SourceReading, heap_high_water), 16);
+        assert_eq!(offset_of!(SourceReading, available), 24);
+        assert_eq!(offset_of!(SourceReading, cpu_permille), 26);
+        assert_eq!(offset_of!(SourceReading, tasks), 28);
+        assert_eq!(offset_of!(SourceReading, reserved), 30);
         assert_eq!(size_of::<SourceReading>(), 32);
     }
 
@@ -413,16 +461,39 @@ mod tests {
             },
         ] {
             assert_eq!(
-                Told::answering(answer).read(),
-                ResourceReading::default(),
+                Told::answering(answer).answers(),
+                Err(Unreadable),
                 "{answer:?}"
             );
         }
     }
 
+    /// The log is told of a source's unreadable answers once, again of the source set after it, and
+    /// not of a source for another's answer. Turned red by a warning at each poll, one that the
+    /// first source's keeps from the next, or one that a source set during the read is marked by.
+    #[test]
+    fn each_source_is_told_of_once() {
+        let mut standing = Standing::default();
+        for _ in 0..2 {
+            standing.moved();
+            let at = standing;
+            assert!(standing.tells(at), "its first unreadable answer");
+            assert!(!standing.tells(at), "one read beside the first");
+            assert!(!standing.tells(standing), "each after it");
+        }
+        let before = standing;
+        standing.moved();
+        assert!(!standing.tells(before), "one that has gone");
+        assert!(standing.tells(standing), "the one that stands");
+        let mut last = Standing(u32::MAX);
+        last.moved();
+        assert!(last.tells(last), "past the count's end");
+    }
+
     #[test]
     fn a_field_past_what_a_source_writes_is_not_answered() {
-        let reading = read_source(write_a_shorter_struct, core::ptr::null_mut());
+        let reading = read_source(write_a_shorter_struct, core::ptr::null_mut())
+            .expect("an answer this build reads");
         assert_eq!(reading.cpu_permille, Some(250));
         assert_eq!(reading.tasks, None);
         assert_eq!(reading.heap, None);

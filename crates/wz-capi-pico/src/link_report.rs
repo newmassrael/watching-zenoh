@@ -20,10 +20,7 @@ pub use shape::{
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no entry, no
 // room, a group once).
 #[cfg(feature = "link-report")]
-crate::sized_in::sized_in!(unsafe zext_link_report_t, reserved: [
-    reserved_size,
-    reserved_group_entries,
-]);
+crate::sized_in::sized_in!(unsafe zext_link_report_t, reserved: [reserved]);
 
 /// What counts the sends of one get or write: a program's report a door read and found it can
 /// fill, where it lies, which holds its own counts.
@@ -90,9 +87,7 @@ impl ReportOut {
     pub(crate) unsafe fn of(at: *mut zext_link_report_t) -> Result<Self, crate::result::ZResult> {
         // SAFETY: the caller's.
         let read = unsafe { crate::sized_in::read_in(at.cast_const()) }?;
-        if read.reserved_size.iter().any(|byte| *byte != 0)
-            || read.reserved_group_entries.iter().any(|byte| *byte != 0)
-        {
+        if read.reserved != [0; 7] {
             return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
         }
         let by_member = match read.group_entries {
@@ -179,34 +174,23 @@ impl ReportOut {
         !self.there.get() && self.gone.get() < self.made.get()
     }
 
-    /// The program's report as it stands, its fields before `group_entries` read, which every
-    /// program's struct holds (`SizedIn::BASE`), the way of noting groups kept apart
-    /// (`Self::by_member`); where no program handed one, one with no room.
+    /// The program's report as it stands, the way of noting groups kept apart (`Self::by_member`);
+    /// where no program handed one, one with no room.
     fn read(&self) -> zext_link_report_t {
-        let mut report = zext_link_report_t {
-            struct_size: 0,
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            entries: core::ptr::null_mut(),
-            capacity: 0,
-            count: 0,
-            past_capacity: 0,
-            group_entries: ZEXT_GROUP_ENTRIES_ONCE,
-            reserved_group_entries: [0; 7],
-        };
         let Some(at) = self.at else {
-            return report;
+            return zext_link_report_t {
+                struct_size: 0,
+                entries: core::ptr::null_mut(),
+                capacity: 0,
+                count: 0,
+                past_capacity: 0,
+                group_entries: ZEXT_GROUP_ENTRIES_ONCE,
+                reserved: [0; 7],
+            };
         };
-        let at = at.as_ptr();
-        // SAFETY: `of`'s caller's: the report is readable for its `struct_size`, which covers
-        // every field up to `group_entries`, the size rule's base.
-        unsafe {
-            report.struct_size = core::ptr::addr_of!((*at).struct_size).read_unaligned();
-            report.entries = core::ptr::addr_of!((*at).entries).read_unaligned();
-            report.capacity = core::ptr::addr_of!((*at).capacity).read_unaligned();
-            report.count = core::ptr::addr_of!((*at).count).read_unaligned();
-            report.past_capacity = core::ptr::addr_of!((*at).past_capacity).read_unaligned();
-        }
-        report
+        // SAFETY: `of`'s caller's: the report is readable for its `struct_size`, which is the
+        // struct's own at the least (`SizedIn::BASE`).
+        unsafe { at.as_ptr().read_unaligned() }
     }
 
     /// Write the counts into the program's report, where one was handed: `count` entries, and
@@ -377,13 +361,12 @@ mod tests {
     fn report_of(entries: *mut zext_link_outcome_t, capacity: usize) -> zext_link_report_t {
         zext_link_report_t {
             struct_size: core::mem::size_of::<zext_link_report_t>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             entries,
             capacity,
             count: 7,
             past_capacity: 7,
             group_entries: ZEXT_GROUP_ENTRIES_ONCE,
-            reserved_group_entries: [0; 7],
+            reserved: [0; 7],
         }
     }
 
@@ -586,11 +569,10 @@ mod tests {
         assert_eq!(out.sends(), (3, 2), "a group's, noted as taken");
     }
 
-    /// A report says how it notes a group: once where it states nothing, a program's built before
-    /// the member among them, whose struct ends where the member begins, and once for each member
+    /// A report says how it notes a group: once where it states nothing, and once for each member
     /// where it states so. A value that names no way is `Z_EINVAL`, and a reserved byte past it
-    /// `ZEXT_ERR_UNSUPPORTED`. Turned red by a report whose base takes the member in (the short struct refused),
-    /// a member read as another, or an unnamed way taken.
+    /// `ZEXT_ERR_UNSUPPORTED`. Turned red by a member read as another, an unnamed way taken, or a
+    /// reserved byte left unread.
     #[test]
     fn a_report_says_whether_a_group_is_noted_once_for_each_member() {
         let mut entries = [BLANK; 1];
@@ -603,19 +585,16 @@ mod tests {
                 .by_member(),
             "a group once where the report states nothing"
         );
-        report.struct_size = core::mem::offset_of!(zext_link_report_t, group_entries);
-        report.group_entries = 0xee;
-        assert!(
-            !read(&mut report)
-                .expect("a struct of a program built before the member")
-                .by_member(),
-            "the member past the program's struct is not read"
-        );
-        report.struct_size = core::mem::size_of::<zext_link_report_t>();
         report.group_entries = ZEXT_GROUP_ENTRIES_PER_MEMBER;
         assert!(read(&mut report).expect("per member").by_member());
         report.group_entries = ZEXT_GROUP_ENTRIES_PER_MEMBER + 1;
         assert_eq!(read(&mut report).err(), Some(crate::result::Z_EINVAL));
+        report.group_entries = ZEXT_GROUP_ENTRIES_ONCE;
+        report.reserved[6] = 1;
+        assert_eq!(
+            read(&mut report).err(),
+            Some(crate::result::ZEXT_ERR_UNSUPPORTED)
+        );
     }
 
     /// Each entry holds the code its operation answers for a send that came to its outcome: a send
@@ -692,37 +671,28 @@ mod tests {
     }
 
     /// The entry and the report have the layout the header declares: an entry of 24 bytes on
-    /// every target, its node at 8, and a report sized by its first field whose members past
-    /// `struct_size` start at 8 on every target, with no byte a C compiler pads. Turned red by a
-    /// report without `reserved_size` on a 32-bit target, a member moved, or tail padding.
+    /// every target, its node first, and a report of pointers and sizes with its bytes at the
+    /// end, no byte of either one a C compiler pads. Turned red by a member moved or a hole.
     #[test]
     fn the_entry_and_the_report_have_the_layout_the_header_declares() {
         use core::mem::{align_of, offset_of, size_of};
-        assert_eq!(offset_of!(zext_link_outcome_t, slot), 0);
-        assert_eq!(offset_of!(zext_link_outcome_t, outcome), 1);
-        assert_eq!(offset_of!(zext_link_outcome_t, result), 2);
-        assert_eq!(offset_of!(zext_link_outcome_t, reason), 3);
-        assert_eq!(offset_of!(zext_link_outcome_t, reserved), 4);
-        assert_eq!(offset_of!(zext_link_outcome_t, node), 8);
+        assert_eq!(offset_of!(zext_link_outcome_t, node), 0);
+        assert_eq!(offset_of!(zext_link_outcome_t, slot), 16);
+        assert_eq!(offset_of!(zext_link_outcome_t, outcome), 17);
+        assert_eq!(offset_of!(zext_link_outcome_t, result), 18);
+        assert_eq!(offset_of!(zext_link_outcome_t, reason), 19);
+        assert_eq!(offset_of!(zext_link_outcome_t, reserved), 20);
         assert_eq!(size_of::<zext_link_outcome_t>(), 24);
         assert_eq!(align_of::<zext_link_outcome_t>(), 1);
         let word = size_of::<usize>();
         assert_eq!(offset_of!(zext_link_report_t, struct_size), 0);
-        assert_eq!(offset_of!(zext_link_report_t, entries), 8);
-        assert_eq!(offset_of!(zext_link_report_t, capacity), 8 + word);
-        assert_eq!(offset_of!(zext_link_report_t, count), 8 + 2 * word);
-        assert_eq!(offset_of!(zext_link_report_t, past_capacity), 8 + 3 * word);
-        assert_eq!(offset_of!(zext_link_report_t, group_entries), 8 + 4 * word);
-        assert_eq!(
-            offset_of!(zext_link_report_t, reserved_group_entries),
-            9 + 4 * word
-        );
-        assert_eq!(size_of::<zext_link_report_t>(), 16 + 4 * word);
-        assert_eq!(
-            crate::struct_bases::zext_link_report_t,
-            8 + 4 * word,
-            "a program built before group_entries hands the struct up to it"
-        );
+        assert_eq!(offset_of!(zext_link_report_t, entries), word);
+        assert_eq!(offset_of!(zext_link_report_t, capacity), 2 * word);
+        assert_eq!(offset_of!(zext_link_report_t, count), 3 * word);
+        assert_eq!(offset_of!(zext_link_report_t, past_capacity), 4 * word);
+        assert_eq!(offset_of!(zext_link_report_t, group_entries), 5 * word);
+        assert_eq!(offset_of!(zext_link_report_t, reserved), 1 + 5 * word);
+        assert_eq!(size_of::<zext_link_report_t>(), 8 + 5 * word);
     }
 }
 
@@ -841,13 +811,12 @@ mod world_tests {
         }];
         let mut report = zext_link_report_t {
             struct_size: core::mem::size_of::<zext_link_report_t>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             entries: entries.as_mut_ptr(),
             capacity: entries.len(),
             count: 7,
             past_capacity: 7,
             group_entries: 0,
-            reserved_group_entries: [0; 7],
+            reserved: [0; 7],
         };
         let ended = AtomicUsize::new(0);
         assert_eq!(get(&dialling, &key, &mut report, &ended), Z_OK);

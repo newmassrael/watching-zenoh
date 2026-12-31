@@ -34,7 +34,6 @@ use crate::world::World;
 /// What the door writes nothing over where it refuses.
 const UNWRITTEN: zext_endpoint_facts_t = zext_endpoint_facts_t {
     struct_size: size_of::<zext_endpoint_facts_t>(),
-    reserved_size: [0; 8 - size_of::<usize>()],
     tries: 0xA5A5,
     failed: 0xA5A5,
     native: 0x5A5A,

@@ -1,0 +1,9 @@
+summary = '''
+`zext_task_attributes_t`'s `priority_stated`, `zext_entity_settings_t`'s `complete` and
+`zext_session_state_t`'s `busy` are `bool` where they were `uint8_t`; the `source` of a
+`zext_pfn_event_emit_t` is a `zext_event_source_t`; and `zext_session_step_report_t`'s `faces_up` is
+`uint32_t`, over the reserved bytes beside it.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"

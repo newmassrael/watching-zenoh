@@ -4,14 +4,15 @@ A clock source and a resource source are handed over as closures. `zext_clock_so
 2026-12-31. `drop` may be NULL, and runs once with the context, after the last read has returned: when
 the clock is unregistered or its registry released, when another source takes the place of a source or
 it is cleared, and before the door returns when it refuses the clock or `read` is NULL. Neither
-`zext_clock_source_unregister` nor `zext_object_pool_release` waits for a read that runs, and a clock may
-unregister itself, and a source clear itself, from inside its read.
+`zext_clock_source_unregister` nor `zext_object_pool_release` waits for a read that runs, where both did, so
+the meaning of their return changes too: a program lets go of what the context points to in `drop`, and not
+because either returned. A clock may unregister itself, and a source clear itself, from inside its read.
 
 The bits of a resource reading's `available` (`zext_snapshot_parts_t`) are `uint16_t` in place of
 `uint8_t`; the owner approved this change on 2026-12-31. `zext_resource_reading_t` keeps its 32 bytes and
 the places of its other members: the second byte comes from `reserved`, and `reserved2` is named
 `reserved`. A reading with a reserved byte that is not zero, or a bit of `available` the library does not
-know, is taken as no answer. A program is built again.
+know, is taken as no answer, which the library's log is told once for each source. A program is built again.
 '''
 change = "break"
 reason = '''a program that registers a callback has to know when its context is its own again, which a drop run after the last read says and a pair of a function and a pointer cannot; and a reading taken as if a byte the source wrote were not there would say what the source did not.'''

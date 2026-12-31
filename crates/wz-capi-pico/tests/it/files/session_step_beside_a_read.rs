@@ -53,8 +53,8 @@ const STEP_MS: u32 = 20;
 const STEPS: usize = 500;
 
 /// The links the dialler has up, written into a report the door was handed with another count.
-const UP: u16 = 1;
-const NOT_WRITTEN: u16 = 9;
+const UP: u32 = 1;
+const NOT_WRITTEN: u32 = 9;
 
 /// A loaned session handed to another thread, as a C program hands its pointer.
 #[derive(Clone, Copy)]
@@ -76,8 +76,8 @@ impl Loaned {
 #[derive(Debug, PartialEq, Eq)]
 struct Answers {
     unreported: ZResult,
-    inside: (ZResult, u16),
-    beside: (ZResult, u16),
+    inside: (ZResult, u32),
+    beside: (ZResult, u32),
     waited_ns: u64,
 }
 
@@ -91,7 +91,7 @@ struct Probe {
     answers: Mutex<Option<Answers>>,
 }
 
-unsafe fn step(session: Loaned, most_ms: u32) -> (ZResult, u16) {
+unsafe fn step(session: Loaned, most_ms: u32) -> (ZResult, u32) {
     let mut report = zext_session_step_report_t {
         faces_up: NOT_WRITTEN,
         ..Default::default()

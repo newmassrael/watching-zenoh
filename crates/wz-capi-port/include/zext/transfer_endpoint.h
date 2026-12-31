@@ -49,11 +49,8 @@ typedef uint8_t zext_transfer_put_outcome_t;
  * poll. Since revision @abi-revision(transfer-endpoint-stall) */
 #define ZEXT_TRANSFER_PUT_LATER ((zext_transfer_put_outcome_t)2)
 
-/* What an event tells (zext_transfer_endpoint_event_t's kind). The type was
- * named zext_transfer_event_kind_t until revision
- * @abi-revision(constant-types), which names it still. */
+/* What an event tells (zext_transfer_endpoint_event_t's kind). */
 typedef uint8_t zext_transfer_endpoint_event_kind_t;
-typedef zext_transfer_endpoint_event_kind_t zext_transfer_event_kind_t;
 /* no event: what a function that found none leaves */
 #define ZEXT_TRANSFER_EVENT_NONE ((zext_transfer_endpoint_event_kind_t)0)
 /* a message was received whole: whole and whole_len, until given back; asks
@@ -73,11 +70,8 @@ typedef zext_transfer_endpoint_event_kind_t zext_transfer_event_kind_t;
  * @abi-revision(transfer-endpoint-decides) */
 #define ZEXT_TRANSFER_EVENT_OFFERED ((zext_transfer_endpoint_event_kind_t)5)
 
-/* How a receiver of a message sent came out (the event's end). The type was
- * named zext_transfer_end_t until revision @abi-revision(constant-types),
- * which names it still. */
+/* How a receiver of a message sent came out (the event's end). */
 typedef uint8_t zext_transfer_endpoint_end_t;
-typedef zext_transfer_endpoint_end_t zext_transfer_end_t;
 /* it said it has the message */
 #define ZEXT_TRANSFER_END_RELEASED ((zext_transfer_endpoint_end_t)0)
 /* every piece was sent, and the protocol has nothing it says to that: the
@@ -374,48 +368,43 @@ typedef struct zext_transfer_put_t {
 } zext_transfer_put_t;
 
 /* What came of a message: 112 bytes on a 64-bit target, 104 on a 32-bit one,
- * with no padding. A number that does not apply is 0. key is there since
- * revision @abi-revision(transfer-endpoint-keys): a program built before it
- * hands a struct_size that ends before it, and it is not written. */
+ * with no padding. A number that does not apply is 0. */
 typedef struct zext_transfer_endpoint_event_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
+  const uint8_t *whole; /* the message received whole, in the storage until
+                           it is given back; NULL for another event */
+  size_t whole_len;
   uint64_t id;       /* the id of the transfer received; 0 for a protocol
                         that states none */
-  uint64_t sender;   /* the number its sender is known by */
   uint64_t target;   /* the number of the message it moved */
-  uint64_t total;    /* the bytes it moved */
-  uint64_t reason;   /* the reason its sender gave a transfer up for */
-  uint64_t bytes;    /* how many bytes of a message that failed had arrived */
+  uint64_t key; /* the key of the instance of the message received */
+  uint64_t sender;   /* the number its sender is known by */
   uint64_t receiver; /* the receiver a message sent is over for */
+  uint64_t total;    /* the bytes it moved */
+  uint64_t bytes;    /* how many bytes of a message that failed had arrived */
+  uint64_t reason;   /* the reason its sender gave a transfer up for */
   uint64_t result;   /* what that receiver last said of it */
   uint32_t message;  /* the message sent, by the number its send gave it */
   uint32_t place;    /* the place a message received whole lies in */
+  zext_transfer_has_t has; /* ZEXT_TRANSFER_HAS_* of the numbers said */
   zext_transfer_endpoint_event_kind_t kind; /* ZEXT_TRANSFER_EVENT_* */
   zext_transfer_endpoint_end_t end;         /* for _RECEIVER_ENDED */
   zext_transfer_failure_t failure; /* for _FAILED */
   zext_transfer_answer_t answer; /* for _RECEIVER_ENDED, the receiver's
                                     answer to the offer: a refused one's
-                                    cause; since revision
-                                    @abi-revision(transfer-endpoint-answers) */
-  zext_transfer_has_t has; /* ZEXT_TRANSFER_HAS_* of the numbers said */
-  uint8_t asks; /* for _OFFERED, 1 when the program is to take or refuse the
-                   transfer with zext_transfer_endpoint_admit; 0 for one of
-                   a protocol with no offer, opened by its first piece,
-                   which is received and given up with
-                   zext_transfer_endpoint_cancel_received; since revision
-                   @abi-revision(transfer-endpoint-decides). For _RECEIVED,
-                   1 when the program is to keep or reject the message with
-                   zext_transfer_endpoint_judge, which it does not give back
-                   until then; since revision
-                   @abi-revision(transfer-endpoint-judges) */
-  uint8_t reserved[1];
-  const uint8_t *whole; /* the message received whole, in the storage until
-                           it is given back; NULL for another event */
-  size_t whole_len;
-  uint64_t key; /* the key of the instance of the message received */
+                                    cause */
+  bool asks; /* for _OFFERED, true when the program is to take or refuse the
+                transfer with zext_transfer_endpoint_admit; false for one of
+                a protocol with no offer, opened by its first piece, which is
+                received and given up with
+                zext_transfer_endpoint_cancel_received. For _RECEIVED, true
+                when the program is to keep or reject the message with
+                zext_transfer_endpoint_judge, which it does not give back
+                until then */
+  uint8_t reserved;  /* zero */
 } zext_transfer_endpoint_event_t;
 
 /* What an endpoint counted since it was made: 16 bytes on every target, with
@@ -437,16 +426,10 @@ typedef struct zext_transfer_endpoint_counts_t {
  * @abi-revision(transfer-endpoint-binding). */
 typedef struct zext_transfer_binding_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
   const zext_loaned_time_base_t *time_base; /* the clock of the endpoint's
                                               times, held while it is bound;
                                               NULL: the host's monotonic
                                               clock from the bind */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_tail; /* zero; the pointer takes 8 bytes on every target */
-#endif
 } zext_transfer_binding_options_t;
 
 #if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1

@@ -68,10 +68,7 @@ pub struct zext_session_step_report_t {
     pub writes_not_sent: u32,
     /// How many of the session's links are up after the step: an application-driven open is done
     /// once this is above 0.
-    pub faces_up: u16,
-    /// Zero. It names the bytes a C compiler would pad the struct with, so a field a later build
-    /// appends lies past every byte this build's `struct_size` covers.
-    pub reserved: u16,
+    pub faces_up: u32,
 }
 
 impl Default for zext_session_step_report_t {
@@ -83,7 +80,6 @@ impl Default for zext_session_step_report_t {
             sends_not_made: 0,
             writes_not_sent: 0,
             faces_up: 0,
-            reserved: 0,
         }
     }
 }
@@ -200,7 +196,7 @@ fn step_reported(
                 next_due_ms: done.next_due_ms,
                 sends_not_made: done.sends_not_made,
                 writes_not_sent: done.writes_not_sent,
-                faces_up: done.faces_up,
+                faces_up: done.faces_up.into(),
                 ..Default::default()
             });
             Z_OK
@@ -289,7 +285,6 @@ mod tests {
             word + 8
         );
         assert_eq!(offset_of!(zext_session_step_report_t, faces_up), word + 12);
-        assert_eq!(offset_of!(zext_session_step_report_t, reserved), word + 14);
         assert_eq!(size_of::<zext_session_step_report_t>(), word + 16);
         assert_eq!(
             crate::struct_bases::zext_session_step_report_t,

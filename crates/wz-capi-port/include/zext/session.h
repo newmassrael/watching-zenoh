@@ -118,8 +118,7 @@ typedef struct zext_session_step_report_t {
   uint32_t next_due_ms;
   uint32_t sends_not_made;
   uint32_t writes_not_sent;
-  uint16_t faces_up;
-  uint16_t reserved; /* zero */
+  uint32_t faces_up;
 } zext_session_step_report_t;
 
 /* One step of a session the program runs on its own cycle, on the calling
@@ -514,13 +513,13 @@ typedef uint8_t zext_task_policy_t;
  * stack_bytes: the bytes of the thread's stack. affinity: the CPUs it may run
  * on, bit n CPU n, those of the thread that starts it with 0; on Linux and
  * Android those that thread may run on, on Windows those of the process's
- * mask, on another host none. priority_stated 1:
+ * mask, on another host none. priority_stated true:
  * it runs at priority under policy, ZEXT_TASK_POLICY_SYSTEM the host's
  * time-sharing scheduler on its own scale (the thread's nice value on Linux and
  * Android, -20 the highest and 19 the lowest; a SetThreadPriority level on
  * Windows: -15, -2 to 2, 15), ZEXT_TASK_POLICY_FIFO and
  * ZEXT_TASK_POLICY_ROUND_ROBIN POSIX's SCHED_FIFO and SCHED_RR between the
- * host's least and most level, none on Windows; 0: at the priority of the
+ * host's least and most level, none on Windows; false: at the priority of the
  * thread that starts it, policy and priority then 0.
  * @arm(multi-threaded)
  * start_ms, in a build with task-deadlines: how long a start of the read task
@@ -532,13 +531,12 @@ typedef uint8_t zext_task_policy_t;
  * Both are the read task's alone: a path's task starts and stops with it.
  * @arm-end
  *
- * Since revision @abi-revision(task-names): name, the name each thread of the
+ * name: the name each thread of the
  * task is given, copied by the function: at most ZEXT_TASK_NAME_BYTES - 1 bytes
  * of printable ASCII and a NUL, empty for the library's own. It is shown where
  * the host names a thread (Linux and Android, as the kernel's 16 bytes; Apple's
  * hosts; Windows, as the thread's description) and left out elsewhere, never
- * refused. A program built before it sizes the struct short of it and states no
- * name. */
+ * refused. */
 typedef struct zext_task_attributes_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -547,12 +545,13 @@ typedef struct zext_task_attributes_t {
   uint64_t stack_bytes; /* 0: the host's default; of "lease", the library's */
   uint64_t affinity;    /* 0: the starting thread's CPUs */
   int32_t priority;
-  zext_task_policy_t policy; /* ZEXT_TASK_POLICY_* */
-  uint8_t priority_stated;   /* 1: priority under policy; 0: the starter's */
-  uint8_t reserved[2];       /* zero */
   uint32_t start_ms;         /* 0: a start waits until each thread begins */
   uint32_t stop_ms;          /* 0: a stop waits until every thread ends */
   char name[ZEXT_TASK_NAME_BYTES]; /* NUL-ended; empty: the library's */
+  zext_task_policy_t policy; /* ZEXT_TASK_POLICY_* */
+  bool priority_stated;      /* true: priority under policy; false: the
+                                starter's */
+  uint8_t reserved[2];       /* zero */
 } zext_task_attributes_t;
 
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
@@ -680,14 +679,12 @@ typedef uint32_t zext_open_start_t;
 
 /* What zext_open adds to z_open, sized by the program:
  * declarations, an array of count elements, are declared into the session
- * before any of its links is opened; start says when the links open. A
- * program sized before start states none and has the open's one step. */
+ * before any of its links is opened; start says when the links open. */
 typedef struct zext_open_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
-  zext_open_start_t start;  /* ZEXT_OPEN_START_*; since revision
-                               @abi-revision(open-start-later) */
+  zext_open_start_t start;  /* ZEXT_OPEN_START_* */
   uint32_t reserved_start;  /* zero */
 } zext_open_options_t;
 
@@ -728,16 +725,14 @@ typedef uint32_t zext_close_pending_t;
  * ZEXT_CLOSE_STAY_CLOSING waits for the session's threads and the callbacks
  * in flight, 0 for the close that waits as z_close does. timeout_ms does not
  * bound the sends of the undeclarations and of the CLOSE message, which the
- * session's queue settings bound as any other. A program sized before
- * on_failure states none and has z_close's behaviour. */
+ * session's queue settings bound as any other. */
 typedef struct zext_close_options_t {
   size_t struct_size;
   zext_declaration_t *declarations;
   size_t count;
   zext_close_failure_t on_failure;
   zext_close_pending_t pending;
-  uint32_t timeout_ms;       /* milliseconds; since revision
-                                @abi-revision(close-waits-for-threads) */
+  uint32_t timeout_ms;       /* milliseconds */
   uint32_t reserved_timeout; /* zero */
 } zext_close_options_t;
 
@@ -966,9 +961,6 @@ struct zext_loaned_entropy_t;
  * sockets, clock and random bytes and the build's memory serve. */
 typedef struct zext_open_device_t {
   size_t struct_size;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
   const z_id_t *zid; /* the session's id, in place of the table's; or NULL */
   /* The open takes a reference of its own of each of the three. */
   const struct zext_loaned_transport_t *transport;
@@ -1096,20 +1088,16 @@ typedef uint8_t zext_session_phase_t;
 #define ZEXT_SESSION_CLOSED ((zext_session_phase_t)5)
 
 /* Where a session is in its life, sized by the program, struct_size first:
- * 16 bytes on every target. busy is 1 while the session owes its program a
+ * 16 bytes on a 64-bit target, 12 on a 32-bit one. busy is true while the session owes its program a
  * get's end or a query's Final (what ZEXT_CLOSE_PENDING_REFUSE waits for),
- * 0 otherwise and for a closed session. open_failure, since revision
- * @abi-revision(open-failure-code), is why the links of a session whose open
+ * false otherwise and for a closed session. open_failure is why the links of a session whose open
  * returned before them did not come up, which closed it: the code z_open would
  * have answered, 0 for none failed and for a session whose open or start
  * answered itself. */
 typedef struct zext_session_state_t {
   size_t struct_size;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
   zext_session_phase_t phase; /* ZEXT_SESSION_* */
-  uint8_t busy;
+  bool busy;
   z_result_t open_failure;
   uint8_t reserved[5]; /* zero */
 } zext_session_state_t;

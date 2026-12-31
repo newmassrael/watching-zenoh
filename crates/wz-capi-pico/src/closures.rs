@@ -268,7 +268,7 @@ zext_closure_family! {
 /// The bytes of a sample a replay subscriber hands on, as its door builds it: the doors' library
 /// holds a sample as storage of this size, and the door holds its struct to it in every build.
 #[cfg(feature = "replay-cache")]
-pub const REPLAY_SAMPLE_BYTES: usize = 3 * core::mem::size_of::<usize>() + 32;
+pub const REPLAY_SAMPLE_BYTES: usize = 4 * core::mem::size_of::<usize>() + 24;
 /// The alignment of a sample a replay subscriber hands on, a word's, held as
 /// [`REPLAY_SAMPLE_BYTES`] is.
 #[cfg(feature = "replay-cache")]

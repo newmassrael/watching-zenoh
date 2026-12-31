@@ -221,25 +221,21 @@ pub type zext_get_end_fn = unsafe extern "C" fn(end: zext_get_end_t, context: *m
 #[derive(Clone, Copy)]
 pub struct zext_get_options_t {
     pub struct_size: usize,
-    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The set of links the get is asked on; one of no slot states none (`switch-doors`).
-    pub links: crate::link_slots::zext_link_set_t,
     /// Told the get's end, once, before the closure's drop; none for NULL (`get-options`).
     pub ended: Option<zext_get_end_fn>,
     /// The one node the get is asked of, by its zenoh id; NULL for every node, as the twin
     /// (`get-to-peer`).
     pub destination: *const crate::zid::z_id_t,
+    /// Where what became of each send of the get is written, link by link; NULL for no report
+    /// (`link-report`).
+    pub link_report: *mut crate::link_report::zext_link_report_t,
+    /// The set of links the get is asked on; one of no slot states none (`switch-doors`).
+    pub links: crate::link_slots::zext_link_set_t,
     /// How a destination no link reaches is asked: `ZEXT_GET_FALLBACK_NONE`, or
     /// `ZEXT_GET_FALLBACK_GROUP` with a destination (`get-to-peer`).
     pub fallback: zext_get_fallback_t,
     /// Zero.
     pub reserved: [u8; 7],
-    /// Where what became of each send of the get is written, link by link; NULL for no report
-    /// (`link-report`).
-    pub link_report: *mut crate::link_report::zext_link_report_t,
-    /// Zero: with it `link_report` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
 }
 
 #[cfg(any(
@@ -251,31 +247,24 @@ impl Default for zext_get_options_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             links: crate::link_slots::zext_link_set_t { slots: 0 },
             ended: None,
             destination: core::ptr::null(),
             fallback: 0,
             reserved: [0; 7],
             link_report: core::ptr::null_mut(),
-            reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no set, no
-// `ended`, no destination, no fallback, no report). A program built before the report ends its
-// struct where `link_report` begins, and states none.
+// `ended`, no destination, no fallback, no report).
 #[cfg(any(
     feature = "get-options",
     feature = "get-to-peer",
     feature = "switch-doors"
 ))]
-crate::sized_in::sized_in!(unsafe zext_get_options_t, reserved: [
-    reserved_size,
-    reserved,
-    reserved_link_report,
-]);
+crate::sized_in::sized_in!(unsafe zext_get_options_t, reserved: [reserved]);
 
 /// The wz options of `zext_liveliness_get`, read under the size rule (`crate::sized_in`); every
 /// member's zero is its default.
@@ -291,12 +280,12 @@ pub struct zext_liveliness_get_options_t {
     /// The one node the snapshot is asked of, by its zenoh id; NULL for every node, as the twin
     /// (`get-to-peer`).
     pub destination: *const crate::zid::z_id_t,
+    /// The set of links the snapshot is asked on; one of no slot states none (`switch-doors`).
+    pub links: crate::link_slots::zext_link_set_t,
     /// Only `0`, none, is taken (`zext_liveliness_get`).
     pub fallback: zext_get_fallback_t,
     /// Zero.
     pub reserved: [u8; 7],
-    /// The set of links the snapshot is asked on; one of no slot states none (`switch-doors`).
-    pub links: crate::link_slots::zext_link_set_t,
 }
 
 #[cfg(all(feature = "get-options", feature = "liveliness-get"))]
@@ -338,8 +327,6 @@ impl zext_get_options_t {
     fn fallback_asked(&self) -> Result<wz_session_core::peer_target::NodeFallback, ZResult> {
         use wz_session_core::peer_target::NodeFallback;
         let unread = self.reserved != [0; 7]
-            || self.reserved_size.iter().any(|byte| *byte != 0)
-            || self.reserved_link_report.iter().any(|byte| *byte != 0)
             || (cfg!(not(feature = "get-options")) && self.ended.is_some())
             || (cfg!(not(feature = "switch-doors")) && self.links.slots != 0)
             || (cfg!(not(feature = "link-report")) && !self.link_report.is_null());
@@ -796,7 +783,6 @@ mod members {
                     && a.fallback == b.fallback
                     && a.reserved == b.reserved
                     && a.link_report == b.link_report
-                    && a.reserved_link_report == b.reserved_link_report
             },
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
             |at| unsafe { zext_get_options_default(at) },
@@ -850,23 +836,19 @@ mod members {
         );
     }
 
-    /// The report lies last, where a program built before it ended its struct, which the base
-    /// keeps, and takes 8 bytes on every target with no implicit hole. Turned red by a base past
-    /// the report (a program built before it refused with `Z_EINVAL`), by a report moved before
-    /// the members such a program sets, or on a 32-bit target by a struct without
-    /// `reserved_link_report` (a hole after the report).
+    /// The members lie as `zext.h` declares them, with no implicit hole. Turned red by a member
+    /// moved or one that leaves a hole on either word.
     #[test]
-    fn the_options_hold_the_report_last_where_the_earlier_struct_ended() {
+    fn the_options_are_laid_out_as_the_header_says() {
         use core::mem::{offset_of, size_of};
         let pointer = size_of::<usize>();
-        let report = offset_of!(zext_get_options_t, link_report);
-        assert_eq!(report, 24 + 2 * pointer);
-        assert_eq!(crate::struct_bases::zext_get_options_t, report);
-        assert_eq!(
-            offset_of!(zext_get_options_t, reserved_link_report),
-            report + pointer
-        );
-        assert_eq!(size_of::<zext_get_options_t>(), report + 8);
+        assert_eq!(offset_of!(zext_get_options_t, ended), pointer);
+        assert_eq!(offset_of!(zext_get_options_t, destination), 2 * pointer);
+        assert_eq!(offset_of!(zext_get_options_t, link_report), 3 * pointer);
+        assert_eq!(offset_of!(zext_get_options_t, links), 4 * pointer);
+        assert_eq!(offset_of!(zext_get_options_t, fallback), 8 + 4 * pointer);
+        assert_eq!(offset_of!(zext_get_options_t, reserved), 9 + 4 * pointer);
+        assert_eq!(size_of::<zext_get_options_t>(), 16 + 4 * pointer);
     }
 
     /// Defaults ask nothing of the door, which answers as `z_get` answers no session; each member
@@ -917,11 +899,11 @@ mod members {
             ..zext_get_options_t::default()
         };
         assert_eq!(asked(&ext), unsupported, "a fallback");
-        let mut ext = zext_get_options_t::default();
-        if let Some(byte) = ext.reserved_link_report.first_mut() {
-            *byte = 1;
-            assert_eq!(asked(&ext), unsupported, "a byte of the report's room");
-        }
+        let ext = zext_get_options_t {
+            reserved: [0, 0, 0, 0, 0, 0, 1],
+            ..zext_get_options_t::default()
+        };
+        assert_eq!(asked(&ext), unsupported, "a reserved byte");
     }
 
     /// A report the door cannot fill refuses the get with the code its read answered, the closure
@@ -935,13 +917,12 @@ mod members {
         use crate::link_report::zext_link_report_t;
         let mut report = zext_link_report_t {
             struct_size: core::mem::size_of::<zext_link_report_t>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             entries: core::ptr::null_mut(),
             capacity: 1,
             count: 7,
             past_capacity: 7,
             group_entries: 0,
-            reserved_group_entries: [0; 7],
+            reserved: [0; 7],
         };
         let ext = zext_get_options_t {
             link_report: &mut report,
@@ -1395,29 +1376,20 @@ mod tests {
         );
     }
 
-    /// The set of links lies last, past an 8-byte `struct_size`, with no implicit hole. Turned
-    /// red on a 32-bit target by a struct without `reserved_size` (its `ended` at 4, a hole
-    /// before `links`), and on any target by a set moved before the members a program built
-    /// against the earlier form sets.
+    /// The members lie as `zext.h` declares them, with no implicit hole. Turned red by a member
+    /// moved, and on a 32-bit target by a struct without `reserved_size` (a hole before `links`).
     #[cfg(feature = "liveliness-get")]
     #[test]
-    fn the_liveliness_options_hold_the_set_last_with_no_hole() {
+    fn the_liveliness_options_are_laid_out_as_the_header_says() {
         use core::mem::{offset_of, size_of};
+        type Options = zext_liveliness_get_options_t;
         let pointer = size_of::<usize>();
-        assert_eq!(offset_of!(zext_liveliness_get_options_t, ended), 8);
-        assert_eq!(
-            offset_of!(zext_liveliness_get_options_t, destination),
-            8 + pointer
-        );
-        assert_eq!(
-            offset_of!(zext_liveliness_get_options_t, fallback),
-            8 + 2 * pointer
-        );
-        assert_eq!(
-            offset_of!(zext_liveliness_get_options_t, links),
-            16 + 2 * pointer
-        );
-        assert_eq!(size_of::<zext_liveliness_get_options_t>(), 24 + 2 * pointer);
+        assert_eq!(offset_of!(Options, ended), 8);
+        assert_eq!(offset_of!(Options, destination), 8 + pointer);
+        assert_eq!(offset_of!(Options, links), 8 + 2 * pointer);
+        assert_eq!(offset_of!(Options, fallback), 16 + 2 * pointer);
+        assert_eq!(offset_of!(Options, reserved), 17 + 2 * pointer);
+        assert_eq!(size_of::<Options>(), 24 + 2 * pointer);
     }
 
     /// A set of links on a build whose doors state none is refused, told, before the drop; the
