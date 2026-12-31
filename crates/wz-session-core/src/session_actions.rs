@@ -3510,9 +3510,9 @@ impl PushWire<'_> {
     }
 }
 
-/// A publication written for a later send on one link ([`SessionLinkActions::write_put`],
-/// [`SessionLinkActions::write_kept_put`]): how many bytes it is and how it rides, which that send reads
-/// as the publication's own would have ([`SessionLinkActions::send_written_put`]).
+/// A publication written for a later send on one link ([`write_put`], [`write_kept_put`]): how many
+/// bytes it is and how it rides, which that send reads as the publication's own would have
+/// ([`SessionLinkActions::send_written_put`]).
 #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WrittenPut {
@@ -3522,8 +3522,78 @@ pub struct WrittenPut {
     pub send: SendAs,
     /// The QoS the message carries.
     pub qos: crate::sample::QosLevel,
-    /// What the link's statistics count it as.
-    pub class: crate::stats::NetworkStatsClass,
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+impl WrittenPut {
+    /// Hand `send` the message its `bytes` are, as the publication's own send would hand it.
+    pub fn with_message<R>(
+        &self,
+        bytes: &[u8],
+        send: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
+    ) -> R {
+        let body = crate::tx_buf::kept_body(bytes);
+        send(&crate::transport_tx::OutboundMessage::publication(
+            self.send.priority,
+            self.send.reliable,
+            self.qos,
+            crate::transport_tx::size_hint(|| bytes.len()),
+            crate::stats::NetworkStatsClass::unread(),
+            crate::tx_buf::WireWriter::new(&body),
+        ))
+    }
+}
+
+/// The publication of `parts` written into the room `room` hands for as many bytes as it is told, as the
+/// network message a link would be handed for it, for a sender that has no link in hand or whose link
+/// may not take it yet, and which sends it then ([`SessionLinkActions::send_written_put`]). Its key is
+/// named by its whole text: an id of the session's may be told gone before then, or not told yet. `None`
+/// where there is no such room. Nothing is dispatched, judged or counted.
+#[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+pub fn write_put<'o>(
+    key: crate::named_key::NamedKey<'_>,
+    parts: PushParts<'_>,
+    send: SendAs,
+    room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
+) -> Option<WrittenPut> {
+    let write = PushWire {
+        named: (0, Some(key.text())),
+        value: &parts.value,
+        qos: push_qos(parts.meta.qos),
+        form: parts.form()?,
+    };
+    let encode = crate::tx_buf::WireWriter::of(&write, PushWire::write_wire);
+    let out = room(crate::tx_buf::encoded_len(encode))?;
+    let len = crate::tx_buf::over_slice(out, |out| write.write_wire(out)).ok()?;
+    Some(WrittenPut {
+        len,
+        send,
+        qos: write.qos,
+    })
+}
+
+/// [`write_put`] of a Put a take kept, whose key's whole text is `text`.
+#[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+pub fn write_kept_put<'o, B>(
+    text: &str,
+    put: &KeptPut<'_, B>,
+    room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
+) -> Option<WrittenPut> {
+    let body = put.message.body;
+    let most =
+        crate::tx_buf::encoded_len(body).saturating_add(crate::lent_push::whole_name_len(text));
+    let out = room(most)?;
+    let by_id = crate::tx_buf::write_body_into(body, out)?;
+    let conduit = put.message.outbound.conduit;
+    Some(WrittenPut {
+        len: crate::lent_push::name_whole(out, by_id, text)?,
+        send: SendAs {
+            reliable: conduit.reliable,
+            express: put.express,
+            priority: conduit.priority,
+        },
+        qos: put.message.outbound.qos,
+    })
 }
 
 /// A Put a take kept, as every link it goes to is sent it ([`SessionLinkActions::send_kept`]): the
@@ -3684,6 +3754,12 @@ impl<'a, B> KeptPut<'a, B> {
     #[inline(always)]
     pub fn block_first(&self) -> bool {
         self.message.outbound.qos.congestion() == crate::qos::CongestionControl::BlockFirst
+    }
+
+    /// The priority the Put rides at.
+    #[cfg(feature = "storage-profile")]
+    pub fn priority(&self) -> crate::qos::Priority {
+        self.message.outbound.conduit.priority
     }
 
     /// The Put `put` on `key`, or the write `whole` says of it where there is one, sent as `send`
@@ -17541,95 +17617,61 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// The publication of `parts` written into the room `room` hands for as many bytes as it is
-    /// told, as the network message this link would be handed for it, for a sender that holds it
-    /// until the link may take it and sends it then ([`Self::send_written_put`]). Its key is named by
-    /// its whole text: an id of the session's may be told gone before then, or not told yet. `None`
-    /// where there is no such room, and where this link judges what it sends or rewrites it, which
-    /// is done as it is sent. Nothing is dispatched, and nothing is counted as sent.
-    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
-    pub fn write_put<'o>(
-        &self,
-        key: crate::named_key::NamedKey<'_>,
-        parts: PushParts<'_>,
-        send: SendAs,
-        room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
-    ) -> Option<WrittenPut> {
-        if self.settles_as_it_sends() {
-            return None;
-        }
-        #[cfg(feature = "group-link-once")]
-        let sent = self.numbered_meta(
-            (0, Some(key.text())),
-            parts.kind,
-            &parts.value,
-            parts.meta,
-            send.reliable,
-        );
-        #[cfg(not(feature = "group-link-once"))]
-        let sent = parts.meta.into();
-        let write = PushWire {
-            named: (0, Some(key.text())),
-            value: &parts.value,
-            qos: push_qos(parts.meta.qos),
-            form: PushForm::of(parts.kind, sent)?,
-        };
-        let encode = crate::tx_buf::WireWriter::of(&write, PushWire::write_wire);
-        let out = room(crate::tx_buf::encoded_len(encode))?;
-        let len = crate::tx_buf::over_slice(out, |out| write.write_wire(out)).ok()?;
-        Some(WrittenPut {
-            len,
-            send,
-            qos: write.qos,
-            class: self.push_class(key, parts.kind, parts.value.len(), parts.meta),
-        })
-    }
-
-    /// [`Self::write_put`] of a Put a take kept, whose key's whole text is `text`.
-    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
-    pub fn write_kept_put<'o, B>(
-        &self,
-        text: &str,
-        put: &KeptPut<'_, B>,
-        room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
-    ) -> Option<WrittenPut> {
-        if self.settles_as_it_sends() {
-            return None;
-        }
-        let body = put.message.body;
-        let most =
-            crate::tx_buf::encoded_len(body).saturating_add(crate::lent_push::whole_name_len(text));
-        let out = room(most)?;
-        let by_id = crate::tx_buf::write_body_into(body, out)?;
-        #[cfg(feature = "transport-stats")]
-        let class = {
-            let (kind, meta) = put.parts.read(None);
-            self.push_class(put.parts.key, kind, put.parts.put.value.len(), &meta)
-        };
-        #[cfg(not(feature = "transport-stats"))]
-        let class = crate::stats::NetworkStatsClass::unread();
-        let conduit = put.message.outbound.conduit;
-        Some(WrittenPut {
-            len: crate::lent_push::name_whole(out, by_id, text)?,
-            send: SendAs {
-                reliable: conduit.reliable,
-                express: put.express,
-                priority: conduit.priority,
-            },
-            qos: put.message.outbound.qos,
-            class,
-        })
-    }
-
-    /// Whether a publication is judged by this link's egress gate or rewritten as it is sent, so one
-    /// written before that is not what leaves.
-    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+    /// Whether a publication is judged by this link's egress gate, rewritten or counted by its key as it
+    /// is sent, so one written before that is read back first.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "storage-profile",
+        any(
+            wz_egress_gate,
+            feature = "routing-namespace",
+            feature = "transport-stats"
+        )
+    ))]
     fn settles_as_it_sends(&self) -> bool {
         #[cfg(wz_egress_gate)]
         if self.judges_egress() {
             return true;
         }
-        self.rewrites_originated_keys()
+        cfg!(feature = "transport-stats") || self.rewrites_originated_keys()
+    }
+
+    /// Send the publication of `bytes` as the message it says, for a link that settles one as it sends it
+    /// ([`Self::settles_as_it_sends`]), the gate asked as `ask` says.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "storage-profile",
+        any(
+            wz_egress_gate,
+            feature = "routing-namespace",
+            feature = "transport-stats"
+        )
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn send_read_back(
+        &self,
+        written: &WrittenPut,
+        bytes: &[u8],
+        ask: EgressAsk,
+    ) -> Result<(), SendWireError> {
+        for message in crate::network_message::parse_frame_payload(bytes)? {
+            #[cfg(feature = "routing-namespace")]
+            let message = {
+                let mut message = message;
+                self.namespace_egress(&mut message)?;
+                message
+            };
+            let SendAs {
+                reliable,
+                express,
+                priority,
+            } = written.send;
+            self.send_network_message_asked(message, reliable, express, priority, ask)?;
+        }
+        Ok(())
     }
 
     /// Whether the publication `written` leaves on this link in more than one frame, one that fits
@@ -17649,31 +17691,46 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Send `bytes`, a publication written as `written` says, as its own send would have sent it,
     /// under the way the caller asks for room (`Self::set_room_ask`): refused as
-    /// [`SendWireError::NoRoom`] where the link had none. A chain kept of it is told by its bytes, as
+    /// [`SendWireError::NoRoom`] where the link had none. The link's egress gate is asked as `ask` says,
+    /// [`EgressAsk::Qos`] once it was offered the publication. A chain kept of it is told by its bytes, as
     /// one of a reply held is ([`Self::send_written_reply`]).
     #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
     pub fn send_written_put(
         &self,
         written: &WrittenPut,
         bytes: &[u8],
+        ask: EgressAsk,
     ) -> Result<(), SendWireError> {
-        let body = crate::tx_buf::kept_body(bytes);
-        let message = crate::transport_tx::OutboundMessage::publication(
-            written.send.priority,
-            written.send.reliable,
-            written.qos,
-            crate::transport_tx::size_hint(|| bytes.len()),
-            written.class,
-            crate::tx_buf::WireWriter::new(&body),
-        );
         #[cfg(feature = "tx-kept-chain")]
         let named =
             self.set_chain_sender(crate::tx_deadline::of_many_messages(self.chain_sender()));
-        let ask = PutAsk::Asked(PushAsk::Send(EgressAsk::Qos));
-        let sent = self.send_push_message(&message, written.send.express, ask);
+        let sent = self.written_put_sent(written, bytes, ask);
         #[cfg(feature = "tx-kept-chain")]
         self.set_chain_sender(named);
-        sent.map(|_| ())
+        sent
+    }
+
+    /// [`Self::send_written_put`] under the name its chain is kept by.
+    #[cfg(all(feature = "codec-push", feature = "alloc", feature = "storage-profile"))]
+    fn written_put_sent(
+        &self,
+        written: &WrittenPut,
+        bytes: &[u8],
+        ask: EgressAsk,
+    ) -> Result<(), SendWireError> {
+        #[cfg(any(
+            wz_egress_gate,
+            feature = "routing-namespace",
+            feature = "transport-stats"
+        ))]
+        if self.settles_as_it_sends() {
+            return self.send_read_back(written, bytes, ask);
+        }
+        let ask = PutAsk::Asked(PushAsk::Send(ask));
+        written.with_message(bytes, |message| {
+            self.send_push_message(message, written.send.express, ask)
+                .map(|_| ())
+        })
     }
 
     /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its

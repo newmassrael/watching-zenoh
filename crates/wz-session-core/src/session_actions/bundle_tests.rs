@@ -6173,7 +6173,7 @@ mod lent_frame_refusal {
     /// frame a put of the key's whole text makes, with every field a body carries and with none, and
     /// is not written into less room than it is told it needs. Turned red by a key left named by its
     /// id, or by a field of the header or of how it rides dropped on the way
-    /// (`SessionLinkActions::write_kept_put`, `crate::lent_push::name_whole`).
+    /// (`write_kept_put`, `crate::lent_push::name_whole`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_written_ahead_leaves_as_the_literal_put() {
@@ -6214,8 +6214,9 @@ mod lent_frame_refusal {
                 let by_parts = one_frame(&|actions| {
                     let mut room = [0u8; 300];
                     let written =
-                        actions.write_put(key, parts(), send, |len| room.get_mut(..len))?;
-                    Some(actions.send_written_put(&written, room.get(..written.len)?))
+                        super::super::write_put(key, parts(), send, |len| room.get_mut(..len))?;
+                    let ask = EgressAsk::Admission;
+                    Some(actions.send_written_put(&written, room.get(..written.len)?, ask))
                 });
                 assert_eq!(
                     by_parts,
@@ -6229,13 +6230,11 @@ mod lent_frame_refusal {
                 let put = KeptPut::of(kept_key, &put, &None, send, ());
                 let by_head = one_frame(&|actions| {
                     let mut room = [0u8; 300];
-                    let written = actions.write_kept_put(text, &put, |len| room.get_mut(..len))?;
-                    assert_eq!(
-                        actions.write_kept_put(text, &put, |_| None),
-                        None,
-                        "no room for it"
-                    );
-                    Some(actions.send_written_put(&written, room.get(..written.len)?))
+                    let write_kept_put = super::super::write_kept_put;
+                    let written = write_kept_put(text, &put, |len| room.get_mut(..len))?;
+                    assert_eq!(write_kept_put(text, &put, |_| None), None, "no room for it");
+                    let ask = EgressAsk::Admission;
+                    Some(actions.send_written_put(&written, room.get(..written.len)?, ask))
                 });
                 assert_eq!(by_head, want, "head, qos {raw:#04x}, {} bytes", value.len());
             }

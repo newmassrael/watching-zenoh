@@ -23,7 +23,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 #[cfg(wz_rows_late)]
 use wz_capi_port::PlacesLate;
-#[cfg(all(wz_rows_late, wz_links_lent))]
+#[cfg(all(wz_rows_late, any(wz_links_lent, wz_replies_by_link)))]
 use wz_heap::late_commit::SharedRef;
 #[cfg(wz_rows_late)]
 use wz_heap::late_commit::{
@@ -70,10 +70,10 @@ struct LateParts {
     /// no lock of the session's.
     receive: SharedRows,
     places: LateBlock,
-    /// How far the links' stores of unsent replies are committed, by the account beside them, under
-    /// the store's lock.
+    /// How far the places' stores of unsent replies are committed, by the account beside them, which any
+    /// thread that lays a put commits more of.
     #[cfg(wz_replies_by_link)]
-    replies: LateRows,
+    replies: SharedRows,
     /// How far the ABI's tables of places and the caches' memory are committed, by the account
     /// beside them.
     placed: PlacesLate,
@@ -199,7 +199,7 @@ impl BlockWaits {
                 receive: SharedRows::whole(door),
                 places: LateBlock::new(door),
                 #[cfg(wz_replies_by_link)]
-                replies: LateRows::WHOLE,
+                replies: SharedRows::whole(door),
                 placed: PlacesLate::WHOLE,
             }));
             // Written just now, and reached past here through the accounts' shared names and this
@@ -242,7 +242,9 @@ impl BlockWaits {
             #[cfg(wz_replies_by_link)]
             if let Some(stores) = replies {
                 let start = at.saturating_add(stores.at);
-                let Some(late) = walk.column(start, stores.stride, stores.room, stores.kept) else {
+                let Some(late) =
+                    walk.column_of_many(start, stores.stride, stores.room, stores.kept)
+                else {
                     return false;
                 };
                 parts.replies = late;
@@ -836,11 +838,14 @@ impl<S: ZeroEmpty> ImageState<S> {
             .map(|parts| unsafe { SharedRef::new(NonNull::from(&parts.receive)) })
     }
 
-    /// How far the links' stores of unsent replies are committed, for the one owner of them while the
-    /// block stands.
+    /// How far the places' stores of unsent replies are committed, for the engine while the block stands:
+    /// `None` where none of them waits.
     #[cfg(all(wz_rows_late, wz_replies_by_link))]
-    pub(crate) fn replies_late(&self) -> LateRows {
-        self.parts().map_or(LateRows::WHOLE, |parts| parts.replies)
+    pub(crate) fn replies_late(&self) -> Option<SharedRef> {
+        self.parts()
+            .filter(|parts| parts.replies.waiting() > 0)
+            // SAFETY: as `Self::receive_late`'s.
+            .map(|parts| unsafe { SharedRef::new(NonNull::from(&parts.replies)) })
     }
 
     /// How far the ABI's tables of places and the memory of the session's caches are committed, for

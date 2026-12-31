@@ -1282,7 +1282,20 @@ fn main() {
     // held, as for its link's room. None where a send waits in its call, whose wait would hold
     // what the end leaves by.
     println!("cargo:rustc-check-cfg=cfg(wz_holds_chains)");
+    println!("cargo:rustc-check-cfg=cfg(wz_put_rings)");
     println!("cargo:rustc-check-cfg=cfg(wz_keeps_puts)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lays_puts)");
+    // A place of the faces has a ring of puts written for whoever sends on it next
+    // (`src/engine/laid.rs`), where the open may reserve its address and touch none of its pages, each
+    // face's leg is sent under its own place and the reader sends what a place is owed.
+    let put_rings = owes_answers && pushes && face_places && set("CARGO_FEATURE_HOST_PAGES");
+    // A droppable put another thread's hold of a place keeps out past its wait is laid there, and its
+    // caller goes on whether that thread runs or not.
+    let lays_puts = put_rings && place_turns && threads;
+    if lays_puts {
+        println!("cargo:rustc-cfg=wz_lays_puts");
+    }
+    let mut keeps_puts = false;
     if set("CARGO_FEATURE_DECLARE")
         && (interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
         && send_waits
@@ -1290,12 +1303,14 @@ fn main() {
         && !told_at_once
     {
         println!("cargo:rustc-cfg=wz_holds_chains");
-        // A put its link may not take before that end is kept in the store of the replies the link
-        // had no room for (`src/engine/owed.rs`), and leaves behind it: where each link has a store
-        // of its own and each face's leg is sent under its own place.
-        if owes_answers && pushes && face_places && set("CARGO_FEATURE_HOST_PAGES") {
-            println!("cargo:rustc-cfg=wz_keeps_puts");
-        }
+        // A put its link may not take before that end is kept in its place's ring, and leaves behind it.
+        keeps_puts = put_rings;
+    }
+    if keeps_puts {
+        println!("cargo:rustc-cfg=wz_keeps_puts");
+    }
+    if keeps_puts || lays_puts {
+        println!("cargo:rustc-cfg=wz_put_rings");
     }
     // Whether a replay may tell its peer something ahead of its turns: a declaration a cache's
     // replay names, or all of them before the peer's Interest is answered.

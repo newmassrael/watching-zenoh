@@ -721,6 +721,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .leg_on_link(self.legs, self.how, self.again, tx, no_room)
     }
 
+    #[cfg(wz_lays_puts)]
+    #[inline(always)]
+    fn lays_at(&mut self, at: usize) -> bool {
+        self.session.lay_put(self.legs, at)
+    }
+
     #[cfg(wz_write_reports)]
     fn no_link(&mut self, at: usize) {
         if let Some(report) = self.legs.leg.report() {
@@ -929,13 +935,12 @@ impl<'l, 'a> Leg<'l, 'a> {
         }
     }
 
-    /// The leg written as the link of `actions` would be sent it, its key named whole, into the
-    /// bytes `room` hands (`SessionLinkActions::write_put`): `None` where there are none, and where
-    /// the link sends it no way but its own.
-    #[cfg(wz_keeps_puts)]
-    pub(in crate::engine) fn write_on<'o, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    /// The leg written as a link would be sent it, its key named whole, into the bytes `room` hands
+    /// (`session_actions::write_put`): `None` where there are none, and where the build writes no
+    /// publication of its form.
+    #[cfg(wz_put_rings)]
+    pub(in crate::engine) fn write_whole<'o>(
         self,
-        actions: &LinkActions<C, D>,
         room: impl FnOnce(usize) -> Option<&'o mut [u8]>,
     ) -> Option<wz_session_core::session_actions::WrittenPut> {
         match self {
@@ -945,9 +950,20 @@ impl<'l, 'a> Leg<'l, 'a> {
                     value: RunRef::of(leg.put.payload),
                     meta: &leg.put.meta,
                 };
-                actions.write_put(leg.named, parts, leg.put.send, room)
+                wz_session_core::session_actions::write_put(leg.named, parts, leg.put.send, room)
             }
-            Self::Kept(put) => actions.write_kept_put(put.beside.text, put, room),
+            Self::Kept(put) => {
+                wz_session_core::session_actions::write_kept_put(put.beside.text, put, room)
+            }
+        }
+    }
+
+    /// The priority the leg rides at.
+    #[cfg(wz_put_rings)]
+    fn priority(self) -> wz_session_core::qos::Priority {
+        match self {
+            Self::Taken(leg) => leg.put.send.priority,
+            Self::Kept(put) => put.priority(),
         }
     }
 
@@ -5043,9 +5059,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if legs.leg.report().is_some() {
             let _ = alone.actions.take_untold_drop();
         }
-        #[cfg(wz_keeps_puts)]
-        if tx.holds_messages() {
-            if let Some((failed, fate)) = self.leg_behind_kept(legs, how, alone, at) {
+        #[cfg(wz_put_rings)]
+        if tx.holds_laid() {
+            if let Some((failed, fate)) = self.leg_behind_laid(legs, how, alone, at) {
                 if matches!(fate, LegFate::NoRoom | LegFate::Refused) {
                     no_room.insert(at);
                 }
@@ -5086,16 +5102,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         failed
     }
 
-    /// The leg of `legs` on the link of `alone`, the face's at place `at`, for which the store holds
-    /// messages: `None` where it is sent as any other is, those no put its caller made before or
-    /// gone now, and else what it came to, told to the put's wait and report. A put stands behind
-    /// every one kept for the end of the link's declarations (`Self::keep_put`), whoever makes it and
-    /// however short it is, kept as they are while that end is owed and the store has room, so no
-    /// value overtakes one put before it. Under the face's send place, which the caller holds.
-    #[cfg(wz_keeps_puts)]
+    /// The leg of `legs` on the link of `alone`, the face's at place `at`, for which puts are laid:
+    /// `None` where it is sent as any other is, none of its priority left before it, and else what it
+    /// came to, told to the put's wait and report. A put stands behind every one laid for the end of the
+    /// link's declarations (`Self::keep_put`), whoever makes it and however short it is, laid as they are
+    /// while that end is owed and the ring has room, so no value overtakes one put before it. Under the
+    /// face's send place, which the caller holds.
+    #[cfg(wz_put_rings)]
     #[cold]
     #[inline(never)]
-    fn leg_behind_kept(
+    fn leg_behind_laid(
         &self,
         legs: &UnheldLegs<'_, '_>,
         how: FaceSend,
@@ -5103,11 +5119,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
     ) -> Option<(Option<FanoutError>, LegFate)> {
         let actions = &alone.actions;
-        if !self.keeps_puts_at(at) {
-            return None;
-        }
-        let (failed, fate) = if actions.chains_held() {
-            if self.keep_put(at, legs.leg, actions, true, legs.wait) {
+        #[cfg(wz_keeps_puts)]
+        if actions.chains_held() {
+            let (failed, fate) = if self.keep_put(at, legs.leg, actions, true, legs.wait) {
                 (None, LegFate::Took)
             } else if how != FaceSend::Spent {
                 return Some((None, LegFate::NoRoom));
@@ -5120,23 +5134,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     actions.count_refused_lost(1);
                     (failed, LegFate::TookNothing)
                 }
+            };
+            #[cfg(wz_write_reports)]
+            if let Some(report) = legs.leg.report() {
+                report.settle_on(at, fate, failed, actions);
             }
-        } else {
-            self.send_kept_puts(at, actions);
-            if !self.keeps_puts_at(at) {
-                return None;
-            }
-            // The link has no room for those before it, and so none for it: what a wait spent on it
-            // costs is its own send's to settle.
-            return (how != FaceSend::Spent).then_some((None, LegFate::NoRoom));
-        };
+            legs.wait.answered(fate, None, || None);
+            legs.wait.failed_on(failed);
+            return Some((failed, fate));
+        }
+        // The link has no room for those before it, and so none for it: what a wait spent on it costs
+        // is its own send's to settle.
+        (self.behind_laid(at, actions, legs.leg.priority()) && how != FaceSend::Spent)
+            .then_some((None, LegFate::NoRoom))
+    }
+
+    /// Lay the leg of `legs` for the face at place `at`, whose place another thread held past the put's
+    /// wait: whoever takes the place next sends it, ahead of what is sent there after it
+    /// (`OwedAnswers::lay`), and the face's reader is woken to. Whether it was laid, the put then sent as
+    /// far as its caller is told; not one of a form the build writes from no parts, nor one the ring has no
+    /// room for.
+    #[cfg(wz_lays_puts)]
+    #[cold]
+    #[inline(never)]
+    fn lay_put(&self, legs: &UnheldLegs<'_, '_>, at: usize) -> bool {
+        if !self.laid_on(at, legs.reached, legs.leg) {
+            return false;
+        }
         #[cfg(wz_write_reports)]
         if let Some(report) = legs.leg.report() {
-            report.settle_on(at, fate, failed, actions);
+            report.settle_fate(at, LegFate::Took, None);
         }
-        legs.wait.answered(fate, None, || None);
-        legs.wait.failed_on(failed);
-        Some((failed, fate))
+        legs.wait.answered(LegFate::Took, None, || None);
+        true
     }
 
     /// What a put whose wait was spent behind those kept on the link of `actions` is answered: a drop

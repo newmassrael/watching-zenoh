@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The puts laid for whoever holds a link's send place ([`LaidPuts`]): a ring with any number of
-//! writers and one reader, none of which waits for another. A put whose link's place another thread
-//! holds is written here whole, and the holder sends it before it lets the place go or whoever takes
-//! the place next does, so a holder the system runs no more keeps no other thread's put out.
+//! The puts written for whoever sends on a place of the faces next ([`LaidPuts`]): a ring with any
+//! number of writers and one reader, none of which waits for another. A droppable put another thread's
+//! hold of the place keeps out past its wait is written here whole (`Session::lay_put`), and the next to
+//! take the place sends it ahead of its own, a send or the session's reader, whom the holder wakes as it
+//! lets go: so a holder the system runs no more keeps no other thread out. A put longer than a batch
+//! may not leave before its link was told the end of the declarations it is told as it comes up, whose
+//! peer may join no fragments and end the link at a gap seen before the first Final: such a put, and
+//! every put after it on that link, is written here too (`Session::keep_put`) and leaves once that end
+//! did.
 //!
 //! It is the claim and publish ring of Agrona's many-producer buffer: a writer claims a row and its
 //! bytes by one compare-and-swap of the ring's one word, writes them, and publishes the row; the
@@ -14,17 +19,29 @@
 //! each thread and for threads that wait for each other.
 //!
 //! The one reader is who holds the place of a link. Threads that let go of the puts of a link that went
-//! may do so beside each other and beside it, as each put is taken by one of them. A writer that finds the session over once it published takes its put back
-//! ([`LaidRow::take_back`]) where the reader has not taken it, so each put is answered by one of the
-//! two.
+//! may do so beside each other and beside it, as each put is taken by one of them. A writer that finds the
+//! session over once it published takes its put back ([`LaidRow::take_back`]) where the reader has not
+//! taken it, so each put is answered by one of the two.
 
-use super::owed::{PUT_BYTES, PUT_ROWS};
 use crate::atomic::portable::{AtomicU32, AtomicU64};
 use crate::atomic::Ordering;
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
-use wz_session_core::query_plane::UnsentFinal;
+use wz_session_core::qos::Priority;
 use wz_session_core::session_actions::WrittenPut;
+use wz_session_core::unsent_replies::MESSAGE_HEAD;
+
+/// The puts a place's ring holds at most.
+pub(super) const PUT_ROWS: usize = 64;
+/// The bytes those puts share: one value of 65,535 bytes with its head, or as many shorter ones as
+/// that holds.
+pub(super) const PUT_BYTES: usize = 65_535 + MESSAGE_HEAD;
+
+/// Whether a put of `len` bytes with its head is one no ring of the build ever has the bytes for.
+#[cfg(wz_keeps_puts)]
+pub(super) const fn past_every_ring(len: usize) -> bool {
+    len > PUT_BYTES
+}
 
 /// The bits of a byte offset in the ring's word.
 const AT_BITS: u32 = 20;
@@ -136,10 +153,37 @@ const TAKEN: u32 = 2;
 /// The row's put is no one's any more: the reader lets the row go once it is the first.
 const VOID: u32 = 3;
 
-/// A put laid: the link it was made for, by its generation, and what its writer said of it.
+/// The priorities whose first put the link had no room for: the puts of one priority leave in the order
+/// they were laid, and none of them holds back another priority's.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Priorities(u8);
+
+impl Priorities {
+    pub(super) const NONE: Self = Self(0);
+
+    pub(super) const fn has(self, priority: Priority) -> bool {
+        self.0 & (1 << priority as u8) != 0
+    }
+
+    pub(super) fn add(&mut self, priority: Priority) {
+        self.0 |= 1 << priority as u8;
+    }
+
+    pub(super) const fn any(self) -> bool {
+        self.0 != 0
+    }
+}
+
+/// A put laid.
 #[derive(Clone, Copy)]
 pub(super) struct LaidPut {
-    pub(super) to: UnsentFinal,
+    /// The generation of the link, or of the group's join, it was made for.
+    pub(super) generation: u64,
+    /// How many replies had been held for the place as it was made, which leave before it.
+    pub(super) behind: u32,
+    /// Whether its link was offered it, and had no room: its rules admitted it then.
+    pub(super) offered: bool,
+    /// What its writer said of it.
     pub(super) written: WrittenPut,
 }
 
@@ -194,6 +238,8 @@ impl LaidPuts {
 
     /// Claim a row and `len` bytes for a put to be written there: `None` where the ring has none.
     pub(super) fn claim(&self, len: usize) -> Option<Claim<'_>> {
+        // One let go of by its writer has no reader to come for its room.
+        self.pass_void();
         let mut word = self.word.load(Ordering::Acquire);
         loop {
             let span = Span::of(word);
@@ -222,9 +268,9 @@ impl LaidPuts {
         }
     }
 
-    /// The first put published, in the reader's hand until it says what became of it
-    /// ([`InHand::sent`]); one let go of with nothing said stays the first.
-    pub(super) fn first(&self) -> Option<InHand<'_>> {
+    /// The first put published whose priority is none of `past`, in the reader's hand until it says what
+    /// became of it ([`InHand::sent`]); one let go of with nothing said stays where it lies.
+    pub(super) fn first(&self, past: Priorities) -> Option<InHand<'_>> {
         self.pass_void();
         // The rows are looked at as far as this read of the word names them, so of two puts one of
         // which was published before the other was claimed the first is found whenever the second is.
@@ -234,11 +280,14 @@ impl LaidPuts {
             let row = self.row(count);
             let state = row.state.load(Ordering::Acquire);
             if state & HOLDS == READY && row.turn(state, TAKEN) {
-                return Some(InHand {
+                let taken = InHand {
                     ring: self,
                     row,
                     sent: false,
-                });
+                };
+                if !past.has(taken.put().written.send.priority) {
+                    return Some(taken);
+                }
             }
             count = count.wrapping_add(1) & COUNT_MASK;
         }
@@ -317,14 +366,22 @@ impl<'r> Claim<'r> {
     }
 
     /// Publish the put written, whose bytes are the first `put.written.len` of the claim's.
+    #[cfg(any(wz_lays_puts, test))]
     pub(super) fn publish(self, put: LaidPut) -> LaidRow<'r> {
+        let row = self.row;
+        let state = self.leave(put);
+        LaidRow { row, state }
+    }
+
+    /// [`Self::publish`] by a writer that never takes its put back: what the row's state was made.
+    pub(super) fn leave(self, put: LaidPut) -> u32 {
         debug_assert!(put.written.len <= self.len, "no more than was claimed");
         let row = self.row;
         // SAFETY: the row is this writer's until its state is stored below.
         unsafe { (*row.put.get()).write(put) };
         let state = row.set(READY);
         core::mem::forget(self);
-        LaidRow { row, state }
+        state
     }
 }
 
@@ -334,12 +391,27 @@ impl Drop for Claim<'_> {
     }
 }
 
+/// The room of a ring lent to the writer of one put, who learns its length as it writes it.
+pub(super) struct PutRoom<'o, 'r> {
+    pub(super) ring: &'r LaidPuts,
+    pub(super) claim: &'o mut Option<Claim<'r>>,
+}
+
+impl<'o> PutRoom<'o, '_> {
+    /// `len` bytes to write, `None` where the ring has no room for them.
+    pub(super) fn of(self, len: usize) -> Option<&'o mut [u8]> {
+        Some(self.claim.insert(self.ring.claim(len)?).bytes())
+    }
+}
+
 /// A put published, as its writer names it: the row and what its state was made.
+#[cfg(any(wz_lays_puts, test))]
 pub(super) struct LaidRow<'r> {
     row: &'r Row,
     state: u32,
 }
 
+#[cfg(any(wz_lays_puts, test))]
 impl LaidRow<'_> {
     /// Take the put back: whether the reader had not taken it, so its writer answers for it.
     pub(super) fn take_back(self) -> bool {
@@ -369,6 +441,12 @@ impl InHand<'_> {
         }
     }
 
+    /// The put's link was offered it and had no room ([`LaidPut::offered`]).
+    pub(super) fn note_offered(&mut self) {
+        // SAFETY: the row is the reader's while it is in hand, and this borrow of the hand is the one.
+        unsafe { (*self.row.put.get()).assume_init_mut() }.offered = true;
+    }
+
     /// The put is no longer the ring's: it left, or its link is gone.
     pub(super) fn sent(mut self) {
         self.sent = true;
@@ -391,7 +469,6 @@ mod tests {
     use alloc::vec::Vec;
     use wz_session_core::sample::QosLevel;
     use wz_session_core::session_actions::SendAs;
-    use wz_session_core::stats::NetworkStatsClass;
 
     fn ring() -> Box<LaidPuts> {
         // SAFETY: a ring of all zero bytes holds none (`ZeroEmpty`).
@@ -400,16 +477,17 @@ mod tests {
 
     fn put_of(len: usize) -> LaidPut {
         LaidPut {
-            to: UnsentFinal::of(1, 0, 0, QosLevel::DEFAULT),
+            generation: 1,
+            behind: 0,
+            offered: false,
             written: WrittenPut {
                 len,
                 send: SendAs {
                     reliable: true,
                     express: false,
-                    priority: wz_session_core::qos::Priority::Data,
+                    priority: Priority::Data,
                 },
                 qos: QosLevel::DEFAULT,
-                class: NetworkStatsClass::unread(),
             },
         }
     }
@@ -426,8 +504,8 @@ mod tests {
 
     /// Take the first put: the byte it is made of and its length, every byte of it that one.
     fn take(ring: &LaidPuts) -> Option<(u8, usize)> {
-        let first = ring.first()?;
-        assert!(first.put().to.is_of(1), "the link it was laid for");
+        let first = ring.first(Priorities::NONE)?;
+        assert_eq!(first.put().generation, 1, "the link it was laid for");
         let bytes = first.bytes();
         let byte = *bytes.first()?;
         assert!(bytes.iter().all(|of| *of == byte), "one put's bytes alone");
@@ -501,7 +579,10 @@ mod tests {
         slow.bytes().fill(1);
         assert!(!ring.holds_any(), "nothing is published");
         assert!(lay(&ring, 1, 2));
-        drop(ring.first().expect("the put behind the claim"));
+        drop(
+            ring.first(Priorities::NONE)
+                .expect("the put behind the claim"),
+        );
         assert_eq!(take(&ring), Some((2, 1)), "kept, it is the first still");
         let _ = slow.publish(put_of(1));
         assert_eq!(take(&ring), Some((1, 1)));

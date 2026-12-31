@@ -638,13 +638,12 @@ pub(in crate::engine) unsafe fn lend_session<
     let engine_rows = table_rows::EngineTableRows::laid(&laid, plan.places().engine_rows_at());
     #[cfg(all(wz_rows_handed, not(wz_rows_apart)))]
     let engine_rows = table_rows::EngineTableRows::inline();
-    // The stores of the unsent replies, one for each place a link may take of those the plan counts.
+    // The stores of what the links had no room for, one for each place of those the plan counts.
     #[cfg(wz_replies_by_link)]
     let reply_stores = owed::LinkStores::laid(
         &laid,
         plan.session().reply_stores_at(),
         plan.reply_stores(),
-        plan.transport().groups_counted(),
         // SAFETY: the state's hold was written by the prepare, and nothing else reaches it until the
         // engine is handed out.
         #[cfg(wz_rows_late)]

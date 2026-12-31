@@ -53,7 +53,7 @@ pub(super) const COMES_BACK: u64 = u64::MAX;
 
 /// The first of the names of the sends that come back, as many as stand below it: a word every
 /// comparison takes as the constant of one instruction.
-#[cfg(any(feature = "replay-cache", wz_keeps_puts))]
+#[cfg(any(feature = "replay-cache", wz_put_rings))]
 const COMES_BACK_FIRST: u64 = u64::MAX - 0x3fff_ffff;
 
 /// The name of every send of a put of the run of the node `number` that stands for a link
@@ -74,10 +74,9 @@ pub(super) const fn link_sender(number: u32) -> u64 {
 ))]
 const _: () = assert!(PROGRAM_SENDER > NAMED_SENDER | (1 << 62));
 
-/// The one name of the sends of the puts kept for the end of a link's declarations
-/// (`Session::keep_put`), whichever thread makes them: whoever sends what the link is owed goes on
-/// with the chain of the first of them.
-#[cfg(wz_keeps_puts)]
+/// The one name of the sends of the puts laid for a link's place (`laid::LaidPuts`), whichever thread
+/// makes them: whoever sends what the link is owed goes on with the chain of the first of them.
+#[cfg(wz_put_rings)]
 pub(super) const KEPT_PUTS: u64 = (u32::MAX as u64) << 32;
 
 /// The names of a router's offers to a face (`Offer::chain_sender`) stand past those of the answers'
@@ -93,15 +92,15 @@ const _: () = {
     );
     assert!(data > answer_sender(u32::MAX) && control > data);
     assert!(data & control & MANY_MESSAGES != 0 && !same_sender(data, control));
-    #[cfg(wz_keeps_puts)]
+    #[cfg(wz_put_rings)]
     assert!(data > KEPT_PUTS);
-    #[cfg(any(feature = "replay-cache", wz_keeps_puts))]
+    #[cfg(any(feature = "replay-cache", wz_put_rings))]
     assert!(control < COMES_BACK_FIRST);
 };
 
 /// Past the names of the answers' sends and before those of the puts that come back, and of many
 /// messages, so a chain kept under it is told by its bytes.
-#[cfg(wz_keeps_puts)]
+#[cfg(wz_put_rings)]
 const _: () = {
     use wz_session_core::tx_deadline::{answer_sender, MANY_MESSAGES};
     assert!(KEPT_PUTS > answer_sender(u32::MAX) && KEPT_PUTS < COMES_BACK_FIRST);
@@ -2054,8 +2053,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Rest a look, `left_us` at most, for the end of a link's declarations, which leaves at the
-    /// time of its turn and which no wait for the link's room or input names.
-    #[cfg(all(wz_holds_chains, any(not(wz_behind_waiters), wz_keeps_puts)))]
+    /// time of its turn, or for the puts laid for its place, neither of which a wait for the link's room
+    /// or input names.
+    #[cfg(any(all(wz_holds_chains, not(wz_behind_waiters)), wz_put_rings))]
     pub(super) fn rest_a_look(&self, left_us: u64) {
         #[cfg(wz_behind_waiters)]
         self.rooms.sleep_a_look(left_us);

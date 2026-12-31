@@ -2445,16 +2445,6 @@ impl TransportRows {
         self.group_rx.0.get()
     }
 
-    /// The groups the plan counts, whose faces lie right past the dial role's place
-    /// ([`places_of`]): none in a build that joins none.
-    #[cfg(wz_replies_by_link)]
-    pub(crate) const fn groups_counted(&self) -> usize {
-        #[cfg(feature = "group")]
-        return self.group_rows();
-        #[cfg(not(feature = "group"))]
-        0
-    }
-
     /// The rows the plan counts for the texts of the endpoints the session dials, and of those it
     /// listens on: what the open admits the texts against before it takes anything.
     pub(crate) const fn endpoint_rows(&self) -> (usize, usize) {
@@ -3348,14 +3338,11 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         self.face_sets() == 1
     }
 
-    /// The stores of unsent replies the arena lends, one for each set of face tables but its groups'
-    /// (`engine::owed::LinkStores`): a group drops the reply its socket refuses, and holds none.
+    /// The stores of unsent replies the arena lends, one for each set of face tables
+    /// (`engine::owed::LinkStores`).
     #[cfg(wz_replies_by_link)]
     pub(crate) const fn reply_stores(&self) -> usize {
-        self.session
-            .face_sets
-            .get()
-            .saturating_sub(self.transport.groups_counted())
+        self.session.face_sets.get()
     }
 
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
@@ -3939,8 +3926,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.laid.session.kept_at =
                 self.put(ArenaPart::KeptRecords, 1, crate::engine::KEPT_RECORD_BYTES);
         }
-        // The replies a link has no room for, a store for each place a link may take: only their
-        // addresses, until a link takes nothing.
+        // The replies a link has no room for and the puts laid for it, a store for each place of the faces:
+        // only their addresses, until one is held.
         #[cfg(wz_replies_by_link)]
         {
             let stores_at = self.put(

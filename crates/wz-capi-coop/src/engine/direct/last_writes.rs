@@ -499,16 +499,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 use crate::engine::owed::Sent;
                 let mark = &face.words.owes;
+                #[cfg(wz_put_rings)]
+                while let Some(hand) = self.answers_owed.first_laid(at, mark, Default::default()) {
+                    let _ = send_put_laid(actions, &hand, RoomAsk::Tries);
+                    hand.sent();
+                }
                 while let Some(of) = self.answers_owed.first_at(at) {
-                    #[cfg(wz_keeps_puts)]
-                    let answers = !self.answers_owed.put_first_at(at);
-                    #[cfg(not(wz_keeps_puts))]
-                    let answers = true;
                     let _ = (self.answers_owed).send_first_at(at, mark, &of, |written, bytes| {
                         let _ = send_owed(actions, written, bytes, RoomAsk::Tries);
                         Sent::Took
                     });
-                    if answers && !closes {
+                    if !closes {
                         self.plane.note_stale();
                     }
                 }
