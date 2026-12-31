@@ -742,46 +742,53 @@ struct Lane {
 struct FrameHead {
     lane: Lane,
     sn: Sn,
+}
+
+/// What the batch holds, by the head that opens it.
+// Told by one byte, so a batch its link took is settled by one test, and laid out in the head's own
+// eight, which a head within each variant would not be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// No frame and no fragment.
+    Nothing,
+    /// A frame, no part of a chain, which a message of its lane may join.
+    Frame { lane: Lane, sn: Sn },
+    /// A fragment more of whose message is behind it: once it left, its peer holds some of that.
     #[cfg(all(
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc"),
         wz_data_send
     ))]
-    leaves: Leaves,
+    Part { lane: Lane, sn: Sn },
+    /// The last fragment of a chain, or one that carries nothing: once it left, its peer holds
+    /// nothing of what it staged.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        wz_data_send
+    ))]
+    End { lane: Lane, sn: Sn },
 }
 
-/// What a frame or fragment that left leaves its peer holding of a chain on its channel.
-#[cfg(all(
-    feature = "transport-fragmentation",
-    any(feature = "transport-tx-lend", feature = "alloc"),
-    wz_data_send
-))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Leaves {
-    /// What it held: a frame is no part of a chain.
-    AsItWas,
-    /// Some of a message, more of it behind.
-    Part,
-    /// Nothing: the last fragment of a chain, or one that carries nothing, on which a peer lets go
-    /// of what it staged.
-    Nothing,
+impl Holds {
+    /// The head of the frame or fragment.
+    #[inline(always)]
+    const fn head(self) -> Option<FrameHead> {
+        match self {
+            Self::Nothing => None,
+            Self::Frame { lane, sn } => Some(FrameHead { lane, sn }),
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                any(feature = "transport-tx-lend", feature = "alloc"),
+                wz_data_send
+            ))]
+            Self::Part { lane, sn } | Self::End { lane, sn } => Some(FrameHead { lane, sn }),
+        }
+    }
 }
 
 #[cfg(wz_data_send)]
 impl FrameHead {
-    /// The head of a frame on `lane`, numbered `sn`.
-    const fn frame(lane: Lane, sn: Sn) -> Self {
-        Self {
-            lane,
-            sn,
-            #[cfg(all(
-                feature = "transport-fragmentation",
-                any(feature = "transport-tx-lend", feature = "alloc")
-            ))]
-            leaves: Leaves::AsItWas,
-        }
-    }
-
     /// The header of the frame this opens, laid out next in `out`.
     fn open(self, out: &mut Layout<'_>) {
         let Lane { priority, reliable } = self.lane;
@@ -848,8 +855,8 @@ struct PlaceState {
     limits: GroupTxLimits,
     /// How many bytes of the batch are written.
     len: usize,
-    /// The frame or fragment the batch holds, `None` when it holds nothing.
-    head: Option<FrameHead>,
+    /// The frame or fragment the batch holds.
+    holds: Holds,
     /// How many messages the batch's frame holds: what is read of an open one
     /// (`SendPlace::open_messages`), and what the loss of a batch loses.
     #[cfg(any(feature = "transport-batching", wz_place_loss))]
@@ -864,8 +871,6 @@ struct PlaceState {
     /// yet. A build with neither holds nothing.
     #[cfg(wz_place_keeps)]
     keeps_refused: bool,
-    /// Whether a message of the head's lane may join the batch: a frame is open at its end.
-    open: bool,
     /// Whether the link failed a batch since a push or a flush last began: what it answers
     /// ([`PlaceState::pushed`]).
     lost: bool,
@@ -1193,7 +1198,7 @@ impl<L: BatchBytes> SendPlace<L, 1> {
     /// The number, on the ring of `ring`, of a frame of the channel `reliable` written elsewhere and
     /// sent behind what the batch holds, which takes its own as it leaves.
     pub(crate) fn next_behind(&self, ring: Sn, reliable: bool) -> Sn {
-        match self.state.head {
+        match self.state.holds.head() {
             Some(head) if head.lane.reliable == reliable => crate::sn::increment(ring, head.sn),
             _ => self.sns.next(Priority::DEFAULT, reliable) & ring,
         }
@@ -1220,8 +1225,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
                 #[cfg(wz_place_keeps)]
                 keeps_refused,
                 len: 0,
-                head: None,
-                open: false,
+                holds: Holds::Nothing,
                 lost: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: None,
@@ -1337,10 +1341,10 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     /// The channel and number of the frame open at the end of the batch, which a message of its
     /// lane riding a window joins: `None` where no frame is open.
     pub fn open_frame(&self) -> Option<(bool, Sn)> {
-        self.state
-            .head
-            .filter(|_| self.state.open && !self.state.held())
-            .map(|head| (head.lane.reliable, head.sn))
+        match self.state.holds {
+            Holds::Frame { lane, sn } if !self.state.held() => Some((lane.reliable, sn)),
+            _ => None,
+        }
     }
 
     /// How many messages the frame open at the end of the batch holds, none where no frame is open.
@@ -1621,8 +1625,7 @@ impl PlaceState {
     fn lose_batch(&mut self) {
         self.claimed = false;
         self.len = 0;
-        self.head = None;
-        self.open = false;
+        self.holds = Holds::Nothing;
         #[cfg(feature = "transport-lowlatency")]
         {
             self.lean = None;
@@ -1747,7 +1750,7 @@ impl PlaceState {
     /// The lane the batch rides: its frame's or fragment's, the lean message's, or the default
     /// conduit's reliable channel where it holds neither.
     fn lane(&self) -> Lane {
-        let lane = self.head.map_or(
+        let lane = self.holds.head().map_or(
             Lane {
                 priority: Priority::DEFAULT,
                 reliable: true,
@@ -1823,7 +1826,6 @@ impl PlaceState {
             #[cfg(wz_place_keeps)]
             if self.keeps_refused {
                 self.held = true;
-                self.open = false;
                 return false;
             }
             if left_us == 0 || io.wire.ended() {
@@ -1917,7 +1919,7 @@ impl PlaceState {
         }
     }
 
-    /// The link took the batch `head` opens: its frame or fragment takes its number here and
+    /// The link took the batch that `holds` this: its frame or fragment takes its number here and
     /// nowhere sooner, so what was given up or failed before it had none, and its peer is shown no
     /// gap for what its sender was told of (RFC 3758, section 4.1: what is given up before it is
     /// numbered never takes a number).
@@ -1929,27 +1931,43 @@ impl PlaceState {
     fn left<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
-        head: FrameHead,
+        holds: Holds,
     ) {
-        let Lane { priority, reliable } = head.lane;
-        #[cfg(all(
-            feature = "transport-fragmentation",
-            any(feature = "transport-tx-lend", feature = "alloc"),
-            wz_data_send
-        ))]
-        if head.leaves != Leaves::AsItWas {
-            io.sns.take(priority, reliable, head.sn);
-            let channel = io.sns.channel(priority, reliable);
-            if head.leaves == Leaves::Part {
-                self.broken |= channel;
-            } else {
-                self.broken &= !channel;
+        match holds {
+            Holds::Nothing => {}
+            Holds::Frame { lane, sn } => {
+                let ring = io.sns.ring();
+                let took = io.sns.mint_on(lane.priority, lane.reliable, ring);
+                debug_assert_eq!(took, sn, "a frame takes its lane's next number");
             }
-            return;
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                any(feature = "transport-tx-lend", feature = "alloc"),
+                wz_data_send
+            ))]
+            Holds::Part { lane, sn } => self.broken |= Self::fragment_left(io, lane, sn),
+            #[cfg(all(
+                feature = "transport-fragmentation",
+                any(feature = "transport-tx-lend", feature = "alloc"),
+                wz_data_send
+            ))]
+            Holds::End { lane, sn } => self.broken &= !Self::fragment_left(io, lane, sn),
         }
-        let ring = io.sns.ring();
-        let sn = io.sns.mint_on(priority, reliable, ring);
-        debug_assert_eq!(sn, head.sn, "a frame takes its lane's next number");
+    }
+
+    /// The fragment numbered `sn` on `lane` takes its number: the channel it left on.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        wz_data_send
+    ))]
+    fn fragment_left<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        io: &mut IoOf<'_, L, W, S>,
+        Lane { priority, reliable }: Lane,
+        sn: Sn,
+    ) -> u16 {
+        io.sns.take(priority, reliable, sn);
+        io.sns.channel(priority, reliable)
     }
 
     /// The link did not take `len` bytes offered it, as `offered` says: a failed send is told to the
@@ -1993,16 +2011,13 @@ impl PlaceState {
         #[cfg(not(wz_place_loss))]
         let _ = own;
         if offered == PlaceOffer::Sent {
-            if let Some(head) = self.head {
-                self.left(io, head);
-            }
+            self.left(io, self.holds);
         } else {
             self.stayed(io, offered, self.len);
         }
         self.claimed = false;
         self.len = 0;
-        self.head = None;
-        self.open = false;
+        self.holds = Holds::Nothing;
         #[cfg(feature = "transport-lowlatency")]
         {
             self.lean = None;
@@ -2332,15 +2347,14 @@ impl PlaceState {
         if let Err(answer) = claim_answer(self.claim(io, lane, kind, ask), io) {
             return answer;
         }
-        let head = Some(FrameHead::frame(
+        let head = FrameHead {
             lane,
-            io.sns.next(lane.priority, lane.reliable),
-        ));
-        match self.write_message(io, 0, head, body) {
+            sn: io.sns.next(lane.priority, lane.reliable),
+        };
+        match self.write_message(io, 0, Some(head), body) {
             Ok(written) => {
                 self.len = written;
-                self.head = head;
-                self.open = true;
+                self.holds = Holds::Frame { lane, sn: head.sn };
                 self.opened(message.rides);
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
@@ -2396,7 +2410,10 @@ impl PlaceState {
         if self.limits.compresses {
             return Continue(false);
         }
-        let head = FrameHead::frame(lane, io.sns.next(lane.priority, lane.reliable));
+        let head = FrameHead {
+            lane,
+            sn: io.sns.next(lane.priority, lane.reliable),
+        };
         let want = self.batch(io);
         #[cfg(feature = "link-loss-count")]
         io.wire.carries(LostMessages {
@@ -2462,7 +2479,8 @@ impl PlaceState {
         #[cfg(not(wz_place_loss))]
         let _ = rides;
         if offered == PlaceOffer::Sent {
-            self.left(io, head);
+            let FrameHead { lane, sn } = head;
+            self.left(io, Holds::Frame { lane, sn });
         } else {
             self.stayed(io, offered, len);
         }
@@ -2622,9 +2640,8 @@ impl PlaceState {
         match self.write_message(io, 0, None, body) {
             Ok(written) => {
                 self.len = written;
-                self.head = None;
+                self.holds = Holds::Nothing;
                 self.lean = Some(lane);
-                self.open = false;
                 self.opened(message.rides);
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
@@ -2660,7 +2677,9 @@ impl PlaceState {
     /// Whether a message of `lane` riding a window where `in_window` says so joins the frame open
     /// at the end of the batch.
     fn joins(&self, lane: Lane, in_window: bool) -> bool {
-        self.open && !self.held() && in_window && self.head.is_some_and(|head| head.lane == lane)
+        in_window
+            && !self.held()
+            && matches!(self.holds, Holds::Frame { lane: open, .. } if open == lane)
     }
 
     /// `message` was written into the batch: the batch leaves now unless the window it rides
@@ -2941,16 +2960,12 @@ impl PlaceState {
             // What leads a chain carries nothing, and tells the peer the end of the one before it. A
             // chain none of which left owes its peer nothing, and one that did not leave whole is
             // told by the next one there.
-            self.head = Some(FrameHead {
-                lane,
-                sn: span.sn,
-                leaves: if span.more && span.end != 0 {
-                    Leaves::Part
-                } else {
-                    Leaves::Nothing
-                },
-            });
-            self.open = false;
+            let sn = span.sn;
+            self.holds = if span.more && span.end != 0 {
+                Holds::Part { lane, sn }
+            } else {
+                Holds::End { lane, sn }
+            };
             #[cfg(wz_place_loss)]
             self.loss.fragment(span.first, span.more);
             let wait_us = deadline.ask().wait_us();
@@ -3276,12 +3291,7 @@ impl PlaceState {
             return;
         };
         self.len = written;
-        self.head = Some(FrameHead {
-            lane,
-            sn,
-            leaves: Leaves::Nothing,
-        });
-        self.open = false;
+        self.holds = Holds::End { lane, sn };
         #[cfg(any(not(wz_ring_place), test))]
         io.lend.began();
         let _ = self.send_batch(io, 0, 0);
