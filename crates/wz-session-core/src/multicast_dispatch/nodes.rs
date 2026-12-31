@@ -740,6 +740,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         met
     }
 
+    /// The member of row `row`, met last there, said the frame of the number ahead of the one its last
+    /// JOIN states, which was heard before that JOIN: the two are of one life, as a frame that goes on
+    /// from the JOIN is.
+    #[cfg(wz_keeps_unmet)]
+    pub(crate) fn said_ahead(&mut self, row: usize, now_ms: u64) {
+        let Some((home, seat)) = self.home_at(row).and_then(|at| Some((at, self.seat(at)?))) else {
+            return;
+        };
+        let far = seat.node.far.get();
+        let duties = self.turn(home, now_ms, |node| {
+            node.process_node_frame_with(GroupMemberNodeFrameRef {
+                life: MemberLife::Same.into(),
+                was: MemberLife::Unknown.into(),
+                far,
+            });
+        });
+        debug_assert!(duties.duties.is_none(), "a life that goes on");
+        seat.hold_was(None);
+    }
+
     /// Whether the node of seat `home` stands at an address beside that of row `row`.
     fn stands_beside(&self, home: usize, row: usize) -> bool {
         let mut rows = self.rows_of(home);
@@ -1784,6 +1804,14 @@ mod tests {
     /// stands at. A word from an address it was met at another since says so. Turned red by a tag of an
     /// address (`MulticastDispatcher::sender_at`), or a node that goes with the first of them
     /// (`MulticastDispatcher::departs`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn a_node_is_one_member_at_each_of_its_addresses() {
         let mut d = stands::<4>();

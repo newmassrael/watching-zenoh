@@ -3258,19 +3258,28 @@ mod tests {
         // SAFETY: `buf` outlives the receive, which `end` ends below.
         let read = unsafe { posted.read(own(), &mut buf) };
         assert!(matches!(read, Some(Ok(None))), "CONTROL: a receive stands");
-        assert!(!finds(&port, socket, 0), "CONTROL: nothing is ready");
+        // What a wait's dequeue takes, taken by a look: whether the wait over the socket ends.
+        let ends = || {
+            let mut entries = [MaybeUninit::uninit(); DEQUEUED];
+            let taken = port.port.dequeue(&mut entries, 0);
+            port.with_state(|state| {
+                port.mark_taken(state, taken);
+                port.held_key(socket)
+                    .is_some_and(|key| port.ready(state, key))
+            })
+        };
+        assert!(!ends(), "CONTROL: nothing is ready");
         let notices = AddressNotices::asked(slot, true).expect("the system gives its notices");
-        let found = finds(&port, socket, HOUR_MS);
+        wz_host_test_support::stall::until("the system's notice", ends);
         // SAFETY: as above, the same buffer.
         let read = unsafe { posted.read(own(), &mut buf) };
         let (came, again) = (notices.came(), notices.came());
         drop(notices);
-        let quiet = !finds(&port, socket, 0);
+        let quiet = !ends();
         let life = slot.owed.load(Ordering::SeqCst);
         assert!(posted.end(), "the receive is ended in time");
         close(socket);
-        assert!(found, "the notice ends the wait");
-        assert!(matches!(read, Some(Ok(None))), "and is no datagram");
+        assert!(matches!(read, Some(Ok(None))), "the notice is no datagram");
         assert!(came && !again, "it is read once");
         assert!(quiet, "none is told after they were let go of");
         assert_eq!(life, 1, "the receive standing alone is owed its packet");

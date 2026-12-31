@@ -2264,7 +2264,15 @@ mod tests {
     /// What a member said by a number at another of its addresses is found by it at one it said nothing by
     /// it at, under a mark too, and none of what it said at that one or of another member's is. Turned
     /// red by a member whose first address alone is read, or one read past the last it holds a name at.
-    #[cfg(feature = "session-multicast")]
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
     #[test]
     fn a_number_is_found_where_its_member_said_it_at_another_address() {
         use crate::wire_id::{at_address, sender_entity_id};

@@ -1558,14 +1558,14 @@ impl OwedAnswers {
 
     /// How many answers found no place: replies refused to their callbacks for want of a head
     /// or the bytes, and refused Requests' Finals a link's row had no place for.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(super) fn unheld(&self) -> u64 {
         self.held.lock().unheld
     }
 
     /// How many answers were sent past their wait, left to the session's expiry policy
     /// (`Self::count_expired`).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(super) fn expired(&self) -> u64 {
         self.held.lock().expired
     }

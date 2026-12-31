@@ -50,6 +50,10 @@
  * z_open answers ZEXT_ERR_TRANSPORT_OPEN_SN_RESOLUTION, named here since
  * revision @abi-revision(open-sizes-code), when the far end's answer states a
  * resolution or a batch size larger than the ones it was asked for.
+ * On a closed session a subscriber's, a queryable's or a token's declaration
+ * answers ZEXT_ERR_SESSION_CLOSED, and a matching listener's, a publisher's or
+ * a querier's, with a handle or in the background, ZEXT_ERR_GENERIC, as
+ * zenoh-pico's do.
  * @arm(multi-threaded)
  * What the system refuses of a mutex, a condvar or a task has one code on
  * every host, where zenoh-pico's differ between Windows and a POSIX host:

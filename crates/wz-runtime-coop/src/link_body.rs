@@ -13,7 +13,7 @@ use core::cell::Cell;
 use core::mem::MaybeUninit;
 
 use wz_session_core::byte_cells::CellFlag;
-use wz_session_core::close_confirm::CloseQuestion;
+use wz_session_core::close_confirm::CloseAsks;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(wz_link_parks)]
 use wz_session_core::link::RingRecord;
@@ -416,10 +416,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     fn tx_last(&self, close: &[u8], reliability: Reliability, at_once: bool) -> LinkSendOutcome {
         match self {
             LinkBody::Flow(flow) if flow.is_datagram() => {
-                // The frames kept for the pacing go before the Close, after which the link is
-                // told no time to write them at.
-                #[cfg(feature = "fragment-pacing")]
-                flow.write_kept_now();
+                #[cfg(wz_datagram_close_waits)]
+                {
+                    flow.datagram_last(close, || self.send_blocking(close, reliability))
+                }
+                #[cfg(not(wz_datagram_close_waits))]
                 self.send_blocking(close, reliability)
             }
             LinkBody::Flow(flow) => flow.tx_last(close),
@@ -783,8 +784,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.read_out_turn(now_us))
     }
 
-    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
-        on_flow!(self, flow => flow.asking_turn(question, reads, now_us))
+    fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
+        on_flow!(self, flow => flow.asking_turn(asks, now_us))
     }
 
     fn wait_to_read_out(&self) {

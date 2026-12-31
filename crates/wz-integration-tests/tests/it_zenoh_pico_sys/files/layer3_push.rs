@@ -265,6 +265,7 @@ fn zenoh_pico_reads_push(wire: &[u8]) -> Option<(Vec<u8>, u8, Vec<u8>, usize)> {
 /// CONTROL is the same entry marked mandatory, which it refuses, so it did read the entry. Turned
 /// red by a number written as an extension a reader must know, or one whose length a reader that
 /// passes it over reads otherwise.
+// wz-proves: codec-push wz->pico partial
 #[test]
 fn a_numbered_push_is_read_by_zenoh_pico_as_one_with_no_number() {
     use wz_session_core::metadata::PushMetadata;

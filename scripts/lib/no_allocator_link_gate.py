@@ -250,9 +250,11 @@ FIXED_CLIENT_ASKS: tuple[tuple[str, str], ...] = FIXED_CLIENT_LIMITS + (
 # The limits the no-heap probe states. Its registries hold their rows in place and its working set
 # is on the stack, so the tables it sizes are the stack it takes: under the crates' defaults, which
 # 11-24 raised to hold zenoh-pico's own tests (MAX_SUBSCRIPTIONS 16 -> 100 and the rest), the
-# microbit build's first frame went 33 KB deep into a 12 KB stack and faulted below SRAM. These are
-# the values the image was measured under before that (stack peak 7820 of 12288 bytes on the
-# microbit), stated by the image so a default moved for a host does not move it. Both builds take
+# microbit build's first frame went 33 KB deep into a 12 KB stack and faulted below SRAM. The image
+# states them, so a default moved for a host does not move it: rows for the few entities a stage
+# makes, each stage's registry within the 12,288-byte stack of the microbit. A registry of one kind
+# of a peer's declarations holds the rows of all three kinds (`RemoteDeclPeer`), as a session keeps
+# one of them for its peer, so MAX_REMOTE_DECLS counts three times in it. Both builds take
 # them, so the mps2 and the microbit run the same program. Layer Q reads them from here
 # (`--build-values`), so the build the gate judges is the build the lane boots.
 NOHEAP_PROBE_LIMITS: tuple[tuple[str, str], ...] = (
@@ -263,6 +265,8 @@ NOHEAP_PROBE_LIMITS: tuple[tuple[str, str], ...] = (
     ("WZ_LIMIT_HELD_SAMPLES", "16"),
     ("WZ_LIMIT_HELD_REPLIES", "16"),
     ("WZ_LIMIT_HELD_QUERIES", "8"),
+    ("WZ_LIMIT_MAX_PENDING_QUERIES", "16"),
+    ("WZ_LIMIT_MAX_REMOTE_DECLS", "5"),
 )
 
 FREERTOS_CFG = ("WZ_FREERTOS_CONFIG", "@deploy/mcu-freertos-demo")

@@ -4592,11 +4592,11 @@ mod tests {
         }
     }
 
-    /// A member whose first message was lost is read by the session's list again once it ended an answer to
-    /// this session's own ask for the keys it numbers, and not by one that says a number of its own. What it
-    /// says by a number meanwhile has every node end an answer to the next. The CONTROLs are an ask for no
-    /// keys, one whose answer something was lost of, and one made before the member was met. Turned red by
-    /// any of them that settles the member (`PeerList::heard_whole`).
+    /// A member something was missed of is read by the session's list again once it ended an answer to the
+    /// ask for the keys it numbers, and not one that says a number of its own. The CONTROLs are an answer
+    /// that ends with no such ask, one something was missed of after the ask, and that of another member,
+    /// met since. Turned red by any of them that settles the member (`PeerList::heard_whole`,
+    /// `MulticastDispatcher::keys_told`).
     #[cfg(wz_hears_lists)]
     #[test]
     fn a_member_doubted_by_a_loss_is_settled_by_an_answer_with_its_keys() {
@@ -4616,68 +4616,69 @@ mod tests {
             let heard = d.admit_member_head(src, frame_head(true, sn), 1);
             assert!(matches!(heard.judged.verdict(), Some(RxAdmit::Gap { .. })));
         };
-        let doubted = || {
+        let met = |from| {
             let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
             d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
-            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            let first = JoinBaseline {
+                next_sn_reliable: from,
+                ..sn0()
+            };
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, first, 0), JoinOutcome::Admitted);
             d.hear_list(SRC_A, None);
+            d
+        };
+        let doubted = || {
+            let mut d = met(0);
             assert!(reads(&d) && !d.asks_keys(), "CONTROL: nothing lost");
             loses(&mut d, SRC_A, 1);
             assert!(!reads(&d) && d.asks_keys());
             d
         };
-        let tag = |d: &MulticastDispatcher<2>, row| d.member_sender(row, true).expect("its tag");
-        let d = doubted();
-        d.keys_told(tag(&d, 0));
+        let mut d = doubted();
+        d.keys_told(d.sender_at(0));
         assert!(!reads(&d) && d.asks_keys(), "it was asked for no key");
 
-        let mut d = doubted();
         d.keys_asked();
         loses(&mut d, SRC_A, 3);
-        d.keys_told(tag(&d, 0));
+        d.keys_told(d.sender_at(0));
         assert!(!reads(&d), "its answer may have begun with a key");
         d.keys_asked();
-        d.keys_told(tag(&d, 0));
+        d.keys_told(d.sender_at(0));
         assert!(reads(&d) && !d.asks_keys());
 
+        // Every node is to end an answer once something of a member was dropped that was asked or lost.
         let d = doubted();
-        assert!(!d.asks_keys_of_all(), "nothing it named is dropped");
-        d.number_unread(tag(&d, 0));
+        assert!(!d.asks_keys_of_all(), "nothing it named is owed");
+        d.number_unread(d.sender_at(0));
         assert!(d.asks_keys_of_all());
-
-        // One met late that nothing was lost of is asked for its keys alone first.
-        let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
-        d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
-        let late = JoinBaseline {
-            next_sn_reliable: 40,
-            ..sn0()
-        };
-        assert_eq!(d.ingest_join(ZID_A, SRC_A, late, 0), JoinOutcome::Admitted);
-        d.hear_list(SRC_A, None);
-        d.number_unread(tag(&d, 0));
-        assert!(d.asks_keys() && !d.asks_keys_of_all());
         d.keys_asked();
-        d.number_unread(tag(&d, 0));
         assert!(d.asks_keys_of_all(), "it is yet to answer");
-        d.keys_told(tag(&d, 0));
-        assert!(!d.asks_keys() && !d.asks_keys_of_all());
+        d.keys_told(d.sender_at(0));
+        assert!(reads(&d) && !d.asks_keys_of_all());
+        let late = met(40);
+        late.number_unread(late.sender_at(0));
+        assert!(!reads(&late) && late.asks_keys() && !late.asks_keys_of_all());
+        late.keys_asked();
+        assert!(late.asks_keys_of_all(), "it is yet to answer");
+        late.keys_told(late.sender_at(0));
+        assert!(reads(&late) && !late.asks_keys() && !late.asks_keys_of_all());
 
         let mut d = doubted();
         d.keys_asked();
-        let met = d.ingest_join(ZID_B, SRC_B, sn0(), 0);
-        assert_eq!(met, JoinOutcome::Admitted);
+        let other = d.ingest_join(ZID_B, SRC_B, sn0(), 0);
+        assert_eq!(other, JoinOutcome::Admitted);
         d.hear_list(SRC_B, None);
         loses(&mut d, SRC_B, 1);
-        d.keys_told(tag(&d, 1));
-        assert!(!reads_at(&d, 1), "met since the ask");
-        d.keys_told(tag(&d, 0));
-        assert!(reads(&d), "CONTROL");
+        d.keys_told(d.sender_at(1));
+        assert!(!reads_at(&d, 1) && !reads(&d), "met since the ask");
+        d.keys_told(d.sender_at(0));
+        assert!(reads(&d) && !reads_at(&d, 1), "CONTROL");
 
         let d = doubted();
         d.keys_asked();
         let row = d.peers.get(0).expect("its row");
         row.list.hears(Evidence::Declared);
-        d.keys_told(tag(&d, 0));
+        d.keys_told(d.sender_at(0));
         assert!(!reads(&d) && !d.asks_keys(), "for its life");
     }
 
