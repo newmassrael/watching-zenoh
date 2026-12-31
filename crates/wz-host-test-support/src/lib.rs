@@ -39,6 +39,9 @@ pub mod stack;
 // A multicast group of a test's own on the host's loopback.
 pub mod loopback_group;
 
+// The storage a program gives a door that lays an object in it.
+pub mod program_storage;
+
 // What the rounds of an operation allocate, over an allocator that counts.
 pub mod heap_count;
 

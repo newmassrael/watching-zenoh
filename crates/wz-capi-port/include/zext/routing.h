@@ -69,8 +69,7 @@ typedef uint8_t zext_get_end_t;
 /* How a get's destination no link reaches is asked (the fallback member of
  * zext_get_options_t): by nobody (0), or of each multicast group whose
  * members include the destination, its replies and final alone taken. Since
- * revision @abi-revision(close-keep-open-refuse-pending); their type, which is
- * not a write's fallback, since revision @abi-revision(constant-types). */
+ * revision @abi-revision(close-keep-open-refuse-pending). */
 typedef uint8_t zext_get_fallback_t;
 #define ZEXT_GET_FALLBACK_NONE ((zext_get_fallback_t)0)
 #define ZEXT_GET_FALLBACK_GROUP ((zext_get_fallback_t)1)
@@ -129,7 +128,7 @@ typedef uint8_t zext_token_phase_t;
  * undeclaration for what its peer held, and the members of a multicast group
  * are not listened to. */
 
-/* One event, as the closure's call reads it: 64 bytes on a 64-bit target, 56
+/* One event, as the closure's call reads it: 56 bytes on a 64-bit target, 48
  * on a 32-bit one. It and the key it points to are valid only for the call.
  *
  * THE STRUCTS A CALLBACK IS HANDED (this one, zext_stream_loss_t and
@@ -143,37 +142,36 @@ typedef struct zext_declaration_event_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  zext_declaration_event_kind_t kind;
-  zext_entity_kind_t entity; /* the kind the listener is of */
-  uint8_t zid_len;   /* how many bytes of zid name the peer; 0 when the peer
-                        is not known */
-  uint8_t reserved[5]; /* zero */
-  uint64_t id;       /* the id the peer declared the entity under, which its
-                        undeclaration names again; 0 for _SYNCED; the
-                        count of events lost for _LOST, and with the phase
-                        _INITIAL at least how many declarations are missed */
   const char *keyexpr; /* the key of a _DECLARED, and of the declaration an
                           _UNDECLARED retracts where the library knows it
                           (a subscriber's or a queryable's); not
                           NUL-terminated; NULL for the others */
   size_t keyexpr_len;
+  uint64_t id;       /* the id the peer declared the entity under, which its
+                        undeclaration names again; 0 for _SYNCED; the
+                        count of events lost for _LOST, and with the phase
+                        _INITIAL at least how many declarations are missed */
   uint8_t zid[16];   /* the peer's zenoh id in the layout of z_id_t, zero past
                         zid_len */
+  uint8_t zid_len;   /* how many bytes of zid name the peer; 0 when the peer
+                        is not known */
+  zext_declaration_event_kind_t kind;
+  zext_entity_kind_t entity; /* the kind the listener is of */
   zext_declaration_phase_t phase;
-  uint8_t reserved_tail[7]; /* zero */
+  uint8_t reserved[4]; /* zero */
 } zext_declaration_event_t;
 
 /* A declaration listener, in a handle's owned, loaned and moved forms. An
  * owned listener holds none when _handle is NULL. Its three words hold an
  * entity's handle, as a matching listener's do: the session's place, which
- * _handle is, and the listener's row there; _pad is the library's. */
+ * _handle is, and the listener's row there, which _row is. */
 typedef struct zext_owned_declaration_listener_t {
   void *_handle;
-  void *_pad[2];
+  void *_row[2];
 } zext_owned_declaration_listener_t;
 typedef struct zext_loaned_declaration_listener_t {
   void *_handle;
-  void *_pad[2];
+  void *_row[2];
 } zext_loaned_declaration_listener_t;
 typedef struct zext_moved_declaration_listener_t {
   zext_owned_declaration_listener_t _this;
@@ -210,7 +208,7 @@ ZEXT_API void ZEXT_CALL zext_declaration_listener_options_default(
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL listener, callback or session, or a
  * callback with no call; Z_EINVAL for another entity kind, a key that is not
- * UTF-8, or options whose struct_size is under the struct's first version;
+ * UTF-8, or options whose struct_size is under the struct's own;
  * ZEXT_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED when
  * the library hears no declaration, the build hears no declaration of
  * that kind, options longer than this build's carry a byte set past it, or a
@@ -416,7 +414,7 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * @abi-revision(close-keep-open-refuse-pending). ZEXT_GET_FALLBACK_NONE (0)
  * asks nobody.
  *
- * report (link-report): where what became of each send of the get is
+ * link_report (link-report): where what became of each send of the get is
  * written, link by link (zext_link_report_t, zext/publication.h); NULL for
  * none. A report the call cannot fill refuses the get with the code its
  * reading answers, nothing asked; a library that cannot say what became of
@@ -424,26 +422,20 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * no node, no link and no group being there for it, is Z_OK and ends at once,
  * and its report counts no send: count and past_capacity are 0. The library's
  * log is told of a get that asked nobody, the session's own queryables
- * included, at ZEXT_LOG_LEVEL_INFO (zext/node.h). Since revision
- * @abi-revision(get-link-report): the base of the struct ends where
- * report begins, so a program built before it states none.
+ * included, at ZEXT_LOG_LEVEL_INFO (zext/node.h).
  *
- * Another fallback, a fallback without a destination or a reserved byte not
- * zero (reserved_report's included) is ZEXT_ERR_UNSUPPORTED. */
+ * A fallback without a destination, one a library without get-to-peer is asked,
+ * or a reserved byte not zero is
+ * ZEXT_ERR_UNSUPPORTED; a fallback that is no ZEXT_GET_FALLBACK_* value is
+ * Z_EINVAL. */
 typedef struct zext_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  zext_link_set_t links;
   zext_get_end_fn *ended;
   const z_id_t *destination;
+  zext_link_report_t *link_report;
+  zext_link_set_t links;
   zext_get_fallback_t fallback;
   uint8_t reserved[7];
-  zext_link_report_t *report;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_report; /* zero; report takes 8 bytes on every target */
-#endif
 } zext_get_options_t;
 
 /* A liveliness get's options beside upstream's.
@@ -460,7 +452,9 @@ typedef struct zext_get_options_t {
  * tables, so there it is ZEXT_ERR_UNSUPPORTED. Since revision
  * @abi-revision(liveliness-get-to-a-node).
  *
- * fallback: any but 0 is ZEXT_ERR_UNSUPPORTED. It is for a get asked of a
+ * fallback: a ZEXT_GET_FALLBACK_* value but 0 is ZEXT_ERR_UNSUPPORTED, and any
+ * other number Z_EINVAL, since revision
+ * @abi-revision(unnamed-values-answers). It is for a get asked of a
  * multicast group, and no liveliness get is.
  *
  * links (switch-doors): the links the snapshot's Interest is sent on, as a
@@ -475,25 +469,23 @@ typedef struct zext_liveliness_get_options_t {
 #endif
   zext_get_end_fn *ended;
   const z_id_t *destination;
+  zext_link_set_t links;
   zext_get_fallback_t fallback;
   uint8_t reserved[7];
-  zext_link_set_t links;
 } zext_liveliness_get_options_t;
 
 /* The options of each declaring function beside upstream's: the set of links
  * the entity, or the key's declaration, is declared on. A subscriber's, a
  * queryable's, a querier's and a token's say how the set is read too
- * (link_rule, zext/links.h); a struct_size that ends before link_rule, a program's built
- * before the member, states no rule. */
+ * (link_rule, zext/links.h). */
 typedef struct zext_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_link_set_t links;
-  /* Past the base, since revision @abi-revision(entity-link-rules): */
-  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
-  uint8_t reserved_rule[7]; /* zero */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero for none */
+  uint8_t reserved[6]; /* zero */
 } zext_subscriber_options_t;
 
 /* A queryable's: the set of links it is declared on. */
@@ -503,9 +495,8 @@ typedef struct zext_queryable_options_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_link_set_t links;
-  /* Past the base, since revision @abi-revision(entity-link-rules): */
-  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
-  uint8_t reserved_rule[7]; /* zero */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero for none */
+  uint8_t reserved[6]; /* zero */
 } zext_queryable_options_t;
 
 /* A querier's: the set of links its gets are asked on. */
@@ -515,9 +506,8 @@ typedef struct zext_querier_options_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_link_set_t links;
-  /* Past the base, since revision @abi-revision(entity-link-rules): */
-  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
-  uint8_t reserved_rule[7]; /* zero */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero for none */
+  uint8_t reserved[6]; /* zero */
 } zext_querier_options_t;
 
 /* A liveliness token's: the set of links it is declared on. */
@@ -527,9 +517,8 @@ typedef struct zext_liveliness_token_options_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_link_set_t links;
-  /* Past the base, since revision @abi-revision(every-link): */
-  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero: as before */
-  uint8_t reserved_rule[7]; /* zero */
+  zext_link_rule_t link_rule; /* ZEXT_LINK_RULE_* bits; zero for none */
+  uint8_t reserved[6]; /* zero */
 } zext_liveliness_token_options_t;
 
 /* A liveliness subscriber's: the set of links it is declared on. */
@@ -668,13 +657,16 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
  * the set. A peer's message on such a key, an advanced publisher's heartbeat,
  * is taken where <key> is a key of the set, and reaches the subscribers whose
  * keys match it. A set that states such a key as well means the same.
- * Sized: the whole struct is its base. An entity's row is 4 bytes and stays so.
+ * Sized: the whole struct is its base. An entity's row is 8 bytes and stays so.
+ * @abi-revision(key-set-of-thirty-two) the arrays are of uint32_t and a row of 8
+ * bytes: they were of uint16_t and 4.
  * Requires: key-set-closed. Stable. */
 typedef struct zext_key_set_entity_t {
+  uint32_t key;      /* the key's place in the sorted key table */
+  uint16_t link_set; /* the number of the entity's set of links
+                        (zext_config_set_link_sets), 0 for none */
   zext_entity_kind_t kind;
-  uint8_t link_set; /* the number of the entity's set of links
-                       (zext_config_set_link_sets), 0 for none */
-  uint16_t key;     /* the key's place in the sorted key table */
+  uint8_t reserved; /* zero */
 } zext_key_set_entity_t;
 
 /* The closed key set, as stated above, handed to zext_config_set_key_set. */
@@ -682,11 +674,11 @@ typedef struct zext_key_set_t {
   size_t struct_size;
   const char *text;
   size_t text_len;
-  const uint16_t *ends;
+  const uint32_t *ends;
   size_t key_count;
-  const uint16_t *offsets;
+  const uint32_t *offsets;
   size_t offset_count;
-  const uint16_t *members;
+  const uint32_t *members;
   size_t member_count;
   const zext_key_set_entity_t *entities;
   size_t entity_count;
@@ -698,10 +690,11 @@ typedef struct zext_key_set_t {
  * config or a session opened from it stands (static const arrays). A NULL set
  * takes the set back; a second call replaces the first. Z_OK; ZEXT_ERR_NULL for
  * a NULL config or a NULL array with a count; Z_EINVAL for a struct_size
- * short of the struct; Z_EINVAL for text that is not UTF-8, a kind no
+ * short of the base; Z_EINVAL for text that is not UTF-8, a kind no
  * ZEXT_ENTITY_* names, or arrays that are no table; ZEXT_ERR_UNSUPPORTED
- * for a row that names a set of links (link_set) in a build without the
- * entity-link-table capability. A refused call leaves the
+ * for a row whose reserved is not zero, and for one that names a set of links
+ * (link_set) in a build without the entity-link-table capability. A refused
+ * call leaves the
  * config as it was. z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config
  * with a set whose session resolves key-set open, and with
  * ZEXT_ERR_UNSUPPORTED a config with a set in a library that holds no session
@@ -730,17 +723,16 @@ typedef struct zext_liveliness_token_state_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  zext_token_phase_t phase;
-  uint8_t reserved[7];
   zext_link_set_t told;
+  zext_token_phase_t phase;
   bool told_unnamed;
   z_result_t last_error;
-  uint8_t reserved_tail[6];
+  uint8_t reserved[5];
 } zext_liveliness_token_state_t;
 
 #if defined(ZEXT_FEATURE_TOKEN_STATE) && ZEXT_FEATURE_TOKEN_STATE == 1
 /* Z_OK and the state (CLOSED included); ZEXT_ERR_NULL for a NULL token or out;
- * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_UNSUPPORTED for a
+ * Z_EINVAL for a struct_size short of the base; ZEXT_ERR_UNSUPPORTED for a
  * library that keeps no such record. A refusal writes nothing. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token,
@@ -794,21 +786,19 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
  * and changed in place, in a build with the entity-settings capability. The
  * entity keeps its id, its callback and its key. Stable; off by default. */
 
-/* The bits of zext_entity_settings_t::stated; their type since revision
- * @abi-revision(constant-types). */
+/* The bits of zext_entity_settings_t::stated. */
 typedef uint32_t zext_entity_settings_stated_t;
 #define ZEXT_ENTITY_SETTINGS_COMPLETE ((zext_entity_settings_stated_t)1u << 0)
 #define ZEXT_ENTITY_SETTINGS_ORIGIN ((zext_entity_settings_stated_t)1u << 1)
 
 /* A subscriber's or a queryable's settings. A struct the library writes and
  * reads, under the SIZED STRUCTS rule, since revision
- * @abi-revision(entity-settings). The members hold their values in one byte
- * each; the reserved members are zero. */
+ * @abi-revision(entity-settings). The reserved members are zero. */
 typedef struct zext_entity_settings_t {
   size_t struct_size;     /* set by the program */
   zext_entity_settings_stated_t stated; /* ZEXT_ENTITY_SETTINGS_* of the
                                            members it holds */
-  uint8_t complete;       /* a queryable's: whether it answers for the
+  bool complete;          /* a queryable's: whether it answers for the
                              whole of its key */
   uint8_t allowed_origin; /* a z_locality_t value */
   uint8_t reserved[2];

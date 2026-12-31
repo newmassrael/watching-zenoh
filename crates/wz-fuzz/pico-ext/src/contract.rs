@@ -236,7 +236,7 @@ pub fn invalid(refused: bool) -> Option<ZResult> {
 }
 
 /// Whether a program's stack may state `kind` as why its link went (`transport.h`,
-/// `zext_transport_failed`). Of 8 to 127, which are what a session finds itself and why a call failed,
+/// `zext_transport_closed`). Of 8 to 127, which are what a session finds itself and why a call failed,
 /// a stack states only the three that it finds too.
 pub fn stack_states(kind: zext_cause_kind_t) -> bool {
     matches!(
@@ -531,8 +531,8 @@ mod tests {
         }
     }
 
-    /// The answer of `zext_put` stating `retry` in options handed in `whole`, or cut short of
-    /// their first version.
+    /// The answer of `zext_put` stating `retry` in options handed in `whole`, or cut a byte
+    /// short.
     fn put(far: &FarEnd, retry: zext_retry_t, whole: bool) -> ZResult {
         // SAFETY: a live session; the key and the payload are live for the call, the payload moved
         // once, and the options are writable for their size.
@@ -549,7 +549,7 @@ mod tests {
             zext_put_options_default(&mut ext);
             ext.retry = retry;
             if !whole {
-                ext.struct_size = core::mem::offset_of!(zext_put_options_t, targets) - 1;
+                ext.struct_size -= 1;
             }
             zext_put(
                 far.session(),

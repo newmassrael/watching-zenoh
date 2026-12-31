@@ -40,18 +40,20 @@ use std::sync::{Arc, Mutex};
 
 use wz_host_sync::model::{self, Sampled, Search};
 use wz_host_sync::Thread;
+use wz_host_test_support::program_storage::ProgramStorage;
 
 #[cfg(feature = "multicast-transport")]
 use crate::group_peers::{members, pico_join};
-use crate::program_transports::{ProgramTransports, TransportPlace};
+use crate::program_transports::ProgramTransports;
 use wz_capi_pico::app_transport::{
-    zext_config_set_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
-    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
-    zext_transport_event, zext_transport_loan, zext_transport_new, zext_transport_received,
-    zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM,
-    ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED,
-    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
-    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_config_set_transport, zext_datagram_meta_t, zext_internal_transport_check,
+    zext_link_kind_t, zext_link_result_t, zext_link_t, zext_loaned_transport_t,
+    zext_owned_transport_t, zext_transport_accepted, zext_transport_closed, zext_transport_event,
+    zext_transport_loan, zext_transport_new_in, zext_transport_received,
+    zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM,
+    ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE,
+    ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
+    ZEXT_LINK_WOULD_BLOCK,
 };
 #[cfg(feature = "app-transport-lend")]
 use wz_capi_pico::receive_place::{
@@ -113,6 +115,16 @@ fn member_source(side: Side) -> &'static CStr {
     match side {
         Side::Listening => c"udp/192.0.2.1:7447",
         Side::Dialling => c"udp/192.0.2.2:7447",
+    }
+}
+
+/// What a program that knows only where a datagram came from states of it.
+fn datagram_from(source: &CStr) -> zext_datagram_meta_t {
+    zext_datagram_meta_t {
+        struct_size: core::mem::size_of::<zext_datagram_meta_t>(),
+        source: source.as_ptr(),
+        destination: core::ptr::null(),
+        iface: core::ptr::null(),
     }
 }
 
@@ -248,7 +260,7 @@ struct SideCtx {
     pipe: Arc<Pipe>,
     side: Side,
     /// Where the side's transport lies, given back with this in the transport's `drop`.
-    _place: TransportPlace,
+    _place: ProgramStorage,
 }
 
 unsafe fn ctx<'a>(context: *mut c_void) -> &'a SideCtx {
@@ -346,14 +358,9 @@ unsafe extern "C" fn on_send(
     };
     if let Some(other) = member {
         if let Some(other) = other {
+            let meta = datagram_from(member_source(ctx.side));
             pipe.took(pipe.through(ctx.side.other(), |transport| {
-                zext_transport_received(
-                    transport,
-                    other,
-                    data,
-                    len,
-                    member_source(ctx.side).as_ptr(),
-                )
+                zext_transport_received(transport, other, data, len, &meta)
             }));
         }
         *written = len;
@@ -372,8 +379,9 @@ unsafe extern "C" fn on_send(
             Side::Dialling => CString::new(DATAGRAM_REMOTE).unwrap(),
             Side::Listening => CString::new(DATAGRAM_LISTEN).unwrap(),
         };
+        let meta = datagram_from(&source);
         if !pipe.took(pipe.through(ctx.side.other(), |transport| {
-            zext_transport_received(transport, peer, data, len, source.as_ptr())
+            zext_transport_received(transport, peer, data, len, &meta)
         })) {
             return ZEXT_LINK_CLOSED;
         }
@@ -447,7 +455,7 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
     // The other end hears the close, from inside this close.
     if let Some(peer) = peer {
         let _ = pipe.through(ctx.side.other(), |transport| {
-            zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+            zext_transport_closed(transport, peer, core::ptr::null())
         });
         // No close of a link whose end the program told need come, so its place goes back here.
         #[cfg(feature = "app-transport-lend")]
@@ -473,8 +481,8 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 
 /// A transport of `side` over the pipe, owned at a stable address.
 fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
-    let place = TransportPlace::new();
-    let storage = place.storage();
+    let place = ProgramStorage::of(zext_transport_storage_size);
+    let storage = (place.at(), place.bytes());
     let context = Box::into_raw(Box::new(SideCtx {
         pipe: Arc::clone(pipe),
         side,
@@ -489,7 +497,7 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
         drained: Some(on_drained),
         drop: Some(on_drop),
         datagram_facts: 0,
-        reserved: 0,
+        reserved: [0; core::mem::size_of::<usize>() - 4],
     };
     let owned = pipe.transports.make(side.index(), &calls, storage);
     assert!(unsafe { zext_internal_transport_check(owned) });
@@ -954,7 +962,7 @@ fn two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_qu
             let cut: Vec<((Side, u64), u64)> = pipe.peers.lock().unwrap().drain().collect();
             for ((side, link), _) in &cut {
                 let _ = pipe.through(*side, |transport| {
-                    zext_transport_event(transport, *link, ZEXT_LINK_EVENT_CLOSED)
+                    zext_transport_closed(transport, *link, core::ptr::null())
                 });
             }
             wait_until(
@@ -1224,15 +1232,12 @@ fn the_programs_calls_are_refused_by_name() {
                 drained: None,
                 drop: None,
                 datagram_facts: 0,
-                reserved: 0,
+                reserved: [0; core::mem::size_of::<usize>() - 4],
             };
             let mut owned: zext_owned_transport_t = std::mem::zeroed();
+            let storage = ProgramStorage::leaked(zext_transport_storage_size);
             assert_eq!(
-                zext_transport_new(
-                    &mut owned,
-                    Box::leak(Box::new(zext_transport_storage_t::new())),
-                    &calls
-                ),
+                zext_transport_new_in(&mut owned, storage.at(), storage.bytes(), &calls),
                 Z_ERR_NULL
             );
             assert!(!zext_internal_transport_check(&owned));
@@ -1638,9 +1643,10 @@ unsafe fn members_after_joins(
         .expect("the session joined the group");
     for &(zid, batch, source) in joins {
         let join = pico_join(zid, batch, sn_res);
+        let meta = datagram_from(source);
         assert_eq!(
             pipe.through(Side::Listening, |transport| {
-                zext_transport_received(transport, link, join.as_ptr(), join.len(), source.as_ptr())
+                zext_transport_received(transport, link, join.as_ptr(), join.len(), &meta)
             }),
             Z_OK,
             "the transport takes the Join of a peer built at {batch}"
@@ -1957,13 +1963,12 @@ mod living {
 }
 
 /// Why a link went, through the program's transport: the program fails one end of a link with a
-/// cause (`zext_transport_failed`) and closes the other end with no cause, and each session's
+/// cause (`zext_transport_closed`) and closes the other end with no cause, and each session's
 /// link events listener of wz's door (`zext_declare_link_events_listener`) reads, in its
 /// `DELETE`, the cause its link went for (`zext_link_event_get_cause`).
 #[cfg(feature = "link-event-cause")]
 mod link_cause {
     use super::*;
-    use wz_capi_pico::app_transport::zext_transport_failed;
     use wz_capi_pico::closures::{
         zext_closure_link_event_with_cause, zext_closure_link_event_with_cause_move,
         zext_loaned_link_event_with_cause_t, zext_owned_closure_link_event_with_cause_t,
@@ -2114,7 +2119,7 @@ mod link_cause {
             return;
         }
         let closed = pipe.through(Side::Listening, |transport| {
-            zext_transport_event(transport, peer, ZEXT_LINK_EVENT_CLOSED)
+            zext_transport_closed(transport, peer, core::ptr::null())
         });
         assert_eq!(closed, Z_OK);
     }
@@ -2205,7 +2210,7 @@ mod link_cause {
             };
             assert_eq!(
                 pipe.through(Side::Dialling, |transport| {
-                    zext_transport_failed(transport, link, &cause)
+                    zext_transport_closed(transport, link, &cause)
                 }),
                 Z_OK
             );
@@ -2264,7 +2269,8 @@ mod time_base {
     use super::*;
     use wz_capi_pico::time_base::{
         zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_drop,
-        zext_time_base_loan, zext_time_base_move, zext_time_base_new, zext_time_base_t,
+        zext_time_base_loan, zext_time_base_move, zext_time_base_new_in,
+        zext_time_base_storage_size, zext_time_base_t,
     };
 
     /// How long the dialling open is given on the model's clock: the dial is reported up 2 ms
@@ -2312,12 +2318,12 @@ mod time_base {
                         now_ns: Some(now_ns),
                         drop: None,
                     };
+                    let storage = ProgramStorage::leaked(zext_time_base_storage_size);
                     assert_eq!(
-                        zext_time_base_new(
+                        zext_time_base_new_in(
                             &mut time_base,
-                            Box::leak(Box::new(
-                                wz_capi_pico::time_base::zext_time_base_storage_t::new()
-                            )),
+                            storage.at(),
+                            storage.bytes(),
                             &calls
                         ),
                         Z_OK

@@ -1,0 +1,8 @@
+family = "capi-c"
+summary = '''
+`decides`, `judges` and `continues` of `wz_capi_c_transfer_endpoint_options_t` are `bool`, after its members of 32
+bits, and its reserved bytes are five at its end: it is 96 bytes on every target, where it was 104.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The doors that judge a zenoh config a person wrote, answered in rows:
-//! `wz_capi_c_config_validate_rows`, `_validate_for_build_rows` and
-//! `_validate_topology_rows`, and the `wz_capi_c_config_verdict_*` readers a
+//! `wz_capi_c_config_validate`, `_validate_for_build` and
+//! `_validate_topology`, and the `wz_capi_c_config_verdict_*` readers a
 //! caller walks the answer with.
 //!
 //! Input: a count (taken modulo five), that many config texts and then that
@@ -85,7 +85,7 @@ fuzz_target!(|data: &[u8]| {
     // SAFETY: both arrays are valid for their counts and outlive the call; each
     // entry is null or a live loaned config or a NUL-terminated string.
     let rc = unsafe {
-        wz_capi_c_config_validate_topology_rows(
+        wz_capi_c_config_validate_topology(
             loaned.as_ptr(),
             name_ptrs.as_ptr(),
             nodes,
@@ -94,13 +94,13 @@ fuzz_target!(|data: &[u8]| {
             &mut verdict,
         )
     };
-    hold("config_validate_topology_rows", rc, &mut verdict);
+    hold("config_validate_topology", rc, &mut verdict);
 
     // A caller passing no names array at all is as well formed.
     let mut verdict = empty_verdict();
     // SAFETY: as above; `names` and `external` may be null.
     let rc = unsafe {
-        wz_capi_c_config_validate_topology_rows(
+        wz_capi_c_config_validate_topology(
             loaned.as_ptr(),
             core::ptr::null(),
             nodes,
@@ -109,7 +109,7 @@ fuzz_target!(|data: &[u8]| {
             &mut verdict,
         )
     };
-    hold("config_validate_topology_rows (no names)", rc, &mut verdict);
+    hold("config_validate_topology (no names)", rc, &mut verdict);
 
     for slot in &mut configs {
         // SAFETY: a config slot, dropped once; a gravestone drops as a no-op.
@@ -121,12 +121,12 @@ fuzz_target!(|data: &[u8]| {
 fn for_build_or_not(config: *const z_loaned_config_t) {
     let mut verdict = empty_verdict();
     // SAFETY: `config` is null or a live loaned config; `verdict` is writable.
-    let rc = unsafe { wz_capi_c_config_validate_rows(config, &mut verdict) };
-    hold("config_validate_rows", rc, &mut verdict);
+    let rc = unsafe { wz_capi_c_config_validate(config, &mut verdict) };
+    hold("config_validate", rc, &mut verdict);
     let mut verdict = empty_verdict();
     // SAFETY: as above.
-    let rc = unsafe { wz_capi_c_config_validate_for_build_rows(config, &mut verdict) };
-    hold("config_validate_for_build_rows", rc, &mut verdict);
+    let rc = unsafe { wz_capi_c_config_validate_for_build(config, &mut verdict) };
+    hold("config_validate_for_build", rc, &mut verdict);
 }
 
 fn empty_verdict() -> wz_capi_c_owned_config_verdict_t {
@@ -167,8 +167,8 @@ fn hold(door: &str, rc: ZResult, verdict: &mut wz_capi_c_owned_config_verdict_t)
     );
     // SAFETY: `verdict` was written by the door (a verdict or the gravestone).
     let loaned = unsafe { wz_capi_c_config_verdict_loan(verdict) };
-    let len = unsafe { wz_capi_c_config_verdict_len(loaned) };
-    let findings = unsafe { wz_capi_c_config_verdict_finding_count(loaned) };
+    let len = unsafe { wz_capi_c_config_verdict_get_row_count(loaned) };
+    let findings = unsafe { wz_capi_c_config_verdict_get_finding_count(loaned) };
     assert_eq!(
         len == 0,
         findings == 0,
@@ -185,7 +185,7 @@ fn hold(door: &str, rc: ZResult, verdict: &mut wz_capi_c_owned_config_verdict_t)
     let mut previous: Option<usize> = None;
     for index in 0..len {
         let mut finding = usize::MAX;
-        let rc = unsafe { wz_capi_c_config_verdict_row_finding(loaned, index, &mut finding) };
+        let rc = unsafe { wz_capi_c_config_verdict_get_row_finding(loaned, index, &mut finding) };
         assert_eq!(rc, Z_OK, "{door}: row {index} of {len} has no finding");
         match previous {
             None => assert_eq!(finding, 0, "{door}: the first row is of finding {finding}"),
@@ -197,20 +197,20 @@ fn hold(door: &str, rc: ZResult, verdict: &mut wz_capi_c_owned_config_verdict_t)
         previous = Some(finding);
 
         let (mut variant, mut message) = (empty_view(), empty_view());
-        let rc = unsafe { wz_capi_c_config_verdict_row_variant(loaned, index, &mut variant) };
+        let rc = unsafe { wz_capi_c_config_verdict_get_row_variant(loaned, index, &mut variant) };
         assert_eq!(rc, Z_OK, "{door}: row {index} has no variant");
         assert!(
             !text_of(door, &variant).is_empty(),
             "{door}: row {index} has an empty variant"
         );
-        let rc = unsafe { wz_capi_c_config_verdict_row_message(loaned, index, &mut message) };
+        let rc = unsafe { wz_capi_c_config_verdict_get_row_message(loaned, index, &mut message) };
         assert_eq!(rc, Z_OK, "{door}: row {index} has no message");
         text_of(door, &message);
 
         for column in [
-            wz_capi_c_config_verdict_row_node,
-            wz_capi_c_config_verdict_row_key,
-            wz_capi_c_config_verdict_row_endpoint,
+            wz_capi_c_config_verdict_get_row_node,
+            wz_capi_c_config_verdict_get_row_key,
+            wz_capi_c_config_verdict_get_row_endpoint,
         ] {
             let mut view = empty_view();
             if unsafe { column(loaned, index, &mut view) } {
@@ -229,13 +229,13 @@ fn hold(door: &str, rc: ZResult, verdict: &mut wz_capi_c_owned_config_verdict_t)
 
     // One past the end is refused by every reader.
     let mut finding = 0usize;
-    let rc = unsafe { wz_capi_c_config_verdict_row_finding(loaned, len, &mut finding) };
+    let rc = unsafe { wz_capi_c_config_verdict_get_row_finding(loaned, len, &mut finding) };
     assert!(
         matches!(rc, Z_EINVAL | Z_ENULL),
         "{door}: row {len} of {len} answered {rc}"
     );
     let mut view = empty_view();
-    let rc = unsafe { wz_capi_c_config_verdict_row_variant(loaned, len, &mut view) };
+    let rc = unsafe { wz_capi_c_config_verdict_get_row_variant(loaned, len, &mut view) };
     assert!(
         matches!(rc, Z_EINVAL | Z_ENULL),
         "{door}: variant of row {len} of {len} answered {rc}"

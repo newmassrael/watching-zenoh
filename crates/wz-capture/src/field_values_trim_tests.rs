@@ -13,7 +13,7 @@ use crate::agg::tests::{multilink_session_in, undeclare_kexpr};
 use crate::agg::{absorb_every_declaration, KeyexprSpaces, UnresolvedCause};
 use crate::datagram_tests::{frame_carrying, push, sender_space, tcp_packet, udp_packet};
 use crate::exchange::tests::declare_kexpr;
-use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
+use crate::field_values::{field_values_since, of_every_message, ValuesAsk, ValuesMemory};
 use crate::field_values_tests::{declarations, pose};
 use crate::fields_json::RowCoordinates;
 use crate::filter::Filter;
@@ -141,7 +141,7 @@ impl Tap {
                 declarations: text,
                 selector,
                 filter: &filter,
-                asked: paths.into(),
+                asked: &of_every_message(paths),
                 limit: crate::value_limit::ValueLimit::NONE,
                 after_seq,
                 through_seq,

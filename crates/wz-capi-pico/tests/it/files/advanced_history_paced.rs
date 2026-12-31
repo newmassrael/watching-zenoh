@@ -404,7 +404,7 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
             let dials = streams.dials(from, waits);
             assert_eq!(
                 world.faces_up(&hears),
-                u16::from(other_waits != second),
+                u32::from(other_waits != second),
                 "CONTROL: the other link is up where it is dialled first, {case:?}"
             );
             assert!(

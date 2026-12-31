@@ -19,25 +19,30 @@
 //! # No allocation, no session
 //!
 //! Both are pure calls over the caller's memory: the key into the caller's buffer, the reading
-//! into the caller's struct, every word in it a static C string this library owns.
+//! into the caller's struct, every word in it a static C string this library owns. The caller sizes
+//! both structs (`crate::sized_in`, `crate::sized`).
 
 use core::ffi::{c_char, CStr};
 
 use wz_session_core::lifecycle_wire::{
-    AnswerReading, VerbWords, READING_ERROR, READING_UNREADABLE, READING_VERDICT, READING_WHOAMI,
-    VERB_KEY_MAX_BYTES,
+    AnswerReading, ShortReading, VerbWords, READING_ERROR, READING_UNREADABLE, READING_VERDICT,
+    READING_WHOAMI, VERB_KEY_MAX_BYTES,
 };
 use wz_session_core::text_out::FixedText;
 
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::sized_in::{none_set, read_in};
 
 /// The bytes a key buffer needs: the longest key and its NUL.
 pub const WZ_CAPI_C_LIFECYCLE_KEY_MAX: usize = VERB_KEY_MAX_BYTES + 1;
 
-/// The words a verb's key is made from. Every pointer is a NUL-terminated C string.
+/// The words a verb's key is made from, sized by the program (`crate::sized_in`). Every pointer is
+/// a NUL-terminated C string.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct wz_capi_c_lifecycle_words_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
     /// `open`, `close`, `reset` or `status`.
     pub verb: *const c_char,
     /// The zid of the node asked, lower-case hex as `z_id_to_string` prints it.
@@ -46,16 +51,37 @@ pub struct wz_capi_c_lifecycle_words_t {
     pub about: *const c_char,
     /// `client`, `peer` or `router`; NULL is `client`.
     pub whatami: *const c_char,
-    /// Whether `generation` is given: a reset takes one, every other verb none.
-    pub has_generation: bool,
-    /// A reset's generation.
-    pub generation: u64,
     /// `dial` or `passive` (an open's); NULL is `dial`.
     pub mode: *const c_char,
+    /// A reset's generation.
+    pub generation: u64,
+    /// Whether `generation` is given: a reset takes one, every other verb none.
+    pub has_generation: bool,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
 
+impl Default for wz_capi_c_lifecycle_words_t {
+    /// No word, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            verb: core::ptr::null(),
+            of: core::ptr::null(),
+            about: core::ptr::null(),
+            whatami: core::ptr::null(),
+            mode: core::ptr::null(),
+            generation: 0,
+            has_generation: false,
+            reserved: [0; 7],
+        }
+    }
+}
+
+crate::sized_in::sized_in!(unsafe wz_capi_c_lifecycle_words_t, reserved: [reserved]);
+
 /// What an answer was read as.
-pub type wz_capi_c_lifecycle_kind_t = i32;
+pub type wz_capi_c_lifecycle_kind_t = u8;
 /// The bytes are no document a node writes: empty, another document, or cut short.
 pub const WZ_CAPI_C_LIFECYCLE_UNREADABLE: wz_capi_c_lifecycle_kind_t = READING_UNREADABLE;
 /// A verb's verdict on a peer, in band or on the control channel.
@@ -65,11 +91,24 @@ pub const WZ_CAPI_C_LIFECYCLE_WHOAMI: wz_capi_c_lifecycle_kind_t = READING_WHOAM
 /// The control channel's answer to a line that is no command.
 pub const WZ_CAPI_C_LIFECYCLE_ERROR: wz_capi_c_lifecycle_kind_t = READING_ERROR;
 
-/// An answer read back: `lifecycle_wire::AnswerReading`, the one C reading of an answer, which
-/// `wz_dissect_lifecycle_read` hands out too. Every `const char *` is a static string this
-/// library owns, or NULL where the kind does not carry it; a `has_` flag says whether the number
-/// beside it was in the answer.
+/// An answer read back, sized by the program (`crate::sized`): the one C reading of an answer, which
+/// `wz_dissect_lifecycle_read` fills too. Every `const char *` is a static string this library owns,
+/// or NULL where the kind does not carry it.
 pub type wz_capi_c_lifecycle_read_t = AnswerReading;
+
+crate::sized::sized_out!(unsafe wz_capi_c_lifecycle_read_t);
+
+// No byte of the words is padding, and their base ends with a member; the reading's base is its own.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(wz_capi_c_lifecycle_words_t, generation) == 6 * WORD);
+    assert!(
+        offset_of!(wz_capi_c_lifecycle_words_t, reserved) + 7
+            == crate::struct_bases::wz_capi_c_lifecycle_words_t
+    );
+    assert!(AnswerReading::BASE == crate::struct_bases::wz_capi_c_lifecycle_read_t);
+};
 
 /// A C string argument as UTF-8, NULL as `default`, or `None` when it is not UTF-8.
 ///
@@ -93,11 +132,12 @@ unsafe fn text_or(ptr: *const c_char, default: &str) -> Option<&str> {
 /// set to the reason's word (`no-such-verb`, `no-such-role`, `no-such-mode`, `of-is-no-zid`,
 /// `about-is-no-zid`, `reset-takes-a-generation`, `only-reset-takes-a-generation`,
 /// `only-open-is-passive`), or `Z_ENULL` for a NULL `words`, `verb`, `of`, `about` or `out`, or a
-/// word that is not UTF-8. A buffer shorter than the key is `Z_EINVAL` with `*refusal` NULL.
-/// Nothing is written to `out` on a refusal.
+/// word that is not UTF-8. A buffer shorter than the key is `WZ_CAPI_C_E_FULL`; a `struct_size` short
+/// of the base is `Z_EINVAL` with `*refusal` NULL; a reserved byte set, or a field this build does
+/// not have, is `WZ_CAPI_C_E_UNSUPPORTED`. Nothing is written to `out` on a refusal.
 ///
 /// # Safety
-/// `words` points to a readable struct whose strings are NUL-terminated or NULL where allowed;
+/// `words` holds its `struct_size` readable bytes, its strings NUL-terminated or NULL where allowed;
 /// `out` is writable for `out_len` bytes; `refusal` is NULL or writable.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_lifecycle_key(
@@ -117,7 +157,13 @@ pub unsafe extern "C" fn wz_capi_c_lifecycle_key(
         return Z_ENULL;
     }
     // SAFETY: caller contract.
-    let w = unsafe { &*words };
+    let w = match unsafe { read_in(words) } {
+        Ok(words) => words,
+        Err(code) => return code,
+    };
+    if let Err(code) = none_set(&w.reserved) {
+        return code;
+    }
     if w.verb.is_null() || w.of.is_null() || w.about.is_null() {
         return Z_ENULL;
     }
@@ -152,7 +198,7 @@ pub unsafe extern "C" fn wz_capi_c_lifecycle_key(
         return Z_EINVAL;
     };
     if out_len < key.len() + 1 {
-        return Z_EINVAL;
+        return WZ_CAPI_C_E_FULL;
     }
     // SAFETY: `out` is writable for `out_len` bytes, which hold the key and its NUL.
     unsafe {
@@ -171,10 +217,12 @@ pub unsafe extern "C" fn wz_capi_c_lifecycle_key(
 /// not an error, so the call still returns `Z_OK`. Only the node's own spelling is read
 /// (`lifecycle_wire::Answer::read`): its members in the order the node writes them, `verdict`
 /// first, with no white space, so the same members in another order are unreadable. `Z_ENULL`
-/// for a NULL `out`, or a NULL `bytes` with a non-zero `len`.
+/// for a NULL `out`, or a NULL `bytes` with a non-zero `len`; `Z_EINVAL` for a `struct_size` short
+/// of the base, nothing written.
 ///
 /// # Safety
-/// `bytes` is readable for `len` bytes (or NULL with `len` 0), `out` writable.
+/// `bytes` is readable for `len` bytes (or NULL with `len` 0), `out` a struct of `struct_size`
+/// writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_lifecycle_read(
     bytes: *const u8,
@@ -191,8 +239,10 @@ pub unsafe extern "C" fn wz_capi_c_lifecycle_read(
         unsafe { core::slice::from_raw_parts(bytes, len) }
     };
     // SAFETY: caller contract.
-    unsafe { *out = AnswerReading::of(bytes) };
-    Z_OK
+    match unsafe { AnswerReading::read_into(bytes, out) } {
+        Ok(()) => Z_OK,
+        Err(ShortReading) => Z_EINVAL,
+    }
 }
 
 #[cfg(test)]
@@ -226,10 +276,7 @@ mod tests {
             verb: verb.as_ptr(),
             of: c"a1b2".as_ptr(),
             about: c"c3d4".as_ptr(),
-            whatami: core::ptr::null(),
-            has_generation: false,
-            generation: 0,
-            mode: core::ptr::null(),
+            ..Default::default()
         }
     }
 
@@ -255,6 +302,7 @@ mod tests {
                 has_generation: f[4] != "-",
                 generation: f[4].parse().unwrap_or(0),
                 mode: cs[5].as_ptr(),
+                ..Default::default()
             };
             assert_eq!(key(w).as_deref(), Ok(f[6]), "{line}");
             seen += 1;
@@ -308,7 +356,7 @@ mod tests {
                 core::ptr::null_mut(),
             )
         };
-        assert_eq!(rc, Z_EINVAL);
+        assert_eq!(rc, WZ_CAPI_C_E_FULL);
         assert_eq!(short, [0; 8], "nothing written");
         let rc = unsafe {
             wz_capi_c_lifecycle_key(
@@ -322,10 +370,34 @@ mod tests {
     }
 
     fn read(bytes: &[u8]) -> wz_capi_c_lifecycle_read_t {
-        let mut out = core::mem::MaybeUninit::<wz_capi_c_lifecycle_read_t>::uninit();
-        let rc = unsafe { wz_capi_c_lifecycle_read(bytes.as_ptr(), bytes.len(), out.as_mut_ptr()) };
+        // Another answer's reading, so that a member the door leaves is seen.
+        let mut out = AnswerReading::of(br#"{"zid":"ff"}"#);
+        let rc = unsafe { wz_capi_c_lifecycle_read(bytes.as_ptr(), bytes.len(), &mut out) };
         assert_eq!(rc, Z_OK);
-        unsafe { out.assume_init() }
+        out
+    }
+
+    /// Both structs are the program's size: the words are read, and the answer is written, no
+    /// further than it, and a reserved byte set is refused. Turned red by a door that reads the
+    /// words as this build's struct, or writes the answer as one.
+    #[test]
+    fn the_words_and_the_answer_are_the_programs_size() {
+        let make = |words: *const wz_capi_c_lifecycle_words_t| {
+            let mut out = [0 as c_char; WZ_CAPI_C_LIFECYCLE_KEY_MAX];
+            // SAFETY: a struct of its `struct_size` bytes, and a buffer of the length given.
+            unsafe {
+                wz_capi_c_lifecycle_key(words, out.as_mut_ptr(), out.len(), core::ptr::null_mut())
+            }
+        };
+        crate::sized_in::the_size_rule_holds::<wz_capi_c_lifecycle_words_t>(
+            &words(c"close"),
+            Z_OK,
+            make,
+        );
+        crate::sized::the_size_rule_holds::<wz_capi_c_lifecycle_read_t>(Z_OK, |out| {
+            // SAFETY: no bytes, and a struct of its `struct_size` bytes.
+            unsafe { wz_capi_c_lifecycle_read(core::ptr::null(), 0, out) }
+        });
     }
 
     fn text(ptr: *const c_char) -> &'static str {

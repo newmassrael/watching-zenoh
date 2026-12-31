@@ -32,11 +32,11 @@ use std::ffi::{c_char, CStr};
 
 use wz_capi_dissect::live::LiveDissection;
 use wz_capi_dissect::{
-    wz_dissect_live_close, wz_dissect_live_field_values_asked, wz_dissect_live_follow,
+    wz_dissect_live_close, wz_dissect_live_field_values_since, wz_dissect_live_follow,
     wz_dissect_live_follow_next, wz_dissect_live_memory, wz_dissect_live_open,
-    wz_dissect_live_open_with, wz_dissect_live_push, wz_dissect_live_release_containers,
-    wz_dissect_live_row_facts_limited, wz_dissect_string_free, WzDissectLiveOptions,
-    WzDissectValueQuestion, WZ_DISSECT_LIMITS_LIVE_TAP, WZ_DISSECT_OK,
+    wz_dissect_live_push, wz_dissect_live_release_containers, wz_dissect_live_row_facts_since,
+    wz_dissect_string_free, WzDissectLiveOptions, WzDissectValueQuestion,
+    WZ_DISSECT_LIMITS_LIVE_TAP, WZ_DISSECT_OK,
 };
 use wz_capture::fixtures::{message_stream_capture_in_pieces, LARGEST_PIECE};
 
@@ -184,20 +184,13 @@ struct Tap(*mut LiveDissection);
 impl Tap {
     fn of(file: &[u8]) -> Self {
         let options = WzDissectLiveOptions {
-            size: core::mem::size_of::<WzDissectLiveOptions>(),
             limits: WZ_DISSECT_LIMITS_LIVE_TAP,
-            serial_link_type_count: 0,
-            serial_link_types: core::ptr::null(),
-            frames_per_flow: 0,
-            frames_total: 0,
-            stream_bytes_per_direction: 0,
-            reassembly_window_ms: 0,
             chain_bytes: 2 * LARGE as u64,
-            stream_bytes_total: 0,
+            ..WzDissectLiveOptions::ZERO
         };
         let mut handle: *mut LiveDissection = core::ptr::null_mut();
         // SAFETY: both pointers are to live locals, and `options` states its size.
-        let rc = unsafe { wz_dissect_live_open_with(&options, &mut handle) };
+        let rc = unsafe { wz_dissect_live_open(&options, &mut handle) };
         assert_eq!(rc, WZ_DISSECT_OK);
         let capture = wz_capture::pcap::parse(file).expect("the fixture is a capture");
         for (n, packet) in capture.packets.iter().enumerate() {
@@ -221,7 +214,7 @@ impl Tap {
         // SAFETY: every string is a live C string, `question` and `out` are live
         // locals, and the handle is this value's.
         let rc = unsafe {
-            wz_dissect_live_field_values_asked(
+            wz_dissect_live_field_values_since(
                 self.0,
                 case.declarations.as_ptr(),
                 selector.as_ptr(),
@@ -271,7 +264,7 @@ impl Tap {
         // SAFETY: the handle is this value's, no selector is given, and `room` and
         // `length` are live for the call.
         let rc = unsafe {
-            wz_dissect_live_row_facts_limited(
+            wz_dissect_live_row_facts_since(
                 self.0,
                 core::ptr::null(),
                 0,
@@ -400,7 +393,11 @@ fn the_buffer_is_taken_when_needed_and_let_go_of_with_a_released_container() {
     let file = message_stream_capture_in_pieces(1, &payload, SMALL_PIECE);
     let mut handle: *mut LiveDissection = core::ptr::null_mut();
     // SAFETY: `handle` is a live local.
-    let rc = unsafe { wz_dissect_live_open(WZ_DISSECT_LIMITS_LIVE_TAP, &mut handle) };
+    let options = WzDissectLiveOptions {
+        limits: WZ_DISSECT_LIMITS_LIVE_TAP,
+        ..WzDissectLiveOptions::ZERO
+    };
+    let rc = unsafe { wz_dissect_live_open(&options, &mut handle) };
     assert_eq!(rc, WZ_DISSECT_OK);
     let tap = Tap(handle);
     // SAFETY: the handle is `tap`'s and the bytes are `file`'s.

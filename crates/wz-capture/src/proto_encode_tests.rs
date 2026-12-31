@@ -18,7 +18,7 @@ use crate::proto_encode::{
     encode_message, EncodeError, EncodeSchema, Plan, ValueError, MAX_ENCODED_BYTES,
     MAX_MESSAGE_BYTES, MAX_VALUES_DEPTH,
 };
-use crate::proto_schema::{declarations_from_proto, ProtoFile};
+use crate::proto_schema::{declared_alone, ProtoFile};
 
 const P3: &str = "syntax = \"proto3\";\n";
 const P2: &str = "syntax = \"proto2\";\n";
@@ -1091,8 +1091,8 @@ fn an_import_is_resolved_by_name_across_files() {
 /// What the schemaless reader and the declared names make of `bytes`: the rows
 /// as `(path, name, value)`.
 fn read_back(schema: &str, root: &str, bytes: &[u8]) -> Vec<(String, String, String)> {
-    let declared = declarations_from_proto("demo/t", root, &files(&[("a.proto", schema)]), 0)
-        .expect("declares");
+    let declared =
+        declared_alone("demo/t", root, &files(&[("a.proto", schema)]), 0).expect("declares");
     let mut map = FormatMap::new();
     map.declare_all(&declared.text).expect("installs");
     Protobuf

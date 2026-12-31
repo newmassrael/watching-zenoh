@@ -21,7 +21,7 @@
 //!
 //! # A refusal is the config verdict's row
 //!
-//! A config this door cannot judge is refused as `wz_capi_c_config_validate_rows`
+//! A config this door cannot judge is refused as `wz_capi_c_config_validate`
 //! refuses it: the same code and the same row, in the same owned verdict type,
 //! so a caller reads it with the accessors it already has. An `access_control`
 //! subtree that was read and cannot become a policy (a policy naming a rule no
@@ -75,7 +75,7 @@ use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config_verdict::{node_config, write_string};
 use crate::config_verdict_rows::{publish, wz_capi_c_owned_config_verdict_t, Refused};
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_ENULL, Z_EPARSE, Z_OK};
 use crate::string::null_string;
 
 /// Why the questions argument, or one question in it, cannot be read.
@@ -154,12 +154,12 @@ impl std::fmt::Display for QuestionRefusal {
 
 impl QuestionRefusal {
     /// The code the door returns when this is the first refusal: `Z_ENULL`
-    /// for nothing to read, `Z_EINVAL` for a heap with no room, `Z_EPARSE` for
+    /// for nothing to read, `WZ_CAPI_C_E_FULL` for a heap with no room, `Z_EPARSE` for
     /// text that could not be read, the split `Refusal::code` makes.
     fn code(&self) -> ZResult {
         match self {
             QuestionRefusal::NoQuestions => Z_ENULL,
-            QuestionRefusal::NoRoom => Z_EINVAL,
+            QuestionRefusal::NoRoom => WZ_CAPI_C_E_FULL,
             _ => Z_EPARSE,
         }
     }
@@ -468,7 +468,7 @@ fn write_decider(decider: Decider, origins: &[AclRuleOrigin], out: &mut HeapText
 
 /// What a config's access control decides for each of a list of messages.
 ///
-/// `config` is read as `wz_capi_c_config_validate_rows` reads it, and its
+/// `config` is read as `wz_capi_c_config_validate` reads it, and its
 /// `access_control` compiled as a node's enforcer compiles it. `questions_json`
 /// is a NUL-terminated JSON5 list of questions; `wz_capi_c.h` gives their shape
 /// and the answers document's.
@@ -476,7 +476,7 @@ fn write_decider(decider: Decider, origins: &[AclRuleOrigin], out: &mut HeapText
 /// `out_answers` and `out_refusals` are both written on every path that can
 /// write them, a gravestone first. `Z_OK` with the answers document and an
 /// empty verdict; otherwise the first refusal's code, an empty string and one
-/// row per refusal. A heap with no room for an answer is `Z_EINVAL` with the
+/// row per refusal. A heap with no room for an answer is `WZ_CAPI_C_E_FULL` with the
 /// empty string, and one with no room for the rows leaves their gravestone and
 /// the refusal's code.
 ///
@@ -485,7 +485,7 @@ fn write_decider(decider: Decider, origins: &[AclRuleOrigin], out: &mut HeapText
 /// NUL-terminated string; `out_answers` and `out_refusals` null or valid and
 /// writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_acl_verdicts(
+pub unsafe extern "C" fn wz_capi_c_config_get_acl_verdicts(
     config: *const z_loaned_config_t,
     questions_json: *const c_char,
     out_answers: *mut z_owned_string_t,
@@ -566,10 +566,10 @@ mod tests {
     use crate::config::z_config_loan;
     use crate::config_verdict::tests::{config_of, take_text};
     use crate::config_verdict_rows::{
-        wz_capi_c_config_validate_rows, wz_capi_c_config_verdict_drop,
-        wz_capi_c_config_verdict_len, wz_capi_c_config_verdict_loan,
-        wz_capi_c_config_verdict_row_key, wz_capi_c_config_verdict_row_message,
-        wz_capi_c_config_verdict_row_variant, wz_capi_c_internal_config_verdict_check,
+        wz_capi_c_config_validate, wz_capi_c_config_verdict_drop,
+        wz_capi_c_config_verdict_get_row_count, wz_capi_c_config_verdict_get_row_key,
+        wz_capi_c_config_verdict_get_row_message, wz_capi_c_config_verdict_get_row_variant,
+        wz_capi_c_config_verdict_loan, wz_capi_c_internal_config_verdict_check,
         wz_capi_c_moved_config_verdict_t,
     };
     use crate::heap_refusal_tests::each_refused;
@@ -606,7 +606,7 @@ mod tests {
         assert!(reached);
         let refusal = read.expect_err("the list has no room");
         assert!(matches!(refusal, QuestionRefusal::NoRoom), "{refusal:?}");
-        assert_eq!(refusal.code(), Z_EINVAL);
+        assert_eq!(refusal.code(), WZ_CAPI_C_E_FULL);
     }
 
     /// One refusal row as a C caller reads it.
@@ -634,7 +634,7 @@ mod tests {
         // SAFETY: a live owned verdict or its gravestone.
         let loaned = unsafe { wz_capi_c_config_verdict_loan(verdict) };
         // SAFETY: as above.
-        let len = unsafe { wz_capi_c_config_verdict_len(loaned) };
+        let len = unsafe { wz_capi_c_config_verdict_get_row_count(loaned) };
         let rows = (0..len)
             .map(|index| {
                 // SAFETY: `index` is below the length the verdict reported.
@@ -643,14 +643,14 @@ mod tests {
                     let mut message = empty_view();
                     let mut key = empty_view();
                     assert_eq!(
-                        wz_capi_c_config_verdict_row_variant(loaned, index, &mut variant),
+                        wz_capi_c_config_verdict_get_row_variant(loaned, index, &mut variant),
                         Z_OK
                     );
                     assert_eq!(
-                        wz_capi_c_config_verdict_row_message(loaned, index, &mut message),
+                        wz_capi_c_config_verdict_get_row_message(loaned, index, &mut message),
                         Z_OK
                     );
-                    let has_key = wz_capi_c_config_verdict_row_key(loaned, index, &mut key);
+                    let has_key = wz_capi_c_config_verdict_get_row_key(loaned, index, &mut key);
                     Row {
                         variant: view_text(&variant),
                         message: view_text(&message),
@@ -685,7 +685,7 @@ mod tests {
         // SAFETY: a live config, a NUL-terminated string or null, and two
         // writable slots.
         let rc = unsafe {
-            wz_capi_c_config_acl_verdicts(
+            wz_capi_c_config_get_acl_verdicts(
                 z_config_loan(&cfg),
                 questions.as_ref().map_or(std::ptr::null(), |q| q.as_ptr()),
                 &mut answers,
@@ -809,7 +809,7 @@ mod tests {
     }
 
     /// A config the reader refuses is refused here with the code and the row
-    /// `wz_capi_c_config_validate_rows` gives it, and a bad question in the same
+    /// `wz_capi_c_config_validate` gives it, and a bad question in the same
     /// call is reported beside it.
     #[test]
     fn an_unreadable_config_is_refused_as_the_validation_door_refuses_it() {
@@ -829,7 +829,7 @@ mod tests {
         let (validate_rc, validate_rows) = unsafe {
             let cfg = config_of(&entries);
             let mut out: wz_capi_c_owned_config_verdict_t = std::mem::zeroed();
-            let rc = wz_capi_c_config_validate_rows(z_config_loan(&cfg), &mut out);
+            let rc = wz_capi_c_config_validate(z_config_loan(&cfg), &mut out);
             (rc, take_rows(&mut out))
         };
         assert_eq!(rc, validate_rc);
@@ -941,7 +941,7 @@ mod tests {
         unsafe {
             let cfg = config_of(POLICY);
             let mut refusals: wz_capi_c_owned_config_verdict_t = std::mem::zeroed();
-            let rc = wz_capi_c_config_acl_verdicts(
+            let rc = wz_capi_c_config_get_acl_verdicts(
                 z_config_loan(&cfg),
                 questions.as_ptr(),
                 std::ptr::null_mut(),
@@ -984,7 +984,6 @@ mod tests {
             "subject",
             "zenoh_layout",
         ],
-        retiring: &[],
         families: &[],
         planes: &[],
         carries: &[],

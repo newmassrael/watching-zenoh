@@ -14,7 +14,10 @@
  * An argument a function cannot use is Z_EINVAL (-75), zenoh-pico's code for
  * it, whatever the function: a value out of its range, text it cannot read,
  * an identifier that names nothing the library gave or declares, an object in
- * a state the call cannot take.
+ * a state the call cannot take, storage too short for what is laid in it, or a
+ * number no constant of its type names. ZEXT_ERR_UNSUPPORTED (-10) is for what a
+ * program may well mean and this library lacks: a value it names that this build
+ * does not carry, a bit it does not name, a reserved byte that is not zero.
  *
  * The table is one and holds under every build: a code a function of one
  * build answers is named in every build, since a function that forwards to

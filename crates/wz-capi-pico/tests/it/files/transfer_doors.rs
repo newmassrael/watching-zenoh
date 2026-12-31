@@ -108,8 +108,17 @@ unsafe fn sender(first: u64) -> zext_owned_transfer_sender_t {
     made
 }
 
-/// A receiver made through its door over `storage`, which it sizes, of one stream.
+/// A receiver made through its door over `storage`, which it sizes, of one stream, on the library's
+/// clock.
 unsafe fn receiver(storage: &mut Vec<u8>) -> zext_owned_transfer_receiver_t {
+    receiver_on(storage, std::ptr::null())
+}
+
+/// [`receiver`] on the program's time base `time_base`, null for the library's clock.
+pub(super) unsafe fn receiver_on(
+    storage: &mut Vec<u8>,
+    time_base: *const c_void,
+) -> zext_owned_transfer_receiver_t {
     let shape = zext_transfer_shape_t {
         total_max: 64,
         segment_bytes: SEGMENT_BYTES,
@@ -144,7 +153,7 @@ unsafe fn receiver(storage: &mut Vec<u8>) -> zext_owned_transfer_receiver_t {
             &shape,
             zext_e2e_receiver_move(&mut judge),
             segments.as_ptr(),
-            std::ptr::null(),
+            time_base.cast(),
             std::ptr::null(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),

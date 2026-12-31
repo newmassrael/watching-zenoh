@@ -8,7 +8,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::datagram_tests::{frame_carrying, udp_packet};
-use crate::field_values::{field_values_since, read_paths, ValuesAsk, ValuesMemory, ValuesRefusal};
+use crate::field_values::{
+    field_values_since, of_every_message, Question, ValuesAsk, ValuesMemory,
+};
 use crate::fields_json::RowCoordinates;
 use crate::link::{FlowKey, LINKTYPE_ETHERNET};
 use crate::node::tests::init_wire;
@@ -75,7 +77,7 @@ fn ask<'a>(
     declarations: &'a str,
     selector: &'a str,
     filter: &'a crate::filter::Filter,
-    paths: &'a str,
+    asked: &'a [Question<'a>],
     after_seq: u64,
     through_seq: u64,
 ) -> ValuesAsk<'a> {
@@ -83,7 +85,7 @@ fn ask<'a>(
         declarations,
         selector,
         filter,
-        asked: paths.into(),
+        asked,
         limit: crate::value_limit::ValueLimit::NONE,
         after_seq,
         through_seq,
@@ -101,7 +103,7 @@ fn each_record_writes_the_typed_values_of_the_asked_paths_only() {
     let doc = field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "1\n3", 0, 2),
+        ask(&text, "", &any, &of_every_message("1\n3"), 0, 2),
         &mut memory,
         &mut crate::E2eMemory::new(),
         None,
@@ -146,7 +148,7 @@ fn the_cursor_passes_rows_and_a_step_folds_only_the_step() {
     let first = field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "1", 0, 2),
+        ask(&text, "", &any, &of_every_message("1"), 0, 2),
         &mut memory,
         &mut crate::E2eMemory::new(),
         None,
@@ -159,7 +161,7 @@ fn the_cursor_passes_rows_and_a_step_folds_only_the_step() {
     let second = field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "1", 2, 3),
+        ask(&text, "", &any, &of_every_message("1"), 2, 3),
         &mut memory,
         &mut crate::E2eMemory::new(),
         None,
@@ -177,7 +179,7 @@ fn the_cursor_passes_rows_and_a_step_folds_only_the_step() {
     let other = field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "2", 2, 3),
+        ask(&text, "", &any, &of_every_message("2"), 2, 3),
         &mut memory,
         &mut crate::E2eMemory::new(),
         None,
@@ -194,7 +196,7 @@ fn the_cursor_passes_rows_and_a_step_folds_only_the_step() {
     let again = field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "1", 0, 3),
+        ask(&text, "", &any, &of_every_message("1"), 0, 3),
         &mut memory,
         &mut crate::E2eMemory::new(),
         None,
@@ -222,7 +224,7 @@ fn the_memory_counts_the_held_payloads_and_lets_go_of_the_passed_ones() {
     field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "1", 0, 3),
+        ask(&text, "", &any, &of_every_message("1"), 0, 3),
         &mut memory,
         &mut crate::E2eMemory::new(),
         None,
@@ -238,7 +240,7 @@ fn the_memory_counts_the_held_payloads_and_lets_go_of_the_passed_ones() {
     field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "1", 3, 3),
+        ask(&text, "", &any, &of_every_message("1"), 3, 3),
         &mut memory,
         &mut crate::E2eMemory::new(),
         None,
@@ -264,7 +266,7 @@ fn the_selector_and_the_rules_decide_which_records_are_written() {
     let doc = field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "1", 0, 3),
+        ask(&text, "", &any, &of_every_message("1"), 0, 3),
         &mut ValuesMemory::new(),
         &mut crate::E2eMemory::new(),
         None,
@@ -278,7 +280,7 @@ fn the_selector_and_the_rules_decide_which_records_are_written() {
     let doc = field_values_since(
         &d,
         &Numbered,
-        ask(&text, selector, &filter, "1", 0, 3),
+        ask(&text, selector, &filter, &of_every_message("1"), 0, 3),
         &mut ValuesMemory::new(),
         &mut crate::E2eMemory::new(),
         None,
@@ -298,7 +300,7 @@ fn bytes_that_are_not_the_message_are_a_refused_record_with_why() {
     let doc = field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "1", 0, 1),
+        ask(&text, "", &any, &of_every_message("1"), 0, 1),
         &mut ValuesMemory::new(),
         &mut crate::E2eMemory::new(),
         None,
@@ -320,7 +322,7 @@ fn bytes_that_are_not_the_message_are_a_refused_record_with_why() {
     let doc = field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "1", 0, 1),
+        ask(&text, "", &any, &of_every_message("1"), 0, 1),
         &mut ValuesMemory::new(),
         &mut crate::E2eMemory::new(),
         None,
@@ -387,7 +389,7 @@ fn a_session_that_opens_does_not_begin_the_values_walk_again() {
                     field_values_since(
                         &d,
                         &Spread,
-                        ask(&text, selector, &filter, "1", 0, 9000),
+                        ask(&text, selector, &filter, &of_every_message("1"), 0, 9000),
                         memory,
                         &mut crate::E2eMemory::new(),
                         None,
@@ -444,7 +446,7 @@ fn the_values_door_reads_row_and_flow_by_the_documents_numbers() {
         field_values_since(
             &d,
             &Spread,
-            ask(&text, selector, &filter, "1", 0, 5000),
+            ask(&text, selector, &filter, &of_every_message("1"), 0, 5000),
             &mut ValuesMemory::new(),
             &mut crate::E2eMemory::new(),
             None,
@@ -476,7 +478,7 @@ fn the_values_walk_begins_again_when_the_rows_a_row_term_picks_move() {
     let first = field_values_since(
         &d,
         &Spread,
-        ask(&text, "row == 1", &filter, "1", 0, 5000),
+        ask(&text, "row == 1", &filter, &of_every_message("1"), 0, 5000),
         &mut memory,
         &mut crate::E2eMemory::new(),
         None,
@@ -489,7 +491,7 @@ fn the_values_walk_begins_again_when_the_rows_a_row_term_picks_move() {
     let moved = field_values_since(
         &d,
         &Spread,
-        ask(&text, "row == 1", &filter, "1", 0, 5000),
+        ask(&text, "row == 1", &filter, &of_every_message("1"), 0, 5000),
         &mut memory,
         &mut crate::E2eMemory::new(),
         None,
@@ -527,7 +529,7 @@ pub(crate) fn documents_for_the_gates() -> Vec<String> {
             field_values_since(
                 &d,
                 &Numbered,
-                ask(&text, "", &any, "1", 0, 1),
+                ask(&text, "", &any, &of_every_message("1"), 0, 1),
                 &mut ValuesMemory::new(),
                 &mut crate::E2eMemory::new(),
                 None,
@@ -568,7 +570,7 @@ fn encoding_chosen_document() -> String {
     field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "$.a", 0, 1),
+        ask(&text, "", &any, &of_every_message("$.a"), 0, 1),
         &mut ValuesMemory::new(),
         &mut crate::E2eMemory::new(),
         None,
@@ -599,7 +601,7 @@ fn a_record_says_how_its_format_was_chosen_and_the_encodings_schema() {
     let refused = field_values_since(
         &d,
         &Numbered,
-        ask(&text, "", &any, "1", 0, 1),
+        ask(&text, "", &any, &of_every_message("1"), 0, 1),
         &mut ValuesMemory::new(),
         &mut crate::E2eMemory::new(),
         None,
@@ -625,20 +627,4 @@ fn every_state_is_rendered_by_the_gate_population() {
             "{word} in {docs:?}"
         );
     }
-}
-
-#[test]
-fn a_path_list_is_refused_when_it_names_nothing_too_much_or_no_path() {
-    assert_eq!(read_paths(""), Err(ValuesRefusal::NoPaths));
-    assert_eq!(read_paths("\n\n"), Err(ValuesRefusal::NoPaths));
-    assert_eq!(
-        read_paths(" 1"),
-        Err(ValuesRefusal::BadPath(" 1".to_string()))
-    );
-    let many: String = (0..65).map(|i| alloc::format!("{i}\n")).collect();
-    assert_eq!(read_paths(&many), Err(ValuesRefusal::TooManyPaths(65)));
-    assert_eq!(
-        read_paths("1\n4.1\n1\n"),
-        Ok(alloc::vec!["1".to_string(), "4.1".to_string()])
-    );
 }

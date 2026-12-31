@@ -27,6 +27,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <zenoh-pico.h>
@@ -63,7 +64,7 @@ static const char *const MEMBER_SOURCE[2] = {"udp/192.0.2.1:7447", "udp/192.0.2.
 static struct {
     z_owned_mutex_t lock;
     zext_owned_transport_t transport[2];
-    zext_transport_storage_t storage[2]; /* where each side's transport lies */
+    void *storage[2]; /* where each side's transport lies, freed by its drop */
     int side_id[2];
     int faults;
     zext_link_t listener;
@@ -160,7 +161,8 @@ static zext_link_result_t on_send(void *context, zext_link_t link, const uint8_t
     if (pipe_state.group[side] == link && link != 0) {
         zext_link_t other = pipe_state.group[1 - side];
         pipe_unlock();
-        if (other != 0) zext_transport_received(loan_of(1 - side), other, data, len, MEMBER_SOURCE[side]);
+        zext_datagram_meta_t meta = {.struct_size = sizeof meta, .source = MEMBER_SOURCE[side]};
+        if (other != 0) zext_transport_received(loan_of(1 - side), other, data, len, &meta);
         *written = len;
         return ZEXT_LINK_OK;
     }
@@ -187,8 +189,9 @@ static zext_link_result_t on_send(void *context, zext_link_t link, const uint8_t
     }
     if (fault == 2) take = len / 2;
     /* A datagram crosses whole, with the address the other side knows this one by. */
-    const char *source = datagram ? DATAGRAM_SOURCE[side] : NULL;
-    if (zext_transport_received(loan_of(1 - side), peer, data, take, source) != Z_OK) {
+    zext_datagram_meta_t meta = {.struct_size = sizeof meta, .source = DATAGRAM_SOURCE[side]};
+    if (zext_transport_received(loan_of(1 - side), peer, data, take, datagram ? &meta : NULL) !=
+        Z_OK) {
         return ZEXT_LINK_CLOSED;
     }
     *written = take;
@@ -208,7 +211,7 @@ static void on_close(void *context, zext_link_t link) {
     }
     pipe_unlock();
     /* The other end hears the close, from inside this close. */
-    if (peer != 0) zext_transport_event(loan_of(1 - side), peer, ZEXT_LINK_EVENT_CLOSED);
+    if (peer != 0) zext_transport_closed(loan_of(1 - side), peer, NULL);
 }
 
 static void on_drained(void *context, zext_link_t link) {
@@ -217,7 +220,7 @@ static void on_drained(void *context, zext_link_t link) {
 }
 
 static void on_drop(void *context) {
-    (void)context;
+    free(pipe_state.storage[*(const int *)context]);
     pipe_lock();
     pipe_state.drops++;
     pipe_unlock();
@@ -379,7 +382,11 @@ static void pipe_reset(int faults) {
         calls.close = on_close;
         calls.drained = on_drained;
         calls.drop = on_drop;
-        CHECK(zext_transport_new(&pipe_state.transport[side], &pipe_state.storage[side], &calls) == Z_OK, "zext_transport_new");
+        size_t len = 0;
+        CHECK(zext_transport_storage_size(&len) == Z_OK, "zext_transport_storage_size");
+        pipe_state.storage[side] = malloc(len);
+        CHECK(zext_transport_new_in(&pipe_state.transport[side], pipe_state.storage[side], len, &calls) == Z_OK,
+              "zext_transport_new_in");
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a call that states more than its key does, through the `wz_capi_c_*_ext` doors on sessions
+//! What a call that states more than its key does, through the `switch_doors` doors on sessions
 //! whose documents turn the policies behind the statements on: the links it is limited to, whether
 //! it goes to every face or none, how often it is tried and the node it is addressed to. The
 //! sessions meet in the simulated world (`crate::sim_world`). What the doors answer in a build that
@@ -13,8 +13,7 @@ use std::sync::atomic::Ordering::SeqCst;
 
 use crate::sim_world::{Node, World};
 use crate::switch_doors::{
-    wz_capi_c_get_ext, wz_capi_c_publish_ext_default, wz_capi_c_publish_ext_t, wz_capi_c_put_ext,
-    wz_capi_c_query_ext_default, wz_capi_c_query_ext_t,
+    wz_capi_c_get, wz_capi_c_publish_options_t, wz_capi_c_put, wz_capi_c_query_options_t,
 };
 
 const ON: &str = "wz/coop/switch";
@@ -34,7 +33,7 @@ fn heard_of_a_put(
     world: &World,
     client: &Node,
     peer: &Node,
-    state: impl FnOnce(&mut wz_capi_c_publish_ext_t),
+    state: impl FnOnce(&mut wz_capi_c_publish_options_t),
 ) -> usize {
     let heard: &'static Heard = Box::leak(Box::default());
     let subscriber = subscriber_of(peer, ON, heard);
@@ -43,11 +42,10 @@ fn heard_of_a_put(
         // SAFETY: the statement and the payload are locals, the payload moved in; the session and
         // the key stand for the call.
         unsafe {
-            let mut stated: wz_capi_c_publish_ext_t = std::mem::zeroed();
-            wz_capi_c_publish_ext_default(&mut stated);
+            let mut stated = wz_capi_c_publish_options_t::default();
             state(&mut stated);
             let mut payload = payload_of(3);
-            wz_capi_c_put_ext(
+            wz_capi_c_put(
                 z_session_loan(&**client),
                 ke,
                 (&mut payload as *mut crate::abi::z_owned_bytes_t)
@@ -118,15 +116,16 @@ fn a_get_addressed_to_a_node_is_answered_by_that_node_alone() {
             // SAFETY: the statement, the options and the closure are locals, the closure moved in;
             // the session and the key stand for the call.
             unsafe {
-                let mut stated: wz_capi_c_query_ext_t = std::mem::zeroed();
-                wz_capi_c_query_ext_default(&mut stated);
-                stated.has_target = 1;
-                stated.target = target;
+                let stated = wz_capi_c_query_options_t {
+                    has_target: 1,
+                    target,
+                    ..Default::default()
+                };
                 let mut options: crate::get::z_get_options_t = std::mem::zeroed();
                 crate::get::z_get_options_default(&mut options);
                 options.timeout_ms = GET_TIMEOUT_MS;
                 let mut closure = reply_closure(answered);
-                wz_capi_c_get_ext(
+                wz_capi_c_get(
                     z_session_loan(&*client),
                     ke,
                     std::ptr::null(),

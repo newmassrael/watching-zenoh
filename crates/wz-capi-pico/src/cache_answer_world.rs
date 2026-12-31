@@ -35,7 +35,7 @@ use crate::query::{
 };
 use crate::replay_publisher::{
     zext_owned_replay_publisher_t, zext_replay_publisher_drop, zext_replay_publisher_loan,
-    zext_replay_publisher_move, zext_replay_publisher_new, zext_replay_publisher_record,
+    zext_replay_publisher_move, zext_replay_publisher_new_in, zext_replay_publisher_record,
     zext_replay_publisher_serve, zext_replay_publisher_storage_size, zext_replay_shape_t,
 };
 use crate::result::{Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
@@ -182,12 +182,12 @@ unsafe fn replay(world: &World, serving: &Node) -> Cache {
     assert_eq!(sized, Z_OK);
     let mut storage = vec![0u8; size];
     let mut cache: zext_owned_replay_publisher_t = core::mem::zeroed();
-    let made = zext_replay_publisher_new(
+    let made = zext_replay_publisher_new_in(
         &mut cache,
+        storage.as_mut_ptr().cast(),
+        storage.len(),
         session,
         z_publisher_loan(&publisher),
-        storage.as_mut_ptr(),
-        storage.len(),
         &shape,
         core::ptr::null_mut(),
     );
@@ -502,8 +502,8 @@ fn an_answer_a_full_session_cannot_tell_of_room_is_whole_and_loses_nothing() {
             let after = Box::new(core::cell::UnsafeCell::new(zext_after_answer_t {
                 run: Some(nothing),
                 context: core::ptr::null_mut(),
-                reserved_next: core::ptr::null_mut(),
-                reserved_waits: 0,
+                next: core::ptr::null_mut(),
+                waits: 0,
                 awaits: ZEXT_AFTER_ANSWER_OVER,
             }));
             let world = World::moving(STEP_MS);

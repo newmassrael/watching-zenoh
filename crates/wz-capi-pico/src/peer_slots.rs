@@ -9,8 +9,8 @@
 //! The rows stay the program's, as `zext_config_set_link_sets` keeps its sets: the config keeps
 //! the pointer and the count, and every session opened from it hands them to its engine at its
 //! open, which reads them as each face comes up, so a table of any size costs no copy, no heap and
-//! no limit. Each row is judged when the door is handed it, and the open judges the table against
-//! the slots the session numbers its own links by (`OpenError::PeerSlots`).
+//! no limit. The table is judged when the door is handed it, each slot against those the ABI keeps
+//! for nodes (`ZEXT_LINK_SLOT_NODE`), which no session numbers a link of its own by.
 
 use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlotRow};
 
@@ -19,7 +19,7 @@ use crate::config::{stating, ConfigState};
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL};
 
 /// One row of a config's table of peers: the node's zid, its first `zid_len` bytes (1 to 16, not
-/// all zero), the slot its faces are given (below 64) and six reserved bytes, zero.
+/// all zero), the slot its faces are given (32 to 63) and six reserved bytes, zero.
 #[allow(non_camel_case_types)]
 pub type zext_peer_slot_row_t = PeerSlotRow;
 
@@ -35,18 +35,14 @@ const _: () = {
 /// does not have, and every other fault a row or two rows can have the program's value.
 fn code(refused: PeerSlotError) -> ZResult {
     match refused {
-        PeerSlotError::Zid
-        | PeerSlotError::SlotOutOfRange(_)
-        | PeerSlotError::ZidTwice
-        | PeerSlotError::SlotTaken(_) => Z_EINVAL,
+        PeerSlotError::Zid | PeerSlotError::SlotOutOfRange(_) | PeerSlotError::ZidTwice => Z_EINVAL,
         PeerSlotError::Reserved => ZEXT_ERR_UNSUPPORTED,
     }
 }
 
-/// `rows` as a config keeps them, judged as one table. The slots the session takes are judged at the
-/// open, which knows its ports and groups.
+/// `rows` as a config keeps them, judged as one table.
 pub(crate) fn admitted(rows: &'static [PeerSlotRow]) -> Result<&'static [PeerSlotRow], ZResult> {
-    judge_peer_slots(rows, |_| false).map_err(code)?;
+    judge_peer_slots(rows).map_err(code)?;
     Ok(rows)
 }
 
@@ -57,11 +53,10 @@ pub(crate) fn admitted(rows: &'static [PeerSlotRow]) -> Result<&'static [PeerSlo
 /// the table back; a second call replaces the first.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config or a NULL array with rows; `Z_EINVAL` for a row whose zid
-/// has no byte, more than 16 or only zero bytes, or whose slot is 64 or past, and for two rows
-/// naming one node; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set. A refused call leaves the config as it was. `z_open`
-/// refuses a config with rows whose session resolves `entity-link-restriction` off, and rows that
-/// give a node a slot the session numbers a link of its own by (the dial role's 0, a port's, a
-/// group's), with `Z_ERR_CONFIG_INVALID_VALUE`.
+/// has no byte, more than 16 or only zero bytes, or whose slot is none of the nodes' (32 to 63), and
+/// for two rows naming one node; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set. A refused call leaves the config as it was. `z_open`
+/// refuses a config with rows whose session resolves `entity-link-restriction` off, with
+/// `Z_ERR_CONFIG_INVALID_VALUE`.
 ///
 /// # Safety
 /// `config` must be null or a live loaned config; with a `count` above 0, `rows` must be null or
@@ -121,7 +116,7 @@ mod tests {
     #[test]
     fn the_door_keeps_judged_rows_and_refuses_each_fault_by_its_code() {
         let mut state = ConfigState::default();
-        let good = [row(0xc1, 5), row(0xc2, 5)];
+        let good = [row(0xc1, 37), row(0xc2, 37)];
         let mut config = loaned(&mut state);
         // SAFETY: every pointer is to a live value of this frame.
         assert_eq!(
@@ -130,18 +125,24 @@ mod tests {
         );
         assert_eq!(state.peer_slots, &good[..]);
         let kept = state.peer_slots;
-        let mut no_zid = row(0xc1, 5);
+        let mut no_zid = row(0xc1, 37);
         no_zid.zid_len = 0;
-        let mut long_zid = row(0xc1, 5);
+        let mut long_zid = row(0xc1, 37);
         long_zid.zid_len = 17;
-        let mut reserved = row(0xc1, 5);
+        let mut reserved = row(0xc1, 37);
         reserved.reserved[0] = 1;
-        let refusals: [([zext_peer_slot_row_t; 2], ZResult); 5] = [
-            ([row(0xc3, 6), no_zid], Z_EINVAL),
-            ([row(0xc3, 6), long_zid], Z_EINVAL),
-            ([row(0xc3, 6), row(0xc4, 64)], Z_EINVAL),
-            ([row(0xc3, 6), reserved], ZEXT_ERR_UNSUPPORTED),
-            ([row(0xc3, 6), row(0xc3, 7)], Z_EINVAL),
+        let refusals: [([zext_peer_slot_row_t; 2], ZResult); 9] = [
+            ([row(0xc3, 38), no_zid], Z_EINVAL),
+            ([row(0xc3, 38), long_zid], Z_EINVAL),
+            ([row(0xc3, 38), row(0xc4, 64)], Z_EINVAL),
+            // The first slot of the endpoints dialled, of the ports and of the groups, and the last
+            // before the nodes'.
+            ([row(0xc3, 38), row(0xc4, 0)], Z_EINVAL),
+            ([row(0xc3, 38), row(0xc4, 16)], Z_EINVAL),
+            ([row(0xc3, 38), row(0xc4, 24)], Z_EINVAL),
+            ([row(0xc3, 38), row(0xc4, 31)], Z_EINVAL),
+            ([row(0xc3, 38), reserved], ZEXT_ERR_UNSUPPORTED),
+            ([row(0xc3, 38), row(0xc3, 39)], Z_EINVAL),
         ];
         for (rows, refused) in refusals {
             let mut config = loaned(&mut state);
@@ -217,57 +218,30 @@ mod tests {
             });
         }
 
-        /// An open refuses a table that gives a node a slot the session numbers a link of its own
-        /// by, and a table on a session whose `entity-link-restriction` is off, each with
-        /// `Z_ERR_CONFIG_INVALID_VALUE`: a listening session's port's slot, and a dialling
-        /// session's dial's. A slot the session numbers none of its links by opens, at either end
-        /// of the dials: the first dial's on a session that dials nothing, the second's on one that
-        /// dials one, and a slot past the port, which is the CONTROL. Turned red by an open that
-        /// hands the engine no table, reads the policy for none, or judges a slot by the range of
-        /// its kind rather than by the links the session numbers.
+        /// An open refuses a table on a session whose `entity-link-restriction` is off, with
+        /// `Z_ERR_CONFIG_INVALID_VALUE`, and takes one, the CONTROL, where it is on, the first and the
+        /// last of the nodes' slots alike. Turned red by an open that hands the engine no table, or
+        /// that reads the policy for none.
         #[test]
         fn an_open_refuses_a_table_its_session_cannot_honour() {
-            static PORT: [zext_peer_slot_row_t; 1] = [const_row(
-                0xc1,
-                wz_session_core::link_restriction::LISTENER_SLOTS.start,
-            )];
-            static DIAL: [zext_peer_slot_row_t; 1] = [const_row(0xc1, 0)];
-            static SECOND_DIAL: [zext_peer_slot_row_t; 1] = [const_row(0xc1, 1)];
-            static FREE: [zext_peer_slot_row_t; 1] = [const_row(0xc1, 9)];
+            static FIRST: [zext_peer_slot_row_t; 1] = [const_row(0xc1, 32)];
+            static LAST: [zext_peer_slot_row_t; 1] = [const_row(0xc1, 63)];
             // SAFETY: the rows are statics; the world's place, config and options, handed on
             // whole.
             unsafe {
-                for (value, rows) in [(c"on", &PORT), (c"off", &FREE)] {
-                    let world = World::new();
-                    configure_with(&world, value, rows);
-                    assert_eq!(
-                        world.try_listening().err(),
-                        Some(Z_ERR_CONFIG_INVALID_VALUE),
-                        "slot {} under {value:?}",
-                        rows[0].slot
-                    );
-                    world.end([]);
-                }
-                for rows in [&FREE, &DIAL] {
+                let world = World::new();
+                configure_with(&world, c"off", &FIRST);
+                assert_eq!(
+                    world.try_listening().err(),
+                    Some(Z_ERR_CONFIG_INVALID_VALUE)
+                );
+                world.end([]);
+                for rows in [&FIRST, &LAST] {
                     let world = World::new();
                     configure_with(&world, c"on", rows);
                     let session = world.listening();
                     world.end([session]);
                 }
-                let world = World::new();
-                let listening = world.listening();
-                configure_with(&world, c"on", &DIAL);
-                let refused = world.try_dialling_by(|session, config, options| {
-                    crate::session::z_open(session, config, options)
-                });
-                assert_eq!(
-                    refused.err(),
-                    Some(Z_ERR_CONFIG_INVALID_VALUE),
-                    "the dial's slot"
-                );
-                configure_with(&world, c"on", &SECOND_DIAL);
-                let dialling = world.dialling();
-                world.end([dialling, listening]);
             }
         }
 

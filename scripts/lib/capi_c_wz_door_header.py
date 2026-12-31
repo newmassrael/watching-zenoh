@@ -193,12 +193,13 @@ def declared(header_text: str, prefix: str) -> set[str]:
     A declaration is an identifier followed by `(` and terminated by `;` before
     any `{` -- so a mention inside a comment or a name used in prose is not
     counted. Comments are stripped first for that reason: this header explains
-    its doors at length and names them while doing so.
+    its doors at length and names them while doing so. `T (*` opens a pointer to a
+    function returning T: a type is named there, and no function.
     """
     stripped = re.sub(r"/\*.*?\*/", " ", header_text, flags=re.S)
     stripped = re.sub(r"//[^\n]*", " ", stripped)
     names: set[str] = set()
-    for m in re.finditer(rf"\b({re.escape(prefix)}[A-Za-z0-9_]*)\s*\(", stripped):
+    for m in re.finditer(rf"\b({re.escape(prefix)}[A-Za-z0-9_]*)\s*\((?!\s*\*)", stripped):
         tail = stripped[m.end() :]
         end = tail.find(";")
         brace = tail.find("{")
@@ -297,6 +298,12 @@ size_t wz_capi_c_declared_only(void);
     body = "#ifndef WZ_X_H\nsize_t wz_x_inline(void) { return 0; }\n#endif\n"
     if declared(body, "wz_x_"):
         print("selftest: a function BODY was read as a declaration", file=sys.stderr)
+        return 1
+
+    # A type a callback returns, before the `(*` of its pointer, is no function.
+    pointer = "typedef wz_x_t (*wz_x_fn)(int);\nwz_x_t wz_x_a( void );\n"
+    if declared(pointer, "wz_x_") != {"wz_x_a"}:
+        print("selftest: a callback's return type was read as a declaration", file=sys.stderr)
         return 1
 
     # And the guard requirement, which is what keeps the prefix derived.

@@ -46,9 +46,9 @@
 #[cfg(target_has_atomic = "ptr")]
 use alloc::boxed::Box;
 
-#[cfg(target_has_atomic = "ptr")]
-use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void, CStr};
+#[cfg(target_has_atomic = "ptr")]
+use core::mem::MaybeUninit;
 use core::sync::atomic::Ordering;
 use core::task::Waker;
 
@@ -902,15 +902,20 @@ impl AppTransport {
         self.held_then_performed(|table| answered(table.event(link, event)))
     }
 
-    /// The program says `link` failed for `cause`: stated and closed in one step under the
-    /// table's lock ([`HeldTable::fail`]), so no reach of the session finds the link ended
-    /// before its cause is there.
-    pub fn failed(
+    /// The program says `link` is gone, for `cause`, or by its peer where it says none. A cause is
+    /// stated and the link closed in one step under the table's lock ([`HeldTable::fail`]), so no
+    /// reach of the session finds the link ended before its cause is there.
+    pub fn closed(
         &self,
         link: LinkHandle,
-        cause: crate::link::LinkCause,
+        cause: Option<crate::link::LinkCause>,
     ) -> Result<(), InboundRefusal> {
-        self.held_then_performed(|table| answered(table.fail(link, cause)))
+        self.held_then_performed(|table| {
+            answered(match cause {
+                Some(cause) => table.fail(link, cause),
+                None => table.event(link, ProgramEvent::Closed),
+            })
+        })
     }
 
     /// The program accepted a stream on `listener`, whose remote end it names `remote`: the
@@ -1024,44 +1029,6 @@ fn answered(answer: Result<Effects, InboundRefusal>) -> (Result<(), InboundRefus
     }
 }
 
-/// The bytes of a transport's storage, which a C program gives the door that makes its transport:
-/// room for the transport and the count of its holds, on a 64-bit target, the largest. One size on
-/// every target: the storage of a 32-bit one is the 64-bit one's, so a program's storage is one size
-/// whichever target its library is built for. A program is compiled with it, so a transport that
-/// shrinks leaves it as it is.
-pub const TRANSPORT_STORAGE_BYTES: usize = 200;
-
-/// Where a transport lies ([`StorageHold::place`]): storage of the program's, which the transport
-/// and the count of its holds lie in until the last hold goes; the program's drop then says it is
-/// the program's again. An ABI whose programs are compiled with another size states its `WORDS`.
-#[cfg(target_has_atomic = "ptr")]
-#[repr(C)]
-pub struct TransportStorage<const WORDS: usize = { TRANSPORT_STORAGE_BYTES / 8 }> {
-    words: UnsafeCell<[u64; WORDS]>,
-}
-
-#[cfg(target_has_atomic = "ptr")]
-impl<const WORDS: usize> TransportStorage<WORDS> {
-    /// Storage all zero.
-    pub const fn new() -> Self {
-        Self {
-            words: UnsafeCell::new([0; WORDS]),
-        }
-    }
-}
-
-// SAFETY: the storage is written only through the transport placed in it, which is `Sync`, and at
-// its place, before any hold of it exists.
-#[cfg(target_has_atomic = "ptr")]
-unsafe impl<const WORDS: usize> Sync for TransportStorage<WORDS> {}
-
-#[cfg(target_has_atomic = "ptr")]
-impl<const WORDS: usize> Default for TransportStorage<WORDS> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// A hold of a transport, as a door's handle, a config and each session keep one: a clone is
 /// another hold, and the transport goes, and the program's drop runs, with the last.
 #[cfg(target_has_atomic = "ptr")]
@@ -1079,12 +1046,15 @@ impl AppTransport {
         port: P,
         thread: Option<fn() -> usize>,
     ) -> TransportHold {
+        /// The words a transport and the count of its holds take, wherever a word may start.
+        const WORDS: usize =
+            (TransportHold::LAYOUT.size() + TransportHold::LAYOUT.align()).div_ceil(8);
         /// The port and the storage its transport lies in; the port first, so the block's address
         /// is the port's.
         #[repr(C)]
         struct Block<Q> {
             port: Q,
-            storage: TransportStorage,
+            storage: [MaybeUninit<u64>; WORDS],
         }
         unsafe extern "C-unwind" fn let_go<Q>(context: *mut c_void) {
             // SAFETY: the block `over_port` let go of, taken back once, by the drop of the transport
@@ -1093,7 +1063,7 @@ impl AppTransport {
         }
         let block = Box::into_raw(Box::new(Block {
             port,
-            storage: TransportStorage::new(),
+            storage: [const { MaybeUninit::uninit() }; WORDS],
         }));
         let transport = Self::new(table, PortCalls::of_port(block.cast::<P>(), let_go::<P>));
         let transport = match thread {
@@ -2815,22 +2785,6 @@ mod tests {
         assert_eq!(send_answer(LINK_CLOSED, 0), ProgramSend::Closed);
         assert_eq!(send_answer(LINK_FAILED, 0), ProgramSend::Failed);
         assert_eq!(send_answer(9, 0), ProgramSend::Failed);
-    }
-
-    /// The storage a program was compiled with holds a 64-bit host's transport and the count of its
-    /// holds; a smaller one does not build (`StorageHold::place`). Turned red by a transport that
-    /// outgrows it, or by another size, which a program compiled before does not give.
-    #[cfg(target_pointer_width = "64")]
-    #[test]
-    fn the_storage_is_the_room_of_the_transport() {
-        assert_eq!(
-            TRANSPORT_STORAGE_BYTES, 200,
-            "a program is compiled with it"
-        );
-        assert!(
-            core::mem::size_of::<usize>() + core::mem::size_of::<AppTransport>()
-                <= TRANSPORT_STORAGE_BYTES
-        );
     }
 
     /// Each kind is named by its own number and no other number names one. Turned red by a kind

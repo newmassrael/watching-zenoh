@@ -1,0 +1,14 @@
+summary = '''
+A region a config names (`zext_config_set_session_region`) may hold anything: the library reads none of it before
+an open takes it, and keeps the list of the regions it holds itself. It had to be zero from its first address on 16
+on, 64 bytes of it, and was refused with `Z_EINVAL` otherwise. The constants that said so,
+the alignment and the bytes of a region's head, are gone, and the bytes a session takes of a region are fewer by
+what the record no longer takes. `z_open` over a region that shares a byte with one held is refused with
+`Z_EINVAL`; a region that started at another address was taken. `zext_session_region_get_state` answers any
+address, 0 bytes held where no session holds it, an open under way counted as one; memory with no record in it was
+`Z_EINVAL`. `zext_session_region_state_t` is `struct_size` and `held_bytes`: what an open asked is what
+`zext_config_get_session_region_size` answers.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

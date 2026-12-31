@@ -46,7 +46,10 @@
 use crate::key_allowance::PeerAllowance;
 pub use crate::key_allowance::{ClassId, PeerOp};
 pub use crate::key_catalogue::{EntityId, EntityKind, KeyId};
-use crate::key_catalogue::{KeyCatalogue, MessageKey};
+use crate::key_catalogue::{Kept, KeyCatalogue, MessageKey};
+
+/// The entity a row of the host's keeps, or none ([`Kept`]).
+pub type KeptEntity = Kept<EntityId>;
 
 /// Whether this build has the closed key set compiled in: a gate of a build without it admits every
 /// key, so a host may leave it unasked where asking costs a lock.
@@ -149,7 +152,7 @@ pub struct KeyGate<'a> {
     refused: Refused,
     /// The key of the last message admitted: a stream's next message is on the same key, and one
     /// comparison with its text answers it where the search of the table would take several.
-    last: Option<KeyId>,
+    last: Kept<KeyId>,
 }
 
 impl<'a> KeyGate<'a> {
@@ -165,7 +168,7 @@ impl<'a> KeyGate<'a> {
                 peer_unknown: 0,
                 peer_not_allowed: 0,
             },
-            last: None,
+            last: Kept::NONE,
         }
     }
 
@@ -237,14 +240,14 @@ impl<'a> KeyGate<'a> {
         let Some(catalogue) = self.catalogue else {
             return Ok(Admitted::Unchecked);
         };
-        if let Some(last) = self.last {
+        if let Some(last) = self.last.get() {
             if catalogue.text(last) == text {
                 return Ok(Admitted::Key(last));
             }
         }
         match catalogue.key_of_message(text) {
             Some(MessageKey::Stated(key)) => {
-                self.last = Some(key);
+                self.last = Kept::of(Some(key));
                 Ok(Admitted::Key(key))
             }
             Some(MessageKey::DerivedOf(key)) => Ok(Admitted::DerivedOf(key)),

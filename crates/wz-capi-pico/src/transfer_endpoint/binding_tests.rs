@@ -11,18 +11,19 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void, CStr};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use super::binding::BINDING_DEFAULTS;
 use super::tests::{message, take_text, PLACE_BYTES, PROTOCOL, TARGET};
 use super::{
     zext_loaned_transfer_endpoint_t, zext_owned_transfer_endpoint_t,
-    zext_transfer_binding_options_t, zext_transfer_endpoint_bind, zext_transfer_endpoint_drive,
-    zext_transfer_endpoint_drop, zext_transfer_endpoint_event_t,
-    zext_transfer_endpoint_get_next_due, zext_transfer_endpoint_give_back,
-    zext_transfer_endpoint_loan, zext_transfer_endpoint_move, zext_transfer_endpoint_new_in,
-    zext_transfer_endpoint_next_event, zext_transfer_endpoint_next_put,
-    zext_transfer_endpoint_node_gone, zext_transfer_endpoint_options_t,
-    zext_transfer_endpoint_poll, zext_transfer_endpoint_receive, zext_transfer_endpoint_send,
-    zext_transfer_endpoint_settle, zext_transfer_endpoint_shape_t, zext_transfer_put_t,
-    zext_transfer_recipient_t, ZEXT_TRANSFER_END_GONE, ZEXT_TRANSFER_END_SENT,
+    zext_transfer_binding_options_default, zext_transfer_binding_options_t,
+    zext_transfer_endpoint_bind, zext_transfer_endpoint_drive, zext_transfer_endpoint_drop,
+    zext_transfer_endpoint_event_t, zext_transfer_endpoint_get_next_due,
+    zext_transfer_endpoint_give_back, zext_transfer_endpoint_loan, zext_transfer_endpoint_move,
+    zext_transfer_endpoint_new_in, zext_transfer_endpoint_next_event,
+    zext_transfer_endpoint_next_put, zext_transfer_endpoint_node_gone,
+    zext_transfer_endpoint_options_t, zext_transfer_endpoint_poll, zext_transfer_endpoint_receive,
+    zext_transfer_endpoint_send, zext_transfer_endpoint_settle, zext_transfer_endpoint_shape_t,
+    zext_transfer_put_t, zext_transfer_recipient_t, ZEXT_TRANSFER_END_GONE, ZEXT_TRANSFER_END_SENT,
     ZEXT_TRANSFER_END_STALLED, ZEXT_TRANSFER_EVENT_FAILED, ZEXT_TRANSFER_EVENT_OVER,
     ZEXT_TRANSFER_EVENT_RECEIVED, ZEXT_TRANSFER_EVENT_RECEIVER_ENDED, ZEXT_TRANSFER_FAILURE_GONE,
     ZEXT_TRANSFER_PUT_SENT,
@@ -36,10 +37,7 @@ use crate::pubsub::{
     z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
     z_owned_closure_sample_t, z_owned_subscriber_t, z_subscriber_move, z_undeclare_subscriber,
 };
-use crate::result::{
-    ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL,
-    Z_OK,
-};
+use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::z_loaned_session_t;
 use crate::zid::{z_id_t, z_info_zid};
 use crate::{
@@ -51,6 +49,27 @@ const CONTROL: &CStr = c"demo/transfer/control";
 const PIECES: &CStr = c"demo/transfer/pieces";
 const READY: &CStr = c"demo/transfer/ready";
 const STREAM: &CStr = c"demo/transfer/stream";
+
+/// The binding's options are defaulted and read no further than the program's `struct_size`, a
+/// reserved byte set refused. Turned red by a default that writes the whole struct whatever its
+/// size, or a reading that leaves a reserved byte unread.
+#[test]
+fn the_binding_options_are_the_programs_size() {
+    let defaults = zext_transfer_binding_options_t::default();
+    crate::sized_options::the_default_writes_no_further_than_its_size(
+        BINDING_DEFAULTS,
+        &defaults,
+        |a, b| a == b,
+        // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
+        |at| unsafe { zext_transfer_binding_options_default(at) },
+    );
+    crate::sized_in::the_size_rule_holds::<zext_transfer_binding_options_t>(
+        &defaults,
+        Z_OK,
+        // SAFETY: the rule's buffers hold their `struct_size` bytes.
+        |at| unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK),
+    );
+}
 
 /// What an endpoint of these tests is made of: its protocol, the key of each of its channels, and
 /// how long a piece and the longest message it receives are.
@@ -455,6 +474,7 @@ impl End {
                 TARGET,
                 recipients.as_ptr(),
                 recipients.len(),
+                core::ptr::null(),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
             )
@@ -1347,15 +1367,7 @@ fn a_binding_is_refused_what_it_cannot_carry() {
         };
         let (code, said) = bind(&this, zs, &keys, &short);
         assert_eq!(code, Z_EINVAL);
-        assert_eq!(said, "struct_size is short of the options");
-        let reserved = zext_transfer_binding_options_t {
-            reserved_tail: [1; 8 - core::mem::size_of::<usize>()],
-            reserved_size: [1; 8 - core::mem::size_of::<usize>()],
-            ..defaults
-        };
-        if core::mem::size_of::<usize>() < 8 {
-            assert_eq!(bind(&this, zs, &keys, &reserved).0, ZEXT_ERR_UNSUPPORTED);
-        }
+        assert_eq!(said, "struct_size is short of the base");
         assert_eq!(
             bind(&this, z_session_loan(off), &keys, &defaults).0,
             ZEXT_ERR_POLICY_OFF

@@ -28,10 +28,10 @@ pub(crate) const HEAD_BYTES: usize = 56;
 /// The bytes of a conformance digest.
 pub(crate) const DIGEST_BYTES: usize = 32;
 
-/// Where the head's numbers before the digest end, which are its size in 8 bytes, the layout and the
-/// table's length, and where the digest ends: behind it lie the flags and zeros.
-pub(crate) const DIGEST_AT: usize = 16;
-pub(crate) const FLAGS_AT: usize = DIGEST_AT + DIGEST_BYTES;
+/// Where the head's flags lie, behind its size in 8 bytes, the layout and the table's length, and where
+/// the digest lies, behind the flags: behind it lie zeros.
+pub(crate) const FLAGS_AT: usize = 16;
+pub(crate) const DIGEST_AT: usize = FLAGS_AT + core::mem::size_of::<u32>();
 
 /// The table is opened by the build of its digest alone.
 pub(crate) const BOUND: u32 = 1;
@@ -40,7 +40,7 @@ pub(crate) const ASKS_TRANSPORT: u32 = 1 << 1;
 /// It names values the device brings.
 pub(crate) const ASKS_VALUES: u32 = 1 << 2;
 /// Every flag this library knows.
-const KNOWN_FLAGS: u32 = BOUND | ASKS_TRANSPORT | ASKS_VALUES;
+pub(crate) const KNOWN_FLAGS: u32 = BOUND | ASKS_TRANSPORT | ASKS_VALUES;
 
 /// The mark of a part that a library which does not know it refuses, in the half of the part's first
 /// word above its number.
@@ -522,13 +522,10 @@ impl<'t> Table<'t> {
             .filter(|size| *size >= HEAD_BYTES && size.is_multiple_of(4))
             .and_then(|size| bytes.split_at_checked(size))
             .ok_or(NO_TABLE)?;
-        let (digest, ends) = head
-            .get(DIGEST_AT..)
-            .and_then(|head| head.split_first_chunk())
-            .ok_or(NO_TABLE)?;
-        let mut ends = Bytes(ends);
-        let flags = ends.word().ok_or(NO_TABLE)?;
-        if flags & !KNOWN_FLAGS != 0 || size_past != 0 || !all_zero(ends.0) {
+        let mut head = Bytes(head.get(FLAGS_AT..).ok_or(NO_TABLE)?);
+        let flags = head.word().ok_or(NO_TABLE)?;
+        let (digest, ends) = head.0.split_first_chunk().ok_or(NO_TABLE)?;
+        if flags & !KNOWN_FLAGS != 0 || size_past != 0 || !all_zero(ends) {
             return Err(absent(format_args!(
                 "what a later library says in its head"
             )));
@@ -799,12 +796,10 @@ impl Out {
         // The rest of the head is the zeros it was begun with.
         let front = [HEAD_BYTES as u32, 0, FORMAT, whole].map(u32::to_le_bytes);
         bytes
-            .get_mut(..DIGEST_AT)?
+            .get_mut(..FLAGS_AT)?
             .copy_from_slice(front.as_flattened());
-        bytes
-            .get_mut(DIGEST_AT..FLAGS_AT)?
-            .copy_from_slice(&OWN_DIGEST);
         *bytes.get_mut(FLAGS_AT..)?.first_chunk_mut()? = (flags | asks).to_le_bytes();
+        *bytes.get_mut(DIGEST_AT..)?.first_chunk_mut()? = OWN_DIGEST;
         Some(bytes)
     }
 }

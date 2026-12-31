@@ -545,7 +545,7 @@ fn a_leaf_is_introduced_to_another_by_the_hub_both_dialled() {
 fn the_session_bounds_no_message_and_its_sender_refuses_none_for_size() {
     use crate::abi::{z_moved_bytes_t, z_moved_subscriber_t, z_view_keyexpr_t};
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-    use crate::limits::wz_capi_c_session_max_message_bytes;
+    use crate::limits::wz_capi_c_session_get_max_message_bytes;
 
     let world = World::new();
     let endpoint = format!("[\"{}\"]", World::locator(0));
@@ -570,7 +570,7 @@ fn the_session_bounds_no_message_and_its_sender_refuses_none_for_size() {
 
         let mut bound = 7usize;
         assert_eq!(
-            wz_capi_c_session_max_message_bytes(z_session_loan(&*client), &mut bound),
+            wz_capi_c_session_get_max_message_bytes(z_session_loan(&*client), &mut bound),
             Z_OK
         );
         assert_eq!(
