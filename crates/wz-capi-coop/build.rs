@@ -917,6 +917,39 @@ fn main() {
     if peer_progress {
         println!("cargo:rustc-cfg=wz_peer_progress");
     }
+    // The tests of a full group step the session's own lease task beside its read
+    // (`Session::own_lease_turn`) where the build carries that task and one of them:
+    // `tests::group_congested::untold` or `tests::group_congested::own_sends`. Stated once here: the
+    // body follows it, and so does each test that steps it where it stands.
+    println!("cargo:rustc-check-cfg=cfg(wz_own_lease_tests)");
+    let all = |features: &[&str]| features.iter().all(|feature| set(feature));
+    let untold = all(&[
+        "CARGO_FEATURE_APP_TRANSPORT",
+        "CARGO_FEATURE_INTEREST_ANSWER",
+        "CARGO_FEATURE_LIVELINESS",
+    ]);
+    let own_sends = all(&[
+        "CARGO_FEATURE_LINK_FACTS",
+        "CARGO_FEATURE_LISTEN",
+        "CARGO_FEATURE_UDP_LISTEN",
+    ]) && face_places
+        && peer_progress
+        && !set("CARGO_FEATURE_MULTICAST_SEND_HOLD");
+    // With `lease-beside-read` a build that joins groups keeps them beside its read
+    // (`wz_group_beside`).
+    if all(&[
+        "CARGO_FEATURE_STD",
+        "CARGO_FEATURE_GROUP",
+        "CARGO_FEATURE_LEASE_BESIDE_READ",
+        "CARGO_FEATURE_MULTICAST_BESIDE_UNICAST",
+        "CARGO_FEATURE_PUSH",
+        "CARGO_FEATURE_QUERY",
+        "CARGO_FEATURE_QUERYABLE",
+        "CARGO_FEATURE_THREADS",
+    ]) && (untold || own_sends)
+    {
+        println!("cargo:rustc-cfg=wz_own_lease_tests");
+    }
     // The wait on one link of a send may end before the wait on another.
     if peer_progress || set("CARGO_FEATURE_LINK_SETTINGS") {
         println!("cargo:rustc-cfg=wz_links_end_apart");
