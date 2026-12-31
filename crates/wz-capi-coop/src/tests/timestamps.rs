@@ -331,14 +331,14 @@ fn a_bare_put_received_is_stamped_where_the_sessions_role_stamps() {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip_under(
-                sim.config().with(|config| crate::CoopConfig {
+                sim.config().asking(|asks| crate::OpenAsks {
                     node_clock: Some(crate::NodeClockAsk {
                         enabled,
                         limits: NodeClockLimits::BUILD,
                         max_delta_ms: None,
                         drop_future_timestamp: false,
                     }),
-                    ..config
+                    ..asks
                 }),
                 policy,
             );

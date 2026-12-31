@@ -1775,9 +1775,12 @@ mod stalled_link {
         sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(zid),
                     tx_queue: stalling(tx_queue),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(zid),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         )
@@ -1920,9 +1923,12 @@ mod stalled_link {
             let config = sim
                 .config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xb8),
                     tx_queue: stalling(tx_queue),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xb8),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]);
             let mut policy = crate::engine::resolve_policy(&config);
@@ -2072,9 +2078,12 @@ mod stalled_link {
                 let config = sim
                     .config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xb8),
                         tx_queue: stalling(zenohs()),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xb8),
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]);
                 let mut policy = crate::engine::resolve_policy(&config);
@@ -2216,7 +2225,6 @@ mod stalled_link {
                 let config = sim
                     .config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xb8),
                         tx_queue: stalling(zenohs()),
                         traffic_policy: Some(InterceptorConfig::default().with_downsampling(vec![
                             DownsamplingRule {
@@ -2229,6 +2237,10 @@ mod stalled_link {
                             },
                         ])),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xb8),
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]);
                 let mut policy = crate::engine::resolve_policy(&config);
@@ -2419,9 +2431,12 @@ mod stalled_link {
             let config = sim
                 .config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xb9),
                     tx_queue: stalling(zenohs()),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xb9),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]);
             let mut policy = crate::engine::resolve_policy(&config);
@@ -2583,9 +2598,12 @@ mod stalled_link {
         let publisher = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xbc),
                     tx_queue: keeping(zenohs()),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xbc),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -2768,9 +2786,12 @@ mod stalled_link {
         let sender = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(zid),
                     tx_queue: keeping(zenohs()),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(zid),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -2795,12 +2816,15 @@ mod stalled_link {
                 let sender = sim.open_ip(
                     sim.config()
                         .with(|config| CoopConfig {
-                            zid: config_zid(0xbe),
                             tx_queue: TxQueueConf {
                                 sizes: [batches; Priority::NUM],
                                 ..keeping(zenohs())
                             },
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xbe),
+                            ..asks
                         })
                         .dial(vec![format!("tcp/{STAND_IN_AT}")]),
                 );
@@ -4111,9 +4135,12 @@ mod stalled_link {
             let publisher = sim.open_ip(
                 sim.config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xbe),
                         tx_queue: keeping(zenohs()),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xbe),
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             );
@@ -4342,9 +4369,12 @@ mod stalled_link {
             let config = sim
                 .config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xbe),
                     tx_queue: keeping(zenohs()),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xbe),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]);
             let wait_us = CLOSE_WAIT_US.min(config.lease_ms.saturating_mul(1_000));
@@ -4420,9 +4450,12 @@ mod stalled_link {
             let publisher = sim.open_ip(
                 sim.config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xbf),
                         tx_queue: keeping(zenohs()),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xbf),
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             );
@@ -4885,9 +4918,12 @@ mod stalled_link {
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                zid: config_zid(zid),
                 tx_queue: stalling(tx_queue),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(zid),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let mut policy = crate::engine::resolve_policy(&config);
@@ -5459,9 +5495,12 @@ mod stalled_link {
                 let config = sim
                     .config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xbc),
                         tx_queue: stalling(picos()),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xbc),
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]);
                 let mut policy = crate::engine::resolve_policy(&config);
@@ -5559,9 +5598,12 @@ mod stalled_link {
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                zid: config_zid(zid),
                 tx_queue: stalling(tx_queue),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(zid),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let mut policy = crate::engine::resolve_policy(&config);
@@ -5825,9 +5867,12 @@ mod stalled_link {
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xba),
                 tx_queue: stalling(picos()),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xba),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let mut policy = crate::engine::resolve_policy(&config);

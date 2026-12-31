@@ -72,7 +72,7 @@ impl<H> TimeBaseClock<H> {
 }
 
 /// What tells a read of a session on `time_base` that its clock moved on
-/// (`CoopConfig::clock_moves`): a hold of the program's time base, for a session on one; none for
+/// (`OpenAsks::clock_moves`): a hold of the program's time base, for a session on one; none for
 /// one on the host's clock, which moves by itself. The open makes the session's watch of the word
 /// of it where the session's state holds it, and the watch takes no memory of the time base.
 pub fn clock_moves(time_base: Option<&TimeBaseHold>) -> Option<ClockMovesWord> {

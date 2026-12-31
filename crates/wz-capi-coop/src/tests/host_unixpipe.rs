@@ -72,8 +72,11 @@ fn listener_on(locator: String, keys: &[&'static str]) -> (Stepped, Vec<Heard>) 
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![locator]),
         )
@@ -111,9 +114,9 @@ fn dialler_to(locator: String, zid: u8) -> Stepped {
     Driven::open(move || {
         open_on(
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(zid),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![locator]),
         )
@@ -218,10 +221,13 @@ fn a_unixpipe_listener_s_read_waits_past_a_look_between_puts() {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     idle_wait_ms: 2_000,
                     lease_ms: 60_000,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("unixpipe/{base}")]),
         )
@@ -246,9 +252,12 @@ fn a_unixpipe_listener_s_read_waits_past_a_look_between_puts() {
         open_on(
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1),
                     lease_ms: 60_000,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
                 })
                 .dial(vec![format!("unixpipe/{base}")]),
         )

@@ -1492,7 +1492,7 @@ fn a_session_counts_its_entities_from_a_place_of_its_own_where_it_joins_a_group(
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let mut config = sim.config();
-        config.zid = None;
+        config.asks.zid = None;
         let session = sim.open_ip(config);
         let token = session
             .declare_entity_on_wire(&key_of(1), WireKey::literal(), None, ListenerAsk::token(()))

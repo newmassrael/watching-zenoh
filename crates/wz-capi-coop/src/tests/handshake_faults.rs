@@ -255,9 +255,12 @@ fn udp_dialling_as(
 ) -> Result<EngineHold<IpEngine>, OpenError> {
     let config = client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(zid),
             open_timeout_ms: within_ms,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(zid),
+            ..asks
         })
         .dial(vec![format!("udp/{PORT}")]);
     sim.open_ip_keyed(DIALLER, config, policy, crate::OpenKeyIds::none())

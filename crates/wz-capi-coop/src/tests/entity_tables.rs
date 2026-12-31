@@ -704,7 +704,7 @@ fn a_node_that_opens_again_under_its_own_zid_numbers_its_entities_apart() {
             let sim = Sim::new(drawn_of);
             let _router = sim.stand_in(CatchAll::None);
             let mut config = sim.config();
-            config.zid = zid;
+            config.asks.zid = zid;
             let engine = sim.open(config);
             let row = declare_subscriber(&engine, "demo/n/1", &Arc::new(AtomicUsize::new(0)))
                 .expect("a row for the subscriber");

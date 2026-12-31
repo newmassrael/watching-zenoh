@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A session under a routing namespace (`CoopConfig::namespace`) that joins a group: what it sends
+//! A session under a routing namespace (`OpenAsks::namespace`) that joins a group: what it sends
 //! the group goes out under the namespace and what a member sends outside it is dropped, the keys
 //! the program names and reads left bare, as on a link (`tests/namespace.rs`). Two members share
 //! the namespace `myns`, and a third, under none, names and reads the keys as the wire carries them.
@@ -18,13 +18,13 @@ use wz_session_core::sink::SampleRef;
 use super::super::group_stack::WorldMember;
 use super::{each_seed, member_config, world_put, Network, Turns, GROUP};
 use crate::tests::Stated;
-use crate::{CoopConfig, EngineHold};
+use crate::EngineHold;
 
 /// `config`, under the namespace `myns`.
 pub(super) fn within(config: Stated) -> Stated {
-    config.with(|config| CoopConfig {
+    config.asking(|asks| crate::OpenAsks {
         namespace: Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace")),
-        ..config
+        ..asks
     })
 }
 

@@ -64,9 +64,12 @@ fn a_members_put_under_shared_reaches_a_client_through_a_node_without_the_dictio
         Side::Client,
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(Side::Client.id()),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(Side::Client.id()),
+                ..asks
             })
             .dial(vec![AT.to_owned()]),
     )

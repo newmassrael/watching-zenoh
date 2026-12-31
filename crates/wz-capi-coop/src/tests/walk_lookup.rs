@@ -108,7 +108,7 @@ fn a_looked_up_sessions_dial_rows_are_those_its_look_asks_for() {
     let sim = Sim::new(SEED);
     let mut config = looking(&sim, false);
     assert_eq!(
-        crate::engine::dial_rows(&config),
+        crate::engine::dial_rows(&config, &config.asks),
         LookAsk::dials_under(&wz_session_core::limits::RuntimeLimits::BUILD),
         "CONTROL: the build's limits"
     );
@@ -116,7 +116,7 @@ fn a_looked_up_sessions_dial_rows_are_those_its_look_asks_for() {
         panic!("a session that states nothing to dial looks its node up");
     };
     ask.dials = 1;
-    assert_eq!(crate::engine::dial_rows(&config), 1);
+    assert_eq!(crate::engine::dial_rows(&config, &config.asks), 1);
 }
 
 /// A region laid out for a session that looks its node up takes no byte more than one laid out for

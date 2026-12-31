@@ -50,8 +50,11 @@ fn member_config(member: u8, endpoints: &[&str]) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(member),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(member),
+            ..asks
         })
         .joining(
             endpoints

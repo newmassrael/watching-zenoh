@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A session's routing namespace (`CoopConfig::namespace`): what the session originates on its
+//! A session's routing namespace (`OpenAsks::namespace`): what the session originates on its
 //! links goes out under the namespace, what a peer sends outside it is dropped, and the keys the
 //! program names and reads stay bare, as upstream's `Namespace` and `ENamespace` decorate a
 //! session's face (`zenoh/src/net/routing/namespace.rs` @
@@ -22,13 +22,13 @@ use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine};
 use super::{CatchAll, Command};
-use crate::{CoopConfig, EngineHold};
+use crate::EngineHold;
 
 /// The world's config of a session under the namespace `myns`.
 fn namespaced(sim: &Sim) -> crate::tests::Stated {
-    sim.config().with(|config| CoopConfig {
+    sim.config().asking(|asks| crate::OpenAsks {
         namespace: Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace")),
-        ..config
+        ..asks
     })
 }
 
@@ -124,11 +124,15 @@ fn two_within(
 ) -> (super::sim::HandedSession, super::sim::HandedSession) {
     use super::transport_mode::{dialler, listener};
     let within = |name: &str| {
-        super::client_config().with(|config| CoopConfig {
-            namespace: Some(OwnedNonWildKeyExpr::new(name).expect("a namespace")),
-            batch_size,
-            ..config
-        })
+        super::client_config()
+            .with(|config| crate::CoopConfig {
+                batch_size,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                namespace: Some(OwnedNonWildKeyExpr::new(name).expect("a namespace")),
+                ..asks
+            })
     };
     let (listener, endpoint) = listener(sim, within(at_listener));
     let client = dialler(sim, &listener, &endpoint, within(at_client));
@@ -507,10 +511,7 @@ fn a_namespace_on_a_session_handed_shared_key_ids_is_refused() {
             sim.open_ip_keyed(
                 SESSION_HOST,
                 super::client_config()
-                    .with(|config| CoopConfig {
-                        namespace,
-                        ..config
-                    })
+                    .asking(|asks| crate::OpenAsks { namespace, ..asks })
                     .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
                 policy,
                 key_ids,
