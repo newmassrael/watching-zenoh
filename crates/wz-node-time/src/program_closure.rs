@@ -351,7 +351,9 @@ unsafe fn leave<H: Holds>(
         (*after.as_ptr()).before = before;
     }
     if let_go {
-        return alone.then_some(Closure(words));
+        // Made only where it is handed back: a closure made and not handed back is dropped, here
+        // under the lock and beside the calls that still run.
+        return alone.then(|| Closure(words));
     }
     let place = held.place(name)?;
     place.set(if alone {
