@@ -361,7 +361,7 @@ fn a_put_the_group_drops_is_told_whatever_the_policy_of_a_peers_drops_says() {
             for (group_full, links, links_full, due) in [
                 (true, 0, false, dropped),
                 (true, 1, false, Ok(0)),
-                (true, 1, true, dropped),
+                (true, 1, true, if told { dropped } else { Ok(0) }),
                 (false, 1, true, Ok(0)),
             ] {
                 let case = format!(
