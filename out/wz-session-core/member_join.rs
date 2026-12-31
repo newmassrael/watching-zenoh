@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: e6925cfc1e4c5277b1688b60ef5e7bb1418da31d6256ff4d16c0028cabdb0a51
+// source-hash: 9ab5d5e894489ba8f8fbd542c424b80fa92df4c5d5ceecae3f67769f5c3b2117
 // source: member_join.scxml
-// SCE-MAP: member_join.scxml:34 :: _forge_body
+// SCE-MAP: member_join.scxml:33 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: none
@@ -17,7 +17,7 @@ use super::member_life;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xe6925cfc1e4c5277;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x9ab5d5e894489ba8;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
@@ -29,11 +29,7 @@ pub fn member_join(life: u32, count: u32, held: u32, counted: u32, last: u32, me
         if !met || held != 0 {
             return member_life_verdict::MemberLifeVerdict::Unknown;
         }
-        let goes_on: member_life_verdict::MemberLifeVerdict = member_life::member_life(sent, heard, stated, ring);
-        if goes_on == member_life_verdict::MemberLifeVerdict::Unknown && u32::wrapping_sub(stated, heard) & ring == 1 {
-            return member_life_verdict::MemberLifeVerdict::UnknownAgain;
-        }
-        return goes_on;
+        return member_life::member_life(sent, heard, stated, ring);
     }
     if life != held {
         if life == last {
