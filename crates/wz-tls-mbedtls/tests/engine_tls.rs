@@ -29,7 +29,7 @@ use wz_capi_coop::arena::{
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::EngineHold;
-use wz_capi_coop::{CoopConfig, OpenError, OpenKeyIds, Session};
+use wz_capi_coop::{CoopConfig, OpenAsks, OpenError, OpenKeyIds, Session};
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_posix::net::PosixUdpSocket;
@@ -69,70 +69,75 @@ const ACCEPT: AcceptBudget = AcceptBudget {
 };
 
 /// A config that dials nothing and listens on nothing: what a test states the endpoints of.
-fn base_config() -> CoopConfig {
-    CoopConfig {
-        endpoints: Counted::default(),
-        dial_set: wz_capi_coop::DialSet::FirstAnswering,
-        persistence: wz_capi_coop::OpenPersistence::default(),
-        whatami: WhatAmI::Client,
-        zid: Some(SessionZid::from_array([0xb1; 4])),
-        owned_address: None,
-        batch_size: 1024,
-        lease_ms: 10_000,
-        keep_alive: KeepAliveConf::PICO,
-        sn_resolution: wz_session_core::policy::SnResolution::default(),
-        link_rx: LinkRxConf::default(),
-        tx_queue: TxQueueConf::pico_of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::defaults(),
-        ),
-        timeouts: SessionTimeouts::spec_defaults(),
-        open_timeout_ms: 5_000,
-        redial_ms: None,
-        reconnect: wz_capi_coop::Reconnect::AT_ONCE,
-        dial_from: wz_capi_coop::DialFrom::Listed,
-        idle_wait_ms: 100,
-        listen: Counted::default(),
-        accept_pending: admitted_handshakes(&wz_session_core::limits::SessionLimits::defaults())
-            .expect("the build admits its own value"),
-        listen_shares: Default::default(),
-        max_faces: admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
-            .expect("the build admits its own value"),
-        groups: 0,
-        clock_moves: None,
-        node_clock: None,
-        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
-        initial_final: wz_capi_coop::InitialFinal::NO_LINK,
-        reply_keys: Default::default(),
-        wire_dialect: Default::default(),
-        liveliness_to_self: None,
-        interest_timeout: None,
-        namespace: None,
-        gossip: None,
-        node: None,
-        node_at_south: None,
-        transport_mode: None,
-        compression: None,
-        usrpwd: None,
-        lease_beside_read: None,
-        pubkey: None,
-        region: None,
-        handshake_offer: None,
-        max_links: None,
-        traffic_policy: None,
-        shared_memory: None,
-        scout_answer: None,
-        sample_judge: None,
-        peer_slots: None,
-        stats: None,
-    }
+fn base_config() -> (CoopConfig, OpenAsks) {
+    (
+        CoopConfig {
+            persistence: wz_capi_coop::OpenPersistence::default(),
+            whatami: WhatAmI::Client,
+            batch_size: 1024,
+            lease_ms: 10_000,
+            keep_alive: KeepAliveConf::PICO,
+            sn_resolution: wz_session_core::policy::SnResolution::default(),
+            link_rx: LinkRxConf::default(),
+            tx_queue: TxQueueConf::pico_of_snapshot(
+                &wz_session_core::policy::SessionPolicy::defaults(),
+                &wz_session_core::limits::SessionLimits::defaults(),
+            ),
+            timeouts: SessionTimeouts::spec_defaults(),
+            open_timeout_ms: 5_000,
+            redial_ms: None,
+            reconnect: wz_capi_coop::Reconnect::AT_ONCE,
+            dial_from: wz_capi_coop::DialFrom::Listed,
+            idle_wait_ms: 100,
+            listen: Counted::default(),
+            accept_pending:
+                admitted_handshakes(&wz_session_core::limits::SessionLimits::defaults())
+                    .expect("the build admits its own value"),
+            listen_shares: Default::default(),
+            max_faces: admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
+                .expect("the build admits its own value"),
+            groups: 0,
+            initial_final: wz_capi_coop::InitialFinal::NO_LINK,
+            reply_keys: Default::default(),
+            wire_dialect: Default::default(),
+            liveliness_to_self: None,
+            interest_timeout: None,
+            gossip: None,
+            node: None,
+            node_at_south: None,
+            transport_mode: None,
+            lease_beside_read: None,
+            region: None,
+            traffic_policy: None,
+            shared_memory: None,
+            peer_slots: None,
+            stats: None,
+        },
+        OpenAsks {
+            endpoints: Counted::default(),
+            dial_set: wz_capi_coop::DialSet::FirstAnswering,
+            zid: Some(SessionZid::from_array([0xb1; 4])),
+            owned_address: None,
+            clock_moves: None,
+            node_clock: None,
+            process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
+            namespace: None,
+            compression: None,
+            usrpwd: None,
+            pubkey: None,
+            handshake_offer: None,
+            max_links: None,
+            scout_answer: None,
+            sample_judge: None,
+        },
+    )
 }
 
 /// The session `config` opens over the secure channel `dial` makes, dialling the endpoints
 /// `endpoints` and listening on `listen`.
 fn open(
     dial: TlsDial<PosixTcpDial>,
-    config: CoopConfig,
+    (config, asks): (CoopConfig, OpenAsks),
     endpoints: &[&str],
     listen: &[&str],
 ) -> Result<EngineHold<Engine>, OpenError> {
@@ -149,6 +154,7 @@ fn open(
         PosixEntropy,
         OpenInput::of(
             config,
+            asks,
             &mut core::mem::MaybeUninit::uninit(),
             &wz_session_core::limits::SessionLimits::defaults(),
             &endpoints,
@@ -238,13 +244,19 @@ fn client_dial(authority: &Authority, mutual_as: Option<&End>) -> TlsDial<PosixT
 /// A session that listens on a loopback `tls/` port the kernel picks and dials nothing, with the
 /// endpoint it is bound to.
 fn listening(dial: TlsDial<PosixTcpDial>, zid: SessionZid) -> (Stepped, String) {
+    let (config, asks) = base_config();
     let engine = open(
         dial,
-        CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: Some(zid),
-            ..base_config()
-        },
+        (
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            },
+            OpenAsks {
+                zid: Some(zid),
+                ..asks
+            },
+        ),
         &[],
         &["tls/127.0.0.1:0"],
     )
@@ -262,13 +274,19 @@ fn client(
     zid: SessionZid,
     open_timeout_ms: u64,
 ) -> Result<Stepped, OpenError> {
+    let (config, asks) = base_config();
     open(
         dial,
-        CoopConfig {
-            zid: Some(zid),
-            open_timeout_ms,
-            ..base_config()
-        },
+        (
+            CoopConfig {
+                open_timeout_ms,
+                ..config
+            },
+            OpenAsks {
+                zid: Some(zid),
+                ..asks
+            },
+        ),
         &[endpoint],
         &[],
     )

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The levels a session's links announce in place of its own (`CoopConfig::handshake_offer`)
+//! The levels a session's links announce in place of its own (`OpenAsks::handshake_offer`)
 //! and the axes each face's handshake settled (`Session::negotiated_axes`): a client that
 //! lowers its patch level and its request-id resolution settles both ends of its link on them,
 //! the listener answering the lower of its own and the client's, as upstream's acceptor does
@@ -21,7 +21,7 @@ use wz_session_core::handshake_axes::NegotiatedAxes;
 use super::client_config;
 use super::sim::{each_seed, HandedSession, Sim};
 use super::transport_mode::{dialler, listener};
-use crate::{CoopConfig, SessionHandshakeOffer};
+use crate::SessionHandshakeOffer;
 
 /// The axes `engine` lists for its one face.
 fn one_face(engine: &HandedSession) -> NegotiatedAxes {
@@ -51,14 +51,14 @@ fn settled(seed: u64, at_client: crate::tests::Stated) -> (NegotiatedAxes, Negot
 #[test]
 fn a_dialled_offer_settles_both_ends_on_its_levels() {
     let lowering = || {
-        client_config().with(|config| CoopConfig {
+        client_config().asking(|asks| crate::OpenAsks {
             handshake_offer: Some(
                 SessionHandshakeOffer::new()
                     .with_patch(NO_PATCH)
                     .and_then(|offer| offer.with_req_id_res(1))
                     .expect("levels the build carries"),
             ),
-            ..config
+            ..asks
         })
     };
     each_seed(|seed| {
@@ -95,13 +95,13 @@ fn a_dialled_offer_settles_both_ends_on_its_levels() {
 fn a_query_is_asked_under_an_id_of_the_resolution_its_link_settled_on() {
     let asked = |seed: u64, code: u8, gets: usize| {
         let sim = Sim::new(seed);
-        let config = sim.config().with(|config| CoopConfig {
+        let config = sim.config().asking(|asks| crate::OpenAsks {
             handshake_offer: Some(
                 SessionHandshakeOffer::new()
                     .with_req_id_res(code)
                     .expect("a level the build carries"),
             ),
-            ..config
+            ..asks
         });
         super::get::answered_ids(&sim, config, gets)
     };

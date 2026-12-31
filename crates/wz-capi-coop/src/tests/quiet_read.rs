@@ -63,9 +63,12 @@ fn client_of(sim: &Sim, endpoint: &str, at: u8, id: u8) -> EngineHold<IpEngine> 
         host(at),
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(id),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(id),
+                ..asks
             })
             .dial(vec![endpoint.to_owned()]),
     )
@@ -245,7 +248,7 @@ fn a_cause_that_comes_as_a_step_leaves_its_due_has_the_face_turned_at_once() {
         for (puts, comes) in [false, true].into_iter().enumerate() {
             if comes {
                 let beside = listener.clone();
-                crate::engine::hold_debts_with(move || beside.wake_faces_up());
+                listener.hold_debts_with(move || beside.wake_rows_up());
             }
             put(&peers[0], KEY, b"q");
             wz_capi_port::SessionDrive::step_once(&*listener, 0).expect("the session is open");
@@ -267,8 +270,9 @@ fn a_cause_that_comes_as_a_step_leaves_its_due_has_the_face_turned_at_once() {
 /// As [`a_cause_that_comes_as_a_step_leaves_its_due_has_the_face_turned_at_once`], of a group's row: a
 /// cause that comes past the step's read of what the row owes and its link keeps, as a send of another
 /// thread whose frame the link keeps is one (`direct::RowWake::arm`), has the row due at once after the
-/// step. The CONTROLs are the same step with no such cause, whose row is due later, and each put heard. Turned red by a group's step that writes the due it read over what came
-/// meanwhile (`Session::group_step`).
+/// step. The CONTROLs are the same step with no such cause, whose row is due later, and each put
+/// heard. Turned red by a group's step that writes the due it read over what came meanwhile
+/// (`Session::group_step`).
 #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
 #[test]
 fn a_cause_that_comes_as_a_groups_step_leaves_its_due_has_the_row_turned_at_once() {
@@ -298,7 +302,7 @@ fn a_cause_that_comes_as_a_groups_step_leaves_its_due_has_the_row_turned_at_once
             );
             if comes {
                 let beside = member.clone();
-                crate::engine::hold_debts_with(move || beside.wake_faces_up());
+                member.hold_debts_with(move || beside.wake_rows_up());
             }
             put(&other, KEY, b"q");
             let due_us = step();

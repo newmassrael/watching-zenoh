@@ -1,0 +1,11 @@
+title = "what the open alone reads of a session's config, apart from what the engine keeps"
+design = "docs/design/open-asks-apart.md"
+section = "1"
+status = "branch"
+branch = "open-table-3-1231"
+change = "Ia4dacd59b6bc33a464c5f9ac882a3e717814a1ae"
+families = ["open-close"]
+cases = ["*"]
+owner = "open-table-1231"
+# Replacement open-table, its step 3. Bytes, stack and RAM: measured at the end of the replacement.
+deletes = ["EngineParts::sample_judge", "the open's fifteen fields of CoopConfig, which the engine kept"]

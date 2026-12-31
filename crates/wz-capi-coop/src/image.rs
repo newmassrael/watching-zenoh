@@ -108,8 +108,9 @@ pub(crate) struct CacheSpan {
     pub(crate) kept: usize,
 }
 
-/// Slots of an arena that lie from `at` bytes into it, up or down, `stride` bytes each and `room` of
-/// them, the first `kept` committed as the block is taken.
+/// Slots of an arena whose lowest byte is `at` bytes into it, `stride` bytes each and `room` of them,
+/// the first `kept` lent committed as the block is taken. `at` is the lowest byte whichever end the
+/// slots are lent from, so every reader of where the runs lie reads one thing.
 #[cfg(wz_rows_late)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WaitingSlots {
@@ -117,6 +118,20 @@ pub(crate) struct WaitingSlots {
     pub(crate) stride: usize,
     pub(crate) room: usize,
     pub(crate) kept: usize,
+}
+
+#[cfg(wz_rows_late)]
+impl WaitingSlots {
+    /// The byte past the last slot, where slots lent from the last down start.
+    pub(crate) const fn end(&self) -> usize {
+        self.at
+            .saturating_add(self.stride.saturating_mul(self.room))
+    }
+
+    /// The lowest byte of `runs`, in whatever order they are named: `None` where none waits.
+    fn lowest<const RUNS: usize>(runs: [Option<Self>; RUNS]) -> Option<usize> {
+        runs.into_iter().flatten().map(|run| run.at).min()
+    }
 }
 
 /// [`TailWaits`] of an arena of so many bytes: where the rows its owner commits itself start.
@@ -154,22 +169,13 @@ impl BlockWaits {
         let replies = None::<WaitingSlots>;
         // Where the first of the links' stores and the ABI's places that wait starts, past every slot.
         let places = self.tail.places;
-        let places_at = replies
-            .or(places.publishers)
-            .or(places.subscribers)
-            .map(|slots| slots.at)
-            .or(places.cache.map(|cache| cache.at))
+        let places_at = WaitingSlots::lowest([replies, places.subscribers, places.publishers])
+            .into_iter()
+            .chain(places.cache.map(|cache| cache.at))
+            .min()
             .map_or(rows_at, |first| at.saturating_add(first));
         // The pages under the lowest slot, which the head's is one of.
-        let lowest = match (&self.tail.apart, &self.tail.pools) {
-            (Some(slots), _) => Some(slots.at),
-            (None, Some(slots)) => {
-                let bytes = slots.stride.saturating_mul(slots.room);
-                Some(slots.at.saturating_sub(bytes))
-            }
-            (None, None) => self.tail.receive.map(|buffers| buffers.at),
-        };
-        let under = lowest
+        let under = WaitingSlots::lowest([self.tail.apart, self.tail.pools, self.tail.receive])
             .and_then(|lowest| at.saturating_add(lowest).checked_next_multiple_of(PAGE))
             .map_or(places_at, |under| under.min(places_at));
         // SAFETY: the caller's: the bytes lie in the block, the slots under its rows.
@@ -204,7 +210,7 @@ impl BlockWaits {
                 parts.apart = column;
             }
             if let Some(slots) = self.tail.pools {
-                let end = at.saturating_add(slots.at);
+                let end = at.saturating_add(slots.end());
                 // The pools' slots lie beside one another, a pool a table, so they share the column's count.
                 let Some(column) = walk.column_shared(end, slots.stride, slots.room, slots.kept)
                 else {
@@ -242,7 +248,7 @@ impl BlockWaits {
                 parts.placed.subscribers = TableLate::of(late);
             }
             if let Some(slots) = places.publishers {
-                let end = at.saturating_add(slots.at);
+                let end = at.saturating_add(slots.end());
                 let Some(late) = walk.column_down(end, slots.stride, slots.room, slots.kept) else {
                     return false;
                 };
@@ -627,7 +633,7 @@ pub(crate) fn take_with_arena<S: ZeroEmpty, E: RetiresFirst>(
 }
 
 /// How far into the block of an image of `S` and `E` its arena starts ([`take_with_arena`]).
-#[cfg(any(feature = "host-pages", test))]
+#[cfg(any(feature = "host-pages", all(test, feature = "std")))]
 pub(crate) const fn arena_at<S, E>() -> usize {
     match Arena::span(core::mem::size_of::<ImageHead<S, E>>()) {
         Some(at) => at,
@@ -1062,7 +1068,7 @@ mod tests {
             kept: 4,
         };
         let down = WaitingSlots {
-            at: 10 * PAGE,
+            at: 5 * PAGE,
             stride: 64,
             room: 5 * PAGE / 64,
             kept: 4,
@@ -1082,8 +1088,8 @@ mod tests {
             room: (2 * PAGE - 64) / 64,
             kept: 0,
         };
-        // Up from page 20 and down from page 30: the page they part on and the one the caches' memory
-        // starts in, which the open commits.
+        // Up from page 20, and to page 30, from which the second is lent down: the page they part on and
+        // the one the caches' memory starts in, which the open commits.
         let table = |page: usize| WaitingSlots {
             at: page * PAGE + 48,
             stride: 64,
@@ -1095,14 +1101,30 @@ mod tests {
             bytes: 30 * PAGE,
             kept: 400,
         };
-        for (apart, pools, receive) in [
+        // A session counts none of a kind its config names none of, so each run stands with and without
+        // every other.
+        let ahead = [
             (None, None, None),
             (None, Some(down), None),
             (Some(up), None, None),
             (Some(up), Some(down), None),
             (None, None, Some(buffers)),
             (Some(up), Some(down), Some(buffers)),
-        ] {
+        ];
+        let placed = [
+            (true, true, true),
+            (true, true, false),
+            (true, false, true),
+            (false, true, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (false, false, false),
+        ];
+        for ((apart, pools, receive), (subscribers, publishers, cached)) in ahead
+            .into_iter()
+            .flat_map(|ahead| placed.map(|placed| (ahead, placed)))
+        {
             #[cfg(wz_replies_by_link)]
             let replies = receive.is_some().then_some(stores);
             #[cfg(wz_replies_by_link)]
@@ -1120,9 +1142,9 @@ mod tests {
                     #[cfg(wz_replies_by_link)]
                     replies,
                     places: PlacesWait {
-                        publishers: Some(table(30)),
-                        subscribers: Some(table(20)),
-                        cache: Some(cache),
+                        publishers: publishers.then_some(table(25)),
+                        subscribers: subscribers.then_some(table(20)),
+                        cache: cached.then_some(cache),
                     },
                 },
             };
@@ -1154,11 +1176,15 @@ mod tests {
             );
             #[cfg(wz_replies_by_link)]
             assert_eq!(parts.replies.waiting(), of_stores.len() * PAGE);
+            let of_subscribers = if subscribers { 21..25 } else { 0..0 };
+            let of_publishers = if publishers { 26..30 } else { 0..0 };
+            let of_cache = if cached { 31..60 } else { 0..0 };
+            let tables = of_subscribers.len() + of_publishers.len();
             assert_eq!(
                 parts.places.waiting(),
-                (of_stores.len() + 4 + 4 + 29) * PAGE
+                (of_stores.len() + tables + of_cache.len()) * PAGE
             );
-            let of_places = (21..25).chain(26..30).chain(31..60);
+            let of_places = of_subscribers.chain(of_publishers).chain(of_cache);
             assert!(waiting.into_iter().eq(of_apart
                 .chain(of_slots)
                 .chain(of_buffers)

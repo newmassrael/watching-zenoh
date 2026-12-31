@@ -146,8 +146,11 @@ pub(super) fn listener(sim: &Sim, offers: crate::tests::Stated) -> (HandedSessio
         offers
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: super::config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: super::config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
     );
@@ -173,12 +176,15 @@ pub(super) fn dial_one_that_must_reach(
     let (listener, endpoint) = listener(&sim, at_listener);
     let config = config
         .with(|config| CoopConfig {
-            zid: super::config_zid(0xc1),
             persistence: crate::OpenPersistence {
                 connect_required: true,
                 ..crate::OpenPersistence::default()
             },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: super::config_zid(0xc1),
+            ..asks
         })
         .dial(vec![endpoint]);
     let policy = crate::engine::resolve_policy(&config);
@@ -206,9 +212,9 @@ pub(super) fn dialler(
         sim.open_ip_on(
             IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
             offers
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: super::config_zid(0xc1),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint.to_owned()]),
         ),
@@ -253,8 +259,11 @@ fn a_listener_and_a_client_open_on_endpoints_that_carry_a_metadata_key_none_read
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: super::config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{SESSION_HOST}:0?meta=x")]),
         );

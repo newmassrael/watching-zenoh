@@ -83,6 +83,16 @@ fn main() {
     if heap_waits && set("CARGO_FEATURE_GROUP") {
         println!("cargo:rustc-cfg=wz_group_links");
     }
+    // Whether a send of a datagram link waits for its socket's room as long as its sender may
+    // (`StreamFlow::sent_with_room`): over a host's sockets, which answer a send at once and say
+    // when they have room, and in every build whose groups have links.
+    println!("cargo:rustc-check-cfg=cfg(wz_sends_wait)");
+    if set("CARGO_CFG_UNIX")
+        || set("CARGO_CFG_WINDOWS")
+        || (heap_waits && set("CARGO_FEATURE_GROUP"))
+    {
+        println!("cargo:rustc-cfg=wz_sends_wait");
+    }
     // `MessageCount::stats`, which an engine that places links writes where this says so
     // (`link_stats`).
     println!("cargo:rustc-check-cfg=cfg(wz_link_stats)");

@@ -182,7 +182,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 handed
             }
-            LongKeyRead::NoRoom(len) => {
+            LongKeyRead::NoRoom { len } => {
                 super::super::dropped::tell(
                     &mut held.0,
                     face,
@@ -404,10 +404,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// as zenoh-pico's does (`vendor/zenoh-pico/src/session/subscription.c` @
     /// `_z_trigger_subscriptions_impl`), one row at a time with the session let go of, so a put a
     /// callback makes on its own subscriber's key reaches it at once, at any depth. The number of
-    /// subscribers reached. A put whose payload lies in a buffer of shared memory (`shm`) is handed
-    /// as the range of the page a receiver of this session views, which a subscriber that keeps
-    /// it takes a share of, as a peer's descriptor is handed; a buffer that gives no view is
-    /// handed its bytes.
+    /// subscribers reached. A put whose payload lies in a buffer of shared memory gives them the
+    /// buffer (`Self::publish_handed_to_subscribers`).
     #[cfg(feature = "local-subscriber")]
     #[inline(always)]
     pub(in crate::engine) fn publish_to_subscribers(
@@ -415,12 +413,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         payload: &[u8],
         opts: &PublishOptions,
-        shm: super::InShm<'_>,
     ) -> Result<usize, FanoutError> {
         if !self.local_subscribers || !opts.allowed_destination.allows_local() {
             return Ok(0);
         }
-        self.hand_to_subscribers(keyexpr, payload, opts, shm)
+        self.hand_to_subscribers(
+            keyexpr,
+            payload,
+            opts,
+            #[cfg(feature = "transport-shm")]
+            None,
+        )
     }
 
     /// What a put of `opts` came to at the session's own subscribers, which its close let go of
@@ -440,6 +443,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::publish_to_subscribers`] once the session and the put's destination admit them.
+    /// `given` is what the subscribers alone hold of the buffer the payload lies in: each that keeps
+    /// the sample takes a share of it, as of a peer's descriptor, and nothing here reads the payload
+    /// once the walk made its last call.
     // Out of line: the record is in no frame of the put while its links send, which is the put's
     // deepest reach of the stack.
     #[cfg(feature = "local-subscriber")]
@@ -449,7 +455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         payload: &[u8],
         opts: &PublishOptions,
-        shm: super::InShm<'_>,
+        #[cfg(feature = "transport-shm")] given: Option<&wz_session_core::link::RxBytes>,
     ) -> Result<usize, FanoutError> {
         let Some(held) = self.live() else {
             return self.taken_by_none(opts);
@@ -457,25 +463,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The record lends the put's own key, payload and options: nothing is copied for a
         // subscriber that does not keep the sample.
         #[cfg(feature = "transport-shm")]
-        let shm = shm.filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put);
-        // A buffer whose put planned no reference for the session's own subscribers had none
-        // matching when the put was decided: one declared since is not handed it.
-        #[cfg(feature = "transport-shm")]
-        if shm.is_some_and(wz_session_core::extshm::ShmSendHandle::planned_out) {
-            return Ok(0);
-        }
-        #[cfg(feature = "transport-shm")]
-        let view = shm.and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
-        #[cfg(feature = "transport-shm")]
-        let sample = match &view {
-            Some(view) => opts.loopback_record_shared(keyexpr, view),
+        let sample = match given {
+            Some(view) => wz_session_core::sink::SampleRef {
+                last_call: wz_session_core::sink::LastCall::ToCome,
+                ..opts.loopback_record_shared(keyexpr, view)
+            },
             None => opts.loopback_record(keyexpr, payload),
         };
         #[cfg(not(feature = "transport-shm"))]
-        let sample = {
-            let _ = shm;
-            opts.loopback_record(keyexpr, payload)
-        };
+        let sample = opts.loopback_record(keyexpr, payload);
         let mut fan = PinnedFanOut::local(keyexpr);
         Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
     }
@@ -507,16 +503,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None
         };
         let Some(view) = view else {
-            return self.publish_to_subscribers(keyexpr, payload.bytes(), opts, None);
+            return self.hand_to_subscribers(keyexpr, payload.bytes(), opts, None);
         };
         drop(payload);
-        let Some(held) = self.live() else {
-            return self.taken_by_none(opts);
-        };
-        let mut sample = opts.loopback_record_shared(keyexpr, &view);
-        // Nothing here reads the payload once the walk made its last call.
-        sample.last_call = wz_session_core::sink::LastCall::ToCome;
-        let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
+        self.hand_to_subscribers(keyexpr, &view, opts, Some(&view))
     }
 }

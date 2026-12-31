@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The public-key authentication a session's links run (`CoopConfig::pubkey`): a link the session
+//! The public-key authentication a session's links run (`OpenAsks::pubkey`): a link the session
 //! takes reaches Established only with a peer that presents an RSA key of the session's set and
 //! proves it holds its private half, and a link it dials presents the session's identity and owes
 //! the peer's in return, as upstream's two sides read
@@ -21,7 +21,7 @@ use wz_auth::pubkey::PubKeyLookup;
 use super::client_config;
 use super::sim::each_seed;
 use super::transport_mode::{dial_one_that_must_reach, two_sessions_exchange_puts};
-use crate::{CoopConfig, SessionPubKey};
+use crate::SessionPubKey;
 
 fn key() -> RsaPrivateKey {
     generate_keypair(512).expect("a 512-bit test key")
@@ -29,12 +29,12 @@ fn key() -> RsaPrivateKey {
 
 /// A config that holds the identity `key` and admits the peer keys `admits`.
 fn holding(key: &RsaPrivateKey, admits: &[RsaPublicKey]) -> crate::tests::Stated {
-    client_config().with(|config| CoopConfig {
+    client_config().asking(|asks| crate::OpenAsks {
         pubkey: Some(SessionPubKey::new(
             key.clone(),
             PubKeyLookup::gated(admits.to_vec()),
         )),
-        ..config
+        ..asks
     })
 }
 
@@ -116,19 +116,19 @@ fn a_session_that_states_both_methods_runs_both_on_each_link() {
     let (client, listener) = (key(), key());
     let admitted = [RsaPublicKey::from(&client)];
     let asking_both = || {
-        holding(&listener, &admitted).with(|config| CoopConfig {
+        holding(&listener, &admitted).asking(|asks| crate::OpenAsks {
             usrpwd: Some(
                 SessionUsrPwd::default().asking(vec![(b"alice".to_vec(), b"secret".to_vec())]),
             ),
-            ..config
+            ..asks
         })
     };
     let presenting_both = || {
-        holding(&client, &[]).with(|config| CoopConfig {
+        holding(&client, &[]).asking(|asks| crate::OpenAsks {
             usrpwd: Some(
                 SessionUsrPwd::default().presenting(b"alice".to_vec(), b"secret".to_vec()),
             ),
-            ..config
+            ..asks
         })
     };
     each_seed(|seed| {

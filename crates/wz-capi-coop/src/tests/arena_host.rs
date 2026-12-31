@@ -362,9 +362,12 @@ mod resident {
             .expect("the limits admit their own faces")
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0x6e),
                 batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0x6e),
+                ..asks
             })
     }
 
@@ -377,7 +380,8 @@ mod resident {
     /// are resident, a pair for each in the order named, once [`listening`] is opened over
     /// `memory`. The arena lies in the block after the session's image (`image::arena_at`), the
     /// application's rows and its keys past it, each row at the offset the plan lays it out at, in the plan's order
-    /// (`Laid`): every row ahead of a table counts, the endpoint texts the open writes among them.
+    /// (`Laid`): every row ahead of a table counts, the endpoint texts the open writes among them, and
+    /// the run from the engine's rows on starts where the plan moved it.
     fn pages_once_opened(memory: &'static Recorded, parts: &[&str]) -> Vec<(usize, usize)> {
         let plan = host_plan(&listening()).expect("the build's limits lay an arena out");
         let reserved = plan.reserved_bytes().expect("within the address space");
@@ -422,6 +426,11 @@ mod resident {
                 read[named] = Some((whole, resident));
             }
             at += span;
+            #[cfg(wz_rows_apart)]
+            if row.part() == "places before session rows" {
+                let body = base + Engine::arena_at() + plan.head_bytes();
+                at = body + plan.places().engine_rows_at().offset();
+            }
         }
         drop(engine);
         read.into_iter()
@@ -660,10 +669,13 @@ mod resident {
             let config = client_config()
                 .with(|config| CoopConfig {
                     whatami: super::WhatAmI::Peer,
-                    zid: config_zid(0xd3),
                     max_faces: 0,
                     batch_size,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xd3),
+                    ..asks
                 })
                 .dial(std::vec![endpoint]);
             let plan = host_plan(&config).expect("the dialler's limits lay an arena out");
@@ -853,10 +865,13 @@ mod resident {
                 let peer = open_with(
                     client_config()
                         .with(|config| CoopConfig {
-                            zid: config_zid(0xc1),
                             lease_ms: 60_000,
                             batch_size,
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xc1),
+                            ..asks
                         })
                         .dial(std::vec![endpoint]),
                 );
@@ -978,10 +993,13 @@ mod resident {
             super::super::client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(zid),
                     max_faces: 0,
                     batch_size,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(zid),
+                    ..asks
                 })
                 .dial(std::vec![endpoint.clone()])
         };
@@ -1249,7 +1267,7 @@ mod resident {
     }
 
     /// An open makes no page of the rows of the engine's own tables resident, whole pages of which
-    /// lie in the arena: the operations' plans among them.
+    /// lie in the arena: the operations' plans among them, and the queries held past them.
     /// The CONTROL is the same open over pages said not zero, which writes the arena zero. Turned
     /// red by a table's maker that writes its rows, or by a field the open writes laid among them.
     #[cfg(all(wz_rows_apart, wz_plans))]
@@ -1257,12 +1275,18 @@ mod resident {
     fn an_open_leaves_the_rows_of_the_engines_own_tables_unwritten() {
         static ZERO: Recorded = Recorded::new(true);
         static WRITTEN: Recorded = Recorded::new(false);
-        const ROWS: [&str; 1] = ["session rows"];
-        let unwritten = pages_once_opened(&ZERO, &ROWS);
-        assert!(unwritten[0].0 > 0, "CONTROL: whole pages: {unwritten:?}");
-        assert_eq!(unwritten[0].1, 0, "a page of the rows is resident");
-        let written = pages_once_opened(&WRITTEN, &ROWS);
-        assert_eq!(written[0].0, written[0].1, "CONTROL: {written:?}");
+        const ROWS: &[&str] = &[
+            "session rows",
+            #[cfg(feature = "queryable")]
+            "queries held",
+        ];
+        for (whole, resident) in pages_once_opened(&ZERO, ROWS) {
+            assert!(whole > 0, "CONTROL: whole pages");
+            assert_eq!(resident, 0, "a page of the rows is resident");
+        }
+        for (whole, resident) in pages_once_opened(&WRITTEN, ROWS) {
+            assert_eq!(whole, resident, "CONTROL: written whole");
+        }
     }
 }
 

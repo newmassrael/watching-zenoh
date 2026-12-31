@@ -22,6 +22,8 @@ use sce_forge_runtime::codec::{CodecError, Maybe};
 use wz_codecs::interest::InterestHeaderCOrF;
 use wz_codecs::wire_const;
 
+#[cfg(feature = "session-multicast")]
+use crate::multicast_dispatch::GROUP_ASK;
 #[cfg(feature = "alloc")]
 use crate::policy::InterestForm;
 use crate::policy::{LivelinessInterestKeyexprs, LivelinessInterestQos};
@@ -895,17 +897,10 @@ pub fn key_asked(
     (parts.id != 0).then_some(parts.id)
 }
 
-/// The bit of the ids a session asks its group under (`multicast_dispatch::group_ask_id`), which no
-/// entity id a session counts from one reaches.
-#[cfg(feature = "session-multicast")]
-pub const GROUP_ASK: crate::wire_id::InterestId = 1 << GROUP_ASK_BIT;
-#[cfg(feature = "session-multicast")]
-const GROUP_ASK_BIT: u32 = 31;
-
 /// Whether `id` is of an ask a session made its group: of an ask's width, and its top bit set.
 #[cfg(feature = "session-multicast")]
 const fn of_group_ask(id: u64) -> bool {
-    id >> GROUP_ASK_BIT == 1
+    id >> GROUP_ASK.trailing_zeros() == 1
 }
 
 /// How a group is asked for the tokens its members hold where one of them may have said something of

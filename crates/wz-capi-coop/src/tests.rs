@@ -148,6 +148,17 @@ pub(crate) const PASSED_AND_HANDED: (usize, usize) = if cfg!(feature = "transpor
     (1, 0)
 };
 
+/// [`PASSED_AND_HANDED`] over a link that may lose a declaration: a build that asks again for what a
+/// link lost hands each, as one may ask for the key of a lost declaration, and a build that asks for
+/// nothing passes it as over any other link.
+#[cfg(wz_initial_final)]
+pub(crate) const PASSED_AND_HANDED_LOSSY: (usize, usize) =
+    if wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED {
+        (0, 1)
+    } else {
+        PASSED_AND_HANDED
+    };
+
 /// The TLS block of both ends of a test's secure link (`tls/`, `quic/`): the roots of an
 /// authority, and the chain and key of a server it issued for 127.0.0.1, named
 /// [`SERVER_COMMON_NAME`], which a dial of that address checks.
@@ -447,14 +458,21 @@ enum Command {
     /// Declare queryable `.0` on the key, complete as `.2` says. Declared only: it answers
     /// nothing, which is all a test of what matches needs. Only the builds whose tests watch or
     /// match a peer's queryables send it: a key's matching listener, the faces' table of a listener
-    /// with local queryables, a declaration watch of the queryables.
+    /// with local queryables, the names of keys by shared ids, a declaration watch of the queryables.
     #[cfg(any(
         feature = "key-matching-listener",
         all(
             feature = "listen",
             feature = "query",
             feature = "queryable",
-            feature = "local-queryable"
+            any(
+                feature = "local-queryable",
+                all(
+                    feature = "shared-key-ids",
+                    feature = "push",
+                    feature = "liveliness-get"
+                )
+            )
         ),
         all(
             any(
@@ -557,7 +575,8 @@ enum Command {
     PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// Push `.2` naming id `.0` of the router's space with `.1` after it, where there is one. Sent
     /// only by the tests of keys named by number (`tests::shared_key_ids`, `tests::vouched_peer`,
-    /// `tests::long_keys` and `tests::heard_to_end`), and compiled where they are.
+    /// `tests::long_keys`, `tests::queryable::line_in_order` and `tests::heard_to_end`), and compiled
+    /// where they are.
     #[cfg(all(
         feature = "push",
         feature = "listen",
@@ -575,7 +594,8 @@ enum Command {
                 feature = "connectivity",
                 feature = "liveliness",
                 feature = "udp-listen"
-            )
+            ),
+            all(feature = "std", feature = "declare", wz_owes_answers)
         )
     ))]
     PushById(
@@ -638,7 +658,7 @@ enum Command {
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
-        feature = "query"
+        all(feature = "push", feature = "query")
     ))]
     SkipReliable,
     /// [`Command::SkipReliable`] of the best-effort channel. Sent only by the tests of what a get
@@ -648,6 +668,7 @@ enum Command {
     /// Declare each subscriber and each token named, id and key, as an answer to Interest `ask`, and
     /// end that answer where `whole`.
     #[cfg(all(
+        feature = "lost-declarations-asked",
         feature = "push",
         feature = "udp-listen",
         feature = "query",
@@ -664,6 +685,7 @@ enum Command {
     /// From now on answer each Interest with these entities, each key named by the number it was
     /// given before and said no more, as zenoh does.
     #[cfg(all(
+        feature = "lost-declarations-asked",
         feature = "push",
         feature = "udp-listen",
         feature = "query",
@@ -1761,6 +1783,7 @@ struct StandInSession<C: ClockSource + 'static> {
     /// What each Interest is answered with, if anything but what the session core says
     /// ([`Command::AnswersByNumber`]).
     #[cfg(all(
+        feature = "lost-declarations-asked",
         feature = "push",
         feature = "udp-listen",
         feature = "query",
@@ -1850,6 +1873,7 @@ fn request_publication(
 
 /// The entities a stand-in declares, each by its id and the number its key was given on the link.
 #[cfg(all(
+    feature = "lost-declarations-asked",
     feature = "push",
     feature = "udp-listen",
     feature = "query",
@@ -1864,6 +1888,7 @@ struct ByNumber {
 }
 
 #[cfg(all(
+    feature = "lost-declarations-asked",
     feature = "push",
     feature = "udp-listen",
     feature = "query",
@@ -1979,6 +2004,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         #[cfg(feature = "liveliness-get")]
         let (strayed, stray_sink) = (stray.clone(), actions.clone());
         #[cfg(all(
+            feature = "lost-declarations-asked",
             feature = "push",
             feature = "udp-listen",
             feature = "query",
@@ -1988,6 +2014,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         ))]
         let numbered = std::rc::Rc::new(std::cell::Cell::new(None::<ByNumber>));
         #[cfg(all(
+            feature = "lost-declarations-asked",
             feature = "push",
             feature = "udp-listen",
             feature = "query",
@@ -2532,6 +2559,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         return;
                     }
                     #[cfg(all(
+                        feature = "lost-declarations-asked",
                         feature = "push",
                         feature = "udp-listen",
                         feature = "query",
@@ -2588,6 +2616,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(feature = "liveliness-get")]
             stray,
             #[cfg(all(
+                feature = "lost-declarations-asked",
                 feature = "push",
                 feature = "udp-listen",
                 feature = "query",
@@ -2638,7 +2667,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     feature = "listen",
                     feature = "query",
                     feature = "queryable",
-                    feature = "local-queryable"
+                    any(
+                        feature = "local-queryable",
+                        all(
+                            feature = "shared-key-ids",
+                            feature = "push",
+                            feature = "liveliness-get"
+                        )
+                    )
                 ),
                 all(
                     any(
@@ -3137,7 +3173,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         feature = "connectivity",
                         feature = "liveliness",
                         feature = "udp-listen"
-                    )
+                    ),
+                    all(feature = "std", feature = "declare", wz_owes_answers)
                 )
             ))]
             Command::PushById(id, rest, value) => {
@@ -3232,7 +3269,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
-                feature = "query"
+                all(feature = "push", feature = "query")
             ))]
             Command::SkipReliable => {
                 let _ = self.actions.next_outbound_frame_sn(
@@ -3250,6 +3287,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
             }
             #[cfg(all(
+                feature = "lost-declarations-asked",
                 feature = "push",
                 feature = "udp-listen",
                 feature = "query",
@@ -3275,6 +3313,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 }
             }
             #[cfg(all(
+                feature = "lost-declarations-asked",
                 feature = "push",
                 feature = "udp-listen",
                 feature = "query",
@@ -3997,72 +4036,95 @@ fn longer_than_a_ring() -> Vec<u8> {
         .collect()
 }
 
+/// `queue` with one batch a lane, as a link of the arena holds whatever its queue says: a link whose
+/// peer takes nothing keeps no more than that, where it has lanes of its own (`link-pipeline`) too.
+#[cfg(any(
+    wz_owes_answers,
+    all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    )
+))]
+pub(crate) fn one_batch_a_lane(queue: TxQueueConf) -> TxQueueConf {
+    TxQueueConf {
+        sizes: [1; wz_session_core::qos::Priority::NUM],
+        ..queue
+    }
+}
+
 /// A client's config that dials nothing and listens on nothing: what a test states the endpoints
 /// of itself. A droppable message behind another send's wait for room is dropped at once, as
 /// zenoh-pico's is, whatever the build's `tx-held-wait`: a test of that wait states it.
 pub(crate) fn client_config() -> Stated {
-    Stated::of(CoopConfig {
-        endpoints: crate::open_source::Counted::default(),
-        dial_set: crate::DialSet::FirstAnswering,
-        persistence: crate::OpenPersistence::default(),
-        whatami: WhatAmI::Client,
-        zid: config_zid(0xb1),
-        owned_address: None,
-        batch_size: 1024,
-        lease_ms: 10_000,
-        keep_alive: KeepAliveConf::PICO,
-        sn_resolution: wz_session_core::policy::SnResolution::default(),
-        link_rx: LinkRxConf::default(),
-        tx_queue: TxQueueConf {
-            held_drop: wz_session_core::session_init_params::HeldDrop::DropAtOnce,
-            ..TxQueueConf::pico_of_snapshot(
-                &wz_session_core::policy::SessionPolicy::defaults(),
+    Stated::of(
+        CoopConfig {
+            persistence: crate::OpenPersistence::default(),
+            whatami: WhatAmI::Client,
+            batch_size: 1024,
+            lease_ms: 10_000,
+            keep_alive: KeepAliveConf::PICO,
+            sn_resolution: wz_session_core::policy::SnResolution::default(),
+            link_rx: LinkRxConf::default(),
+            tx_queue: TxQueueConf {
+                held_drop: wz_session_core::session_init_params::HeldDrop::DropAtOnce,
+                ..TxQueueConf::pico_of_snapshot(
+                    &wz_session_core::policy::SessionPolicy::defaults(),
+                    &wz_session_core::limits::SessionLimits::defaults(),
+                )
+            },
+            timeouts: SessionTimeouts::spec_defaults(),
+            open_timeout_ms: 5_000,
+            redial_ms: None,
+            reconnect: crate::Reconnect::AT_ONCE,
+            dial_from: crate::DialFrom::Listed,
+            idle_wait_ms: 100,
+            listen: crate::open_source::Counted::default(),
+            accept_pending: crate::arena::admitted_handshakes(
                 &wz_session_core::limits::SessionLimits::defaults(),
             )
+            .expect("the build admits its own value"),
+            listen_shares: Default::default(),
+            max_faces: crate::arena::admitted_faces(
+                &wz_session_core::limits::SessionLimits::defaults(),
+            )
+            .expect("the build admits its own value"),
+            groups: 0,
+            initial_final: crate::InitialFinal::NO_LINK,
+            reply_keys: Default::default(),
+            wire_dialect: Default::default(),
+            liveliness_to_self: None,
+            interest_timeout: None,
+            gossip: None,
+            node: None,
+            node_at_south: None,
+            transport_mode: None,
+            lease_beside_read: None,
+            region: None,
+            traffic_policy: None,
+            shared_memory: None,
+            peer_slots: None,
+            stats: None,
         },
-        timeouts: SessionTimeouts::spec_defaults(),
-        open_timeout_ms: 5_000,
-        redial_ms: None,
-        reconnect: crate::Reconnect::AT_ONCE,
-        dial_from: crate::DialFrom::Listed,
-        idle_wait_ms: 100,
-        listen: crate::open_source::Counted::default(),
-        accept_pending: crate::arena::admitted_handshakes(
-            &wz_session_core::limits::SessionLimits::defaults(),
-        )
-        .expect("the build admits its own value"),
-        listen_shares: Default::default(),
-        max_faces:
-            crate::arena::admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
-                .expect("the build admits its own value"),
-        groups: 0,
-        clock_moves: None,
-        node_clock: None,
-        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
-        initial_final: crate::InitialFinal::NO_LINK,
-        reply_keys: Default::default(),
-        wire_dialect: Default::default(),
-        liveliness_to_self: None,
-        interest_timeout: None,
-        namespace: None,
-        gossip: None,
-        node: None,
-        node_at_south: None,
-        transport_mode: None,
-        compression: None,
-        usrpwd: None,
-        lease_beside_read: None,
-        pubkey: None,
-        region: None,
-        handshake_offer: None,
-        max_links: None,
-        traffic_policy: None,
-        shared_memory: None,
-        scout_answer: None,
-        sample_judge: None,
-        peer_slots: None,
-        stats: None,
-    })
+        crate::OpenAsks {
+            endpoints: crate::open_source::Counted::default(),
+            dial_set: crate::DialSet::FirstAnswering,
+            zid: config_zid(0xb1),
+            owned_address: None,
+            clock_moves: None,
+            node_clock: None,
+            process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
+            namespace: None,
+            compression: None,
+            usrpwd: None,
+            pubkey: None,
+            handshake_offer: None,
+            max_links: None,
+            scout_answer: None,
+            sample_judge: None,
+        },
+    )
 }
 
 /// The build's limits with a group lost once joined joined again `ms` after the loss, and
@@ -5128,14 +5190,14 @@ fn the_engines_answer_is_compiled_where_the_session_core_answers() {
 #[test]
 fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
     let router = Router::start(CatchAll::None);
-    let asked = open_with(config(&router).with(|config| CoopConfig {
+    let asked = open_with(config(&router).asking(|asks| crate::OpenAsks {
         node_clock: Some(crate::NodeClockAsk {
             enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
             limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
             max_delta_ms: None,
             drop_future_timestamp: false,
         }),
-        ..config
+        ..asks
     }));
     let zid = wz_capi_port::SessionApi::zid(&*asked);
     let clock = asked.node_clock().view();
@@ -5162,14 +5224,14 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
 fn the_open_builds_the_node_clock_with_the_future_timestamp_drop_its_config_asks_for() {
     let received = |drop_future_timestamp| {
         let router = Router::start(CatchAll::None);
-        let engine = open_with(config(&router).with(|config| CoopConfig {
+        let engine = open_with(config(&router).asking(|asks| crate::OpenAsks {
             node_clock: Some(crate::NodeClockAsk {
                 enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
                 limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
                 max_delta_ms: None,
                 drop_future_timestamp,
             }),
-            ..config
+            ..asks
         }));
         let future = wz_node_time::timestamp_source::wall_clock_ntp64() + (10u64 << 32);
         let far = wz_session_core::sample::TimestampHint::new(future, &[0x0B]).expect("a short id");
@@ -5202,9 +5264,9 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
     };
     let build_ms = LIMITS.clock_max_forward_step_ms();
     let router = Router::start(CatchAll::None);
-    let held = open_with(config(&router).with(|config| CoopConfig {
+    let held = open_with(config(&router).asking(|asks| crate::OpenAsks {
         node_clock: ask(build_ms),
-        ..config
+        ..asks
     }));
     let clock = held.node_clock().view();
     assert!(clock.is_stamping(), "CONTROL: the build's own bound");
@@ -5231,9 +5293,9 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
-        config(&other).with(|config| CoopConfig {
+        config(&other).asking(|asks| crate::OpenAsks {
             node_clock: ask(refused_ms),
-            ..config
+            ..asks
         }),
     )
     .err();
@@ -7560,7 +7622,7 @@ impl wz_capi_port::EngineCallbacks for HoldCallbacks {
 }
 
 /// A session lets go of its hold of the time base its clock reads, the watch it makes of the hold
-/// of its config (`CoopConfig::clock_moves`), after every other part of its state, the ABI's
+/// of its config (`OpenAsks::clock_moves`), after every other part of its state, the ABI's
 /// places, its last, among them: a part may hold a copy of the clock, which reads the program's
 /// time only while a hold of it stands. The config's hold is the only one the test leaves, so the
 /// program's drop runs as the session's watch goes. Turned red by a drop of the state that lets
@@ -7585,9 +7647,9 @@ fn a_sessions_hold_of_its_time_base_goes_after_every_part_of_its_state() {
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         host::Clock,
         host::Entropy,
-        config(&router).with(|config| CoopConfig {
+        config(&router).asking(|asks| crate::OpenAsks {
             clock_moves: Some(time_base),
-            ..config
+            ..asks
         }),
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
@@ -7919,10 +7981,10 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
         )
     };
     let router = Router::start(CatchAll::None);
-    let engine = open(config(&router).with(|config| CoopConfig {
+    let engine = open(config(&router).asking(|asks| crate::OpenAsks {
         zid: None,
         owned_address: Some([127, 0, 0, 1]),
-        ..config
+        ..asks
     }))
     .expect("the session opens");
     assert_eq!(
@@ -7931,11 +7993,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
         "the stated address, then no listener's ports"
     );
     SessionDrive::close(&*engine);
-    let refused = open(config(&router).with(|config| CoopConfig {
-        zid: None,
-        ..config
-    }))
-    .err();
+    let refused = open(config(&router).asking(|asks| crate::OpenAsks { zid: None, ..asks })).err();
     assert_eq!(
         refused,
         Some(OpenError::ZidDerivation(ZidDerivationError::NoAddress))
@@ -8835,6 +8893,8 @@ mod arena_supply;
 mod closure_drops;
 #[cfg(feature = "push")]
 mod congestion;
+#[cfg(feature = "push")]
+mod datagram_congested;
 mod decl_watch;
 // A session whose links declare a key expression only on its first use (`on-use`).
 #[cfg(feature = "keyexpr-declare-on-use")]

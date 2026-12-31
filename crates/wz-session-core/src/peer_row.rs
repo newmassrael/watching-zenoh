@@ -89,7 +89,8 @@ pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>, N = ()> {
     /// What the peer's table notes of it beside what every transport keeps: up to four bytes, which
     /// lie in those the id and the role leave ahead of the words. Nothing of a link's peer.
     noted: N,
-    /// The millisecond the peer was last heard in, on the session's monotonic clock.
+    /// The millisecond the peer was last heard in, on the session's monotonic clock; of one the row
+    /// remembers, where it stood and till when it is kept ([`Self::remember`]).
     heard_ms: W,
     /// The lease the peer is held to, in milliseconds: the one it stated, before the transport's
     /// own cap ([`Self::lapsed`]).
@@ -106,6 +107,16 @@ const _: () = assert!(
     core::mem::offset_of!(PeerCommon<core::cell::Cell<u64>, u32>, heard_ms) == 24,
     "what a table notes of a peer takes bytes of its own"
 );
+
+/// How many leases from when it was last heard a peer is kept in the row that remembers it, ahead of
+/// another met first: a table that may add a row adds it while the row is kept. A hold-down as TCP's
+/// TIME-WAIT is one (RFC 9293, 3.6.1), so the rows of peers that never come back are bounded by
+/// those let go of in that time. The silence a peer's numbers are taken to go on past
+/// (`PeerSlot::FRAMES_UNHEARD` of a group's table).
+const KEPT_LEASES: u64 = 6;
+
+/// How long of a remembered peer's address `PeerCommon::heard_ms` holds in its low bits.
+const REMEMBERED_AT_BITS: u32 = 32;
 
 impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     /// A row that holds no peer, its gates on the ring of `mask`.
@@ -170,11 +181,16 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
 
     /// Hold the peer no more and remember it: one let go of while it may still stand, which its table
     /// knows by its id when it is met again, by `at`, what its table makes of the address it stood at,
-    /// and by its gates, which stay where it was heard last. A table clears the row
-    /// ([`Self::clear`]) before it admits another peer to it.
+    /// and by its gates, which stay where it was heard last. It is kept for [`KEPT_LEASES`] of its own
+    /// from then ([`Self::is_kept`]). A table clears the row ([`Self::clear`]) before it admits another
+    /// peer to it.
     pub fn remember(&mut self, at: u32) {
         self.whatami = None;
-        self.heard_ms.store(at.into(), Ordering::Relaxed);
+        let lease_ms = self.lease_ms.load(Ordering::Relaxed);
+        let heard_ms = self.heard_ms.load(Ordering::Relaxed);
+        let until_ms = heard_ms.saturating_add(lease_ms.saturating_mul(KEPT_LEASES));
+        let word = until_ms.wrapping_shl(REMEMBERED_AT_BITS) | u64::from(at);
+        self.heard_ms.store(word, Ordering::Relaxed);
         self.lease_ms.store(0, Ordering::Relaxed);
         self.read_chains_at(crate::extpatch::NO_PATCH);
     }
@@ -200,8 +216,17 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     }
 
     /// What [`Self::remember`] was told of the address of the peer the row remembers.
-    pub fn remembered_at(&self) -> u64 {
-        self.heard_ms.load(Ordering::Relaxed)
+    pub fn remembered_at(&self) -> u32 {
+        self.heard_ms.load(Ordering::Relaxed) as u32
+    }
+
+    /// Whether the row remembers a peer it is to keep at `now_ms` ([`Self::remember`]). The instant is
+    /// read by the bits the word has for it, which go round in weeks: one past for half of those reads
+    /// as one to come, and costs its table a row.
+    pub fn is_kept(&self, now_ms: u64) -> bool {
+        let until_ms = self.heard_ms.load(Ordering::Relaxed) >> REMEMBERED_AT_BITS;
+        let left_ms = (until_ms as u32).wrapping_sub(now_ms as u32);
+        self.zid.is_some() && (1..=u32::MAX >> 1).contains(&left_ms)
     }
 
     /// The peer's zenoh id, `None` while the row holds no peer and remembers none.
@@ -426,6 +451,23 @@ mod common_tests {
         peer.clear();
         assert_eq!((peer.zid(), peer.remembered_at()), (None, 0));
         assert_eq!(peer.gates().last_reliable(), None);
+    }
+
+    /// A row keeps the peer it remembers for six of its leases from when it was last heard, over the
+    /// end of the bits the instant is held by too, and a cleared one keeps none. Turned red by a peer
+    /// kept from the clock's 0, for a lease that is not its own, or read by its address.
+    #[test]
+    fn a_remembered_peer_is_kept_for_six_of_its_leases() {
+        for heard_ms in [10, u64::from(u32::MAX) - 300] {
+            let mut peer = admitted(100, heard_ms);
+            peer.remember(u32::MAX);
+            assert_eq!(peer.remembered_at(), u32::MAX);
+            assert!(peer.is_kept(heard_ms + 101), "as its lease ends");
+            assert!(peer.is_kept(heard_ms + 599));
+            assert!(!peer.is_kept(heard_ms + 600));
+            peer.clear();
+            assert!(!peer.is_kept(heard_ms + 101));
+        }
     }
 
     /// The numbers a remembered peer's frames say were not lost are counted, those of a frame behind

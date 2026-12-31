@@ -59,8 +59,11 @@ fn a_link_over_loopback_names_the_loopback_nics_while_it_stands() {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
     );
@@ -70,9 +73,9 @@ fn a_link_over_loopback_names_the_loopback_nics_while_it_stands() {
         .expect("one port is bound");
     let client = open_with(
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xc1),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint]),
     );

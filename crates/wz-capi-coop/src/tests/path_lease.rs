@@ -128,8 +128,11 @@ fn a_paths_lease_task_keeps_the_programs_time() {
             .config()
             .with(|config| CoopConfig {
                 lease_ms: LEASE_MS,
-                clock_moves: Some(time.clone()),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                clock_moves: Some(time.clone()),
+                ..asks
             })
             .dial(vec![dialled]);
         let engine = sim.open_stating(config, statements);

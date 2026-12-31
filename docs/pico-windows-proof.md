@@ -186,7 +186,12 @@ the same commit. `manifest.json` there states the commit, the package's name and
 MSVC toolset and CMake, and the digest of every file, and a run refuses the directory where any differs
 (the package's where `--package <zip>` is given beside it). A program holds nothing of the host that
 built it: the adapter it names for `lo`, its ports and its groups it is told as it starts
-(`WZ_PICO_PLAY_ADDRESSES`, read by `crates/wz-capi-pico/tests/c/upstream/play_addresses.c`). `--list`
+(`WZ_PICO_PLAY_ADDRESSES`, read by `crates/wz-capi-pico/tests/c/upstream/play_addresses.c`). For another
+package whose headers and import library are the same, `--build-into <another empty dir> --from <that
+dir>` compiles nothing: it lays the same programs in beside the new package's DLL, after it has compared by
+their digests everything they were compiled of (`materials` in the manifest, which `--package <zip>
+--materials` prints alone), and refuses where any part differs. The manifest then names both the build
+that compiled the programs and the package they are played for. `--list`
 says of each scenario the most seconds its turn can take and the seconds it took in the run
 `scripts/lib/pico_upstream_seconds.json` names; `--record-seconds <log> --source <the run>` rewrites that
 record from the log of a run.
@@ -664,6 +669,7 @@ build without it does; `why` is what the behaviour does once on.
 | `listen-in-background` | 2426 | `listen-in-background`, `off` | carried | a listen locator the open does not require is tried once and listened on again behind the open, as zenoh's open adds such a listener on a task of its own, where zenoh-pico's open retries it in the call and fails when it is left with nothing to open |
 | `local-queryable` | 1474 | `local-queryable`, `off` | off | a session's own get reaches its own queryables; zenoh-pico's default is off (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_QUERYABLE 0`); it maps zenoh-pico's switch, which adds `allowed_origin` and `allowed_destination` to the option structs a program allocates, so carrying it is another layout of the header, and it stays off with zenoh-pico's default (W07) |
 | `local-subscriber` | 1463 | `local-subscriber`, `off` | off | a session's own put reaches its own subscribers; zenoh-pico's default is off (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_SUBSCRIBER 0`); it maps zenoh-pico's switch, which adds `allowed_origin` and `allowed_destination` to the option structs a program allocates, so carrying it is another layout of the header, and it stays off with zenoh-pico's default (W07) |
+| `lost-declarations-asked` | 4407 |  | carried | a session whose link lost the declaration of a key's number asks its peer again and hears the key, where zenoh-pico's never hears it; it has no policy, being the mend of a defect: every build has it but the twin and the build a size is compared with zenoh-pico's in |
 | `multicast-declarations` | 984 | `multicast-declarations`, `off` | off | a group carries interests, key expression declarations and the write filter; zenoh-pico's default is off (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_MULTICAST_DECLARATIONS 0`); it maps zenoh-pico's switch, which the package's `config.h` states as zenoh-pico's default build does, so it stays off with it (W07) |
 | `multicast-loopback` | 3645 | `multicast-loopback`, `os-default` | carried | a session's groups set the loopback of their sockets on or off as the policy states, where zenoh-pico's sockets leave it to the system; the package carries it with `session-groups`, which implies it |
 | `multicast-send-hold` | 2582 | `multicast-send-hold`, `off` | carried | a group send returns with the datagram held, where zenoh-pico's waits on the socket |

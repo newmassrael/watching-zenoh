@@ -679,8 +679,8 @@ struct Standing {
     /// The row the debt of the member's node is held in, which it is for as long as the node stands
     /// anywhere, whichever members stand in that row meanwhile ([`MulticastDispatcher::debt_of`]).
     debt: u16,
-    /// [`Self::BESIDE`], [`Self::OVER`] and [`Self::LAST`], and in a row that remembers a member let go of what it
-    /// showed ([`NodeDebt::shown`]).
+    /// [`Self::BESIDE`], [`Self::OVER`], [`Self::LAST`], [`Self::DOUBTS`] and [`Self::SETTLED`], and in a row
+    /// that remembers a member let go of what it showed ([`NodeDebt::shown`]).
     kept: AtomicU8,
 }
 
@@ -700,6 +700,14 @@ impl Standing {
     /// Of a node that stands at more than one address: it was met here last, or began again here since.
     /// What it says at any other may be of a life before ([`MulticastDispatcher::is_met_last`]).
     const LAST: u8 = 1 << 2;
+    /// The node took back here, where it was not met last, a token it had said here: a word of the life it
+    /// is in, or one of a life before that came late ([`MulticastDispatcher::note_doubt`]).
+    const DOUBTS: u8 = 1 << 3;
+    /// It goes on here since, so that word was of the life it is in, which the host has yet to act on
+    /// ([`MulticastDispatcher::next_settled`]).
+    const SETTLED: u8 = 1 << 4;
+    /// The words above, which stand under those of what a member showed.
+    const WORDS: u8 = (1 << 5) - 1;
 
     /// Of a row no member stands in, which remembers one that showed `shown`, or none and 0.
     const fn left(shown: u8) -> Self {
@@ -729,7 +737,7 @@ impl Standing {
 
     /// What the member the row remembers showed.
     fn shown(&self) -> u8 {
-        self.kept.load(Ordering::Relaxed) & !(Self::BESIDE | Self::OVER | Self::LAST)
+        self.kept.load(Ordering::Relaxed) & !Self::WORDS
     }
 
     fn is(&self, word: u8) -> bool {
@@ -777,7 +785,7 @@ impl Standing {
         let ends_ms = self
             .former_ms(now_ms)
             .map_or(ends_ms, |held| held.min(ends_ms));
-        self.has_no(Self::BESIDE | Self::OVER);
+        self.has_no(Self::BESIDE | Self::OVER | Self::DOUBTS);
         self.ends(now_ms, ends_ms);
         self.former_ms(now_ms).unwrap_or(ends_ms)
     }
@@ -790,11 +798,25 @@ impl Standing {
 
     /// Whether it is over, told once.
     fn takes_over(&self) -> bool {
-        let over = self.is(Self::OVER);
-        if over {
-            self.has_no(Self::OVER);
+        self.takes(Self::OVER)
+    }
+
+    /// Whether `word` stood there, which it does no more.
+    fn takes(&self, word: u8) -> bool {
+        let stood = self.is(word);
+        if stood {
+            self.has_no(word);
         }
-        over
+        stood
+    }
+
+    /// The node goes on at this address by its JOIN: whether the host is to act on what it took back here
+    /// ([`Self::DOUBTS`]).
+    fn settles(&self) -> bool {
+        if self.takes(Self::DOUBTS) {
+            self.has(Self::SETTLED);
+        }
+        self.is(Self::SETTLED)
     }
 
     /// What the node declares was heard to its end: nothing of the life before is left to end.
@@ -1057,6 +1079,15 @@ impl NodeDebt {
         (self.owed() || self.at() == Self::LOST) && self.is_gapped()
     }
 
+    /// Whether it is asked to say its tokens again: it may have said something of them unheard, or owes
+    /// those that stand, or came back in the life it was let go of in as its numbers have it. A node
+    /// that counts from 0 states the same after as many datagrams of another life, and what a loss told
+    /// gone is told there again at that JOIN, to be let go of by the whole answer that leaves it out.
+    fn says_again(&self) -> bool {
+        const BACK: u8 = NodeDebt::WHY_RETURNED | NodeDebt::WHY_GOES_ON;
+        self.may_have_said() || self.owes_tokens() || (self.owed() && self.why() & BACK == BACK)
+    }
+
     /// The group is asked for the members' tokens, ahead of the ask noted last.
     fn tokens_asked(&self) {
         #[cfg(feature = "liveliness-subscriber")]
@@ -1212,7 +1243,9 @@ impl NodeDebt {
     #[cfg(feature = "liveliness-subscriber")]
     fn asked_in_vain(&self) {
         if self.is_unread() {
+            // An answer to the last ask on its way yet is not the whole: it says none of its tokens.
             self.set_word(0, Self::IN_VAIN);
+            self.step(Self::OWED, Self::HOLED);
         }
         if !self.owes_histories() {
             return;
@@ -1809,7 +1842,9 @@ const _: () = {
 /// One never met before is answered at once, whenever the last answer left: its first ask ends
 /// with no answer where the members it would ask are not known to it yet. One met again, at an
 /// address or under an id already known, waits [`JOIN_AGAIN_MS`] after the last answer, twice as
-/// long at each, up to [`JOIN_APART_MS`], until the session answered none for twice that.
+/// long at each, up to [`JOIN_APART_MS`], until the session answered none for twice that: so where the
+/// session says nothing meanwhile. What it says next, it says behind that JOIN, as the member would
+/// drop it, and so at most one leaves for each time a member is met.
 struct JoinDebt {
     /// Whether it is owed, and when: a word shared for writes, as a member's return is.
     owes: AtomicU8,
@@ -1840,12 +1875,14 @@ impl JoinDebt {
     const LATER: u8 = 2;
     /// Beside either: the host is yet to be told of it ([`MulticastDispatcher::tells_owed_join`]).
     const UNTOLD: u8 = 4;
+    /// Beside either: a member that was met waits for it, and not an ask alone.
+    const MET: u8 = 8;
 
     const AGAIN_MS: u8 = JOIN_AGAIN_MS as u8;
     const APART_MS: u8 = JOIN_APART_MS as u8;
 
     fn is(&self, when: u8) -> bool {
-        self.owes.load(Ordering::Relaxed) & !Self::UNTOLD == when
+        self.owes.load(Ordering::Relaxed) & !(Self::UNTOLD | Self::MET) == when
     }
 
     fn none() -> Self {
@@ -1868,11 +1905,6 @@ impl JoinDebt {
     fn answered_by(&self, next: u64, now_ms: u64) -> bool {
         const AS_IT_OPENS: u64 = 1_024;
         now_ms < self.opening_ms && (1..AS_IT_OPENS).contains(&next)
-    }
-
-    /// Whether the debt is no debt of members met again whose answers are kept further apart.
-    fn soon(&self) -> bool {
-        !self.is(Self::LATER) || self.apart_ms == Self::AGAIN_MS
     }
 
     /// When a debt that waits leaves.
@@ -1918,7 +1950,7 @@ impl JoinDebt {
         let again = again || self.soon_left == 0;
         let waits = again && now_ms < self.due_ms();
         let owes = if waits { Self::LATER } else { Self::NOW };
-        *self.owes.get_mut() = owes | Self::UNTOLD;
+        *self.owes.get_mut() = owes | Self::UNTOLD | Self::MET;
         if waits {
             return;
         }
@@ -1966,12 +1998,12 @@ impl JoinDebt {
     }
 }
 
-/// The ids a session asks its group under for what its members declared have the bit
-/// [`crate::interest_build::GROUP_ASK`]: below it lie a part drawn from the session's id and, in the low
-/// [`ASK_NTH_BITS`], the ask's own. The answers go to the whole group under the ask's id alone, so
-/// a member that takes another's ask as its own ([`MulticastDispatcher::takes_anothers`]) needs ids
-/// that no two members give at once.
-const GROUP_ASK: InterestId = crate::interest_build::GROUP_ASK;
+/// The bit of the ids a session asks its group under for what its members declared
+/// ([`group_ask_id`]), which no entity id a session counts from one reaches: below it lie a part
+/// drawn from the session's id and, in the low bits, the ask's own. The answers go to the whole group
+/// under the ask's id alone, so a member that takes another's ask as its own
+/// (`MulticastDispatcher::takes_anothers`) needs ids that no two members give at once.
+pub const GROUP_ASK: InterestId = 1 << 31;
 const ASK_NTH_BITS: u32 = 11;
 const ASK_NTH: InterestId = (1 << ASK_NTH_BITS) - 1;
 
@@ -2280,12 +2312,27 @@ impl<W: MemberRow> PeerSlot<W> {
     /// the address it stood at, and past the number heard last by no more than
     /// [`Self::FRAMES_UNHEARD`]. Its gates say so, as of one that stands.
     fn resumes(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> Option<bool> {
+        let ahead = self.away(src, sn_res, sent)?;
+        (ahead > 0).then(|| self.rx.gates().lost_before(sent))
+    }
+
+    /// How far past the number heard last of the member let go of in the row a JOIN from `src` that
+    /// states `sent` next on the ring of `sn_res` is, 0 or less behind it: `None` from any address but
+    /// the one it stood at, or further off either way than [`Self::FRAMES_UNHEARD`]. One that is near is
+    /// of the node the row remembers, in that life or in another that counts as it did: one that begins
+    /// at any number is so near once in 2048.
+    fn away(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> Option<i32> {
         let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
         let near = (ring >> 1).min(Self::FRAMES_UNHEARD);
         let heard = sn::to_wire(self.rx.gates().last_reliable()?) as u32;
         let ahead = (sn::to_wire(sent) as u32).wrapping_sub(heard) & ring;
-        (self.rx.remembered_at() == u64::from(source_hash(src)) && (1..=near).contains(&ahead))
-            .then(|| self.rx.gates().lost_before(sent))
+        let behind = ahead.wrapping_neg() & ring;
+        let away = match (ahead <= near, behind <= near) {
+            (true, _) => ahead as i32,
+            (_, true) => (behind as i32).wrapping_neg(),
+            _ => return None,
+        };
+        (self.rx.remembered_at() == source_hash(src)).then_some(away)
     }
 
     /// Whether a JOIN of the member that stands, which states `sent` next past what was heard of it, is
@@ -2818,6 +2865,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> Drop
             unsafe { self.table.get_mut().assume_init_drop() };
         }
     }
+}
+
+/// What the table remembers of a member met again ([`MulticastDispatcher::takes_back`]).
+#[derive(Default)]
+struct Back {
+    /// The free row it was let go of in, of one that goes on in the life it had there, and whether
+    /// something it said is not held there.
+    own: Option<(usize, bool)>,
+    /// What it showed there of what it reads, of one that counts as it did.
+    shown: Option<u8>,
 }
 
 /// One walk of a group's members at their lease due ([`MulticastDispatcher::sweep_one`]): the row it
@@ -3521,9 +3578,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return false;
         }
         let let_go = self.peers.iter().find(|row| {
-            !row.stands()
-                && row.rx.zid().is_some()
-                && row.rx.remembered_at() == u64::from(source_hash(src))
+            !row.stands() && row.rx.zid().is_some() && row.rx.remembered_at() == source_hash(src)
         });
         if let Some(row) = let_go {
             row.rx.turn_away(head, numbers);
@@ -3864,6 +3919,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .is_some_and(|debt| debt.is(NodeDebt::MOVED))
     }
 
+    /// Of the addresses of the node that stands at row `row`, the row of the one it was heard at longest
+    /// ago: a step that comes past the leases of several lets them go in that order, as each step in
+    /// time would, and what the node declared ends at the last, where it may be back.
+    fn first_to_lapse(&self, row: usize) -> usize {
+        let peer = self.standing_at(row);
+        let zid = peer
+            .filter(|peer| self.debt_of(peer).many)
+            .and_then(|peer| peer.rx.zid());
+        let heard = |&at: &usize| {
+            let due_ms = self.peers.get(at).and_then(|peer| peer.rx.lapse_due_ms());
+            (due_ms, self.is_met_last(at))
+        };
+        zid.and_then(|zid| self.addresses_of(zid).min_by_key(heard))
+            .unwrap_or(row)
+    }
+
     /// The row of the address the node `zid` goes on at with what it declared at one that ended: the
     /// one it was heard at last. `None` where it stands nowhere.
     #[cold]
@@ -3988,7 +4059,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         self.session
             .process_event(SessionFsmMulticastEvent::MulticastCreate);
-        self.session_duties()
+        self.session_duties(false)
     }
 
     /// The host's link came up: LinkOpening -> Running, whose `enter_running`
@@ -3996,7 +4067,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn notify_link_ready(&mut self) -> MulticastLinkDuties {
         self.session
             .process_event(SessionFsmMulticastEvent::LinkReady);
-        self.session_duties()
+        self.session_duties(false)
     }
 
     /// The host's link dropped, or never came up: -> Stopped, from
@@ -4005,7 +4076,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn notify_link_lost(&mut self) -> MulticastLinkDuties {
         self.session
             .process_event(SessionFsmMulticastEvent::LinkLost);
-        self.session_duties()
+        self.session_duties(true)
     }
 
     /// End the session for a member's JOIN under `known-peer-mismatch = end-transport`: Running
@@ -4036,7 +4107,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn stop(&mut self) -> MulticastLinkDuties {
         self.session
             .process_event(SessionFsmMulticastEvent::MulticastStop);
-        self.session_duties()
+        self.session_duties(false)
     }
 
     /// Perform what the session machine's duty bodies recorded during the
@@ -4045,12 +4116,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The release frees every row a member stands in, by the body a departure frees one by
     /// ([`PeerSlot::leave`]): the peers belonged to the session being released, and a departure
     /// is a Close's or a lease's, so none is reported for them. None of them said it goes, so each
-    /// is known as one that returns when the group's next session meets it
-    /// ([`Self::takes_back`]).
+    /// is remembered by its address, and by what it showed of what it reads, as one its lease let go
+    /// of is ([`Self::depart`]): it returns when the group's next session meets it
+    /// ([`Self::takes_back`]), in the life it was in where it numbers on from there. Where the link was
+    /// `lost`, and so is laid again, a grown row that remembers one stays for it; the grown rows of a
+    /// session that is stopped go, and whom they remembered is met again as one no row remembers.
     // Out of line: each of the four lifecycle calls inlined a copy, and a step and a join hold
     // two of them each.
     #[inline(never)]
-    fn session_duties(&mut self) -> MulticastLinkDuties {
+    fn session_duties(&mut self, lost: bool) -> MulticastLinkDuties {
         let duties = self.session.policy().actions().duties.take();
         if duties.has(SessionBinding::ENTER_RUNNING) {
             self.running = true;
@@ -4058,13 +4132,28 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let release = duties.has(SessionBinding::RELEASE_LINK);
         if release {
             self.running = false;
-            // No member is left to hold an index past the fixed rows, so the grown ones go
-            // before the rest are made free; while a row's told column keeps it, every row stays,
-            // as the change it keeps is told by that row.
-            if !self.peers.iter().any(|peer| peer.told.holds()) {
-                let grown = self.peers.iter().skip(MAX_PEERS);
-                let named = grown.filter(|peer| peer.rx.zid().is_some()).count();
-                let named = u16::try_from(named).unwrap_or(u16::MAX);
+            for row in 0..self.peers.len() {
+                let Some(peer) = self.standing_at(row) else {
+                    continue;
+                };
+                let shown = self.debt_of(peer).shown();
+                let stood_at = peer.src.map_or(0, source_hash);
+                if let Some(peer) = self.peers.get_mut(row) {
+                    // A departure owed is dropped: the release is the one fact the host is told.
+                    let _ = peer.leave(Some(stood_at));
+                    peer.standing = Standing::left(shown);
+                }
+            }
+            for peer in self.peers.iter_mut() {
+                peer.debt = NodeDebt::free();
+            }
+            // While a row's told column keeps it, every row stays, as the change it keeps is told by
+            // that row.
+            let grown = self.peers.iter().skip(MAX_PEERS);
+            let remember = grown.filter(|peer| peer.rx.zid().is_some()).count();
+            let told = self.peers.iter().any(|peer| peer.told.holds());
+            if !told && (remember == 0 || !lost) {
+                let named = u16::try_from(remember).unwrap_or(u16::MAX);
                 self.forgotten = self.forgotten.saturating_add(named);
                 self.peers.shed_grown();
             }
@@ -4072,16 +4161,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.members = 0;
             #[cfg(feature = "group-key-form")]
             self.naming.moved();
-            for peer in self.peers.iter_mut().filter(|peer| peer.stands()) {
-                // A departure owed is dropped: the release is the one fact the host is told. No life
-                // of the member goes on past this session's, which ends all it was heard to say, so it
-                // is remembered at no address.
-                let _ = peer.leave(Some(0));
-            }
-            for peer in self.peers.iter_mut() {
-                peer.debt = NodeDebt::free();
-                peer.standing = Standing::left(0);
-            }
         }
         MulticastLinkDuties {
             open: duties.has(SessionBinding::OPEN_LINK),
@@ -4287,8 +4366,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // One that numbers again from before what it sent opened its transport anew, and
                 // takes nothing of this session before its JOIN. Under zenoh's rule no JOIN restates the
                 // numbers, so none is told from one that came late.
-                let opened_anew = peer.rx.gates().numbers_anew(sent)
-                    && (judges_rejoin || peer.began_again(baseline.sn_res, sent));
+                let numbers_anew = peer.rx.gates().numbers_anew(sent);
+                let opened_anew =
+                    numbers_anew && (judges_rejoin || peer.began_again(baseline.sn_res, sent));
+                if !numbers_anew && peer.standing.settles() {
+                    self.owes_join.again.is_over();
+                }
                 // Half a beat ahead too: zenoh-pico's JOINs come two beats apart, so one is due just as
                 // the beat after an ask by the lease is over.
                 let half_ms = self.config.lease_ms / (2 * NodeDebt::PAUSE_OF_LEASE);
@@ -4395,12 +4478,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     });
                 let beside = stands.is_some();
                 let back = if has_room && !beside {
-                    self.takes_back(&zid, |peer| peer.resumes(src, baseline.sn_res, sent))
+                    self.takes_back(&zid, (src, baseline.sn_res, sent))
                 } else {
                     None
                 };
                 let returned = back.is_some();
-                let (own, lost) = back.flatten().unzip();
+                let Back { own, shown } = back.unwrap_or_default();
+                let (own, lost) = own.unzip();
                 let stood = self.stood_before(now_ms);
                 let asks = self.owes_join.next.asked.load(Ordering::Relaxed) != 0;
                 let opening = self.ask_step() == ASK_OPENING;
@@ -4426,7 +4510,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // One whose life goes on is met in its own row, which what it declared is held under.
                 let row = match own {
                     Some(own) => Some(own),
-                    None if has_room => self.free_row(room),
+                    None if has_room => self.free_row(now_ms, room),
                     None => None,
                 };
                 // A free row is one of the table's, so its slot is there.
@@ -4448,7 +4532,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     Some((_, debt, _)) => debt,
                     None => self.free_debt(idx),
                 };
-                let mut shown = 0;
                 if let Some(peer) = self.peers.get_mut(idx) {
                     if remembers {
                         peer.rx.clear();
@@ -4456,7 +4539,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     peer.admit(src, zid, baseline, qos_next_sns, now_ms);
                     #[cfg(feature = "group-key-form")]
                     peer.list.begins(!missed, bands);
-                    shown = peer.standing.shown();
                     peer.standing = match stands {
                         Some((ends_ms, ..)) => Standing::beside(debt, now_ms, ends_ms),
                         None => Standing::first(debt),
@@ -4472,8 +4554,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                         }
                     } else {
                         row.debt = NodeDebt::new(owes);
-                        match own {
-                            Some(_) => row.debt.shows_as(shown),
+                        // One that sent nothing yet counts from 0, whatever it did before.
+                        match shown.filter(|_| missed) {
+                            Some(shown) => row.debt.shows_as(shown),
                             None => row.debt.shows(missed),
                         }
                         // They asked it as this session did, before it was met.
@@ -4695,27 +4778,34 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whether the node `zid`, about to be admitted, is a member let go of while it may have
     /// stood: one a row remembers, which remembers it no more, or, of those no row remembers any
-    /// more ([`Self::forgotten`]), one in its place. At most one admission for each such loss. The
-    /// row it was let go of in, of one that `resumes` the life it had there, where that row is free,
-    /// and whether a number of it was not heard ([`PeerSlot::resumes`]).
+    /// more ([`Self::forgotten`]), one in its place. At most one admission for each such loss. The JOIN
+    /// from `src` that states `sent` next on the ring of `sn_res` says whether it goes on in the life it
+    /// had there ([`PeerSlot::resumes`]), and whether it counts as it did ([`PeerSlot::away`]).
+    /// Something it said is not held there where a number of it was not heard, or where it stood at more
+    /// addresses than that as this session left them all.
     fn takes_back(
         &mut self,
         zid: &SessionZid,
-        resumes: impl Fn(&PeerSlot<W>) -> Option<bool>,
-    ) -> Option<Option<(usize, bool)>> {
-        let mut back = None;
+        (src, sn_res, sent): (SocketAddr, u8, sn::Sn),
+    ) -> Option<Back> {
+        let mut back: Option<Back> = None;
         for (at, row) in self.peers.iter_mut().enumerate() {
             if row.stands() || row.rx.zid() != Some(zid) {
                 continue;
             }
-            let own = resumes(row).filter(|_| row.is_free());
-            let own = own.map(|lost| (at, lost));
-            back = Some(back.flatten().or(own));
+            let beside = back.is_some();
+            let Back { own, shown } = back.unwrap_or_default();
+            let here = row.resumes(src, sn_res, sent).filter(|_| row.is_free());
+            let own = own.or(here.map(|lost| (at, lost)));
+            let near = row.away(src, sn_res, sent).is_some();
+            let shown = shown.or(near.then(|| row.standing.shown()));
+            let own = own.map(|(at, lost)| (at, lost || beside));
+            back = Some(Back { own, shown });
             row.rx.clear();
         }
         if back.is_none() && self.forgotten != 0 {
             self.forgotten = self.forgotten.saturating_sub(1);
-            back = Some(None);
+            back = Some(Back::default());
         }
         back
     }
@@ -4832,11 +4922,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.debt_at(row).is_some_and(NodeDebt::may_have_said)
     }
 
-    /// Whether an ask of what the members declared has one ahead of it for them to say their tokens
-    /// again (`crate::interest_build::TOKENS_AGAIN`): one of them may have declared a token, or taken
-    /// one back, where this node did not hear.
+    /// Whether an ask of what the members declared that is not for the tokens that stand has one ahead
+    /// of it for them to say their tokens again (`crate::interest_build::TOKENS_AGAIN`): one of them may
+    /// have declared a token, or taken one back, where this node did not hear, owes those that stand
+    /// ([`Self::owes_tokens`]), or came back after its loss, whichever number it states. No node leaves
+    /// the group for this one.
     pub fn asks_tokens_again(&self) -> bool {
-        self.peers.iter().any(|peer| peer.debt.may_have_said())
+        self.peers.iter().any(|peer| peer.debt.says_again())
     }
 
     /// Whether what the loss of the member at row `row` told gone may be over, as only an answer of its
@@ -4887,14 +4979,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whether a member was met since the last such ask that drops what this session sends until a
     /// JOIN of it, which a holder that takes one ahead of its own sends marks: `Some(true)` where it
-    /// takes it ahead of the next, `Some(false)` where every such member was met again and again and
-    /// it keeps those apart ([`JOIN_APART_MS`]).
+    /// takes it ahead of the next, however lately the last left, `Some(false)` where no member waits for
+    /// it but an ask, which it keeps apart ([`JOIN_APART_MS`]).
     pub fn tells_owed_join(&self) -> Option<bool> {
         let owes = &self.owes_join.owes;
         let held = owes.load(Ordering::Relaxed);
         (held & JoinDebt::UNTOLD != 0).then(|| {
             owes.store(held & !JoinDebt::UNTOLD, Ordering::Relaxed);
-            self.owes_join.soon()
+            held & JoinDebt::MET != 0
         })
     }
 
@@ -5155,6 +5247,25 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         rows.find_map(|(at, peer)| over(peer).then_some(at))
     }
 
+    /// The node that stands at row `row`, which it was not met at last ([`Self::is_met_last`]), took back a
+    /// token it had said there. Its next JOIN there that goes on settles that the word was of the life it is
+    /// in ([`Self::next_settled`]); nothing does where the address ends first, or a life begins there anew.
+    #[cold]
+    pub fn note_doubt(&self, row: usize) {
+        if let Some(peer) = self.standing_at(row) {
+            peer.standing.has(Standing::DOUBTS);
+        }
+    }
+
+    /// The first row from `row` on of an address whose node went on there since it took back a token by a
+    /// word that might have been late ([`Self::note_doubt`]), told once.
+    #[cold]
+    pub fn next_settled(&self, row: usize) -> Option<usize> {
+        let mut rows = self.peers.iter().enumerate().skip(row);
+        let settled = |peer: &PeerSlot<W>| peer.stands() && peer.standing.takes(Standing::SETTLED);
+        rows.find_map(|(at, peer)| settled(peer).then_some(at))
+    }
+
     /// Whether the member at row `row` may have gone on where it is read as one that began again
     /// ([`Self::began_anew`]).
     pub fn doubted_at(&self, row: usize) -> bool {
@@ -5358,17 +5469,32 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.peers.get(row).filter(|peer| peer.stands())
     }
 
-    /// A free row for a new member: the first free one that remembers no other, else the first
-    /// free one, else, when there is none and the table grows, a row added past the last, once
-    /// `room` answers that the host has room for what it keeps beside a row past the most this
-    /// table grew to. `None` when every row of a table that does not grow is live, or the host has
-    /// no room.
-    fn free_row(&mut self, room: impl FnOnce() -> bool) -> Option<usize> {
-        let empty = |row: &PeerSlot<W>| row.is_free() && row.rx.zid().is_none();
-        let free = self.peers.iter().position(empty);
-        if let Some(idx) = free.or_else(|| self.peers.iter().position(PeerSlot::is_free)) {
-            return Some(idx);
+    /// A free row for a new member at `now_ms`: the first free one that remembers no other, else the
+    /// first that keeps the one it remembers no more (`PeerCommon::is_kept`), else a row added past the
+    /// last, else the first free one: what the member it remembers let go of is told alive again by its
+    /// row alone, where nothing may ask it (`Self::next_shy`).
+    fn free_row(&mut self, now_ms: u64, room: impl FnOnce() -> bool) -> Option<usize> {
+        let keeps = |row: &PeerSlot<W>| match row.rx.zid() {
+            None => 0,
+            Some(_) if !row.rx.is_kept(now_ms) => 1,
+            Some(_) => 2,
+        };
+        let rows = self.peers.iter().enumerate();
+        let free = rows
+            .filter(|(_, row)| row.is_free())
+            .map(|(idx, row)| (keeps(row), idx))
+            .min();
+        match free {
+            Some((0 | 1, idx)) => Some(idx),
+            Some((_, idx)) if self.peers.len() >= self.member_cap() => Some(idx),
+            _ => self.added_row(room).or(free.map(|(_, idx)| idx)),
         }
+    }
+
+    /// A row added past the last of a table that grows, once `room` answers that the host has room for
+    /// what it keeps beside a row past the most this table grew to. `None` in a table that does not
+    /// grow, or where the host has no room.
+    fn added_row(&mut self, room: impl FnOnce() -> bool) -> Option<usize> {
         if Grow::GROWS {
             let grown = self.peers.len().saturating_sub(MAX_PEERS);
             if grown >= self.seated as usize {
@@ -5756,8 +5882,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 continue;
             };
             if now_ms >= due_ms {
+                let first = self.first_to_lapse(at);
+                if first != at {
+                    // The row itself is read again behind it.
+                    walk.at = at;
+                }
                 return Some(self.let_go_row(
-                    at,
+                    first,
                     MulticastPeerLostReason::LeaseExpired,
                     &mut *on_evict,
                 ));
@@ -8894,8 +9025,10 @@ mod tests {
 
     /// The members a session held as its link was let go of are known as they are met by the
     /// group's next session, those of rows added past the fixed ones too, and a member that had
-    /// closed is not. The CONTROL is the first session's admissions. Turned red by a release that
-    /// remembers nobody (`MulticastDispatcher::session_duties`), or that forgets the rows it sheds.
+    /// closed is not: an added row stays for the one it remembers, and goes with a release that finds it
+    /// remembering none. The CONTROL is the first session's admissions. Turned red by a release that
+    /// remembers nobody (`MulticastDispatcher::session_duties`), that sheds a row that does as its link
+    /// is lost, or keeps one as it is stopped.
     #[cfg(feature = "alloc")]
     #[test]
     fn the_members_of_a_released_link_return_in_the_next_session() {
@@ -8905,22 +9038,65 @@ mod tests {
             assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
             d.returned_at(d.row_of(src).expect("the member stands"))
         };
-        let next_session = |d: &mut MulticastDispatcher<1, GrowingTable>| {
+        let next_session = |d: &mut MulticastDispatcher<1, GrowingTable>, rows| {
             assert_eq!(d.notify_link_lost(), RELEASE_LINK);
-            assert_eq!(d.peers.len(), 1, "CONTROL: the grown rows went");
+            assert_eq!(d.peers.len(), rows, "the rows that remember one");
             d.renew(config());
             assert_eq!(d.create(), OPEN_LINK);
             assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
         };
         assert!(!returned(&mut d, ZID_A, SRC_A), "CONTROL: met first");
         assert!(!returned(&mut d, ZID_B, SRC_B), "CONTROL: met first");
-        next_session(&mut d);
+        next_session(&mut d, 2);
         assert!(returned(&mut d, ZID_A, SRC_A), "of the fixed row");
         assert!(returned(&mut d, ZID_B, SRC_B), "of a grown row");
+        assert!(d.goes_on(), "in the life it was in");
         assert!(d.close_by_src_with(SRC_B, |_| {}));
-        next_session(&mut d);
+        next_session(&mut d, 1);
         assert!(returned(&mut d, ZID_A, SRC_A), "again");
         assert!(!returned(&mut d, ZID_B, SRC_B), "it had said that it goes");
+        assert_eq!(d.stop(), RELEASE_LINK);
+        assert_eq!(d.peers.len(), 1, "no added row outlives a session stopped");
+        d.renew(config());
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        assert!(returned(&mut d, ZID_B, SRC_B), "known by the count alone");
+        assert!(!d.goes_on(), "and in no life it was in");
+    }
+
+    /// A member that stood as its session's link was let go of goes on in its life where the group's
+    /// next session meets it at its address, numbering on: what its loss told gone is there again, and
+    /// may be over only where it numbers past one this node did not hear. Met elsewhere nothing says
+    /// that it goes on. It is asked for its tokens in each case. The CONTROL is what the first session
+    /// heard of it. Turned red by a release that remembers its members at no address
+    /// (`MulticastDispatcher::session_duties`).
+    #[test]
+    fn a_member_of_a_released_link_goes_on_in_its_life() {
+        for (src, next, goes_on, lost) in [
+            (SRC_A, 1, true, false),
+            (SRC_A, 3, true, true),
+            (SRC_B, 1, false, true),
+        ] {
+            let case = alloc::format!("at {src}, numbering on from {next}");
+            let mut d = running_dispatcher::<2>(5_000);
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            assert!(!d.goes_on(), "CONTROL: met first");
+            let heard = d.admit_member_head(SRC_A, frame_head(true, 0), 1);
+            assert_eq!(heard.verdict(), Some(RxAdmit::Accept));
+            assert_eq!(d.notify_link_lost(), RELEASE_LINK);
+            d.renew(MulticastConfig::new(5_000));
+            assert_eq!(d.create(), OPEN_LINK);
+            assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+            let states = JoinBaseline {
+                next_sn_reliable: next,
+                ..sn0()
+            };
+            assert_eq!(d.ingest_join(ZID_A, src, states, 2), JoinOutcome::Admitted);
+            assert_eq!(d.goes_on(), goes_on, "{case}");
+            let row = d.row_of(src).expect("the member stands");
+            assert_eq!(d.may_have_said_at(row), lost, "{case}");
+            assert!(d.asks_tokens_again(), "{case}");
+        }
     }
 
     /// A member let go of at its lease is known as it is met again, at whatever row and address,
@@ -9391,8 +9567,10 @@ mod tests {
     /// at two addresses under one id, are answered by JOINs twice as far apart at each, up to
     /// [`JOIN_APART_MS`], and a node never met before is answered at once beside them. After a while
     /// without an answer the next leaves at once, as does one behind a beacon, which holds none
-    /// back. Turned red by an interval that stays (`JoinDebt::widen`), one that stays wide
-    /// (`JoinDebt::rest`), or one that holds a new node back (`JoinDebt::owe`).
+    /// back; and what the session says takes each ahead, however lately the last left. Turned red by an
+    /// interval that stays (`JoinDebt::widen`), one that stays wide (`JoinDebt::rest`), one that
+    /// holds a new node back (`JoinDebt::owe`), or one no message takes ahead
+    /// (`MulticastDispatcher::tells_owed_join`).
     #[test]
     fn nodes_that_open_again_and_again_are_answered_further_and_further_apart() {
         for renamed in [false, true] {
@@ -9414,6 +9592,7 @@ mod tests {
             opens(&mut d, now_ms);
             let mut apart = std::vec::Vec::new();
             for _ in 0..7 {
+                assert_eq!(d.tells_owed_join(), Some(true), "a put takes each ahead");
                 let due_ms = d.join_due_ms();
                 apart.push(due_ms - now_ms);
                 now_ms = due_ms;
@@ -9421,7 +9600,7 @@ mod tests {
                 opens(&mut d, now_ms);
             }
             assert_eq!(apart, [5, 10, 20, 40, 80, 100, 100], "{renamed}");
-            assert_eq!(d.tells_owed_join(), Some(false), "no put takes it ahead");
+            assert_eq!(d.tells_owed_join(), Some(true), "a put takes it ahead");
 
             d.ingest_join(ZID_B, SRC_B, sn0(), now_ms + 1);
             assert_eq!(d.join_due_ms(), 0, "one never met");
@@ -9438,6 +9617,271 @@ mod tests {
             d.note_joined(now_ms, true);
             opens(&mut d, now_ms);
             assert_eq!(d.join_due_ms(), 0, "past the storm, right behind a beacon");
+        }
+    }
+
+    /// A node of a group as its holder drives it: it says a JOIN at once where one is owed at once, at its
+    /// time, and ahead of what it says where a member waits for one.
+    struct Driven<const N: usize> {
+        d: MulticastDispatcher<N>,
+        zid: SessionZid,
+        src: SocketAddr,
+        /// The next number it sends.
+        next: u64,
+        /// Whether a member that was met waits for a JOIN.
+        waits: bool,
+        /// How many JOINs left for such a member, and how many more for an ask alone.
+        joins: usize,
+        asks: usize,
+    }
+
+    /// What a node says to the group: its JOIN or a frame, by its next number.
+    #[derive(Clone, Copy)]
+    struct Said {
+        zid: SessionZid,
+        src: SocketAddr,
+        next: u64,
+        joins: bool,
+    }
+
+    impl<const N: usize> Driven<N> {
+        fn opens(node: u8, port: u16) -> Self {
+            Self {
+                d: running_dispatcher::<N>(10_000),
+                zid: SessionZid::from_array([node; 16]),
+                src: SocketAddr::from(([10, 0, 0, node], port)),
+                next: 0,
+                waits: false,
+                joins: 0,
+                asks: 0,
+            }
+        }
+
+        fn says(&mut self, joins: bool) -> Said {
+            let (zid, src, next) = (self.zid, self.src, self.next);
+            self.next += u64::from(!joins);
+            Said {
+                zid,
+                src,
+                next,
+                joins,
+            }
+        }
+
+        fn says_join(&mut self, now_ms: u64) -> Said {
+            if core::mem::take(&mut self.waits) {
+                self.joins += 1;
+            } else {
+                self.asks += 1;
+            }
+            self.d.note_joined(now_ms, true);
+            self.says(true)
+        }
+
+        /// The JOIN it says ahead of a message.
+        fn ahead(&mut self, now_ms: u64) -> Option<Said> {
+            self.waits.then(|| self.says_join(now_ms))
+        }
+
+        /// The JOIN it says at its time.
+        fn due(&mut self, now_ms: u64) -> Option<Said> {
+            let due = self.d.owes_join() && now_ms >= self.d.join_due_ms();
+            due.then(|| self.says_join(now_ms))
+        }
+
+        /// The JOIN it answers `said` with at once.
+        fn hears(&mut self, said: Said, now_ms: u64) -> Option<Said> {
+            if !said.joins {
+                self.d
+                    .admit_member_head(said.src, frame_head(true, said.next), now_ms);
+                return None;
+            }
+            let states = JoinBaseline {
+                next_sn_reliable: said.next,
+                next_sn_best_effort: said.next,
+                lease_ms: 10_000,
+                ..sn0()
+            };
+            self.d.ingest_join(said.zid, said.src, states, now_ms);
+            self.waits |= self.d.tells_owed_join() == Some(true);
+            self.d.take_owed_join().then(|| self.says_join(now_ms))
+        }
+    }
+
+    /// Two nodes that open anew, at their address or at another, speak, beacon, and lose or overtake
+    /// each other's words in every way of five such steps say no JOIN without end to each other: each
+    /// JOIN on its way, or a member waits for, has three at the most come of it, as a life of a node
+    /// meets one of the other's once. The longest is of a JOIN of a life that is over, whose answer the
+    /// life since hears of a node it knows nothing of, and answers, which the other hears of a life it
+    /// knows nothing of, and answers.
+    /// The CONTROL is that some way has them answer. Turned red by a JOIN owed to a member known
+    /// already (`MulticastDispatcher::meet_join_seated`).
+    #[test]
+    fn two_nodes_answer_no_join_of_each_other_without_end() {
+        const STEPS: u32 = 5;
+        /// Each of both: open at the address, or at another, speak, beacon; then of the words on their
+        /// way: the first comes, is lost, or is overtaken by the one behind it.
+        const DOES: usize = 11;
+        let mut answered = 0;
+        for way in 0..DOES.pow(STEPS) {
+            let mut nodes = [Driven::<4>::opens(1, 1), Driven::<4>::opens(2, 1)];
+            let mut words = std::collections::VecDeque::new();
+            let mut now_ms = 1_000;
+            for (at, node) in nodes.iter_mut().enumerate() {
+                words.push_back((1 - at, node.says_join(now_ms)));
+            }
+            let comes = |nodes: &mut [Driven<4>; 2],
+                         words: &mut std::collections::VecDeque<(usize, Said)>,
+                         now_ms| {
+                if let Some((to, said)) = words.pop_front() {
+                    let answer = nodes[to].hears(said, now_ms);
+                    words.extend(answer.map(|said| (1 - to, said)));
+                }
+            };
+            while !words.is_empty() {
+                comes(&mut nodes, &mut words, now_ms);
+            }
+            let mut rest = way;
+            for _ in 0..STEPS {
+                now_ms += 1;
+                let (does, at) = (rest % DOES, rest % DOES % 2);
+                rest /= DOES;
+                match does {
+                    0..4 => {
+                        let port = nodes[at].src.port();
+                        let port = if does < 2 { port } else { port + 1 };
+                        let node = u8::try_from(at + 1).expect("one of two");
+                        nodes[at] = Driven::opens(node, port);
+                        let said = nodes[at].says_join(now_ms);
+                        words.push_back((1 - at, said));
+                    }
+                    4..6 => {
+                        let ahead = nodes[at].ahead(now_ms);
+                        words.extend(ahead.map(|said| (1 - at, said)));
+                        let said = nodes[at].says(false);
+                        words.push_back((1 - at, said));
+                    }
+                    6..8 => {
+                        let said = nodes[at].says_join(now_ms);
+                        words.push_back((1 - at, said));
+                    }
+                    8 => comes(&mut nodes, &mut words, now_ms),
+                    9 => drop(words.pop_front()),
+                    _ if words.len() > 1 => words.swap(0, 1),
+                    _ => {}
+                }
+            }
+            let said = |nodes: &[Driven<4>; 2]| nodes[0].joins + nodes[1].joins;
+            let before = said(&nodes);
+            let waits = nodes.iter().filter(|node| node.waits).count();
+            let on_their_way = words.iter().filter(|(_, said)| said.joins).count();
+            let mut last_ms = now_ms;
+            // Twice the time the widest of the debts waits.
+            for _ in 0..2 * JOIN_APART_MS {
+                let before = said(&nodes);
+                let mut turns = 0;
+                while !words.is_empty() {
+                    comes(&mut nodes, &mut words, now_ms);
+                    turns += 1;
+                    assert!(turns < 64, "way {way}");
+                }
+                now_ms += 1;
+                for (at, node) in nodes.iter_mut().enumerate() {
+                    words.extend(node.due(now_ms).map(|said| (1 - at, said)));
+                }
+                if said(&nodes) != before {
+                    last_ms = now_ms;
+                }
+            }
+            let answers = said(&nodes) - before;
+            assert!(
+                answers <= 3 * (on_their_way + waits),
+                "way {way}: {answers}"
+            );
+            assert!(
+                now_ms - last_ms > JOIN_APART_MS / 2 && words.is_empty(),
+                "way {way}: the last a while before the end"
+            );
+            assert!(!nodes.iter().any(|node| node.waits), "way {way}");
+            answered += answers;
+        }
+        assert!(answered > 0, "CONTROL");
+    }
+
+    /// The JOINs of a group beside nodes that each open anew fifty times a second, at another address
+    /// each time: a member that says nothing says one an interval of [`JOIN_APART_MS`], and one that
+    /// speaks one more for each message at the most, and never more than there were openings. The
+    /// CONTROL is that they answer at all. Turned red by one at once for each opening
+    /// (`JoinDebt::owe`), or by a member that answers the JOIN of another it knows
+    /// (`MulticastDispatcher::meet_join_seated`). Its counts are read with `--nocapture`.
+    #[test]
+    fn a_group_beside_nodes_that_open_all_the_while_says_few_joins() {
+        const LASTS_MS: u64 = 1_000;
+        const OPENS_MS: u64 = 20;
+        for count in [8, 32, 100u8] {
+            for openers in [1, 4u8] {
+                for says_ms in [None, Some(100), Some(10)] {
+                    let mut nodes: std::vec::Vec<_> = (1..=count)
+                        .map(|node| std::boxed::Box::new(Driven::<128>::opens(node, 1)))
+                        .collect();
+                    let mut now_ms = 1_000;
+                    let mut words: std::vec::Vec<(usize, Said)> = std::vec::Vec::new();
+                    let carry = |nodes: &mut std::vec::Vec<std::boxed::Box<Driven<128>>>,
+                                 words: &mut std::vec::Vec<(usize, Said)>,
+                                 now_ms| {
+                        while let Some((from, said)) = words.pop() {
+                            for at in (0..nodes.len()).filter(|at| *at != from) {
+                                let answer = nodes[at].hears(said, now_ms);
+                                words.extend(answer.map(|said| (at, said)));
+                            }
+                        }
+                    };
+                    for at in 0..nodes.len() {
+                        words.push((at, nodes[at].says_join(now_ms)));
+                        carry(&mut nodes, &mut words, now_ms);
+                    }
+                    now_ms += 1_000;
+                    let before: usize = nodes.iter().map(|node| node.joins).sum();
+                    for ms in 0..LASTS_MS {
+                        now_ms += 1;
+                        for opener in 0..openers {
+                            if ms % OPENS_MS != u64::from(opener) * OPENS_MS / u64::from(openers) {
+                                continue;
+                            }
+                            let port = 2 + u16::try_from(ms / OPENS_MS).expect("a few");
+                            let said = Driven::<4>::opens(200 + opener, port).says(true);
+                            words.push((usize::MAX, said));
+                        }
+                        carry(&mut nodes, &mut words, now_ms);
+                        for (at, node) in nodes.iter_mut().enumerate() {
+                            words.extend(node.due(now_ms).map(|said| (at, said)));
+                            let says = says_ms.is_some_and(|says_ms| {
+                                ms % says_ms == u64::try_from(at).expect("few") % says_ms
+                            });
+                            if says {
+                                words.extend(node.ahead(now_ms).map(|said| (at, said)));
+                                // Read by none here: what is counted is the JOINs.
+                                let _ = node.says(false);
+                            }
+                        }
+                        carry(&mut nodes, &mut words, now_ms);
+                    }
+                    let joins = nodes.iter().map(|node| node.joins).sum::<usize>() - before;
+                    let openings = usize::from(openers) * (LASTS_MS / OPENS_MS) as usize;
+                    let each = joins.div_ceil(nodes.len());
+                    std::println!(
+                        "{count} members, {openers} that open, a message each {says_ms:?} ms: \
+                         {joins} JOINs a second, {each} each, of {openings} openings"
+                    );
+                    let apart = (LASTS_MS / JOIN_APART_MS) as usize + 7;
+                    let messages = says_ms.map_or(0, |says_ms| (LASTS_MS / says_ms) as usize);
+                    assert!(
+                        each <= openings.min(apart + messages),
+                        "{count} {openers} {says_ms:?}"
+                    );
+                    assert!(each >= apart / 2, "CONTROL: {each}");
+                }
+            }
         }
     }
 
@@ -9602,17 +10046,18 @@ mod tests {
         }
     }
 
-    /// Tokens are asked for again of a member that may have said one of them unheard: one met again whose
-    /// JOIN states a number past the next after the last heard of it, one of another life that had sent
-    /// something by then, one met past the lease the session joined in by a JOIN that says as much,
-    /// and one a number was lost of before it answered. Those that stand are asked for of the first
-    /// alone, once its answer showed that it reads no such ask, till it ended the next: it goes on in
-    /// its life, by a number no further on than a silence bears. The CONTROLs are one that sent nothing
-    /// since its loss, one that stood as the session joined, and one met late or begun again that had
-    /// sent nothing. Turned red by a return read with no look at its number (`PeerSlot::ahead`), by a
-    /// number near anywhere in its half of the ring (`PeerSlot::FRAMES_UNHEARD`), by another life
-    /// asked for what stands (`NodeDebt::is_unread`), or by tokens asked for again of each member an
-    /// answer is owed of (`NodeDebt::may_have_said`).
+    /// Tokens are asked for again of a member that may have said one of them unheard: one met again
+    /// whose JOIN states a number past the next after the last heard of it, one of another life that
+    /// had sent something by then, one met past the lease the session joined in by a JOIN that says as
+    /// much, and one a number was lost of before it answered; and of one met again whose JOIN states
+    /// that very number, which one begun again states too after as many datagrams. Those that stand are
+    /// asked for of the first alone, once its answer showed that it reads no such ask, till it ended
+    /// the next: it goes on in its life, by a number no further on than a silence bears. The CONTROLs
+    /// are one that stood as the session joined, and one met late or begun again that had sent nothing.
+    /// Turned red by a return read with no look at its number (`PeerSlot::ahead`), by a number near
+    /// anywhere in its half of the ring (`PeerSlot::FRAMES_UNHEARD`), by another life asked for what
+    /// stands (`NodeDebt::is_unread`), or by tokens asked for again of each member an answer is owed of
+    /// (`NodeDebt::says_again`).
     #[test]
     fn tokens_are_asked_for_again_where_a_member_may_have_said_one_unheard() {
         let at = |next| JoinBaseline {
@@ -9662,17 +10107,18 @@ mod tests {
             assert_eq!(d.goes_on(), goes_on, "{case}");
             let row = d.row_of(SRC_A).expect("the member stands");
             assert!(d.asks_returned() && d.returned_at(row), "{case}");
+            let asks = owes || goes_on;
             let again = (d.asks_tokens_again(), d.gapped_at(row));
-            assert_eq!(again, (owes, owes), "{case}");
+            assert_eq!(again, (asks, owes), "{case}");
             assert!(!d.owes_tokens(), "{case}");
             d.note_asked(false);
-            if owes {
+            if asks {
                 d.note_tokens_asked();
             }
             assert!(!d.asked_tokens(), "{case}");
             assert_eq!(
                 d.asks_tokens_again(),
-                owes,
+                asks,
                 "asked again till answered, {case}"
             );
             if owes && goes_on && cfg!(feature = "liveliness-subscriber") {
@@ -9688,20 +10134,22 @@ mod tests {
         let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 0);
         assert_eq!(d.sweep(100_000), 1);
         let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 100_000);
-        assert!(!d.asks_tokens_again(), "CONTROL: nothing of it was lost");
+        assert!(!d.may_have_said_at(0), "CONTROL: nothing of it was lost");
         d.note_unread(0);
-        assert!(d.asks_tokens_again(), "lost before it answered");
+        assert!(d.may_have_said_at(0), "lost before it answered");
     }
 
-    /// The answer to the ask for a member's tokens is what its end says it is: of a member that ended it
-    /// the answer to the ask behind it is one of its tokens too, and of one that ended none, as a member
-    /// that reads no such ask, it is not the whole, and the next is for the tokens that stand. One that
-    /// ended such an answer once reads the ask: where it ends none again, the ask or its answer was
-    /// lost, and the whole of what is owed is not said, to another member's ask either. What it declares
-    /// is read as said again from the ask on to the end of the answer behind it alone. The CONTROLs are the ends of asks
-    /// made without one for tokens. Turned red by a member that ends none read as one that lost it
-    /// (`NodeDebt::lost_tokens`), by one that reads the ask forgotten with the next (`NodeDebt::asked`),
-    /// or by an end of no ask noted (`NodeDebt::tokens_told`).
+    /// The answer to the ask for a member's tokens is what its end says it is: of a member that ended
+    /// it the answer to the ask behind it is one of its tokens too, and of one that ended none, as a
+    /// member that reads no such ask, it is not the whole, and the next is for the tokens that stand,
+    /// whether or not a beat of the lease came ahead of that answer. One that ended such an answer once
+    /// reads the ask: where it ends none again, the ask or its answer was lost, and the whole of what
+    /// is owed is not said, to another member's ask either. What it declares is read as said again from
+    /// the ask on to the end of the answer behind it alone. The CONTROLs are the ends of asks made
+    /// without one for tokens. Turned red by a member that ends none read as one that lost it
+    /// (`NodeDebt::lost_tokens`), by one that reads the ask forgotten with the next
+    /// (`NodeDebt::asked`), by the beat that leaves the last ask's answer the whole
+    /// (`NodeDebt::asked_in_vain`), or by an end of no ask noted (`NodeDebt::tokens_told`).
     #[cfg(feature = "liveliness-subscriber")]
     #[test]
     fn a_members_tokens_are_answered_for_by_the_end_of_their_own_ask() {
@@ -9727,13 +10175,19 @@ mod tests {
             assert!(d.says_tokens_again(0) && !d.told_tokens(0));
         };
 
-        asks_again(&mut d);
-        assert!(!d.note_answered(0), "it reads no such ask");
-        assert!(!d.told_tokens(0) && d.owes_tokens());
-        assert!(!d.says_tokens_again(0), "its answer is over");
-        d.note_asked(true);
-        assert!(d.note_answered(0), "the whole of it, as it stands");
-        assert!(!d.asks_tokens_again() && !d.owes_tokens());
+        for beat in [false, true] {
+            asks_again(&mut d);
+            if beat {
+                // Its answer comes behind the beat that has it asked again.
+                d.peers[0].debt.asked_in_vain();
+            }
+            assert!(!d.note_answered(0), "it reads no such ask, {beat}");
+            assert!(!d.told_tokens(0) && d.owes_tokens(), "{beat}");
+            assert!(!d.says_tokens_again(0), "its answer is over, {beat}");
+            d.note_asked(true);
+            assert!(d.note_answered(0), "the whole of it, as it stands, {beat}");
+            assert!(!d.asks_tokens_again() && !d.owes_tokens(), "{beat}");
+        }
 
         asks_again(&mut d);
         d.note_tokens_told(0);
@@ -9799,6 +10253,73 @@ mod tests {
         let _ = d.ingest_join(ZID_A, SRC_A, at(3), 101_000);
         assert!(d.began_anew(), "CONTROL: another life");
         assert_eq!(shy(&d), [first], "met at 3");
+    }
+
+    /// Of a node at two addresses whose leases both ran out before the session's next step, the one it
+    /// was heard at last is let go of last, whichever row it is in: the node is back there in its life.
+    /// The CONTROL is the same with a step between the two. Turned red by addresses let go of in the
+    /// order of their rows (`MulticastDispatcher::first_to_lapse`).
+    #[test]
+    fn a_nodes_addresses_lapse_in_the_order_it_was_heard_at_them() {
+        for (last, beside, late) in [
+            (SRC_A, SRC_B, true),
+            (SRC_B, SRC_A, true),
+            (SRC_A, SRC_B, false),
+        ] {
+            let case = alloc::format!("last at {last}, late {late}");
+            let mut d = running_dispatcher::<2>(5_000);
+            let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+            let _ = d.ingest_join(ZID_A, SRC_B, sn0(), 0);
+            for (src, at_ms) in [(beside, 10), (last, 1_000)] {
+                let heard = d.admit_member_head(src, frame_head(true, 0), at_ms);
+                assert_eq!(heard.verdict(), Some(RxAdmit::Accept), "{case}");
+            }
+            if !late {
+                assert_eq!(d.sweep(5_500), 1, "CONTROL: the first of the two");
+                assert!(d.row_of(last).is_some(), "CONTROL");
+            }
+            assert_eq!(d.sweep(100_000), if late { 2 } else { 1 }, "{case}");
+            let states = JoinBaseline {
+                next_sn_reliable: 1,
+                ..sn0()
+            };
+            let _ = d.ingest_join(ZID_A, last, states, 100_000);
+            assert!(d.goes_on(), "{case}");
+        }
+    }
+
+    /// A member met again at the address it stood at, by a number near the last heard of it on either
+    /// side, may leave the group for an ask of the tokens that stand only where it might before, though
+    /// nothing says that it is in the life it was let go of in: a JOIN come late states a number behind.
+    /// The CONTROLs are one met far from there, and one met at another address, each of which may begin
+    /// at any number. Turned red by the number of the JOIN read alone (`PeerSlot::away`).
+    #[cfg(feature = "liveliness-subscriber")]
+    #[test]
+    fn a_member_met_again_is_read_as_it_showed() {
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        for (first, src, states, shy) in [
+            (0, SRC_A, 2, false),
+            (0, SRC_A, 3, false),
+            (0, SRC_A, 4, false),
+            (0, SRC_A, 1 << 20, true),
+            (0, SRC_B, 2, true),
+            (3, SRC_A, 2, true),
+        ] {
+            let case = alloc::format!("met at {first}, again at {states} from {src}");
+            let mut d = running_dispatcher::<2>(5_000);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(first), 0);
+            for sn in first..=3 {
+                let heard = d.admit_member_head(SRC_A, frame_head(true, sn), 1);
+                assert_eq!(heard.verdict(), Some(RxAdmit::Accept));
+            }
+            assert_eq!(d.next_shy(0).is_some(), first != 0, "CONTROL: {case}");
+            assert_eq!(d.sweep(100_000), 1, "its lease ran out");
+            let _ = d.ingest_join(ZID_A, src, at(states), 100_000);
+            assert_eq!(d.next_shy(0).is_some(), shy, "{case}");
+        }
     }
 
     /// A member met again in the life it was let go of in is held back from what its loss told gone where
@@ -10169,6 +10690,11 @@ mod tests {
             d.note_handed_on(1);
             let soon = d.join_due_ms() <= lease_ms + JOIN_APART_MS;
             assert!(soon, "not at its next");
+            assert_eq!(
+                d.tells_owed_join(),
+                Some(false),
+                "an ask alone waits for it"
+            );
             assert!(!d.note_answered(1), "of an ask ahead of it");
             assert!(!d.note_owed(1), "asked for already");
             d.note_asked(false);
@@ -10338,6 +10864,51 @@ mod tests {
         assert_eq!(beside(&d, SRC_C), None);
         meets(&mut d, SRC_A, lease_ms + 1_002);
         assert_eq!(beside(&d, SRC_C), d.row_of(SRC_A), "met at one more");
+    }
+
+    /// What a node took back at an address it was not met at last is settled by the next JOIN it says there
+    /// that goes on, told once: by none of another address, nor by one that begins another life there, nor
+    /// where the address ended. The CONTROL is a JOIN with nothing in doubt. Turned red by a doubt a JOIN
+    /// elsewhere settles, or one a new life keeps (`Standing::former_ends`).
+    #[test]
+    fn what_a_node_took_back_at_an_address_is_settled_by_its_next_join_there() {
+        let lease_ms = sn0().lease_ms;
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        let stands = || {
+            let mut d = running_dispatcher::<2>(lease_ms);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(0), 0);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(4), 100);
+            let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_000);
+            let first = d.row_of(SRC_A).expect("it stands there");
+            let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_100);
+            let told = (d.next_settled(0), d.takes_overdue());
+            assert_eq!(told, (None, None), "CONTROL");
+            d.note_doubt(first);
+            (d, first)
+        };
+        let (mut d, first) = stands();
+        let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_200);
+        let told = (d.next_settled(0), d.takes_overdue());
+        assert_eq!(told, (None, None), "at the other");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_300);
+        assert!(d.takes_overdue().is_some(), "the host is told");
+        assert_eq!(d.next_settled(0), Some(first));
+        assert_eq!(d.next_settled(0), None, "told once");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_400);
+        assert_eq!(d.next_settled(0), None, "nothing is in doubt");
+        let (mut d, _) = stands();
+        for next in [0, 1] {
+            let _ = d.ingest_join(ZID_A, SRC_A, at(next), 1_200);
+            assert_eq!(d.next_settled(0), None, "another life, {next}");
+        }
+        let (mut d, _) = stands();
+        let _ = d.ingest_join(ZID_A, SRC_B, at(0), lease_ms);
+        assert_eq!(d.sweep(lease_ms + 1_101), 1, "the first ends");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), lease_ms + 1_200);
+        assert_eq!(d.next_settled(0), None, "it was let go of");
     }
 
     /// What a node says is of the life it is in at the address it was met at last, or began again at since,
@@ -10515,6 +11086,41 @@ mod tests {
             !admitted(&mut d, ZID_C, SRC_C, false),
             "and each loss is spent once"
         );
+    }
+
+    /// The row that remembers a member let go of is not taken for another node while the member may be
+    /// back and the table may add a row: it goes on in the life it was let go of in. Past six of its
+    /// leases, or in a table that holds as many rows as it may, the row is taken, and the member
+    /// comes back to none. Turned red by a row that remembers one taken ahead of one added
+    /// (`MulticastDispatcher::free_row`), by one kept for ever, or by rows added past the cap.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_row_is_kept_for_the_member_it_remembers_while_the_table_may_add_one() {
+        for (cap, met_ms, kept) in [(2, 7_000, true), (2, 30_000, false), (1, 7_000, false)] {
+            let case = alloc::format!("{cap} rows, another met at {met_ms} ms");
+            let config = MulticastConfig::new(5_000).with_max_sessions(Some(cap));
+            let mut d = running_growing::<1>(config);
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            let heard = d.admit_member_head(SRC_A, frame_head(true, 0), 0);
+            assert_eq!(heard.verdict(), Some(RxAdmit::Accept));
+            assert_eq!(d.sweep(6_000), 1, "its lease ran out");
+            assert_eq!(
+                d.ingest_join(ZID_B, SRC_B, sn0(), met_ms),
+                JoinOutcome::Admitted
+            );
+            assert_eq!(d.took_over(), !kept, "{case}");
+            assert_eq!(d.peers.len(), 1 + usize::from(kept), "{case}");
+            assert!(d.close_by_src_with(SRC_B, |_| {}));
+            let states = JoinBaseline {
+                next_sn_reliable: 1,
+                ..sn0()
+            };
+            assert_eq!(
+                d.ingest_join(ZID_A, SRC_A, states, met_ms),
+                JoinOutcome::Admitted
+            );
+            assert_eq!(d.goes_on(), kept, "{case}");
+        }
     }
 
     // ── A1a — per-peer Frame SN admission (§3.1 Frame -> per-peer

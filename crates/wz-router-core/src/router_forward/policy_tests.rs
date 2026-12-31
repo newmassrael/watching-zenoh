@@ -296,7 +296,7 @@ fn a_nodes_own_writes_reach_nodes_that_declared_nothing_as_its_policy_says() {
         assert_eq!(puts, [reached, reached], "{scope:?}: the node's put");
         let to_peer = OwnSends {
             to: Some(&PEER),
-            #[cfg(feature = "link-history-gate")]
+            #[cfg(feature = "own-put-faces")]
             goes: None,
             make: None,
             apart: false,

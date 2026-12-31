@@ -160,28 +160,32 @@ impl<L: CoopLinks + 'static> Late<L> {
         let told = (!alone).then(|| Rc::new(peer(STAND_IN_AT, ROUTER_ZID)));
         let late = Rc::new(peer(LATE_AT, 0xc9));
         let config = {
-            let config = client_config().with(|config| CoopConfig {
-                zid: config_zid(0xbd),
-                whatami: WhatAmI::Peer,
-                initial_final: InitialFinal::EVERY_PEER_LINK,
-                redial_ms: NonZeroU64::new(50),
-                // A lane holds one batch, as a link of the arena does whatever its queue says, so
-                // a link its peer takes nothing from has no room where it has lanes of its own
-                // (`link-pipeline`) too.
-                tx_queue: TxQueueConf {
-                    sizes: [1; Priority::NUM],
-                    wait_before_drop_us: drop_wait_us,
-                    wait_before_close_us: CLOSE_WAIT_US,
-                    expiry_keeps_session: expiry_keeps,
-                    batching: false,
-                    held_drop,
-                    ..TxQueueConf::pico_of_snapshot(
-                        &SessionPolicy::defaults(),
-                        &wz_session_core::limits::SessionLimits::BUILD,
-                    )
-                },
-                ..config
-            });
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    initial_final: InitialFinal::EVERY_PEER_LINK,
+                    redial_ms: NonZeroU64::new(50),
+                    // A lane holds one batch, as a link of the arena does whatever its queue says, so
+                    // a link its peer takes nothing from has no room where it has lanes of its own
+                    // (`link-pipeline`) too.
+                    tx_queue: TxQueueConf {
+                        sizes: [1; Priority::NUM],
+                        wait_before_drop_us: drop_wait_us,
+                        wait_before_close_us: CLOSE_WAIT_US,
+                        expiry_keeps_session: expiry_keeps,
+                        batching: false,
+                        held_drop,
+                        ..TxQueueConf::pico_of_snapshot(
+                            &SessionPolicy::defaults(),
+                            &wz_session_core::limits::SessionLimits::BUILD,
+                        )
+                    },
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xbd),
+                    ..asks
+                });
             if alone {
                 config.listen(vec![format!("{scheme}/{SESSION_HOST}:0")])
             } else {
@@ -519,6 +523,47 @@ fn a_read_that_keeps_questions_for_the_end_waits_for_its_next_turn() {
             assert_eq!(world.engine.queries_refused(), 0, "seed {seed:#x}");
             world.judged();
         }
+    });
+}
+
+/// A put a peer sends behind a question that waits for the end of the declarations is heard after the
+/// question, as it was sent. The CONTROL is that both came before the end. Turned red by a put handed
+/// as it is read (`EventSink::stands_behind`).
+#[test]
+fn a_put_behind_a_question_that_waits_for_the_end_is_heard_after_it() {
+    const FIRST: &str = "demo/first";
+    each_seed(|seed| {
+        let world = late(seed, scene(15));
+        let heard: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>> = Default::default();
+        let into = heard.clone();
+        declare(&world.engine, FIRST, move |_, _, _| {
+            into.lock().unwrap().push("question");
+        });
+        let into = heard.clone();
+        let _ = world
+            .engine
+            .declare_entity_on_wire(
+                LIVE,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Remote,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        into.lock().unwrap().push("put");
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        world.late.send(Command::Query(7, FIRST));
+        world.late.send(Command::Push(LIVE, b"behind"));
+        world.sim.rest(&world.engine);
+        assert!(!world.ended(), "CONTROL: both amid the declarations");
+        let before = heard.lock().unwrap().clone();
+        assert_eq!(before, [""; 0], "seed {seed:#x}: before the end");
+        world.to_the_end();
+        let in_order = ["question", "put"];
+        assert_eq!(*heard.lock().unwrap(), in_order, "seed {seed:#x}");
+        assert_eq!(world.engine.queries_refused(), 0, "seed {seed:#x}");
     });
 }
 

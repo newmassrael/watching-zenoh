@@ -128,8 +128,9 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// before any socket is opened.
     fn interface_family() -> Self::Error;
 
-    /// Make every call of the socket return at once: a send that finds no room fails, which
-    /// [`Self::found_no_room`] tells apart, where a blocking one would hold the session's step.
+    /// Make a receive that passes no flag of its own return at once. A send never waits, whatever
+    /// the socket was made: one that finds no room fails, which [`Self::found_no_room`] tells apart
+    /// (`DatagramSocket::send_to`).
     fn make_nonblocking(&self) -> Result<(), Self::Error>;
 
     /// Ask the host for a receive buffer of `bytes` bytes: one it holds to less, or refuses, leaves the
@@ -366,7 +367,7 @@ fn wildcard(group: &SocketAddr, port: u16) -> SocketAddr {
 /// so the source of every datagram it sends is one the receiver can tell as its own. It sends with
 /// the hop limit `hops` when one is stated and the system's own otherwise (no option is set then).
 /// A routing that names no source for the group sends nothing either, and the sender then binds
-/// the wildcard. A send that finds no room on it returns.
+/// the wildcard.
 #[cfg(any(windows, test))]
 fn sender<S: MulticastSocket>(
     group: &SocketAddr,
@@ -383,7 +384,6 @@ fn sender<S: MulticastSocket>(
     if let Some(hops) = hops {
         egress.set_multicast_hops(hops)?;
     }
-    egress.make_nonblocking()?;
     Ok(egress)
 }
 

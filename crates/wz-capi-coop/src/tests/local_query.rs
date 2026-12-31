@@ -799,9 +799,12 @@ fn a_get_one_of_two_links_took_asks_the_sessions_own_queryables() {
             SESSION_HOST,
             sim.config()
                 .with(|config| CoopConfig {
-                    dial_set: crate::DialSet::Every,
                     whatami: WhatAmI::Peer,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial(vec![
                     format!("udp/{}", super::sim::STAND_IN_AT),
@@ -2692,6 +2695,152 @@ mod searches {
                 if replies > 0 {
                     sim.reads_until(&engine, "every reply", || seen.replies().len() == 3);
                 }
+                engine.release_query(held);
+            });
+        }
+    }
+
+    /// The answers of six links to one get whose callback takes 200 ms a reply, the hold of replies with
+    /// room for two: the link that waited longest is read on with the first room that comes free,
+    /// though each of the others brings an answer of its own before every room does, and it waits
+    /// between two of its answers for no more than one of each other link beside those that wait
+    /// already, wherever its row lies among theirs. Every answer is handed, each link's in their order.
+    /// CONTROLS: the link is left behind the get's call before any room comes free, and every link's
+    /// peer answers. Turned red by room an answer that comes later may take, the link told of it left
+    /// behind for a turn of all the others (`SessionTables::place_answer`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_link_that_waits_for_room_is_read_on_before_those_that_came_after_it() {
+        use super::super::listen::{arrived, world_client, world_listener_under};
+        use super::super::sim::in_one_order;
+        const LINKS: usize = 6;
+        const PLACES: usize = 2;
+        const ROUNDS: u8 = 3 * (LINKS as u8 + PLACES as u8);
+        const CALL_MS: u64 = 200;
+        const KEY: &str = "demo/lq/a";
+        /// Reads that find everything the links brought.
+        fn reads(sim: &Sim, engine: &IpEngine) {
+            for _ in 0..4 * LINKS {
+                sim.turn();
+                let _ = SessionDrive::read(engine, false);
+            }
+        }
+        for waiter in [0, LINKS - 1] {
+            in_one_order(move |sim| {
+                let (engine, endpoint) = world_listener_under(
+                    sim,
+                    SESSION_HOST,
+                    |config| {
+                        config.max_faces = LINKS;
+                        config.lease_ms = 600_000;
+                        config.limits = super::super::entity_tables::lowered(|l| {
+                            l.select_max_pending_replies(Quota::at_most(PLACES))
+                        });
+                    },
+                    super::super::delivering_locally,
+                );
+                let peers: Vec<_> = (0..LINKS)
+                    .map(|at| {
+                        let id = u8::try_from(at).expect("a few links");
+                        arrived(sim, &engine, at + 1, || {
+                            world_client(sim, &endpoint, 3 + id, 0xc0 + id)
+                        })
+                    })
+                    .collect();
+                let own = keeping(&engine, "demo/lq/**", None);
+                let kept: Vec<_> = (peers.iter())
+                    .map(|peer| keeping(peer.holder(), "demo/lq/**", None))
+                    .collect();
+                reads(sim, &engine);
+
+                // Each call tells the test it runs, then waits to be let go on.
+                let (running, go) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+                let free = Arc::new(AtomicBool::new(false));
+                let mut opts = get_for(Locality::Any);
+                opts.timeout_ms = 600_000;
+                let (issued, seen) = {
+                    let (running, go, free) = (running.clone(), go.clone(), free.clone());
+                    let clock = sim.clock();
+                    ask_seen(&engine, KEY, &opts, move |_| {
+                        clock.advance_ms(CALL_MS);
+                        if !free.load(Ordering::SeqCst) {
+                            running.unpark();
+                            go.park();
+                        }
+                    })
+                };
+                assert!(issued.is_ok(), "{issued:?}");
+                reads(sim, &engine);
+                let kept: Vec<QueryRow> = (kept.iter())
+                    .map(|kept| (kept.lock().unwrap()).expect("CONTROL: every peer is asked"))
+                    .collect();
+                let answer = |link: usize, number: u8| {
+                    (peers[link].reply_query(
+                        kept[link],
+                        KEY,
+                        &(&AnswerParts::keyed(KEY, &[link as u8, number])).into(),
+                        wz_session_core::query_sink::ReplyFrom::default(),
+                    ))
+                    .expect("the peer's answer is taken");
+                };
+
+                let session: &IpEngine = &engine;
+                let held = own.lock().unwrap().take().expect("the query is kept");
+                scope(|threads| {
+                    let replier = threads.spawn(move || answer_own(session, held));
+                    running.park();
+                    let others: Vec<_> = (0..LINKS).filter(|&link| link != waiter).collect();
+                    for &link in &others[..PLACES] {
+                        answer(link, 0);
+                    }
+                    reads(sim, session);
+                    for number in 0..ROUNDS {
+                        answer(waiter, number);
+                    }
+                    reads(sim, session);
+                    assert!(
+                        seen.replies().len() == 1 && session.links_behind() == 1,
+                        "CONTROL: its peer's link waits, and it alone"
+                    );
+                    for round in 1..=ROUNDS {
+                        for &link in &others {
+                            answer(link, round);
+                        }
+                        go.unpark();
+                        running.park();
+                        reads(sim, session);
+                    }
+                    free.store(true, Ordering::SeqCst);
+                    go.unpark();
+                    replier.join();
+                });
+                let every = 1 + PLACES + usize::from(ROUNDS) * LINKS;
+                for _ in 0..every {
+                    if seen.replies().len() == every {
+                        break;
+                    }
+                    reads(sim, session);
+                }
+
+                let handed: Vec<_> = seen.replies().into_iter().map(|(_, value)| value).collect();
+                assert_eq!(handed.len(), every, "every answer, and the session's own");
+                let turns_of = |link: usize| {
+                    (handed.iter().enumerate().skip(1))
+                        .filter(move |(_, value)| usize::from(value[0]) == link)
+                        .map(|(turn, value)| (turn, value[1]))
+                };
+                for link in 0..LINKS {
+                    assert!(
+                        turns_of(link).map(|(_, number)| number).is_sorted(),
+                        "{link}: in the order its peer said them: {handed:?}"
+                    );
+                }
+                let turns: Vec<_> = turns_of(waiter).map(|(turn, _)| turn).collect();
+                assert_eq!(turns[0], 1 + PLACES, "the first room is its: {handed:?}");
+                assert!(
+                    (turns.windows(2)).all(|two| two[1] - two[0] <= LINKS + PLACES),
+                    "no link's second answer before it: {handed:?}"
+                );
                 engine.release_query(held);
             });
         }

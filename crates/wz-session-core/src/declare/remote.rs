@@ -606,6 +606,10 @@ pub struct RemoteDeclPeer<P: Storage = Profile> {
     /// subscribers when the link is lost.
     #[cfg(feature = "storage-profile")]
     initial_final: bool,
+    /// The place of the peer's face among its session's, which each row on a key's list names it by
+    /// ([`Self::set_place`]).
+    #[cfg(feature = "peer-row-pools")]
+    place: u16,
     /// Names the policy where no field above does. Zero-sized.
     _policy: core::marker::PhantomData<P>,
 }
@@ -633,6 +637,8 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
             aliases: ByTabled::from_fn(crate::id_map::DeclaredAliases::default),
             #[cfg(feature = "storage-profile")]
             initial_final: false,
+            #[cfg(feature = "peer-row-pools")]
+            place: 0,
             _policy: core::marker::PhantomData,
         }
     }
@@ -673,6 +679,8 @@ impl RemoteDeclPeer<Static> {
             },
             #[cfg(feature = "storage-profile")]
             initial_final: false,
+            #[cfg(feature = "peer-row-pools")]
+            place: 0,
             _policy: core::marker::PhantomData,
         }
     }
@@ -973,7 +981,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             let mut next = sender_entity_id(sender, NAMELESS);
             while let Some(id) = self.least_declared(keys, kind, next..=last) {
                 next = id.saturating_add(1);
-                self.marked(keys, kind, id, true);
+                self.marks(keys, kind, id, |said| said.marked(true));
             }
             let named = sender_entity_id(sender, 0)..=sender_entity_id(sender, NAMELESS - 1);
             let _ = self.set_all_aside(keys, kind, named, &mut |_| true, sender);
@@ -1010,22 +1018,28 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// The peer said the entity `id` of `kind` again, whatever came of it: its row, if the rows hold
-    /// one, is unheard no more.
+    /// one, is unheard no more, nor in doubt.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub(super) fn heard(&mut self, keys: &P::Keys, kind: DeclKind, id: u64) {
-        self.marked(keys, kind, id, false);
+        self.marks(keys, kind, id, |said| said.marked(false).sure(kind));
     }
 
-    /// Mark the row `id` of `kind`, if the rows hold one, `unheard` or not.
+    /// Have the row `id` of `kind`, if the rows hold one, state what `mark` makes of what it does.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn marked(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, unheard: bool) {
+    fn marks(
+        &mut self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        id: u64,
+        mark: impl FnOnce(RowSaid) -> RowSaid,
+    ) {
         use crate::id_map::IdMap;
         // SAFETY: as `declared_ref`'s.
         let mut rows =
             unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
         if let Some(row) = rows.find_mut(id) {
-            row.said = row.said.marked(unheard);
+            row.said = mark(row.said);
         }
     }
 
@@ -1169,13 +1183,16 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
         let row = self.unbind(keys, kind, id);
         if let Some(mut row) = row.filter(|row| !row.said.taken_back()) {
-            row.said = row.said.marked(unheard);
-            count_token(kind, &row, true);
+            row.said = row.said.marked(unheard).sure(kind);
             // SAFETY: as `declared_ref`'s.
             let mut rows =
                 unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
             let kept = rows.bind(now, row).is_ok();
             debug_assert!(kept, "the row it left is free");
+            #[cfg(feature = "peer-row-pools")]
+            if let Some(row) = rows.find_mut(now) {
+                list_token(self.place, kind, row);
+            }
         }
     }
 
@@ -1207,6 +1224,27 @@ impl<P: Storage> RemoteDeclPeer<P> {
     ) -> Option<u64> {
         self.rows(keys, kind)
             .least(ids, &mut |row| row.said.unheard())
+            .map(|(id, _)| id)
+    }
+
+    /// The lowest of `ids` a token in doubt ([`RowSaid::in_doubt`]) is held under.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub(crate) fn least_in_doubt(
+        &self,
+        keys: &P::Keys,
+        ids: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
+        self.rows(keys, DeclKind::Token)
+            .least(ids, &mut |row| row.said.in_doubt())
             .map(|(id, _)| id)
     }
 
@@ -1284,7 +1322,6 @@ impl<P: Storage> RemoteDeclPeer<P> {
     pub(crate) fn forget(&mut self, keys: &P::Keys, kind: DeclKind) -> usize {
         // First, so the drop of the rows stays the call's last.
         self.found_all(kind);
-        self.uncount_tokens(keys, kind);
         let dropped = Self::declared_ref(&self.declared, keys, kind).count();
         // SAFETY: as `declared_ref`'s.
         unsafe {
@@ -1352,16 +1389,19 @@ impl<P: Storage> RemoteDeclPeer<P> {
 #[cfg(feature = "storage-profile")]
 pub(super) type DeclaredRows<'a, P> = PairedIds<'a, PeerDeclarations<P>, <P as Storage>::Keys>;
 
-/// Count `row`, a row of `kind` bound (`more`) or about to go, among those that say a token on its
-/// key, where the key's block counts them ([`KeyRef::tokens`](crate::key_arena::KeyRef::tokens)):
-/// what tells whether another peer's row says a key too with no row read.
-#[cfg(feature = "storage-profile")]
+/// List `row`, a row of `kind` just bound of the peer whose face is at `place`, among the tokens on its
+/// key, where the policy's keys keep such a list (`crate::key_arena::postings`): what finds the rows
+/// that say a key with no other row read.
+#[cfg(all(feature = "peer-row-pools", feature = "codec-declare"))]
 #[inline]
-fn count_token<P: Storage>(kind: DeclKind, row: &PeerDeclaration<P>, more: bool) {
-    // One let go of with its member says none.
-    if matches!(kind, DeclKind::Token) && row.said != RowSaid::LET_GO {
+fn list_token<P: Storage>(place: u16, kind: DeclKind, row: &PeerDeclaration<P>) {
+    use crate::key_arena::postings::{Posting, PostingKind};
+    if matches!(kind, DeclKind::Token) {
         if let Some(key) = crate::bounded::KeyBacking::held(&row.keyexpr) {
-            key.count_token(more);
+            key.join(Posting {
+                kind: PostingKind::Token,
+                face: place,
+            });
         }
     }
 }
@@ -1399,25 +1439,29 @@ impl<P: Storage> RemoteDeclPeer<P> {
         kind: DeclKind,
         id: u64,
     ) -> Option<PeerDeclaration<P>> {
-        // SAFETY: as `declared_ref`'s.
-        let row = unsafe {
-            PeerIds::unbind_lent(self.declared.of_mut(kind), keys, PeerSlot::Declarations, id)
-        };
-        if let Some(row) = &row {
-            count_token(kind, row, false);
-        }
-        row
-    }
-
-    /// Count no row of `kind` as one that says its key (`count_token`): what each body that drops
-    /// the rows all at once does first.
-    #[cfg(feature = "storage-profile")]
-    fn uncount_tokens(&self, keys: &P::Keys, kind: DeclKind) {
+        // A listed row leaves its key's list where it lies.
+        #[cfg(feature = "peer-row-pools")]
         if matches!(kind, DeclKind::Token) {
-            for (_, row) in Self::declared_ref(&self.declared, keys, kind).into_entries() {
-                count_token(kind, row, false);
+            let row = self.rows(keys, kind).find(id);
+            if let Some(key) = row.and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr)) {
+                key.leave();
             }
         }
+        // SAFETY: as `declared_ref`'s.
+        unsafe {
+            PeerIds::unbind_lent(self.declared.of_mut(kind), keys, PeerSlot::Declarations, id)
+        }
+    }
+
+    /// Say at which place of its session's table the peer's face lies.
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) fn set_place(&mut self, at: usize) {
+        debug_assert!(
+            at < crate::key_arena::MOST_FACES,
+            "a face past those a row names"
+        );
+        // Below `MOST_FACES`, which a `u16` holds.
+        self.place = at as u16;
     }
 
     /// Have the row `id` of `kind` say `said`, if the rows hold one.
@@ -1428,9 +1472,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         let mut rows =
             unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
         if let Some(row) = rows.find_mut(id) {
-            count_token(kind, row, false);
             row.said = said;
-            count_token(kind, row, true);
         }
     }
 
@@ -1613,8 +1655,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
             )
         }
         .ok()?;
+        #[cfg(feature = "peer-row-pools")]
         if let Some(row) = bound.row.filter(|_| !bound.held) {
-            count_token(kind, row, true);
+            list_token(self.place, kind, row);
         }
         // `Self::changed`, read off the epochs alone while the row is borrowed: a token, whose
         // kept repeat changes nothing, has none.
@@ -1655,9 +1698,6 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// Give every lent row of `kind` back through the keys that name its space; rows a table
     /// keeps itself are kept.
     pub(crate) fn release(&mut self, keys: &P::Keys, kind: DeclKind) {
-        // A table that keeps its rows goes on saying them.
-        #[cfg(feature = "peer-row-pools")]
-        self.uncount_tokens(keys, kind);
         // SAFETY: as `declared_ref`'s.
         unsafe {
             PeerIds::release(self.declared.of_mut(kind), keys, PeerSlot::Declarations);
@@ -1851,6 +1891,19 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
         if let Some(now) = now {
             peer.rename(keys, kind, id, now, false);
         }
+    }
+
+    /// The node of a group's member took back the token held under `id` by a word that may be of a life
+    /// before and come late ([`RowSaid::doubted`]).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub fn doubt_token(&mut self, id: u64) {
+        let (peer, keys) = self.parts();
+        peer.marks(keys, DeclKind::Token, id, RowSaid::doubted);
     }
 
     /// [`Self::mark_unheard`] of every subscriber and queryable, as the peer is asked for those alone:
@@ -2847,8 +2900,9 @@ impl Met {
 /// states, and how its key met the session's write filters ([`Met`]); of a token, which states
 /// neither, the last entity id the session had handed out as the token was bound. In the top bit,
 /// which none of them reaches, whether the peer was asked for all it declares since it last said
-/// this one ([`Self::unheard`]); and of a subscriber or a queryable, in the top bit of the first
-/// half, whether the peer said it in answer to an Interest alone ([`Self::answers`]).
+/// this one ([`Self::unheard`]); of a token, in the bit under it, whether its node took it back by a
+/// word that may be late ([`Self::in_doubt`]); and of a subscriber or a queryable, in the top bit of
+/// the first half, whether the peer said it in answer to an Interest alone ([`Self::answers`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowSaid([u16; 2]);
 
@@ -2857,13 +2911,18 @@ pub struct RowSaid([u16; 2]);
 /// token's does ([`LAST_GIVEN`]).
 const UNHEARD: u16 = 1 << 15;
 
+/// The mark of a token's row in doubt ([`RowSaid::in_doubt`]), in the second half of its room: past every
+/// id it keeps ([`LAST_GIVEN`]). An entity's row reaches the bit and carries no such mark.
+const IN_DOUBT: u16 = 1 << 14;
+
 /// The mark of an entity's row said in answer to an Interest alone, in the first half of its room: past
 /// every filter its key is told to have met ([`Meeting::alone`]). A token's row reaches the bit and
 /// carries no such mark.
 const ANSWERS: u16 = 1 << 15;
 
-/// The greatest entity id a token's row keeps: marked unheard it is not [`RowSaid::TAKEN_BACK`] yet.
-const LAST_GIVEN: crate::wire_id::EntityId = (1 << 31) - 2;
+/// The greatest entity id a token's row keeps: under either mark it is neither [`RowSaid::TAKEN_BACK`] nor
+/// [`RowSaid::LET_GO`] yet.
+const LAST_GIVEN: crate::wire_id::EntityId = (1 << 30) - 2;
 
 impl RowSaid {
     /// Of a subscriber or a queryable.
@@ -2912,6 +2971,28 @@ impl RowSaid {
         Self([which, (read_at & !UNHEARD) | mark])
     }
 
+    /// The same token, taken back by a word of its node that may be of a life before and come late: it
+    /// stands until the node shows which. One told gone carries no mark.
+    pub fn doubted(self) -> Self {
+        if self.is_gone() {
+            return self;
+        }
+        Self([self.0[0], self.0[1] | IN_DOUBT])
+    }
+
+    /// Whether the token was taken back so and not said since ([`Self::doubted`]).
+    pub fn in_doubt(self) -> bool {
+        self.0[1] & IN_DOUBT != 0 && !self.is_gone()
+    }
+
+    /// The same of `kind`, said again or held by another name: a token no more in doubt.
+    fn sure(self, kind: DeclKind) -> Self {
+        if kind != DeclKind::Token || !self.in_doubt() {
+            return self;
+        }
+        Self([self.0[0], self.0[1] & !IN_DOUBT])
+    }
+
     /// Whether the peer was asked for all it declares since it last said this one.
     pub fn unheard(self) -> bool {
         self.0[1] & UNHEARD != 0 && !self.taken_back()
@@ -2945,7 +3026,7 @@ impl RowSaid {
     pub fn given(self) -> crate::wire_id::EntityId {
         let ([a, b], [c, d]) = (
             self.0[0].to_le_bytes(),
-            (self.0[1] & !UNHEARD).to_le_bytes(),
+            (self.0[1] & !(UNHEARD | IN_DOUBT)).to_le_bytes(),
         );
         crate::wire_id::EntityId::from_le_bytes([a, b, c, d])
     }
@@ -3918,6 +3999,34 @@ mod tests {
         }
         assert!(!RowSaid::LET_GO.taken_back(), "each its own");
         assert!(!RowSaid::token(LAST_GIVEN).is_gone(), "CONTROL: the last");
+    }
+
+    /// A token in doubt states what it did, at the ends of its room and marked unheard or not, until it is
+    /// said again; one told gone is none, and an entity said again keeps what it states. Turned red by a
+    /// mark in a bit an id reaches (`IN_DOUBT`), or by one its node's word leaves (`RowSaid::sure`).
+    #[test]
+    fn a_token_in_doubt_states_what_it_did_until_it_is_said_again() {
+        for given in [0, 0xffff, LAST_GIVEN] {
+            let said = RowSaid::token(given);
+            assert!(!said.in_doubt(), "CONTROL: {given}");
+            for unheard in [true, false] {
+                let doubted = said.marked(unheard).doubted();
+                assert!(doubted.in_doubt() && !doubted.is_gone(), "{given}");
+                assert_eq!((doubted.given(), doubted.unheard()), (given, unheard));
+                assert!(doubted.marked(!unheard).in_doubt(), "asked for: {given}");
+                assert_eq!(doubted.marked(false).sure(DeclKind::Token), said);
+            }
+        }
+        for gone in [RowSaid::TAKEN_BACK, RowSaid::LET_GO] {
+            assert_eq!(gone.doubted(), gone);
+            assert_eq!(gone.sure(DeclKind::Token), gone);
+            assert!(!gone.in_doubt(), "{gone:?}");
+        }
+        let last = FilterMoves(FilterMoves::UNCOUNTED.0 - 1);
+        let entity = RowSaid::entity(true, Met::read(last, Meeting::SOME));
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
+            assert_eq!(entity.sure(kind), entity, "{kind:?}");
+        }
     }
 
     /// The mark of an entity's row said in answer changes nothing the row states, at the ends of its

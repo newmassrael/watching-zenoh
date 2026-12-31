@@ -89,10 +89,12 @@ impl GossipFace {
 /// gossip is under way to.
 pub(crate) struct SessionGossip {
     table: OwingTable<Store, OwedSpace>,
-    /// The dials still under way: a node the table names again while its face has not come up is
-    /// not dialled a second time, and one whose dial ends is dialled at its next locator
-    /// ([`Self::dial_ended`]). As many as can be under way at once: a dial is a face, and the
-    /// session admits each one `MAX_FACES` admits beside the dial role's.
+    /// The nodes the session's gossip dials or dialled, a row each: a node the table names again
+    /// while a dial to it is under way is not dialled a second time, one whose dial ends is dialled
+    /// at its next locator ([`Self::dial_ended`]), and an open waits for the node of a row whichever
+    /// end made the link to it ([`Self::connects`]). A row outlives its dial, and gives its place to
+    /// a dial begun where none is left: as many as can be under way at once, a dial being a face and
+    /// the session admitting each one `MAX_FACES` admits beside the dial role's.
     dialling: DialRows,
     /// The publications the session heard of late, by which it knows one that comes by two gateways.
     heard: HeardAgain<HeardCells>,
@@ -100,22 +102,25 @@ pub(crate) struct SessionGossip {
     listens: bool,
 }
 
-/// A dial the session's gossip began to a node ([`SessionGossip::dialling`]).
+/// A node the session's gossip dials or dialled ([`SessionGossip::dialling`]), with its last dial.
 pub(crate) struct Dialling {
     zid: SessionZid,
     face: FaceId,
     /// How many of the node's locators come after the one dialled.
     left: u8,
-    #[cfg(any(feature = "router", wz_face_joins))]
+    /// Whether the node was met: a link to it came up, or one the session dialled to it opened. It
+    /// then stands, and what it ended of that link it ended for another between the two.
+    met: bool,
     stands: DialStands,
 }
 
 /// Where a dial of the session's gossip stands ([`Dialling`]).
-#[cfg(any(feature = "router", wz_face_joins))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialStands {
     /// Its face has not come up, nor left the session.
     UnderWay,
+    /// It ended, or its node was reached: nothing more is asked of it.
+    Ended,
     /// It ended and the node is the router's to name again at the locators left: the router reads
     /// the lists of a session that routes, so the table holds no locator of it.
     #[cfg(feature = "router")]
@@ -127,14 +132,25 @@ enum DialStands {
     GoesOn,
 }
 
+impl DialStands {
+    /// Where a dial that ended stands once its node is named again at the locators left.
+    #[cfg(wz_face_joins)]
+    const NAMED: Self = Self::GoesOn;
+    #[cfg(not(wz_face_joins))]
+    const NAMED: Self = Self::Ended;
+
+    /// Where a dial that ended with locators left stands while the session's table names none of
+    /// them.
+    #[cfg(feature = "router")]
+    const UNNAMED: Self = Self::ToName;
+    #[cfg(not(feature = "router"))]
+    const UNNAMED: Self = Self::Ended;
+}
+
 impl Dialling {
     /// Whether the dial is the one the face `face` was made for, still under way.
     fn is_of(&self, face: FaceId) -> bool {
-        #[cfg(any(feature = "router", wz_face_joins))]
-        if self.stands != DialStands::UnderWay {
-            return false;
-        }
-        self.face == face
+        self.stands == DialStands::UnderWay && self.face == face
     }
 
     /// Whether the node is the router's to name again.
@@ -183,8 +199,13 @@ impl SessionGossip {
         locators: impl IntoIterator<Item = D>,
     ) {
         // The node the face reached is held now: a dial still under way to it is not waited on.
-        if let Some(zid) = who.zid() {
-            self.dialling.retain(|dial| dial.zid != *zid);
+        for dial in self
+            .dialling
+            .iter_mut()
+            .filter(|dial| who.zid() == Some(&dial.zid))
+        {
+            dial.met = true;
+            dial.stands = DialStands::Ended;
         }
         self.tell_up(face, who, locators);
     }
@@ -199,6 +220,13 @@ impl SessionGossip {
         who: &GossipFace,
         locators: impl IntoIterator<Item = D>,
     ) {
+        for dial in self
+            .dialling
+            .iter_mut()
+            .filter(|dial| who.zid() == Some(&dial.zid))
+        {
+            dial.met = true;
+        }
         self.tell_up(face, who, locators);
         self.dial_ended(face);
     }
@@ -226,38 +254,41 @@ impl SessionGossip {
     /// The dial the face `face` was made for ended: the node is owed a dial at its next locator.
     /// A face that leaves the session ends a dial that reached no node.
     fn dial_ended(&mut self, face: FaceId) {
-        let ended = |dial: &mut Dialling| dial.is_of(face);
-        let Some(dial) = self.dialling.take_next_where(&mut 0, ended) else {
+        let Some(dial) = self.dialling.iter_mut().find(|dial| dial.is_of(face)) else {
             return;
         };
         let told = self
             .table
             .dial_ended(dial.zid.as_slice(), usize::from(dial.left));
-        #[cfg(feature = "router")]
-        if !told && dial.left != 0 {
-            let _ = self.dialling.push(Dialling {
-                stands: DialStands::ToName,
-                ..dial
-            });
+        dial.stands = if dial.left == 0 {
+            DialStands::Ended
+        } else if told {
+            DialStands::NAMED
+        } else {
+            DialStands::UNNAMED
+        };
+    }
+
+    /// The link the dial the face `face` was made for opened, and its handshake is over: a node
+    /// stands at the locator.
+    fn dial_met(&mut self, face: FaceId) {
+        if let Some(dial) = self.dialling.iter_mut().find(|dial| dial.is_of(face)) {
+            dial.met = true;
         }
-        #[cfg(wz_face_joins)]
-        if told && dial.left != 0 {
-            let _ = self.dialling.push(Dialling {
-                stands: DialStands::GoesOn,
-                ..dial
-            });
-        }
-        #[cfg(not(any(feature = "router", wz_face_joins)))]
-        let _ = told;
     }
 
     /// Whether the node `zid` is named for its dial to go on, told once: a node a face holds is
     /// dialled then alone.
     #[cfg(wz_face_joins)]
     fn goes_on(&mut self, zid: &[u8]) -> bool {
-        let named =
-            |dial: &mut Dialling| dial.stands == DialStands::GoesOn && dial.zid.as_slice() == zid;
-        self.dialling.take_next_where(&mut 0, named).is_some()
+        let named = self
+            .dialling
+            .iter_mut()
+            .find(|dial| dial.stands == DialStands::GoesOn && dial.zid.as_slice() == zid);
+        named.is_some_and(|dial| {
+            dial.stands = DialStands::Ended;
+            true
+        })
     }
 
     /// `record`, a record the face `face` read, walked where it lies: what it changed the table owes
@@ -288,11 +319,21 @@ impl SessionGossip {
         self.table.table().told_by(face)
     }
 
-    /// Whether a dial of this gossip to the node `who` names is under way, or is to go on at its
-    /// next locator.
-    pub(super) fn dials(&self, who: &GossipFace) -> bool {
-        who.zid()
-            .is_some_and(|zid| self.dialling.iter().any(|dial| dial.zid == *zid))
+    /// Whether `node` is one this gossip dials or dialled: a connector of the session, as zenoh
+    /// names the one it adds as its gossip's dial begins by the node and not by a link to it
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `pub(crate) fn add_peer_connector_zid(&self, zid: ZenohIdProto) {`).
+    pub(super) fn connects(&self, node: &SessionZid) -> bool {
+        self.dialling.iter().any(|dial| dial.zid == *node)
+    }
+
+    /// Whether a node this gossip dialled was met and no dial to it is under way, while no link
+    /// that is up reaches it, as `up` tells: it ended the session's link for its own, which is on
+    /// its way. A node no locator of which opened a link is given up.
+    pub(super) fn awaits(&self, up: impl Fn(&SessionZid) -> bool) -> bool {
+        self.dialling
+            .iter()
+            .any(|dial| dial.met && dial.stands == DialStands::Ended && !up(&dial.zid))
     }
 
     /// The number of the session's own entry in its lists: the router made for the session numbers its
@@ -394,15 +435,9 @@ impl SessionGossip {
     /// locators, the last ones.
     #[cfg(feature = "router")]
     fn take_ended(&mut self) -> Option<(SessionZid, usize)> {
-        let ended = |dial: &mut Dialling| dial.is_to_name();
-        let ended = self.dialling.take_next_where(&mut 0, ended)?;
-        let named = (ended.zid, usize::from(ended.left));
-        #[cfg(wz_face_joins)]
-        let _ = self.dialling.push(Dialling {
-            stands: DialStands::GoesOn,
-            ..ended
-        });
-        Some(named)
+        let ended = self.dialling.iter_mut().find(|dial| dial.is_to_name())?;
+        ended.stands = DialStands::NAMED;
+        Some((ended.zid, usize::from(ended.left)))
     }
 
     /// Each dial of `space` was begun, or needed none.
@@ -413,25 +448,51 @@ impl SessionGossip {
     /// Whether the node `zid` is to be dialled now: not while a dial of this gossip to it is under
     /// way, which it is until its face comes up or leaves the session.
     pub(super) fn wants_dial(&mut self, zid: &[u8]) -> bool {
-        // The node named anew is dialled at every locator it is named with.
-        #[cfg(feature = "router")]
-        self.dialling
-            .retain(|dial| !dial.is_to_name() || dial.zid.as_slice() != zid);
-        !self.dialling.iter().any(|dial| dial.zid.as_slice() == zid)
+        let dial = self
+            .dialling
+            .iter_mut()
+            .find(|dial| dial.zid.as_slice() == zid);
+        dial.is_none_or(|dial| {
+            // The node named anew is dialled at every locator it is named with.
+            #[cfg(feature = "router")]
+            if dial.is_to_name() {
+                dial.stands = DialStands::Ended;
+            }
+            dial.stands == DialStands::Ended
+        })
     }
 
     /// A dial to the node `zid` was begun as the face `face`, `left` of its locators after the one
-    /// dialled. A dial is a face the session admits, so the rows hold every one under way.
+    /// dialled. A dial is a face the session admits, so the rows hold every one under way: where none
+    /// is left, the dial takes the row of a node no dial is under way to, one given up first.
     pub(super) fn dialled(&mut self, zid: &[u8], face: FaceId, left: usize) {
-        if let Ok(zid) = SessionZid::new(zid) {
-            let left = u8::try_from(left).unwrap_or(u8::MAX);
-            let _ = self.dialling.push(Dialling {
-                zid,
-                face,
-                left,
-                #[cfg(any(feature = "router", wz_face_joins))]
-                stands: DialStands::UnderWay,
-            });
+        let Ok(zid) = SessionZid::new(zid) else {
+            return;
+        };
+        let dial = Dialling {
+            zid,
+            face,
+            left: u8::try_from(left).unwrap_or(u8::MAX),
+            met: false,
+            stands: DialStands::UnderWay,
+        };
+        if let Some(row) = self.dialling.iter_mut().find(|row| row.zid == zid) {
+            *row = Dialling {
+                met: row.met,
+                ..dial
+            };
+            return;
+        }
+        let Err(full) = self.dialling.push(dial) else {
+            return;
+        };
+        let spent = self
+            .dialling
+            .iter_mut()
+            .filter(|row| row.stands == DialStands::Ended)
+            .min_by_key(|row| row.met);
+        if let Some(row) = spent {
+            *row = full.0;
         }
     }
 
@@ -483,6 +544,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     pub(super) fn gossip_face_down(&mut self, face: FaceId) {
         if let Some(gossip) = self.gossip.as_mut() {
             gossip.face_down(face);
+        }
+    }
+
+    /// The handshake of the link of the face `face`, dialled to a node by its name, is over: the
+    /// session's gossip is told the node was met, where the dial was its own.
+    pub(super) fn gossip_dial_met(&mut self, face: FaceId) {
+        if let Some(gossip) = self.gossip.as_mut() {
+            gossip.dial_met(face);
         }
     }
 
@@ -914,7 +983,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 #[cfg(test)]
 mod tests {
-    use super::{GossipFace, SessionGossip};
+    use super::{DialRows, GossipFace, SessionGossip};
     use alloc::collections::BTreeMap;
     use alloc::string::{String, ToString};
     use alloc::vec;
@@ -1212,6 +1281,64 @@ mod tests {
         g.dialled(&zid(5), 42, 0);
         g.face_up(43, &peer(5), locators(1));
         assert!(g.wants_dial(&zid(5)), "the node came up on another face");
+    }
+
+    /// A node the gossip dialled is a connector whichever link to it is kept: once the dial's face
+    /// came up, once another did, and once the dial's link opened and was ended, which an open waits
+    /// past until a link to the node is up. A node no locator of which opened a link is given up and
+    /// waited for no longer, and one never dialled is no connector. Turned red by a row that goes with
+    /// its dial (`SessionGossip::connects`), or by an `awaits` that reads no `met`.
+    #[test]
+    fn a_node_dialled_is_a_connector_past_its_dial() {
+        let node = |n: u8| SessionZid::new(&zid(n)).expect("a zid");
+        let none = |_: &SessionZid| false;
+        let mut g = gossip(1, shipped());
+        g.face_up(9, &peer(4), locators(1));
+        assert!(!g.connects(&node(4)), "CONTROL: it dialled the session");
+
+        g.dialled(&zid(5), 40, 0);
+        assert!(g.connects(&node(5)) && !g.awaits(none), "under way");
+        g.dial_ended(40);
+        assert!(!g.awaits(none), "no link opened: given up");
+
+        g.dialled(&zid(5), 41, 0);
+        g.dial_met(41);
+        g.dial_ended(41);
+        assert!(g.connects(&node(5)) && g.awaits(none), "ended by the node");
+        assert!(!g.awaits(|up| *up == node(5)), "its own link is up");
+        g.face_up(42, &peer(5), locators(1));
+        assert!(g.connects(&node(5)), "by the link of its own");
+
+        g.dialled(&zid(6), 43, 0);
+        g.face_up(43, &peer(6), locators(1));
+        assert!(g.connects(&node(6)), "by the dial's link");
+    }
+
+    /// The rows hold every dial under way however many nodes were dialled before: a dial begun where
+    /// no row is left takes one of a node given up, and of one met where none was. Turned red by a
+    /// dial that is dropped there, which would let its node be dialled twice.
+    #[test]
+    fn a_dial_begun_takes_the_row_of_a_node_no_dial_is_under_way_to() {
+        let zid_of = |n: usize| [[0xee; 8], (n as u64).to_be_bytes()].concat();
+        let node = |n: usize| SessionZid::new(&zid_of(n)).expect("a zid");
+        let mut g = gossip(1, shipped());
+        for n in 0..DialRows::ROWS {
+            g.dialled(&zid_of(n), n as u64, 0);
+            if n != 1 {
+                g.dial_met(n as u64);
+            }
+            g.dial_ended(n as u64);
+        }
+        let past = u64::MAX;
+        g.dialled(&zid(5), past - 1, 0);
+        assert!(!g.wants_dial(&zid(5)), "the dial stands");
+        assert!(!g.connects(&node(1)), "in the row of the one given up");
+        assert!(g.connects(&node(0)), "CONTROL: one met keeps its row");
+        g.dialled(&zid(6), past, 0);
+        assert!(
+            !g.wants_dial(&zid(6)) && !g.wants_dial(&zid(5)),
+            "both stand"
+        );
     }
 
     /// The dial of a node ended before the node was reached: it is owed a dial at the locators after

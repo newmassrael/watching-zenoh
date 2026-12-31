@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The user-password authentication a session's links run (`CoopConfig::usrpwd`): a link the
+//! The user-password authentication a session's links run (`OpenAsks::usrpwd`): a link the
 //! session takes with a dictionary reaches Established only with a peer that presents a user of it
 //! and that user's password, as upstream's responder admits
 //! (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @
@@ -22,19 +22,19 @@ use crate::{CoopConfig, SessionUsrPwd};
 
 /// A peer's config that asks each peer it takes for the user `alice` and the password `secret`.
 fn asking() -> crate::tests::Stated {
-    client_config().with(|config| CoopConfig {
+    client_config().asking(|asks| crate::OpenAsks {
         usrpwd: Some(
             SessionUsrPwd::default().asking(vec![(b"alice".to_vec(), b"secret".to_vec())]),
         ),
-        ..config
+        ..asks
     })
 }
 
 /// A client's config that presents the user `alice` with `password`.
 fn presenting(password: &[u8]) -> crate::tests::Stated {
-    client_config().with(|config| CoopConfig {
+    client_config().asking(|asks| crate::OpenAsks {
         usrpwd: Some(SessionUsrPwd::default().presenting(b"alice".to_vec(), password.to_vec())),
-        ..config
+        ..asks
     })
 }
 
@@ -49,11 +49,15 @@ fn a_client_that_presents_a_user_of_the_dictionary_exchanges_puts() {
 /// A listener that asks for `user` and a client that presents it, each advertising `batch_size`.
 fn long_user_pair(user: &[u8], batch_size: u16) -> (crate::tests::Stated, crate::tests::Stated) {
     let at = |usrpwd: SessionUsrPwd| {
-        client_config().with(|config| CoopConfig {
-            batch_size,
-            usrpwd: Some(usrpwd),
-            ..config
-        })
+        client_config()
+            .with(|config| CoopConfig {
+                batch_size,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                usrpwd: Some(usrpwd),
+                ..asks
+            })
     };
     (
         at(SessionUsrPwd::default().asking(vec![(user.to_vec(), b"secret".to_vec())])),
@@ -83,6 +87,7 @@ fn a_long_user_reaches_its_listener_over_a_batch_shorter_than_its_handshake() {
     let (_, client) = long_user_pair(&[b'u'; 300], 64);
     assert!(
         client
+            .asks
             .usrpwd
             .as_ref()
             .map(|usrpwd| usrpwd.handshake_chains().widest_message())

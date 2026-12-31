@@ -21,7 +21,7 @@ use wz_capi_coop::arena::{
     PlanShape,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
-use wz_capi_coop::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
+use wz_capi_coop::{CoopConfig, EngineHold, OpenAsks, OpenError, OpenKeyIds, RowClaim, Session};
 use wz_runtime_posix::host;
 use wz_session_core::caps;
 use wz_session_core::limits::SessionLimits;
@@ -63,59 +63,63 @@ impl ArenaMemory for Counting {
 }
 
 /// A client's config that dials [`NOTHING_ANSWERS`], given a tenth of a second to.
-fn config() -> CoopConfig {
+fn config() -> (CoopConfig, OpenAsks) {
     let limits = SessionLimits::defaults();
-    CoopConfig {
-        endpoints: Counted::of([NOTHING_ANSWERS]),
-        dial_set: wz_capi_coop::DialSet::FirstAnswering,
-        persistence: wz_capi_coop::OpenPersistence::default(),
-        whatami: WhatAmI::Client,
-        zid: Some(SessionZid::from_array([0xe1; 4])),
-        owned_address: None,
-        batch_size: 1024,
-        lease_ms: 10_000,
-        keep_alive: KeepAliveConf::PICO,
-        sn_resolution: wz_session_core::policy::SnResolution::default(),
-        link_rx: LinkRxConf::default(),
-        tx_queue: TxQueueConf::pico_of_snapshot(&SessionPolicy::defaults(), &limits),
-        timeouts: SessionTimeouts::spec_defaults(),
-        open_timeout_ms: 100,
-        redial_ms: None,
-        reconnect: wz_capi_coop::Reconnect::AT_ONCE,
-        dial_from: wz_capi_coop::DialFrom::Listed,
-        idle_wait_ms: 10,
-        listen: Counted::default(),
-        accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
-        listen_shares: Default::default(),
-        max_faces: admitted_faces(&limits).expect("the build admits its own value"),
-        groups: 0,
-        clock_moves: None,
-        node_clock: None,
-        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
-        initial_final: wz_capi_coop::InitialFinal::NO_LINK,
-        reply_keys: Default::default(),
-        wire_dialect: Default::default(),
-        liveliness_to_self: None,
-        interest_timeout: None,
-        namespace: None,
-        gossip: None,
-        node: None,
-        node_at_south: None,
-        transport_mode: None,
-        compression: None,
-        usrpwd: None,
-        lease_beside_read: None,
-        pubkey: None,
-        region: None,
-        handshake_offer: None,
-        max_links: None,
-        traffic_policy: None,
-        shared_memory: None,
-        scout_answer: None,
-        sample_judge: None,
-        peer_slots: None,
-        stats: None,
-    }
+    (
+        CoopConfig {
+            persistence: wz_capi_coop::OpenPersistence::default(),
+            whatami: WhatAmI::Client,
+            batch_size: 1024,
+            lease_ms: 10_000,
+            keep_alive: KeepAliveConf::PICO,
+            sn_resolution: wz_session_core::policy::SnResolution::default(),
+            link_rx: LinkRxConf::default(),
+            tx_queue: TxQueueConf::pico_of_snapshot(&SessionPolicy::defaults(), &limits),
+            timeouts: SessionTimeouts::spec_defaults(),
+            open_timeout_ms: 100,
+            redial_ms: None,
+            reconnect: wz_capi_coop::Reconnect::AT_ONCE,
+            dial_from: wz_capi_coop::DialFrom::Listed,
+            idle_wait_ms: 10,
+            listen: Counted::default(),
+            accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
+            listen_shares: Default::default(),
+            max_faces: admitted_faces(&limits).expect("the build admits its own value"),
+            groups: 0,
+            initial_final: wz_capi_coop::InitialFinal::NO_LINK,
+            reply_keys: Default::default(),
+            wire_dialect: Default::default(),
+            liveliness_to_self: None,
+            interest_timeout: None,
+            gossip: None,
+            node: None,
+            node_at_south: None,
+            transport_mode: None,
+            lease_beside_read: None,
+            region: None,
+            traffic_policy: None,
+            shared_memory: None,
+            peer_slots: None,
+            stats: None,
+        },
+        OpenAsks {
+            endpoints: Counted::of([NOTHING_ANSWERS]),
+            dial_set: wz_capi_coop::DialSet::FirstAnswering,
+            zid: Some(SessionZid::from_array([0xe1; 4])),
+            owned_address: None,
+            clock_moves: None,
+            node_clock: None,
+            process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
+            namespace: None,
+            compression: None,
+            usrpwd: None,
+            pubkey: None,
+            handshake_offer: None,
+            max_links: None,
+            scout_answer: None,
+            sample_judge: None,
+        },
+    )
 }
 
 /// An open of [`config`] by the region its config lays out, its arena from [`Counting`].
@@ -137,10 +141,10 @@ impl ArenaMemory for NoMemory {
 
 /// An open of [`config`] by the region its config lays out, its arena from `memory`.
 fn open_in(memory: AnyMemory) -> Result<EngineHold<Engine>, OpenError> {
-    let config = config();
+    let (config, asks) = config();
     let regions = Engine::open_regions(
         SessionLimits::defaults(),
-        [Ok(PlanShape::of(&config, &[]))],
+        [Ok(PlanShape::of(&config, &asks, &[]))],
         HeldPlaces::NONE,
     );
     assert_eq!(regions.refused(), None, "the build lays the config out");
@@ -154,6 +158,7 @@ fn open_in(memory: AnyMemory) -> Result<EngineHold<Engine>, OpenError> {
         host::Entropy,
         OpenInput::of(
             config,
+            asks,
             &mut core::mem::MaybeUninit::uninit(),
             &SessionLimits::defaults(),
             &[RowText::of(NOTHING_ANSWERS)],

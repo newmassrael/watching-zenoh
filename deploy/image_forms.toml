@@ -15,8 +15,9 @@ image = "host-linux"
 [[form]]
 name = "pico-default"
 package = "wz-capi-pico"
-about = "The library of the crate's default, zenoh-pico's own default build."
-default_features = true
+about = "The library of zenoh-pico's own default build: the crate's default without what mends a judged defect of zenoh-pico's."
+default_features = false
+features = ["os-host", "link-udp", "link-tcp", "peer", "multicast-transport", "scout", "query", "queryable", "liveliness", "liveliness-get", "multi-thread", "lease-expiry-close"]
 image = "host-linux"
 
 [[form]]

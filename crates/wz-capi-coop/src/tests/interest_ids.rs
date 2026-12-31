@@ -57,7 +57,7 @@ impl Drop for Ends {
 fn linked(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
     let mut config = sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]);
-    config.zid = None;
+    config.asks.zid = None;
     let engine = sim.open_ip(config);
     sim.rest(&engine);
     (router, engine)

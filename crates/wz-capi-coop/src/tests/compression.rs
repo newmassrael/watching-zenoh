@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The batch compression a session's links offer (`CoopConfig::compression`): a link both ends of
+//! The batch compression a session's links offer (`OpenAsks::compression`): a link both ends of
 //! which offered it writes each batch after its handshake behind a header of one byte, its payload
 //! lz4-compressed where that is shorter, and inflates each batch it reads, as upstream's handshake
 //! settles it (`io/zenoh-transport/src/unicast/establishment/ext/compression.rs` @
@@ -29,13 +29,13 @@ use super::sim::{each_seed, Sim};
 use super::transport_mode::{
     dialler, holds, listener, tapped_exchange, two_sessions_exchange_puts,
 };
-use crate::{CoopConfig, OpenError, SessionCompression};
+use crate::{OpenError, SessionCompression};
 
 /// The client's config, offering compression.
 fn compressing() -> crate::tests::Stated {
-    client_config().with(|config| CoopConfig {
+    client_config().asking(|asks| crate::OpenAsks {
         compression: Some(SessionCompression::Lz4),
-        ..config
+        ..asks
     })
 }
 
@@ -296,10 +296,13 @@ fn a_close_sends_every_put_a_compressing_link_took() {
         let sim = Sim::new(seed);
         let listener = sim.open_ip(
             compressing()
-                .with(|config| CoopConfig {
+                .with(|config| crate::CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: super::config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{}:0", super::sim::SESSION_HOST)]),
         );
@@ -327,14 +330,17 @@ fn a_close_sends_every_put_a_compressing_link_took() {
         let client = sim.open_ip_on(
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
             compressing()
-                .with(|config| CoopConfig {
-                    zid: super::config_zid(0xc1),
+                .with(|config| crate::CoopConfig {
                     tx_queue: TxQueueConf {
                         wait_before_close_us: 50_000,
                         expiry_keeps_session: true,
                         ..config.tx_queue
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xc1),
+                    ..asks
                 })
                 .dial(vec![endpoint]),
         );

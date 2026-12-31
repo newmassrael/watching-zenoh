@@ -150,12 +150,15 @@ fn an_address_holds_the_links_it_states_and_takes_another_once_one_goes() {
             let first = dialler(&sim, &listener, &endpoint, super::client_config());
             let config = super::client_config()
                 .with(|config| CoopConfig {
-                    zid: super::config_zid(0xc2),
                     persistence: crate::OpenPersistence {
                         connect_required: true,
                         ..crate::OpenPersistence::default()
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xc2),
+                    ..asks
                 })
                 .dial(vec![endpoint.clone()]);
             let policy = crate::engine::resolve_policy(&config);
@@ -596,9 +599,12 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
             super::client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: super::config_zid(0xa1),
                     initial_final: crate::InitialFinal::EVERY_PEER_LINK,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{LISTENER_AT}")]),
         );
@@ -889,9 +895,12 @@ fn open_to_both(sim: &Sim) -> EngineHold<super::sim::SimEngine> {
     sim.open(
         sim.config()
             .with(|config| CoopConfig {
-                dial_set: crate::DialSet::Every,
                 whatami: wz_session_core::WhatAmI::Peer,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: crate::DialSet::Every,
+                ..asks
             })
             .dial(vec![
                 format!("udp/{STAND_IN_AT}"),

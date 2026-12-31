@@ -234,6 +234,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("declaration-refusal-excludes", &["core", "pico"]),
     ("unheld-token-retraction", &["core", "pico"]),
     ("declaration-repeats-once", &["core", "pico"]),
+    ("lost-declarations-asked", &["core", "pico"]),
     ("sourced-tokens", &["core", "pico"]),
     ("unknown-retraction-count", &["core", "pico"]),
 ];

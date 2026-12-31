@@ -175,9 +175,12 @@ fn callbacks_on_a_full_link(
     let publisher = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xbd),
                 tx_queue: queue(keeps),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xbd),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
@@ -292,9 +295,12 @@ fn mutual_fill(seed: u64, keeps: bool) {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 tx_queue: queue(keeps),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{at}")]),
     );
@@ -311,9 +317,12 @@ fn mutual_fill(seed: u64, keeps: bool) {
             CLIENT_HOST,
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1),
                     tx_queue: queue(keeps),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{at}")]),
         )
@@ -421,13 +430,16 @@ fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
         let publisher = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xbe),
                     lease_ms: 60_000,
                     tx_queue: TxQueueConf {
                         wait_before_close_us: 30_000_000,
                         ..queue(true)
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xbe),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -562,9 +574,12 @@ fn a_callbacks_retraction_on_a_full_link_reaches_the_peer_once_it_has_room() {
         let session = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc0),
                     tx_queue: queue(true),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc0),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -659,9 +674,12 @@ fn a_callbacks_declaration_on_a_full_link_reaches_the_peer_once_it_has_room() {
         let session = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc2),
                     tx_queue: queue(true),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc2),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -818,11 +836,14 @@ fn resynced<T: Send + 'static>(
     let session = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(zid),
                 tx_queue: queue(true),
                 redial_ms: core::num::NonZeroU64::new(50),
                 open_timeout_ms: 300,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(zid),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
@@ -970,9 +991,12 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
             .config()
             .with(|config| CoopConfig {
                 whatami: wz_session_core::WhatAmI::Peer,
-                zid: config_zid(0xc1),
                 tx_queue: queue(true),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let mut policy = crate::engine::resolve_policy(&config);
@@ -1063,9 +1087,12 @@ fn a_short_answer_passes_no_declaration_its_link_had_no_room_for() {
             .config()
             .with(|config| CoopConfig {
                 whatami: wz_session_core::WhatAmI::Peer,
-                zid: config_zid(0xc6),
                 tx_queue: queue(true),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc6),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let mut policy = crate::engine::resolve_policy(&config);
@@ -1232,9 +1259,12 @@ fn interests_stopped_for_room(
         .config()
         .with(|config| CoopConfig {
             whatami: wz_session_core::WhatAmI::Peer,
-            zid: config_zid(0xc4),
             tx_queue: queue(true),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xc4),
+            ..asks
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")]);
     let mut policy = crate::engine::resolve_policy(&config);
@@ -1383,10 +1413,13 @@ fn aggregate_stopped_for_room(
         .config()
         .with(|config| CoopConfig {
             whatami: wz_session_core::WhatAmI::Peer,
-            // Not the stand-in's (`ROUTER_ZID`): an Init of the node's own zid is refused.
-            zid: config_zid(0xc5),
             tx_queue: queue(true),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            // Not the stand-in's (`ROUTER_ZID`): an Init of the node's own zid is refused.
+            zid: config_zid(0xc5),
+            ..asks
         })
         .dial(vec![format!("tcp/{STAND_IN_AT}")]);
     let mut policy = crate::engine::resolve_policy(&config);

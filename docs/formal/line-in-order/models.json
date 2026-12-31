@@ -1,0 +1,60 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "LineInOrder",
+      "decision": "what a link brings behind a query that waits is kept in the order sent, and goes past the queries only for want of room, crates/wz-capi-coop/src/engine/direct.rs (Session::line_next, DirectSink::hand_kept, leaves_request, keep_in_line), docs/design/reader-stops-for-room.md section 5",
+      "parts": {
+        "KeepsRecords": "TRUE",
+        "Escapes": "TRUE",
+        "OldestFirst": "TRUE",
+        "LineFirst": "TRUE"
+      },
+      "progress": [
+        "Ends"
+      ],
+      "runs": [
+        {
+          "config": "LineInOrder.cfg",
+          "expect": "holds",
+          "states": 38889
+        },
+        {
+          "config": "LineInOrder_live.cfg",
+          "expect": "holds",
+          "states": 38889
+        },
+        {
+          "config": "LineInOrder_live_without_fairness.cfg",
+          "expect": "violates",
+          "property": "Ends",
+          "against": "the fairness of LiveSpec"
+        },
+        {
+          "config": "LineInOrder_live_without_escapes.cfg",
+          "expect": "violates",
+          "property": "Ends",
+          "without": "Escapes"
+        },
+        {
+          "config": "LineInOrder_without_keeps_records.cfg",
+          "expect": "violates",
+          "invariant": "PassedForRoom",
+          "without": "KeepsRecords"
+        },
+        {
+          "config": "LineInOrder_without_oldest_first.cfg",
+          "expect": "violates",
+          "invariant": "InOrder",
+          "without": "OldestFirst"
+        },
+        {
+          "config": "LineInOrder_without_line_first.cfg",
+          "expect": "violates",
+          "invariant": "InOrder",
+          "without": "LineFirst"
+        }
+      ]
+    }
+  ]
+}

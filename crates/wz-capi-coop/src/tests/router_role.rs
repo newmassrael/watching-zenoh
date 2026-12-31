@@ -55,8 +55,11 @@ fn hub_config() -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("tcp/{}:0", hub_host())])
 }
@@ -155,9 +158,9 @@ fn client(sim: &Sim, last: u8, id: u8, hub: &str) -> HandedSession {
     sim.open_handed(
         host(last),
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(id),
-                ..config
+                ..asks
             })
             .dial(vec![hub.to_owned()]),
     )
@@ -723,13 +726,13 @@ fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
     use std::hash::BuildHasher as _;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let config = node_config().with(|config| CoopConfig {
+        let config = node_config().asking(|asks| crate::OpenAsks {
             #[cfg(feature = "routing-namespace")]
             namespace: Some(
                 wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("ns")
                     .expect("a namespace"),
             ),
-            ..config
+            ..asks
         });
         let engine = sim.open_ip_on(hub_host(), config);
         let mut source = sim.entropy_on(hub_host());
@@ -850,40 +853,6 @@ fn a_node_turned_late_still_ticks_once_a_period() {
             (PERIODS - 1..=PERIODS + 1).contains(&ticked),
             "seed {seed:#x}: {ticked} ticks in {PERIODS} periods"
         );
-    });
-}
-
-/// A routing session refuses a get that asks for a report of its sends link by link, by name, and
-/// notes nothing in it: its router asks the faces for it, so no face's send is the session's to
-/// note. The CONTROL is the same get stating no report, which is asked. Turned red by a router's
-/// get that takes a report it leaves empty (`Session::issue_order`).
-#[cfg(all(feature = "link-report", feature = "query"))]
-#[test]
-fn a_routing_sessions_get_refuses_a_report_of_its_links() {
-    use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (hub, _) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
-        let (asked, _) = super::get::ask(&*hub, "demo/report/x", &QueryOptions::get(), None);
-        assert!(
-            asked.is_ok(),
-            "CONTROL: a get stating no report is asked: {asked:?}"
-        );
-        let reported = super::get::Reported::with_room(2);
-        let opts: QueryOptionsOf<'_> = QueryOptions::get();
-        let (refused, _) = super::get::ask(
-            &*hub,
-            "demo/report/x",
-            &opts.with_link_report(&reported),
-            None,
-        );
-        assert_eq!(
-            refused,
-            Err(wz_capi_port::Refusal::NotHonoured(
-                wz_capi_port::StatementNotHonoured::LinkReport
-            ))
-        );
-        assert!(reported.entries().is_empty(), "nothing noted");
     });
 }
 
@@ -1037,9 +1006,9 @@ fn a_put_crosses_two_router_nodes_one_of_which_dialled_the_other() {
             sim.open_ip_on(
                 far,
                 node_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(0xa6),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![r1_at.clone()])
                     .listen(vec![format!("tcp/{far}:0")]),
@@ -1118,9 +1087,9 @@ fn a_router_that_joins_is_declared_to_a_window_later_wherever_the_tick_stands() 
                 sim.open_ip_on(
                     far,
                     node_config()
-                        .with(|config| CoopConfig {
+                        .asking(|asks| crate::OpenAsks {
                             zid: config_zid(0xa6),
-                            ..config
+                            ..asks
                         })
                         .dial(vec![r1_at.clone()])
                         .listen(vec![format!("tcp/{far}:0")]),
@@ -1160,17 +1129,21 @@ fn a_router_nodes_link_carries_the_weight_its_node_states() {
     // What R1 reports of its link to R2 and R2 of its link to R1, where R1 states `weight` for R2.
     let reported = |seed: u64, weight: Option<u16>| -> [Option<LinkInfo>; 2] {
         let sim = Sim::new(seed);
-        let stated = node_config().with(|config| CoopConfig {
-            zid: config_zid(NEAR),
-            node: Some(crate::NodeAsk {
-                link_weights: weight
-                    .map(|weight| (zid(FAR), LinkEdgeWeight::from_raw(weight)))
-                    .into_iter()
-                    .collect(),
-                ..node_ask()
-            }),
-            ..config
-        });
+        let stated = node_config()
+            .with(|config| CoopConfig {
+                node: Some(crate::NodeAsk {
+                    link_weights: weight
+                        .map(|weight| (zid(FAR), LinkEdgeWeight::from_raw(weight)))
+                        .into_iter()
+                        .collect(),
+                    ..node_ask()
+                }),
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(NEAR),
+                ..asks
+            });
         let (r1, r1_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), stated));
         let far = host(6);
         let (r2, _) = handed_hub(
@@ -1178,9 +1151,9 @@ fn a_router_nodes_link_carries_the_weight_its_node_states() {
             sim.open_ip_on(
                 far,
                 node_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(FAR),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![r1_at])
                     .listen(vec![format!("tcp/{far}:0")]),
@@ -1891,19 +1864,19 @@ fn joined_at_the_hub(
         sim,
         sim.open_ip_on(
             hub_host(),
-            hub_config().with(|config| CoopConfig {
+            hub_config().asking(|asks| crate::OpenAsks {
                 max_links: holding(),
-                ..config
+                ..asks
             }),
         ),
     );
     let b = sim.open_handed(
         host(3),
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xb2),
                 max_links: holding(),
-                ..config
+                ..asks
             })
             .dial(vec![hub_at.clone()]),
     );
@@ -2791,14 +2764,14 @@ mod routed_queries {
         ] {
             for routed in [false, true] {
                 each_seed(|seed| {
-                    let config = hub_config().with(|config| CoopConfig {
+                    let config = hub_config().asking(|asks| crate::OpenAsks {
                         node_clock: Some(crate::NodeClockAsk {
                             enabled,
                             limits: NodeClockLimits::BUILD,
                             max_delta_ms: None,
                             drop_future_timestamp: false,
                         }),
-                        ..config
+                        ..asks
                     });
                     let mut policy = crate::engine::resolve_policy(&config);
                     if policy.select_reply_auto_timestamp(auto).is_err()
@@ -3530,7 +3503,7 @@ mod routed_queries {
     /// face alone: C answers it and B does not; one addressed to a node no face reaches ends with
     /// nothing and is not widened. The CONTROL is the same get addressed to no node, which both
     /// answer. Turned red by an addressed get the router routes as any other
-    /// (`FaceRouter::local_get_to` not taken in `Session::route_get`: B answers too), or one
+    /// (`OwnSends::to` left out in `Session::route_get`: B answers too), or one
     /// that holds no leg on the router (`Session::issue_order`: nobody answers).
     #[cfg(feature = "get-to-peer")]
     #[test]
@@ -3569,6 +3542,355 @@ mod routed_queries {
                 addressed(0xc9).is_empty(),
                 "a node no face reaches is asked nothing"
             );
+        });
+    }
+
+    /// The wait of a message of [`Answerers`]' hub for its link's room, in microseconds: well inside
+    /// a link's lease.
+    const WAIT_US: u64 = 50_000;
+
+    /// More puts than a link holds before one waits.
+    const FILLS: usize = 4_096;
+
+    /// A routing session and the nodes that answer its gets, each by its own name: C, whose link a
+    /// test fills, and D where the test names it.
+    struct Answerers {
+        // Let go of in this order, the world last, as a test's own locals are.
+        nodes: Vec<HandedSession>,
+        hub: HandedSession,
+        to_c: SocketAddr,
+        sim: Sim,
+    }
+
+    impl Answerers {
+        fn new(seed: u64, with_d: bool) -> Self {
+            let sim = Sim::new(seed);
+            let waits = hub_config().with(|config| CoopConfig {
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    wait_before_close_us: WAIT_US,
+                    wait_before_drop_us: WAIT_US,
+                    no_progress_us: None,
+                    expiry_keeps_session: true,
+                    ..config.tx_queue
+                },
+                ..config
+            });
+            let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), waits));
+            let mut nodes = vec![client(&sim, 4, 0xc3, &hub_at)];
+            answering_as(&nodes[0], "c", Locality::Any);
+            // What the hub fills C's link with.
+            let _ = hearing(&nodes[0], KEY);
+            if with_d {
+                nodes.push(client(&sim, 5, 0xd4, &hub_at));
+                answering_as(&nodes[1], "d", Locality::Any);
+            }
+            sim.turns_until("the hub to hold its nodes", || {
+                hub.faces_up() == nodes.len()
+            });
+            assert_eq!(hub.route_faces(), nodes.len(), "the router holds each face");
+            sim.turns_to_rest();
+            let hub_addr: SocketAddr = hub_at
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("the hub's endpoint names its address");
+            let to_c = sim
+                .dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub");
+            Self {
+                sim,
+                hub,
+                nodes,
+                to_c,
+            }
+        }
+
+        /// Fill C's link until a put's wait is spent on it, which no later send waits again: how many
+        /// puts it held.
+        fn fill(&self) -> usize {
+            self.sim.withhold_room(self.to_c);
+            (0..FILLS)
+                .find(|_| {
+                    put_riding(&self.hub, KEY, &[b'f'; 512], CongestionControl::Block).is_err()
+                })
+                .expect("CONTROL: a put finds C's link full")
+        }
+
+        /// Fill C's link with no send's wait spent on it: C reads what [`Self::fill`] left, and is
+        /// sent as much again.
+        fn fill_unwaited(&self) {
+            let held = self.fill();
+            self.sim.give_room(self.to_c);
+            self.sim.turns_to_rest();
+            self.sim.withhold_room(self.to_c);
+            let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+            let full = waited.clone();
+            self.sim.beside_withheld_room(move || full.set(true));
+            for put in 0..held {
+                let sent = put_riding(&self.hub, KEY, &[b'f'; 512], CongestionControl::Block);
+                assert!(sent.is_ok(), "CONTROL: put {put} of {held}: {sent:?}");
+            }
+            assert!(!waited.get(), "CONTROL: none of them waits");
+        }
+
+        /// Ask of the other nodes on [`ASKED`] with `opts`, the query longer than a put C's full
+        /// link had no room for.
+        fn ask(
+            &self,
+            opts: QueryOptions,
+        ) -> (
+            Result<usize, wz_capi_port::Refusal>,
+            Arc<Mutex<crate::tests::get::Leg>>,
+        ) {
+            let opts = opts
+                .with_allowed_destination(Locality::Remote)
+                .with_payload(vec![b'q'; 600]);
+            crate::tests::get::ask(&self.hub, ASKED, &opts, None)
+        }
+
+        /// Who answered the get of `leg`, by name, and each error it was told after them, once it
+        /// ended.
+        fn end(&self, leg: &Mutex<crate::tests::get::Leg>) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+            self.sim
+                .turns_until("the get to end", || leg.lock().unwrap().ended);
+            let leg = leg.lock().unwrap();
+            let (replies, errors) = crate::tests::get::errors_after(&leg.replies);
+            assert_eq!(
+                replies + errors.len(),
+                leg.replies.len(),
+                "errors come last"
+            );
+            let mut names: Vec<_> = (leg.replies[..replies].iter())
+                .map(|(_, _, name)| name.clone())
+                .collect();
+            names.sort();
+            (names, errors.into_iter().map(<[u8]>::to_vec).collect())
+        }
+    }
+
+    /// The routing session's get whose request finds C's link full waits for its room and is then
+    /// answered by C as by D, with nothing left out. The CONTROL is that the get waited. Turned red
+    /// by a request the router sends itself, whose only try finds no room (`OwnSends::make` in
+    /// `Session::route_get`: C is not asked), or by one offered the link once
+    /// (`Session::owed_legs` without `Session::until_room`).
+    #[test]
+    fn the_routing_sessions_get_waits_for_a_face_with_no_room() {
+        each_seed(|seed| {
+            let world = Answerers::new(seed, true);
+            world.fill_unwaited();
+            let waited = std::rc::Rc::new(std::cell::Cell::new(false));
+            let (gives, to_c) = (waited.clone(), world.to_c);
+            world.sim.beside_withheld_room(move || {
+                gives.set(true);
+                crate::tests::sim::room_again(to_c);
+            });
+            let (issued, leg) = world.ask(unconsolidated());
+            assert!(waited.get(), "CONTROL: the get waits for C's room");
+            assert_eq!(issued, Ok(1));
+            let both = vec![b"c".to_vec(), b"d".to_vec()];
+            assert_eq!(world.end(&leg), (both, Vec::new()), "seed {seed:#x}");
+        });
+    }
+
+    /// The routing session's get that C's link never takes is answered by D and told once, after
+    /// that answer, that a node was not asked, as a session that asks its links itself tells it; the
+    /// link stands, and once it has room the next get is answered by both with no error. Turned red
+    /// by a router that waits for the answer of a request no link took
+    /// (`Session::let_go_of_unsent`: the get stands to its deadline), by an issue that does not read
+    /// the router's faces in its ledger (`RoutedGet::refused`: no error is told), or by a wait that
+    /// closes the link.
+    #[test]
+    fn the_routing_sessions_get_a_face_never_takes_is_told_so_once_after_the_others() {
+        each_seed(|seed| {
+            let world = Answerers::new(seed, true);
+            world.fill();
+            let (issued, leg) = world.ask(unconsolidated());
+            assert_eq!(issued, Ok(1), "seed {seed:#x}: D was asked");
+            let full = vec![b"Link full".to_vec()];
+            assert_eq!(
+                world.end(&leg),
+                (vec![b"d".to_vec()], full),
+                "seed {seed:#x}"
+            );
+            assert_eq!(world.hub.faces_up(), world.nodes.len(), "C's link stands");
+
+            world.sim.give_room(world.to_c);
+            world.sim.turns_to_rest();
+            let (issued, leg) = world.ask(unconsolidated());
+            assert_eq!(issued, Ok(1));
+            let both = vec![b"c".to_vec(), b"d".to_vec()];
+            assert_eq!(world.end(&leg), (both, Vec::new()), "seed {seed:#x}");
+        });
+    }
+
+    /// The routing session's get that no link takes is refused by its call, its callback let go of
+    /// with nothing told, and holds the call no longer than its own deadline, short of a message's
+    /// wait. The CONTROL is the same get once C has room. Turned red by a get answered as asked
+    /// (`RoutedGet::stands`), by a router's leg that is not given back (the callback is kept), or by
+    /// a wait that outlasts the get (`Session::hold_for_the_wait`).
+    #[test]
+    fn the_routing_sessions_get_no_face_takes_is_refused_by_its_own_deadline() {
+        use wz_runtime_coop::ClockSource as _;
+
+        const SHORT_MS: u32 = 20;
+        let short_us = u64::from(SHORT_MS) * 1_000;
+        each_seed(|seed| {
+            let world = Answerers::new(seed, false);
+            world.fill_unwaited();
+            let from_us = world.sim.clock().now_us();
+            let (issued, leg) = world.ask(unconsolidated().with_timeout_ms(SHORT_MS));
+            let took_us = world.sim.clock().now_us() - from_us;
+            assert_eq!(issued, Err(wz_capi_port::Refusal::Unavailable));
+            assert!(
+                (short_us..=short_us + 1_000).contains(&took_us),
+                "seed {seed:#x}: held for {took_us} us"
+            );
+            {
+                let leg = leg.lock().unwrap();
+                assert!(leg.ended, "let go of by the call");
+                assert!(leg.replies.is_empty(), "{:?}", leg.replies);
+            }
+            assert_eq!(world.hub.faces_up(), world.nodes.len(), "C's link stands");
+
+            world.sim.give_room(world.to_c);
+            world.sim.turns_to_rest();
+            let (issued, leg) = world.ask(unconsolidated());
+            assert_eq!(issued, Ok(1), "CONTROL");
+            assert_eq!(world.end(&leg), (vec![b"c".to_vec()], Vec::new()));
+        });
+    }
+
+    /// A get addressed to C alone, whose link is full, is refused and asks no other node; one
+    /// addressed to D is answered as ever. Turned red by a request that falls to the other faces, or
+    /// by an addressed get the session does not send itself (`FaceRouter::get_own`).
+    #[cfg(feature = "get-to-peer")]
+    #[test]
+    fn the_routing_sessions_get_addressed_to_a_node_whose_link_is_full_asks_no_other() {
+        each_seed(|seed| {
+            let world = Answerers::new(seed, true);
+            world.fill();
+            let to = |node: u8| world.ask(unconsolidated().with_target_peer([node; 4]));
+            let (issued, leg) = to(0xc3);
+            assert_eq!(issued, Err(wz_capi_port::Refusal::Unavailable));
+            world
+                .sim
+                .turns_until("the refused get to end", || leg.lock().unwrap().ended);
+            assert!(leg.lock().unwrap().replies.is_empty(), "nobody answers");
+            let (issued, leg) = to(0xd4);
+            assert_eq!(issued, Ok(1));
+            assert_eq!(world.end(&leg), (vec![b"d".to_vec()], Vec::new()));
+        });
+    }
+
+    /// The report of the routing session's get names each face its router asked by what the face's
+    /// link made of it: D's took the request, and C's, full to the end of the wait, dropped it. The
+    /// CONTROL is the same get while both have room. Turned red by a request the router sends itself,
+    /// which no report is told of, or by a routing session that refuses the report.
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn the_routing_sessions_gets_report_names_each_face_its_router_asked() {
+        use wz_session_core::link_report::LinkOutcome;
+
+        each_seed(|seed| {
+            let world = Answerers::new(seed, true);
+            let named = || {
+                let report = super::super::Reported::with_room(4);
+                let opts = unconsolidated()
+                    .with_allowed_destination(Locality::Remote)
+                    .with_link_report(&report);
+                let (issued, leg) =
+                    crate::tests::get::ask_running(&world.hub, ASKED, &opts, None, None);
+                assert_eq!(issued, Ok(1));
+                world.end(&leg);
+                let mut named: Vec<_> = (report.entries().iter())
+                    .map(|entry| (entry.1, entry.2))
+                    .collect();
+                named.sort_by_key(|entry| entry.0 != config_zid(0xc3));
+                named
+            };
+            let of_c = |outcome| {
+                vec![
+                    (config_zid(0xc3), outcome),
+                    (config_zid(0xd4), LinkOutcome::Sent),
+                ]
+            };
+            assert_eq!(named(), of_c(LinkOutcome::Sent), "CONTROL");
+            // A get no longer than what the refused put left free would be taken.
+            world.fill();
+            while put_riding(&world.hub, KEY, b"", CongestionControl::Block).is_ok() {}
+            assert_eq!(named(), of_c(LinkOutcome::Dropped), "seed {seed:#x}");
+        });
+    }
+
+    /// A get a subscriber's column owns, asked of C by the router while C's link has no room, stands
+    /// until the link has some and ends then as one a node was not asked by, C counted as the node
+    /// to ask again, as where the session asks its links itself; where C's link is lost instead it
+    /// ends as one a link left. Turned red by a face the router asked that the issue does not leave
+    /// unasked (`left_by_router` in `Session::issue_order`: the get ends at once), or by one whose
+    /// link owes the get no leg of its own (`unasked::leave_unasked`: its loss ends nothing).
+    #[cfg(wz_asks_again)]
+    #[test]
+    fn a_columns_get_the_router_asks_stands_until_the_face_it_did_not_ask_has_room() {
+        use crate::tests::unasked::{a_column, ended, of_a_column};
+        use wz_capi_port::{Comers, GetOutcome, NextNode};
+
+        let scene = |seed: u64, lost: bool| {
+            let case = format!("seed {seed:#x}, lost {lost}");
+            let tag = seed.wrapping_mul(2) | u64::from(lost);
+            let world = Answerers::new(seed, false);
+            // The column's get asks a key of its own.
+            let node = &world.nodes[0];
+            node.declare_entity_on_wire(
+                "demo/unasked/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(node.holder(), |_query, _out| {}),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+            let column = a_column(&world.hub);
+            world.sim.turns_to_rest();
+            world.fill();
+            while put_riding(&world.hub, KEY, b"", CongestionControl::Block).is_ok() {}
+            let since = world.hub.nodes_came();
+            assert_eq!(of_a_column(&world.hub, &column, tag, 600_000), Ok(1));
+            for _ in 0..50 {
+                world.sim.turn();
+                world.sim.advance_ms(10);
+            }
+            assert_eq!(ended(tag), None, "{case}: it stands");
+            if lost {
+                crate::tests::sim::leave_stream_beside(
+                    world.to_c,
+                    crate::tests::sim::Leaves::Reset,
+                );
+            } else {
+                world.sim.give_room(world.to_c);
+            }
+            world
+                .sim
+                .turns_with_time(1, "the get to end", || ended(tag).is_some());
+            if lost {
+                assert_eq!(ended(tag), Some(GetOutcome::CUT), "{case}");
+                return;
+            }
+            assert_eq!(ended(tag), Some(GetOutcome::UNASKED), "{case}");
+            // Named where a get may be asked of one node (`Session::node_after`).
+            let c = config_zid(0xc3).filter(|_| cfg!(feature = "get-to-peer"));
+            assert!(
+                matches!(
+                    world.hub.node_after(since, Comers::Roomed),
+                    NextNode::Came { node, .. } if node == c
+                ),
+                "{case}: C is to be asked again"
+            );
+        };
+        each_seed(|seed| {
+            scene(seed, false);
+            scene(seed, true);
         });
     }
 
@@ -4485,8 +4807,11 @@ mod routed_faces {
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xb2),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xb2),
+                        ..asks
                     })
                     .dial(vec![hub_at.clone()]),
             );
@@ -4525,7 +4850,7 @@ mod routed_faces {
 /// The routing session's own buffer of shared memory, put or asked with, as the router sends it to
 /// the faces: the descriptor to a face whose peer negotiated shared memory, which reads the buffer
 /// through it, and the bytes to any other.
-/// A routing node under a namespace (`CoopConfig::namespace`): its router's face for the session
+/// A routing node under a namespace (`OpenAsks::namespace`): its router's face for the session
 /// carries the namespace (`FaceRouter::with_local_namespace`), so what the session sends goes to
 /// the faces under it and what the faces send reaches the session with it taken off, while what
 /// the router forwards between two faces keeps the keys they named. The hub is a router node
@@ -4582,9 +4907,9 @@ mod routed_namespace {
     /// A router node of the world on [`hub_host`] under `namespace`, and B and C dialling it,
     /// once it holds both faces.
     fn hub_under(sim: &Sim, namespace: Option<&str>) -> [HandedSession; 3] {
-        let config = node_config().with(|config| CoopConfig {
+        let config = node_config().asking(|asks| crate::OpenAsks {
             namespace: namespace.map(|ns| OwnedNonWildKeyExpr::new(ns).expect("a namespace")),
-            ..config
+            ..asks
         });
         let (hub, hub_at) = handed_hub(sim, sim.open_ip_on(hub_host(), config));
         let b = client(sim, 3, 0xb2, &hub_at);
@@ -4950,9 +5275,9 @@ mod routed_shared_memory {
     fn hub_with_b_and_c(sim: &Sim, b_offers: bool) -> [HandedSession; 3] {
         let (hub, hub_at) = handed_hub(sim, sim.open_ip_on(hub_host(), offering(hub_config())));
         let at_b = client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(B),
-                ..config
+                ..asks
             })
             .dial(vec![hub_at.clone()]);
         let b = sim.open_handed(host(3), if b_offers { offering(at_b) } else { at_b });
@@ -5199,7 +5524,7 @@ mod routed_shared_memory {
     /// The routing session's get whose value is a buffer of shared memory reaches a queryable of
     /// B, whose face negotiated shared memory, with the buffer's descriptor for its value, and one
     /// of C, whose face did not, with its bytes. The CONTROL, run first, is the same get while B
-    /// offers none. Turned red by a value routed as its bytes (`FaceRouter::local_get_shm` not
+    /// offers none. Turned red by a value routed as its bytes (`FaceRouter::get_shm_own` not
     /// taken in `Session::route_get`: the owner holds the buffer alone), or a query that
     /// carries the value twice (the chain refuses it: nobody is asked).
     #[cfg(all(feature = "query", feature = "queryable"))]
@@ -5225,7 +5550,7 @@ mod routed_shared_memory {
     /// The routing session's get whose value is a buffer of shared memory, addressed to B alone,
     /// reaches B's queryable with the buffer's descriptor for its value, and C's not at all. The
     /// CONTROL, run first, is the same get while B offers none, which B is handed as the bytes.
-    /// Turned red by an addressed get routed as its bytes (`FaceRouter::local_get_to_shm` not
+    /// Turned red by an addressed get routed as its bytes (`FaceRouter::get_shm_own` not
     /// taken in `Session::route_get`: the owner holds the buffer alone), or routed as any other
     /// get with a buffer (C is handed it too).
     #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
@@ -5909,9 +6234,9 @@ mod node_shared_key_ids {
             sim.open_ip_keyed(
                 host(last),
                 client_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(id),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![hub.to_owned()]),
                 policy_of(KeyWireForm::Shared),
@@ -6006,8 +6331,11 @@ mod node_shared_key_ids {
                     client_config()
                         .with(|config| CoopConfig {
                             whatami: WhatAmI::Peer,
-                            zid: config_zid(0xb2),
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xb2),
+                            ..asks
                         })
                         .listen(vec![format!("tcp/{}:0", host(3))]),
                     policy_of(KeyWireForm::Shared),
@@ -6057,8 +6385,11 @@ mod node_shared_key_ids {
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xb2),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xb2),
+                        ..asks
                     })
                     .listen(vec![format!("tcp/{}:0", host(3))]),
                 policy_of(KeyWireForm::Shared),
@@ -6367,10 +6698,13 @@ mod node_autoconnect {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(id),
                 gossip: Some(crate::GossipAsk::of(gossip)),
                 node: node.then(node_ask),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(id),
+                ..asks
             })
             .dial(
                 dial.map(|endpoint| vec![endpoint.to_owned()])
@@ -6483,7 +6817,6 @@ mod node_autoconnect {
             let config = client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xc3),
                     gossip: Some(crate::GossipAsk::of(dials_nobody())),
                     node: Some(node_ask()),
                     persistence: crate::OpenPersistence {
@@ -6492,6 +6825,10 @@ mod node_autoconnect {
                         ..Default::default()
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc3),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{at}")]);
             let mut policy = crate::engine::resolve_policy(&config);
@@ -6896,12 +7233,15 @@ fn client_gateway(
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Client,
-                    zid: config_zid(id),
                     node: Some(crate::NodeAsk {
                         south: south.clone(),
                         ..node_ask()
                     }),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(id),
+                    ..asks
                 })
                 .dial(vec![router.to_owned()])
                 .listen(vec![format!("tcp/{at}:0")]),
@@ -6915,8 +7255,11 @@ fn peer_dialling(id: u8, node: &str) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(id),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(id),
+            ..asks
         })
         .dial(vec![node.to_owned()])
 }
@@ -7064,9 +7407,9 @@ mod two_gateways {
         sim.open_handed(
             host(last),
             node_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(id),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![north.to_owned()])
                 .listen(vec![format!("tcp/{}", at(last))]),
@@ -7093,16 +7436,19 @@ mod two_gateways {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xc5),
                 gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
                 node: (kind == Peer::Node).then(node_ask),
                 node_at_south: (kind == Peer::NodeAtSouth).then(node_ask),
-                dial_set: crate::DialSet::Every,
                 persistence: crate::OpenPersistence {
                     connect: crate::OpenRetry::For { ms: 10_000 },
                     ..crate::OpenPersistence::default()
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc5),
+                dial_set: crate::DialSet::Every,
+                ..asks
             })
             .dial([one, two].map(|to| format!("tcp/{}", at(to))).to_vec())
             .listen(vec![format!("tcp/{}:{PEER_PORT}", host(last))]);
@@ -7446,12 +7792,15 @@ mod two_gateways {
                     client_config()
                         .with(|config| CoopConfig {
                             whatami: WhatAmI::Peer,
-                            zid: config_zid(0xc7),
                             gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(
                                 WhatAmI::Peer,
                             ))),
-                            dial_set: crate::DialSet::Every,
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xc7),
+                            dial_set: crate::DialSet::Every,
+                            ..asks
                         })
                         .dial(vec![
                             format!("tcp/{}", at(first)),
@@ -7690,7 +8039,7 @@ mod steps_inside_a_call {
     use wz_host_test_support::seeds::SEEDS;
 
     use super::super::sim::{each_seed, turn_beside, IpEngine, Sim};
-    use super::{client, client_config, config_zid, host, hub, hub_config, hub_host, CoopConfig};
+    use super::{client, client_config, config_zid, host, hub, hub_config, hub_host};
     use crate::EngineHold;
 
     /// A hub's close waits for its links to drain with no lock held: the world steps the clients
@@ -7742,9 +8091,9 @@ mod steps_inside_a_call {
         let client = sim.open_ip_on(
             host(3),
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xb2),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![at]),
         );

@@ -27,8 +27,11 @@ fn listening(sim: &Sim) -> HandedSession {
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("tcp/{LISTENER_AT}")]);
     sim.open_handed(SESSION_HOST, config)
@@ -37,9 +40,9 @@ fn listening(sim: &Sim) -> HandedSession {
 /// A client of the world that dials the listener as zid `id`.
 fn dialling(sim: &Sim, id: u8) -> HandedSession {
     let config = client_config()
-        .with(|config| CoopConfig {
+        .asking(|asks| crate::OpenAsks {
             zid: config_zid(id),
-            ..config
+            ..asks
         })
         .dial(vec![format!("tcp/{LISTENER_AT}")]);
     sim.open_handed(DIALLER_HOST, config)

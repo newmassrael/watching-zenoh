@@ -831,6 +831,7 @@ fn a_watch_of_face_rows_without_the_plane_is_refused_with_nothing_allocated() {
 /// keeps its texts in a form of its own hands an open.
 struct Written {
     config: CoopConfig,
+    asks: crate::OpenAsks,
     dial: &'static [&'static str],
 }
 
@@ -844,7 +845,14 @@ impl OpenSource for Written {
             *row = RowText::of(text);
         }
         let mut config = core::mem::MaybeUninit::uninit();
-        open(OpenInput::of(self.config, &mut config, &limits, rows, &[]))
+        open(OpenInput::of(
+            self.config,
+            self.asks,
+            &mut config,
+            &limits,
+            rows,
+            &[],
+        ))
     }
 }
 
@@ -1025,9 +1033,9 @@ fn open_counted(source: impl OpenSource) -> u64 {
 /// the open after it.
 #[test]
 fn an_open_whose_source_writes_the_texts_allocates_nothing_for_each_endpoint() {
-    let written = |dial: &'static [&'static str]| Written {
-        config: client_config().into_config(),
-        dial,
+    let written = |dial: &'static [&'static str]| {
+        let (config, asks) = client_config().into_parts();
+        Written { config, asks, dial }
     };
     let (one, three) = (written(ONE), written(THREE));
     assert_eq!(

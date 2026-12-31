@@ -224,7 +224,8 @@ fn the_send_lock_waited_for_under_a_faces_place_fails_the_order_check() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     engine.holding_the_send_lock_awaited(|_| {});
-    let _place = RankHeld::waited(HoldRank::SendPlace);
+    let place = 0_u8;
+    let _place = RankHeld::waited(HoldRank::SendPlace, &place);
     engine.holding_the_send_lock_awaited(|_| {});
 }
 
@@ -388,8 +389,11 @@ mod listener {
                 unhurried()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xb1),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xb1),
+                        ..asks
                     })
                     .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
             );
@@ -408,9 +412,9 @@ mod listener {
                 });
                 let client = open_with(
                     unhurried()
-                        .with(|config| CoopConfig {
+                        .asking(|asks| crate::OpenAsks {
                             zid: config_zid(0xb2),
-                            ..config
+                            ..asks
                         })
                         .dial(vec![endpoint]),
                 );
@@ -514,11 +518,14 @@ mod one_writer {
             unhurried()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xe1),
                     keep_alive: KeepAliveConf::new(
                         u32::try_from(config.lease_ms / KEEP_ALIVE_MS).unwrap_or(u32::MAX),
                     ),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xe1),
+                    ..asks
                 })
                 .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         );
@@ -533,9 +540,9 @@ mod one_writer {
     fn client(zid: u8, endpoint: &str) -> (EngineHold<Engine>, Heard) {
         let client = open_with(
             unhurried()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(zid),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint.to_owned()]),
         );
@@ -823,10 +830,13 @@ mod read_beside_a_put {
             let session = sim.open_ip(
                 sim.config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xc2),
                         whatami: wz_session_core::WhatAmI::Peer,
-                        dial_set: crate::DialSet::Every,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xc2),
+                        dial_set: crate::DialSet::Every,
+                        ..asks
                     })
                     .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
             );
@@ -944,11 +954,11 @@ mod read_beside_a_put {
                     let engine = sim.open_ip_on(
                         host(last),
                         super::super::client_config()
-                            .with(|config| CoopConfig {
-                                whatami,
+                            .with(|config| CoopConfig { whatami, ..config })
+                            .asking(|asks| crate::OpenAsks {
                                 zid: config_zid(id),
                                 dial_set: crate::DialSet::Every,
-                                ..config
+                                ..asks
                             })
                             .dial(dial)
                             .listen(vec![format!("tcp/{}:0", host(last))]),
@@ -1248,8 +1258,11 @@ mod prepared {
             unhurried()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xc1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
                 })
                 .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         );
@@ -1260,9 +1273,9 @@ mod prepared {
         SessionDrive::start_read_task(&*listener).expect("the listener's read task");
         let engine = open_with(
             unhurried()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xc2),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint]),
         );
@@ -1482,7 +1495,6 @@ mod request_room {
             let asker = sim.open_ip(
                 sim.config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xba),
                         tx_queue: TxQueueConf {
                             sizes: [2; wz_session_core::qos::Priority::NUM],
                             batching: false,
@@ -1495,6 +1507,10 @@ mod request_room {
                             )
                         },
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xba),
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             );
@@ -1589,8 +1605,11 @@ mod runs {
             unhurried()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xd1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xd1),
+                    ..asks
                 })
                 .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         )
@@ -1606,9 +1625,9 @@ mod runs {
         SessionDrive::start_read_task(listener).expect("the listener's read task");
         let client = open_with(
             unhurried()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xd2),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint]),
         );

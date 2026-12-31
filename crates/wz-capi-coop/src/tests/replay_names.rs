@@ -27,10 +27,13 @@ fn opened_naming(sim: &Sim) -> (StandIn, EngineHold<IpEngine>, Vec<wz_capi_port:
     let client = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xbd),
                 redial_ms: core::num::NonZeroU64::new(50),
                 open_timeout_ms: 300,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xbd),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );

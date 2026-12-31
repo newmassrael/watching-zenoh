@@ -41,12 +41,15 @@ fn listening_under(sim: &Sim, endpoint: &str, retry: OpenRetry) -> Result<NamedE
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0x6d),
             persistence: OpenPersistence {
                 listen: retry,
                 ..OpenPersistence::default()
             },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0x6d),
+            ..asks
         })
         .listen(vec![endpoint.to_owned()]);
     opened(sim, config)

@@ -11,7 +11,7 @@
 //! What the engine listens on, joins, answers and reports is the engine's features of the same
 //! names, which it forwards to this crate.
 
-use core::mem::MaybeUninit;
+use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::NonNull;
 
 use wz_runtime_core::TimeSource;
@@ -765,6 +765,15 @@ impl<B: LinkBody<N>, N: CountKind, W: WordCell> RowLink<B, N, W> {
         // SAFETY: the link lies in the body this owns, which stays where it lies until this
         // drops, so it outlives the borrow of `self`.
         unsafe { &*CellRef::as_ptr(&facts) }
+    }
+
+    /// The link alone, its gate retired as this value's drop retires it: a caller that keeps the link
+    /// where it lies past the hold of the row.
+    pub fn into_body(self) -> PlacedBody<B, N> {
+        let this = ManuallyDrop::new(self);
+        this.place.retire();
+        // SAFETY: `this` is never dropped nor read again, so the body moves out of it once.
+        unsafe { core::ptr::read(&this.body) }
     }
 }
 

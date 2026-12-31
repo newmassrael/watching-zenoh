@@ -33,6 +33,8 @@
 //! has returned and the program let go of every keep of it.
 
 mod becomes;
+#[cfg(feature = "query")]
+mod own_get;
 mod own_put;
 pub(in crate::engine) use own_put::OwnWay;
 
@@ -646,7 +648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
 
     // The session makes each of these once the router let go of its tables
     // (`Session::owed_legs`).
-    fn try_send_own_put(
+    fn try_send_own(
         &self,
         _msg: &NetworkMessage,
         _reliable: bool,
@@ -1638,77 +1640,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(router.matching(match_plane(plane), keyexpr, Locality::Remote))
     }
 
-    /// Ask `query`, the session's get `rid` names, on `keyexpr` of the router, whose leg of it
-    /// the issue held (`registry::ROUTER_PLACE`): the router asks the faces it holds, as it asks for
-    /// its own session, or the face of the one node a get addressed to one names
-    /// (`FaceRouter::local_get_to`), and tells the replies and the end it routes back to the
-    /// session, which hands them to the get's row (`Self::hand_routed`). A query the wire cannot
-    /// carry asks nothing, and its leg ends here, which `ended` notes for the caller to hand out.
-    /// A value that lies in the buffer of shared memory `shm` rides as the buffer
-    /// (`FaceRouter::local_get_shm`, `FaceRouter::local_get_to_shm`): each face whose peer reads
-    /// its protocol is sent its descriptor, any other its bytes. Whether the router was asked.
-    #[cfg(feature = "query")]
-    pub(super) fn route_get(
-        &self,
-        rid: wz_session_core::wire_id::RequestId,
-        keyexpr: &str,
-        query: &wz_session_core::query_parts::QueryAsk<'_>,
-        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
-        ended: &core::cell::Cell<Option<super::EndedGets>>,
-    ) -> bool {
-        // The router attaches the buffer's descriptor as the value: a query built with the value's
-        // bytes as well would carry two, which the chain refuses.
-        #[cfg(feature = "transport-shm")]
-        let shm = shm.map(|buffer| {
-            let encoding = query.parts.value.map(|(encoding, _)| encoding.to_hint());
-            (buffer.clone(), encoding.unwrap_or_default())
-        });
-        #[cfg(feature = "transport-shm")]
-        let asked = wz_session_core::query_parts::QueryParts {
-            value: query.parts.value.filter(|_| shm.is_none()),
-            ..query.parts
-        };
-        #[cfg(not(feature = "transport-shm"))]
-        let asked = query.parts;
-        let request = wz_session_core::wire_key::WireKey::literal(keyexpr).and_then(|key| {
-            wz_session_core::request_build::build_request_query_of(
-                rid,
-                key,
-                &asked,
-                self.query_form,
-            )
-            .ok()
-        });
-        let asked = self.router().zip(request).is_some_and(|(router, request)| {
-            #[cfg(feature = "transport-shm")]
-            if let Some((buffer, encoding)) = shm {
-                #[cfg(feature = "get-to-peer")]
-                if let Some(node) = query.target_peer {
-                    return router
-                        .local_get_to_shm(&request, node.as_slice(), buffer, &encoding)
-                        .is_ok();
-                }
-                return router.local_get_shm(&request, buffer, &encoding).is_ok();
-            }
-            // A get addressed to one node is sent to that node's face alone.
-            #[cfg(feature = "get-to-peer")]
-            if let Some(node) = query.target_peer {
-                router.local_get_to(&request, node.as_slice());
-                return true;
-            }
-            router.local_get(&request);
-            true
-        });
-        if asked {
-            return true;
-        }
-        if let Some(mut held) = self.live() {
-            held.0.hand().end_routed_leg(rid);
-            self.note_ended_gets(&mut held.0, ended);
-        }
-        false
-    }
-
     /// Hand `response`, a reply the router routed to the session's get its id names, to that get's
     /// row, read as a face's reply is, its Put value `read` where the router read it out of shared
     /// memory, and naming `link_peer` as the node at the far end of the link it came over; the
@@ -2664,16 +2595,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "gossip", feature = "open-plan"))]
     pub(super) fn routed_connectors_told(&self, declares: bool) -> Option<bool> {
         let role = self.router.get()?;
-        let (up, gossips) = self.live().map(|held| {
+        let (up, gossips, pending) = self.live().map(|held| {
             let up: Vec<_> = held.0.connectors_up().collect();
-            (up, held.0.engine.config.gossip.is_some())
+            #[cfg(feature = "gossip")]
+            let pending = held.0.told_pending();
+            #[cfg(not(feature = "gossip"))]
+            let pending = false;
+            (up, held.0.engine.config.gossip.is_some(), pending)
         })?;
         let told = up.iter().all(|&(at, _, ends)| {
             let id = RouterFaceId(at as u64);
             let ended = ends && role.router.initial_declarations_owed(id) == Some(false);
             ended || (!(declares && ends) && (!gossips || role.router.list_told(id)))
         });
-        Some(told && role.router.autoconnects_pending() == 0)
+        Some(told && !pending && role.router.autoconnects_pending() == 0)
     }
 
     /// `facts` of the link of the face at place `place`, its declarations read synced as the

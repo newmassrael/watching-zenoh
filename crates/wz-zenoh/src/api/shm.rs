@@ -192,7 +192,6 @@ pub(crate) mod transport {
     /// back when the frame is not sent, and kept for the receiver when it is.
     #[cfg(test)]
     mod reservation_tests {
-        use wz_session_core::extshm::ShmResolver as _;
         use wz_shm_host::shm_reader::ShmReaderResolver;
         use zenoh_core::Wait;
         use zenoh_shm::api::provider::shm_provider::{
@@ -311,8 +310,12 @@ pub(crate) mod transport {
         /// is handed of its own put alike, and the message read from them holds it alone; bytes another
         /// holds as well keep it. Turned red by a let-go that asks nothing of the storage, or lets go of
         /// one kind of bytes alone.
+        // Asks by `ZBytes::as_shm_mut`, which the crate has with `unstable` alone.
+        #[cfg(feature = "unstable")]
         #[test]
         fn a_buffers_sole_bytes_let_go_of_it() {
+            use wz_session_core::extshm::ShmResolver as _;
+
             let (_provider, payload) = a_shared_payload();
             let handle = send_handle_of(payload.clone()).expect("a handle of the buffer");
             let own = handle

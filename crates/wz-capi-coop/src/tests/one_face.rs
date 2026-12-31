@@ -29,7 +29,6 @@ use wz_session_core::WhatAmI;
 use super::listen::{host, world_listener_under};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, StandIn, SESSION_HOST};
 use super::{admitting, client_config, config_zid, CatchAll};
-use crate::CoopConfig;
 
 /// How long both sessions are watched to keep their one face, on the session's clock.
 const KEPT_US: u64 = 300_000;
@@ -52,9 +51,9 @@ fn client(sim: &Sim, endpoint: &str, last: u8, id: u8, policy: SessionPolicy) ->
     sim.open_handed_under(
         host(last),
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(id),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint.to_owned()]),
         policy,
@@ -206,10 +205,10 @@ fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
             let (first_id, second_id) = if first_low { (low, high) } else { (high, low) };
             let sim = Sim::new(seed);
             let (first, first_at) = listening_on(&sim, host(3), policy, |config| {
-                config.zid = config_zid(first_id)
+                config.asks.zid = config_zid(first_id)
             });
             let (second, second_at) = listening_on(&sim, host(4), policy, |config| {
-                config.zid = config_zid(second_id)
+                config.asks.zid = config_zid(second_id)
             });
             let first_heard = hearing(&first);
             let second_heard = hearing(&second);
@@ -293,7 +292,7 @@ struct Crossed {
 fn crossed_with_a_peer_that_keeps_both(sim: &Sim, policy: SessionPolicy, taken_ms: u64) -> Crossed {
     const PEER: u8 = 0x10;
     let (session, endpoint) = listening_on(sim, host(3), policy, |config| {
-        config.zid = config_zid(0xa0);
+        config.asks.zid = config_zid(0xa0);
         config.open_timeout_ms = OWN_DIAL_MS;
         config.timeouts.accepting_inactivity_ms = taken_ms;
     });
@@ -526,7 +525,7 @@ fn two_nodes_of_one_handshake_each_that_dial_each_other_come_up_before_the_dials
         let sim = Sim::new(seed);
         let one_handshake = |id| {
             move |config: &mut crate::tests::Stated| {
-                config.zid = config_zid(id);
+                config.asks.zid = config_zid(id);
                 config.accept_pending = 1;
                 config.open_timeout_ms = DIAL_DEADLINE_MS;
             }
@@ -602,11 +601,11 @@ fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
         // The port the lower node listens on is fixed so that a node can come back to it.
         let low_at = format!("tcp/{}", SocketAddr::new(host(3), 7447));
         let (low, _) = listening_on(&sim, host(3), policy, |config| {
-            config.zid = config_zid(0x11);
+            config.asks.zid = config_zid(0x11);
             config.set_listen(vec![low_at.clone()]);
         });
         let (high, high_at) = listening_on(&sim, host(4), policy, |config| {
-            config.zid = config_zid(0x99);
+            config.asks.zid = config_zid(0x99);
             config.set_dial(vec![low_at.clone()]);
             config.redial_ms = core::num::NonZeroU64::new(50);
         });
@@ -620,7 +619,7 @@ fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
         drop(low);
         sim.turns_until("the high node to lose its face", || high.faces_up() == 0);
         let (back, _) = listening_on(&sim, host(3), policy, |config| {
-            config.zid = config_zid(0x11);
+            config.asks.zid = config_zid(0x11);
             config.set_listen(vec![low_at.clone()]);
         });
         sim.turns_with_time(10, "the high node to dial the node that came back", || {
@@ -653,11 +652,11 @@ fn a_node_that_comes_back_opens_while_the_node_it_dials_redials_it() {
         // The port the returning node listens on is fixed, so the other node's redial reaches it.
         let back_at = format!("tcp/{}", SocketAddr::new(host(3), 7447));
         let (gone, _) = listening_on(&sim, host(3), policy, |config| {
-            config.zid = config_zid(0x55);
+            config.asks.zid = config_zid(0x55);
             config.set_listen(vec![back_at.clone()]);
         });
         let (stays, stays_at) = listening_on(&sim, host(4), policy, |config| {
-            config.zid = config_zid(0x99);
+            config.asks.zid = config_zid(0x99);
             config.set_dial(vec![back_at.clone()]);
             config.redial_ms = core::num::NonZeroU64::new(50);
         });
@@ -671,7 +670,7 @@ fn a_node_that_comes_back_opens_while_the_node_it_dials_redials_it() {
         });
         sim.advance_ms(100);
         let (back, _) = listening_on(&sim, host(3), policy, |config| {
-            config.zid = config_zid(0xc1);
+            config.asks.zid = config_zid(0xc1);
             config.set_listen(vec![back_at.clone()]);
             config.set_dial(vec![stays_at.clone()]);
         });

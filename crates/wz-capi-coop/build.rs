@@ -230,6 +230,8 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_waits_beside)");
+    println!("cargo:rustc-check-cfg=cfg(wz_rows_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_carries)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
@@ -351,11 +353,13 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_tx_coalesce");
     }
-    // The listening host's tests (`tests::listen_host`) are built where the build listens, gets,
-    // answers gets, puts and runs threads of its own. Stated once here: the bodies those tests
-    // alone read follow it, so none is built in a form that builds no reader of it.
+    // The listening host's tests (`tests::listen_host`) are built where the build is a host's
+    // (`std`), as every test of the crate is, and listens, gets, answers gets, puts and runs threads
+    // of its own. Stated once here: the bodies those tests alone read follow it, so none is built in
+    // a form that builds no reader of it.
     println!("cargo:rustc-check-cfg=cfg(wz_host_listen_tests)");
     if [
+        "CARGO_FEATURE_STD",
         "CARGO_FEATURE_LISTEN",
         "CARGO_FEATURE_QUERY",
         "CARGO_FEATURE_QUERYABLE",
@@ -424,8 +428,17 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
+    // Whether the receive buffers the links share past the first lie past the transmit rings
+    // (`src/arena.rs`, `TransportRows::rx_rest_at`), so what commits a block in parts may leave them
+    // out: lent buffers, where the block's untouched pages are the system's to keep.
+    println!("cargo:rustc-check-cfg=cfg(wz_buffers_apart)");
     match link_supply() {
-        LinkSupply::Lent => println!("cargo:rustc-cfg=wz_links_lent"),
+        LinkSupply::Lent => {
+            println!("cargo:rustc-cfg=wz_links_lent");
+            if set("CARGO_FEATURE_HOST_PAGES") {
+                println!("cargo:rustc-cfg=wz_buffers_apart");
+            }
+        }
         LinkSupply::Pipeline => println!("cargo:rustc-cfg=wz_link_pipeline"),
     }
     // Where the faces' places lie: lent as one run of the session's arena wherever the faces come
@@ -941,8 +954,20 @@ fn main() {
     // A droppable publish that finds the session, or its face's place, held by another send asks
     // the faces for room (`tx-held-wait`): not where one thread runs the one link, whose send no
     // other holds anything from.
-    if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
+    let held_waits = set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link;
+    if held_waits {
         println!("cargo:rustc-cfg=wz_held_waits");
+    }
+    // A send waits for its link's room with nothing of the session held while another thread may take
+    // the link apart: it names the link's socket under a hold of the link (`HeldLinks`).
+    let waits_beside = threads && (window_waits || (pushes && held_waits));
+    if waits_beside {
+        println!("cargo:rustc-cfg=wz_waits_beside");
+    }
+    // A row's last link may be held past its end, by a send that holds its place or by such a wait: the
+    // row takes no link meanwhile, and its dial is left for later.
+    if (threads && !one_lock) || waits_beside {
+        println!("cargo:rustc-cfg=wz_rows_wait");
     }
     // A try of the session's lock that waits for nothing (`Session::try_lock`): a droppable put's
     // take where another send may hold the session and no send lock is tried before it, and in
