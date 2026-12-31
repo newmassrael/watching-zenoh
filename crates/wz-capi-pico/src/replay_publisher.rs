@@ -97,8 +97,8 @@ use crate::abi::{
 };
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
 use crate::e2e::{
-    bytes_arg, clear_refusal, keyexpr_text, locked, session_facts, share_of, share_out, utf8_arg,
-    ReplayPolicies, ThreadsMutex,
+    bytes_arg, clear_refusal, keyexpr_text, locked, replay_facts, share_of, share_out, utf8_arg,
+    ThreadsMutex,
 };
 use crate::ext_interface::{
     zext_after_answer_link_t, zext_after_answer_t, zext_interface_after_answer,
@@ -124,7 +124,7 @@ use crate::refusal_slot::{refuse_document, tell_refusal};
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
     ZResult, ZEXT_ERR_BUSY, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::z_loaned_session_t;
 use crate::sized::{Out, SizedOut};
@@ -1885,21 +1885,16 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
         let Some(mut storage) = Lent::new(storage.cast(), storage_len) else {
             return Z_ERR_NULL;
         };
-        let facts = match session_facts(session) {
+        let facts = match replay_facts(session) {
             Ok(facts) => facts,
             Err(code) => return code,
         };
-        if facts.closed {
-            return Z_ERR_SESSION_CLOSED;
-        }
-        let Some(policy) = ReplayPolicies::of(&facts) else {
-            return ZEXT_ERR_UNSUPPORTED;
-        };
+        let policy = facts.policy;
         let shape = match crate::sized_in::read_in(shape) {
             Ok(shape) => shape_of(&shape),
             Err(code) => return code,
         };
-        let depth_max = quota_of_count(facts.replay_depth_max);
+        let depth_max = quota_of_count(facts.depth_max);
         // The cache's part, and the rooms of two frames behind it.
         let mut parts = || {
             let links = beside_of(&shape)?.links;

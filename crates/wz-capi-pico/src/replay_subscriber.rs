@@ -101,8 +101,8 @@ use crate::decl_watch::{
 };
 use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::e2e::{
-    bytes_arg, keyexpr_text, locked, session_facts, share_of, share_out, unlocked, utf8_arg,
-    ReplayPolicies, ThreadsMutex,
+    bytes_arg, keyexpr_text, locked, replay_facts, session_facts, share_of, share_out, unlocked,
+    utf8_arg, ThreadsMutex,
 };
 use crate::e2e_receiver::{take_boxed_receiver, zext_moved_e2e_receiver_t};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
@@ -126,8 +126,7 @@ use crate::pubsub::{
     z_subscriber_loan, z_subscriber_move, z_undeclare_subscriber,
 };
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::z_loaned_session_t;
 use crate::sized::{Out, SizedOut};
@@ -1195,6 +1194,30 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
     unsafe { write_defaults(this_.cast(), SUBSCRIBER_DEFAULTS) };
 }
 
+/// Leave in `joiner` what joins the pieces `profile` describes, or answer the code its subscriber is
+/// refused with. Out of line, as [`undeclared`] is: a joiner is made in this frame.
+///
+/// # Safety
+/// `profile` is null or a NUL-terminated C string.
+#[inline(never)]
+unsafe fn join_into(
+    joiner: &mut Option<PieceJoiner>,
+    profile: *const c_char,
+) -> Result<(), ZResult> {
+    if profile.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    let profile = utf8_arg(profile).ok_or(Z_EINVAL)?;
+    *joiner = Some(PieceJoiner::new(profile).map_err(|why| {
+        if why.is_no_room() {
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        } else {
+            Z_ERR_CONFIG_INVALID_VALUE
+        }
+    })?);
+    Ok(())
+}
+
 /// The state of the subscriber [`zext_replay_subscriber_new`] is asked for, nothing declared of it
 /// yet, and the key its samples come on, left in `view`; what the door answers where it is refused.
 /// A frame of its own, gone before anything is declared: what is declared runs the program's calls
@@ -1230,13 +1253,8 @@ unsafe fn undeclared(
     if keyexpr.is_null() || suffix.is_null() || options.is_null() {
         return Err(Z_ERR_NULL);
     }
-    let facts = session_facts(session)?;
-    if facts.closed {
-        return Err(Z_ERR_SESSION_CLOSED);
-    }
-    let Some(policy) = ReplayPolicies::of(&facts) else {
-        return Err(ZEXT_ERR_UNSUPPORTED);
-    };
+    let facts = replay_facts(session)?;
+    let policy = facts.policy;
     let (Some(key), Some(suffix)) = (keyexpr_text(keyexpr), utf8_arg(suffix)) else {
         return Err(Z_EINVAL);
     };
@@ -1254,22 +1272,10 @@ unsafe fn undeclared(
         }
     }
     let options = crate::sized_in::read_in(options)?;
-    let joiner = match policy.reply_shape {
-        ReplayReplyShape::FramePerSample => None,
-        ReplayReplyShape::Segmented => {
-            if options.segment_profile.is_null() {
-                return Err(Z_ERR_NULL);
-            }
-            let Some(profile) = utf8_arg(options.segment_profile) else {
-                return Err(Z_EINVAL);
-            };
-            match PieceJoiner::new(profile) {
-                Ok(joiner) => Some(joiner),
-                Err(why) if why.is_no_room() => return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY),
-                Err(_) => return Err(Z_ERR_CONFIG_INVALID_VALUE),
-            }
-        }
-    };
+    let mut joiner = None;
+    if policy.reply_shape == ReplayReplyShape::Segmented {
+        join_into(&mut joiner, options.segment_profile)?;
+    }
     if options.slots.is_null() {
         return Err(Z_ERR_NULL);
     }
@@ -1288,8 +1294,7 @@ unsafe fn undeclared(
     };
     // Both are counts of the C interface, `0` for no bound, read as quotas here and nowhere
     // else; the subscriber is bound by the tighter of the two.
-    let quota = quota_of_count(options.max_in_flight)
-        .tighter(quota_of_count(facts.querier_max_pending_queries));
+    let quota = quota_of_count(options.max_in_flight).tighter(quota_of_count(facts.pending_max));
     let clock = Clock::of(options.time_base)?;
     let rows = options.slots.cast::<PublisherSlot>();
     for row in 0..options.slot_count {

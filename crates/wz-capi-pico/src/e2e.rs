@@ -266,6 +266,37 @@ pub(crate) unsafe fn session_facts(
     }
 }
 
+/// What a replay door is made under, as the core reports it of an open session.
+#[cfg(feature = "replay-cache")]
+pub(crate) struct ReplayFacts {
+    pub(crate) policy: ReplayPolicies,
+    /// The deepest ring a cache may have, `0` for no bound.
+    pub(crate) depth_max: usize,
+    /// The most queries of the session's gets in flight, `0` for no bound.
+    pub(crate) pending_max: usize,
+}
+
+/// What a replay door is made under on `session`, or the code it is refused with.
+// Out of line: the facts of a session are many, and the door that asks reads three.
+///
+/// # Safety
+/// `session` is null or a loaned session of the core.
+#[cfg(feature = "replay-cache")]
+#[inline(never)]
+pub(crate) unsafe fn replay_facts(
+    session: *const crate::session::z_loaned_session_t,
+) -> Result<ReplayFacts, crate::result::ZResult> {
+    let facts = session_facts(session)?;
+    if facts.closed {
+        return Err(crate::result::Z_ERR_SESSION_CLOSED);
+    }
+    Ok(ReplayFacts {
+        policy: ReplayPolicies::of(&facts).ok_or(crate::result::ZEXT_ERR_UNSUPPORTED)?,
+        depth_max: facts.replay_depth_max,
+        pending_max: facts.querier_max_pending_queries,
+    })
+}
+
 /// The replay policies of a session, as the core reports them.
 #[cfg(feature = "replay-cache")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

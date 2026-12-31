@@ -143,7 +143,8 @@ impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
 
 /// The channel's key of the endpoint in `row` of `keys`, whose text is `endpoint`: none for one
 /// that stated none, and for one the channel does not hold, which [`HostDtls`] refused when it was
-/// made.
+/// made. Out of line: a key is made in this frame, and its caller's holds it once.
+#[inline(never)]
 fn channel_key(
     keys: &[EndpointOwn<TlsPsk>],
     endpoint: &str,
