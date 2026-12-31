@@ -349,6 +349,10 @@ For each family:
    hash of what each revision says. So the words are held to 6a and 6b, and not to every rule of a
    package text.
 
+6h. each struct of a header the family holds that has a `reserved_size` holds a member of 64 bits, or lies
+   the same on every target since it holds no pointer and no other size_t (rule V3a of
+   docs/design/zext-conventions.md): four bytes any other struct has for nothing: reserved_size_findings.
+
 7. (--landed) main holds no pending record: a filing deletes the ones it numbers.
 
 The words of the core's design in a header a family holds (wz_capi_c.h and wz_capi_c_revision.h for
@@ -714,6 +718,43 @@ def undeclared_findings(family: Family, documents: dict[str, str], everywhere: f
             for path, text in sorted(shipped.items())
             for said in dict.fromkeys(m.group(0) for m in API_NAME.finditer("\n".join(C_COMMENT.findall(text))))
             if not _names_one(said, names)]
+
+
+C_STRUCT = re.compile(r"\btypedef (?:struct|union) (\w+) \{(.*?)\} \1;", re.S)
+C_ALIAS = re.compile(r"\btypedef (\w+) (\w+);")
+C_LINE = re.compile(r"^[ \t]*#.*$", re.M)
+
+
+def reserved_size_findings(headers: dict[str, str]) -> list[str]:
+    """Each struct of 'headers' (path -> text) with a `reserved_size` that check 6h finds no use of."""
+    code = {path: C_LINE.sub("", C_COMMENT.sub("", text)) for path, text in headers.items()}
+    aliases = {name: of for text in code.values() for of, name in C_ALIAS.findall(text)}
+    structs = {name: [member.strip() for member in body.split(";") if member.strip()]
+               for text in code.values() for name, body in C_STRUCT.findall(text)}
+
+    def holds(name: str, wanted) -> bool:
+        """Whether a member of the struct 'name', or one of a struct it holds, is one 'wanted' says yes to."""
+        for member in structs[name]:
+            kind = None if "*" in member else member.removeprefix("const ").removeprefix("struct ").split()[0]
+            while kind in aliases:
+                kind = aliases[kind]
+            if wanted(kind) or kind in structs and holds(kind, wanted):
+                return True
+        return False
+
+    out = []
+    for path, text in sorted(code.items()):
+        for name, _ in C_STRUCT.findall(text):
+            members = structs[name]
+            if not any(re.search(r"\breserved_size\b", member) for member in members):
+                continue
+            structs[name] = [member for member in members if not re.search(r"\bstruct_size\b", member)]
+            if not holds(name, {"uint64_t", "int64_t", "double"}.__contains__) \
+                    and holds(name, {None, "size_t"}.__contains__):
+                out.append(f"{path}: {name} has a reserved_size and no member of 64 bits, so nothing in it lies "
+                           "otherwise without it: take it out (rule V3a)")
+            structs[name] = members
+    return out
 
 
 def role_findings(sources: dict[str, str]) -> list[str]:
@@ -1886,6 +1927,7 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
         findings += header_word_findings(register, family, held)
         findings += unnumbered_word_findings(register, family, held)
         findings += undeclared_findings(family, held, everywhere)
+        findings += reserved_size_findings(shipped_headers(held, family))
         # Two families' libraries share an engine, whose role is one finding.
         findings += [finding for finding in role_findings(
             {path: text for path, text in held.items() if path.endswith(".rs")}) if finding not in findings]
@@ -2661,6 +2703,7 @@ def selftest() -> int:
     restate_process_arms(arm)
     policy_arms(arm, base)
     struct_base_arms(arm)
+    reserved_size_arms(arm)
     landing_arms(arm, base, text)
     base_arms(arm)
     capi_c_arms(arm, base, text)
@@ -3537,6 +3580,27 @@ def struct_base_arms(arm) -> None:
     arm("reserved members: a struct no source declares is refused", len(unknown) == 1, unknown)
     arm("struct bases: the other library's rows are its own to judge",
         found({**held, "wz_capi_c_a_t": (1, 1)}, was={**held, "wz_capi_c_b_t": (1, 1)}) == [])
+
+
+def reserved_size_arms(arm) -> None:
+    """The reserved_size of a struct (check 6h): kept where a member of 64 bits or a stored layout asks for it."""
+    def found(*members: str) -> list[str]:
+        body = "".join(f"  {member};\n" for member in members)
+        return reserved_size_findings({"a.h": (
+            "typedef uint64_t zext_wide_t;\n/* typedef uint64_t zext_narrow_t; */\n"
+            "typedef struct zext_set_t {\n  zext_wide_t slots;\n} zext_set_t;\n"
+            "typedef struct zext_a_t {\n  size_t struct_size;\n#if SIZE_MAX == 0xFFFFFFFFu\n"
+            f"  uint32_t reserved_size; /* zero */\n#endif\n{body}}} zext_a_t;\n")})
+
+    kept = {members: found(*members) for members in (
+        ("uint64_t at", "void *held"), ("zext_wide_t at", "size_t len"), ("const zext_set_t set", "void *held"),
+        ("uint32_t format", "uint8_t digest[32]"))}
+    arm("reserved_size: one before 64 bits, by a name or in a struct held, and one of a stored struct are kept",
+        not any(kept.values()), kept)
+    idle = {members: found(*members) for members in (
+        ("void *held", "uint8_t kind"), ("size_t len",), ("zext_wide_t *at",))}
+    arm("reserved_size: one of a struct of pointers and lengths is refused, a pointer to 64 bits no member of them",
+        all(len(said) == 1 and "zext_a_t has a reserved_size" in said[0] for said in idle.values()), idle)
 
 
 def landing_arms(arm, base: dict, text: str) -> None:
