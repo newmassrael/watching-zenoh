@@ -677,6 +677,49 @@ fn a_write_on_a_session_with_no_link_or_closed_answers_as_pico_rules() {
     );
 }
 
+/// A start whose window stands open answers `_Z_ERR_GENERIC`, behind a flush too, and a stop alone
+/// lets the next start answer `Z_OK`
+/// (`vendor/zenoh-pico/src/transport/transport.c` @ `if (ztc->_batch_state == _Z_BATCHING_ACTIVE) {`).
+/// The CONTROL is the flush and the stop, each `Z_OK` with a window and with none. Turned red by
+/// a door that answers the second start as taken.
+#[test]
+fn a_start_on_an_open_window_answers_as_pico() {
+    let world = World::new();
+    let listening = world.listening();
+    let client = world.dialling();
+    world.turns_to_rest();
+    // SAFETY: a session of the world's.
+    let answers = unsafe {
+        let zs = z_session_loan(client.place());
+        [
+            zp_batch_flush(zs),
+            zp_batch_stop(zs),
+            zp_batch_start(zs),
+            zp_batch_start(zs),
+            zp_batch_flush(zs),
+            zp_batch_start(zs),
+            zp_batch_stop(zs),
+            zp_batch_start(zs),
+            zp_batch_stop(zs),
+        ]
+    };
+    world.end([client, listening]);
+    assert_eq!(
+        answers,
+        [
+            Z_OK,
+            Z_OK,
+            Z_OK,
+            Z_ERR_GENERIC,
+            Z_OK,
+            Z_ERR_GENERIC,
+            Z_OK,
+            Z_OK,
+            Z_OK
+        ]
+    );
+}
+
 /// A publisher's put on a client whose link was lost, its dial again refused, answers the failed
 /// send where nothing opened its write filter before the loss too: no peer is left to judge the
 /// write by, and it reached nobody. The CONTROL is the same put where the listening session's

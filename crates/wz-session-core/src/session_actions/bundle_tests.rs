@@ -3078,7 +3078,13 @@ fn a_question_is_asked_of_no_other_peer() {
     use crate::link::LinkKind::{Tcp, Udp};
     let asks = |params, kind, role, accepted| {
         let (actions, _link) = bundle_beside(params, kind, role, accepted);
-        actions.end_question().is_some()
+        let asked = actions.end_question().is_some();
+        assert_eq!(
+            actions.answer_awaited().is_some(),
+            asked,
+            "heard as it is asked"
+        );
+        asked
     };
     assert!(asks(params_asking(), Tcp, WhatAmI::Peer, true), "CONTROL");
     assert!(!asks(params(), Tcp, WhatAmI::Peer, true), "a wait alone");
@@ -18735,6 +18741,58 @@ mod room_ask {
             );
             assert_eq!(link.sent().len(), usize::from(!lets_go));
             assert!(actions.session_send_available(), "the link takes sends");
+        }
+    }
+
+    /// A frame of a burst its link let go for want of room as a later send of the burst sent it, to make
+    /// room for its message or with it, is told lost to who opened the burst, and that send is refused
+    /// for want of room, its message its sender's to send again. CONTROL: the same burst its link
+    /// took, and the burst after one that lost a frame. Turned red by a later send answered for the
+    /// messages ahead of its own, or by a frame let go so that the burst's end does not tell.
+    #[cfg(all(wz_unicast_lets_go, feature = "transport-batching"))]
+    #[test]
+    fn a_frame_of_a_burst_let_go_by_a_later_send_is_told_at_the_bursts_end() {
+        use crate::response_sink::ResponseSink;
+        let express = super::super::SendAs {
+            express: true,
+            ..SEND
+        };
+        let asks = crate::sample::QosLevel::DEFAULT.with_express(true);
+        // Only a build of one conduit whose puts say they are express sends one with the frame it joins.
+        let joins = cfg!(all(feature = "pubsub-qos", not(feature = "transport-qos")));
+        for past_the_batch in [false, true].into_iter().skip(usize::from(!joins)) {
+            for lets_go in [true, false] {
+                let link = RoomLink::new(true);
+                let actions = session(&link);
+                actions.set_room_ask(RoomAsk::Tries);
+                assert!(actions.begin_burst(), "CONTROL: this call opened it");
+                let half = actions.negotiated_batch_mtu() / 2;
+                assert_eq!(put(&actions, half), Some(Ok(())), "it waits in the burst");
+                assert!(link.sent().is_empty(), "CONTROL: nothing left");
+                link.untaken.store(lets_go, Ordering::SeqCst);
+                let later = if past_the_batch {
+                    put(&actions, half)
+                } else {
+                    actions.send_plain_put_qos(key(), &[0x5a; 8], Some(asks), express)
+                };
+                let told = if lets_go {
+                    Err(SendWireError::NoRoom)
+                } else {
+                    Ok(())
+                };
+                let case = (past_the_batch, lets_go);
+                assert_eq!(later, Some(told), "{case:?}");
+                assert_eq!(actions.take_room_refused(), lets_go, "{case:?}");
+                assert_eq!(link.let_go.load(Ordering::SeqCst), usize::from(lets_go));
+                link.untaken.store(false, Ordering::SeqCst);
+                assert_eq!(actions.close_burst(true), lets_go, "{case:?}");
+                assert!(actions.begin_burst());
+                assert_eq!(put(&actions, 8), Some(Ok(())));
+                assert!(
+                    !actions.close_burst(true),
+                    "CONTROL: the next burst is whole"
+                );
+            }
         }
     }
 

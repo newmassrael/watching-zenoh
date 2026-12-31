@@ -78,9 +78,11 @@ use wz_runtime_coop::kept::{KeptHold, Shared};
 use wz_runtime_coop::session_drive::{AnySet, WaitOn};
 use wz_session_core::link::HeapRefused;
 
-#[cfg(wz_reads_on)]
-use super::direct::NextReads;
+#[cfg(wz_holds_reads)]
+use super::direct::ReadIn;
 use super::direct::SeatCalls;
+#[cfg(wz_reads_on)]
+use super::direct::{EachReads, ReadOf, RowReads};
 use super::leader_seat::LentSet;
 use super::runtime_variable::{self, RuntimeVariableRefused};
 #[cfg(any(test, feature = "callback-waits"))]
@@ -870,7 +872,16 @@ pub(crate) trait PooledSession: Send + Sync {
     /// their faces and handed to nobody (`OwnerPool::read_others_on`), `next` told what each says of its
     /// next read.
     #[cfg(wz_reads_on)]
-    fn read_on(&self, next: NextReads<'_>);
+    fn read_on(&self, next: RowReads<'_>);
+
+    /// Hold what `of` names of the session, told by its read, for the wait that names its input:
+    /// whether it is held (`Session::hold_read`).
+    #[cfg(wz_holds_reads)]
+    fn hold_read(&self, of: ReadIn) -> bool;
+
+    /// Let go of a hold [`Self::hold_read`] gave, once for each.
+    #[cfg(wz_holds_reads)]
+    fn let_go_read(&self, of: ReadIn);
 
     /// Have the sends that wait for the room of the session's links look again
     /// (`OwnerPool::ring_waiting`).
@@ -913,7 +924,14 @@ enum PoolCall<'a> {
     #[cfg(any(test, feature = "callback-waits", wz_replies_wait))]
     SharedBuffers(&'a mut Option<usize>),
     #[cfg(wz_reads_on)]
-    ReadOn(NextReads<'a>),
+    ReadOn(RowReads<'a>),
+    #[cfg(wz_holds_reads)]
+    HoldRead {
+        of: ReadIn,
+        held: &'a mut bool,
+    },
+    #[cfg(wz_holds_reads)]
+    LetGoRead(ReadIn),
     #[cfg(all(wz_reads_on, wz_behind_waiters))]
     Ring,
     #[cfg(test)]
@@ -952,6 +970,10 @@ unsafe fn calls<S: PooledSession>(session: NonNull<()>, call: PoolCall<'_>) {
         PoolCall::SharedBuffers(shared) => *shared = S::shared_buffers(session),
         #[cfg(wz_reads_on)]
         PoolCall::ReadOn(next) => S::read_on(session, next),
+        #[cfg(wz_holds_reads)]
+        PoolCall::HoldRead { of, held } => *held = S::hold_read(session, of),
+        #[cfg(wz_holds_reads)]
+        PoolCall::LetGoRead(of) => S::let_go_read(session, of),
         #[cfg(all(wz_reads_on, wz_behind_waiters))]
         PoolCall::Ring => S::ring(session),
         #[cfg(test)]
@@ -1088,9 +1110,26 @@ impl Reach {
 
     /// [`PooledSession::read_on`], in the span the session was opened in.
     #[cfg(wz_reads_on)]
-    fn read_on(&self, next: NextReads<'_>) {
+    fn read_on(&self, next: RowReads<'_>) {
         let opener = &self.owners().opener;
         opener.in_scope(|| self.call(PoolCall::ReadOn(next)));
+    }
+
+    /// [`PooledSession::hold_read`].
+    #[cfg(wz_holds_reads)]
+    pub(crate) fn hold_read(&self, of: ReadIn) -> bool {
+        let mut held = false;
+        self.call(PoolCall::HoldRead {
+            of,
+            held: &mut held,
+        });
+        held
+    }
+
+    /// [`PooledSession::let_go_read`].
+    #[cfg(wz_holds_reads)]
+    pub(crate) fn let_go_read(&self, of: ReadIn) {
+        self.call(PoolCall::LetGoRead(of));
     }
 
     /// [`PooledSession::ring`].
@@ -1323,68 +1362,6 @@ impl Drop for PoolOwner {
     }
 }
 
-/// An owner a test turns itself, its pool making no thread for it (`OwnerPool::turn_by_hand`), so
-/// what comes between two of its turns is the test's to order. Let go of, it runs to its end on a
-/// thread of its own, as a session's close waits for the owners to let go of its faces.
-#[cfg(all(test, wz_host_listen_tests))]
-pub(crate) struct HandTurned {
-    pool: &'static OwnerPool,
-    owner: OwnerLoop,
-}
-
-#[cfg(all(test, wz_host_listen_tests))]
-impl HandTurned {
-    /// The owner `member` of `pool`, turned by nobody yet.
-    pub(crate) fn new(pool: &'static OwnerPool, member: usize) -> Self {
-        Self {
-            pool,
-            owner: OwnerLoop::new(member),
-        }
-    }
-
-    /// One turn on the calling thread, of what the last wait found.
-    pub(crate) fn turn(&mut self) {
-        let me = self.owner.me;
-        let (Some(set), Some(place)) = (self.pool.set(me), self.pool.place(me)) else {
-            return;
-        };
-        let here = os::current_word();
-        place.word.store(here, Ordering::Release);
-        let _ = self.pool.owner_turn(&mut self.owner, set);
-        let _ = place
-            .word
-            .compare_exchange(here, 0, Ordering::AcqRel, Ordering::Acquire);
-        self.owner.found = 0;
-    }
-
-    /// Whether its set holds the face of row `at` by the link the face has now.
-    pub(crate) fn holds(&self, at: usize) -> bool {
-        self.owner.entries.iter().any(|entry| {
-            entry.mine.faces.iter().any(|owned| {
-                owned.at == at
-                    && owned.on.is_some()
-                    && entry.of.reach.held_link(owned) == LinkInSet::Stands
-            })
-        })
-    }
-
-    /// One wait on its set, of up to `ms`: whether it found a face ready.
-    pub(crate) fn wait(&mut self, ms: u32) -> bool {
-        if let Some(set) = self.pool.set(self.owner.me) {
-            self.owner.found = set.wait(&mut self.owner.keys, ms);
-        }
-        self.owner.found > 0
-    }
-}
-
-#[cfg(all(test, wz_host_listen_tests))]
-impl Drop for HandTurned {
-    fn drop(&mut self) {
-        let (pool, me) = (self.pool, self.owner.me);
-        std::thread::spawn(move || pool.run_owner(me));
-    }
-}
-
 // An owner lets go of a session's entry once its faces left it, moved to another owner as well
 // as given back: a wait it counted for them ends there, as its next turn of them would end it.
 #[cfg(test)]
@@ -1422,9 +1399,6 @@ pub(crate) struct OwnerPool {
     /// Whether the heap refuses the next row an owner takes in.
     #[cfg(test)]
     refuse_row: AtomicBool,
-    /// Whether the pool's owners are made with no thread, each turned by the test (`HandTurned`).
-    #[cfg(all(test, wz_host_listen_tests))]
-    by_hand: AtomicBool,
 }
 
 /// The pool as its first start laid it (`OwnerPool::lay`): its lock and as many places as the
@@ -1552,8 +1526,6 @@ impl OwnerPool {
             refuse_threads: AtomicBool::new(false),
             #[cfg(test)]
             refuse_row: AtomicBool::new(false),
-            #[cfg(all(test, wz_host_listen_tests))]
-            by_hand: AtomicBool::new(false),
         }
     }
 
@@ -1855,13 +1827,6 @@ impl OwnerPool {
         !self.refuse_row.swap(false, Ordering::Relaxed)
     }
 
-    /// Have the pool's owners made from here on with no thread of their own, the test turning each
-    /// (`HandTurned`).
-    #[cfg(all(test, wz_host_listen_tests))]
-    pub(crate) fn turn_by_hand(&self) {
-        self.by_hand.store(true, Ordering::Relaxed);
-    }
-
     /// The set of the owner `member`, once one was made.
     fn set(&self, member: usize) -> Option<&AnySet> {
         let at = self
@@ -1977,7 +1942,7 @@ impl OwnerPool {
     #[cfg(wz_reads_on)]
     #[cold]
     #[inline(never)]
-    pub(crate) fn read_others_on(&'static self, session: usize, next: NextReads<'_>) {
+    pub(crate) fn read_others_on(&'static self, session: usize, next: EachReads<'_>) {
         let mut from = 0;
         loop {
             let other = self.lock().and_then(|state| {
@@ -1989,7 +1954,7 @@ impl OwnerPool {
             let Some((reach, number)) = other else {
                 return;
             };
-            reach.read_on(next);
+            reach.read_on(&mut |row, of| next(row.map(|row| ReadOf::Other(&reach, row)), of));
             from = number.saturating_add(1);
         }
     }
@@ -2023,6 +1988,26 @@ impl OwnerPool {
         run();
         place.blocked.store(false, Ordering::Release);
         place.word.store(was, Ordering::Release);
+    }
+
+    /// The callback the owner `member` waits in returned ([`Self::marked_as`]): the owner is marked no
+    /// more.
+    #[cfg(all(
+        test,
+        wz_owners,
+        wz_reads_on,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    pub(crate) fn call_returned(&self, member: usize) {
+        self.places()[member]
+            .blocked
+            .store(false, Ordering::Release);
     }
 
     /// Have the owner `member` look at its rows again where it waits in a callback, one of them given to
@@ -2400,11 +2385,6 @@ impl OwnerPool {
             place
                 .keep(set.ok_or(os::ThreadRefused::NoThread)?)
                 .map_err(no_room)?;
-        }
-        #[cfg(all(test, wz_host_listen_tests))]
-        if self.by_hand.load(Ordering::Relaxed) {
-            place.live.store(true, Ordering::Release);
-            return Ok(());
         }
         #[cfg(feature = "driven-reader")]
         if self.driver_start().is_some() {
@@ -3750,10 +3730,18 @@ mod tests {
         }
 
         #[cfg(wz_reads_on)]
-        fn read_on(&self, next: super::NextReads<'_>) {
+        fn read_on(&self, next: super::RowReads<'_>) {
             let asks = self.read_on.fetch_add(1, Ordering::SeqCst);
-            next(NextRead::Within(asks as u64));
+            next(None, NextRead::Within(asks as u64));
         }
+
+        #[cfg(wz_holds_reads)]
+        fn hold_read(&self, _of: super::ReadIn) -> bool {
+            true
+        }
+
+        #[cfg(wz_holds_reads)]
+        fn let_go_read(&self, _of: super::ReadIn) {}
 
         #[cfg(all(wz_reads_on, wz_behind_waiters))]
         fn ring(&self) {
@@ -4660,7 +4648,7 @@ mod tests {
         };
         let reads_beside = |session: usize| {
             let mut told = Vec::new();
-            pool.read_others_on(sessions[session].at(), &mut |next| match next {
+            pool.read_others_on(sessions[session].at(), &mut |_, next| match next {
                 NextRead::Within(us) => told.push(us),
                 NextRead::Input(on) => panic!("{on:?} is no session's"),
             });
@@ -5691,7 +5679,15 @@ mod tests {
             }
 
             #[cfg(wz_reads_on)]
-            fn read_on(&self, _next: super::super::NextReads<'_>) {}
+            fn read_on(&self, _next: super::super::RowReads<'_>) {}
+
+            #[cfg(wz_holds_reads)]
+            fn hold_read(&self, _of: super::super::ReadIn) -> bool {
+                true
+            }
+
+            #[cfg(wz_holds_reads)]
+            fn let_go_read(&self, _of: super::super::ReadIn) {}
 
             #[cfg(all(wz_reads_on, wz_behind_waiters))]
             fn ring(&self) {}

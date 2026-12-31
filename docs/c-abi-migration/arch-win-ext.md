@@ -153,7 +153,7 @@ What the linker was given is in the PDB (`S_ENVBLOCK` of the linker's module, ru
 | section and file alignment | not graded | the rows read each section's size in memory, not its aligned extent | not applicable |
 | jump tables | LLVM's floor (the floor of 8 was taken back, `74968fff53`) | same | held |
 | alignment of innermost loops | 16 bytes, padded with no-ops | 16 bytes; 18,867 bytes of no-ops of two bytes or more in the x64 all-doors DLL (`llvm-objdump -d`, 2,399 of them) | **missing: step W1** |
-| alignment of functions | 16 bytes, between bodies; not in the ledger, in the section | 16 bytes, 21,860 bytes of `int3` in the x64 all-doors DLL | **missing: step W2** |
+| alignment of functions | 16 bytes, between bodies; not in the ledger, in the section | 16 bytes, 21,860 bytes of `int3` in the x64 all-doors DLL | held by the back end: no switch lowers it (step W2) |
 
 The 554 one-byte no-ops are the x64 rule that a call must not end in an epilogue; they stay.
 
@@ -228,7 +228,7 @@ Each lands alone; the bytes are estimates from the readings above unless marked 
 | step | change | bytes (estimate) | receive Ir (about 3,073 per message) | held by |
 |---|---|---|---|---|
 | **W1 (landed here)** | no innermost loop aligned on x86 and x64 (`-x86-experimental-pref-innermost-loop-alignment=0`, `crates/.cargo/capi-nostd.toml`) | pico-client-coop-nostd ledger -1.3 to -2.7 KB (1.2% of text is loop padding); api x64 -6 to -12 KB; all-doors x64 up to -18.9 KB | no-ops removed from loop entries: equal or lower, never higher; no call added | the cost gate's selftest (`config_rustflags` of the file per target, and the flag in the built case's flags); the ledger and the Windows rows read the bytes; the perf matrix reads Ir and cycles |
-| W2 | functions at 2-byte boundaries (`-align-all-functions=1`) on x86 and x64 | api x64 -8 to -12 KB; all-doors x64 about -19 KB; nothing in the ledger, which counts no padding | none: padding between bodies is never executed; cycles read on pc3-win and the Linux matrix before it lands | as W1 |
+| W2 (closed, not landed) | functions at 2-byte boundaries (`-align-all-functions=1`) on x86 and x64 | none: the switch sets the least alignment alone, and a function is laid at the greater of that and the back end's preferred one, 16 on x86, which no switch lowers. In a DLL built with it 1,725 of 1,726 functions still start at a multiple of 16 | none | nothing: the switch is not given |
 | D1 (done) | the `FileDescriptorSet` reader into `wz-app-schema`, reading the bytes in place: no schema of `descriptor.proto` built and no listing of the set made | the reader with the nanopb options 42,225 (x64, all doors), to under 20,000 | none (run once per schema); the wire's steps, which a payload's reader shares, inline in each crate | `wz-app-frame`'s `proto_descriptor_tests`, which hold its walk of the bytes to the typed reader's; the payload doors' tests |
 | D2 | the catalog read by `wz-app-schema` into fixed tables, keys stored once | message-catalog -15 to -25 KB, every door implying it the same | none | `message_catalog_tests`; `wz-capi-pico`'s catalog door tests |
 | D3 | refusals as typed causes, one text writer at the door | -6 to -10 KB in each `wz-app-frame` door that is the build's only user of `core::fmt` | none | the refusal tests of each reader, by cause and path |

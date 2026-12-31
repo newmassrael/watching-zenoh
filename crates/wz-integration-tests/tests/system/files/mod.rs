@@ -14,6 +14,7 @@ mod group_leave_twice_and_diff;
 mod ip_protocol_opinion_split;
 mod layer3_keyexpr_canon;
 mod one_dialled_peer;
+mod pico_batch_window_twice_and_diff;
 mod pico_bytes_alias_twice_and_diff;
 mod pico_callback_past_its_call_twice_and_diff;
 mod pico_close_beside_an_open_session;
