@@ -72,7 +72,9 @@
  *
  * THREADS: every function here is safe to call from any thread. They
  * read immutable tables or borrow a config the caller is responsible
- * for not mutating concurrently.
+ * for not mutating concurrently. A thread that is inside a function of the
+ * library must not be ended from outside (pthread_cancel,
+ * TerminateThread): a session may then neither close nor be dropped.
  */
 
 #ifndef WZ_CAPI_C_H

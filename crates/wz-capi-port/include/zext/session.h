@@ -844,7 +844,9 @@ zext_session_start(const z_loaned_session_t *session);
  * z_close and z_session_drop return once every drop of a closure of the
  * session is over, one that runs on another thread too, except when called
  * from inside such a drop. So the caller must hold no lock that a drop waits
- * for.
+ * for. A thread that is inside a function of the library, this one among them,
+ * must not be ended from outside (pthread_cancel, TerminateThread): a session
+ * may then neither close nor be dropped.
  * WHAT A CLOSE SENDS FIRST. All that was answered 0 (a put, a reply, a
  * declaration) is written before the Close. The whole close waits for that
  * room for the limit LINK_CLOSE_LINGER_US at most (10 seconds by default),
