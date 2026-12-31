@@ -1407,30 +1407,8 @@ fn lay_link_told<S: MulticastSocket>(
     if told == Told::OwnGroups || group.is_ipv6() {
         hear_but(&read.socket, &plan, write.socket.local());
     }
-    // Each socket holds what its own direction keeps: the joined one sends nothing, and nothing is
-    // read on the sender.
-    #[cfg(feature = "stream-socket-buffers")]
-    if cfg.buffers != StreamBuffers::NONE {
-        let StreamBuffers { send, receive } = cfg.buffers;
-        size_group_socket(
-            &read.socket,
-            StreamBuffers {
-                send: None,
-                receive,
-            },
-        )?;
-        size_group_socket(
-            &write.socket,
-            StreamBuffers {
-                send,
-                receive: None,
-            },
-        )?;
-    }
-    #[cfg(feature = "host-multicast")]
-    if !states_receive_buffer(cfg) {
-        widen_receive(&read.socket, &write.socket);
-    }
+    #[cfg(any(feature = "stream-socket-buffers", feature = "host-multicast"))]
+    size_link_sockets(&read.socket, &write.socket, cfg)?;
     // The link sends on this socket alone, so it alone is marked, as upstream's link marks its own.
     #[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
     if let Some(dscp) = cfg.sends.dscp {
@@ -1587,6 +1565,42 @@ fn joined_on<S: MulticastSocket>(
         socket,
         peer: plan.peer(at.port()),
     })
+}
+
+/// Give a link's `read` and `write` sockets the buffers `cfg` states, and the read one a wider
+/// receive buffer where it states none. Out of line, as [`hear_but`] is.
+#[cfg(any(feature = "stream-socket-buffers", feature = "host-multicast"))]
+#[inline(never)]
+fn size_link_sockets<S: MulticastSocket>(
+    read: &S,
+    write: &S,
+    cfg: &SocketConfig<'_>,
+) -> Result<(), MulticastError<S::Error>> {
+    // Each socket holds what its own direction keeps: the joined one sends nothing, and nothing is
+    // read on the sender.
+    #[cfg(feature = "stream-socket-buffers")]
+    if cfg.buffers != StreamBuffers::NONE {
+        let StreamBuffers { send, receive } = cfg.buffers;
+        size_group_socket(
+            read,
+            StreamBuffers {
+                send: None,
+                receive,
+            },
+        )?;
+        size_group_socket(
+            write,
+            StreamBuffers {
+                send,
+                receive: None,
+            },
+        )?;
+    }
+    #[cfg(feature = "host-multicast")]
+    if !states_receive_buffer(cfg) {
+        widen_receive(read, write);
+    }
+    Ok(())
 }
 
 /// Have `socket` hear what `plan`'s link does and none of what the link sends from `own`. Out of
