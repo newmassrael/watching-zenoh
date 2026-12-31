@@ -1053,17 +1053,16 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_live_sends");
     }
-    // A write sent face by face where each face keeps its own place: a put, a get and a group's
-    // write. A session that writes none of them steps its faces' windows alone
-    // (`Session::step_face_windows`).
-    let face_writes = face_places && (pushes || queries || set("CARGO_FEATURE_GROUP"));
+    // A publish sent face by face where each face keeps its own place, a group's leg among them. A
+    // session that publishes nothing steps its faces' windows alone (`Session::step_face_windows`).
+    let face_writes = face_places && pushes;
     if face_writes {
         println!("cargo:rustc-cfg=wz_face_writes");
     }
     // The faces a reach takes, read before the legs are written apart from the take
     // (`Session::faces_reached`): every write where each face keeps its own place, and a put's
     // and a get's under the send lock.
-    if face_writes || (send_lock && (pushes || queries)) {
+    if (face_places || send_lock) && (pushes || queries) {
         println!("cargo:rustc-cfg=wz_reached_faces");
     }
     // A fan-out of one write over the session's faces, whose outcome is a `FanoutError`: a send
