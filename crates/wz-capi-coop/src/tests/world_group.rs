@@ -1378,6 +1378,131 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
     });
 }
 
+/// A member whose link is laid again beneath its session is heard from another address, its numbers
+/// going on, and says its tokens again of itself: its peer is told none of them gone with the address it
+/// left. Where what it says first is lost, with its JOIN or without, one told gone meanwhile is told there
+/// again behind its next beacon, and none is told there twice. The CONTROLs are the one join of the
+/// member, and the address its peer knows it by. Turned red by a link laid again that owes no token
+/// (`GroupNotes::owe_tokens`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "interest-answer",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen",
+    any(feature = "link-facts", feature = "threads")
+))]
+#[test]
+fn a_member_whose_link_is_laid_again_leaves_no_token_it_holds_told_gone() {
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
+    use wz_codecs::wire_const;
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+
+    use super::sim::{each_seed, Carried, SESSION_HOST};
+
+    const KEYS: [&str; 2] = ["demo/node/one", "demo/node/two"];
+    /// What the network loses of what the member says.
+    const NOTHING: u8 = 0;
+    const ALL: u8 = 1;
+    const ALL_BUT_JOINS: u8 = 2;
+
+    each_seed(|seed| {
+        for first in [NOTHING, ALL, ALL_BUT_JOINS] {
+            let case = format!("first {first}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let lan: &'static Lan = Box::leak(Box::default());
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
+            let short = |config: &mut crate::tests::Stated| {
+                config.groups[0].profile.lease_ms = 1_000;
+                config.groups[0].profile.join_interval_ms = 250;
+            };
+            let member = open_member_on(&sim, groups, 0xb6, short, |_| {});
+            let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+            let peer = open_member_on(&sim, WorldGroups::on(other, |_| {}), 0xa1, short, |_| {});
+            let turns = |ms: u64| {
+                for _ in 0..ms / 10 {
+                    sim.advance_ms(10);
+                    for session in [&member, &peer] {
+                        assert_eq!(SessionDrive::step_once(&**session, 0), Ok(()), "{case}");
+                    }
+                }
+            };
+            let loses = Arc::new(AtomicU8::new(NOTHING));
+            let now = Arc::clone(&loses);
+            sim.carry_by(move |from, bytes| {
+                let join = bytes.first().map(|head| head & 0x1f) == Some(wire_const::T_MID_JOIN);
+                let lost = match now.load(Relaxed) {
+                    ALL => true,
+                    ALL_BUT_JOINS => !join,
+                    _ => false,
+                };
+                if lost && from.ip() == SESSION_HOST {
+                    Carried::Lost
+                } else {
+                    Carried::Once
+                }
+            });
+            turns(1_000);
+            let told = KEYS.map(|key| {
+                let told: Arc<Mutex<Vec<LivelinessSampleKind>>> = Arc::default();
+                let into = Arc::clone(&told);
+                let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    into.lock().unwrap().push(sample.kind);
+                });
+                let watch = ListenerAsk::liveliness_subscriber(false, sink);
+                peer.declare_entity_on_wire(key, WireKey::literal(), None, watch)
+                    .expect("the session declares it");
+                told
+            });
+            turns(100);
+            for key in KEYS {
+                member
+                    .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                    .expect("the session declares it");
+            }
+            turns(1_000);
+            // Away for less than its lease, and back from another port.
+            loses.store(ALL, Relaxed);
+            turns(300);
+            loses.store(first, Relaxed);
+            lan.lays_again.store(true, Relaxed);
+            lan.moved.store(true, Relaxed);
+            sim.relay(SESSION_HOST, LAID_AGAIN_ON);
+            sim.refuse_next_datagram_of(SESSION_HOST, 0, libc::ENETUNREACH);
+            while lan.moved.load(Relaxed) {
+                turns(10);
+            }
+            turns(200);
+            loses.store(NOTHING, Relaxed);
+            turns(16_000);
+            use LivelinessSampleKind::{Delete, Put};
+            for told in &told {
+                let told = told.lock().unwrap().clone();
+                if first == NOTHING {
+                    assert_eq!(told, [Put], "{case}");
+                } else {
+                    let there: &[_] = &[Put, Delete, Put];
+                    assert!(told == [Put] || told == there, "{case}: {told:?}");
+                }
+            }
+            assert_eq!(lan.joins.load(Relaxed), 1, "CONTROL: one join, {case}");
+            let knows = peer.face_snapshots().iter().any(|face| {
+                let mut links = face.links.iter();
+                links.any(|link| link.dst.to_string() == format!("udp/{LAID_AGAIN_ON}"))
+            });
+            assert!(knows, "CONTROL: by its address, {case}");
+            SessionDrive::close(&*member);
+            SessionDrive::close(&*peer);
+        }
+    });
+}
+
 /// A member whose interface goes and returns within its lease, once and again, is told gone by
 /// nobody: neither its peer's listeners of its token nor its own of the peer's hear a DELETE, it
 /// joins nothing anew. CONTROL: a half ended by the same return has the member told its peer went.

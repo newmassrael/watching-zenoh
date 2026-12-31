@@ -1412,6 +1412,8 @@ fn answer_awaited<
         }
         if awaited & super::group::AWAITS_TELLING != 0 {
             notes.owe_newcomers();
+            #[cfg(feature = "liveliness")]
+            notes.say_tokens_owed(tx);
         }
     }
     // Such a build keeps no rest of an answer.
@@ -20236,7 +20238,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // group due again within its tick (`group::GroupPump::due_us`).
         let owes = pump.owes_sends(now_us, most.is_none());
         // Ahead of the place and the lock, so no sender waits for what the system is asked.
-        let laid_again = pump.look_at_interface(now_us);
+        let (met_again, laid_again) = pump.look_at_interface(now_us);
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
@@ -20288,6 +20290,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(feature = "connectivity"))]
         let _ = laid_again;
+        #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+        if met_again {
+            pump.notes().owe_tokens();
+        }
+        #[cfg(not(all(feature = "interest-answer", feature = "liveliness")))]
+        let _ = met_again;
         // SAFETY: in the one-lock form the session's lock is held from here until the first
         // record the step read is handed out or the first wait in the group's receive, and the
         // step lets go of the hold taken with this key before either: its own sends are made, and
