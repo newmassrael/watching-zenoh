@@ -218,7 +218,7 @@ impl UdpGroup {
     }
 
     /// Every group of the `join=` list, in the order written, each of the group's family: joined
-    /// beside the group on the same socket.
+    /// beside the group by the one link.
     pub fn joins(&self) -> &[IpAddr] {
         &self.joins
     }

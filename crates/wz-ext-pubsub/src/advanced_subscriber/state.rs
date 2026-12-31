@@ -1076,6 +1076,62 @@ impl Marks {
     }
 }
 
+/// What came of the nodes that owe a history the end of their answers, by what may tell what is missing of
+/// it: the last of these that is so of a source of theirs.
+#[cfg(feature = "engine-host")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CameOf {
+    /// Nothing did, so nothing ever tells.
+    Nothing,
+    /// Of sources with numbers, which told already what was before the first of them.
+    Told,
+    /// Of sources with numbers, which may tell it.
+    Numbers,
+    /// Of one ordered by time, whose samples tell of nothing that is missing.
+    Times,
+    /// Of one ordered by time that is asked again for what went for the room alone: each of those that
+    /// does not come is counted by itself.
+    LetGo,
+}
+
+/// What a subscriber counts of the history it asked for last.
+#[cfg(feature = "engine-host")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counted {
+    /// Nothing: every node asked so far gave all of its answer, or may still.
+    Nothing,
+    /// One, until the numbers of every source that came of the nodes that owe it told what is missing.
+    UntilTold,
+    /// One, for good: some of it nothing tells.
+    ForGood,
+    /// One, and it was taken back, the numbers having told.
+    TakenBack,
+}
+
+#[cfg(feature = "engine-host")]
+impl Counted {
+    /// What is counted once a node's answer did not end, as what `came` of it says, and whether that is
+    /// one more. The one rule of a history's debts: a node owes it from being asked until its own answer
+    /// ends, and owes for good once it goes or its time is over. One history is one count however many
+    /// nodes owe it, which nothing but the values of those nodes themselves takes back.
+    const fn owed(self, came: CameOf) -> (Self, bool) {
+        match (self, came) {
+            (_, CameOf::LetGo) => (self, false),
+            (Self::TakenBack, CameOf::Told) => (self, false),
+            (Self::Nothing | Self::TakenBack, CameOf::Told | CameOf::Numbers) => {
+                (Self::UntilTold, true)
+            }
+            (Self::UntilTold | Self::ForGood, CameOf::Told | CameOf::Numbers) => (self, false),
+            (Self::Nothing | Self::TakenBack, CameOf::Nothing | CameOf::Times) => {
+                (Self::ForGood, true)
+            }
+            (Self::UntilTold | Self::ForGood, CameOf::Nothing | CameOf::Times) => {
+                (Self::ForGood, false)
+            }
+        }
+    }
+}
+
 impl SourceState {
     /// A sample of the source's life was handed on.
     const DELIVERS: Marks = Marks(1);
@@ -1498,6 +1554,36 @@ impl SourceState {
     #[cfg(feature = "advanced-recovery")]
     fn begun(&self) -> bool {
         self.marks.has(Self::ANSWERS) && !self.marks.has(Self::AGAIN) && !self.is_silent()
+    }
+
+    /// What came of `source`, this one, whose node owes a history the end of its answer: its numbers, if
+    /// it has any, are to tell what is missing of it from here on ([`State::numbers_tell`]).
+    #[cfg(feature = "engine-host")]
+    fn owes(&mut self, source: &SourceKey) -> CameOf {
+        if !self.delivers() && self.held.len() == 0 {
+            return CameOf::Nothing;
+        }
+        match source {
+            SourceKey::Sequenced(_) => {
+                self.went.set(Self::UNHEARD, true);
+                if self.links.has(Self::TELLS) {
+                    CameOf::Told
+                } else {
+                    CameOf::Numbers
+                }
+            }
+            SourceKey::Timestamped(_) if self.marks.has(Self::ASKED_REST) => CameOf::LetGo,
+            SourceKey::Timestamped(_) => CameOf::Times,
+        }
+    }
+
+    /// Whether the node of this one, `source`, is asked once more for a get of every publisher's history
+    /// that ran out of its time ([`State::node_to_ask_again`]), `own` being the session's node.
+    #[cfg(feature = "engine-host")]
+    fn is_asked_again(&self, source: &SourceKey, own: &[u8]) -> bool {
+        self.behind(source.order(), true)
+            && self.begun()
+            && !wz_session_core::peer_target::names_node(source.node(), own)
     }
 
     /// Whether what the source holds back waits for older samples a get is still to bring, while every
@@ -2884,7 +2970,10 @@ fn unanswered(
     let mut slot = 0;
     while let Some((_, source, state)) = sources.next_held(&mut slot) {
         let out = state.behind(source.order(), history_pending) || state.pending_queries != 0;
-        if out && source.node() == of.node() && state.marks.has(SourceState::ANSWERS) {
+        if out
+            && state.marks.has(SourceState::ANSWERS)
+            && wz_session_core::peer_target::names_node(source.node(), of.node())
+        {
             return false;
         }
     }
@@ -3267,11 +3356,9 @@ impl State {
     /// once the wait for one is over ([`Self::history_cut`]).
     #[cfg(feature = "engine-host")]
     const CUT: Marks = Marks(1 << 6);
-    /// [`Self::note_nodes`] noted a node that came, and none asked again for the room its link has since:
-    /// the count noted may be past one with room that a get's end is still to ask
-    /// ([`Self::rooms_since`]). No mark of the history asked for, so none of those takes it back.
+    /// The one counted of the history asked for was taken back ([`Self::numbers_tell`]).
     #[cfg(feature = "engine-host")]
-    const PASSED_ROOM: Marks = Marks(1 << 7);
+    const TOLD: Marks = Marks(1 << 7);
     /// A message of a node every publisher's history is asked of was lost, and no answer brought a sample
     /// since ([`Self::note_answer`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -4338,7 +4425,7 @@ impl State {
                     {
                         #[cfg(feature = "engine-host")]
                         if seen == Seen::Unsure {
-                            self.count_unheard();
+                            self.count_unheard_of(tag);
                         }
                         return run;
                     }
@@ -4836,7 +4923,9 @@ impl State {
     /// of before it ran out of its time, so its node's answer may be cut short. Passed over are the
     /// sources of `own`, this session's node, those whose node gave all of its answer, and those that
     /// wait for a second get already.
+    // Out of line, as [`Self::node_asked`] is: the walk that asks each had it laid out twice.
     #[cfg(feature = "engine-host")]
+    #[inline(never)]
     pub(super) fn node_to_ask_again(
         &mut self,
         from: &mut usize,
@@ -4844,9 +4933,25 @@ impl State {
     ) -> Option<(SourceTag, SourceKey)> {
         loop {
             let (tag, source, state) = self.sources.next_held(from)?;
-            let waits = state.behind(source.order(), true);
-            if waits && state.begun() && source.node() != own {
+            if state.is_asked_again(source, own) {
                 return Some((tag, source.clone()));
+            }
+        }
+    }
+
+    /// The next source, from the slot `from` on, a sample came of, and whether its node is asked again as
+    /// a get of every publisher's history ends out of its time ([`Self::node_to_ask_again`]).
+    #[cfg(feature = "engine-host")]
+    pub(super) fn next_come(
+        &mut self,
+        from: &mut usize,
+        own: &[u8],
+    ) -> Option<(SourceTag, SourceKey, bool)> {
+        loop {
+            let (tag, source, state) = self.sources.next_held(from)?;
+            let again = state.is_asked_again(source, own);
+            if again || state.delivers() || state.held.len() != 0 {
+                return Some((tag, source.clone(), again));
             }
         }
     }
@@ -4865,6 +4970,7 @@ impl State {
     /// waits for that and for none after it. Told once the get is taken, as one that is not leaves
     /// them waiting for the history owed.
     #[cfg(feature = "engine-host")]
+    #[inline(never)]
     pub(super) fn node_asked(&mut self, node: Option<&[u8]>) {
         let mut slot = 0;
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
@@ -4874,14 +4980,6 @@ impl State {
                 state.marks.set(SourceState::AGAIN, true);
             }
         }
-    }
-
-    /// Whether the source `tag` names is of `node`.
-    #[cfg(feature = "engine-host")]
-    pub(super) fn is_of_node(&mut self, tag: SourceTag, node: &[u8]) -> bool {
-        (self.sources.tagged_mut(tag)).is_some_and(|(source, _)| {
-            wz_session_core::peer_target::names_node(source.node(), node)
-        })
     }
 
     /// The get that asked the node of the source `tag` names again did not reach it, its link having had
@@ -5532,7 +5630,7 @@ impl State {
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn node_answered_holed(&mut self, tag: SourceTag) {
         if self.history_told(Some(tag)).0 != Some(true) {
-            self.count_unheard();
+            self.count_unheard_by(tag);
         }
     }
 
@@ -5637,39 +5735,6 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn note_nodes(&mut self, nodes: u32) {
         self.nodes_at_ask = nodes;
-        self.unheard.set(Self::PASSED_ROOM, true);
-    }
-
-    /// As [`Self::note_nodes`], of a get that asks every node, one whose link had no room for another
-    /// get among them.
-    #[cfg(feature = "engine-host")]
-    pub(super) fn note_every(&mut self, nodes: u32) {
-        self.nodes_at_ask = nodes;
-        self.unheard.set(Self::PASSED_ROOM, false);
-    }
-
-    /// The node counted `nodes` as its link had room again is asked what a get it lacked room for was
-    /// to ask. Beside the count of the nodes that came, which may be past it already: the word of that
-    /// room comes with the get's end, behind one that came since.
-    #[cfg(feature = "engine-host")]
-    pub(super) fn note_room(&mut self, nodes: u32) {
-        self.unheard.set(Self::PASSED_ROOM, false);
-        // The count wraps.
-        if nodes.wrapping_sub(self.nodes_at_ask) <= u32::MAX / 2 {
-            self.nodes_at_ask = nodes;
-        }
-    }
-
-    /// The count past which a node with room again is one a get left out, that was asked as the engine
-    /// had come to reach `asked` nodes: the last noted, or, where a node that came is noted past it, that
-    /// get's own.
-    #[cfg(feature = "engine-host")]
-    pub(super) fn rooms_since(&self, asked: u32) -> u32 {
-        if self.unheard.has(Self::PASSED_ROOM) {
-            asked
-        } else {
-            self.nodes_at_ask
-        }
     }
 
     /// The get of every publisher's history asked at `noted` ([`Self::note_nodes`]) chose its links once
@@ -5810,20 +5875,24 @@ impl State {
         Some(instant(by, now_ms))
     }
 
-    /// Count the history that was cut short once the time of it is come at `now_ms`, or, by `room`'s
-    /// word, no node comes any more. The answer is the millisecond the subscriber is to be told by of
-    /// what waits for a node yet, as its engine tells once, and the end of any get may be what it told
-    /// of. None where nothing does.
+    /// Whether the history that was cut short is to be counted: once the time of it is come at
+    /// `now_ms`, or, by `room`'s word, no node comes any more. One that is not over is noted again.
     #[cfg(feature = "engine-host")]
-    pub(super) fn wait_ends(&mut self, now_ms: u64, room: RoomWord) -> Option<u64> {
-        if self.unheard.has(Self::CUT) {
-            let by = self.cut_by;
-            if room == RoomWord::Over || is_come(by, now_ms) {
-                self.count_unheard();
-            } else {
-                self.note_owed(by);
-            }
+    pub(super) fn cut_ends(&mut self, now_ms: u64, room: RoomWord) -> bool {
+        if !self.unheard.has(Self::CUT) {
+            return false;
         }
+        let over = room == RoomWord::Over || is_come(self.cut_by, now_ms);
+        if !over {
+            self.note_owed(self.cut_by);
+        }
+        over
+    }
+
+    /// The millisecond the subscriber is to be told by of what waits for a node yet, as its engine tells
+    /// once, and the end of any get may be what it told of. None where nothing does.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn wait_ends(&self, now_ms: u64) -> Option<u64> {
         let by = self
             .recoveries_owed
             .filter(|_| self.marks.has(Self::AWAITS_NODE))?;
@@ -5905,40 +5974,76 @@ impl State {
             .is_some_and(|(key, _)| matches!(key, SourceKey::Timestamped(_)))
     }
 
-    /// The history the subscriber asked for came short, its end not heard: one more is counted lost,
-    /// as nothing tells how many samples it left out, however many gets asked for it. Counted no
-    /// more once the numbers of every source it began to come of tell ([`Self::numbers_tell`]). None
-    /// where what went for the room alone was asked for: each of those is counted as it does not come.
+    /// The history the subscriber asked for came short of a node nothing says which: what came of any
+    /// source may be that one's ([`Self::count_owed`]).
     #[cfg(feature = "engine-host")]
     pub(super) fn count_unheard(&mut self) {
-        self.unheard.set(Self::CUT, false);
-        if self.unheard.has(Self::UNHEARD) {
-            return;
-        }
-        let (mut numbered, mut timed, mut rest) = (false, false, false);
-        let mut slot = 0;
+        let (mut came, mut slot) = (CameOf::Nothing, 0);
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
-            let came = state.delivers() || state.held.len() != 0;
-            match source {
-                SourceKey::Sequenced(_) if came => {
-                    state.went.set(SourceState::UNHEARD, true);
-                    numbered = true;
-                }
-                SourceKey::Timestamped(_) if came => {
-                    timed = true;
-                    rest |= state.marks.has(SourceState::ASKED_REST);
-                }
-                _ => {}
+            came = came.max(state.owes(source));
+        }
+        self.count_owed(came);
+    }
+
+    /// The history of the source `tag` names alone came short, whatever came of another.
+    #[cfg(feature = "engine-host")]
+    fn count_unheard_of(&mut self, tag: SourceTag) {
+        let came = self.came_of(tag);
+        self.count_owed(came);
+    }
+
+    /// Every publisher's history came short of the node of the source `tag` names, which owes it for all
+    /// its sources: what tells of one of them tells nothing of another that does not.
+    #[cfg(feature = "engine-host")]
+    fn count_unheard_by(&mut self, tag: SourceTag) {
+        let Some(of) = (self.sources.tagged_mut(tag)).map(|(source, _)| source.clone()) else {
+            return;
+        };
+        let (mut came, mut slot) = (CameOf::Nothing, 0);
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            if wz_session_core::peer_target::names_node(source.node(), of.node()) {
+                came = came.max(state.owes(source));
             }
         }
-        if rest {
-            return;
+        self.count_owed(came);
+    }
+
+    /// The history a get asked for came short: of the source `of` names, or of every publisher's.
+    #[cfg(feature = "engine-host")]
+    fn count_short(&mut self, of: Option<SourceTag>) {
+        match of {
+            Some(tag) => self.count_unheard_of(tag),
+            None => self.count_unheard(),
         }
-        self.unheard.0 = self.unheard.0
-            & (Self::ASKED.0 | Self::REPEATS.0 | Self::PASSED_ROOM.0 | Self::TOLD_SINCE.0)
-            | Self::UNHEARD.0;
-        self.unheard.set(Self::NUMBERED, numbered && !timed);
-        self.lost = self.lost.saturating_add(1);
+    }
+
+    /// What came of the source `tag` names, whose node owes its history the end of its answer: its
+    /// numbers, if it has any, are among those that are to tell from here on ([`Self::numbers_tell`]).
+    #[cfg(feature = "engine-host")]
+    pub(super) fn came_of(&mut self, tag: SourceTag) -> CameOf {
+        (self.sources.tagged_mut(tag)).map_or(CameOf::Nothing, |(source, state)| state.owes(source))
+    }
+
+    /// The history asked for came short of nodes that `came` says all of that came of: counted as
+    /// [`Counted::owed`] says.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn count_owed(&mut self, came: CameOf) {
+        self.unheard.set(Self::CUT, false);
+        let counted = match self.unheard {
+            stands if !stands.has(Self::UNHEARD) => Counted::Nothing,
+            stands if stands.has(Self::TOLD) => Counted::TakenBack,
+            stands if stands.has(Self::NUMBERED) => Counted::UntilTold,
+            _ => Counted::ForGood,
+        };
+        let (counted, more) = counted.owed(came);
+        if more {
+            self.lost = self.lost.saturating_add(1);
+            self.unheard.set(Self::BRINGS, false);
+        }
+        self.unheard.set(Self::UNHEARD, counted != Counted::Nothing);
+        self.unheard.set(Self::TOLD, counted == Counted::TakenBack);
+        self.unheard
+            .set(Self::NUMBERED, counted == Counted::UntilTold);
     }
 
     /// The numbers of `source` told what the history that came short left out of it, or that it left
@@ -5970,6 +6075,7 @@ impl State {
             }
         }
         self.unheard.set(Self::NUMBERED, false);
+        self.unheard.set(Self::TOLD, true);
         match self.lost.checked_sub(1) {
             Some(lost) => self.lost = lost,
             None => self.unheard.set(Self::TOLD_SINCE, true),
@@ -6003,7 +6109,7 @@ impl State {
     /// counted of its own if it comes short.
     #[cfg(feature = "engine-host")]
     fn asks_history(&mut self) {
-        if self.unheard.0 & !Self::PASSED_ROOM.0 == 0 || self.global_pending_queries != 0 {
+        if self.unheard.0 == 0 || self.global_pending_queries != 0 {
             return;
         }
         let mut slot = 0;
@@ -6020,7 +6126,7 @@ impl State {
                 state.links.set(SourceState::TELLS, true);
             }
         }
-        self.unheard.0 &= Self::TOLD_SINCE.0 | Self::PASSED_ROOM.0;
+        self.unheard.0 &= Self::TOLD_SINCE.0;
     }
 
     /// A get is asked, for a history or for a hole.
@@ -6031,11 +6137,24 @@ impl State {
         self.unheard.set(Self::ASKED, true);
     }
 
-    /// The get last noted ([`Self::note_get`]) asked nobody, so none brings what another does for it.
+    /// The get last noted ([`Self::note_get`]), of what `of` names as [`Self::asked`] does, asked nobody, so
+    /// none brings what another does for it, and its end, which was walked, was no answer of the source's
+    /// node: that said as much before it of what is before its first as it does now, `told`.
     #[cfg(feature = "engine-host")]
-    pub(super) fn asked_nobody(&mut self) {
+    pub(super) fn asked_nobody(&mut self, of: Option<SourceTag>, told: bool) {
         let before = self.unheard.has(Self::REPEATS);
         self.unheard.set(Self::ASKED, before);
+        if let Some((_, state)) = of.and_then(|tag| self.sources.tagged_mut(tag)) {
+            state.links.set(SourceState::TELLS, told);
+        }
+    }
+
+    /// Whether the numbers of the source `of` names tell all that is missing of it
+    /// ([`SourceState::TELLS`]).
+    #[cfg(feature = "engine-host")]
+    pub(super) fn tells(&mut self, of: Option<SourceTag>) -> bool {
+        of.and_then(|tag| self.sources.tagged_mut(tag))
+            .is_some_and(|(_, state)| state.links.has(SourceState::TELLS))
     }
 
     /// Count the asking of a get of the source `tag` names beside the get's own count, so a get
@@ -6333,19 +6452,20 @@ impl State {
     #[cold]
     #[inline(never)]
     fn follows_loss(&mut self, source: &SourceKey) -> (bool, bool) {
+        let met = self.sources.get_mut(source);
+        let met = met.map(|(slot, state)| (slot, state.links.has(SourceState::LOST)));
         let lost = self.losses.take(Self::LOSS);
         if lost {
             self.losses.set(Self::LOST, true);
             let mut slot = 0;
-            while let Some((_, key, state)) = self.sources.next_held(&mut slot) {
-                if key != source {
+            while let Some((tag, _, state)) = self.sources.next_held(&mut slot) {
+                if met.is_none_or(|(own, _)| own != tag.slot()) {
                     state.links.set(SourceState::LOST, true);
                 }
             }
         }
-        let met = self.sources.get_mut(source);
         // The first of a source may follow any loss there was.
-        let before = met.is_none_or(|(_, state)| state.links.has(SourceState::LOST));
+        let before = met.is_none_or(|(_, before)| before);
         (lost || before, before && self.every_out() > 1)
     }
 
@@ -6491,7 +6611,7 @@ impl State {
                     && !state.asks_hole(source)
             })
         {
-            self.count_unheard();
+            self.count_short(of);
             return Holed::Over;
         }
         let (recovers, watched) = (self.retransmission, self.silence_ms != 0);
@@ -6534,7 +6654,7 @@ impl State {
         }
         let barren = asked && !brought && !(told.is_some() && Self::asks_barren(&mut self.losses));
         if barren {
-            self.count_unheard();
+            self.count_short(of);
             return Holed::Over;
         }
         if of.is_none() {
@@ -6658,7 +6778,7 @@ impl State {
                 matches!(source, SourceKey::Sequenced(_)) && !state.asks_hole(source)
             });
         if short {
-            self.count_unheard();
+            self.count_unheard_of(tag);
         }
         owed
     }
@@ -6733,8 +6853,10 @@ impl State {
                 Some(0) => {
                     let (lost, short) = state.waited_out(key, every);
                     self.lost = self.lost.saturating_add(lost);
-                    if short {
-                        self.count_unheard();
+                    if short && every {
+                        self.count_unheard_by(tag);
+                    } else if short {
+                        self.count_unheard_of(tag);
                     }
                     return Some(tag);
                 }
@@ -6795,7 +6917,7 @@ impl State {
                 state.pending_queries = 1;
                 state.marks.set(SourceState::GOES_ON, true);
                 if !state.asks_hole(key) {
-                    self.count_unheard();
+                    self.count_unheard_of(tag);
                 }
                 return Some(Owed::Unanswered(tag));
             }
@@ -6812,7 +6934,7 @@ impl State {
                     continue;
                 }
                 state.owed = Owes::Nothing;
-                self.count_unheard();
+                self.count_unheard_of(tag);
                 return Some(Owed::Unanswered(tag));
             }
             let left = by.wrapping_sub(now_ms as u32);
@@ -6821,7 +6943,7 @@ impl State {
                 if room == RoomWord::Over || is_come(by, now_ms) || !waits {
                     state.owed = Owes::Nothing;
                     if waits && !state.delivers() {
-                        self.count_unheard();
+                        self.count_unheard_of(tag);
                     }
                     return Some(Owed::Unanswered(tag));
                 }

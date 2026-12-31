@@ -2620,6 +2620,11 @@ def selftest() -> int:
         expect("a red one is asked for once what it is built of moved",
                planned(repaired, {"compile:app": Last(stamp, 5.0, red=True), "compile:tool": Last("s", 5.0)}) == ["compile:app"])
         expect("and while it did not move the red stands", planned(tip, {"compile:app": Last(stamp, 5.0, red=True)}) == [])
+        # Red if a board's build a landing left red waits for a night to say it was mended.
+        on_board = "compile:{0.package}.{0.target}".format(land_compiles.BOARDS[1])
+        board_red = {on_board: Last(builds.stamp(builds.every()[on_board]), 5.0, red=True)}
+        spare_mended = fx.commit({"spare/src/lib.rs": "//! mended\n"})
+        expect("so is a board's", [planned(at, board_red).count(on_board) for at in (tip, spare_mended)] == [0, 1])
         # Red if a build that passes after a red leaves nothing that says what it was red for.
         for last, mark in ((Last(stamp, 5.0, red=True, cause="k"), f"{RED_MARK}k"), (Last("s", 5.0, asked="unanswered", cause="k"), "")):
             again = {line["name"]: line["stamp"] for line in plan_compiles(fx.root, repaired, {"compile:app": last})}["compile:app"]

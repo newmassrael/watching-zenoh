@@ -5232,6 +5232,7 @@
 "zp_batch_flush 1 loan-of-gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "zp_batch_flush 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "zp_batch_flush 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
+"zp_batch_start 0 scene-open-window" = "compared crates/wz-integration-tests/tests/system/files/pico_batch_window_twice_and_diff.rs::a_start_on_an_open_window_is_refused_on_both_libraries"
 "zp_batch_start 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "zp_batch_start 1 live-empty" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `return _z_session_close(_Z_RC_IN_VAL(zs));` against `zenoh-c/src/session.rs` @ `for entites declared on this session will return a error.` by crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "zp_batch_start 1 loan-of-gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"

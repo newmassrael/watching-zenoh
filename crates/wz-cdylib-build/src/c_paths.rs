@@ -6,8 +6,8 @@
 //! the packaging rule of `scripts/lib/build_normalization.py` writes it), and its C is mapped by the
 //! directories of that map, so the C's debug information, which the linker copies into the library's
 //! symbols, names them by the tokens the Rust's does. The map is the Rust flags' one decision; the C
-//! follows it: by the C compiler's own option where it has one, and by the objects it wrote, named
-//! again, where the compiler is MSVC's ([`crate::names_by_token`]).
+//! follows it by the C compiler's own options ([`target_c_path_map_flags`]), and what MSVC's librarian,
+//! which has none, writes is named after it ([`crate::names_by_token`]).
 
 use std::path::PathBuf;
 
@@ -62,20 +62,22 @@ fn target_is_msvc() -> bool {
     std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
 }
 
-/// [`c_path_map_flags`] of the target the running build script compiles for, which reruns on the
-/// flags it reads (`CARGO_ENCODED_RUSTFLAGS`); none for an MSVC target, whose libraries are named by
-/// [`target_c_names_by_token`].
+/// The flags that map the directories for the C compiler of the target the running build script compiles
+/// for ([`c_path_map_flags`], and [`crate::msvc_path_map_flags`] for an MSVC target), which reruns on
+/// the flags it reads (`CARGO_ENCODED_RUSTFLAGS`).
 pub fn target_c_path_map_flags() -> Vec<String> {
+    let maps = target_directory_maps();
     if target_is_msvc() {
-        return Vec::new();
+        crate::msvc_path_map_flags(&maps)
+    } else {
+        c_path_map_flags(&maps)
     }
-    c_path_map_flags(&target_directory_maps())
 }
 
-/// Names the directories of the build in the static libraries `archives` the running build script
-/// has MSVC compile, before the library's link reads them ([`crate::names_by_token`]). On another
-/// target, or where the Rust is mapped by nothing, they are not opened. A library that cannot be
-/// read or named stops the build.
+/// Holds the static libraries `archives` the running build script has MSVC compile, before the
+/// library's link reads them, to name no directory of the build, the names of their members named by
+/// token ([`crate::names_by_token`]). On another target, or where the Rust is mapped by nothing, they
+/// are not opened. A library that names one still, or cannot be read, stops the build.
 pub fn target_c_names_by_token(archives: &[PathBuf]) {
     let maps = target_directory_maps();
     if !target_is_msvc() || maps.is_empty() {

@@ -7601,7 +7601,10 @@ impl<
     /// ([`FaceRouter::refused_declarations`]) and neither held nor passed on, so its withdrawal
     /// finds nothing; and so when a face that numbers its declarations would add an id past as
     /// many to the index of its ids ([`MeshDeclaredIds`]). What the node hosts is written to the
-    /// tables without passing here, and is counted among the rows held.
+    /// tables without passing here, and is counted among the rows held. One the node's closed key set
+    /// does not meet ([`taken_keys::TakenKeys::admits_declared`]) is neither held nor passed on either,
+    /// and no refusal; a row its face holds under that id already moves to the new key, as it would
+    /// to any other, and so ends for the key it left.
     fn admits_declaration(
         &self,
         plane: DeclKind,
@@ -7610,6 +7613,11 @@ impl<
         decl_id: u64,
         declared: &Declared,
     ) -> bool {
+        if !self.taken_keys.admits_declared(&declared.keyexpr())
+            && self.adds_a_declaration(plane, inbound, region, decl_id, declared)
+        {
+            return false;
+        }
         let limit = self.declaration_limit(plane);
         let Some(most) = limit.most() else {
             return true;

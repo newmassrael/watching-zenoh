@@ -3,9 +3,9 @@
 
 //! A session over `udp/` to one peer whose socket has no room for a datagram, as one whose send
 //! buffer is full until the network card drains it. The socket answers a send at once, so what
-//! waits for its room is the put, within the wait of its own class and no longer, where zenoh-pico's
-//! waits in its socket for as long as the interface takes nothing. The socket is the simulated
-//! world's (`tests::sim`), so a wait spends the world's clock alone and its length is read off it.
+//! waits for its room is the put, within the wait of its own class and no longer. The socket is the
+//! simulated world's (`tests::sim`), so a wait spends the world's clock alone and its length is read
+//! off it.
 //! Each test runs under every seed. A build whose session keeps the batch its socket refused answers
 //! the put that made it as sent and has the next one wait, so each test puts until one waited.
 
@@ -168,4 +168,72 @@ fn a_put_on_a_datagram_socket_that_takes_nothing_ends_with_its_own_wait() {
             SessionDrive::close(&*client);
         });
     }
+}
+
+/// A put that may not be dropped, refused behind a batch its window filled and its link gave up for
+/// want of room, is its caller's still and counted lost by none, as each one refused after it is;
+/// what the batch held was answered as sent and is counted, so the puts answered as sent are those
+/// the peer heard and those counted lost. Turned red by a refused put counted with the batch ahead
+/// of it.
+#[cfg(feature = "session-counts")]
+#[test]
+fn a_put_refused_behind_a_batch_given_up_for_room_is_its_callers_and_not_lost() {
+    use wz_capi_port::BatchStep;
+    /// Bytes of a put, a few of which fill a datagram.
+    const BODY: usize = 400;
+    /// The puts made on the full socket: past the batch it refuses, and past the one put refused
+    /// behind it.
+    const ON_FULL: u8 = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim);
+        let clock = sim.clock();
+        let put = |value: u8| {
+            let began_us = clock.now_us();
+            let answer = client.publish_on_wire_all(
+                "demo/full",
+                &WireKey::literal(),
+                &[value; BODY],
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+            (answer, clock.now_us() - began_us)
+        };
+        let lost = || client.session_counts().map(|counts| counts.messages_lost);
+        assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
+        let before = lost();
+        sim.fill_datagrams_of(SESSION_HOST);
+        let mut answered = Vec::new();
+        let mut refused = Vec::new();
+        for value in 1..=ON_FULL {
+            match put(value) {
+                (Ok(_), _) => answered.push(value),
+                refusal => refused.push(refusal),
+            }
+        }
+        assert!(
+            refused.len() > 1,
+            "CONTROL: one refused behind the batch, and more after it"
+        );
+        for (told, _) in &refused {
+            assert_eq!(*told, Err(FanoutError::Expired), "seed {seed:#x}");
+        }
+        sim.drain_datagrams_of(SESSION_HOST);
+        let after = ON_FULL + 1;
+        assert_eq!(put(after).0, Ok(0), "the next");
+        answered.push(after);
+        assert_eq!(client.batch_all(BatchStep::Stop), 1);
+        sim.rest(&client);
+        let heard = heard(&router).len();
+        assert!(heard < answered.len(), "CONTROL: a batch was given up");
+        let gone = u64::try_from(answered.len() - heard).expect("a count");
+        assert_eq!(
+            lost(),
+            before.map(|before| before + gone),
+            "{} answered as sent, {heard} heard, refused {refused:?}, seed {seed:#x}",
+            answered.len()
+        );
+        SessionDrive::close(&*client);
+    });
 }

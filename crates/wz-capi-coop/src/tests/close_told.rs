@@ -141,6 +141,141 @@ fn put(engine: &IpEngine) {
     );
 }
 
+/// Where a close of a session a test tells it to panic does.
+#[derive(Clone, Copy, Debug)]
+enum Falls {
+    /// As it lets go of a get's callback, whose drop panics, before it released the session.
+    #[cfg(feature = "query")]
+    AtACallbacksDrop,
+    /// Once it released the session.
+    PastItsRelease,
+}
+
+impl Falls {
+    /// Have the one close of `engine` that releases it panic here.
+    fn arm(self, engine: &IpEngine) {
+        match self {
+            #[cfg(feature = "query")]
+            Self::AtACallbacksDrop => {
+                use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+                use wz_session_core::query_parts::QueryAsk;
+                struct Panics;
+                impl Drop for Panics {
+                    fn drop(&mut self) {
+                        panic!("the drop of a get's callback");
+                    }
+                }
+                let kept = Panics;
+                let wire = WireKey::literal();
+                let order = GetOrder::plain("demo/close", &wire, GetOf::Query(QueryAsk::PLAIN));
+                engine
+                    .issue_get(
+                        &order,
+                        None,
+                        ReplyCallback::shared(move |_| {
+                            let _ = &kept;
+                        }),
+                    )
+                    .expect("a get the link carries");
+            }
+            Self::PastItsRelease => {
+                let falls = Box::new(|_: &dyn core::any::Any| panic!("past the release"));
+                engine.takes.close_window.set(falls);
+            }
+        }
+    }
+}
+
+/// Two closes of a session on two threads, the one that released it unwound by a panic of its
+/// program's, end both, in every order of the two: the other finds the first ended, and lets go of
+/// the link it left. The panicked one is the CONTROL, one of the two in every run. Turned red by an
+/// end of the first said on its last line alone (`EndsForTheOthers`), which the other waits for for
+/// good.
+#[test]
+fn a_close_beside_one_that_panicked_ends() {
+    let places = [
+        #[cfg(feature = "query")]
+        Falls::AtACallbacksDrop,
+        Falls::PastItsRelease,
+    ];
+    for falls in places {
+        every_schedule(move |sim| {
+            let _router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+            sim.rest(&engine);
+            falls.arm(&engine);
+            let fell = || {
+                let closes = std::panic::AssertUnwindSafe(|| SessionDrive::close(&*engine));
+                let fell = std::panic::catch_unwind(closes).is_err();
+                assert!(
+                    engine.close_ended(),
+                    "{falls:?}: a close returned, unwound {fell}, that told no other of its end"
+                );
+                fell
+            };
+            let (one, other) = scope(|threads| {
+                let other = threads.spawn(fell);
+                (fell(), other.join())
+            });
+            assert!(one ^ other, "CONTROL: {falls:?}: {one}, {other}");
+            assert_eq!(engine.links_held(), 0, "{falls:?}: a link left");
+        });
+    }
+}
+
+/// The close of a session that asks a peer which dialled it what it read (`close-confirm`), beside a
+/// put of another thread: the read that hears the answer reads nothing a send moves, so the close ends
+/// with its Close read. Of the drawn schedules alone: the close waits an answer out, past more points
+/// than a search of every one ends in minutes over. Turned red, in a build that checks what each value is taken under
+/// (`wz_runtime_coop::sync::OwnerHeld`), by a reader that makes the question whole
+/// (`SessionLinkActions::end_question`), whose number is read of the send half with no place held.
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
+#[test]
+fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
+    use std::net::SocketAddr;
+    use wz_session_core::WhatAmI;
+    let listens_at = SocketAddr::new(super::sim::SESSION_HOST, 7447);
+    let peer_host = std::net::IpAddr::from([10, 0, 0, 3]);
+    super::sim::drawn_schedules(move |sim| {
+        sim.reset_takes_unread();
+        let config = super::client_config()
+            .with(|config| crate::CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: super::config_zid(0xa1),
+                ..asks
+            })
+            .listen(vec![format!("tcp/{listens_at}")]);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_close_confirm(wz_session_core::policy::CloseConfirm::Query)
+            .expect("a host build allows every value");
+        let engine = sim
+            .open_ip_keyed(
+                super::sim::SESSION_HOST,
+                config,
+                policy,
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the session opens");
+        let peer = sim
+            .dialler()
+            .tcp(peer_host, listens_at, 0xc1, WhatAmI::Peer, CatchAll::None);
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 1, "CONTROL: the peer's link");
+        assert!(!peer.read_a_close(), "CONTROL: no Close was read");
+        scope(|threads| {
+            let other = threads.spawn(|| put(&engine));
+            SessionDrive::close(&*engine);
+            other.join();
+        });
+        sim.turns_to_rest();
+        assert!(peer.read_a_close(), "the peer read the session's Close");
+    });
+}
+
 /// A step of the read that sends the keep-alive its link is due.
 #[test]
 fn a_close_beside_a_step_is_told_to_the_peer() {
@@ -220,7 +355,7 @@ fn a_session_on_a_given_clock_opens_and_closes_with_no_read_of_the_hosts() {
 }
 
 /// The time a close waited beside holds of the send places of the first `rows` faces, each of which
-/// outlasts it. On a session whose clock stands and that nothing wakes, it is the time its waits ran
+/// outlasts it, on a session that gives a close's holders `wait_us`. On one whose clock stands and that nothing wakes, it is the time its waits ran
 /// out; over the program's time `moves`, which moves on by a quarter of the close's wait each
 /// millisecond of the model's meanwhile, the program saying so, it is the model's. The host's clock
 /// is read for none of it.
@@ -234,6 +369,7 @@ fn a_session_on_a_given_clock_opens_and_closes_with_no_read_of_the_hosts() {
 fn closed_under_holds(
     sim: &Sim,
     rows: usize,
+    wait_us: u64,
     moves: Option<crate::ClockMovesWord>,
 ) -> std::time::Duration {
     let stands = moves.is_none();
@@ -244,6 +380,13 @@ fn closed_under_holds(
     let time = moves.clone();
     let config = sim
         .config()
+        .with(|config| crate::CoopConfig {
+            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                wait_before_close_us: wait_us,
+                ..config.tx_queue
+            },
+            ..config
+        })
         .asking(|asks| crate::OpenAsks {
             clock_moves: moves,
             ..asks
@@ -335,7 +478,7 @@ fn closed_under_holds(
 fn a_close_waits_for_a_holder_by_the_sessions_clock_and_not_the_hosts() {
     let bound = std::time::Duration::from_micros(WAIT_BEFORE_CLOSE_US);
     every_schedule(move |sim| {
-        let took = closed_under_holds(sim, 1, Some(sim.program_time()));
+        let took = closed_under_holds(sim, 1, WAIT_BEFORE_CLOSE_US, Some(sim.program_time()));
         assert!(
             took < bound / 2,
             "the session's clock passed the bound, the host's {took:?}"
@@ -358,7 +501,7 @@ fn a_close_waits_for_a_holder_by_the_sessions_clock_and_not_the_hosts() {
 fn a_close_waits_for_a_holder_by_its_own_waits_where_the_sessions_clock_stands() {
     let bound = std::time::Duration::from_micros(WAIT_BEFORE_CLOSE_US);
     every_schedule(move |sim| {
-        let waited = closed_under_holds(sim, 1, None);
+        let waited = closed_under_holds(sim, 1, WAIT_BEFORE_CLOSE_US, None);
         assert_eq!(waited, bound, "the holder was given its time by the waits");
     });
 }
@@ -424,8 +567,27 @@ fn the_let_go_of_a_send_place_ends_the_wait_of_a_close_for_it() {
 fn a_close_gives_the_holders_of_two_places_the_one_time() {
     let bound = std::time::Duration::from_micros(WAIT_BEFORE_CLOSE_US);
     every_schedule(move |sim| {
-        let waited = closed_under_holds(sim, 2, None);
+        let waited = closed_under_holds(sim, 2, WAIT_BEFORE_CLOSE_US, None);
         assert_eq!(waited, bound, "one time for both rows");
+    });
+}
+
+/// The holder of a send place is given no more than what is left of the time the whole close may
+/// take, however long the session lets a holder be waited for. Turned red by a walk that gives the
+/// holders the session's `wait_before_close` anew, which holds the close three times as long.
+#[cfg(all(
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+#[test]
+fn a_close_gives_the_holder_of_a_place_no_more_than_its_own_time() {
+    const CLOSE_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+    every_schedule(|sim| {
+        let waited = closed_under_holds(sim, 1, 3 * CLOSE_US, None);
+        assert_eq!(waited, std::time::Duration::from_micros(CLOSE_US));
     });
 }
 

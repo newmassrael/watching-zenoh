@@ -3883,8 +3883,8 @@ mod routed_queries {
     #[cfg(wz_asks_again)]
     #[test]
     fn a_columns_get_the_router_asks_stands_until_the_face_it_did_not_ask_has_room() {
-        use crate::tests::unasked::{a_column, ended, of_a_column};
-        use wz_capi_port::{Comers, GetOutcome, NextNode};
+        use crate::tests::unasked::{a_column, ended, left, named, of_a_column};
+        use wz_capi_port::{GetOutcome, LegLeft};
 
         let scene = |seed: u64, lost: bool| {
             let case = format!("seed {seed:#x}, lost {lost}");
@@ -3908,7 +3908,6 @@ mod routed_queries {
             world.sim.turns_to_rest();
             world.fill();
             while put_riding(&world.hub, KEY, b"", CongestionControl::Block).is_ok() {}
-            let since = world.hub.nodes_came();
             assert_eq!(of_a_column(&world.hub, &column, tag, 600_000), Ok(1));
             for _ in 0..50 {
                 world.sim.turn();
@@ -3931,15 +3930,8 @@ mod routed_queries {
                 return;
             }
             assert_eq!(ended(tag), Some(GetOutcome::UNASKED), "{case}");
-            // Named where a get may be asked of one node (`Session::node_after`).
-            let c = config_zid(0xc3).filter(|_| cfg!(feature = "get-to-peer"));
-            assert!(
-                matches!(
-                    world.hub.node_after(since, Comers::Roomed),
-                    NextNode::Came { node, .. } if node == c
-                ),
-                "{case}: C is to be asked again"
-            );
+            // C is to be asked again.
+            assert_eq!(left(tag), [LegLeft::Unasked(named(0xc3))], "{case}");
         };
         each_seed(|seed| {
             scene(seed, false);

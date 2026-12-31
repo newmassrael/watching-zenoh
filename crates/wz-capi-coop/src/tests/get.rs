@@ -1785,7 +1785,12 @@ struct Owner {
 pub(super) unsafe fn owner_reply(_owner: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
 
 /// An owner's get's end: its tag kept on the owner.
-unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64, _end: wz_capi_port::GetOutcome) {
+unsafe fn owner_end(
+    owner: *mut core::ffi::c_void,
+    tag: u64,
+    _end: wz_capi_port::GetOutcome,
+    _: wz_capi_port::LegsLeft<'_>,
+) {
     // SAFETY: the owner is an `Owner` the test leaked.
     unsafe { &*owner.cast::<Owner>() }
         .ended

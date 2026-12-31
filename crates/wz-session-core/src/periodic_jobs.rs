@@ -232,14 +232,36 @@ impl<J, H, M: DueMoves, P: SeqsGrow> PeriodicJobs<J, H, M, P> {
     // word and only its answer tells it from a due.
     #[inline(never)]
     pub fn next_due_ms(&self) -> Option<u64> {
+        self.earliest(|_| true)
+    }
+
+    /// When the earliest job due after `handed_ms` is next due, if any is waiting: those due by it
+    /// were handed to another thread to run, and bound no wait of the thread that handed them on.
+    /// An engine that hands jobs on, or takes them back, says so (`Self::dues_read_anew`).
+    #[inline(never)]
+    pub fn next_due_after(&self, handed_ms: u64) -> Option<u64> {
+        self.earliest(|due_ms| due_ms > handed_ms)
+    }
+
+    /// The earliest due of the waiting jobs whose due `counts`.
+    #[inline(always)]
+    fn earliest(&self, counts: impl Fn(u64) -> bool) -> Option<u64> {
         if self.is_closed() {
             return None;
         }
         let earliest = self
             .entries
             .iter()
-            .fold(u64::MAX, |earliest, entry| earliest.min(entry.due_ms));
+            .map(|entry| entry.due_ms)
+            .filter(|&due_ms| counts(due_ms))
+            .fold(u64::MAX, u64::min);
         (earliest != u64::MAX).then_some(earliest)
+    }
+
+    /// What the jobs' dues are read by moved, and no job did: jobs were handed to another thread
+    /// to run, or taken back ([`Self::next_due_after`]).
+    pub fn dues_read_anew(&mut self) {
+        self.moves.moved();
     }
 
     /// The job that has been due the longest at `now_ms` ([`Self::next_due_ms`]), moved out of its
@@ -338,6 +360,25 @@ mod tests {
         Job {
             _held: Some(alloc::sync::Arc::clone(held)),
         }
+    }
+
+    /// The jobs handed on by a reading are left out of the due read past it, a job due later is not,
+    /// and the count of the dues' changes says when the reading moved. CONTROL: the earliest due of
+    /// all the jobs is the first one's. Turned red by a due that counts a job due at the reading
+    /// itself, or by a reading that moves with no count.
+    #[test]
+    fn a_due_read_past_a_reading_leaves_out_the_jobs_due_by_it() {
+        let mut tickers = jobs_of(2);
+        assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
+        assert!(tickers.start(2, 30, job(), unowned(), 0).is_ok());
+        let first = tickers.next_due_ms().expect("two jobs wait");
+        let later = tickers.next_due_after(first).expect("one is due later");
+        assert!(later > first, "CONTROL: the first is due before");
+        assert_eq!(tickers.next_due_after(first - 1), Some(first));
+        assert_eq!(tickers.next_due_after(later), None);
+        let before = tickers.moves();
+        tickers.dues_read_anew();
+        assert_ne!(tickers.moves(), before, "the due is read anew");
     }
 
     /// A closed table is due no job, and hands out each waiting job once, one at a time, then

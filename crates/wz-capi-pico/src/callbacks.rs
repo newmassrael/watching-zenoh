@@ -880,6 +880,16 @@ impl wz_capi_port::PortReply for PicoReply {
             state.end(end);
         }
     }
+
+    #[cfg(feature = "advanced")]
+    fn tell_end(&self, left: wz_capi_port::LegsLeft<'_>) {
+        if let Self::Owned { owned, state } = self {
+            if let Some(end) = state.tell() {
+                // SAFETY: `MadeReply::of_owner`'s contract: this is its one end, with the tag it kept.
+                unsafe { (owned.end)(owned.context, owned.tag, end, left) };
+            }
+        }
+    }
 }
 
 #[cfg(feature = "advanced")]
@@ -920,9 +930,8 @@ impl Drop for PicoReply {
                 unsafe { ended(crate::get_end::end_code(state.told()), reply.parts.context) };
             }
             #[cfg(feature = "advanced")]
-            Self::Owned { owned, state } => {
-                // SAFETY: `MadeReply::of_owner`'s contract: this is its one end, with the tag it kept.
-                unsafe { (owned.end)(owned.context, owned.tag, state.told()) };
+            Self::Owned { .. } => {
+                wz_capi_port::PortReply::tell_end(self, wz_capi_port::LegsLeft::none());
             }
         }
     }

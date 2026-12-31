@@ -13,7 +13,7 @@ use core::cell::Cell;
 use core::mem::MaybeUninit;
 
 use wz_session_core::byte_cells::CellFlag;
-use wz_session_core::close_confirm::CloseQuestion;
+use wz_session_core::close_confirm::CloseAsks;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(wz_link_parks)]
 use wz_session_core::link::RingRecord;
@@ -274,6 +274,12 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     #[cfg(wz_room_promises)]
     fn lend_promises(&self, word: wz_session_core::promise_word::PromiseLend) {
         on_flow!(self, flow => flow.lend_promises(word))
+    }
+
+    // Forwarded, or a close waits out every send that waits in the link.
+    #[cfg(wz_close_time)]
+    fn lend_close_time(&self, word: wz_session_core::close_time::CloseTimeLend) {
+        on_flow!(self, flow => flow.lend_close_time(word))
     }
 
     #[cfg(wz_room_promises)]
@@ -777,8 +783,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.read_out_turn(now_us))
     }
 
-    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
-        on_flow!(self, flow => flow.asking_turn(question, reads, now_us))
+    fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
+        on_flow!(self, flow => flow.asking_turn(asks, now_us))
     }
 
     fn wait_to_read_out(&self) {

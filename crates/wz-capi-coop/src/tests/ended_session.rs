@@ -206,7 +206,7 @@ fn a_start_refused_before_the_first_link_leaves_that_link_unbatched() {
         }));
         assert_eq!(
             driven.batch_door(wz_capi_port::BatchStep::Start),
-            None,
+            Err(crate::BatchRefused::NoTransport),
             "seed {seed:#x}: a start with no transport is refused"
         );
         sim.steps_until(&driven, 0, "the driven peer's link to come up", || {
@@ -229,7 +229,7 @@ fn a_start_refused_before_the_first_link_leaves_that_link_unbatched() {
         ] {
             assert_eq!(
                 driven.batch_door(step),
-                Some(true),
+                Ok(true),
                 "CONTROL: seed {seed:#x}: the session with its link up takes the step"
             );
         }
@@ -241,7 +241,7 @@ fn a_start_refused_before_the_first_link_leaves_that_link_unbatched() {
         ] {
             assert_eq!(
                 driven.batch_door(step),
-                None,
+                Err(crate::BatchRefused::NoTransport),
                 "seed {seed:#x}: a closed session's door refuses the step"
             );
         }
@@ -941,7 +941,12 @@ unsafe fn owner_reply(
 
 /// An owner's get's end: its tag kept on the owner.
 #[cfg(feature = "local-queryable")]
-unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64, _end: wz_capi_port::GetOutcome) {
+unsafe fn owner_end(
+    owner: *mut core::ffi::c_void,
+    tag: u64,
+    _end: wz_capi_port::GetOutcome,
+    _: wz_capi_port::LegsLeft<'_>,
+) {
     // SAFETY: the owner is an `Owner` the test leaked.
     unsafe { &*owner.cast::<Owner>() }
         .ended

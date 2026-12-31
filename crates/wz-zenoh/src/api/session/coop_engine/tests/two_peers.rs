@@ -215,25 +215,36 @@ fn a_put_on_a_declared_key_is_heard_though_the_client_retracts_it_and_closes() {
     }
 }
 
-/// A dialler whose dictionary covers two of three keys names those two by their ids where the
-/// endpoint's link states `shared`, which a listener with no dictionary cannot read, and the third
-/// by its text: the listener hears that one alone. CONTROL: under `literal` every key goes as its
-/// text and the listener hears all three. Turned red by an open that does not hand the engine the
-/// document's key ids, whose links then name every key by its declaration.
+/// A dialler whose dictionary covers two of three keys names those two by an id alone only to a
+/// listener that holds the dictionary too, where the endpoint's link states `shared`: their text goes
+/// to it in no message. One that holds none is told the entry each is named by, once for the two puts
+/// of the key, so it reads the ids. Either hears every put, and the key the dictionary does not cover
+/// goes as its text each time. CONTROL: under `literal` every key does. Turned red by an open that does
+/// not hand the engine the document's key ids, whose links name no key by them, or by an id named to a
+/// listener that holds no dictionary and was told no entry of it.
 #[cfg(feature = "shared-key-ids")]
 #[test]
-fn a_put_names_a_covered_key_by_its_id_on_a_shared_link_alone() {
+fn a_put_names_a_covered_key_by_its_id_alone_to_a_holder_of_the_dictionary() {
     const KEYS: [&str; 3] = ["lab/rig/alpha", "lab/rig/gamma", "lab/mark"];
+    // The text of an entry, that of the other, which the first begins with, and the key of none.
+    const TEXTS: [&str; 3] = ["lab/rig/alpha", "lab/rig", "lab/mark"];
+    const DICTIONARY: &str =
+        r#"dictionary: [ { id: 40, key: "lab/rig" }, { id: 41, key: "lab/rig/alpha" } ]"#;
+    let holding = |links: &str| format!(r#"zext: {{ "key-ids": {{ {DICTIONARY}{links} }} }}"#);
     each_seed(|seed| {
-        for (form, hears) in [("shared", &KEYS[2..]), ("literal", &KEYS[..])] {
+        for (form, holds, said) in [
+            ("shared", true, [0, 0, 2]),
+            ("shared", false, [1, 2, 2]),
+            ("literal", false, [2, 4, 2]),
+        ] {
+            let case = format!("under {form}, the listener holds the dictionary: {holds}");
             let world = World::seeded(seed);
             let at = World::locator(0);
-            let key_ids = format!(
-                r#"zext: {{ "key-ids": {{
-                     dictionary: [ {{ id: 40, key: "lab/rig" }}, {{ id: 41, key: "lab/rig/alpha" }} ],
-                     links: [ {{ locator: "{at}", form: "{form}" }} ] }} }}"#
-            );
-            let [listener, dialler] = world.two_peers(["", &key_ids]);
+            let listening = if holds { holding("") } else { String::new() };
+            let dialling = holding(&format!(
+                r#", links: [ {{ locator: "{at}", form: "{form}" }} ]"#
+            ));
+            let [listener, dialler] = world.two_peers([&listening, &dialling]);
             let (callback, received) = heard();
             let _subscriber = listener
                 .declare_subscriber("lab/**")
@@ -241,12 +252,19 @@ fn a_put_names_a_covered_key_by_its_id_on_a_shared_link_alone() {
                 .wait()
                 .expect("declares");
             world.turns_to_rest();
-            for key in KEYS {
+            world.keep_what_is_sent();
+            for key in KEYS.into_iter().chain(KEYS) {
                 dialler.put(key, "x").wait().expect("puts");
             }
             world.turns_to_rest();
-            let expected: Vec<String> = hears.iter().map(|key| format!("{key} Put x")).collect();
-            assert_eq!(told(&received), expected, "under {form}");
+            let every = KEYS.map(|key| format!("{key} Put x"));
+            assert_eq!(told(&received), [every.clone(), every].concat(), "{case}");
+            let sent = world.batches_sent(&dialler);
+            let named = TEXTS.map(|text| {
+                let within = sent.iter().flat_map(|batch| batch.windows(text.len()));
+                within.filter(|bytes| *bytes == text.as_bytes()).count()
+            });
+            assert_eq!(named, said, "{case}");
         }
     });
 }

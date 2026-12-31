@@ -6620,7 +6620,8 @@ fn publisher_ask<'k, 's>(
 /// Declare a publisher on `keyexpr` of `session` as its door does ([`crate::door::declare_part`]),
 /// for a composite that keeps it beside what it adds: with `options` (null for zenoh-pico's
 /// defaults) and `encoding`, which its caller took from them, on the links of `links`, the set the
-/// composite took for its own key. Its owner retracts it on the session's engine.
+/// composite took for its own key, `derived` where the composite made the key of its own
+/// (`crate::door::PartsOf::derived`). Its owner retracts it on the session's engine.
 ///
 /// # Safety
 /// `options` is null or valid publisher options whose moved encoding was taken.
@@ -6634,6 +6635,7 @@ pub(crate) unsafe fn declare_publisher_part(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
     (options, encoding): (*const z_publisher_options_t, Option<&OwnedEncoding>),
+    derived: bool,
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
     let mut filter = core::mem::MaybeUninit::uninit();
@@ -6647,7 +6649,11 @@ pub(crate) unsafe fn declare_publisher_part(
             &mut filter,
         )
     }?;
-    crate::door::declare_part(&PUBLISHER_FACTS, session.parts(), keyexpr, None, ask, links)
+    let parts = crate::door::PartsOf {
+        derived,
+        ..session.parts()
+    };
+    crate::door::declare_part(&PUBLISHER_FACTS, parts, keyexpr, None, ask, links)
         .map(WriteFilter::declared)
 }
 

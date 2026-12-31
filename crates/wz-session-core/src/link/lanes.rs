@@ -8,7 +8,10 @@
 //!
 //! Before the link's session is established each record is a block of its own, let go once
 //! written, as upstream writes each handshake message from a batch of its own
-//! (`io/zenoh-transport/src/unicast/link.rs` @ `let mut batch = WBatch::new(self.inner.config.batch);`).
+//! (`io/zenoh-transport/src/unicast/link.rs` @ `let mut batch = WBatch::new(self.inner.config.batch);`),
+//! but for the first of a link that opens a session: a handshake writes one message at a time, and
+//! its block is made with the link and kept until the shape, so the heap refuses the link and
+//! never a message of the handshake, whose loss only the handshake's deadline would tell.
 //! At Established the records take the queue's shape ([`TxLanes::shape`]): a lane of blocks for
 //! each priority where the session negotiated QoS, and one of the default priority's size
 //! otherwise (`io/zenoh-transport/src/common/pipeline.rs` @ `let size_iter = if priority.len() == 1 {`).
@@ -59,9 +62,14 @@ enum State {
 /// The lane of a loose block: one lent before the lanes are shaped, or lent last.
 const LOOSE: usize = usize::MAX;
 
+/// The place of the block a handshake's messages are written in ([`Book::handshakes`]): the first
+/// loose one, which every lend of a loose record takes where it is free.
+const HANDSHAKE: usize = 0;
+
 /// One block of the heap and the record in it.
 struct Block {
-    /// The bytes: none for a lane's block not made yet and for a loose block that holds no record.
+    /// The bytes: none for a lane's block not made yet and for a loose block that holds no record,
+    /// but for the handshake's ([`Book::handshakes`]).
     bytes: Vec<UnsafeCell<u8>>,
     /// The lane the block belongs to, `LOOSE` for none.
     lane: usize,
@@ -117,6 +125,9 @@ struct Book {
     /// The bytes a loose record holds at most: the session's batch, or the handshake's room where
     /// that is wider.
     record_len: usize,
+    /// Whether the first loose block, made with the link, is kept between its records: until the
+    /// shape, on a link that opens a session.
+    handshakes: bool,
     /// The count the next record is lent or published at.
     next: u64,
     /// The count below which a record of another lane than the control one was published before
@@ -224,7 +235,8 @@ impl Book {
 
     /// The free block a record of `room` bytes in `lane` takes: a lane's block made already
     /// before one not made yet, which is made the length of a block; a loose one, made the
-    /// record's length, where the lanes are not shaped or the record is last.
+    /// record's length but for the handshake's, where the lanes are not shaped or the record is
+    /// last.
     fn free_for(&self, lane: TxLane, room: usize) -> Option<Pick> {
         if let Some(priority) = lane.priority().filter(|_| self.shaped()) {
             let lane = self.lane_of(priority);
@@ -245,10 +257,11 @@ impl Book {
         }
         self.blocks
             .iter()
-            .position(|block| block.lane == LOOSE && !block.live())
-            .map(|at| Pick {
+            .enumerate()
+            .find(|(_, block)| block.lane == LOOSE && !block.live())
+            .map(|(at, block)| Pick {
                 at,
-                make: Some(room),
+                make: (block.bytes.len() < room).then_some(room),
             })
     }
 
@@ -286,18 +299,19 @@ impl Book {
     }
 
     /// The record at `at` is gone: its block free, and a loose block's bytes handed back to be let
-    /// go outside the hold.
+    /// go outside the hold, but for the handshake's.
     fn forget(&mut self, at: usize) -> Vec<UnsafeCell<u8>> {
         if self.part.is_some_and(|(taking, _)| taking == at) {
             self.part = None;
         }
+        let kept = self.handshakes && at == HANDSHAKE;
         let Some(block) = self.blocks.get_mut(at) else {
             return Vec::new();
         };
         block.state = State::Free;
         block.room = 0;
         block.last = false;
-        let gone = if block.lane == LOOSE {
+        let gone = if block.lane == LOOSE && !kept {
             core::mem::take(&mut block.bytes)
         } else {
             Vec::new()
@@ -395,18 +409,22 @@ pub(super) struct TxLanes<F: CellFlag> {
 
 impl<F: CellFlag> TxLanes<F> {
     /// The records of a link whose loose records hold `record_len` bytes at most, before its
-    /// queue is shaped: room for the records a session holds on its link at once, none made yet;
-    /// `None` when the heap has no room for their book.
-    pub(super) fn new(record_len: usize) -> Option<Self> {
+    /// queue is shaped: room for the records a session holds on its link at once, none made yet
+    /// but the handshake's of a link that `handshakes`; `None` when the heap has no room for them.
+    pub(super) fn new(record_len: usize, handshakes: bool) -> Option<Self> {
         let mut blocks = Vec::new();
         blocks.try_reserve_exact(RING_RECORDS).ok()?;
         blocks.extend((0..RING_RECORDS).map(|_| Block::of(LOOSE, Vec::new())));
+        if let Some(block) = blocks.get_mut(HANDSHAKE).filter(|_| handshakes) {
+            block.bytes = heap_cells(record_len)?;
+        }
         Some(Self {
             book: UnsafeCell::new(Book {
                 blocks,
                 lanes: 0,
                 block_len: 0,
                 record_len,
+                handshakes,
                 next: 0,
                 fence: 0,
                 part: None,
@@ -492,16 +510,23 @@ impl<F: CellFlag> TxLanes<F> {
                 made.push(Block::of(lane, bytes));
             }
         }
-        self.with_book(|book| {
+        let handshakes = self.with_book(|book| {
             if book.shaped() {
-                return;
+                return Vec::new();
             }
             fresh.append(&mut book.blocks);
             fresh.append(&mut made);
             core::mem::swap(&mut book.blocks, &mut fresh);
             book.lanes = lanes;
             book.block_len = block_len;
+            // The handshake is over: its block goes, now or as its last record does.
+            book.handshakes = false;
+            match book.blocks.get_mut(HANDSHAKE) {
+                Some(block) if !block.live() => core::mem::take(&mut block.bytes),
+                _ => Vec::new(),
+            }
         });
+        drop(handshakes);
     }
 
     /// Lend a record for a frame of `want` bytes behind `headroom` bytes, in `lane`, held to the
@@ -835,7 +860,7 @@ mod tests {
 
     /// Lanes of loose records of 128 bytes, shaped into blocks of 64.
     fn shaped(qos: bool, size: usize, allocation: QueueAllocation) -> TxLanes<Cell<bool>> {
-        let lanes = TxLanes::new(128).expect("the book");
+        let lanes = TxLanes::new(128, false).expect("the book");
         lanes.shape(&shape(qos, size, allocation), Some(64));
         lanes
     }
@@ -1098,7 +1123,7 @@ mod tests {
     /// block kept after it is written (`Book::forget`), or by more loose records than the ring's.
     #[test]
     fn loose_records_are_blocks_of_their_own_let_go_once_written() {
-        let lanes: TxLanes<Cell<bool>> = TxLanes::new(128).expect("the book");
+        let lanes: TxLanes<Cell<bool>> = TxLanes::new(128, false).expect("the book");
         let held: Vec<TxLent> = (0..RING_RECORDS)
             .map(|_| {
                 lanes
@@ -1118,6 +1143,38 @@ mod tests {
             128,
             "a loose record holds the session's batch"
         );
+    }
+
+    /// A link that opens a session writes each message of its handshake in the block made with it,
+    /// which goes at the shape, at once or as the record it holds then does. Turned red by a
+    /// handshake's record made as it is lent (`TxLanes::new`), by a block let go between two of them
+    /// (`Book::forget`), or by one kept past the shape (`TxLanes::shape`).
+    #[test]
+    fn a_handshakes_records_are_written_in_the_block_made_with_the_link() {
+        let lanes: TxLanes<Cell<bool>> = TxLanes::new(128, true).expect("the block");
+        assert_eq!(loose_held(&lanes), 1, "made with the link");
+        let lend = || {
+            lanes
+                .lend(128, 0, TxLane::of(Priority::Control))
+                .expect("a message of the handshake")
+        };
+        let first = lend();
+        lanes.abort(first.grant.slot);
+        assert_eq!(loose_held(&lanes), 1, "kept between two messages");
+        let second = lend();
+        assert_eq!(second.base, first.base, "the same block");
+        lanes.shape(&shape(true, 1, QueueAllocation::Lazy), Some(64));
+        assert_eq!(
+            loose_held(&lanes),
+            1,
+            "a record it holds at the shape stays"
+        );
+        lanes.abort(second.grant.slot);
+        assert_eq!(loose_held(&lanes), 0, "and goes with the record");
+
+        let lanes: TxLanes<Cell<bool>> = TxLanes::new(128, true).expect("the block");
+        lanes.shape(&shape(true, 1, QueueAllocation::Lazy), Some(64));
+        assert_eq!(loose_held(&lanes), 0, "a free one goes at the shape");
     }
 
     /// The record the reader takes next is handed to the writer as it is published, and what the
@@ -1265,7 +1322,7 @@ mod tests {
     /// that drops or renames the loose records (`TxLanes::shape`).
     #[test]
     fn a_record_lent_before_the_shape_survives_it_and_leaves_first() {
-        let lanes: TxLanes<Cell<bool>> = TxLanes::new(128).expect("the book");
+        let lanes: TxLanes<Cell<bool>> = TxLanes::new(128, false).expect("the book");
         let before = lanes
             .lend(1, 0, TxLane::of(Priority::Data))
             .expect("a loose record");
@@ -1396,7 +1453,7 @@ mod tests {
     /// (`Book::waiting`).
     #[test]
     fn a_fence_does_not_hold_what_was_lent_before_the_shape() {
-        let lanes: TxLanes<Cell<bool>> = TxLanes::new(128).expect("the book");
+        let lanes: TxLanes<Cell<bool>> = TxLanes::new(128, false).expect("the book");
         put(&lanes, Priority::Control, 9);
         lanes.shape(&shape(true, 2, QueueAllocation::Lazy), Some(64));
         put(&lanes, Priority::Data, 5);

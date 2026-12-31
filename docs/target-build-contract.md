@@ -692,7 +692,8 @@ the owner approves each use; steps 5 and 6 begin there.
    removed, because `armed_skip_guard.py` is right that a flag no job sets is a verdict
    nobody can reach. The green was read on one machine, and the row's help says so; a
    later change that breaks the Android build is seen only where the NDK is, until a
-   hosted job provisions that NDK and arms the lane. `os_provides` of the row is what the NDK 30
+   hosted job provisions that NDK and arms the lane; but for the host's own sockets
+   (`wz-runtime-posix`), whose lint for the triple, in Layer C2, links nothing. `os_provides` of the row is what the NDK 30
    headers declare for an API 36 device (not run on one). The `preset-ap-full` bindgen
    refusal of the probe is not exercised: the entry builds default features, and that
    preset is not an artifact. Nothing ran on a device.

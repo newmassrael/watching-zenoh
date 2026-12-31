@@ -45,7 +45,7 @@ pub(super) const FACES_LIE_IN_THE_OPENS_MEMORY: bool = SESSION_FIXED_STORAGE;
 /// The blocks the link of a face takes of the heap as it comes up: none, but where a link's batches are
 /// its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md section 4). Such a link takes
 /// the book of its records and its list (2), the buffer its handshake is read into and its list (2),
-/// the batch of each of its two messages of the handshake (2) and the two lists its queue is shaped
+/// the block its messages of the handshake are written in (1) and the two lists its queue is shaped
 /// by (2); a `stream` link then takes its receive pool, a list and as many buffers as its receive
 /// buffer size holds batches. What the session tells the peer as the face comes up is beside them
 /// ([`FIRST_MESSAGE_BLOCKS`]).
@@ -59,7 +59,7 @@ pub(super) fn link_blocks(stream: bool) -> u64 {
         .pool_shape(usize::from(config.batch_size))
         .buffers;
     let pool = u64::try_from(pool).expect("a pool's buffers are counted");
-    8 + if stream { 1 + pool } else { 0 }
+    7 + if stream { 1 + pool } else { 0 }
 }
 
 /// The host `10.0.0.{last}` of the world.

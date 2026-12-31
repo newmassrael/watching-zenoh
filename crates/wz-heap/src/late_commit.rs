@@ -505,7 +505,9 @@ impl OpenCommit {
     /// Commit up to the column at `at` and its first `kept` rows, and go on past its whole pages: how far
     /// it is committed and where those end, counted from its first row; `Some(None)` for one that waits
     /// for nothing, and `None` when the system refused the pages.
-    // Of the open alone, once a column.
+    // Out of line, as [`Self::column_down`] is: an open walks several columns, once each.
+    #[cold]
+    #[inline(never)]
     fn pass(
         &mut self,
         at: usize,
@@ -568,6 +570,8 @@ impl OpenCommit {
     ///
     /// # Safety
     /// The column lies in the block, after every column walked before it.
+    #[cold]
+    #[inline(never)]
     pub unsafe fn column_down(
         &mut self,
         end: usize,

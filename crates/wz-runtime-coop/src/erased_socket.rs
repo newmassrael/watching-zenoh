@@ -461,6 +461,14 @@ impl SocketFault {
         lost_datagram: None,
     };
 
+    /// The session's close ran out of time while a send waited for the stream's room
+    /// (`wz_session_core::close_time`): the link ends as one whose close gave up on its peer.
+    #[cfg(not(feature = "keeps-rest"))]
+    pub const CLOSE_SPENT: Self = Self {
+        lost: Some(LostCause::CloseExpired),
+        lost_datagram: None,
+    };
+
     /// What a link that ends for this failure lost its link for: the cause the socket named, or
     /// the host's unnamed failure where it named none.
     pub fn cause(self) -> LostCause {

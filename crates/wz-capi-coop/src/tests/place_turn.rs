@@ -13,6 +13,8 @@ use wz_session_core::locality::Locality;
 use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
+#[cfg(wz_face_places)]
+use wz_session_core::session_init_params::HeldDrop;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
 
@@ -130,9 +132,13 @@ impl Linked {
 
 /// The orders of the two threads, searched by the model checker (`wz_host_sync::model`).
 mod searches {
+    #[cfg(wz_face_places)]
+    use super::super::sim::in_one_order;
     use super::super::sim::{drawn_schedules, every_schedule};
     use super::*;
     use wz_host_sync::model::scope;
+    #[cfg(wz_face_places)]
+    use wz_host_sync::model::{stand_back_after, stood_back};
     use wz_host_sync::Parker;
 
     /// A counter one search adds to over its schedules.
@@ -253,9 +259,10 @@ mod searches {
     }
 
     /// A droppable put whose turn comes after its holder found the link full is dropped behind that
-    /// send's wait for room, and answers while the wait goes on: on the full link alone under
-    /// `held-faces`, and on every link under `every-face`. Its holder waits until the put
-    /// answered, so a put that waited for that room would leave the two waiting for each other.
+    /// send's wait for room, where its queue drops at once there (`HeldDrop::DropAtOnce`), and answers
+    /// while the wait goes on: on the full link alone under `held-faces`, and on every link under
+    /// `every-face`. Its holder waits until the put answered, so a put that waited for that room would
+    /// spend its whole wait, which here no run of the search is long enough for.
     /// CONTROL: a schedule in which the put found the place held, and one in which it was dropped.
     /// Turned red by a turn taken without a second look at the link's line (`LinkRooms::behind` in
     /// `Session::place_in_turn`). Where the faces share a send lock the put's passes read each line
@@ -267,7 +274,9 @@ mod searches {
             let (held, seen) = counted();
             let (missed, lost) = counted();
             drawn_schedules(move |sim| {
-                let world = Linked::up(sim, 3, drop, None);
+                let world = Linked::up_under(sim, 3, drop, |queue| {
+                    queue.held_drop = HeldDrop::DropAtOnce;
+                });
                 let listener: &IpEngine = &world.listener;
                 let answered = Parker::new();
                 let own = scope(|threads| {
@@ -308,6 +317,65 @@ mod searches {
         }
     }
 
+    /// A droppable put another send comes to stand ahead of, wherever the put stood as that send came,
+    /// never stands in line behind it, where its queue drops at once there: it is sent to the link,
+    /// or dropped on it. The put's thread stands back after each number of the points it passes, and the
+    /// send takes the link's place, stands in its line and lets go meanwhile. CONTROL: an order in which
+    /// the put was dropped, and one in which it was sent. Turned red by a put that judges the line before
+    /// it holds the link's place and not again: one that found the line empty and then the place free is
+    /// passed over (`Session::passes_over_owing`) and waits its whole wait.
+    #[cfg(wz_face_places)]
+    #[test]
+    fn a_droppable_put_never_stands_in_line_where_its_queue_drops_at_once() {
+        /// What the put waits at most, so that one that waits ends its run.
+        const WAIT_US: u64 = 5_000;
+        let mut waited = Vec::new();
+        for drop in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
+            let (mut sent, mut dropped) = (0, 0);
+            for points in 0.. {
+                let (stood, heard, held, behind) = in_one_order(move |sim| {
+                    let world = Linked::up_under(sim, 1, drop, |queue| {
+                        queue.held_drop = HeldDrop::DropAtOnce;
+                        queue.wait_before_drop_us = WAIT_US;
+                    });
+                    let listener: &IpEngine = &world.listener;
+                    let answered = Parker::new();
+                    let stood = scope(|threads| {
+                        let ahead = threads.spawn(|| {
+                            listener
+                                .holding_then_waiting_on(0, || answered.park())
+                                .expect("the client's face holds its link at the first place");
+                        });
+                        stand_back_after(points, 0);
+                        let _ = put(listener, CongestionControl::Drop);
+                        let stood = stood_back();
+                        answered.unpark();
+                        ahead.join();
+                        stood
+                    });
+                    let behind = listener.takes.passed_behind.load(Ordering::SeqCst);
+                    (stood, world.heard(sim)[0], found_held(listener), behind)
+                });
+                if !stood {
+                    break;
+                }
+                sent += heard;
+                dropped += 1 - heard;
+                if behind != 0 {
+                    waited.push((drop, points, held));
+                }
+            }
+            assert!(
+                sent > 0 && dropped > 0,
+                "CONTROL: {sent} sent, {dropped} dropped"
+            );
+        }
+        assert!(
+            waited.is_empty(),
+            "stood in line where it stood back after (points, places found held): {waited:?}"
+        );
+    }
+
     /// A droppable put beside a send that finds one of two links full and waits there for its room is
     /// heard by both where it waits behind that send, in every order of the two threads; where
     /// it is dropped there at once, the peer that did not hear it is one the link counts, and the
@@ -317,8 +385,6 @@ mod searches {
     #[cfg(all(feature = "link-facts", wz_face_places))]
     #[test]
     fn a_droppable_put_beside_a_wait_for_room_is_heard_or_counted() {
-        use wz_session_core::session_init_params::HeldDrop;
-
         const ROOM_AFTER_NS: u64 = 10_000_000;
         for held_drop in [HeldDrop::WaitThenTell, HeldDrop::DropAtOnce] {
             let (missed, counts) = counted();

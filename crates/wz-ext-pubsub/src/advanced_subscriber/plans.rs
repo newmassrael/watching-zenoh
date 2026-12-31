@@ -321,7 +321,10 @@ impl GetParameters {
     }
 
     /// The parameters of a history's get up to its age: at most `sample_depth` samples of each source.
+    // Out of line: the get of a history and that of its rest are asked for by one body, which had this
+    // laid out for each.
     #[cfg(feature = "advanced-history")]
+    #[inline(never)]
     fn capped(contract: AdvancedContract, sample_depth: Option<usize>) -> Self {
         let mut parameters = Self::none(contract);
         let sample_depth = match contract.linked() {

@@ -413,7 +413,7 @@ const _: () = assert!(
 /// ([`crate::driver_loop::InPlaceRecord::sender`]): a bit for each of the first rows of the group's
 /// member table, as many as lie in what the get's row had to spare ([`MEMBERS_OVER_BYTES`]).
 #[cfg(feature = "session-multicast")]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct MembersOver([u8; MEMBERS_OVER_BYTES]);
 
 /// The bytes a get's row had to spare for the members' bits: beside the chain of the replies it holds
@@ -432,6 +432,18 @@ pub(super) const MEMBERS_OVER_BYTES: usize = if cfg!(all(
 impl MembersOver {
     pub(super) const NONE: Self = Self([0; MEMBERS_OVER_BYTES]);
 
+    /// No member owes: what a get asked of a group is before the members it asks are named, so one
+    /// that comes to a row where none stood owes it nothing.
+    pub(super) const ALL: Self = Self([u8::MAX; MEMBERS_OVER_BYTES]);
+
+    /// The member tagged `sender` owes its Final.
+    pub(super) fn owe(&mut self, sender: u64) {
+        let (byte, bit) = Self::at(sender);
+        if let Some(rows) = self.0.get_mut(byte) {
+            *rows &= !bit;
+        }
+    }
+
     /// The member tagged `sender` owes nothing more. Nothing is kept of a link's peer, tagged 0, or
     /// of a row past the bits.
     pub(super) fn note(&mut self, sender: u64) {
@@ -441,12 +453,15 @@ impl MembersOver {
         }
     }
 
-    /// Whether the member tagged `sender` was noted. Gated as its reader
-    /// ([`GetRow::owes_from`]) is.
-    #[cfg(any(feature = "storage-profile", all(test, feature = "group-key-form")))]
+    /// Whether the member tagged `sender` was noted.
     pub(super) fn has(self, sender: u64) -> bool {
         let (byte, bit) = Self::at(sender);
         self.0.get(byte).is_some_and(|rows| rows & bit != 0)
+    }
+
+    /// Whether the member tagged `sender` has a bit.
+    fn tells(sender: u64) -> bool {
+        Self::at(sender).0 < MEMBERS_OVER_BYTES
     }
 
     /// Where the bit of the member tagged `sender` lies: past the bits for a tag that has none.
@@ -455,6 +470,33 @@ impl MembersOver {
         let row = row.map(usize::try_from);
         let row = row.and_then(Result::ok).unwrap_or(usize::MAX);
         (row / 8, 1 << (row % 8))
+    }
+}
+
+/// Which members of a group a get asked and which of them owe it nothing more, of a get taken out of
+/// its row ([`super::TakenGet::owes_member`]) or read beside the group's members
+/// (`SessionTables::end_left`).
+#[cfg(feature = "session-multicast")]
+#[derive(Clone, Copy, Default)]
+pub struct MembersAsked {
+    pub(super) over: MembersOver,
+    #[cfg(feature = "addressed-gets")]
+    answerer: Option<crate::session_zid::SessionZid>,
+}
+
+#[cfg(feature = "session-multicast")]
+impl MembersAsked {
+    /// Whether the member `node`, tagged `sender`, owes its Final: `None` for one with no bit.
+    pub(super) fn owes(&self, sender: u64, node: &[u8]) -> Option<bool> {
+        #[cfg(feature = "addressed-gets")]
+        if (self.answerer.as_ref())
+            .is_some_and(|only| !crate::peer_target::names_node(only.as_slice(), node))
+        {
+            return Some(false);
+        }
+        #[cfg(not(feature = "addressed-gets"))]
+        let _ = node;
+        MembersOver::tells(sender).then(|| !self.over.has(sender))
     }
 }
 
@@ -657,6 +699,16 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         !over && self.owed.owes(at)
     }
 
+    /// Which members of its first group it asked, and which of them owe it nothing more.
+    #[cfg(feature = "session-multicast")]
+    pub(super) fn members_asked(&self) -> MembersAsked {
+        MembersAsked {
+            over: self.members_over,
+            #[cfg(feature = "addressed-gets")]
+            answerer: self.answerer,
+        }
+    }
+
     /// Whether a reply or a Final that came from `member`, the member of a group that sent it, is
     /// one the get takes: any where the get names no node, and in a build that names none.
     pub fn answered_by(&self, member: Option<&[u8]>) -> bool {
@@ -762,17 +814,24 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.replies.has(WAITS_ROOM)
     }
 
-    /// The get, over or about to be taken, was asked nothing of a link it waited for the room of, with the
-    /// session held: its answer is short of that node, whatever ended it.
+    /// Whether one of those links has room now, or refused the request: the get ends with the legs of
+    /// such links alone.
     #[cfg(feature = "reply-loss-marks")]
-    pub(super) fn leave_unasked(&self) {
-        self.replies.set(ShortOf::UNASKED.0, true);
+    pub(super) fn room_came(&self) -> bool {
+        self.waits_for_room() && self.replies.has(ShortOf::UNASKED.0)
     }
 
-    /// Say whether the get does ([`Self::waits_for_room`]), with the session held.
+    /// The answer of the get, over or about to be taken, is short of `some` whatever ended it, with the
+    /// session held.
     #[cfg(feature = "reply-loss-marks")]
-    pub(super) fn wait_for_room(&self, waits: bool) {
-        self.replies.set(WAITS_ROOM, waits);
+    pub(super) fn is_short_of(&self, some: ShortOf) {
+        self.replies.set(some.0, true);
+    }
+
+    /// The get does from here on ([`Self::waits_for_room`]), with the session held.
+    #[cfg(feature = "reply-loss-marks")]
+    pub(super) fn wait_for_room(&self) {
+        self.replies.set(WAITS_ROOM, true);
     }
 
     /// An answer of the standing get came, a sample or an error, with the session held: its end says

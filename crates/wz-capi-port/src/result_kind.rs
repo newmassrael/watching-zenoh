@@ -123,6 +123,12 @@ result_kinds! {
     Busy,
     /// A close's deadline passed: the session stays closing.
     SessionClosing,
+    /// A receiver does not tell what a wait for the sends asks.
+    SendNotTold,
+    /// Something sent was lost since the program last looked.
+    SendLost,
+    /// Some of what was sent did not get as far as asked in the time given.
+    SendNotYet,
     /// A scout asked from inside a scout.
     ScoutReentered,
     /// A step asked of a session its read task steps.

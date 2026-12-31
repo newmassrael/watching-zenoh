@@ -173,6 +173,7 @@ fn not_asked<S: MulticastSocket>(
             S::bind(&(), SocketAddr::new(unspecified_like(group), 0)).err()
         }
         MulticastError::Plan(_) => return nobody_reached(),
+        MulticastError::NoMemory => return LinkOpenError::NoMemory,
         MulticastError::Socket(call) => Some(call),
     };
     LinkOpenError::Exhausted.told_by(|| {

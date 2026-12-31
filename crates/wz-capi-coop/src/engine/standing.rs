@@ -87,10 +87,6 @@ pub(super) struct HeldFacts {
     /// past the link, whose facts tell whether it is up.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     came: u32,
-    /// That count as the link had room again for a get it had none for, zero where it never lacked it
-    /// ([`Self::has_room_again`]).
-    #[cfg(all(wz_asks_again, feature = "listen"))]
-    roomed: u32,
 }
 
 impl Default for HeldFacts {
@@ -102,8 +98,6 @@ impl Default for HeldFacts {
             facts: ZeroOption::none_beside(0),
             #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
             came: 0,
-            #[cfg(all(wz_asks_again, feature = "listen"))]
-            roomed: 0,
         }
     }
 }
@@ -113,8 +107,6 @@ wz_session_core::zero_empty!(HeldFacts {
     facts,
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     came,
-    #[cfg(all(wz_asks_again, feature = "listen"))]
-    roomed,
 });
 
 impl HeldFacts {
@@ -123,13 +115,10 @@ impl HeldFacts {
     const DOWN: u8 = 1;
     /// The link came to its node once the session's opening was over, kept past the link.
     const LATER: u8 = 1 << 1;
-    /// The link had no room for a column's get, which waits for it to have some (`unasked`).
-    #[cfg(wz_asks_again)]
-    const UNASKED: u8 = 1 << 2;
     /// The link came up ahead of the look that carries out what one that came up is owed
     /// (`Session::bring_up_ahead`), which that look takes (`Self::take_ahead`).
     #[cfg(all(feature = "listen", feature = "threads"))]
-    const AHEAD: u8 = 1 << 3;
+    const AHEAD: u8 = 1 << 2;
 
     /// Whether `mark` is so of the link.
     fn is(&self, mark: u8) -> bool {
@@ -143,7 +132,7 @@ impl HeldFacts {
     }
 
     /// Whether `mark` was so of the link, which it is no more.
-    #[cfg(any(wz_asks_again, all(feature = "listen", feature = "threads")))]
+    #[cfg(all(feature = "listen", feature = "threads"))]
     fn take(&mut self, mark: u8) -> bool {
         let was = self.is(mark);
         self.mark(mark, false);
@@ -161,40 +150,6 @@ impl HeldFacts {
     pub(super) fn number(&mut self, came: u32, later: bool) {
         self.came = came;
         self.mark(Self::LATER, later);
-        #[cfg(wz_asks_again)]
-        {
-            self.roomed = 0;
-        }
-    }
-
-    /// The link has room for the get it had none for, as the session's count of nodes comes to
-    /// `nodes`. Beside the count its node came with: a column it was asked for already waits for no
-    /// second coming of it.
-    #[cfg(all(wz_asks_again, feature = "listen"))]
-    pub(super) fn has_room_again(&mut self, nodes: u32) {
-        self.roomed = nodes;
-    }
-
-    /// Keep that the link had no room for a column's get, where its session stands: whether it does.
-    #[cfg(wz_asks_again)]
-    pub(super) fn leave_unasked(&mut self) -> bool {
-        let stands = self.standing().is_some();
-        if stands {
-            self.mark(Self::UNASKED, true);
-        }
-        stands
-    }
-
-    /// Whether the link had no room for a column's get ([`Self::leave_unasked`]).
-    #[cfg(wz_asks_again)]
-    pub(super) fn is_unasked(&self) -> bool {
-        self.is(Self::UNASKED)
-    }
-
-    /// Take the word [`Self::leave_unasked`] kept: whether it was.
-    #[cfg(wz_asks_again)]
-    pub(super) fn take_unasked(&mut self) -> bool {
-        self.take(Self::UNASKED)
     }
 
     /// The count the link's node is one of `of` by: zero for one that is not, and for the one node in a
@@ -205,10 +160,6 @@ impl HeldFacts {
         match of {
             Comers::Opening if self.is(Self::LATER) => 0,
             Comers::Opening | Comers::Later => self.came,
-            #[cfg(wz_asks_again)]
-            Comers::Roomed => self.roomed,
-            #[cfg(not(wz_asks_again))]
-            Comers::Roomed => 0,
         }
     }
 
@@ -308,28 +259,6 @@ impl HeldFacts {
 #[cfg(test)]
 mod tests {
     use super::FacesStanding;
-
-    /// The count a link has room again by takes no byte of a face's facts, which hold what they did
-    /// before it and nothing more: the marks lie in the bytes the facts' alignment leaves ahead of
-    /// them. Turned red by a mark or a count of its own beside them.
-    #[cfg(all(wz_asks_again, feature = "listen"))]
-    #[test]
-    fn the_count_of_room_takes_no_byte_of_a_face() {
-        use super::{HeldFacts, UpFacts, ZeroOption};
-        /// The facts as they lay with a byte for each mark and no such count.
-        #[allow(dead_code)]
-        struct Without {
-            facts: ZeroOption<UpFacts>,
-            came: u32,
-            marks: [bool; 4],
-        }
-        assert!(
-            core::mem::size_of::<HeldFacts>() <= core::mem::size_of::<Without>(),
-            "{} bytes, {} without it",
-            core::mem::size_of::<HeldFacts>(),
-            core::mem::size_of::<Without>()
-        );
-    }
 
     /// The count an open leaves as its zeroed image holds it is the count of no face standing.
     /// Turned red by a count whose empty value is not all zero bytes.

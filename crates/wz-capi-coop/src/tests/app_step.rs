@@ -846,6 +846,50 @@ fn a_step_report_is_due_at_once_while_a_links_queue_holds_what_the_next_step_rea
     }
 }
 
+/// A step of no wait returns though its clock stands still and the link holds more than a step takes:
+/// the clock is the program's to move, and it moves it in no step. What the step leaves is reported
+/// due at once, and the steps after it read it. CONTROL: the put behind the batches is heard once
+/// they are read. Turned red by a step that only time ends (`HELD_AT_MOST`).
+#[test]
+fn a_step_of_a_clock_that_stands_still_leaves_what_a_step_does_not_take() {
+    /// Four times the most a step of no wait takes.
+    const KEEP_ALIVES: usize = 4 * 4_096;
+    /// A KeepAlive as a stream carries it, under its length.
+    const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+    /// More than the put behind them comes to on the wire.
+    const PUT: usize = 64;
+    const QUEUE: usize = KEEP_ALIVES * KEEP_ALIVE.len() + PUT;
+    let mut limits = client_config().limits;
+    if wz_session_core::caps::APP_LINK_QUEUE_BYTES < QUEUE
+        && limits
+            .select_app_link_queue_bytes(wz_session_core::limit_binding::Quota::at_most(QUEUE))
+            .is_err()
+    {
+        // A build that keeps its own bound of a link's queue holds no more than a step takes.
+        return;
+    }
+    let world = World::new(1, limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    let link = {
+        let far = world.net.far.lock().unwrap();
+        let mut of_subject = far.keys().filter(|(of, _)| *of == SUBJECT);
+        of_subject.next().expect("the peer's link").1
+    };
+    world
+        .subject
+        .transport
+        .received(link, &KEEP_ALIVE.repeat(KEEP_ALIVES), None)
+        .expect("the queue holds them");
+    world.peers[0].put(b"behind");
+    assert_eq!(world.subject.step(), 0, "it left input, due at once");
+    assert!(
+        heard.lock().unwrap().is_empty(),
+        "one step read {KEEP_ALIVES} batches and the put behind them"
+    );
+    world.subject.steps_until_not_due("the rest is read");
+    assert_eq!(*heard.lock().unwrap(), *b"b", "CONTROL");
+}
+
 /// What the program's stack receives in the places a session lends is heard whole and in the order
 /// it was sent, in every form the session's locks take: puts that fit one place, puts that fill
 /// both, and more than both hold, whose sender is told once there is room. CONTROL: the bytes came

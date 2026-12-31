@@ -9,5 +9,5 @@ so a client that reads again within the wait is sent the message. Read of a sess
 closes the link instead, the default, answers 0 as before, and so does a write that may be dropped.
 '''
 change = "meaning"
-reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a write answers alike whether its session routes or not, so that a success answered of a value that never left is a defect, is the judgment of the owner's delegate, not of the owner.'''
-approved_by = "the owner's delegate, 2026-12-29"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a write answers alike whether its session routes or not, so that a success answered of a value that never left is a defect: the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"

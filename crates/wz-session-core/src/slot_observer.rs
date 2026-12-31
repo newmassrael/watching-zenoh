@@ -732,6 +732,10 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> LocalSubscrib
     type RowId = SubscriptionId;
     type OwnPolicy = P;
 
+    fn declared_keys(&self) -> crate::key_gate::DeclaredKeys<'static> {
+        self.subscribers.declared_keys()
+    }
+
     fn epoch(&self) -> u64 {
         LocalSubscribers::epoch(&self.subscribers)
     }
@@ -1751,7 +1755,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let peer_table = peers
             .subscribers
             .mapping_spaces_over(&peers.keys, self.tables.own_space())
-            .in_declarations();
+            .of_declarations(self.tables.declared_keys());
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
         let own_tables = &self.tables;
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
@@ -2058,12 +2062,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             #[cfg(not(feature = "liveliness-get"))]
             let claimed = |_: u64| false;
             if !taken.ahead.tokens {
+                let declared = self.tables.declared_keys();
                 let (own, subscribers) = self.tables.liveliness_mut();
                 let face = peers.face_link();
                 let spaces = peers
                     .subscribers
                     .mapping_spaces_over(&peers.keys, own)
-                    .in_declarations();
+                    .of_declarations(declared);
                 let mut tokens = crate::table_view::TableViewMut::from_set(
                     &mut peers.remote,
                     crate::table_view::SetLent::new(&peers.keys, face),

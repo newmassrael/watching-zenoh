@@ -349,7 +349,7 @@ impl<F: CellFlag> BufferSource<F> for PipelineBuffers<F> {
         &self,
         groups: &impl crate::group_transport::GroupSource<F>,
     ) -> Result<TxRegion<F>, LinkOpenError> {
-        TxRegion::lanes(groups.slot_len()).ok_or(LinkOpenError::NoMemory)
+        TxRegion::group_lanes(groups.slot_len()).ok_or(LinkOpenError::NoMemory)
     }
 }
 

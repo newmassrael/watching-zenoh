@@ -94,7 +94,7 @@ where
                         let sender = reply.sender();
                         sender.is_some_and(|sender| self.keeps_chain_at(at, sender))
                     };
-                    if self.passes_over_owing(at, again, || self.face_owes(at), keeps) {
+                    if self.passes_over_owing(at, again, false, || self.face_owes(at), keeps) {
                         no_room.insert(at);
                         return;
                     }

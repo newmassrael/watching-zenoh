@@ -324,9 +324,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # an expired link go (`sources/session/session_fsm_unicast.scxml`): a transition and its
             # action in the generated module, none an item with a path of its own.
             "lease-expiry-close",
-            # `lost-declarations-asked` is read as `cfg!(feature = ..)` in one number every build has
-            # (`sn::LOST_DECLARATIONS_ARE_MENDED`), which the asks and their answers test.
-            "lost-declarations-asked",
             # `room-promises` LEFT this list for `DEFERRED` when the word a link's promises are
             # counted in became a public module of its own (`promise_word`).
             # `limits-zenoh` chooses the default a limit is compiled with (`caps_generated.rs`
@@ -1267,6 +1264,19 @@ DEFERRED: dict[str, dict[str, str]] = {
             "(`batch_staged_messages`), with no `module::name` path to import, and the struct "
             "and method it gates beside `transport-tx-lend` are behind an `all(..)`, for which "
             "rustc's note names no feature"
+        ),
+        # `peer-row-pools` keeps what a peer writes by its own choice in rows lent at the open.
+        # The public items it gates under a simple cfg are the module-level functions
+        # `peer_tables::lend_peer_pools`, `peer_tables::lay_peer_pools` and
+        # `peer_tables::peer_pool_counts`, each with a `cfg(not(..))` twin of the same signature
+        # that lends and lays nothing or answers `None`, so those paths resolve in every build.
+        # What a build without it loses in public, `id_map::IdAliases`, is behind
+        # `all(alloc, peer-row-pools)`, for which rustc's note names no feature, and what lists a
+        # key's token rows is behind the build cfg `wz_token_lists`, which names none either.
+        "peer-row-pools": (
+            "@defer cfg-not-twin -- every public path it gates under a simple cfg has a "
+            "`cfg(not(...))` twin, so the feature swaps a function body rather than removing a "
+            "path, and what does disappear is behind an `all(..)` or a build cfg"
         ),
         # `listen-set` gives a listener entry a budget of handshakes of its own. The one public path
         # it gates under a simple cfg, `listen_shares::ListenShares`, has a `cfg(not(..))` twin of

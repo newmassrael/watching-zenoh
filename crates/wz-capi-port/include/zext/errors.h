@@ -53,6 +53,10 @@
  * z_open answers ZEXT_ERR_TRANSPORT_OPEN_SN_RESOLUTION, named here since
  * revision @abi-revision(open-sizes-code), when the far end's answer states a
  * resolution or a batch size larger than the ones it was asked for.
+ * On a closed session a subscriber's, a queryable's or a token's declaration
+ * answers ZEXT_ERR_SESSION_CLOSED, and a matching listener's, a publisher's or
+ * a querier's, with a handle or in the background, ZEXT_ERR_GENERIC, as
+ * zenoh-pico's do.
  * @arm(multi-threaded)
  * What the system refuses of a mutex, a condvar or a task has one code on
  * every host, where zenoh-pico's differ between Windows and a POSIX host:
@@ -157,6 +161,16 @@
                                       callbacks had not ended by the close's
                                       deadline. The session stays closing;
                                       the same call goes on */
+#define ZEXT_ERR_SEND_NOT_TOLD (-14)  /* zext_session_send_wait: a receiver does
+                                      not tell what the wait asks. Nothing was
+                                      waited for */
+#define ZEXT_ERR_SEND_LOST (-15)   /* zext_session_send_wait: something that was
+                                      sent was lost since the program last
+                                      looked */
+#define ZEXT_ERR_SEND_NOT_YET (-16) /* zext_session_send_wait: some of what was
+                                      sent did not get as far as asked in the
+                                      time given. It stays where it is and may
+                                      get there yet */
 
 /* ---- -17 to -24: a session's open, scout, drive and step ---------------- */
 

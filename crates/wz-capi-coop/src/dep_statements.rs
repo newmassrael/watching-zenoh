@@ -59,6 +59,10 @@ pub(crate) const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 /// handed (`1` it may): where it may not, nothing counts, tells or waits for a write owed.
 pub(crate) const LINK_OWES: &str = "DEP_WZ_RUNTIME_COOP_LINK_OWES";
 
+/// The runtime's statement of whether a link reads what is left of its session's close as a send
+/// waits in it (`1` it does): a row then lends it the session's word.
+pub(crate) const CLOSE_TIME: &str = "DEP_WZ_RUNTIME_COOP_CLOSE_TIME";
+
 /// Every session of the engine batches, fragments, keeps its lease, reads Close and carries Put,
 /// Delete and a Put's time, whatever the build names, so a router of the engine routes them.
 const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
@@ -68,7 +72,7 @@ const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
 /// built for; of the runtime, which items of a face's session and of the transport's state the
 /// engine implements and writes; of the session core, the Interests it answers and keeps; of the
 /// open plan, which capabilities' keys the reader of a document reads.
-pub(crate) const STATEMENTS: [Statement; 52] = [
+pub(crate) const STATEMENTS: [Statement; 53] = [
     // A face's session reads what its link counted, and its parts keep that count, where the
     // runtime asks it of them: another crate of the graph can ask the runtime for it while this
     // crate's `resource-snapshot` is off (`src/engine/direct.rs`, `KernelCount`).
@@ -125,6 +129,13 @@ pub(crate) const STATEMENTS: [Statement; 52] = [
             "CARGO_FEATURE_READER_NEVER_WAITS",
             "CARGO_FEATURE_APP_TRANSPORT",
         ]),
+    },
+    // A row lends its link the word of what is left of the session's close where a send may wait in
+    // the link: which form its links take is the runtime's to say.
+    Statement {
+        var: CLOSE_TIME,
+        cfg: Some("wz_runtime_close_time"),
+        asked_by: Asker::Nobody,
     },
     // The session's reader asks a link its stack's own timer before it waits, where a link of the
     // runtime keeps one: under the send lock, where the faces share it.

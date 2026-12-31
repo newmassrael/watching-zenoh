@@ -247,15 +247,20 @@ impl<K, V> Sources<K, V> {
     // Two plain loops: over an iterator that chains the parts each search is laid out once for each
     // kind of part, and again for the block it stands in.
     fn position(&self, hit: impl Fn(&Row<K, V>) -> bool) -> Option<usize> {
-        let mut first = 0;
-        for part in 0..=BLOCKS {
+        let (mut first, mut part) = (0, 0);
+        // The parts are filled in their order, so the first that has held no source is past them all.
+        // Not a count of the parts, whose constant length had the search laid out once for each.
+        loop {
             let rows = self.part(part);
+            if rows.is_empty() {
+                return None;
+            }
             if let Some(at) = rows.iter().position(&hit) {
                 return Some(first + at);
             }
             first += rows.len();
+            part += 1;
         }
-        None
     }
 
     /// The row in `slot`, whose block was taken: none past the table's.

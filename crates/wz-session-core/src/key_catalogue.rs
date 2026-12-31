@@ -118,6 +118,17 @@ impl KeyId {
     }
 }
 
+/// The key of the set a message is judged by ([`KeyCatalogue::key_of_message`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageKey {
+    /// The message's own key, which the set states.
+    Stated(KeyId),
+    /// The key the message's is made of, one the library derives of an advanced entity's own. The
+    /// message is on neither that key nor any other the set numbers, so what it reaches is matched
+    /// by its text.
+    DerivedOf(KeyId),
+}
+
 /// An entity of the image: its row in the entity table. Laid out as a `u32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
@@ -417,6 +428,46 @@ impl<'a> KeyCatalogue<'a> {
             }
         }
         None
+    }
+
+    /// The key of the set a message on `text` is judged by: `text` itself where the set states it,
+    /// else the key it is made of, where the library derives such a key of an advanced entity's own
+    /// ([`crate::advanced_key::base_of_derived_key`]), as it holds ids no list can state ahead.
+    /// `None` for a key the set does not admit. Every reader of a peer's message on a closed key set
+    /// asks this one rule.
+    pub fn key_of_message(&self, text: &str) -> Option<MessageKey> {
+        if let Some(key) = self.find_exact(text) {
+            return Some(MessageKey::Stated(key));
+        }
+        let base = crate::advanced_key::base_of_derived_key(text)?;
+        self.find_exact(base).map(MessageKey::DerivedOf)
+    }
+
+    /// Whether an entity a peer declares on `declared` may reach this image: `declared` is a key a
+    /// message is taken on ([`Self::key_of_message`]), or a pattern that meets a key of the set, as
+    /// the glob matcher answers it, or a key the library derives of one
+    /// ([`crate::advanced_key::base_of_derived_pattern`]). Every reader of a peer's declaration on a
+    /// closed key set asks this one rule.
+    pub fn is_met_by(&self, declared: &str) -> bool {
+        use crate::keyexpr_match::keyexpr_intersects_text;
+        if self.key_of_message(declared).is_some() {
+            return true;
+        }
+        let part_of = crate::advanced_key::base_of_derived_pattern(declared);
+        self.keys().any(|key| {
+            keyexpr_intersects_text(declared, key)
+                || part_of.is_some_and(|base| keyexpr_intersects_text(base, key))
+        })
+    }
+
+    /// The text of every key of the set, in key order.
+    fn keys(&self) -> impl Iterator<Item = &'a str> + '_ {
+        let text = self.text;
+        let mut start = 0usize;
+        self.ends.iter().filter_map(move |&end| {
+            let end = usize::from(end);
+            text.get(core::mem::replace(&mut start, end)..end)
+        })
     }
 
     /// The entity at `entity`, or `None` for an id that is not in the table.
@@ -773,6 +824,56 @@ pub(crate) mod tests {
         assert_eq!(TABLE.find_exact(""), None);
         assert_eq!(TABLE.find_exact("a/"), None);
         assert_eq!(TABLE.find_exact("b"), None);
+    }
+
+    /// A declaration meets the set where it names a key of it, covers one, is covered by one that is
+    /// a pattern, or is a part of an advanced entity on such a key, of either kind; one that meets
+    /// none does not. Turned red by a lookup by the text alone, by one that leaves out what an
+    /// advanced entity declares, or by one that answers any declaration.
+    #[test]
+    fn a_declaration_meets_the_set_where_it_meets_a_key_of_it() {
+        for (declared, met) in [
+            ("a", true),
+            ("a/b", true),
+            ("a/c", true),
+            ("*/b", true),
+            ("**", true),
+            ("a/b/@adv/pub/2e/7/_", true),
+            ("a/b/@adv/sub/2e/7/_", true),
+            ("a/@adv/**", true),
+            ("**/@adv/pub/**", true),
+            ("b", false),
+            ("a/b/c", false),
+            ("b/**", false),
+            ("", false),
+            ("b/@adv/pub/2e/7/_", false),
+            ("a/b/c/@adv/**", false),
+            ("a/@adv/x/2e/7/_", false),
+        ] {
+            assert_eq!(TABLE.is_met_by(declared), met, "{declared}");
+        }
+        assert!(!KeyCatalogue::EMPTY.is_met_by("**"));
+    }
+
+    /// A key the library derives is judged by the key it is made of, where the set states that one,
+    /// and by itself where the set states it. Turned red by a lookup by the whole text alone, by one
+    /// that knows a publisher's keys and not a subscriber's, or by one that takes an `@adv` key made
+    /// of a key the set does not state.
+    #[test]
+    fn a_derived_key_is_judged_by_the_key_it_is_made_of() {
+        let of = |text| TABLE.key_of_message(text);
+        assert_eq!(of("a/b"), Some(MessageKey::Stated(KeyId::new(2))));
+        for derived in [
+            "a/b/@adv/pub/2e/7/_",
+            "a/b/@adv/sub/2e/7/_",
+            "a/b/@adv/pub/**",
+        ] {
+            let judged = Some(MessageKey::DerivedOf(KeyId::new(2)));
+            assert_eq!(of(derived), judged, "{derived}");
+        }
+        assert_eq!(of("a/c/@adv/pub/2e/7/_"), None, "a/* states no a/c");
+        assert_eq!(of("a/b/@adv/pub"), None);
+        assert_eq!(of("a/b/x"), None);
     }
 
     #[test]

@@ -827,18 +827,11 @@ fn open_stating(
     state: impl FnOnce(*mut wz_capi_pico::z_loaned_config_t),
 ) -> ZResult {
     use wz_capi_pico::{
-        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-        z_owned_session_t, z_session_drop, z_session_move, zp_config_insert,
+        z_config_loan_mut, z_config_move, z_open, z_owned_session_t, z_session_drop, z_session_move,
     };
-    // SAFETY: a fresh config, moved into the open, texts live for their calls, and a session let go
-    // of only once opened.
+    let mut cfg = config_of(settings);
+    // SAFETY: a config of this frame, moved into the open, and a session let go of only once opened.
     unsafe {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        for (key, value) in settings {
-            let loaned = z_config_loan_mut(&mut cfg);
-            assert_eq!(zp_config_insert(loaned, *key, value.as_ptr()), Z_OK);
-        }
         state(z_config_loan_mut(&mut cfg));
         let mut session: z_owned_session_t = std::mem::zeroed();
         let opened = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
@@ -847,6 +840,153 @@ fn open_stating(
         }
         opened
     }
+}
+
+/// A config of `settings` alone beside the defaults.
+#[cfg(any(
+    all(feature = "peer", feature = "tls-mbedtls"),
+    all(feature = "tls-mbedtls", feature = "link-tls-psk"),
+    feature = "multicast-transport",
+    feature = "link-settings",
+    feature = "key-wire-forms",
+    feature = "scout",
+    feature = "open-table-tool"
+))]
+fn config_of(settings: &[(u8, &std::ffi::CStr)]) -> wz_capi_pico::z_owned_config_t {
+    use wz_capi_pico::{z_config_default, z_config_loan_mut, zp_config_insert};
+    // SAFETY: a fresh config of this frame, and texts live for their calls.
+    unsafe {
+        let mut cfg: wz_capi_pico::z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        for (key, value) in settings {
+            let loaned = z_config_loan_mut(&mut cfg);
+            assert_eq!(zp_config_insert(loaned, *key, value.as_ptr()), Z_OK);
+        }
+        cfg
+    }
+}
+
+/// Why a call was refused reaches the sink as that call returns, on its own thread, with no session's
+/// thread and no later call to hand it on: the calls that open a session, make or tell an open table,
+/// plan a config or scout, each refused before a session is made. Turned red by a call that returns
+/// past the handing on.
+#[cfg(feature = "open-table")]
+#[test]
+fn a_refused_call_hands_on_why_as_it_returns() {
+    use std::ptr::null;
+    use wz_capi_pico::open_table::door::{zext_open_from, zext_open_table_t};
+    use wz_capi_pico::z_owned_session_t;
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let told_by = |name: &str, call: &dyn Fn() -> ZResult| {
+        let handed = || {
+            let records = kept.records.lock().unwrap_or_else(PoisonError::into_inner);
+            records.iter().map(|seen| seen.thread).collect::<Vec<_>>()
+        };
+        let before = handed().len();
+        assert_ne!(call(), Z_OK, "{name} is refused");
+        let threads = handed().split_off(before);
+        assert!(!threads.is_empty(), "{name} handed on why");
+        assert!(
+            threads.iter().all(|at| *at == std::thread::current().id()),
+            "{name} handed it on where it was called"
+        );
+    };
+
+    // A head alone, of a layout past every one.
+    let later = zext_open_table_t {
+        struct_size: std::mem::size_of::<zext_open_table_t>(),
+        reserved_size: Default::default(),
+        table_format: u32::MAX,
+        table_size: std::mem::size_of::<zext_open_table_t>() as u32,
+        digest: [0; 32],
+        flags: 0,
+        reserved: [0; 4],
+    };
+    let len = std::mem::size_of_val(&later);
+    told_by("zext_open_from", &|| {
+        // SAFETY: a table of its length, and an unopened session of this frame.
+        unsafe {
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            zext_open_from(&mut session, &later, len, null(), null(), null())
+        }
+    });
+    #[cfg(feature = "open-table-tool")]
+    {
+        use wz_capi_pico::open_table::door::{
+            zext_open_table_from_config, zext_open_table_to_text,
+        };
+        // Z_CONFIG_PASSWORD_KEY.
+        const PASSWORD: u8 = 0x44;
+        told_by("zext_open_table_to_text", &|| {
+            // SAFETY: a table of its length, and a string of this frame that owns nothing.
+            unsafe {
+                let mut text = std::mem::zeroed();
+                zext_open_table_to_text(&mut text, std::ptr::from_ref(&later).cast(), len)
+            }
+        });
+        told_by("zext_open_table_from_config", &|| {
+            let mut cfg = config_of(&[(PASSWORD, c"a secret")]);
+            // SAFETY: a config and a slice of this frame, the one lent and the other owning nothing.
+            unsafe {
+                let mut table = std::mem::zeroed();
+                let lent = wz_capi_pico::z_config_loan(&cfg);
+                let made = zext_open_table_from_config(&mut table, lent, 0);
+                wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut cfg));
+                made
+            }
+        });
+    }
+    #[cfg(feature = "multicast-transport")]
+    {
+        use wz_capi_pico::open_declared::{zext_open, zext_open_options_t, ZEXT_OPEN_START_LATER};
+        use wz_capi_pico::Z_CONFIG_LISTEN_KEY;
+        // A group that names no interface.
+        let refused = [(Z_CONFIG_LISTEN_KEY, c"udp/224.0.0.224:7447")];
+        told_by("z_open", &|| open_of(&refused));
+        told_by("zext_open", &|| {
+            let mut cfg = config_of(&refused);
+            // SAFETY: a config moved into the open, an unopened session and options of their size, each
+            // of this frame.
+            unsafe {
+                let mut session: z_owned_session_t = std::mem::zeroed();
+                let mut ext: zext_open_options_t = std::mem::zeroed();
+                ext.struct_size = std::mem::size_of_val(&ext);
+                ext.start = ZEXT_OPEN_START_LATER;
+                let moved = wz_capi_pico::z_config_move(&mut cfg);
+                zext_open(&mut session, moved, null(), &ext)
+            }
+        });
+        #[cfg(feature = "config-plan")]
+        told_by("zext_config_get_plan", &|| {
+            use wz_capi_pico::config_plan::{zext_config_get_plan, zext_config_plan_t};
+            let mut cfg = config_of(&refused);
+            // SAFETY: a config lent and a plan of its size, each of this frame.
+            unsafe {
+                let mut plan: zext_config_plan_t = std::mem::zeroed();
+                plan.struct_size = std::mem::size_of_val(&plan);
+                let planned = zext_config_get_plan(wz_capi_pico::z_config_loan(&cfg), &mut plan);
+                wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut cfg));
+                planned
+            }
+        });
+    }
+    #[cfg(feature = "scout")]
+    told_by("z_scout", &|| {
+        use wz_capi_pico::scout::{z_moved_closure_hello_t, z_scout};
+        // Z_CONFIG_MULTICAST_LOCATOR_KEY.
+        const LOCATOR: u8 = 0x46;
+        let mut cfg = config_of(&[(LOCATOR, c"nowhere")]);
+        // SAFETY: a config and a closure that calls nothing, each of this frame and moved into the call.
+        unsafe {
+            let mut hello: z_moved_closure_hello_t = std::mem::zeroed();
+            z_scout(wz_capi_pico::z_config_move(&mut cfg), &mut hello, null())
+        }
+    });
+    unset();
 }
 
 /// An endpoint of a pre-shared key that is refused for what it states beside the key, or for half of
@@ -1692,7 +1832,8 @@ fn a_client_whose_dial_is_refused_after_its_open_says_that_it_closes() {
 }
 
 /// An open whose endpoint refuses the dial tells the library's log why, named by the endpoint,
-/// and the record reaches the sink by the open's return. Turned red by a refusal kept with no
+/// and the record reaches the sink by the open's return, and by the return of the start of a session its
+/// open left prepared. Turned red by a refusal kept with no
 /// record, or a record left in the ring past the open.
 #[cfg(all(
     feature = "peer",
@@ -1738,6 +1879,37 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
             .any(|seen| seen.level == ZEXT_LOG_LEVEL_WARN && seen.message.starts_with("dial 0: ")),
         "the refusal reached the sink by the open's return: {link:?}"
     );
+    #[cfg(feature = "open-declared")]
+    {
+        use wz_capi_pico::open_declared::{
+            zext_open, zext_open_options_t, zext_session_start, ZEXT_OPEN_START_LATER,
+        };
+        use wz_capi_pico::{z_session_drop, z_session_loan, z_session_move};
+        streams.answer_dials(streams.next_session(), Streams::LOCATOR, Answers::Refused);
+        // SAFETY: as above, the options of their size, and the session closed once.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let at = Streams::LOCATOR.as_ptr();
+            let loaned = z_config_loan_mut(&mut cfg);
+            assert_eq!(zp_config_insert(loaned, Z_CONFIG_CONNECT_KEY, at), Z_OK);
+            streams.carry(&mut cfg);
+            let mut ext: zext_open_options_t = std::mem::zeroed();
+            ext.struct_size = std::mem::size_of_val(&ext);
+            ext.start = ZEXT_OPEN_START_LATER;
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            let moved = z_config_move(&mut cfg);
+            let opened = zext_open(&mut session, moved, std::ptr::null(), &ext);
+            assert_eq!(opened, Z_OK, "prepared, its links not opened");
+            let before = kept.of("link").len();
+            assert_ne!(zext_session_start(z_session_loan(&session)), Z_OK);
+            assert!(
+                kept.of("link").len() > before,
+                "the refusal reached the sink by the start's return"
+            );
+            z_session_drop(z_session_move(&mut session));
+        }
+    }
     unset();
 }
 

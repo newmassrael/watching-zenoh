@@ -44,7 +44,7 @@ use core::ptr::NonNull;
 use critical_section::Mutex;
 use wz_runtime_core::TimeSource;
 use wz_session_core::caps;
-use wz_session_core::close_confirm::CloseQuestion;
+use wz_session_core::close_confirm::CloseAsks;
 use wz_session_core::drive::new_session_engine_in;
 use wz_session_core::drive::SessionEngine;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
@@ -245,7 +245,7 @@ pub trait LinkReadiness {
 
     /// [`SessionDatagramLink::asking_turn`], beside that drain.
     #[cfg(any(test, feature = "listen", feature = "group"))]
-    fn fact_asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn;
+    fn fact_asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::step_due_ms`].
     #[cfg(wz_link_steps)]
@@ -303,8 +303,8 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     }
 
     #[cfg(any(test, feature = "listen", feature = "group"))]
-    fn fact_asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
-        self.asking_turn(question, reads, now_us)
+    fn fact_asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
+        self.asking_turn(asks, now_us)
     }
 
     #[cfg(wz_link_steps)]
@@ -882,16 +882,14 @@ pub trait SessionDatagramLink: LinkReadiness {
         CloseTurn::Ended
     }
 
-    /// [`Self::close_turn`], or, where it `reads`, [`Self::read_out_turn`], of a link whose session
-    /// asks its peer `question` ahead of its Close (`SessionLinkActions::end_question`): the reader's
-    /// turn takes the peer's answer as it takes the peer's end, since the peer read all before it. The
-    /// provided form hears no answer.
-    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
-        let _ = question;
-        if reads {
-            self.read_out_turn(now_us)
-        } else {
-            self.close_turn(now_us)
+    /// [`Self::close_turn`] ([`CloseAsks::Writes`]), or [`Self::read_out_turn`]
+    /// ([`CloseAsks::Hears`]), of a link whose session asks its peer ahead of its Close
+    /// (`SessionLinkActions::end_question`): the reader's turn takes the peer's answer as it takes the
+    /// peer's end, since the peer read all before it. The provided form hears no answer.
+    fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
+        match asks {
+            CloseAsks::Hears(_) => self.read_out_turn(now_us),
+            CloseAsks::Writes(_) => self.close_turn(now_us),
         }
     }
 
@@ -1834,8 +1832,8 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).read_out_turn(now_us)
     }
 
-    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
-        (**self).asking_turn(question, reads, now_us)
+    fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
+        (**self).asking_turn(asks, now_us)
     }
 
     fn wait_to_read_out(&self) {
@@ -1998,8 +1996,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).read_out_turn(now_us)
     }
 
-    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
-        (**self).asking_turn(question, reads, now_us)
+    fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
+        (**self).asking_turn(asks, now_us)
     }
 
     fn wait_to_read_out(&self) {
@@ -2162,8 +2160,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).read_out_turn(now_us)
     }
 
-    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
-        (**self).asking_turn(question, reads, now_us)
+    fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
+        (**self).asking_turn(asks, now_us)
     }
 
     fn wait_to_read_out(&self) {
@@ -7222,8 +7220,8 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.read_out_turn(now_us)
     }
 
-    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
-        self.0.asking_turn(question, reads, now_us)
+    fn asking_turn(&self, asks: CloseAsks<'_>, now_us: u64) -> CloseTurn {
+        self.0.asking_turn(asks, now_us)
     }
 
     fn wait_to_read_out(&self) {

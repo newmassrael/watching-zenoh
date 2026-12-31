@@ -475,6 +475,18 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
         false
     }
 
+    /// Whether a face but those whose bit `links` sets owes the get a Final.
+    #[cfg(feature = "reply-loss-marks")]
+    fn owes_but(&self, links: &[u64]) -> bool {
+        let mut rest = *self;
+        rest.take_links(links);
+        !rest.is_empty()
+    }
+
+    /// The column's places as a bit for each that owes, a group's among them.
+    #[cfg(feature = "reply-loss-marks")]
+    fn links(&self) -> &[u64];
+
     /// The places the column has.
     const PLACES: usize;
 
@@ -511,11 +523,21 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// member's Final takes one from its group's count, the bit clearing at the last, and a group's
     /// loss its whole count.
     fn end(&mut self, at: usize, whole: bool) -> bool;
+
+    /// The group at place `at` owes the get `most` Finals at the most, none of them ending its leg:
+    /// whether it owed more. A link's leg is no group's.
+    #[cfg(feature = "session-multicast")]
+    fn at_most(&mut self, at: usize, most: u16) -> bool;
 }
 
 impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROUPS> {
     fn owes(&self, at: usize) -> bool {
         self.owed.contains(at)
+    }
+
+    #[cfg(feature = "reply-loss-marks")]
+    fn links(&self) -> &[u64] {
+        self.words()
     }
 
     const PLACES: usize = WORDS.saturating_mul(u64::BITS as usize);
@@ -584,6 +606,21 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
         let groups = rows_of_mut(&mut self.groups);
         if whole || !asks_group(groups) || !group_owes_on(groups, at) {
             *held &= !bit;
+        }
+        true
+    }
+
+    #[cfg(feature = "session-multicast")]
+    fn at_most(&mut self, at: usize, most: u16) -> bool {
+        let owes_more = |group: &&mut GroupFinals| group.place() == at && group.finals > most;
+        let owed = rows_of_mut(&mut self.owed.0);
+        let mut groups = rows_of_mut(&mut self.groups).iter_mut();
+        let Some(group) = groups.find(owes_more).filter(|_| bit_set(owed, at)) else {
+            return false;
+        };
+        group.finals = most;
+        if most == 0 {
+            clear_bit(owed, at);
         }
         true
     }

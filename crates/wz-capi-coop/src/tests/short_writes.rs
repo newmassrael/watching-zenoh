@@ -860,7 +860,7 @@ fn a_clients_batch_door_takes_no_session_where_its_link_owes_nothing() {
         sim.rest(&client);
         let takes = || client.takes.core.load(std::sync::atomic::Ordering::SeqCst);
         let before = takes();
-        assert_eq!(client.batch_door(BatchStep::Start), Some(true));
+        assert_eq!(client.batch_door(BatchStep::Start), Ok(true));
         assert_eq!(takes() - before, 0, "the start took the session's lock");
         let expected: Vec<_> = (0..3)
             .map(|n| {
@@ -879,7 +879,7 @@ fn a_clients_batch_door_takes_no_session_where_its_link_owes_nothing() {
         let before = takes();
         assert_eq!(
             client.batch_door(BatchStep::Stop),
-            Some(true),
+            Ok(true),
             "CONTROL: the stop wrote the window"
         );
         assert_eq!(takes() - before, 0, "the stop took the session's lock");
@@ -889,6 +889,57 @@ fn a_clients_batch_door_takes_no_session_where_its_link_owes_nothing() {
             &expected,
             "the router hears every put of the window, each whole",
         );
+    });
+}
+
+/// A start whose window stands open is refused and leaves it as it stood, with the put it holds,
+/// as zenoh-pico's is; a flush sends what the window holds and leaves it open, so a start behind
+/// one is refused too, and a stop alone lets the next start open one. A flush and a stop of a
+/// session whose window is closed are taken. Turned red by a door that answers the second start as
+/// the first (`Session::word_window` by a store), by one that opens the window afresh there, and by
+/// a flush that closes the word. Run under each seed of `SEEDS`.
+#[test]
+fn a_start_on_an_open_window_is_refused_and_leaves_what_it_holds() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(publisher_config(&sim).with(|config| CoopConfig {
+            whatami: WhatAmI::Client,
+            ..config
+        }));
+        sim.rest(&client);
+        for step in [BatchStep::Flush, BatchStep::Stop] {
+            assert_eq!(client.batch_door(step), Ok(true), "{step:?} of no window");
+        }
+        let again = Err(crate::BatchRefused::AlreadyOpen);
+        let expected = [payload(9, 0, PAYLOAD)];
+        assert_eq!(client.batch_door(BatchStep::Start), Ok(true));
+        client
+            .publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                &expected[0],
+                &put(CongestionControl::Block),
+            )
+            .expect("a put into the window is taken");
+        assert_eq!(client.batch_door(BatchStep::Start), again);
+        sim.rest(&client);
+        assert_eq!(
+            heard(&router),
+            Vec::<Vec<u8>>::new(),
+            "the refused start left the put in the window"
+        );
+        assert_eq!(client.batch_door(BatchStep::Flush), Ok(true));
+        sim.rest(&client);
+        assert_heard(&heard(&router), &expected, "the flush sends the put");
+        assert_eq!(client.batch_door(BatchStep::Start), again, "behind a flush");
+        assert_eq!(client.batch_door(BatchStep::Stop), Ok(true));
+        assert_eq!(
+            client.batch_door(BatchStep::Start),
+            Ok(true),
+            "behind a stop"
+        );
+        assert_eq!(client.batch_door(BatchStep::Stop), Ok(true));
     });
 }
 
@@ -916,7 +967,7 @@ fn a_clients_flush_left_owing_writes_the_rest_through_the_faces_place_again() {
             ..config
         }));
         sim.rest(&client);
-        assert_eq!(client.batch_door(BatchStep::Start), Some(true));
+        assert_eq!(client.batch_door(BatchStep::Start), Ok(true));
         let expected: Vec<_> = (0..3)
             .map(|n| {
                 let payload = payload(10, n, PAYLOAD);
@@ -943,7 +994,7 @@ fn a_clients_flush_left_owing_writes_the_rest_through_the_faces_place_again() {
         let before = tries();
         assert_eq!(
             client.batch_door(BatchStep::Flush),
-            Some(true),
+            Ok(true),
             "the flush answered its window unwritten though the peer read again"
         );
         let tried = tries() - before;
@@ -985,7 +1036,7 @@ fn a_clients_flush_left_owing_leaves_a_put_made_meanwhile_in_the_window() {
             ..config
         }));
         sim.rest(&client);
-        assert_eq!(client.batch_door(BatchStep::Start), Some(true));
+        assert_eq!(client.batch_door(BatchStep::Start), Ok(true));
         let mut expected: Vec<_> = (0..3).map(|n| payload(11, n, WINDOWED)).collect();
         for payload in &expected {
             client
@@ -1018,7 +1069,7 @@ fn a_clients_flush_left_owing_leaves_a_put_made_meanwhile_in_the_window() {
         }
         assert_eq!(
             client.batch_door(BatchStep::Flush),
-            Some(true),
+            Ok(true),
             "the flush answered its puts unwritten though the peer read again"
         );
         assert_one_write_cut(&sim, cut);
@@ -1029,7 +1080,7 @@ fn a_clients_flush_left_owing_leaves_a_put_made_meanwhile_in_the_window() {
             &expected,
             "the flush wrote its own puts and left the late one in the window",
         );
-        assert_eq!(client.batch_door(BatchStep::Stop), Some(true));
+        assert_eq!(client.batch_door(BatchStep::Stop), Ok(true));
         sim.rest(&client);
         expected.push(late);
         assert_heard(

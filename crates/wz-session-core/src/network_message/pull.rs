@@ -141,47 +141,16 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
 #[cfg(any(feature = "session-unicast", wz_group_frames))]
 #[cold]
 pub(crate) fn ends_an_ask(ahead: &[u8]) -> bool {
-    let cursor = SceCursor::new(ahead);
-    match record_at(&cursor) {
+    match record_at(&SceCursor::new(ahead)) {
         #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
         Some(wire_const::N_MID_RESPONSE_FINAL) => true,
         #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
-        Some(wire_const::N_MID_DECLARE) => {
-            declared_body(cursor).is_ok_and(|body| body == wire_const::D_MID_FINAL)
-        }
+        Some(wire_const::N_MID_DECLARE) => super::declared_body(ahead).is_some_and(|body| {
+            body.peek_u8()
+                .is_ok_and(|head| head & 0x1F == wire_const::D_MID_FINAL)
+        }),
         _ => false,
     }
-}
-
-/// The id of the body of the Declare at `cursor`, behind the Interest it answers and its extensions,
-/// which are stepped over by their headers.
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "rx-control",
-    any(feature = "session-unicast", wz_group_frames)
-))]
-fn declared_body(mut cursor: SceCursor<'_>) -> Result<u8, sce_forge_runtime::codec::CodecError> {
-    use crate::ext_header::{EXT_ENC_MASK, EXT_ENC_Z64, EXT_ENC_ZBUF, EXT_FLAG_Z};
-    let header = cursor.peek_u8()?;
-    cursor.advance(1)?;
-    if header & wire_const::FLAG_N_DECLARE_I != 0 {
-        cursor.read_vle_u64()?;
-    }
-    let mut extended = header & wire_const::FLAG_N_Z != 0;
-    while extended {
-        let entry = cursor.peek_u8()?;
-        cursor.advance(1)?;
-        let value = match entry & EXT_ENC_MASK {
-            EXT_ENC_Z64 | EXT_ENC_ZBUF => cursor.read_vle_u64()?,
-            _ => 0,
-        };
-        if entry & EXT_ENC_MASK == EXT_ENC_ZBUF {
-            // A length past what the machine counts is past the input too.
-            cursor.advance(usize::try_from(value).unwrap_or(usize::MAX))?;
-        }
-        extended = entry & EXT_FLAG_Z != 0;
-    }
-    cursor.peek_u8().map(|body| body & 0x1F)
 }
 
 /// The id of the record at `cursor`; `None` at the end of the payload, and where a transport

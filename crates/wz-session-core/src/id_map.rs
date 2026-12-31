@@ -1465,7 +1465,7 @@ pub struct PeerDeclaration<P: Storage = Profile> {
     pub said: crate::declare::remote::RowSaid,
 }
 
-#[cfg(feature = "peer-row-pools")]
+#[cfg(wz_token_lists)]
 impl PeerDeclaration<crate::bounded::Lent> {
     /// Where the key lies in the row.
     pub(crate) const KEY_AT: usize = core::mem::offset_of!(Self, keyexpr);

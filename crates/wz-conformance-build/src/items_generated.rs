@@ -65,6 +65,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("log-sink", &["core", "pico"]),
     ("link-facts", &["core", "pico"]),
     ("session-counts", &["core", "pico"]),
+    ("send-wait", &["core", "pico"]),
     ("session-state", &["core", "pico"]),
     ("link-loss-detail", &["core", "pico"]),
     ("link-accessors", &["core", "pico", "c"]),

@@ -18,8 +18,14 @@
 //! * The answer is the refusal's reason, and every refusal is counted by it, saturating: a counter
 //!   that wrapped would hide the refusals it exists to show. An open gate refuses nothing and
 //!   counts nothing.
-//! * A key is looked up as it is spelled. Nothing is split and nothing is matched: a key that a
-//!   declared wildcard would cover is not in the set unless it is declared itself (decision D4).
+//! * A key is looked up as it is spelled, and nothing is matched: a key that a declared wildcard
+//!   would cover is not in the set unless it is declared itself (decision D4).
+//! * A message on a key the library derives of an advanced publisher's or subscriber's, `K/@adv/...`,
+//!   is judged by `K` ([`KeyCatalogue::key_of_message`]), as the ids in it cannot be stated ahead.
+//! * What a peer declares is a pattern and takes a place where it meets a key of the set, or what an
+//!   advanced entity declares beside one ([`DeclaredKeys::admits`]). One that meets none could reach
+//!   nothing of the image: it takes no place, and is no refusal, as nothing of the image's is
+//!   missed by it.
 //! * A pattern is a key of the set when it is declared, so declaring a subscriber on `a/**` is
 //!   admitted by the text `a/**` and not by what it would match.
 //! * The gate owns no table and no memory beyond its counters; the catalogue is borrowed, and the
@@ -31,7 +37,8 @@
 //! peer, before a subscriber is looked up ([`crate::pubsub::SubscriberTable::set_key_gate`]). It
 //! starts as [`KeyGate::of_build`], which the `key-set` policy decides. Selectors a peer asks with
 //! (a query's, an interest's) are patterns and not data keys: they are not looked up here, and
-//! nothing refuses them.
+//! nothing refuses them. What a peer declares is asked of [`KeyGate::declared_keys`] where its key is
+//! resolved, before the peer's rows take it.
 
 // The types a gate numbers with are re-exported here so that a caller names them through
 // `key_gate` alone, which is the one path both builds of the gate have (the build without the
@@ -39,7 +46,7 @@
 use crate::key_allowance::PeerAllowance;
 pub use crate::key_allowance::{ClassId, PeerOp};
 pub use crate::key_catalogue::{EntityId, EntityKind, KeyId};
-use crate::key_catalogue::{Kept, KeyCatalogue};
+use crate::key_catalogue::{Kept, KeyCatalogue, MessageKey};
 
 /// The entity a row of the host's keeps, or none ([`Kept`]).
 pub type KeptEntity = Kept<EntityId>;
@@ -95,6 +102,25 @@ pub enum Admitted {
     Unchecked,
     /// The gate is closed and the key is this one of the set.
     Key(KeyId),
+    /// The gate is closed and the key is one the library derives of this one of the set. It has no number of its own: what it reaches is matched by its text.
+    DerivedOf(KeyId),
+}
+
+/// The keys an entity a peer declares is taken on: every key of an open gate, and of a closed one
+/// those that meet its set ([`KeyCatalogue::is_met_by`]). Carried beside the spaces a declaration's
+/// key is read in ([`crate::wireexpr_resolve::MappingSpaces::of_declarations`]).
+#[derive(Debug, Clone, Copy)]
+pub struct DeclaredKeys<'a>(Option<&'a KeyCatalogue<'a>>);
+
+impl DeclaredKeys<'_> {
+    /// Every key: what an open gate takes.
+    pub const EVERY: Self = Self(None);
+
+    /// Whether an entity a peer declares on `declared` takes a place.
+    #[inline(always)]
+    pub fn admits(self, declared: &str) -> bool {
+        self.0.is_none_or(|set| set.is_met_by(declared))
+    }
 }
 
 /// How many keys a gate refused, by reason.
@@ -180,7 +206,9 @@ impl<'a> KeyGate<'a> {
         text: &str,
     ) -> Result<Admitted, Refusal> {
         let admitted = self.admit_key(text)?;
-        let (Some(allowance), Admitted::Key(key)) = (self.allowance, admitted) else {
+        let (Some(allowance), Admitted::Key(key) | Admitted::DerivedOf(key)) =
+            (self.allowance, admitted)
+        else {
             return Ok(admitted);
         };
         match class {
@@ -206,6 +234,8 @@ impl<'a> KeyGate<'a> {
     }
 
     /// Admit a key that is one of the set: the key of a message, or of a resource a peer declares.
+    /// A key the library derives of an advanced entity's is admitted as the key it is made of is
+    /// ([`KeyCatalogue::key_of_message`]).
     pub fn admit_key(&mut self, text: &str) -> Result<Admitted, Refusal> {
         let Some(catalogue) = self.catalogue else {
             return Ok(Admitted::Unchecked);
@@ -215,11 +245,12 @@ impl<'a> KeyGate<'a> {
                 return Ok(Admitted::Key(last));
             }
         }
-        match catalogue.find_exact(text) {
-            Some(key) => {
+        match catalogue.key_of_message(text) {
+            Some(MessageKey::Stated(key)) => {
                 self.last = Kept::of(Some(key));
                 Ok(Admitted::Key(key))
             }
+            Some(MessageKey::DerivedOf(key)) => Ok(Admitted::DerivedOf(key)),
             None => Err(self.refuse(Refusal::OutsideSet)),
         }
     }
@@ -252,7 +283,7 @@ impl<'a> KeyGate<'a> {
         };
         match self.admit_declared(text, kind)? {
             Admitted::Key(key) => Ok(catalogue.find_entity(kind, key)),
-            Admitted::Unchecked => Ok(None),
+            Admitted::Unchecked | Admitted::DerivedOf(_) => Ok(None),
         }
     }
 
@@ -262,6 +293,11 @@ impl<'a> KeyGate<'a> {
     pub fn entity_of(&self, text: &str, kind: EntityKind) -> Option<EntityId> {
         let catalogue = self.catalogue?;
         catalogue.find_entity(kind, catalogue.find_exact(text)?)
+    }
+
+    /// The keys the gate takes a peer's declarations on.
+    pub const fn declared_keys(&self) -> DeclaredKeys<'a> {
+        DeclaredKeys(self.catalogue)
     }
 
     /// The table a closed gate holds, `None` for an open one.
@@ -420,6 +456,38 @@ pub(crate) mod tests {
                 ..Refused::default()
             }
         );
+    }
+
+    /// A key the library derives is admitted as the key it is made of: refused where the set
+    /// does not state that one, and allowed a peer that is allowed that one. A declaration of the
+    /// program's on such a key is judged by its whole text. Turned red by a gate that looks up a
+    /// message's whole text alone, that asks no peer of a derived key, or that admits a declaration
+    /// by the key its text is made of.
+    #[test]
+    fn a_derived_key_is_admitted_as_the_key_it_is_made_of() {
+        const OWN: &str = "a/b/@adv/pub/2e/7/_";
+        let mut gate = KeyGate::closed(&TABLE);
+        assert_eq!(gate.admit_key("a/b"), Ok(Admitted::Key(KeyId::new(2))));
+        assert_eq!(gate.admit_key(OWN), Ok(Admitted::DerivedOf(KeyId::new(2))));
+        assert_eq!(
+            gate.admit_key("a/c/@adv/pub/2e/7/_"),
+            Err(Refusal::OutsideSet)
+        );
+        assert_eq!(
+            gate.admit_declared(OWN, EntityKind::Publisher),
+            Err(Refusal::OutsideSet)
+        );
+        assert_eq!(gate.refused().outside_set, 2);
+        let mut gate = gate.with_allowance(&ALLOWANCE);
+        let publish = PeerOp::Publish;
+        for (peer, answer) in [
+            (&PEER_A, Ok(Admitted::DerivedOf(KeyId::new(2)))),
+            (&PEER_B, Err(Refusal::PeerNotAllowed(publish))),
+            (&[9; 16], Err(Refusal::PeerUnknown)),
+        ] {
+            let class = ALLOWANCE.class_of(peer);
+            assert_eq!(gate.admit_key_from(class, publish, OWN), answer);
+        }
     }
 
     #[test]

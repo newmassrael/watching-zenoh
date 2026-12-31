@@ -158,13 +158,24 @@ impl<F: CellFlag> TxRegion<F> {
     /// Records of blocks of the heap the link makes as it wants them, each loose record at most
     /// `record_len` bytes until its session is established and the records take its queue's shape
     /// ([`Self::shape`]): the outbound memory of a link whose buffers are its pipeline's
-    /// (`wz_runtime_coop::link_storage::PipelineBuffers`). `None` where the heap has no
-    /// room for the book.
+    /// (`wz_runtime_coop::link_storage::PipelineBuffers`). The block a handshake's messages are
+    /// written in is made here and goes at the shape. `None` where the heap has no room for the
+    /// book or that block.
     pub fn lanes(record_len: usize) -> Option<Self> {
+        Self::of_lanes(TxLanes::new(record_len, true)?, record_len)
+    }
+
+    /// [`Self::lanes`] of a group's link, which opens no session: its records are loose for its
+    /// life, each made as it is lent.
+    pub fn group_lanes(record_len: usize) -> Option<Self> {
+        Self::of_lanes(TxLanes::new(record_len, false)?, record_len)
+    }
+
+    fn of_lanes(lanes: TxLanes<F>, record_len: usize) -> Option<Self> {
         Some(Self {
             ring: TxRing::over(&mut []),
             record_len,
-            bytes: RegionBytes::Lanes(Box::new(TxLanes::new(record_len)?)),
+            bytes: RegionBytes::Lanes(crate::bounded::heap_box(|| lanes).ok()?),
             #[cfg(any(test, feature = "test-doors", wz_link_parks))]
             parked: F::new(false),
         })

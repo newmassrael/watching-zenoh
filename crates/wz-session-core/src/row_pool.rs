@@ -88,7 +88,8 @@
 //! takes nothing another peer was kept, and leaves some of the shared rows whatever it declares. In
 //! the one table of a group each member is a peer of its own by that rule, so what one declares
 //! leaves some to the others, and one alone in the group to those that join later. A pool of a session
-//! of one link, whose peer no other comes beside, holds none back. Tables of several kinds whose rows
+//! of one link, whose peer no other comes beside, holds none back, and a build whose pools have one
+//! table each has no such count. Tables of several kinds whose rows
 //! are laid out alike lie in one pool, whose rows none of them then holds back from the others.
 //!
 //! # Refusal
@@ -127,7 +128,7 @@ use core::ops::RangeInclusive;
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};
-use crate::slot_map::{ChainCounts, ChainSlots, Side};
+use crate::slot_map::{ChainCounts, ChainLinks, ChainSlots, Side};
 use crate::wire_id::{entity_member, entity_sender, sender_entity_id};
 
 /// The most rows past its run a keyed table walks, in a build that hangs the rows of a larger one in a
@@ -149,9 +150,19 @@ const INDEXES: bool = cfg!(test)
     || crate::caps::MAX_REMOTE_DECLS > WALKED_ROWS as usize
     || crate::caps::MAX_PEER_KEYEXPR_ALIASES > WALKED_ROWS as usize;
 
+/// Whether a pool of this build lends its rows to more than one table, of another peer or of another
+/// kind of declaration: the one table of a pool has every row of it.
+const TABLES_BESIDE: bool = cfg!(any(
+    test,
+    wz_many_faces,
+    feature = "declare-queryable",
+    feature = "liveliness-token"
+));
+
 /// Whether a peer may hold more rows in one table of this build, keyed or a sequence, than the pool
-/// keeps for it.
-const SHARES: bool = INDEXES || crate::caps::MAX_INBOUND_SUB_INTERESTS > OWN_ROWS;
+/// keeps for it, beside another table that is kept its own.
+const SHARES: bool =
+    TABLES_BESIDE && (INDEXES || crate::caps::MAX_INBOUND_SUB_INTERESTS > OWN_ROWS);
 
 /// The `first` of a table that holds no row. A head names its first row by the row's index plus
 /// one, so a table of no rows is all zero bytes.
@@ -248,12 +259,11 @@ type Pool = ChainSlots;
 /// The id the row at `at` starts with.
 ///
 /// # Safety
-/// `shape` is a keyed kind's, every row of which starts with its id, a `u64`, and the row at `at`
-/// holds an item in `pool`.
+/// The row at `at` holds an item of a keyed kind, every row of which starts with its id, a `u64`.
 #[inline(always)]
-unsafe fn id_of(pool: Pool, shape: &RowShape, at: u16) -> u64 {
+unsafe fn id_of(links: ChainLinks, at: u16) -> u64 {
     // SAFETY: the caller's contract; a row starts on its alignment, at least its id's.
-    unsafe { pool.row(at, shape.slot_bytes).cast::<u64>().read() }
+    unsafe { links.row(at).cast::<u64>().read() }
 }
 
 /// Where the tables of one kind keep their rows, untyped: a pool, or none.
@@ -278,16 +288,7 @@ struct Place {
     prev: u16,
 }
 
-/// Where a row of a table is linked.
-#[derive(Clone, Copy)]
-enum Hang {
-    /// After `last`, the table's last row, whose run starts with the row at `head`.
-    After { last: u16, head: u16 },
-    /// In a table whose rows hang in a tree.
-    Among(Gap),
-}
-
-/// The mark ([`ChainSlots::mark`]) of the first row of a table whose rows hang in a tree: no bit parts
+/// The mark ([`ChainLinks::mark`]) of the first row of a table whose rows hang in a tree: no bit parts
 /// its ways, of which it has one, and every other mark is past it. A row that hangs in none is marked
 /// zero.
 const TOP: u8 = 1;
@@ -304,7 +305,6 @@ const FIRST_BIT_OF_ONE_SENDER: u8 = HIGHEST_BIT + 32;
 const EVERY_BIT: u8 = u8::MAX;
 
 /// Where a row of an id a tree holds none of hangs in it.
-#[derive(Clone, Copy)]
 struct Gap {
     /// The id.
     id: u64,
@@ -323,7 +323,6 @@ struct Gap {
 }
 
 /// A way down a tree by the bits of an id ([`RawRows::way`]).
-#[derive(Clone, Copy)]
 struct Way {
     /// The last row the way passed, and the side it left it by.
     under: u16,
@@ -349,7 +348,7 @@ struct Way {
 /// it: its owner's, the one it took its rows of. A head of all zero bytes is a table of no rows.
 ///
 /// The rows are runs one after another, in their order: the slot of the first row of each notes the
-/// run ([`ChainSlots::run`]), how many rows after it each lie one slot past the row before and, in a
+/// run ([`ChainLinks::run`]), how many rows after it each lie one slot past the row before and, in a
 /// keyed table, count one id past it. The slot of any other row notes none, but in a table whose rows
 /// hang in a tree (the module's "A table of many rows"), where each row's notes the two its ways lead
 /// to and is marked, and the rows are linked round in the order of their ids.
@@ -412,73 +411,62 @@ impl RawRows {
         bound: usize,
     ) -> Option<NonNull<u8>> {
         let pool = space.0?;
-        let first = self.first_row();
+        let (links, first) = (pool.links(), self.first_row());
         // A table whose rows hang in a tree takes one by its id alone (`Self::bind_place`).
-        if INDEXES && first.is_some_and(|first| Self::hung(pool, first)) {
+        if INDEXES && first.is_some_and(|first| Self::hung(links, first)) {
             return None;
         }
-        let last = first.map(|mut head| loop {
-            // SAFETY: a row of the table that starts a run, in its owner's pool.
-            let last = head.wrapping_add(unsafe { pool.run(head) });
-            match pool.next(last) {
+        let end = first.map(|mut head| loop {
+            let last = head.wrapping_add(links.run(head));
+            match links.next(last) {
                 Some(next) => head = next,
-                None => break Hang::After { last, head },
+                None => break (last, head),
             }
         });
-        // SAFETY: the last row is the table's.
-        unsafe { self.add_row(pool, shape, bound, last, None) }
+        // SAFETY: the caller's; no id is given.
+        let at = unsafe { self.one_more(pool, bound, None) }?;
+        Some(self.link_last(pool, end, at, !shape.keyed))
     }
 
-    /// A row taken from `pool` and linked after `last`, or `None` as [`Self::reserve`] answers it.
-    /// `id`: what the row will start with, where the caller knows it.
+    /// A row taken from `pool` and counted as the table's, linked to none yet, or `None` as
+    /// [`Self::reserve`] answers it. `id`: what the row will start with, where the caller knows it.
     ///
     /// # Safety
-    /// `pool` is the table's owner's, `last` where a row past the table's last is linked, or in a
-    /// table whose rows hang in a tree one of `id`, `None` of a table that holds none, and an `id`
-    /// is given of a keyed `shape` alone.
-    #[inline(always)]
-    unsafe fn add_row(
-        &mut self,
-        pool: Pool,
-        shape: &RowShape,
-        bound: usize,
-        last: Option<Hang>,
-        id: Option<u64>,
-    ) -> Option<NonNull<u8>> {
+    /// `pool` is the table's owner's, and an `id` is given of a keyed kind's table alone.
+    // Out of line: each way a row is linked takes one by this body.
+    #[inline(never)]
+    unsafe fn one_more(&mut self, pool: Pool, bound: usize, id: Option<u64>) -> Option<u16> {
         if self.len() >= bound {
             return None;
         }
-        // Whether the row's id is the next of the last run's, told before the slot is taken, beside
-        // what the find of the row's place read of that run.
-        let follows = match last {
-            Some(Hang::After { last, head }) => {
-                let past = u64::from(last.wrapping_sub(head)).wrapping_add(1);
-                // SAFETY: the caller's contract: a row of the table, which holds an item and starts
-                // with its id where the shape is a keyed one's.
-                !shape.keyed || id == Some(unsafe { id_of(pool, shape, head) }.wrapping_add(past))
-            }
-            _ => false,
-        };
         // SAFETY: the caller's.
-        let at = pool.take(unsafe { self.past_kept(pool, id.map(|id| (id, shape))) })?;
-        match last {
+        let at = pool.take(unsafe { self.past_kept(pool, id) })?;
+        // The rows held are no more than a pool's, at most `MAX_POOL_ROWS`.
+        self.len = self.len.saturating_add(1);
+        Some(at)
+    }
+
+    /// Link the row at `at`, just taken, after the table's last, `end` that row and the first of its
+    /// run, or as the table's first where it holds none: where the row's item lies. `follows`: whether
+    /// the row counts on from that run, where its slot does.
+    fn link_last(
+        &mut self,
+        pool: Pool,
+        end: Option<(u16, u16)>,
+        at: u16,
+        follows: bool,
+    ) -> NonNull<u8> {
+        let links = pool.links();
+        match end {
             None => self.set_first_row(Some(at)),
-            Some(Hang::Among(gap)) => {
-                // The first row of a table that holds one stays its first.
-                let first = self.first_row().unwrap_or(at);
-                // SAFETY: the caller's; the row was taken above and holds no item.
-                unsafe { Self::hang(pool, shape, first, at, gap) };
-            }
-            Some(Hang::After { last, head }) => {
-                pool.set_next(last, Some(at));
+            Some((last, head)) => {
+                links.set_next(last, Some(at));
                 if follows && at == last.wrapping_add(1) {
-                    pool.set_run(head, at.wrapping_sub(head));
+                    links.set_run(head, at.wrapping_sub(head));
                 }
             }
         }
-        // The rows held are no more than a pool's, at most `MAX_POOL_ROWS`.
-        self.len = self.len.saturating_add(1);
-        Some(pool.row(at, shape.slot_bytes))
+        links.row(at)
     }
 
     /// Hang the row at `at` in `gap`, the place of its id in the tree of a table's rows, whose first is
@@ -486,21 +474,20 @@ impl RawRows {
     /// then on.
     ///
     /// # Safety
-    /// `shape` is a keyed kind's, `first` a row of the table in `pool`, and `at` one the table took,
-    /// which hangs in no tree and holds the item of the gap's id or none.
+    /// `first` is the first row of a table of a keyed kind whose rows hang in a tree, and `at` one the
+    /// table took, which hangs in none and holds the item of the gap's id or none.
     #[cold]
     #[inline(never)]
-    unsafe fn hang(pool: Pool, shape: &RowShape, first: u16, at: u16, gap: Gap) {
+    unsafe fn hang(links: ChainLinks, first: u16, at: u16, gap: &Gap) {
         // SAFETY: the caller's; a keyed row starts with its id, a `u64`, on its alignment.
         unsafe {
-            pool.row(at, shape.slot_bytes).cast::<u64>().write(gap.id);
-            Self::recount(pool, shape, first, gap.id, |held| {
-                pool.set_mark(at, gap.mark);
-                pool.set_kid(at, gap.own, Some(at));
-                pool.set_kid(at, gap.own.other(), Some(gap.at));
-                pool.set_kid(gap.under, gap.side, Some(at));
-                pool.set_next(at, pool.next(gap.after));
-                pool.set_next(gap.after, Some(at));
+            links.row(at).cast::<u64>().write(gap.id);
+            Self::recount(links, first, gap.id, |held| {
+                links.set_mark(at, gap.mark);
+                links.set_kids(at, gap.own, at, gap.at);
+                links.set_kid(gap.under, gap.side, at);
+                links.set_next(at, links.next(gap.after));
+                links.set_next(gap.after, Some(at));
                 (first, held.saturating_add(1))
             });
         }
@@ -512,12 +499,11 @@ impl RawRows {
     /// a group declared nothing is counted, as every row of its table is one peer's.
     ///
     /// # Safety
-    /// `shape` is a keyed kind's, and `first` the first row of a table in `pool` whose rows hang in a
-    /// tree, as `change` leaves them, each starting with its id.
+    /// `first` is the first row of a table of a keyed kind whose rows hang in a tree, as `change` leaves
+    /// them, each starting with its id.
     #[inline(always)]
     unsafe fn recount(
-        pool: Pool,
-        shape: &RowShape,
+        links: ChainLinks,
         first: u16,
         id: u64,
         change: impl FnOnce(u16) -> (u16, u16),
@@ -526,13 +512,13 @@ impl RawRows {
             return change(0).0;
         };
         // SAFETY: the caller's.
-        let held = unsafe { Self::hung_of(pool, shape, first, member) };
+        let held = unsafe { Self::hung_of(links, first, member) };
         let (first, held) = change(held);
         // SAFETY: the caller's.
-        if let [Some(least), Some(next)] = unsafe { Self::two_least(pool, shape, first, member) } {
+        if let [Some(least), Some(next)] = unsafe { Self::two_least(links, first, member) } {
             let [low, high] = held.to_le_bytes();
-            pool.set_note(least, low);
-            pool.set_note(next, high);
+            links.set_note(least, low);
+            links.set_note(next, high);
         }
         first
     }
@@ -543,17 +529,17 @@ impl RawRows {
     /// # Safety
     /// As [`Self::recount`]'s.
     #[inline(never)]
-    unsafe fn two_least(pool: Pool, shape: &RowShape, first: u16, member: u64) -> [Option<u16>; 2] {
+    unsafe fn two_least(links: ChainLinks, first: u16, member: u64) -> [Option<u16>; 2] {
         let from = sender_entity_id(member, 0);
-        let way = Self::way(pool, first, from, FIRST_BIT_OF_ONE_SENDER);
-        let least = Self::outermost(pool, way.under, way.at, Side::Low);
+        let way = Self::way(links, first, from, FIRST_BIT_OF_ONE_SENDER);
+        let least = Self::outermost(links, way.under, way.at, Side::Low);
         // SAFETY: the caller's; a row of the tree is the table's.
-        let holds = |at: &u16| entity_sender(unsafe { id_of(pool, shape, *at) }) == member;
+        let holds = |at: &u16| entity_sender(unsafe { id_of(links, *at) }) == member;
         if !holds(&least) {
             return [None, None];
         }
         // The greatest row leads to the least, which is this one where the tree has no other.
-        let next = pool.next(least).filter(|next| *next != least);
+        let next = links.next(least).filter(|next| *next != least);
         [Some(least), next.filter(holds)]
     }
 
@@ -561,10 +547,10 @@ impl RawRows {
     ///
     /// # Safety
     /// As [`Self::recount`]'s.
-    unsafe fn hung_of(pool: Pool, shape: &RowShape, first: u16, member: u64) -> u16 {
+    unsafe fn hung_of(links: ChainLinks, first: u16, member: u64) -> u16 {
         // SAFETY: the caller's.
-        match unsafe { Self::two_least(pool, shape, first, member) } {
-            [Some(least), Some(next)] => u16::from_le_bytes([pool.note(least), pool.note(next)]),
+        match unsafe { Self::two_least(links, first, member) } {
+            [Some(least), Some(next)] => u16::from_le_bytes([links.note(least), links.note(next)]),
             [least, _] => u16::from(least.is_some()),
         }
     }
@@ -573,14 +559,14 @@ impl RawRows {
     /// they hang in a tree, and a step for each run where they are in none.
     ///
     /// # Safety
-    /// `pool` is the table's owner's, and `shape` a keyed kind's.
-    unsafe fn held_of(&self, pool: Pool, shape: &RowShape, member: u64) -> u16 {
+    /// The links are those of the table's owner's pool, and the table a keyed kind's.
+    unsafe fn held_of(&self, links: ChainLinks, member: u64) -> u16 {
         let Some(mut head) = self.first_row() else {
             return 0;
         };
-        if INDEXES && Self::hung(pool, head) {
+        if INDEXES && Self::hung(links, head) {
             // SAFETY: the caller's.
-            return unsafe { Self::hung_of(pool, shape, head, member) };
+            return unsafe { Self::hung_of(links, head, member) };
         }
         let (from, end) = (
             sender_entity_id(member, 0),
@@ -589,13 +575,13 @@ impl RawRows {
         let mut held = 0u16;
         loop {
             // SAFETY: the caller's; a row linked after a run's last starts the next.
-            let (id, run) = unsafe { (id_of(pool, shape, head), pool.run(head)) };
+            let (id, run) = (unsafe { id_of(links, head) }, links.run(head));
             let last = id.saturating_add(u64::from(run)).min(end);
             if let Some(more) = last.checked_sub(id.max(from)) {
                 // At most the run, a `u16`.
                 held = held.saturating_add((more as u16).saturating_add(1));
             }
-            match pool.next(head.wrapping_add(run)) {
+            match links.next(head.wrapping_add(run)) {
                 Some(next) => head = next,
                 None => return held,
             }
@@ -623,21 +609,55 @@ impl RawRows {
     ) -> Option<(NonNull<u8>, bool)> {
         debug_assert!(shape.keyed, "an id is read off a keyed row alone");
         let pool = space.0?;
-        if INDEXES && self.len > WALKED_ROWS {
-            // SAFETY: the caller's.
-            unsafe { self.hang_past_run(space, shape) };
-        }
-        let last = match self.first_row() {
+        let links = pool.links();
+        let end = match self.first_row() {
             None => None,
-            // SAFETY: the caller's; the table's first row.
-            Some(first) => match unsafe { Self::locate(pool, shape, first, id) } {
-                Ok((place, _)) => return Some((pool.row(place.at, shape.slot_bytes), true)),
+            Some(first) if self.in_tree(links, first) => {
+                // SAFETY: the caller's; the table's first row, whose rows hang.
+                return unsafe { self.bind_hung(pool, first, bound, id) };
+            }
+            // SAFETY: the caller's; the table's first row, whose rows hang in no tree.
+            Some(first) => match unsafe { Self::locate(links, first, id) } {
+                Ok((place, _)) => return Some((links.row(place.at), true)),
                 Err(end) => Some(end),
             },
         };
-        // SAFETY: the caller's; the walk ended where a row of `id` is linked, and the shape is a
-        // keyed kind's.
-        unsafe { self.add_row(pool, shape, bound, last, Some(id)) }.map(|row| (row, false))
+        // Whether the id is the next of the last run's, told beside what the walk read of it.
+        let follows = end.is_some_and(|(last, head)| {
+            let past = u64::from(last.wrapping_sub(head)).wrapping_add(1);
+            // SAFETY: the caller's; a row of the table, which starts with its id.
+            id == unsafe { id_of(links, head) }.wrapping_add(past)
+        });
+        // SAFETY: the caller's; the shape is a keyed kind's.
+        let at = unsafe { self.one_more(pool, bound, Some(id)) }?;
+        Some((self.link_last(pool, end, at, follows), false))
+    }
+
+    /// [`Self::bind_place`] in a table whose rows hang in a tree, `first` its first.
+    ///
+    /// # Safety
+    /// As [`Self::bind_place`]'s.
+    #[cold]
+    #[inline(never)]
+    unsafe fn bind_hung(
+        &mut self,
+        pool: Pool,
+        first: u16,
+        bound: usize,
+        id: u64,
+    ) -> Option<(NonNull<u8>, bool)> {
+        // SAFETY: the caller's; a row taken hangs in no tree and holds no item.
+        unsafe {
+            let (at, held) = match Self::gap(pool.links(), first, id) {
+                Ok(at) => (at, true),
+                Err(gap) => {
+                    let at = self.one_more(pool, bound, Some(id))?;
+                    Self::hang(pool.links(), first, at, &gap);
+                    (at, false)
+                }
+            };
+            Some((pool.links().row(at), held))
+        }
     }
 
     /// The place of `id` in the run that starts with the row at `first`; the run's last row where
@@ -645,11 +665,11 @@ impl RawRows {
     /// its id is past that row's.
     ///
     /// # Safety
-    /// `shape` is a keyed kind's, and `first` the first row of a run of the table, in `pool`.
+    /// `first` is the first row of a run of a keyed kind's table.
     #[inline(always)]
-    unsafe fn in_run(pool: Pool, shape: &RowShape, first: u16, id: u64) -> Result<u16, u16> {
+    unsafe fn in_run(links: ChainLinks, first: u16, id: u64) -> Result<u16, u16> {
         // SAFETY: the caller's contract.
-        let (held, run) = unsafe { (id_of(pool, shape, first), pool.run(first)) };
+        let (held, run) = (unsafe { id_of(links, first) }, links.run(first));
         let past = id.wrapping_sub(held);
         if past > u64::from(run) {
             return Err(first.wrapping_add(run));
@@ -664,11 +684,10 @@ impl RawRows {
     fn find(
         &self,
         space: RawSpace,
-        shape: &RowShape,
         which: &mut dyn FnMut(NonNull<u8>) -> bool,
     ) -> Option<(Place, NonNull<u8>)> {
         let mut walk = RawWalk::over(self, space);
-        while let Some((place, row)) = walk.step(shape) {
+        while let Some((place, row)) = walk.step() {
             if which(row) {
                 return Some((place, row));
             }
@@ -677,24 +696,19 @@ impl RawRows {
     }
 
     /// The place of `id` in the table whose first row is `first`, and the first row of its run beside
-    /// it, or else where a row of it is linked. One loop of [`Self::in_run`], a step for each run: the
-    /// first run is not read by a body of its own.
+    /// it, or else the table's last row and the first of its run, after which a row of it is linked. One
+    /// loop of [`Self::in_run`], a step for each run: the first run is not read by a body of its own.
     ///
     /// # Safety
-    /// `shape` is a keyed kind's, and `first` the table's first row, or that of any of its runs for a
-    /// find in the runs from there on, in `pool`.
+    /// `first` is the first row of a keyed kind's table whose rows hang in no tree, or that of any of its
+    /// runs for a find in the runs from there on.
     #[inline(always)]
-    unsafe fn locate(
-        pool: Pool,
-        shape: &RowShape,
-        first: u16,
-        id: u64,
-    ) -> Result<(Place, u16), Hang> {
+    unsafe fn locate(links: ChainLinks, first: u16, id: u64) -> Result<(Place, u16), (u16, u16)> {
         // The row before the run's first: itself for the table's first.
         let (mut head, mut before) = (first, first);
         loop {
             // SAFETY: the caller's; a row linked after a run's last starts the next.
-            let last = match unsafe { Self::in_run(pool, shape, head, id) } {
+            let last = match unsafe { Self::in_run(links, head, id) } {
                 Ok(at) => {
                     // In a run the rows' slots follow one another.
                     let prev = if at == head {
@@ -706,40 +720,42 @@ impl RawRows {
                 }
                 Err(last) => last,
             };
-            // The first row of a tree is a run of its own.
-            if INDEXES && Self::hung(pool, head) {
-                // SAFETY: the caller's.
-                return match unsafe { Self::gap(pool, shape, head, id) } {
-                    Ok(at) => Ok((Place { at, prev: at }, head)),
-                    Err(gap) => Err(Hang::Among(gap)),
-                };
-            }
-            let Some(next) = pool.next(last) else {
-                return Err(Hang::After { last, head });
+            let Some(next) = links.next(last) else {
+                return Err((last, head));
             };
             (before, head) = (last, next);
         }
+    }
+
+    /// The row of `id` in the tree under the table's first row.
+    ///
+    /// # Safety
+    /// `first` is the first row of a keyed kind's table whose rows hang in a tree.
+    unsafe fn hung_at(links: ChainLinks, first: u16, id: u64) -> Option<u16> {
+        let at = Self::way(links, first, id, EVERY_BIT).at;
+        // SAFETY: the caller's; a row of the tree is the table's.
+        (unsafe { id_of(links, at) } == id).then_some(at)
     }
 
     /// Where a way down the tree under the table's first row leads by the bits of `id`: to the first row
     /// it is led up to, whose id is the one it may be, or before the first whose mark is no less than
     /// `stop`. No id is read.
     #[inline(never)]
-    fn way(pool: Pool, first: u16, id: u64, stop: u8) -> Way {
+    fn way(links: ChainLinks, first: u16, id: u64, stop: u8) -> Way {
         // The whole tree hangs on the side of the first row that notes no run.
         let top = (first, Side::High);
         let mut way = Way {
             under: first,
             side: Side::High,
-            at: Self::led(pool, first, Side::High),
+            at: Self::led(links, first, Side::High),
             above: top,
             high: None,
         };
-        let mut passed = pool.mark(first);
+        let mut passed = links.mark(first);
         loop {
             #[cfg(test)]
             crate::slot_map::finds::one();
-            let mark = pool.mark(way.at);
+            let mark = links.mark(way.at);
             if mark <= passed || mark >= stop {
                 return way;
             }
@@ -750,14 +766,14 @@ impl RawRows {
             if way.side == Side::High {
                 way.high = Some(way.under);
             }
-            way.at = Self::led(pool, way.under, way.side);
+            way.at = Self::led(links, way.under, way.side);
         }
     }
 
     /// The row the one at `at` leads to on `side`: itself where it notes none, which ends a way.
     #[inline(always)]
-    fn led(pool: Pool, at: u16, side: Side) -> u16 {
-        pool.kid(at, side).unwrap_or(at)
+    fn led(links: ChainLinks, at: u16, side: Side) -> u16 {
+        links.kid(at, side).unwrap_or(at)
     }
 
     /// The side `id` is on of a row marked `mark`, one a bit parts.
@@ -773,11 +789,11 @@ impl RawRows {
 
     /// The row of the least id the way from the row at `under` to the one at `at` leads to, or of the
     /// greatest, as `side` says.
-    fn outermost(pool: Pool, mut under: u16, mut at: u16, side: Side) -> u16 {
-        while pool.mark(at) > pool.mark(under) {
+    fn outermost(links: ChainLinks, mut under: u16, mut at: u16, side: Side) -> u16 {
+        while links.mark(at) > links.mark(under) {
             #[cfg(test)]
             crate::slot_map::finds::one();
-            (under, at) = (at, Self::led(pool, at, side));
+            (under, at) = (at, Self::led(links, at, side));
         }
         at
     }
@@ -785,34 +801,39 @@ impl RawRows {
     /// The row linked before that of the id `way` was made by: of the next lower id, or of the greatest
     /// where none is lower. `past`: whether that id is past every one `way` leads to, none of which it is
     /// past otherwise.
-    fn before(pool: Pool, first: u16, way: &Way, past: bool) -> u16 {
-        if past {
-            return Self::outermost(pool, way.under, way.at, Side::High);
-        }
-        let (under, side) = match way.high {
-            Some(high) => (high, Side::Low),
-            None => (first, Side::High),
+    // Out of line: a row hung and one let go of are each linked by it.
+    #[cold]
+    #[inline(never)]
+    fn before(links: ChainLinks, first: u16, way: &Way, past: bool) -> u16 {
+        let (under, at) = if past {
+            (way.under, way.at)
+        } else {
+            let (under, side) = match way.high {
+                Some(high) => (high, Side::Low),
+                None => (first, Side::High),
+            };
+            (under, Self::led(links, under, side))
         };
-        Self::outermost(pool, under, Self::led(pool, under, side), Side::High)
+        Self::outermost(links, under, at, Side::High)
     }
 
     /// The row of `id` in the tree under the table's first row, or else where one hangs.
     ///
     /// # Safety
-    /// As [`Self::locate`]'s, `first` the table's first row, whose rows hang in a tree.
+    /// As [`Self::hung_at`]'s.
     #[cold]
     #[inline(never)]
-    unsafe fn gap(pool: Pool, shape: &RowShape, first: u16, id: u64) -> Result<u16, Gap> {
-        let at = Self::way(pool, first, id, EVERY_BIT).at;
+    unsafe fn gap(links: ChainLinks, first: u16, id: u64) -> Result<u16, Gap> {
+        let at = Self::way(links, first, id, EVERY_BIT).at;
         // SAFETY: the caller's; a row of the tree is the table's.
-        let differs = unsafe { id_of(pool, shape, at) } ^ id;
+        let differs = unsafe { id_of(links, at) } ^ id;
         if differs == 0 {
             return Ok(at);
         }
         // Below 64, a `u8`.
         let mark = HIGHEST_BIT.wrapping_add(differs.leading_zeros() as u8);
         // The ids that share with `id` every bit above the one it parts from them by.
-        let way = Self::way(pool, first, id, mark);
+        let way = Self::way(links, first, id, mark);
         let own = Self::side_of(id, mark);
         Err(Gap {
             id,
@@ -821,7 +842,7 @@ impl RawRows {
             at: way.at,
             mark,
             own,
-            after: Self::before(pool, first, &way, own == Side::High),
+            after: Self::before(links, first, &way, own == Side::High),
         })
     }
 
@@ -834,13 +855,13 @@ impl RawRows {
     #[inline(never)]
     unsafe fn row_of_id(&self, space: RawSpace, shape: &RowShape, id: u64) -> Option<NonNull<u8>> {
         debug_assert!(shape.keyed, "an id is read off a keyed row alone");
-        let pool = space.0?;
+        let links = space.0?.links();
         let first = self.first_row()?;
         // SAFETY: the caller's; the run's last row is the table's.
         unsafe {
-            match Self::in_run(pool, shape, first, id) {
-                Ok(at) => Some(pool.row(at, shape.slot_bytes)),
-                Err(end) => Self::row_past(pool, shape, (first, end), id),
+            match Self::in_run(links, first, id) {
+                Ok(at) => Some(links.row(at)),
+                Err(end) => Self::row_past(links, (first, end), id),
             }
         }
     }
@@ -848,27 +869,21 @@ impl RawRows {
     /// The row of `id` past the table's first run, from its first row to its last.
     ///
     /// # Safety
-    /// `shape` is a keyed kind's, and `run` the ends of the table's first run, in `pool`.
+    /// `run` is the ends of the first run of a keyed kind's table.
     // Out of line, so the lookup of an id of the first run keeps no frame for the walk.
     #[cold]
     #[inline(never)]
-    unsafe fn row_past(
-        pool: Pool,
-        shape: &RowShape,
-        run: (u16, u16),
-        id: u64,
-    ) -> Option<NonNull<u8>> {
+    unsafe fn row_past(links: ChainLinks, run: (u16, u16), id: u64) -> Option<NonNull<u8>> {
         let (first, end) = run;
-        let at = if INDEXES && Self::hung(pool, first) {
-            let at = Self::way(pool, first, id, EVERY_BIT).at;
-            // SAFETY: the caller's; a row of the tree is the table's.
-            (unsafe { id_of(pool, shape, at) } == id).then_some(at)?
+        let at = if INDEXES && Self::hung(links, first) {
+            // SAFETY: the caller's.
+            unsafe { Self::hung_at(links, first, id) }?
         } else {
             // SAFETY: the caller's; the row linked after a run's last starts the next.
-            let (place, _) = unsafe { Self::locate(pool, shape, pool.next(end)?, id) }.ok()?;
+            let (place, _) = unsafe { Self::locate(links, links.next(end)?, id) }.ok()?;
             place.at
         };
-        Some(pool.row(at, shape.slot_bytes))
+        Some(links.row(at))
     }
 
     /// The row of the least id from `from` to `end` that `which` accepts, each row of such an id handed
@@ -886,12 +901,12 @@ impl RawRows {
         which: &mut dyn FnMut(NonNull<u8>) -> bool,
     ) -> Option<NonNull<u8>> {
         debug_assert!(shape.keyed, "an id is read off a keyed row alone");
-        let (pool, first) = (space.0?, self.first_row()?);
-        let mut hung = if INDEXES && Self::hung(pool, first) {
+        let (links, first) = (space.0?.links(), self.first_row()?);
+        let mut hung = if INDEXES && Self::hung(links, first) {
             // SAFETY: the caller's; the table's first row.
-            Some(match unsafe { Self::gap(pool, shape, first, from) } {
+            Some(match unsafe { Self::gap(links, first, from) } {
                 Ok(at) => at,
-                Err(gap) => pool.next(gap.after)?,
+                Err(gap) => links.next(gap.after)?,
             })
         } else {
             None
@@ -902,20 +917,20 @@ impl RawRows {
             // SAFETY: the caller's; the table's first row, or a row its links lead to.
             let (at, id) = unsafe {
                 match hung {
-                    Some(at) => (at, id_of(pool, shape, at)),
-                    None => Self::least_in_runs(pool, shape, first, from)?,
+                    Some(at) => (at, id_of(links, at)),
+                    None => Self::least_in_runs(links, first, from)?,
                 }
             };
             // The least follows the greatest.
             if id < from || id > end {
                 return None;
             }
-            let row = pool.row(at, shape.slot_bytes);
+            let row = links.row(at);
             if which(row) {
                 return Some(row);
             }
             from = id.checked_add(1)?;
-            hung = hung.and_then(|at| pool.next(at));
+            hung = hung.and_then(|at| links.next(at));
         }
     }
 
@@ -923,24 +938,19 @@ impl RawRows {
     /// each.
     ///
     /// # Safety
-    /// `shape` is a keyed kind's, and `head` the table's first row, in `pool`.
-    unsafe fn least_in_runs(
-        pool: Pool,
-        shape: &RowShape,
-        mut head: u16,
-        from: u64,
-    ) -> Option<(u16, u64)> {
+    /// `head` is the first row of a keyed kind's table.
+    unsafe fn least_in_runs(links: ChainLinks, mut head: u16, from: u64) -> Option<(u16, u64)> {
         let mut least: Option<(u16, u64)> = None;
         loop {
             // SAFETY: the caller's; a row linked after a run's last starts the next.
-            let (held, run) = unsafe { (id_of(pool, shape, head), pool.run(head)) };
+            let (held, run) = (unsafe { id_of(links, head) }, links.run(head));
             let id = held.max(from);
             let past = id.wrapping_sub(held);
             if past <= u64::from(run) && least.is_none_or(|(_, least)| id < least) {
                 // At most the run, a `u16`.
                 least = Some((head.wrapping_add(past as u16), id));
             }
-            match pool.next(head.wrapping_add(run)) {
+            match links.next(head.wrapping_add(run)) {
                 Some(next) => head = next,
                 None => return least,
             }
@@ -1063,19 +1073,22 @@ impl RawRows {
         id: u64,
     ) -> Option<NonNull<u8>> {
         debug_assert!(shape.keyed, "an id is read off a keyed row alone");
-        let (pool, first) = (space.0?, self.first_row()?);
-        // SAFETY: the caller's; the table's first row.
-        let (place, head) = unsafe { Self::locate(pool, shape, first, id) }.ok()?;
-        let shared = self.takes_shared();
-        // SAFETY: the place is one of this table's, whose first row is `first`.
-        unsafe { self.unlink(pool, shape, first, place, Some(head)) };
-        let row = pool.row(place.at, shape.slot_bytes);
-        // SAFETY: the row is held and no table links to it; its item is the caller's, read before
-        // the slot is taken again.
-        unsafe { pool.release(place.at, shared) };
-        // SAFETY: the caller's; the rows hung are the table's, which that row is none of now.
-        unsafe { self.hang_where_many(space, shape) };
-        Some(row)
+        let (links, first) = (space.0?.links(), self.first_row()?);
+        let (place, head) = if INDEXES && Self::hung(links, first) {
+            // SAFETY: the caller's; the table's first row, whose rows hang.
+            let at = unsafe { Self::hung_at(links, first, id) }?;
+            (Place { at, prev: at }, at)
+        } else {
+            // SAFETY: the caller's; the table's first row, whose rows hang in no tree.
+            unsafe { Self::locate(links, first, id) }.ok()?
+        };
+        // SAFETY: the caller's: the place is one of this table's, and its item is the caller's, read
+        // before the slot is taken again.
+        unsafe {
+            self.detach(space, place, Some(head), None);
+            self.hang_where_many(space, shape);
+        }
+        Some(links.row(place.at))
     }
 
     /// Give back the row at `place`, whose item was moved out, the rest hung where many are left
@@ -1087,7 +1100,7 @@ impl RawRows {
     unsafe fn let_go(&mut self, space: RawSpace, shape: &RowShape, place: Place) {
         // SAFETY: the caller's.
         unsafe {
-            self.detach(space, shape, place, None);
+            self.detach(space, place, None, None);
             self.hang_where_many(space, shape);
         }
     }
@@ -1100,20 +1113,21 @@ impl RawRows {
     #[inline(always)]
     unsafe fn hang_where_many(&mut self, space: RawSpace, shape: &RowShape) {
         if INDEXES && self.len > WALKED_ROWS && shape.keyed {
-            // SAFETY: the caller's, the shape a keyed kind's.
-            unsafe { self.hang_past_run(space, shape) };
+            if let (Some(pool), Some(first)) = (space.0, self.first_row()) {
+                self.in_tree(pool.links(), first);
+            }
         }
     }
 
     /// How many the peer that declares the next row holds of the rows its pool's tables share, where
     /// that row is one of them: `None` while the table holds fewer than the pool keeps for it. `next`:
-    /// the row's id and the shape of the table's rows, where they are keyed. Every row of the table is
-    /// one peer's but where a member of a group declares the next.
+    /// the row's id, where the table's rows are keyed. Every row of the table is one peer's but where a
+    /// member of a group declares the next.
     ///
     /// # Safety
-    /// `pool` is the table's owner's, and the shape `next` gives the table's, a keyed kind's.
+    /// `pool` is the table's owner's, and an id is given of a keyed kind's table alone.
     #[inline(always)]
-    unsafe fn past_kept(&self, pool: Pool, next: Option<(u64, &RowShape)>) -> Option<u16> {
+    unsafe fn past_kept(&self, pool: Pool, next: Option<u64>) -> Option<u16> {
         if !SHARES {
             return None;
         }
@@ -1132,10 +1146,10 @@ impl RawRows {
     /// As [`Self::past_kept`]'s.
     #[cold]
     #[inline(never)]
-    unsafe fn past_of_one(&self, pool: Pool, next: Option<(u64, &RowShape)>) -> u16 {
-        let held = match next.and_then(|(id, shape)| Some((entity_member(id)?, shape))) {
+    unsafe fn past_of_one(&self, pool: Pool, next: Option<u64>) -> u16 {
+        let held = match next.and_then(entity_member) {
             // SAFETY: the caller's.
-            Some((member, shape)) => unsafe { self.held_of(pool, shape, member) },
+            Some(member) => unsafe { self.held_of(pool.links(), member) },
             None => self.len,
         };
         held.saturating_sub(WALKED_ROWS)
@@ -1150,18 +1164,20 @@ impl RawRows {
 
     /// Take the item at `place` out of the table and give its row back, the rest where they lie and
     /// their order kept. With `drop`, the kind's, the item taken out is dropped here; a drop that panics
-    /// leaks the row rather than dropping it twice.
+    /// leaks the row rather than dropping it twice. The one body a row leaves a table by, whether its id
+    /// or a walk found it.
     ///
     /// # Safety
-    /// `place` is a place of a walk over this table in `space`, and `drop` the kind's
-    /// ([`RowKind::DROP`]). Without `drop` its item needs none or was moved out: the row holds
-    /// none, and starts with its id still where the kind is keyed.
+    /// `place` is a place of a walk over this table in `space`, `head` the first row of the run it lies
+    /// in, where the caller knows it, and `drop` the kind's ([`RowKind::DROP`]). Without `drop` its
+    /// item needs none, was moved out, or is read out before the pool's next take: the row starts with
+    /// its id still where the kind is keyed.
     #[inline(never)]
     unsafe fn detach(
         &mut self,
         space: RawSpace,
-        shape: &RowShape,
         place: Place,
+        head: Option<u16>,
         drop: Option<DropRow>,
     ) {
         // The place is one of this table's, which holds a row then.
@@ -1170,35 +1186,24 @@ impl RawRows {
         };
         let shared = self.takes_shared();
         // SAFETY: the caller's; `first` is the table's first row.
-        unsafe { self.unlink(pool, shape, first, place, None) };
+        unsafe { self.unlink(pool.links(), first, place, head) };
         if let Some(drop) = drop {
             // SAFETY: the row holds an item of the kind `drop` was made for, dropped once; no
             // table links to it any more, and it goes back after, so a drop that panics leaks the
             // row.
-            unsafe { drop(pool.row(place.at, shape.slot_bytes)) };
+            unsafe { drop(pool.links().row(place.at)) };
         }
         // SAFETY: the row is held, holds no item now, and no table links to it.
         unsafe { pool.release(place.at, shared) };
     }
 
     /// Unlink the row at `place` from the table, held still: no row links to it from then on, and none
-    /// is moved. The one unlink of a row, written into the two bodies that make it:
-    /// the one that found the row by its id ([`Self::take_id`]) and the one a walk hands its place
-    /// ([`Self::detach`]).
+    /// is moved.
     ///
     /// # Safety
-    /// `place` is a place of a walk over this table in `pool`, its owner's, whose row starts with its id
-    /// still where `shape` is a keyed kind's, `first` its first row, and `head` the first row of the run
-    /// the place lies in, where the caller knows it.
+    /// As [`Self::detach`]'s, `first` the table's first row.
     #[inline(always)]
-    unsafe fn unlink(
-        &mut self,
-        pool: Pool,
-        shape: &RowShape,
-        first: u16,
-        place: Place,
-        head: Option<u16>,
-    ) {
+    unsafe fn unlink(&mut self, links: ChainLinks, first: u16, place: Place, head: Option<u16>) {
         let at = place.at;
         if self.len <= 1 {
             // The row alone, as a peer's one declaration is: neither what follows it nor its run is
@@ -1207,52 +1212,46 @@ impl RawRows {
             return;
         }
         self.len = self.len.wrapping_sub(1);
-        if INDEXES && Self::hung(pool, first) {
+        if INDEXES && Self::hung(links, first) {
             // SAFETY: the caller's; a table whose rows hang is of a keyed kind.
-            let first = unsafe { Self::unhang(pool, shape, first, at) };
+            let first = unsafe { Self::unhang(links, first, at) };
             self.set_first_row(Some(first));
             if self.len == 1 {
                 // A row alone hangs in no tree.
-                pool.set_mark(first, 0);
-                pool.set_run(first, 0);
-                pool.set_next(first, None);
+                links.set_mark(first, 0);
+                links.set_run(first, 0);
+                links.set_next(first, None);
             }
             return;
         }
-        // SAFETY: the caller's; the place is a row of the table.
-        let head = head.unwrap_or_else(|| unsafe { Self::head_of(pool, first, at) });
-        // SAFETY: a row of the table, in its owner's pool.
-        let run = unsafe { pool.run(head) };
-        let next = pool.next(at);
+        let head = head.unwrap_or_else(|| Self::head_of(links, first, at));
+        let run = links.run(head);
+        let next = links.next(at);
         if at == first {
             self.set_first_row(next);
         } else {
-            pool.set_next(place.prev, next);
+            links.set_next(place.prev, next);
         }
         // The run ends before the row, and those of it after the row are a run of their own.
         let past = at.wrapping_sub(head);
         if past != 0 {
-            pool.set_run(head, past.wrapping_sub(1));
+            links.set_run(head, past.wrapping_sub(1));
         }
         if past < run {
-            pool.set_run(at.wrapping_add(1), run.wrapping_sub(past).wrapping_sub(1));
+            links.set_run(at.wrapping_add(1), run.wrapping_sub(past).wrapping_sub(1));
         }
     }
 
     /// The first row of the run the row at `at` lies in, for a row a walk found: a step for each run
-    /// before it.
-    ///
-    /// # Safety
-    /// `first` is the first row of a table in `pool` whose rows hang in no tree, and `at` one of them.
-    unsafe fn head_of(pool: Pool, first: u16, at: u16) -> u16 {
+    /// before it. `first` is the first row of a table whose rows hang in no tree, and `at` one of them.
+    fn head_of(links: ChainLinks, first: u16, at: u16) -> u16 {
         let mut head = first;
         loop {
-            // SAFETY: the caller's; a row linked after a run's last starts the next.
-            let run = unsafe { pool.run(head) };
+            let run = links.run(head);
             if at.wrapping_sub(head) <= run {
                 return head;
             }
-            match pool.next(head.wrapping_add(run)) {
+            match links.next(head.wrapping_add(run)) {
                 Some(next) => head = next,
                 // The row is one of the table's, so a run before this one held it.
                 None => return at,
@@ -1266,74 +1265,76 @@ impl RawRows {
     /// and it stands where the one that goes did, noting what that one noted.
     ///
     /// # Safety
-    /// `shape` is a keyed kind's, and `first` and `at` rows of one table in `pool`, `first` its first and
-    /// `at` starting with its id still.
+    /// `first` and `at` are rows of one table of a keyed kind, `first` its first and `at` starting with its
+    /// id still.
     #[cold]
     #[inline(never)]
-    unsafe fn unhang(pool: Pool, shape: &RowShape, first: u16, at: u16) -> u16 {
+    unsafe fn unhang(links: ChainLinks, first: u16, at: u16) -> u16 {
         // SAFETY: the caller's.
-        let id = unsafe { id_of(pool, shape, at) };
+        let id = unsafe { id_of(links, at) };
         let unlinked = |held: u16| {
             let held = held.saturating_sub(1);
-            let way = Self::way(pool, first, id, EVERY_BIT);
+            let way = Self::way(links, first, id, EVERY_BIT);
             debug_assert!(way.at == at, "an id's way ends at its row");
-            pool.set_next(Self::before(pool, first, &way, false), pool.next(at));
+            links.set_next(Self::before(links, first, &way, false), links.next(at));
             let stands = way.under;
             let (above, side) = way.above;
-            pool.set_kid(above, side, Some(Self::led(pool, stands, way.side.other())));
+            links.set_kid(above, side, Self::led(links, stands, way.side.other()));
             if stands == at {
                 return (first, held);
             }
             if at != first {
-                let to = Self::way(pool, first, id, pool.mark(at));
-                pool.set_kid(to.under, to.side, Some(stands));
+                let to = Self::way(links, first, id, links.mark(at));
+                links.set_kid(to.under, to.side, stands);
             }
-            pool.note_as(stands, at);
+            links.note_as(stands, at);
             (if at == first { stands } else { first }, held)
         };
         // SAFETY: the caller's; more than one row hangs there, so one is left.
-        unsafe { Self::recount(pool, shape, first, id, unlinked) }
+        unsafe { Self::recount(links, first, id, unlinked) }
     }
 
     /// Whether the row at `at`, one of a table, hangs in a tree, as every row of its table does then.
-    fn hung(pool: Pool, at: u16) -> bool {
-        pool.mark(at) != 0
+    fn hung(links: ChainLinks, at: u16) -> bool {
+        links.mark(at) != 0
     }
 
-    /// Hang the table's rows in a tree where they are in none and more than [`WALKED_ROWS`] lie past
-    /// its run.
-    ///
-    /// # Safety
-    /// `space` is the table's owner's, and `shape` a keyed kind's.
+    /// Whether the rows of a keyed kind's table, `first` its first, hang in a tree: from now on where
+    /// more of them lie past its run than a walk is cheap over ([`Self::hang_past_run`]).
+    #[inline(always)]
+    fn in_tree(&self, links: ChainLinks, first: u16) -> bool {
+        INDEXES
+            && (Self::hung(links, first)
+                || (self.len > WALKED_ROWS && self.hang_past_run(links, first)))
+    }
+
+    /// Hang the rows of a keyed kind's table, `first` its first and hung in no tree, in one where more
+    /// than [`WALKED_ROWS`] lie past its run: whether they hang from now on.
     #[cold]
     #[inline(never)]
-    unsafe fn hang_past_run(&mut self, space: RawSpace, shape: &RowShape) {
-        let (Some(pool), Some(first)) = (space.0, self.first_row()) else {
-            return;
-        };
-        // SAFETY: the table's first row, in its owner's pool.
-        let run = unsafe { pool.run(first) };
+    fn hang_past_run(&self, links: ChainLinks, first: u16) -> bool {
         // Those of the run, and the first row.
-        let counted = run.wrapping_add(1);
-        if Self::hung(pool, first) || self.len.saturating_sub(counted) <= WALKED_ROWS {
-            return;
+        let counted = links.run(first).wrapping_add(1);
+        if self.len.saturating_sub(counted) <= WALKED_ROWS {
+            return false;
         }
-        let mut rest = pool.next(first);
+        let mut rest = links.next(first);
         // The first row alone: its way leads to it, and it follows itself.
-        pool.set_run(first, 0);
-        pool.set_kid(first, Side::High, Some(first));
-        pool.set_mark(first, TOP);
-        pool.set_next(first, Some(first));
+        links.set_run(first, 0);
+        links.set_kid(first, Side::High, first);
+        links.set_mark(first, TOP);
+        links.set_next(first, Some(first));
         while let Some(at) = rest {
-            rest = pool.next(at);
-            // SAFETY: the caller's; the row is the table's, whose ids are each held once, so none
+            rest = links.next(at);
+            // SAFETY: the row is one of a keyed kind's table, whose ids are each held once, so none
             // of those hung by now is found.
             unsafe {
-                if let Err(gap) = Self::gap(pool, shape, first, id_of(pool, shape, at)) {
-                    Self::hang(pool, shape, first, at, gap);
+                if let Err(gap) = Self::gap(links, first, id_of(links, at)) {
+                    Self::hang(links, first, at, &gap);
                 }
             }
         }
+        true
     }
 
     /// Keep only the rows `keep` accepts, in order, each row handed to it once holding its item;
@@ -1350,10 +1351,10 @@ impl RawRows {
         keep: &mut dyn FnMut(NonNull<u8>) -> bool,
     ) {
         let mut walk = RawWalk::over(self, space);
-        while let Some((place, row)) = walk.step(shape) {
+        while let Some((place, row)) = walk.step() {
             if !keep(row) {
                 // SAFETY: the place is one of this walk, its row holding an item.
-                unsafe { self.detach(space, shape, place, drop) };
+                unsafe { self.detach(space, place, None, drop) };
                 // The row after it follows the one before it now, or is the first.
                 walk.prev = if place.prev == place.at {
                     walk.next.wrapping_sub(1)
@@ -1373,20 +1374,21 @@ impl RawRows {
     /// # Safety
     /// `space` is the table's owner's, and `drop` the kind's ([`RowKind::DROP`]).
     #[inline(never)]
-    unsafe fn clear(&mut self, space: RawSpace, shape: &RowShape, drop: Option<DropRow>) {
+    unsafe fn clear(&mut self, space: RawSpace, drop: Option<DropRow>) {
         let (Some(pool), Some(mut at)) = (space.0, self.first_row()) else {
             return;
         };
+        let links = pool.links();
         // The rows left to give back: the table names none of them while a drop runs.
         let mut left = core::mem::replace(self, Self::new());
         loop {
             // Nothing is read past the last row, whose link may name one of another table.
-            let next = if left.len > 1 { pool.next(at) } else { None };
+            let next = if left.len > 1 { links.next(at) } else { None };
             let shared = left.takes_shared();
             if let Some(drop) = drop {
                 // SAFETY: the row holds an item of the kind `drop` was made for, dropped once: the
                 // table names no row while it runs.
-                unsafe { drop(pool.row(at, shape.slot_bytes)) };
+                unsafe { drop(links.row(at)) };
             }
             // SAFETY: the row is held, holds no item now, and no row of a table links to it.
             unsafe { pool.release(at, shared) };
@@ -1549,7 +1551,7 @@ unsafe fn drop_value<V>(row: NonNull<u8>) {
 
 impl<V> Keyed<V> {
     /// Where the value lies in a row.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     pub(crate) const VALUE_AT: usize = core::mem::offset_of!(KeyedSlot<V>, value);
 }
 
@@ -1732,12 +1734,12 @@ impl<K: RowKind> RowSpace<K> {
     ///
     /// # Safety
     /// The row at `at` holds an item, which nothing writes or takes out for `'a`.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     pub(crate) unsafe fn at<'a>(&self, at: u16) -> Option<K::Ref<'a>>
     where
         K: 'a,
     {
-        let row = self.raw.0?.row(at, K::SHAPE.slot_bytes);
+        let row = self.raw.0?.links().row(at);
         // SAFETY: the caller's; the space was made for the kind's shape.
         Some(unsafe { K::get(row) })
     }
@@ -2065,7 +2067,7 @@ impl<K: RowKind, const N: usize> LentRows<'_, K, N> {
     #[inline]
     pub fn clear(&mut self) {
         // SAFETY: the space is the table's (`PooledRows::lend`'s contract).
-        unsafe { self.raw.clear(self.space, K::SHAPE, K::DROP) };
+        unsafe { self.raw.clear(self.space, K::DROP) };
     }
 
     /// Take the item of the row at `place` out of the table, the row given back.
@@ -2109,14 +2111,10 @@ impl<T, const N: usize> LentRows<'_, Seq<T>, N> {
     /// Take the first value `which` accepts out of the table, its row given back.
     #[inline]
     pub fn remove_first<F: FnMut(&T) -> bool>(&mut self, mut which: F) -> Option<T> {
-        let (place, row) = self.raw.find(
-            self.space,
-            <Seq<T> as RowKind>::SHAPE,
-            &mut |row: NonNull<u8>| {
-                // SAFETY: as `retain`'s.
-                which(unsafe { <Seq<T> as RowKind>::get(row) })
-            },
-        )?;
+        let (place, row) = self.raw.find(self.space, &mut |row: NonNull<u8>| {
+            // SAFETY: as `retain`'s.
+            which(unsafe { <Seq<T> as RowKind>::get(row) })
+        })?;
         // SAFETY: the place and its row were found by a walk over this table.
         Some(unsafe { self.take_at(place, row) })
     }
@@ -2336,13 +2334,13 @@ impl RawWalk {
     }
 
     /// The next row and its place, the walk moved past it: the one step of every walk over a table,
-    /// kept out of line so a walk costs each of its callers a call. The rows' kind is passed as its
-    /// shape, so each typed walk's step is this call and the read of the row. Nothing of the pool is
+    /// kept out of line so a walk costs each of its callers a call. Nothing of the rows' kind
+    /// is asked, so each typed walk's step is this call and the read of the row. Nothing of the pool is
     /// read past the last row, nor between two rows of the run.
     #[inline(never)]
-    fn step(&mut self, shape: &RowShape) -> Option<(Place, NonNull<u8>)> {
+    fn step(&mut self) -> Option<(Place, NonNull<u8>)> {
         let at = self.next.checked_sub(1)?;
-        let pool = self.space.0?;
+        let links = self.space.0?.links();
         let prev = core::mem::replace(&mut self.prev, at);
         // The rows after the first are as many as the count says.
         self.left = self.left.saturating_sub(1);
@@ -2350,29 +2348,28 @@ impl RawWalk {
             NO_ROW
         } else if self.run == 0 {
             // The first row alone has none before it.
-            self.past_run(pool, at, prev == at)
+            self.past_run(links, at, prev == at)
         } else {
             self.run = self.run.wrapping_sub(1);
             // The slot after this one, by its index plus one: below `MAX_CHAIN_SLOTS`.
             at.wrapping_add(2)
         };
-        Some((Place { at, prev }, pool.row(at, shape.slot_bytes)))
+        Some((Place { at, prev }, links.row(at)))
     }
 
     /// The row after the one at `at` by its index plus one, where the walk knows of no run it lies
     /// in: that of the run the table's first row notes, and else the row linked after it.
     #[inline(never)]
-    fn past_run(&mut self, pool: Pool, at: u16, first: bool) -> u16 {
+    fn past_run(&mut self, links: ChainLinks, at: u16, first: bool) -> u16 {
         // In a tree a row notes the two its ways lead to where a first row notes its run.
-        if first && !(INDEXES && RawRows::hung(pool, at)) {
-            // SAFETY: the table's first row, in its owner's pool.
-            if let Some(run) = unsafe { pool.run(at) }.checked_sub(1) {
+        if first && !(INDEXES && RawRows::hung(links, at)) {
+            if let Some(run) = links.run(at).checked_sub(1) {
                 self.run = run;
                 return at.wrapping_add(2);
             }
         }
         // Below `MAX_CHAIN_SLOTS`.
-        pool.next(at).map_or(NO_ROW, |next| next.wrapping_add(1))
+        links.next(at).map_or(NO_ROW, |next| next.wrapping_add(1))
     }
 
     /// How many rows the walk has left, as its iterator's exact length.
@@ -2392,7 +2389,7 @@ impl<'a, K: RowKind> Iterator for Rows<'a, K> {
 
     #[inline]
     fn next(&mut self) -> Option<K::Ref<'a>> {
-        let (_, row) = self.walk.step(K::SHAPE)?;
+        let (_, row) = self.walk.step()?;
         // SAFETY: the row is one the table holds, holding an item, and the table is borrowed for
         // `'a`, so the row is not written or given back meanwhile.
         Some(unsafe { K::get(row) })
@@ -2417,7 +2414,7 @@ impl<'a, K: RowKind> Iterator for RowsMut<'a, K> {
 
     #[inline]
     fn next(&mut self) -> Option<K::Mut<'a>> {
-        let (_, row) = self.walk.step(K::SHAPE)?;
+        let (_, row) = self.walk.step()?;
         // SAFETY: the table is borrowed mutably for `'a` by this walk alone, which visits each row
         // once, so no other reference to the row is handed out meanwhile.
         Some(unsafe { K::get_mut(row) })
@@ -2850,6 +2847,7 @@ impl SlotSpace {
     };
 
     /// Where the rows lie ([`ChainSlots::rows_at`]), if there are any.
+    #[cfg(wz_token_lists)]
     pub(crate) fn rows_at(&self) -> Option<(NonNull<u8>, i32, u16)> {
         self.raw.0.map(ChainSlots::rows_at)
     }
@@ -3005,10 +3003,9 @@ mod tests {
     /// The `u32`s a raw table of `Seq<u32>` holds in `space`, in its order, read off the rows the
     /// core walks.
     fn raw_values(raw: &RawRows, space: RawSpace) -> Vec<u32> {
-        let shape = <Seq<u32> as RowKind>::SHAPE;
         let mut out = Vec::new();
         let mut walk = RawWalk::over(raw, space);
-        while let Some((_, row)) = walk.step(shape) {
+        while let Some((_, row)) = walk.step() {
             // SAFETY: a row of a walk is one the table holds, holding a `u32`.
             out.push(unsafe { row.cast::<u32>().read() });
         }
@@ -3050,7 +3047,6 @@ mod tests {
     /// index (the pool's first row is row 0).
     #[test]
     fn a_head_of_zero_bytes_takes_rows_of_the_pool_it_is_lent() {
-        let shape = <Seq<u32> as RowKind>::SHAPE;
         let pool = pool_of::<Seq<u32>>(4);
         let space = pool.space().raw;
         let mut raw = RawRows { first: 0, len: 0 };
@@ -3069,7 +3065,7 @@ mod tests {
         assert_eq!(raw_values(&raw, space), [7, 8]);
         assert_eq!(pool.counts().used, 2, "of the pool");
         // SAFETY: the head holds rows of `space` alone.
-        unsafe { raw.clear(space, shape, None) };
+        unsafe { raw.clear(space, None) };
         assert_eq!((raw.first, raw.len), (0, 0), "its last row given back");
         assert_eq!(pool.counts().used, 0);
         let mut made = RawRows::new();
@@ -3080,7 +3076,7 @@ mod tests {
         );
         assert!(raw_push(&mut made, space, 4, 9));
         // SAFETY: as above.
-        unsafe { made.clear(space, shape, None) };
+        unsafe { made.clear(space, None) };
     }
 
     /// A kind reaches the core as values alone: its rows' bytes, whether it is keyed and whether its
@@ -3139,7 +3135,6 @@ mod tests {
     /// taken out is the next one a push takes.
     #[test]
     fn the_core_keeps_a_raw_tables_order_through_a_detach() {
-        let shape = <Seq<u32> as RowKind>::SHAPE;
         let pool = pool_of::<Seq<u32>>(4);
         let space = pool.space().raw;
         let mut raw = RawRows::new();
@@ -3148,10 +3143,10 @@ mod tests {
         }
         assert!(!raw_push(&mut raw, space, 3, 4), "the bound");
         let mut walk = RawWalk::over(&raw, space);
-        walk.step(shape).expect("a first row");
-        let (middle, _) = walk.step(shape).expect("a second row");
+        walk.step().expect("a first row");
+        let (middle, _) = walk.step().expect("a second row");
         // SAFETY: the place is one of a walk; the `u32` needs no drop, so dropping is moving out.
-        unsafe { raw.detach(space, shape, middle, <Seq<u32> as RowKind>::DROP) };
+        unsafe { raw.detach(space, middle, None, <Seq<u32> as RowKind>::DROP) };
         assert_eq!(raw_values(&raw, space), [1, 3]);
         assert!(raw_push(&mut raw, space, 3, 5));
         assert_eq!(raw_values(&raw, space), [1, 3, 5]);
@@ -3161,7 +3156,7 @@ mod tests {
             "the row taken out was taken again"
         );
         // SAFETY: the space is the table's.
-        unsafe { raw.clear(space, shape, None) };
+        unsafe { raw.clear(space, None) };
         assert_eq!(
             (raw.len(), pool.counts().used),
             (0, 0),
@@ -3175,7 +3170,6 @@ mod tests {
     /// typed walk that steps the table itself again, or a walk that does not count a row it hands.
     #[test]
     fn a_raw_walk_hands_each_row_once_counting_down_what_is_left() {
-        let shape = <Seq<u32> as RowKind>::SHAPE;
         let pool = pool_of::<Seq<u32>>(4);
         let space = pool.space().raw;
         let mut raw = RawRows::new();
@@ -3186,16 +3180,16 @@ mod tests {
         assert_eq!(walk.hint(), (3, Some(3)));
         let mut seen = Vec::new();
         for left in [2, 1, 0] {
-            let (_, row) = walk.step(shape).expect("a row the table holds");
+            let (_, row) = walk.step().expect("a row the table holds");
             // SAFETY: a row of a walk is one the table holds, holding a `u32`.
             seen.push(unsafe { row.cast::<u32>().read() });
             assert_eq!(walk.hint(), (left, Some(left)));
         }
         assert_eq!(seen, [4, 5, 6]);
-        assert!(walk.step(shape).is_none(), "none past the last");
+        assert!(walk.step().is_none(), "none past the last");
         assert_eq!(walk.hint(), (0, Some(0)));
         // SAFETY: the space is the table's.
-        unsafe { raw.clear(space, shape, None) };
+        unsafe { raw.clear(space, None) };
 
         let space = pool.space();
         let mut table = PooledRows::<Seq<u32>, 4>::new();
@@ -3215,7 +3209,6 @@ mod tests {
     /// holds in its pool stay where they lie.
     #[test]
     fn a_table_lent_no_space_holds_nothing_and_refuses() {
-        let shape = <Seq<u32> as RowKind>::SHAPE;
         let pool = pool_of::<Seq<u32>>(2).space().raw;
         let mut raw = RawRows::new();
         assert!(raw_push(&mut raw, pool, 4, 1));
@@ -3223,7 +3216,7 @@ mod tests {
         assert!(!raw_push(&mut raw, RawSpace::NONE, 4, 2));
         assert_eq!(raw_values(&raw, pool), [1]);
         // SAFETY: the table is cleared in its pool.
-        unsafe { raw.clear(pool, shape, None) };
+        unsafe { raw.clear(pool, None) };
     }
 
     /// Many tables, each bounded at sixteen rows, each holding three, fit a pool of the rows they
@@ -3534,7 +3527,7 @@ mod tests {
         }
         let mut walked = Vec::new();
         let mut walk = RawWalk::over(table.raw, table.space);
-        while let Some((place, row)) = walk.step(shape) {
+        while let Some((place, row)) = walk.step() {
             // SAFETY: a row of a walk holds an item, which starts with its id.
             walked.push((
                 unsafe { row.cast::<u64>().read() },
@@ -3589,7 +3582,10 @@ mod tests {
         let (Some(rows), Some(first)) = (table.space.0, table.raw.first_row()) else {
             panic!("the table holds rows of its pool");
         };
-        assert!(RawRows::hung(rows, first), "CONTROL: the rows are a tree");
+        assert!(
+            RawRows::hung(rows.links(), first),
+            "CONTROL: the rows are a tree"
+        );
         for id in (0..40u64).rev().map(|half| 2 * half) {
             assert_eq!(table.remove_id(id), Some(of(id)), "id {id} of a tree");
         }
@@ -3636,10 +3632,14 @@ mod tests {
 
     /// Where the row of `id` lies in `table`, as a take of it finds it.
     fn place_of<const N: usize>(table: &LentRows<'_, Keyed<u32>, N>, id: u64) -> Option<Place> {
-        let shape = <Keyed<u32> as RowKind>::SHAPE;
-        let (pool, first) = (table.space.0?, table.raw.first_row()?);
-        // SAFETY: the shape is a keyed kind's, and the row the table's first.
-        unsafe { RawRows::locate(pool, shape, first, id) }
+        let (links, first) = (table.space.0?.links(), table.raw.first_row()?);
+        if RawRows::hung(links, first) {
+            // SAFETY: the table's first row, whose rows hang.
+            let at = unsafe { RawRows::hung_at(links, first, id) }?;
+            return Some(Place { at, prev: at });
+        }
+        // SAFETY: the row is the first of a table of a keyed kind whose rows hang in no tree.
+        unsafe { RawRows::locate(links, first, id) }
             .ok()
             .map(|(place, _)| place)
     }
@@ -3648,18 +3648,17 @@ mod tests {
     /// each. Each row a run counts lies one slot and one id past the row before it and notes no run
     /// of its own.
     fn runs_of<const N: usize>(table: &LentRows<'_, Keyed<u32>, N>) -> Vec<u16> {
-        let shape = <Keyed<u32> as RowKind>::SHAPE;
-        let pool = table.space.0.expect("lent a pool");
+        let links = table.space.0.expect("lent a pool").links();
         let mut walk = RawWalk::over(table.raw, table.space);
         let mut runs = Vec::new();
-        while let Some((head, _)) = walk.step(shape) {
+        while let Some((head, _)) = walk.step() {
             // SAFETY: the table's rows are held, each starting with its id.
-            let (run, first) = unsafe { (pool.run(head.at), id_of(pool, shape, head.at)) };
+            let (run, first) = (links.run(head.at), unsafe { id_of(links, head.at) });
             for past in 1..=run {
-                let (place, _) = walk.step(shape).expect("a row the run counts");
+                let (place, _) = walk.step().expect("a row the run counts");
                 assert_eq!(place.at, head.at + past);
                 // SAFETY: as the run's first row's.
-                let (inner, id) = unsafe { (pool.run(place.at), id_of(pool, shape, place.at)) };
+                let (inner, id) = (links.run(place.at), unsafe { id_of(links, place.at) });
                 assert_eq!((inner, id), (0, first + u64::from(past)));
             }
             runs.push(run);
@@ -3744,23 +3743,23 @@ mod tests {
         };
         table.bind_within(1, 1, 8).unwrap();
         let first = table.raw.first_row().expect("a row");
-        pool.set_next(first, Some(first));
+        pool.links().set_next(first, Some(first));
         assert_eq!(ids(&table), [1], "the row alone");
-        pool.set_next(first, None);
+        pool.links().set_next(first, None);
         for id in [2, 3, 4, 9, 7] {
             table.bind_within(id, id as u32, 8).unwrap();
         }
         assert_eq!(run_of(&table), 3);
         let last = first + 5;
         for at in first..first + 3 {
-            pool.set_next(at, None);
+            pool.links().set_next(at, None);
         }
-        pool.set_next(last, Some(first));
+        pool.links().set_next(last, Some(first));
         assert_eq!(ids(&table), [1, 2, 3, 4, 9, 7]);
         for at in first..first + 3 {
-            pool.set_next(at, Some(at + 1));
+            pool.links().set_next(at, Some(at + 1));
         }
-        pool.set_next(last, None);
+        pool.links().set_next(last, None);
         table.clear();
     }
 
@@ -3967,19 +3966,18 @@ mod tests {
     /// table is reached by its own id, and is linked after that of the next lower one. None of a table
     /// whose rows hang in no tree.
     fn deepest<const N: usize>(table: &LentRows<'_, Keyed<u32>, N>) -> Option<usize> {
-        let shape = <Keyed<u32> as RowKind>::SHAPE;
-        let (pool, first) = (table.space.0?, table.raw.first_row()?);
-        if !RawRows::hung(pool, first) {
+        let (links, first) = (table.space.0?.links(), table.raw.first_row()?);
+        if !RawRows::hung(links, first) {
             return None;
         }
         let mut walk = RawWalk::over(table.raw, table.space);
         let mut deepest = 1;
         let mut ids = Vec::new();
-        while let Some((place, _)) = walk.step(shape) {
+        while let Some((place, _)) = walk.step() {
             // SAFETY: a row of the table, which starts with its id.
-            let id = unsafe { id_of(pool, shape, place.at) };
+            let id = unsafe { id_of(links, place.at) };
             let (passed, way) =
-                crate::slot_map::finds::of(|| RawRows::way(pool, first, id, EVERY_BIT));
+                crate::slot_map::finds::of(|| RawRows::way(links, first, id, EVERY_BIT));
             assert_eq!(way.at, place.at, "id {id}");
             deepest = deepest.max(passed);
             ids.push(id);
@@ -4127,7 +4125,7 @@ mod tests {
             }
             let first = table.raw.first_row().expect("a row");
             assert_eq!(
-                RawRows::hung(pool.pool, first),
+                RawRows::hung(pool.pool.links(), first),
                 shape == "a tree",
                 "CONTROL: {shape}"
             );
@@ -4183,7 +4181,7 @@ mod tests {
                     .expect("room");
             }
             assert!(
-                RawRows::hung(pool.pool, table.raw.first_row().unwrap()),
+                RawRows::hung(pool.pool.links(), table.raw.first_row().unwrap()),
                 "CONTROL: hung"
             );
             // SAFETY: the space is the table's, and the drop its kind's.
@@ -4227,7 +4225,7 @@ mod tests {
                 table.bind_within(id, id, ROWS as usize).expect("room");
             }
             assert!(
-                RawRows::hung(pool.pool, table.raw.first_row().unwrap()),
+                RawRows::hung(pool.pool.links(), table.raw.first_row().unwrap()),
                 "CONTROL: hung"
             );
             let lies: Vec<_> = (1..=ROWS)
@@ -4379,7 +4377,7 @@ mod tests {
                 table.bind_within(10 * id, 10 * id, ROWS).expect("room");
             }
             let first = table.raw.first_row().expect("a row");
-            assert_eq!(RawRows::hung(pool.pool, first), hung, "CONTROL");
+            assert_eq!(RawRows::hung(pool.pool.links(), first), hung, "CONTROL");
             let asked = |from: u64, end: u64, takes: u64| {
                 let mut asked = Vec::new();
                 let found = table.least_id(from..=end, &mut |value| {
@@ -4458,11 +4456,11 @@ mod tests {
                     .filter(|id| entity_member(**id) == Some(member))
                     .count();
                 // SAFETY: the pool is the table's, of the keyed kind.
-                let counted = unsafe { table.raw.held_of(pool.pool, shape, member) };
+                let counted = unsafe { table.raw.held_of(pool.pool.links(), member) };
                 assert_eq!(usize::from(counted), held, "step {step}, member {member}");
             }
             match table.raw.first_row() {
-                Some(first) if RawRows::hung(pool.pool, first) => hung += 1,
+                Some(first) if RawRows::hung(pool.pool.links(), first) => hung += 1,
                 _ => walked += 1,
             }
         }
@@ -4479,7 +4477,7 @@ mod tests {
         let id = |nth: u64| sender_entity_id(2, 7 * nth);
         // SAFETY: as above.
         let counted = |table: &LentRows<'_, Keyed<u32>, BOUND>| unsafe {
-            [1, 2].map(|member| table.raw.held_of(pool.pool, shape, member))
+            [1, 2].map(|member| table.raw.held_of(pool.pool.links(), member))
         };
         for nth in (1..=MANY).rev() {
             table.bind_within(id(nth), 0, BOUND).expect("room");

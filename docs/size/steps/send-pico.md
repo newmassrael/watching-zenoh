@@ -476,12 +476,12 @@ The take is a body of its own, `take_for_faces`, whose frame is gone before the 
 | body | what lies on its frame |
 |---|---|
 | `take_for_faces` | the decision, the reach, the answer of `decide_put`, what a plan is kept by |
-| `put_on_faces` | what the take left (`TakenPut`: the record, the key's name, the faces), the leg, the wait |
+| `put_on_faces` | what the take left (`LeftToSend`: the record, the key's name, the faces), the leg, the wait |
 | `put_on_faces_told` | the places of a report, for a put that states one |
 
 | deleted | what stands for it |
 |---|---|
-| the reach and the decision under the legs | `TakenPut`, the record alone |
+| the reach and the decision under the legs | `LeftToSend`, the record alone |
 | the groups' places under the legs of a session whose groups are no leg of a face | `TakenTo::Groups` |
 | a report's places under a put that states none | `put_on_faces_told` |
 | a leg made in the take where each face has a place | `named_of`, which names the key alone |

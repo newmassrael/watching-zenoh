@@ -180,6 +180,7 @@ pub mod group {
                     }
                     // The process has no descriptor left: worth a later try.
                     MulticastError::Socket(PosixNetError::Socket(_)) => LinkOpenError::Exhausted,
+                    MulticastError::NoMemory => LinkOpenError::NoMemory,
                     // The kernel would not bind the port or join the group, or the host's
                     // interfaces give the plan no address to send from.
                     MulticastError::Socket(_) | MulticastError::Plan(_) => LinkOpenError::Refused,

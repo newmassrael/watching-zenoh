@@ -50,14 +50,12 @@ wz_runtime_coop::with_heap_link_seams! {
 }
 
 /// What a group link's joined socket is to hear ([`MulticastSocket::bind_hearing`]): what was sent to
-/// one of its groups and came by the interface it joined them on, or was sent on another interface
+/// its group and came by the interface it joined it on, or was sent on another interface
 /// of this host that is on the same network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Hears<'a> {
-    /// The link's group.
+pub struct Hears {
+    /// The group the socket joins.
     pub group: IpAddr,
-    /// The groups it joins beside it.
-    pub joins: &'a [IpAddr],
     /// The address an IPv4 link joins its groups by; `None` for one the host's routing joins, and
     /// for an IPv6 link.
     pub on: Option<Ipv4Addr>,
@@ -145,7 +143,7 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// any group, so none of another's datagrams is read. The provided form asks nothing: the host
     /// hands a socket no other, or its reader tells its own by each datagram's arrival
     /// ([`Self::receive_destination`]).
-    fn bind_hearing(at: SocketAddr, hears: &Hears<'_>) -> Result<Self, Self::Error> {
+    fn bind_hearing(at: SocketAddr, hears: &Hears) -> Result<Self, Self::Error> {
         let _ = hears;
         Self::bind_shared(at)
     }
@@ -352,7 +350,7 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// the host took it. The provided form takes none, and a socket that does not leaves its
     /// receive to drop what that socket sent.
     #[cfg(feature = "group-own-source-filter")]
-    fn hear(&self, hears: &Hears<'_>) -> bool {
+    fn hear(&self, hears: &Hears) -> bool {
         let _ = hears;
         false
     }
@@ -548,7 +546,7 @@ impl MulticastSocket for PosixUdpSocket {
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn bind_hearing(at: SocketAddr, hears: &Hears<'_>) -> Result<Self, PosixNetError> {
+    fn bind_hearing(at: SocketAddr, hears: &Hears) -> Result<Self, PosixNetError> {
         PosixUdpSocket::bind_hearing(at, hears)
     }
 
@@ -680,7 +678,7 @@ impl MulticastSocket for PosixUdpSocket {
         feature = "group-own-source-filter",
         any(target_os = "linux", target_os = "android")
     ))]
-    fn hear(&self, hears: &Hears<'_>) -> bool {
+    fn hear(&self, hears: &Hears) -> bool {
         PosixUdpSocket::hear(self, hears)
     }
 

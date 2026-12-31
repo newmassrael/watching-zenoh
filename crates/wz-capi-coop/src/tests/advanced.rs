@@ -868,7 +868,11 @@ impl Cut {
                 engine.release_query(query);
             }
         }
-        if self.redials {
+        // A build's autoconnect may give a session that is no client's a node, though it dials none
+        // again (`may_reach_a_node`).
+        let finds =
+            cfg!(feature = "scout-autoconnect") && self.whatami != wz_session_core::WhatAmI::Client;
+        if self.redials || finds {
             sim.advance_ms(Self::WAITS_MS - 1);
             rest();
             // The numbers put in order what a node to come may bring yet, whoever is not asked alone.

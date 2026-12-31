@@ -47,12 +47,17 @@ wz_runtime_coop::with_heap_link_seams! {
 #[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 mod netlink;
 wz_runtime_coop::with_heap_link_seams! {
-    #[cfg(all(target_os = "linux", feature = "host-multicast"))]
+    #[cfg(all(target_os = "android", feature = "host-multicast"))]
+    mod asked;
+    #[cfg(all(any(target_os = "linux", target_os = "android"), feature = "host-multicast"))]
     pub(crate) mod notices;
     #[cfg(all(windows, feature = "host-multicast"))]
     #[path = "interfaces/windows_notices.rs"]
     pub(crate) mod notices;
-    #[cfg(all(not(any(target_os = "linux", windows)), feature = "host-multicast"))]
+    #[cfg(all(
+        not(any(target_os = "linux", target_os = "android", windows)),
+        feature = "host-multicast"
+    ))]
     #[path = "interfaces/no_notices.rs"]
     pub(crate) mod notices;
 

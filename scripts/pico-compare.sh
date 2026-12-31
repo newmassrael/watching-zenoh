@@ -250,6 +250,12 @@
 # PICO_CMP_OPPROF_INCLUSIVE=N (`opprofile`, `opcount`): beside the top functions by their own instructions, the
 # top N by the instructions of their calls too (callgrind_annotate --inclusive=yes), which names the body a cost
 # is spent under; unset or 0, none.
+# PICO_CMP_OPPROF_LINES=N (`opprofile`, `opcount`, `opcount-pair`): after an operation's functions, the N source lines
+# with the most of its instructions outside its waits, under the functions they were compiled in
+# (scripts/lib/opcount_waits.py --lines), for each arm of wz's own whose run is one file; unset or 0, none.
+# PICO_CMP_OPPROF_TOP=N (`opprofile`, `opcount`, `opcount-pair`): how many functions each such table lists by
+# their own instructions; unset, 20. One above the functions a run enters lists them all, so that two tables
+# add up to the difference of their cells.
 # PICO_CMP_OPPROF_TRIALS=N (`opcount`, `opcount-pair`): how many of its trials run at once (THE COUNT ON ANY MACHINE,
 # below); unset, one.
 # PICO_CMP_STEPS and PICO_CMP_FAN_IN (`parity`): the steps a boot runs and its fan-in steps (parity.py --steps, and
@@ -418,6 +424,13 @@ pong_cpus=""
 pub_cpus=""
 sub_cpus=""
 # The trials of a count run at once: a run on a machine held alone reads one after another.
+OPPROF_TOP="${PICO_CMP_OPPROF_TOP:-20}"
+case "$OPPROF_TOP" in
+    '' | 0* | *[!0-9]*)
+        echo "pico-compare: NOT-MEASURED, PICO_CMP_OPPROF_TOP=$OPPROF_TOP is no number of functions to list"
+        exit 2
+        ;;
+esac
 opprof_trials="${PICO_CMP_OPPROF_TRIALS:-1}"
 if ! [[ "$opprof_trials" =~ ^[1-9][0-9]*$ ]] || { [ "$OPPROF_ANY_MACHINE" = 0 ] && [ "$opprof_trials" != 1 ]; }; then
     echo "pico-compare: NOT-MEASURED, PICO_CMP_OPPROF_TRIALS=$opprof_trials is no number of trials of opcount or opcount-pair"
@@ -3169,7 +3182,7 @@ opprofile_relay() {
     return 1
 }
 # opprofile_tables <ops> <lo stem> <hi stem> <lo file> <hi file>: callgrind_annotate of two counted files, left
-# beside their stems, and the top 20 functions by Ir per operation, self, of the upper past the lower; with
+# beside their stems, and the top $OPPROF_TOP functions by Ir per operation, self, of the upper past the lower; with
 # PICO_CMP_OPPROF_INCLUSIVE=N, the top N by Ir per operation inclusive after them.
 opprofile_tables() {
     local ops="$1" lo="$2" hi="$3" lo_file="$4" hi_file="$5" listing inclusive="${PICO_CMP_OPPROF_INCLUSIVE:-0}"
@@ -3177,7 +3190,7 @@ opprofile_tables() {
         callgrind_annotate --threshold=100 --inclusive="$listing" "$lo_file" >"$lo.inclusive-$listing.txt" 2>&1
         callgrind_annotate --threshold=100 --inclusive="$listing" "$hi_file" >"$hi.inclusive-$listing.txt" 2>&1
     done
-    subprofile_table annotate "$lo.inclusive-no.txt" "$hi.inclusive-no.txt" "$ops" 20
+    subprofile_table annotate "$lo.inclusive-no.txt" "$hi.inclusive-no.txt" "$ops" "$OPPROF_TOP"
     case "$inclusive" in
         '' | 0 | *[!0-9]*) return 0 ;;
     esac
@@ -3207,9 +3220,23 @@ opprofile_role() {
     fi
     opprofile_waits "$op" "$variant" op "$ops" "$lo.callgrind" "$hi.callgrind" "$run"
     [ "$op" != open ] || opprofile_parts "$op" "$variant" "$ops" "$lo.callgrind" "$hi.callgrind" "$run"
-    echo "  op=$op arm=$variant role=op: top 20 functions by Ir per operation, self (inclusive=no):"
+    echo "  op=$op arm=$variant role=op: top $OPPROF_TOP functions by Ir per operation, self (inclusive=no):"
     opprofile_tables "$ops" "$lo" "$hi" "$lo.callgrind" "$hi.callgrind"
+    opprofile_lines "$op" "$variant" "$ops" "$lo.callgrind" "$hi.callgrind"
     return 0
+}
+
+# opprofile_lines <op> <variant> <ops> <lo file> <hi file>: the source lines an operation of a wz arm executes most of
+# (PICO_CMP_OPPROF_LINES=N), nothing where none are asked for. A reading aid beside the line: a read the reader refuses
+# is said and changes no exit status.
+opprofile_lines() {
+    local op="$1" variant="$2" ops="$3" lo="$4" hi="$5" most="${PICO_CMP_OPPROF_LINES:-0}"
+    [ "$variant" != P ] || return 0
+    case "$most" in
+        '' | 0 | *[!0-9]*) return 0 ;;
+    esac
+    python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
+        --lines "$most" 2>&1 || echo "  op=$op arm=$variant role=op: its lines were not read"
 }
 
 # opprofile_waits <op> <variant> <role> <ops> <lo file> <hi file> <run>: the cell of a wz arm with its waits taken out
@@ -3249,7 +3276,7 @@ opprofile_threads() {
     for file in "${OPPROF_FILES[@]}"; do
         thread="${file##*.callgrind-}"
         [ -e "$lo.callgrind-$thread" ] || continue
-        echo "  op=$op arm=$variant role=op thread=$thread: top 20 functions by Ir per operation, self (inclusive=no):"
+        echo "  op=$op arm=$variant role=op thread=$thread: top $OPPROF_TOP functions by Ir per operation, self (inclusive=no):"
         opprofile_tables "$ops" "$lo.thread-$thread" "$hi.thread-$thread" "$lo.callgrind-$thread" "$hi.callgrind-$thread"
     done
 }
@@ -3324,13 +3351,13 @@ opprofile_peer() {
     printf '%s\t%s\t%s\t%s\t%s\n' get "$variant" peer "$per" "$net" >>"$run/per-op.tsv"
     opprofile_waits get "$variant" peer "$((in_hi - in_lo))" "$cg_lo" "$cg_hi" "$run"
     opprofile_turns "$variant" "$cg_0" "$cg_lo" "$cg_hi" "$in_0" "$in_hi" "$base" "$count"
-    echo "  op=get arm=$variant role=peer: top 20 functions by Ir per query, self (inclusive=no):"
+    echo "  op=get arm=$variant role=peer: top $OPPROF_TOP functions by Ir per query, self (inclusive=no):"
     opprofile_tables "$((in_hi - in_lo))" "$lo.peer" "$hi.peer" "$cg_lo" "$cg_hi"
     for listing in no yes; do
         callgrind_annotate --threshold=100 --inclusive="$listing" "$cg_0" >"$idle.peer.inclusive-$listing.txt" 2>&1
     done
-    echo "  op=get arm=$variant role=peer: top 20 functions by Ir per query net of the idle run, self (inclusive=no):"
-    subprofile_table annotate "$idle.peer.inclusive-no.txt" "$hi.peer.inclusive-no.txt" "$((in_hi - in_0))" 20
+    echo "  op=get arm=$variant role=peer: top $OPPROF_TOP functions by Ir per query net of the idle run, self (inclusive=no):"
+    subprofile_table annotate "$idle.peer.inclusive-no.txt" "$hi.peer.inclusive-no.txt" "$((in_hi - in_0))" "$OPPROF_TOP"
     return 0
 }
 
@@ -5216,6 +5243,11 @@ selftest() {
         "$(tr '\t' ' ' <"$dir/waits.tsv")" "get W op 180.0 1.000 22.86"
     selftest_check "opprofile_waits: the functions the operation is made of outside them" \
         "$(tr '\t' ' ' <"$dir/functions.tsv")" "get W op 180.000 pump"
+    held="$(PICO_CMP_OPPROF_LINES=5 opprofile_lines get W 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind")"
+    selftest_check "opprofile_lines: an operation's source lines, a wait's in none" \
+        "$(tr -s ' ' <<<"$held" | tail -n 2 | tr '\n' '/')" " 180.000 pump/ 180.000 ???:0/"
+    held="$(opprofile_lines get W 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind")"
+    selftest_check "opprofile_lines: none are printed unasked" "$held" ""
     held="$(opprofile_waits get P op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
     selftest_check "opprofile_waits: zenoh-pico's arm has none" "$held/$(wc -l <"$dir/waits.tsv")" "/1"
     held="$(opprofile_waits get W op 2 "$dir/calls.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"

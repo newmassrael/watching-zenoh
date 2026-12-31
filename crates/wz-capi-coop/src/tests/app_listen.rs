@@ -1718,7 +1718,12 @@ mod under_way {
                 before + 2,
                 "{join}: each put leaves as it is made"
             );
-            assert_eq!(engine.batch_all(BatchStep::Start), 1, "{join}");
+            assert_eq!(engine.batch_door(BatchStep::Start), Ok(true), "{join}");
+            assert_eq!(
+                engine.batch_door(BatchStep::Start),
+                Err(crate::BatchRefused::AlreadyOpen),
+                "{join}: its window stands"
+            );
             put_two();
             assert_eq!(
                 asked.sends_on(group),
@@ -2820,6 +2825,15 @@ mod under_way {
         /// The key the listener puts on and the dialler subscribes to.
         const KEY: &str = "demo/app/at-rest";
 
+        /// A second port of the listener's, whose open the program keeps under way each time it is
+        /// asked.
+        #[cfg(feature = "listen-in-background")]
+        const BESIDE: &str = "tcp/192.0.2.9:7448";
+
+        /// The key the dialler puts on where a test hears both ways.
+        #[cfg(feature = "listen-in-background")]
+        const BACK: &str = "demo/app/back";
+
         /// The rounds of steps the two sessions take at most to bring the dial up and the first
         /// put heard: a guard against a run that never gets there, never a verdict.
         const ROUNDS: usize = 64;
@@ -2831,6 +2845,9 @@ mod under_way {
             listener: Mutex<Option<Loose<AppTransport>>>,
             dialler: Mutex<Option<Loose<AppTransport>>>,
             port: Mutex<Option<LinkHandle>>,
+            /// Each link the program was asked to open for [`BESIDE`], in the order it was asked.
+            #[cfg(feature = "listen-in-background")]
+            beside: Mutex<Vec<LinkHandle>>,
             /// Each stream link by its side (`true` for the listener's) and the link it carries
             /// to.
             peers: Mutex<Vec<((bool, LinkHandle), LinkHandle)>>,
@@ -2884,6 +2901,11 @@ mod under_way {
             fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
                 let Self(carry, listener) = self;
                 match (*listener, kind) {
+                    #[cfg(feature = "listen-in-background")]
+                    (true, AppLinkKind::StreamListen) if _locator == BESIDE => {
+                        carry.beside.lock().unwrap().push(link);
+                        ProgramOpen::Pending
+                    }
                     (true, AppLinkKind::StreamListen) => {
                         *carry.port.lock().unwrap() = Some(link);
                         ProgramOpen::Up
@@ -2977,6 +2999,19 @@ mod under_way {
         impl Sides {
             /// Both sides opened, the dial brought up and a first put heard.
             fn up(sim: &Sim, carry: &Arc<Carry>) -> Self {
+                Self::up_on(sim, carry, vec![AT.to_owned()], |links, config| {
+                    open_over(sim, links, config).expect("the listener opens")
+                })
+            }
+
+            /// [`Self::up`] with the listener listening on `listen`, [`AT`] among them, as `open` opens
+            /// it.
+            fn up_on(
+                sim: &Sim,
+                carry: &Arc<Carry>,
+                listen: Vec<String>,
+                open: impl FnOnce(HeldLinks, crate::tests::Stated) -> Held,
+            ) -> Self {
                 let listening = bound_to(carry, true);
                 let config = client_config()
                     .with(|config| CoopConfig {
@@ -2987,9 +3022,9 @@ mod under_way {
                         zid: config_zid(0xa1),
                         ..asks
                     })
-                    .listen(vec![AT.to_owned()]);
+                    .listen(listen);
                 let links = owned(&listening.0, &config);
-                let listener = open_over(sim, links, config).expect("the listener opens");
+                let listener = open(links, config);
                 let dialling = bound_to(carry, false);
                 let config = client_config()
                     .asking(|asks| crate::OpenAsks {
@@ -3069,6 +3104,138 @@ mod under_way {
                 dialling.end_drive(dial_word);
                 listening.end_drive(listen_word);
             }
+        }
+
+        /// A face a listener took stands, and a put each way over it is heard, all the while a port
+        /// beside its own is refused after the open, waits, is listened on again and listens, which then
+        /// takes a connection of its own. The face's own port is ended last: it is listened on again after
+        /// the first wait too, and the face stands. The new connection is ended before it, as whether one
+        /// handshake holds the ports is the limit `MAX_ACCEPT_PENDING`'s to say
+        /// (`AddedFaces::hold_ports_while_handshaking`), which this scene does not. What the program does
+        /// is followed by steps until the session is seen to have taken it, the clock standing, so no
+        /// verdict counts steps. CONTROL: not listened on again before the first wait. Turned red by a
+        /// refused port that ends the session it is to be listened on again for (`LinkPlan::port_refused`),
+        /// or by a listen again that lets the session's faces go.
+        #[cfg(feature = "listen-in-background")]
+        #[test]
+        fn an_accepted_face_stands_while_a_port_beside_its_own_is_listened_on_again() {
+            let sim = Sim::new(SEED);
+            let carry = Arc::new(Carry::default());
+            let sides = Sides::up_on(
+                &sim,
+                &carry,
+                vec![AT.to_owned(), BESIDE.to_owned()],
+                |links, config| {
+                    let config = config.with(|config| CoopConfig {
+                        persistence: OpenPersistence {
+                            listen: OpenRetry::For { ms: 1_000 },
+                            ..OpenPersistence::default()
+                        },
+                        ..config
+                    });
+                    Session::open_stated_under(
+                        links,
+                        sim.clock(),
+                        sim.entropy(),
+                        config,
+                        background_on(),
+                    )
+                    .expect("the listener opens, a port under way")
+                },
+            );
+            let back = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&back);
+            sides
+                .listener
+                .declare_entity_on_wire(
+                    BACK,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                            count.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the listener declares the subscriber");
+            let heard = || (sides.heard(), back.load(Ordering::SeqCst));
+            let both_ways = |when: &str| {
+                let (down, up) = heard();
+                sides
+                    .put(b"down")
+                    .unwrap_or_else(|refused| panic!("{when}: {refused:?}"));
+                let remote = PublishOptions::put().with_locality(Locality::Remote);
+                sides
+                    .dialler
+                    .publish_on_wire_all(BACK, &WireKey::literal(), b"up", &remote)
+                    .unwrap_or_else(|refused| panic!("{when}: {refused:?}"));
+                sides.round();
+                assert_eq!(heard(), (down + 1, up + 1), "{when}: a put each way");
+                assert_eq!(sides.listener.faces_up(), 1, "{when}: the face stands");
+            };
+            let asked = || carry.beside.lock().unwrap().clone();
+            let listened = || crate::tests::listened(&sides.listener);
+            let program = &sides.listening.0;
+            // Steps with the clock standing until `seen`; the bound is a guard, never a verdict.
+            let until = |what: &str, seen: &dyn Fn() -> bool| {
+                let mut rounds = 0;
+                while !seen() {
+                    assert!(rounds < ROUNDS, "{what}");
+                    sides.round();
+                    rounds += 1;
+                }
+            };
+            // The program ends `link`, and the session lets go of it.
+            let let_go = |what: &str, link| {
+                program.event(link, ProgramEvent::Closed).unwrap();
+                until(what, &|| program.with(|table| table.state(link).is_none()));
+            };
+            // The dialler hears of the subscriber.
+            sides.round();
+            both_ways("the port beside under way");
+
+            let_go("the port beside is let go of", asked()[0]);
+            both_ways("the port beside refused");
+            sim.advance_ms(99);
+            sides.round();
+            assert_eq!(asked().len(), 1, "CONTROL: not before the first wait");
+            both_ways("the port beside waiting");
+            sim.advance_ms(1);
+            until("listened on again", &|| asked().len() == 2);
+            both_ways("the port beside under way again");
+            assert_eq!(listened(), [AT], "CONTROL: under way");
+            let again = asked()[1];
+            program.event(again, ProgramEvent::Connected).unwrap();
+            until("the port beside listens", &|| listened() == [AT, BESIDE]);
+            both_ways("the port beside listening");
+
+            let newcomer = program.accepted(again, "tcp/198.51.100.4:50000").unwrap();
+            assert!(
+                !program.with(|table| table.rests()),
+                "CONTROL: the connection waits for the session"
+            );
+            until("the port listened on again gives its connection", &|| {
+                program.with(|table| table.rests())
+            });
+            both_ways("beside the new connection");
+            let_go("the new connection is let go of", newcomer);
+
+            let own = carry.port.lock().unwrap().expect("the face's own port");
+            let_go("its own port is let go of", own);
+            assert_eq!(listened(), [BESIDE], "its own port listens no more");
+            both_ways("its own port gone");
+            sim.advance_ms(100);
+            until("its own port is listened on again", &|| {
+                listened() == [AT, BESIDE]
+            });
+            assert_ne!(
+                *carry.port.lock().unwrap(),
+                Some(own),
+                "by a second open asked of the program"
+            );
+            both_ways("its own port listening again");
+            sides.end();
         }
 
         /// A listening session an application drives, its one face up, takes no turn of its own

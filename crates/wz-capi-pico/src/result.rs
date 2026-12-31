@@ -79,6 +79,9 @@ code_table! {
     NotFound => -11;
     Busy => -12;
     SessionClosing => -13;
+    SendNotTold => -14;
+    SendLost => -15;
+    SendNotYet => -16;
     ScoutReentered => -17;
     ReadTaskRuns => -18;
     AppDriven => -19;
@@ -426,6 +429,18 @@ pub const ZEXT_ERR_BUSY: ZResult = code(ResultKind::Busy);
 /// before the session's threads and the callbacks in flight ended. Nothing of the session was let
 /// go of; it stays closing and refuses what a closed session refuses, and the same call goes on.
 pub const ZEXT_ERR_SESSION_CLOSING: ZResult = code(ResultKind::SessionClosing);
+
+/// `zext_session_send_wait` was asked to wait for what a receiver does not tell: nothing was waited
+/// for.
+pub const ZEXT_ERR_SEND_NOT_TOLD: ZResult = code(ResultKind::SendNotTold);
+
+/// `zext_session_send_wait`: something the session was given to send was lost since the program last
+/// looked.
+pub const ZEXT_ERR_SEND_LOST: ZResult = code(ResultKind::SendLost);
+
+/// `zext_session_send_wait`: some of what the session was given to send did not get as far as asked in
+/// the time given. It stays where it is and may get there yet.
+pub const ZEXT_ERR_SEND_NOT_YET: ZResult = code(ResultKind::SendNotYet);
 
 // -17 to -24: a session's open, its scout, its drive and its step.
 
@@ -930,6 +945,9 @@ mod tests {
             ZEXT_ERR_POLICY_OFF,
             ZEXT_ERR_NOT_FOUND,
             ZEXT_ERR_BUSY,
+            ZEXT_ERR_SEND_NOT_TOLD,
+            ZEXT_ERR_SEND_LOST,
+            ZEXT_ERR_SEND_NOT_YET,
             ZEXT_ERR_KEY_ROLE_UNDECLARED,
             ZEXT_ERR_PROCESS_NOT_OPEN,
             ZEXT_ERR_PROCESS_RELEASED,
