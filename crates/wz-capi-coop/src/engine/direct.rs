@@ -27071,6 +27071,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         super::dropped::count(core);
         // A group's member is asked by the group's own notes (`GroupNotes::note_unread`).
         if tag != 0 {
+            #[cfg(feature = "group-key-form")]
+            if let Some(group) = super::group_at(&core.faces, face.at()) {
+                group.note_dropped(tag);
+            }
             return;
         }
         if let Some(number) = number.filter(|_| wz_session_core::dropped::DroppedLog::WRITES) {

@@ -134,6 +134,12 @@ mod written {
         /// The id of the ask for the members to say their tokens again
         /// ([`TOKENS_AGAIN`]) beside it, where one is made.
         pub again: Option<u64>,
+        /// The id of the ask ahead of it for each key its members number, and the subscribers and
+        /// queryables with them, where they are asked for those (`crate::peer_list`): it then asks for
+        /// the keys on its own key too. A node that numbers its keys has said each of them, those no
+        /// wildcard matches among them, by the end of either answer, and one that names them by a list
+        /// ends one of the two alone.
+        pub keys: Option<u64>,
         /// The form the session writes its declarations in.
         pub form: crate::policy::DeclareQosExt,
         /// The namespace of the session, which the key is written under.
@@ -150,8 +156,15 @@ mod written {
     impl TokenAsk<'_> {
         /// Write it whole.
         fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
-            let (number, tokens) = (self.number.get(), InterestKinds::TOKENS);
-            let ask = interest_exact(self.id, tokens, true, false, Some((number, None)))?;
+            let number = self.number.get();
+            let mut kinds = InterestKinds::TOKENS;
+            if let Some(id) = self.keys {
+                kinds = kinds | InterestKinds::KEYEXPRS;
+                let every = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+                let every = every | InterestKinds::KEYEXPRS;
+                InterestOf(&interest_exact(id, every, true, false, None)?).write_wire(out)?;
+            }
+            let ask = interest_exact(self.id, kinds, true, false, Some((number, None)))?;
             let again = self.again.map(tokens_again).transpose()?;
             let named = LentDeclaration::Keyexpr {
                 mapping_id: self.number,
@@ -211,8 +224,11 @@ mod written {
         const fn rides(&self) -> crate::send_place::Rides {
             use crate::send_place::Rides;
             match self {
-                Self::Tokens(TokenAsk { again: None, .. }) => Rides::Three,
-                Self::Tokens(TokenAsk { again: Some(_), .. }) => Rides::Four,
+                Self::Tokens(ask) => match (ask.again, ask.keys) {
+                    (None, None) => Rides::Three,
+                    (Some(_), Some(_)) => Rides::Five,
+                    _ => Rides::Four,
+                },
                 _ => Rides::Alone,
             }
         }
@@ -341,6 +357,7 @@ mod tests {
                 key,
                 number: ask_number(|_| false).expect("a number"),
                 again,
+                keys: None,
                 form: DeclareQosExt::Implied,
                 #[cfg(feature = "routing-namespace")]
                 namespace: None,
@@ -379,6 +396,31 @@ mod tests {
                     0
                 }
             );
+        }
+
+        /// An ask for the keys the members number is laid ahead of the one on the key, which then asks for
+        /// them too, in the frame that one rides: a zenoh-pico says every key it numbers in answer to the
+        /// first, and a node that names keys by a list ends one of the two alone. Turned red by either
+        /// left out, or by the two the other way round (`TokenAsk::write_wire`).
+        #[test]
+        fn the_keys_members_number_are_asked_for_ahead_of_the_tokens() {
+            let keys = [0x39, 0x05, 0x07];
+            let named = [0x1e, 0x20, 0xff, 0xff, 0x03, 0x00, 0x02, 0x2a, 0x2a];
+            let stand = [0x39, 0x06, 0x59, 0xff, 0xff, 0x03];
+            let again = [0x59, 0x07, 0x08];
+            let over = [0x1e, 0x01, 0xff, 0xff, 0x03];
+            let ask = |again| TokenAsk {
+                id: 6,
+                keys: Some(5),
+                ..tokens("**", again)
+            };
+            let counted = |messages| u32::from(cfg!(feature = "link-loss-count")) * messages;
+            let (bytes, rides) = laid(&GroupAsk::Tokens(ask(None)));
+            assert_eq!(bytes, [&keys[..], &named, &stand, &over].concat());
+            assert_eq!(rides, counted(4));
+            let (bytes, rides) = laid(&GroupAsk::Tokens(ask(Some(7))));
+            assert_eq!(bytes, [&keys[..], &named, &stand, &again, &over].concat());
+            assert_eq!(rides, counted(5));
         }
 
         /// Under a namespace the key is declared whole under it, and the rest names it by its number
@@ -464,6 +506,7 @@ mod tests {
             let ask = TokenAsk {
                 id: u64::MAX,
                 again: Some(u64::MAX),
+                keys: Some(u64::MAX),
                 form: DeclareQosExt::Stamped,
                 ..tokens(&key, None)
             };

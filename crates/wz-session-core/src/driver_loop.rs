@@ -613,9 +613,8 @@ pub enum IterationEvent<'a, 'f> {
     /// anew. Numbers a sender says it left out itself are not among them. `Copy`.
     #[cfg(feature = "received-loss-count")]
     FramesMissed(u32),
-    /// A `Frame` or a `Fragment` came from an address no member holds while the group's table turns
-    /// nodes away for want of room (`MulticastDispatcher::turns_away`), or from that of a member let go
-    /// of with no Close said, and was not read. `Copy`.
+    /// A `Frame` or a `Fragment` came from an address no member of the group holds, and was not read, but
+    /// for what it declares where that is kept for the node's JOIN (`crate::unmet`). `Copy`.
     #[cfg(feature = "received-loss-count")]
     FrameTurnedAway,
 }
@@ -4826,6 +4825,11 @@ pub(crate) struct ChainFace<'a> {
         feature = "storage-profile"
     ))]
     aliases: Option<&'a core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>>,
+    /// What the records of the rejoined message are shown to ahead of what they are handed to
+    /// (`crate::multicast_rx::show_records`), for what they show of the list of keys the session names
+    /// its group's by; and whether they show that the group is to be named every key in full.
+    #[cfg(wz_hears_lists)]
+    hears: Option<(&'a Look<'a>, &'a core::cell::Cell<bool>)>,
     // The lifetime of the columns, held where the build borrows none of them.
     _columns: core::marker::PhantomData<&'a mut ()>,
 }
@@ -4900,8 +4904,20 @@ impl<'a> ChainFace<'a> {
                 feature = "storage-profile"
             ))]
             aliases: None,
+            #[cfg(wz_hears_lists)]
+            hears: None,
             _columns: core::marker::PhantomData,
         }
+    }
+
+    /// The same face, the records of its rejoined message shown to the first of `hears` ahead of all,
+    /// which has the second say whether the group is to be named every key in full.
+    #[cfg(wz_hears_lists)]
+    pub(crate) fn with_hears(
+        self,
+        hears: Option<(&'a Look<'a>, &'a core::cell::Cell<bool>)>,
+    ) -> Self {
+        Self { hears, ..self }
     }
 
     /// The same face, each record's member alias read in `aliases` (`LentWalk::with_aliases`).
@@ -5164,8 +5180,20 @@ fn walk_rejoined_records<F: EventSink + ?Sized>(
             feature = "storage-profile"
         ))]
         aliases,
+        #[cfg(wz_hears_lists)]
+        hears,
         ..
     } = face;
+    #[cfg(wz_hears_lists)]
+    if let Some((look, lacks)) = hears {
+        crate::multicast_rx::show_records(rules, bytes, (reliable, sn, priority), look, |walk| {
+            // One that does not decode ends the walk that hands them out too, where it is told.
+            let _ = sink.walk_lent(walk);
+        });
+        if lacks.get() {
+            sink.event(IterationEvent::MulticastKeysInFull);
+        }
+    }
     if let Some(sender) = source {
         sink.event(IterationEvent::MulticastSource(sender));
     }

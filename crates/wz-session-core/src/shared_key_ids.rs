@@ -1289,20 +1289,10 @@ pub struct GroupForms {
     /// it ([`crate::peer_list`]).
     pub names: bool,
     /// Whether the deployment vouches, by a form of the group, that its members share the list: one that
-    /// says none is read by it past what a loss may have hidden ([`crate::peer_list::PeerList::is_read`]).
+    /// says none is told what it may ask for by the list alone
+    /// (`MulticastDispatcher::shares_list`), and read by the list until it declares a number of its own
+    /// ([`crate::peer_list::PeerList::may_hold`]).
     pub vouched: bool,
-    /// Whether what it asks its members for names the keys they number, so that an answer heard whole
-    /// tells every number of theirs.
-    pub asks_keys: bool,
-}
-
-#[cfg(feature = "group-key-form")]
-impl GroupForms {
-    /// Whether what a member that says no list says is heard for what it shows of it: by a session that
-    /// names keys to it by the list, and by one that reads it by the list on no word of the deployment.
-    pub fn listens(self) -> bool {
-        self.names || !self.vouched
-    }
 }
 
 #[cfg(feature = "group-key-form")]
@@ -2638,10 +2628,13 @@ impl LinkKeys {
     /// word than its own (`Self::is_taken_to_hold`) over a link that may lose a declaration and the
     /// dictionary names the key. A node of the dictionary
     /// that never announces it names each of its keys by its id there, and a peer that numbers its own
-    /// may have lost the declaration that would have said so ([`Self::hear_key_declared`]).
+    /// may have lost the declaration that would have said so ([`Self::hear_key_declared`]). Such a key is
+    /// weighed against the deployment's word alone ([`Self::is_vouched_for`]): where a number is read as the
+    /// link lost nothing, its declaration would have been heard.
     #[cfg(feature = "shared-key-ids")]
     pub fn hear_key_whole(&mut self, key: &str) -> bool {
         let against = self.loses
+            && self.is_vouched_for()
             && self.is_taken_to_hold()
             && self
                 .ids
@@ -3836,7 +3829,6 @@ mod resolve_tests {
         let forms = |names| GroupForms {
             names,
             vouched: true,
-            asks_keys: true,
         };
         let held = GroupList::new(dictionary(), forms(true));
         struct Held<'l>(&'l GroupList);
@@ -3886,7 +3878,6 @@ mod resolve_tests {
         let forms = GroupForms {
             names: true,
             vouched: true,
-            asks_keys: true,
         };
         let list = GroupList::new(dictionary(), forms);
         let named = |key: &'static str, told| list.name(key, told, false);

@@ -1431,6 +1431,20 @@ fn answers_interests() -> bool {
     <InterestAnswer as PolicyValue>::DOMAIN.contains(InterestAnswer::On)
 }
 
+/// What a peer did before it named keys by the ids of the dictionary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    Nothing,
+    /// It declared another key under an id of the dictionary.
+    DeclaredAKey,
+    /// It declared a subscriber, a queryable and a token by an id of the dictionary, and no key.
+    DeclaredByNumber,
+    /// It declared a subscriber on a key of the dictionary in full.
+    DeclaredInFull,
+    /// A datagram of its was lost.
+    Lost,
+}
+
 /// A declaration by an id of the dictionary, the first word that shows that its peer holds it, moves what
 /// the session reads off its tables though it is kept by nobody: the hold it is read under ends as one
 /// that wrote, whichever kind it is and whether or not it answers an Interest. Turned red by a showing
@@ -1486,14 +1500,14 @@ fn a_declaration_that_shows_the_dictionary_is_no_read() {
 /// What the session heard of the key of the dictionary's id 41, `lab/rig/alpha`, from a peer whose
 /// messages of every kind name it by that id, of the session's space or of the peer's own: each
 /// kind it read, with the key where the program is handed one. The peer announces the dictionary
-/// `holds`, and with `apart` declared another key under an id of the session's first; with `missed` a
-/// datagram of the peer's was lost before them. The link is `over` the one or the other, and the
-/// session names its keys under `policy`.
+/// `holds`, and did `before` first. The link is `over` the one or the other, and the
+/// session names its keys under `policy`. Each message it named no key by it counted, but the
+/// Interest, and the link's log said so.
 fn heard_by_number(
     seed: u64,
     (over, mut policy): (Over, SessionPolicy),
     holds: Option<KeyIds>,
-    (apart, missed): (bool, bool),
+    before: Before,
     ours: bool,
 ) -> Vec<(&'static str, String)> {
     use wz_session_core::network_message::NetworkMessage;
@@ -1520,16 +1534,24 @@ fn heard_by_number(
         ),
     };
     let engine = dials_under(&sim, role, config, policy);
-    if apart {
-        numbers_its_own(&sim, &engine, &peer);
-    }
-    #[cfg(not(feature = "udp-listen"))]
-    let _ = missed;
-    #[cfg(feature = "udp-listen")]
-    if missed {
-        sim.lose_datagram(0);
-        peer.send(Command::DeclareKeyexpr(90, "lab/lost"));
-        sim.rest(&engine);
+    warnings::keep();
+    drop(warnings::take());
+    match before {
+        Before::Nothing | Before::DeclaredByNumber => {}
+        Before::DeclaredAKey => numbers_its_own(&sim, &engine, &peer),
+        Before::DeclaredInFull => {
+            let whole = fx::decl_subscriber(21, 0, Some("lab/q"));
+            let whole = fx::stamped(fx::declare(whole));
+            let whole = NetworkMessage::Declare(Box::new(whole));
+            peer.send(Command::Say(Box::new(whole)));
+            sim.rest(&engine);
+        }
+        Before::Lost => {
+            #[cfg(feature = "udp-listen")]
+            sim.lose_datagram(0);
+            peer.send(Command::DeclareKeyexpr(90, "lab/lost"));
+            sim.rest(&engine);
+        }
     }
     peer.send(Command::MuteInterests);
     peer.send(Command::Silence);
@@ -1548,6 +1570,17 @@ fn heard_by_number(
         sim.rest(&engine);
     };
     let declares = |declare| says(NetworkMessage::Declare(Box::new(fx::stamped(declare))));
+    if before == Before::DeclaredByNumber {
+        // As in answer to no Interest at all.
+        for declare in [
+            fx::declare(fx::decl_subscriber(21, 43, None)),
+            fx::declare(fx::decl_queryable(22, 43, None)),
+            fx::declare(fx::decl_token(23, 43, None)),
+            fx::declare(fx::decl_final()),
+        ] {
+            declares(fx::answering(declare, 0));
+        }
+    }
 
     let planes = [
         (FilterPlane::Subscribers, "subscriber"),
@@ -1644,6 +1677,21 @@ fn heard_by_number(
 
     // The tokens, as the entities of a peer's own Interest are told to it unasked.
     let mut heard = heard.lock().unwrap().clone();
+    // Every kind but the last names its key once.
+    let unread = KINDS.len() - 1 - heard.len();
+    #[cfg(feature = "session-counts")]
+    {
+        let counts = SessionApi::session_counts(&*engine).expect("the session is open");
+        assert_eq!(counts.unread_key_dropped, unread as u64, "{before:?}");
+    }
+    let told = warnings::take();
+    let told = told.iter().filter(|line| line.contains("of number 41"));
+    let told = told.count() != 0;
+    assert_eq!(
+        told,
+        unread != 0 && wz_session_core::dropped::DroppedLog::WRITES,
+        "{before:?}"
+    );
     let of_program = ListenerAsk::token(());
     engine
         .declare_entity_on_wire(KEY, WireKey::literal(), None, of_program)
@@ -1696,8 +1744,8 @@ const DECLARING: [&str; 5] = [
 
 /// An id of the session's own space is the session's own word for its key, so a message of any kind
 /// that names one of the dictionary's by it is read on that key whatever the peer is: one that
-/// announced no dictionary, before and after it declares another key under an id of it, one of the
-/// same dictionary and one of another. An id of the peer's space is read in the dictionary only
+/// announced no dictionary, before and after it declares another key under an id of it or an entity on a
+/// key of it in full, one of the same dictionary and one of another. An id of the peer's space is read in the dictionary only
 /// where the peer is taken to hold it, which one that announced none shows by the first it names a key
 /// by; where a datagram of such a peer was lost before that, it is in what declares or asks for
 /// declarations alone, as the declaration of the id a value names may be the one lost. Turned red by a
@@ -1708,28 +1756,29 @@ const DECLARING: [&str; 5] = [
 fn an_id_of_the_sessions_own_space_is_read_whatever_its_peer_numbers() {
     let another = || KeyIds::new([(41, "lab/else"), (7, "lab/rig")]).expect("a valid dictionary");
     each_seed(|seed| {
-        for (holds, apart, missed, theirs) in [
-            (None, false, false, &KINDS[..]),
-            (None, false, true, &DECLARING),
-            (None, true, false, &[]),
-            (Some(dictionary()), false, false, &KINDS),
-            (Some(dictionary()), false, true, &KINDS),
-            (Some(another()), false, false, &[]),
+        for (holds, before, theirs) in [
+            (None, Before::Nothing, &KINDS[..]),
+            (None, Before::DeclaredByNumber, &KINDS),
+            (None, Before::DeclaredInFull, &[]),
+            (None, Before::Lost, &DECLARING),
+            (None, Before::DeclaredAKey, &[]),
+            (Some(dictionary()), Before::Nothing, &KINDS),
+            (Some(dictionary()), Before::Lost, &KINDS),
+            (Some(another()), Before::Nothing, &[]),
         ] {
-            if missed && !cfg!(feature = "udp-listen") {
+            if before == Before::Lost && !cfg!(feature = "udp-listen") {
                 continue;
             }
             for ours in [true, false] {
                 let link = (Over::Datagrams, shared_policy());
-                let heard = heard_by_number(seed, link, holds.clone(), (apart, missed), ours);
+                let heard = heard_by_number(seed, link, holds.clone(), before, ours);
                 let read = if ours { &KINDS[..] } else { theirs };
                 let expected: Vec<_> = read
                     .iter()
                     .filter(|kind| answers_interests() || **kind != "interest")
                     .map(|kind| (*kind, KEYS[0].to_owned()))
                     .collect();
-                let what =
-                    format!("apart: {apart}, missed: {missed}, ours: {ours} (seed {seed:#x})");
+                let what = format!("{before:?}, ours: {ours} (seed {seed:#x})");
                 assert_eq!(heard, expected, "{what}, holds {}", holds.is_some());
             }
         }
@@ -1746,24 +1795,28 @@ fn an_id_of_the_sessions_own_space_is_read_whatever_its_peer_numbers() {
 #[test]
 fn a_session_that_states_no_form_reads_a_peer_by_the_dictionary_it_holds() {
     each_seed(|seed| {
-        for (over, apart, missed, read) in [
-            (Over::Stream, false, false, &KINDS[..]),
-            (Over::Stream, true, false, &[]),
-            (Over::Datagrams, false, false, &KINDS),
-            (Over::Datagrams, true, false, &[]),
-            (Over::Datagrams, false, true, &[]),
+        for (over, before, read) in [
+            (Over::Stream, Before::Nothing, &KINDS[..]),
+            (Over::Stream, Before::DeclaredByNumber, &KINDS),
+            (Over::Stream, Before::DeclaredInFull, &KINDS),
+            (Over::Stream, Before::DeclaredAKey, &[]),
+            (Over::Datagrams, Before::Nothing, &KINDS),
+            (Over::Datagrams, Before::DeclaredByNumber, &KINDS),
+            (Over::Datagrams, Before::DeclaredInFull, &KINDS),
+            (Over::Datagrams, Before::DeclaredAKey, &[]),
+            (Over::Datagrams, Before::Lost, &[]),
         ] {
-            if missed && !cfg!(feature = "udp-listen") {
+            if before == Before::Lost && !cfg!(feature = "udp-listen") {
                 continue;
             }
             let link = (over, SessionPolicy::defaults());
-            let heard = heard_by_number(seed, link, None, (apart, missed), false);
+            let heard = heard_by_number(seed, link, None, before, false);
             let expected: Vec<_> = read
                 .iter()
                 .filter(|kind| answers_interests() || **kind != "interest")
                 .map(|kind| (*kind, KEYS[0].to_owned()))
                 .collect();
-            let what = format!("{over:?}, apart: {apart}, missed: {missed} (seed {seed:#x})");
+            let what = format!("{over:?}, {before:?} (seed {seed:#x})");
             assert_eq!(heard, expected, "{what}");
         }
     });
