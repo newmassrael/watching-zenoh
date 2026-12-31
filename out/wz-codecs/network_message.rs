@@ -3951,7 +3951,7 @@ pub trait NetworkMessageGatedHook0<'f>: super::response_final::ResponseFinalHook
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -3989,7 +3989,7 @@ pub trait NetworkMessageGatedHook0<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -4030,7 +4030,7 @@ pub trait NetworkMessageGatedHook1<'f>: super::response::ResponseHook<'f> {
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -4068,7 +4068,7 @@ pub trait NetworkMessageGatedHook1<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -4109,7 +4109,7 @@ pub trait NetworkMessageGatedHook2<'f>: super::request::RequestHook<'f> {
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -4147,7 +4147,7 @@ pub trait NetworkMessageGatedHook2<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -4188,7 +4188,7 @@ pub trait NetworkMessageGatedHook3<'f>: super::push::PushHook<'f> {
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -4226,7 +4226,7 @@ pub trait NetworkMessageGatedHook3<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -4267,7 +4267,7 @@ pub trait NetworkMessageGatedHook4<'f>: super::declare::DeclareHook<'f> {
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -4305,7 +4305,7 @@ pub trait NetworkMessageGatedHook4<'f> {
         &mut self,
         _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         _admit: &::sce_forge_runtime::codec::ChainAdmit,
-        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         _rank: Option<u32>,
         _entry: &'f [u8],
     ) -> bool {
@@ -4368,7 +4368,7 @@ pub trait NetworkMessageHook<'f>: super::interest::InterestHook<'f> + NetworkMes
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -4404,7 +4404,7 @@ impl<'f, H: ?Sized + NetworkMessageHook<'f>> ::sce_forge_runtime::table::TableHo
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {

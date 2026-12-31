@@ -546,7 +546,7 @@ impl UndeclTokenWire {
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: true,
+    reserved: ::sce_forge_runtime::codec::ReservedRule::Refuse,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -557,7 +557,7 @@ pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forg
 pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: true,
+    reserved: ::sce_forge_runtime::codec::ReservedRule::Refuse,
     refuse_unread_body: true,
     bodies: &[],
 };
@@ -598,7 +598,7 @@ pub trait UndeclTokenHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
@@ -628,7 +628,7 @@ impl<'f, H: ?Sized + UndeclTokenHook<'f>> ::sce_forge_runtime::table::TableHook<
         &mut self,
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         admit: &::sce_forge_runtime::codec::ChainAdmit,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         rank: Option<u32>,
         entry: &'f [u8],
     ) {
@@ -681,9 +681,10 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for UndeclTokenView<'a> {
 // frames `UndeclToken::decode` refuses, with the same error: the entries
 // are decoded once to check them, and a walk afterwards cannot fail.
 /// The site the entries of the chain `extensions` are shown to a hook at
-/// (docs/adr/0130), which a hook that tells its chains apart names rather
-/// than spells (docs/adr/0199, D6).
-pub const UNDECL_TOKEN_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "undecl_token", field: "extensions" };
+/// (docs/adr/0130), a number of its set, which a hook that tells its chains
+/// apart names rather than spells (docs/adr/0199, D6; docs/adr/0225, D7,
+/// sixteenth amendment).
+pub const UNDECL_TOKEN_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite::new(0x3d576d7c);
 
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
@@ -763,7 +764,7 @@ impl<'f, H: ?Sized + super::shared_bodies::SetBodiesHook<'f>> ::sce_forge_runtim
     fn read<'n>(
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         hook: &mut H,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         number: u8,
         body: &'f [u8],
         refuse_unread: bool,
@@ -800,10 +801,12 @@ impl<'f, H: ?Sized + super::shared_bodies::SetBodiesHook<'f>> ::sce_forge_runtim
 /// its entries are shown to a hook at, and the places of its scan, of what
 /// it admits and of the slot and the kind its view keeps and notes the
 /// entry of each rank by, which the view's read hands the walk of its hook.
-/// The build names this chain to be walked in place (`--inline-chain`): each
-/// function that reads the view by the document's own set holds the walk's
-/// loop, where every other chain is walked by the one walk its set shares.
-const UNDECL_TOKEN_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::Straight<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, UndeclTokenExtensionsBodies>>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&UNDECL_TOKEN_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::Straight::of(::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_FDA2BA25135BC110)));
+/// The build names this chain, or that of a view read alike whose chain admits
+/// the same, for its last entry to be read in place (`--inline-chain`): each
+/// function that reads the view by the document's own set holds the read of
+/// the one entry of the one identity the chain knows, and every other frame is
+/// read by the one walk its set shares.
+const UNDECL_TOKEN_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::SoleLast<super::shared_bodies::SetChains, UndeclTokenExtensionsBodies, { super::shared_bodies::SetChains::ADMIT_FDA2BA25135BC110 }, { super::shared_bodies::SetChains::SCAN_E66935398A102169 }>> = ::sce_forge_runtime::codec::ChainSiteRule::new(UNDECL_TOKEN_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::SoleLast::new());
 
 #[allow(dead_code)]
 #[repr(C)]

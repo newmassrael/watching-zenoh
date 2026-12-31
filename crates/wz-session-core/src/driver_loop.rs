@@ -1803,12 +1803,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[inline(never)]
     pub fn under_key(&self, key: &'f str, hand: &mut dyn FnMut(&InPlaceRecord<'_, 'f>)) -> bool {
         let mut named = |record: RecordView<'_, 'f>| {
-            hand(&InPlaceRecord {
-                record,
-                #[cfg(feature = "multicast-declarations")]
-                literal: None,
-                ..*self
-            });
+            self.hand_as(record, hand);
             true
         };
         #[cfg(all(
@@ -1838,6 +1833,19 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 false
             }
         }
+    }
+
+    /// Lend `record` to `hand` in this one's place, with no literal beside it.
+    // Out of line: each kind [`Self::under_key`] writes anew would make a record of its own.
+    #[cold]
+    #[inline(never)]
+    fn hand_as(&self, record: RecordView<'_, 'f>, hand: &mut dyn FnMut(&InPlaceRecord<'_, 'f>)) {
+        hand(&InPlaceRecord {
+            record,
+            #[cfg(feature = "multicast-declarations")]
+            literal: None,
+            ..*self
+        });
     }
 
     /// The Response, read as its view where its frame lies: a few words and the bytes

@@ -344,6 +344,8 @@ pub(crate) use table_rows::{FIRST_PREPARED, QUEUE_FRONT_BYTES};
 // What the program runs once the Final of an answer left.
 #[cfg(feature = "replay-cache")]
 mod answered;
+#[cfg(wz_put_rings)]
+mod laid;
 mod owed;
 #[cfg(all(feature = "group", wz_owes_answers))]
 pub(crate) mod owed_finals;
@@ -4771,7 +4773,8 @@ pub(crate) struct Takes {
     pub(crate) send_tells: core::sync::atomic::AtomicUsize,
     /// The waits of a session's end for a group's row's send place: the leave's, for its stop's own
     /// sends before it takes the session (`direct`), and, where a group's link keeps what it had no
-    /// room for, the close's look at what it keeps, ahead of the leave (`last_writes`).
+    /// room for or the faces share the send lock, which goes before that place, the close's look at
+    /// what the link keeps, ahead of the leave (`last_writes`).
     #[cfg(feature = "group")]
     pub(crate) group_leave_waits: core::sync::atomic::AtomicUsize,
     /// The waits of `Session::on_group_rows` for a group's row's send place, a JOIN asked of the
@@ -5713,6 +5716,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             assert!(
                 core::mem::offset_of!(Self, state) == 0,
                 "the session's state lies at its start"
+            );
+            assert!(
+                core::mem::offset_of!(EngineState<L, C, Abi>, app) == 0,
+                "the word nearly every hold reads leads the state"
             )
         };
         // SAFETY: the caller's: the field's place lies inside `at`, so it is not null, and no
@@ -7416,7 +7423,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// wait for, which another send that waits may hold until it leaves the lines.
     #[cfg(all(
         wz_behind_waiters,
-        any(wz_keeps_puts, all(feature = "group", feature = "query"))
+        any(wz_put_rings, all(feature = "group", feature = "query"))
     ))]
     pub(crate) fn sleep_a_look(&self, left_us: u64) {
         let _ = self.sleep(
@@ -10689,10 +10696,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
 }
 
 /// The engine's state under its one lock: the session's state of the engine's parts
-/// ([`StateParts`]), whose first part is the engine's half ([`EngineHalf`]: the links and what
-/// they run on, the config, the policies, the places), so a link is let go of before the tables
-/// and keys its declarations name, and whose last is what is held only to be dropped after every
-/// other ([`StateHolds`]), the arena last.
+/// ([`StateParts`]). Its drop names each part (`open::let_go_state`): the engine's half first
+/// ([`EngineHalf`]: the links and what they run on, the config, the policies, the places), so a
+/// link is let go of before the tables and keys its declarations name, and what is held only to be
+/// dropped after every other last ([`StateHolds`]), the arena at the end.
 type EngineState<L, C, Abi> =
     SessionState<FaceRec<C, L, Abi>, Abi, EngineHalf<L, C, Abi>, StateHolds<L, C, Abi>>;
 
@@ -13541,6 +13548,16 @@ impl GetSend<'_> {
         {
             let _ = at;
             false
+        }
+    }
+
+    /// The priority the request rides at: a query's own, and that of the declarations for the Interest a
+    /// get of the tokens asks by.
+    #[cfg(all(wz_put_rings, wz_request_places))]
+    fn priority(&self) -> wz_session_core::qos::Priority {
+        match &self.order.of {
+            wz_capi_port::GetOf::Query(query) => query.parts.qos.priority(),
+            wz_capi_port::GetOf::Tokens { .. } => wz_session_core::qos::Priority::Control,
         }
     }
 
@@ -25459,6 +25476,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if !direct::SessionRow::reached_by(face, to, at) {
                         return None;
                     }
+                    // What was put before it goes first.
+                    #[cfg(wz_put_rings)]
+                    if self.stands_behind_laid(face, actions, leg.send.priority()) && !spent {
+                        return Some(LegFate::NoRoom);
+                    }
                     if self.passes_over(at, again, false, || actions.keeps_chain_for(sender)) {
                         return Some(LegFate::NoRoom);
                     }
@@ -33161,9 +33183,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.let_go_transmit();
         // The puts kept for the end of a link's declarations leave while the read task still makes
         // their links' room: their callers were answered as sent.
-        #[cfg(wz_keeps_puts)]
+        #[cfg(wz_put_rings)]
         let left_us = self.end_kept_puts(given_us);
-        #[cfg(not(wz_keeps_puts))]
+        #[cfg(not(wz_put_rings))]
         let left_us = given_us;
         // The read task stops first, so the close is the last thing the session does. A close
         // from inside a call of the session's, whichever thread runs it, stops nothing: a task may
