@@ -2,10 +2,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A droppable put behind a blocking put that waits for the full group's room, in a build where one
-//! waits for its turn on a held send place (`Session::place_in_turn`): a group's send waits for its
-//! socket with the place held, where a link's lets go of it. The orders of the two threads, searched
-//! by the model checker (`wz_host_sync::model`).
+//! waits for its turn on a held send place (`Session::place_in_turn`): the blocking put waits in the
+//! group's line with nothing held, as a put on a link does, and the droppable one waits there behind
+//! it. Where the line moves on under it, the orders of the two threads are searched by the model
+//! checker (`wz_host_sync::model`).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -27,66 +30,65 @@ fn put(member: &MemberEngine, congestion: CongestionControl) -> Result<usize, Fa
     )
 }
 
-/// A member of `sim` whose socket is full for `full_us`, with a frame held for it.
+/// A member of `sim` whose socket is full for `full_us`, with a frame held for it, and whose waits
+/// spend the world's clock.
 fn full_member(sim: &Sim, full_us: u64) -> EngineHold<MemberEngine> {
     let member = hold_member_of(sim);
+    sim.spend_idle_waits();
     sim.fill_group_for(GROUP_AT, full_us);
     put_with(sim, &member, CongestionControl::Drop);
     member
 }
 
-/// The droppable put's wait for its turn ends at its own wait before a drop, the blocking put
-/// still waiting, and its caller is told; the blocking put waits its whole wait. Turned red by
-/// a wait for the place that no time bounds, which leaves the two threads waiting for each
-/// other, or by a droppable put that is told nothing.
+/// The droppable put, made while the blocking one waits, ends at its own wait before a drop and its
+/// caller is told; the blocking put waits its whole wait. Turned red by a droppable put that waits as
+/// long as the one ahead of it, or by one that is told nothing.
 #[test]
 fn a_droppable_put_behind_a_put_that_waits_for_the_groups_room_ends_at_its_own_wait() {
-    every_schedule(|sim| {
-        let member = full_member(sim, u64::MAX);
-        let (held, answered) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
-        sim.beside_withheld_room({
-            let (held, answered) = (Arc::clone(&held), Arc::clone(&answered));
-            move || {
-                held.unpark();
-                answered.park();
-            }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let member = full_member(&sim, u64::MAX);
+        let behind = Rc::new(Cell::new(None));
+        sim.beside_idle_wait(|| true, {
+            let (member, clock, behind) = (member.clone(), sim.clock(), Rc::clone(&behind));
+            move || behind.set(Some(answer_on(&clock, &member, CongestionControl::Drop)))
         });
-        scope(|threads| {
-            let behind = threads.spawn(|| {
-                held.park();
-                let told = put(&member, CongestionControl::Drop);
-                answered.unpark();
-                told
-            });
-            let waited = dropped_with(sim, &member, CongestionControl::Block);
-            assert_eq!(behind.join(), Err(FanoutError::HeldConduit), "told a drop");
-            assert_eq!(waited, CLOSE_WAIT, "the blocking put's own wait");
-        });
+        let waited = dropped_with(&sim, &member, CongestionControl::Block);
+        let (told, took) = behind.take().expect("CONTROL: put while the other waited");
+        assert_eq!(told, Err(FanoutError::HeldConduit), "told a drop");
+        assert!(
+            (DROP_WAIT..DROP_WAIT + LOOKS).contains(&took),
+            "the droppable put's own wait: {took} us"
+        );
+        assert!(
+            (CLOSE_WAIT..CLOSE_WAIT + LOOKS).contains(&waited),
+            "the blocking put's own wait: {waited} us"
+        );
         SessionDrive::close(&*member);
     });
 }
 
-/// The droppable put is sent once the blocking put before it had its room and let go of the
-/// place. CONTROL: a schedule in which it found the place held. Turned red by a droppable put
-/// dropped at a held place.
+/// The droppable put is sent once the blocking put before it had its room and left the group's line.
+/// CONTROL: a schedule in which it found that put ahead of it. Turned red by a droppable put dropped
+/// behind another's wait, or by one that is not sent once the line moved.
 #[test]
 fn a_droppable_put_behind_a_put_the_groups_room_comes_for_is_sent() {
-    let held_at = Arc::new(AtomicUsize::new(0));
-    let seen = Arc::clone(&held_at);
+    let stood_behind = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&stood_behind);
     every_schedule(move |sim| {
         let member = full_member(sim, FULL_FOR);
         let sent = sim.sent_to_group(GROUP_AT);
-        let held = Arc::new(Parker::new());
-        sim.beside_withheld_room({
-            let (held, clock) = (Arc::clone(&held), sim.clock());
+        let waits = Arc::new(Parker::new());
+        sim.beside_idle_wait(|| true, {
+            let (waits, clock) = (Arc::clone(&waits), sim.clock());
             move || {
-                held.unpark();
                 clock.advance_ms(FULL_FOR.div_ceil(1_000));
+                waits.unpark();
             }
         });
         scope(|threads| {
             let behind = threads.spawn(|| {
-                held.park();
+                waits.park();
                 put(&member, CongestionControl::Drop)
             });
             assert_eq!(
@@ -97,7 +99,7 @@ fn a_droppable_put_behind_a_put_the_groups_room_comes_for_is_sent() {
             assert_eq!(behind.join(), Ok(0), "its turn came");
         });
         seen.fetch_add(
-            member.takes.puts_found_held.load(Ordering::SeqCst),
+            member.takes.passed_behind.load(Ordering::SeqCst),
             Ordering::SeqCst,
         );
         assert_eq!(
@@ -108,7 +110,7 @@ fn a_droppable_put_behind_a_put_the_groups_room_comes_for_is_sent() {
         SessionDrive::close(&*member);
     });
     assert!(
-        held_at.load(Ordering::SeqCst) > 0,
-        "CONTROL: a schedule in which the put found the place held"
+        stood_behind.load(Ordering::SeqCst) > 0,
+        "CONTROL: a schedule in which the put found the other ahead of it"
     );
 }

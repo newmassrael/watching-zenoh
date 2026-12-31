@@ -679,8 +679,8 @@ struct Standing {
     /// The row the debt of the member's node is held in, which it is for as long as the node stands
     /// anywhere, whichever members stand in that row meanwhile ([`MulticastDispatcher::debt_of`]).
     debt: u16,
-    /// [`Self::BESIDE`], [`Self::OVER`] and [`Self::LAST`], and in a row that remembers a member let go of what it
-    /// showed ([`NodeDebt::shown`]).
+    /// [`Self::BESIDE`], [`Self::OVER`], [`Self::LAST`], [`Self::DOUBTS`] and [`Self::SETTLED`], and in a row
+    /// that remembers a member let go of what it showed ([`NodeDebt::shown`]).
     kept: AtomicU8,
 }
 
@@ -700,6 +700,14 @@ impl Standing {
     /// Of a node that stands at more than one address: it was met here last, or began again here since.
     /// What it says at any other may be of a life before ([`MulticastDispatcher::is_met_last`]).
     const LAST: u8 = 1 << 2;
+    /// The node took back here, where it was not met last, a token it had said here: a word of the life it
+    /// is in, or one of a life before that came late ([`MulticastDispatcher::note_doubt`]).
+    const DOUBTS: u8 = 1 << 3;
+    /// It goes on here since, so that word was of the life it is in, which the host has yet to act on
+    /// ([`MulticastDispatcher::next_settled`]).
+    const SETTLED: u8 = 1 << 4;
+    /// The words above, which stand under those of what a member showed.
+    const WORDS: u8 = (1 << 5) - 1;
 
     /// Of a row no member stands in, which remembers one that showed `shown`, or none and 0.
     const fn left(shown: u8) -> Self {
@@ -729,7 +737,7 @@ impl Standing {
 
     /// What the member the row remembers showed.
     fn shown(&self) -> u8 {
-        self.kept.load(Ordering::Relaxed) & !(Self::BESIDE | Self::OVER | Self::LAST)
+        self.kept.load(Ordering::Relaxed) & !Self::WORDS
     }
 
     fn is(&self, word: u8) -> bool {
@@ -777,7 +785,7 @@ impl Standing {
         let ends_ms = self
             .former_ms(now_ms)
             .map_or(ends_ms, |held| held.min(ends_ms));
-        self.has_no(Self::BESIDE | Self::OVER);
+        self.has_no(Self::BESIDE | Self::OVER | Self::DOUBTS);
         self.ends(now_ms, ends_ms);
         self.former_ms(now_ms).unwrap_or(ends_ms)
     }
@@ -790,11 +798,25 @@ impl Standing {
 
     /// Whether it is over, told once.
     fn takes_over(&self) -> bool {
-        let over = self.is(Self::OVER);
-        if over {
-            self.has_no(Self::OVER);
+        self.takes(Self::OVER)
+    }
+
+    /// Whether `word` stood there, which it does no more.
+    fn takes(&self, word: u8) -> bool {
+        let stood = self.is(word);
+        if stood {
+            self.has_no(word);
         }
-        over
+        stood
+    }
+
+    /// The node goes on at this address by its JOIN: whether the host is to act on what it took back here
+    /// ([`Self::DOUBTS`]).
+    fn settles(&self) -> bool {
+        if self.takes(Self::DOUBTS) {
+            self.has(Self::SETTLED);
+        }
+        self.is(Self::SETTLED)
     }
 
     /// What the node declares was heard to its end: nothing of the life before is left to end.
@@ -1820,7 +1842,9 @@ const _: () = {
 /// One never met before is answered at once, whenever the last answer left: its first ask ends
 /// with no answer where the members it would ask are not known to it yet. One met again, at an
 /// address or under an id already known, waits [`JOIN_AGAIN_MS`] after the last answer, twice as
-/// long at each, up to [`JOIN_APART_MS`], until the session answered none for twice that.
+/// long at each, up to [`JOIN_APART_MS`], until the session answered none for twice that: so where the
+/// session says nothing meanwhile. What it says next, it says behind that JOIN, as the member would
+/// drop it, and so at most one leaves for each time a member is met.
 struct JoinDebt {
     /// Whether it is owed, and when: a word shared for writes, as a member's return is.
     owes: AtomicU8,
@@ -1851,12 +1875,14 @@ impl JoinDebt {
     const LATER: u8 = 2;
     /// Beside either: the host is yet to be told of it ([`MulticastDispatcher::tells_owed_join`]).
     const UNTOLD: u8 = 4;
+    /// Beside either: a member that was met waits for it, and not an ask alone.
+    const MET: u8 = 8;
 
     const AGAIN_MS: u8 = JOIN_AGAIN_MS as u8;
     const APART_MS: u8 = JOIN_APART_MS as u8;
 
     fn is(&self, when: u8) -> bool {
-        self.owes.load(Ordering::Relaxed) & !Self::UNTOLD == when
+        self.owes.load(Ordering::Relaxed) & !(Self::UNTOLD | Self::MET) == when
     }
 
     fn none() -> Self {
@@ -1879,11 +1905,6 @@ impl JoinDebt {
     fn answered_by(&self, next: u64, now_ms: u64) -> bool {
         const AS_IT_OPENS: u64 = 1_024;
         now_ms < self.opening_ms && (1..AS_IT_OPENS).contains(&next)
-    }
-
-    /// Whether the debt is no debt of members met again whose answers are kept further apart.
-    fn soon(&self) -> bool {
-        !self.is(Self::LATER) || self.apart_ms == Self::AGAIN_MS
     }
 
     /// When a debt that waits leaves.
@@ -1929,7 +1950,7 @@ impl JoinDebt {
         let again = again || self.soon_left == 0;
         let waits = again && now_ms < self.due_ms();
         let owes = if waits { Self::LATER } else { Self::NOW };
-        *self.owes.get_mut() = owes | Self::UNTOLD;
+        *self.owes.get_mut() = owes | Self::UNTOLD | Self::MET;
         if waits {
             return;
         }
@@ -4345,8 +4366,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // One that numbers again from before what it sent opened its transport anew, and
                 // takes nothing of this session before its JOIN. Under zenoh's rule no JOIN restates the
                 // numbers, so none is told from one that came late.
-                let opened_anew = peer.rx.gates().numbers_anew(sent)
-                    && (judges_rejoin || peer.began_again(baseline.sn_res, sent));
+                let numbers_anew = peer.rx.gates().numbers_anew(sent);
+                let opened_anew =
+                    numbers_anew && (judges_rejoin || peer.began_again(baseline.sn_res, sent));
+                if !numbers_anew && peer.standing.settles() {
+                    self.owes_join.again.is_over();
+                }
                 // Half a beat ahead too: zenoh-pico's JOINs come two beats apart, so one is due just as
                 // the beat after an ask by the lease is over.
                 let half_ms = self.config.lease_ms / (2 * NodeDebt::PAUSE_OF_LEASE);
@@ -4954,14 +4979,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whether a member was met since the last such ask that drops what this session sends until a
     /// JOIN of it, which a holder that takes one ahead of its own sends marks: `Some(true)` where it
-    /// takes it ahead of the next, `Some(false)` where every such member was met again and again and
-    /// it keeps those apart ([`JOIN_APART_MS`]).
+    /// takes it ahead of the next, however lately the last left, `Some(false)` where no member waits for
+    /// it but an ask, which it keeps apart ([`JOIN_APART_MS`]).
     pub fn tells_owed_join(&self) -> Option<bool> {
         let owes = &self.owes_join.owes;
         let held = owes.load(Ordering::Relaxed);
         (held & JoinDebt::UNTOLD != 0).then(|| {
             owes.store(held & !JoinDebt::UNTOLD, Ordering::Relaxed);
-            self.owes_join.soon()
+            held & JoinDebt::MET != 0
         })
     }
 
@@ -5220,6 +5245,25 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             peer.stands() && (peer.standing.takes_over() || self.debt_of(peer).is(NodeDebt::OVER))
         };
         rows.find_map(|(at, peer)| over(peer).then_some(at))
+    }
+
+    /// The node that stands at row `row`, which it was not met at last ([`Self::is_met_last`]), took back a
+    /// token it had said there. Its next JOIN there that goes on settles that the word was of the life it is
+    /// in ([`Self::next_settled`]); nothing does where the address ends first, or a life begins there anew.
+    #[cold]
+    pub fn note_doubt(&self, row: usize) {
+        if let Some(peer) = self.standing_at(row) {
+            peer.standing.has(Standing::DOUBTS);
+        }
+    }
+
+    /// The first row from `row` on of an address whose node went on there since it took back a token by a
+    /// word that might have been late ([`Self::note_doubt`]), told once.
+    #[cold]
+    pub fn next_settled(&self, row: usize) -> Option<usize> {
+        let mut rows = self.peers.iter().enumerate().skip(row);
+        let settled = |peer: &PeerSlot<W>| peer.stands() && peer.standing.takes(Standing::SETTLED);
+        rows.find_map(|(at, peer)| settled(peer).then_some(at))
     }
 
     /// Whether the member at row `row` may have gone on where it is read as one that began again
@@ -9523,8 +9567,10 @@ mod tests {
     /// at two addresses under one id, are answered by JOINs twice as far apart at each, up to
     /// [`JOIN_APART_MS`], and a node never met before is answered at once beside them. After a while
     /// without an answer the next leaves at once, as does one behind a beacon, which holds none
-    /// back. Turned red by an interval that stays (`JoinDebt::widen`), one that stays wide
-    /// (`JoinDebt::rest`), or one that holds a new node back (`JoinDebt::owe`).
+    /// back; and what the session says takes each ahead, however lately the last left. Turned red by an
+    /// interval that stays (`JoinDebt::widen`), one that stays wide (`JoinDebt::rest`), one that
+    /// holds a new node back (`JoinDebt::owe`), or one no message takes ahead
+    /// (`MulticastDispatcher::tells_owed_join`).
     #[test]
     fn nodes_that_open_again_and_again_are_answered_further_and_further_apart() {
         for renamed in [false, true] {
@@ -9546,6 +9592,7 @@ mod tests {
             opens(&mut d, now_ms);
             let mut apart = std::vec::Vec::new();
             for _ in 0..7 {
+                assert_eq!(d.tells_owed_join(), Some(true), "a put takes each ahead");
                 let due_ms = d.join_due_ms();
                 apart.push(due_ms - now_ms);
                 now_ms = due_ms;
@@ -9553,7 +9600,7 @@ mod tests {
                 opens(&mut d, now_ms);
             }
             assert_eq!(apart, [5, 10, 20, 40, 80, 100, 100], "{renamed}");
-            assert_eq!(d.tells_owed_join(), Some(false), "no put takes it ahead");
+            assert_eq!(d.tells_owed_join(), Some(true), "a put takes it ahead");
 
             d.ingest_join(ZID_B, SRC_B, sn0(), now_ms + 1);
             assert_eq!(d.join_due_ms(), 0, "one never met");
@@ -9570,6 +9617,271 @@ mod tests {
             d.note_joined(now_ms, true);
             opens(&mut d, now_ms);
             assert_eq!(d.join_due_ms(), 0, "past the storm, right behind a beacon");
+        }
+    }
+
+    /// A node of a group as its holder drives it: it says a JOIN at once where one is owed at once, at its
+    /// time, and ahead of what it says where a member waits for one.
+    struct Driven<const N: usize> {
+        d: MulticastDispatcher<N>,
+        zid: SessionZid,
+        src: SocketAddr,
+        /// The next number it sends.
+        next: u64,
+        /// Whether a member that was met waits for a JOIN.
+        waits: bool,
+        /// How many JOINs left for such a member, and how many more for an ask alone.
+        joins: usize,
+        asks: usize,
+    }
+
+    /// What a node says to the group: its JOIN or a frame, by its next number.
+    #[derive(Clone, Copy)]
+    struct Said {
+        zid: SessionZid,
+        src: SocketAddr,
+        next: u64,
+        joins: bool,
+    }
+
+    impl<const N: usize> Driven<N> {
+        fn opens(node: u8, port: u16) -> Self {
+            Self {
+                d: running_dispatcher::<N>(10_000),
+                zid: SessionZid::from_array([node; 16]),
+                src: SocketAddr::from(([10, 0, 0, node], port)),
+                next: 0,
+                waits: false,
+                joins: 0,
+                asks: 0,
+            }
+        }
+
+        fn says(&mut self, joins: bool) -> Said {
+            let (zid, src, next) = (self.zid, self.src, self.next);
+            self.next += u64::from(!joins);
+            Said {
+                zid,
+                src,
+                next,
+                joins,
+            }
+        }
+
+        fn says_join(&mut self, now_ms: u64) -> Said {
+            if core::mem::take(&mut self.waits) {
+                self.joins += 1;
+            } else {
+                self.asks += 1;
+            }
+            self.d.note_joined(now_ms, true);
+            self.says(true)
+        }
+
+        /// The JOIN it says ahead of a message.
+        fn ahead(&mut self, now_ms: u64) -> Option<Said> {
+            self.waits.then(|| self.says_join(now_ms))
+        }
+
+        /// The JOIN it says at its time.
+        fn due(&mut self, now_ms: u64) -> Option<Said> {
+            let due = self.d.owes_join() && now_ms >= self.d.join_due_ms();
+            due.then(|| self.says_join(now_ms))
+        }
+
+        /// The JOIN it answers `said` with at once.
+        fn hears(&mut self, said: Said, now_ms: u64) -> Option<Said> {
+            if !said.joins {
+                self.d
+                    .admit_member_head(said.src, frame_head(true, said.next), now_ms);
+                return None;
+            }
+            let states = JoinBaseline {
+                next_sn_reliable: said.next,
+                next_sn_best_effort: said.next,
+                lease_ms: 10_000,
+                ..sn0()
+            };
+            self.d.ingest_join(said.zid, said.src, states, now_ms);
+            self.waits |= self.d.tells_owed_join() == Some(true);
+            self.d.take_owed_join().then(|| self.says_join(now_ms))
+        }
+    }
+
+    /// Two nodes that open anew, at their address or at another, speak, beacon, and lose or overtake
+    /// each other's words in every way of five such steps say no JOIN without end to each other: each
+    /// JOIN on its way, or a member waits for, has three at the most come of it, as a life of a node
+    /// meets one of the other's once. The longest is of a JOIN of a life that is over, whose answer the
+    /// life since hears of a node it knows nothing of, and answers, which the other hears of a life it
+    /// knows nothing of, and answers.
+    /// The CONTROL is that some way has them answer. Turned red by a JOIN owed to a member known
+    /// already (`MulticastDispatcher::meet_join_seated`).
+    #[test]
+    fn two_nodes_answer_no_join_of_each_other_without_end() {
+        const STEPS: u32 = 5;
+        /// Each of both: open at the address, or at another, speak, beacon; then of the words on their
+        /// way: the first comes, is lost, or is overtaken by the one behind it.
+        const DOES: usize = 11;
+        let mut answered = 0;
+        for way in 0..DOES.pow(STEPS) {
+            let mut nodes = [Driven::<4>::opens(1, 1), Driven::<4>::opens(2, 1)];
+            let mut words = std::collections::VecDeque::new();
+            let mut now_ms = 1_000;
+            for (at, node) in nodes.iter_mut().enumerate() {
+                words.push_back((1 - at, node.says_join(now_ms)));
+            }
+            let comes = |nodes: &mut [Driven<4>; 2],
+                         words: &mut std::collections::VecDeque<(usize, Said)>,
+                         now_ms| {
+                if let Some((to, said)) = words.pop_front() {
+                    let answer = nodes[to].hears(said, now_ms);
+                    words.extend(answer.map(|said| (1 - to, said)));
+                }
+            };
+            while !words.is_empty() {
+                comes(&mut nodes, &mut words, now_ms);
+            }
+            let mut rest = way;
+            for _ in 0..STEPS {
+                now_ms += 1;
+                let (does, at) = (rest % DOES, rest % DOES % 2);
+                rest /= DOES;
+                match does {
+                    0..4 => {
+                        let port = nodes[at].src.port();
+                        let port = if does < 2 { port } else { port + 1 };
+                        let node = u8::try_from(at + 1).expect("one of two");
+                        nodes[at] = Driven::opens(node, port);
+                        let said = nodes[at].says_join(now_ms);
+                        words.push_back((1 - at, said));
+                    }
+                    4..6 => {
+                        let ahead = nodes[at].ahead(now_ms);
+                        words.extend(ahead.map(|said| (1 - at, said)));
+                        let said = nodes[at].says(false);
+                        words.push_back((1 - at, said));
+                    }
+                    6..8 => {
+                        let said = nodes[at].says_join(now_ms);
+                        words.push_back((1 - at, said));
+                    }
+                    8 => comes(&mut nodes, &mut words, now_ms),
+                    9 => drop(words.pop_front()),
+                    _ if words.len() > 1 => words.swap(0, 1),
+                    _ => {}
+                }
+            }
+            let said = |nodes: &[Driven<4>; 2]| nodes[0].joins + nodes[1].joins;
+            let before = said(&nodes);
+            let waits = nodes.iter().filter(|node| node.waits).count();
+            let on_their_way = words.iter().filter(|(_, said)| said.joins).count();
+            let mut last_ms = now_ms;
+            // Twice the time the widest of the debts waits.
+            for _ in 0..2 * JOIN_APART_MS {
+                let before = said(&nodes);
+                let mut turns = 0;
+                while !words.is_empty() {
+                    comes(&mut nodes, &mut words, now_ms);
+                    turns += 1;
+                    assert!(turns < 64, "way {way}");
+                }
+                now_ms += 1;
+                for (at, node) in nodes.iter_mut().enumerate() {
+                    words.extend(node.due(now_ms).map(|said| (1 - at, said)));
+                }
+                if said(&nodes) != before {
+                    last_ms = now_ms;
+                }
+            }
+            let answers = said(&nodes) - before;
+            assert!(
+                answers <= 3 * (on_their_way + waits),
+                "way {way}: {answers}"
+            );
+            assert!(
+                now_ms - last_ms > JOIN_APART_MS / 2 && words.is_empty(),
+                "way {way}: the last a while before the end"
+            );
+            assert!(!nodes.iter().any(|node| node.waits), "way {way}");
+            answered += answers;
+        }
+        assert!(answered > 0, "CONTROL");
+    }
+
+    /// The JOINs of a group beside nodes that each open anew fifty times a second, at another address
+    /// each time: a member that says nothing says one an interval of [`JOIN_APART_MS`], and one that
+    /// speaks one more for each message at the most, and never more than there were openings. The
+    /// CONTROL is that they answer at all. Turned red by one at once for each opening
+    /// (`JoinDebt::owe`), or by a member that answers the JOIN of another it knows
+    /// (`MulticastDispatcher::meet_join_seated`). Its counts are read with `--nocapture`.
+    #[test]
+    fn a_group_beside_nodes_that_open_all_the_while_says_few_joins() {
+        const LASTS_MS: u64 = 1_000;
+        const OPENS_MS: u64 = 20;
+        for count in [8, 32, 100u8] {
+            for openers in [1, 4u8] {
+                for says_ms in [None, Some(100), Some(10)] {
+                    let mut nodes: std::vec::Vec<_> = (1..=count)
+                        .map(|node| std::boxed::Box::new(Driven::<128>::opens(node, 1)))
+                        .collect();
+                    let mut now_ms = 1_000;
+                    let mut words: std::vec::Vec<(usize, Said)> = std::vec::Vec::new();
+                    let carry = |nodes: &mut std::vec::Vec<std::boxed::Box<Driven<128>>>,
+                                 words: &mut std::vec::Vec<(usize, Said)>,
+                                 now_ms| {
+                        while let Some((from, said)) = words.pop() {
+                            for at in (0..nodes.len()).filter(|at| *at != from) {
+                                let answer = nodes[at].hears(said, now_ms);
+                                words.extend(answer.map(|said| (at, said)));
+                            }
+                        }
+                    };
+                    for at in 0..nodes.len() {
+                        words.push((at, nodes[at].says_join(now_ms)));
+                        carry(&mut nodes, &mut words, now_ms);
+                    }
+                    now_ms += 1_000;
+                    let before: usize = nodes.iter().map(|node| node.joins).sum();
+                    for ms in 0..LASTS_MS {
+                        now_ms += 1;
+                        for opener in 0..openers {
+                            if ms % OPENS_MS != u64::from(opener) * OPENS_MS / u64::from(openers) {
+                                continue;
+                            }
+                            let port = 2 + u16::try_from(ms / OPENS_MS).expect("a few");
+                            let said = Driven::<4>::opens(200 + opener, port).says(true);
+                            words.push((usize::MAX, said));
+                        }
+                        carry(&mut nodes, &mut words, now_ms);
+                        for (at, node) in nodes.iter_mut().enumerate() {
+                            words.extend(node.due(now_ms).map(|said| (at, said)));
+                            let says = says_ms.is_some_and(|says_ms| {
+                                ms % says_ms == u64::try_from(at).expect("few") % says_ms
+                            });
+                            if says {
+                                words.extend(node.ahead(now_ms).map(|said| (at, said)));
+                                // Read by none here: what is counted is the JOINs.
+                                let _ = node.says(false);
+                            }
+                        }
+                        carry(&mut nodes, &mut words, now_ms);
+                    }
+                    let joins = nodes.iter().map(|node| node.joins).sum::<usize>() - before;
+                    let openings = usize::from(openers) * (LASTS_MS / OPENS_MS) as usize;
+                    let each = joins.div_ceil(nodes.len());
+                    std::println!(
+                        "{count} members, {openers} that open, a message each {says_ms:?} ms: \
+                         {joins} JOINs a second, {each} each, of {openings} openings"
+                    );
+                    let apart = (LASTS_MS / JOIN_APART_MS) as usize + 7;
+                    let messages = says_ms.map_or(0, |says_ms| (LASTS_MS / says_ms) as usize);
+                    assert!(
+                        each <= openings.min(apart + messages),
+                        "{count} {openers} {says_ms:?}"
+                    );
+                    assert!(each >= apart / 2, "CONTROL: {each}");
+                }
+            }
         }
     }
 
@@ -10378,6 +10690,11 @@ mod tests {
             d.note_handed_on(1);
             let soon = d.join_due_ms() <= lease_ms + JOIN_APART_MS;
             assert!(soon, "not at its next");
+            assert_eq!(
+                d.tells_owed_join(),
+                Some(false),
+                "an ask alone waits for it"
+            );
             assert!(!d.note_answered(1), "of an ask ahead of it");
             assert!(!d.note_owed(1), "asked for already");
             d.note_asked(false);
@@ -10547,6 +10864,51 @@ mod tests {
         assert_eq!(beside(&d, SRC_C), None);
         meets(&mut d, SRC_A, lease_ms + 1_002);
         assert_eq!(beside(&d, SRC_C), d.row_of(SRC_A), "met at one more");
+    }
+
+    /// What a node took back at an address it was not met at last is settled by the next JOIN it says there
+    /// that goes on, told once: by none of another address, nor by one that begins another life there, nor
+    /// where the address ended. The CONTROL is a JOIN with nothing in doubt. Turned red by a doubt a JOIN
+    /// elsewhere settles, or one a new life keeps (`Standing::former_ends`).
+    #[test]
+    fn what_a_node_took_back_at_an_address_is_settled_by_its_next_join_there() {
+        let lease_ms = sn0().lease_ms;
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        let stands = || {
+            let mut d = running_dispatcher::<2>(lease_ms);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(0), 0);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(4), 100);
+            let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_000);
+            let first = d.row_of(SRC_A).expect("it stands there");
+            let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_100);
+            let told = (d.next_settled(0), d.takes_overdue());
+            assert_eq!(told, (None, None), "CONTROL");
+            d.note_doubt(first);
+            (d, first)
+        };
+        let (mut d, first) = stands();
+        let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_200);
+        let told = (d.next_settled(0), d.takes_overdue());
+        assert_eq!(told, (None, None), "at the other");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_300);
+        assert!(d.takes_overdue().is_some(), "the host is told");
+        assert_eq!(d.next_settled(0), Some(first));
+        assert_eq!(d.next_settled(0), None, "told once");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_400);
+        assert_eq!(d.next_settled(0), None, "nothing is in doubt");
+        let (mut d, _) = stands();
+        for next in [0, 1] {
+            let _ = d.ingest_join(ZID_A, SRC_A, at(next), 1_200);
+            assert_eq!(d.next_settled(0), None, "another life, {next}");
+        }
+        let (mut d, _) = stands();
+        let _ = d.ingest_join(ZID_A, SRC_B, at(0), lease_ms);
+        assert_eq!(d.sweep(lease_ms + 1_101), 1, "the first ends");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), lease_ms + 1_200);
+        assert_eq!(d.next_settled(0), None, "it was let go of");
     }
 
     /// What a node says is of the life it is in at the address it was met at last, or began again at since,

@@ -352,7 +352,7 @@ fn a_close_read_behind_the_sample_that_keeps_the_hold_waits_for_the_let_go() {
 /// on. The CONTROL is the listener told nothing before the peer declares. Turned red by a
 /// status left untold until the hold of the declarations is let go of, which for a Close is as its
 /// answer is written.
-#[cfg(all(wz_transmit_hold, feature = "push"))]
+#[cfg(all(wz_transmit_hold, feature = "push", feature = "key-matching-listener"))]
 #[test]
 fn a_close_read_behind_the_declaration_whose_listener_keeps_the_hold_waits_for_the_let_go() {
     use std::sync::{Arc, Mutex};
