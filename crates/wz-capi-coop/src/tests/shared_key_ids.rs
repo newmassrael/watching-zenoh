@@ -103,8 +103,11 @@ fn listener_under(
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![listen_at()]),
             policy,
@@ -141,9 +144,9 @@ fn dialler_with(
         sim.open_ip_keyed(
             host(3),
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xc1),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint.to_owned()]),
             policy_of(form),
@@ -1309,8 +1312,11 @@ fn kept_past_a_session(seed: u64, dials: bool, ids: impl FnOnce() -> Option<KeyI
             false => client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![listen_at()]),
         };
@@ -2131,9 +2137,12 @@ fn second_dialler(sim: &Sim, listener: &HandedSession, endpoint: &str) -> Handed
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xc2),
                     initial_final: InitialFinal::EVERY_PEER_LINK,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc2),
+                    ..asks
                 })
                 .dial(vec![endpoint.to_owned()]),
             policy_of(KeyWireForm::Shared),
@@ -2302,9 +2311,9 @@ fn a_client_that_comes_up_after_a_plan_is_told_the_key_before_a_put_names_it() {
                 sim.open_ip_keyed(
                     host(4),
                     client_config()
-                        .with(|config| CoopConfig {
+                        .asking(|asks| crate::OpenAsks {
                             zid: config_zid(0xc2),
-                            ..config
+                            ..asks
                         })
                         .dial(vec![endpoint.clone()]),
                     policy_of(form),
@@ -2348,9 +2357,9 @@ fn fixed_listener(
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: None,
                     ..config
                 })
+                .asking(|asks| crate::OpenAsks { zid: None, ..asks })
                 .listen(vec![listen_at()]),
             policy,
             key_ids,
@@ -2375,10 +2384,10 @@ fn fixed_dialler(
         sim.open_ip_keyed(
             host(3),
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: None,
                     owned_address: Some(DIALLER_ADDRESS),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint.to_owned()]),
             policy,

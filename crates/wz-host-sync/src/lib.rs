@@ -2322,6 +2322,7 @@ mod tests {
 
     /// `run`'s answer, the first `given` allocations the calling thread asks for while it runs
     /// given and every later one refused, as a heap that fills up does.
+    #[cfg(any(not(feature = "one-thread"), feature = "thread-attributes"))]
     pub(crate) fn refused_past<R>(given: usize, run: impl FnOnce() -> R) -> R {
         GIVEN.with(|left| left.set(Some(given)));
         let answer = run();

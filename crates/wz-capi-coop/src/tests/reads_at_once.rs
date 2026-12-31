@@ -69,9 +69,12 @@ fn listener_of_two(
                 host(last),
                 client_config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(id),
                         lease_ms: LEASE_MS,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(id),
+                        ..asks
                     })
                     .dial(vec![endpoint.clone()]),
             )

@@ -35,7 +35,7 @@ use core::ptr::NonNull;
 use alloc::sync::Arc;
 
 use wz_capi_port::column::Entry;
-use wz_capi_port::{Comers, EntityRow, GetOutcome, NextNode, Refusal, SessionApi};
+use wz_capi_port::{Comers, EntityRow, NextNode, Refusal, SessionApi, ShortOf};
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::link_gate::{Admission, GateKey, GateTicket, LinkGates};
 use wz_session_core::session_zid::SessionZid;
@@ -99,22 +99,21 @@ pub(super) unsafe fn reads<E: SubscriberHost>(shared: &Shared<E>, entry: &Entry<
                 // SAFETY: the caller's.
                 unsafe {
                     decide(shared, State::link_answered);
-                    match end {
-                        GetOutcome::Cut => {
-                            if !ask_now(shared, ticket, false) {
-                                await_unless_asked(shared, ticket);
-                            }
+                    let short = end.short();
+                    if short.has(ShortOf::TIMED_OUT) {
+                        with_gates(shared, |gates| gates.open(ticket));
+                    } else if short.has(ShortOf::UNASKED) {
+                        with_gates(shared, |gates| gates.lapse(ticket));
+                        ask_lapsed(shared);
+                        if lacks_room(shared) {
+                            await_link(shared);
                         }
-                        GetOutcome::Unasked => {
-                            with_gates(shared, |gates| gates.lapse(ticket));
-                            ask_lapsed(shared);
-                            if lacks_room(shared) {
-                                await_link(shared);
-                            }
+                    } else if short.has(ShortOf::CUT) {
+                        if !ask_now(shared, ticket, false) {
+                            await_unless_asked(shared, ticket);
                         }
-                        _ => {
-                            with_gates(shared, |gates| gates.open(ticket));
-                        }
+                    } else {
+                        with_gates(shared, |gates| gates.open(ticket));
                     }
                 }
             }
@@ -125,7 +124,7 @@ pub(super) unsafe fn reads<E: SubscriberHost>(shared: &Shared<E>, entry: &Entry<
 }
 
 /// The get of the history `ticket` names ended with a message of its answer that may be lost
-/// ([`GetOutcome::Holed`]): it is asked for once more, and then for as long as the answers bring a new
+/// ([`GetOutcome::HOLED`](wz_capi_port::GetOutcome::HOLED)): it is asked for once more, and then for as long as the answers bring a new
 /// sample ([`State::asks_link_holed`]). Where no link reaches the node now it waits as a cut one's does.
 ///
 /// # Safety

@@ -35,7 +35,7 @@ use super::queryable::declare;
 use super::sim::StandIn;
 use super::sim::{each_seed, IpEngine, Sim, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, Stated, ROUTER_ZID};
-use crate::{CoopConfig, EngineHold};
+use crate::EngineHold;
 
 /// What the program puts on.
 const LIVE: &str = "demo/live";
@@ -221,9 +221,9 @@ impl Dialled {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
         let config = sim
             .config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xf3),
-                ..config
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         let engine = open(&sim, config);
@@ -721,10 +721,13 @@ fn listening(sim: &Sim) -> (EngineHold<IpEngine>, [(StandIn, SocketAddr); 2], Ke
     let listener = sim.open_ip_on(
         host(2),
         super::client_config()
-            .with(|config| CoopConfig {
+            .with(|config| crate::CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa3),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa3),
+                ..asks
             })
             .listen(vec![format!("tcp/{to}")]),
     );

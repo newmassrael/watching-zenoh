@@ -534,7 +534,7 @@ mod watched {
         use super::super::config_zid;
         use super::super::queryable::{declare, reply_own};
         use super::super::sim::{every_schedule, STAND_IN_AT};
-        use crate::{CoopConfig, EngineHold};
+        use crate::EngineHold;
         use core::sync::atomic::Ordering;
 
         const HELD: (wz_session_core::wire_id::EntityId, &str) = (1, "demo/w/a");
@@ -548,9 +548,9 @@ mod watched {
             let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
             let engine = sim.open_ip(
                 sim.config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(0xf6),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             );

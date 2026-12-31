@@ -41,14 +41,19 @@ use crate::pubsub::{
 use crate::pubsub::{z_publisher_loan, z_publisher_put};
 use crate::querier::{z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_move};
 use crate::query::{
-    z_closure_query, z_closure_query_move, z_declare_queryable, z_loaned_query_t,
-    z_owned_closure_query_t, z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop,
-    z_query_loan, z_query_move, z_query_reply, z_queryable_drop, z_queryable_move,
+    z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
+    z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+};
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+use crate::query::{
+    z_loaned_query_t, z_owned_query_t, z_query_clone, z_query_drop, z_query_loan, z_query_move,
+    z_query_reply,
 };
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 use crate::session::{zp_batch_flush, zp_batch_start};
 use crate::sim_world::{Fault, World};
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
@@ -939,6 +944,7 @@ fn a_put_past_what_a_message_carries_tells_its_length() {
 }
 
 /// A call that has a message to send over the one link of its session.
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sends {
     /// The declaration of an entity.
@@ -1181,11 +1187,13 @@ fn a_flush_a_full_link_refuses_tells_the_room() {
 }
 
 /// Keep the query the callback is lent at `context`.
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 unsafe extern "C" fn keep_query(query: *const z_loaned_query_t, context: *mut c_void) {
     assert_eq!(z_query_clone(&mut *context.cast(), query), Z_OK);
 }
 
 /// What becomes of the link a query came by before the reply to it.
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Query {
     /// The network reset it, its end not read yet.

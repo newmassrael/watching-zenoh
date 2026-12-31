@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The multilink extension a session's links run when it holds more than one link to a peer
-//! (`CoopConfig::max_links`): each link's handshake carries the session's key and learns the
+//! (`OpenAsks::max_links`): each link's handshake carries the session's key and learns the
 //! peer's when both ends hold more than one, and a link whose peer holds one runs without it, as
 //! upstream's extension stands down on a first message that carries none
 //! (`io/zenoh-transport/src/unicast/establishment/ext/multilink.rs` @
@@ -20,9 +20,9 @@ use wz_host_test_support::seeds::SEEDS;
 
 /// The client's config, holding up to `max_links` links to a peer.
 pub(super) fn holding(max_links: usize) -> crate::tests::Stated {
-    client_config().with(|config| CoopConfig {
+    client_config().asking(|asks| crate::OpenAsks {
         max_links: Some(SessionMaxLinks::new(max_links).expect("more than one link")),
-        ..config
+        ..asks
     })
 }
 
@@ -96,8 +96,11 @@ fn sessions_of_the_widest_zids_that_each_hold_more_links_reach_each_other() {
             holding(2)
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: Some(SessionZid::from_array([0xa1; 16])),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: Some(SessionZid::from_array([0xa1; 16])),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
         );
@@ -109,9 +112,9 @@ fn sessions_of_the_widest_zids_that_each_hold_more_links_reach_each_other() {
             sim.open_ip_on(
                 IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
                 holding(2)
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: Some(SessionZid::from_array([0xc1; 16])),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![endpoint]),
             ),

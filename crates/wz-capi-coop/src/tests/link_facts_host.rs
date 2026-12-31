@@ -59,8 +59,11 @@ fn listening() -> (Stepped, String) {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
     );
@@ -74,9 +77,9 @@ fn listening() -> (Stepped, String) {
 fn dialling(endpoint: &str, id: u8) -> Stepped {
     Stepped::new(open_with(
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(id),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint.to_owned()]),
     ))

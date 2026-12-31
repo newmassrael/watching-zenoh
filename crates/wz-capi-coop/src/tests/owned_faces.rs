@@ -401,7 +401,7 @@ fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
                 config.max_faces = 3;
                 config.idle_wait_ms = BOUND_MS;
                 config.lease_ms = 4 * u64::from(BOUND_MS);
-                config.zid = super::config_zid(0xa8);
+                config.asks.zid = super::config_zid(0xa8);
             },
             |config| reading(config, ConcurrentReads::On),
         );
@@ -469,6 +469,121 @@ fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
         });
         let sent: Vec<Vec<u8>> = (0..PUTS).map(|number| vec![number]).collect();
         assert_eq!(*heard.samples.lock().unwrap(), sent, "seed {seed:#x}");
+    });
+}
+
+/// The wait of a reply in the callback of the last owner left sleeps until the room comes, whatever other
+/// sessions the pool has: their links end the sleep as its own do, so what a peer of another session puts
+/// meanwhile is taken off its link as it comes. The CONTROLS are that the wait lasted until the room came
+/// and that the value was heard after the callback alone. Turned red by a wait that looks at the other
+/// sessions every so often (`Session::read_owned_on` naming nothing): a thousand looks for each second of
+/// it.
+#[cfg(wz_reads_on)]
+#[test]
+fn a_reply_waiting_in_the_last_owner_looks_at_no_clock() {
+    use super::get::{ask, remote_get};
+    use super::queryable::{declare, reply_own};
+    use super::sim::unread_from;
+    /// More than a link's batches and the session hold of replies this long.
+    const REPLIES: usize = 48;
+    const LONG: usize = 3_500;
+    const ASKED: &str = "demo/asked/x";
+    const ROOM_US: u64 = 500_000;
+    /// One for each reply at most, and those the other peer's value and the KeepAlives end.
+    const LOOKS: usize = REPLIES + 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (answering, asked_at) = listening_team(&sim, 1, ConcurrentReads::On);
+        let (other, other_at) = world_listener_under(
+            &sim,
+            super::listen::host(8),
+            |config| {
+                config.max_faces = 3;
+                config.idle_wait_ms = BOUND_MS;
+                config.lease_ms = 4 * u64::from(BOUND_MS);
+                config.zid = super::config_zid(0xa8);
+            },
+            |config| reading(config, ConcurrentReads::On),
+        );
+        let other = sim.hand_team_beside(other, &answering);
+        let near = world_client(&sim, &asked_at, 3, 0xd3);
+        let far = world_client(&sim, &other_at, 4, 0xd4);
+        sim.turns_until("CONTROL: both faces owned", || {
+            owned(&answering) == 1 && owned(&other) == 1
+        });
+        let heard = Heard::by(&other);
+        let told: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
+        let (into, values) = (told.clone(), heard.clone());
+        declare(
+            &answering.engine_hold(),
+            ASKED,
+            move |engine, query, row| {
+                for _ in 0..REPLIES {
+                    let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
+                    into.lock().unwrap().push((went, values.count()));
+                }
+            },
+        );
+        sim.turns_to_rest();
+        let end_of = |last, endpoint: &str| {
+            let at = endpoint.trim_start_matches("tcp/").parse();
+            sim.dialled_from(super::listen::host(last), at.expect("a tcp endpoint"))
+                .expect("CONTROL: the client dialled the session")
+        };
+        let (near_end, far_end) = (end_of(3, &asked_at), end_of(4, &other_at));
+        sim.withhold_room(near_end);
+        let puts = far.holder().clone();
+        sim.beside_withheld_room(move || put(&puts, KEY, b"far"));
+        let from_us = sim.clock().now_us();
+        sim.room_again_at(near_end, from_us + ROOM_US);
+        let looks = || answering.takes.slot_waits_made.load(Ordering::SeqCst);
+        let before = looks();
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        let (asked, leg) = ask(&*near, ASKED, &opts, None);
+        asked.expect("the near client's get is sent");
+        sim.turns_until("the callback to return", || {
+            told.lock().unwrap().len() == REPLIES
+        });
+        let (made, took_us) = (looks() - before, sim.clock().now_us() - from_us);
+        assert!(took_us >= ROOM_US, "CONTROL: {took_us} us, seed {seed:#x}");
+        assert!(
+            made <= LOOKS,
+            "{made} looks in {took_us} us, seed {seed:#x}"
+        );
+        assert!(
+            told.lock().unwrap().iter().all(|told| *told == (true, 0)),
+            "seed {seed:#x}"
+        );
+        assert_eq!(unread_from(far_end), 0, "seed {seed:#x}");
+        sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+        sim.turns_until("the far client's value", || heard.count() == 1);
+    });
+}
+
+/// A link whose read slot another thread holds is looked at again in a while, but where that thread is an
+/// owner whose callback waits: the slot is its own until the call returns, and it reads the link on
+/// itself, so the last owner's wait sleeps on the rest. The CONTROLS are the same holder in no call that
+/// waits, and one that is no owner. Turned red by a wait that looks every so often at a link another
+/// waiting owner holds (`Session::held_apart`).
+#[cfg(wz_reads_on)]
+#[test]
+fn a_link_a_waiting_owner_holds_is_left_to_it() {
+    /// The words of an owner's thread and of another's, which no thread here has.
+    const OWNER: usize = 1;
+    const OTHER: usize = 2;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
+        let _client = world_client(&sim, &endpoint, 3, 0xd3);
+        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
+        let looks_again = |by| listener.looks_again_at_row_held_by(0, by);
+        assert!(looks_again(OWNER), "CONTROL: held by nobody that waits");
+        listener.pool().marked_as(0, OWNER, || {
+            assert!(!looks_again(OWNER));
+            assert!(looks_again(OTHER), "CONTROL: another thread's");
+        });
+        assert!(looks_again(OWNER), "the call returned");
     });
 }
 
@@ -672,11 +787,14 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
         let (first, endpoint) = world_listening_on(&sim, SESSION_HOST, steady);
         let config = client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xd1),
                 idle_wait_ms: BOUND_MS,
                 lease_ms: 4 * u64::from(BOUND_MS),
                 redial_ms: core::num::NonZeroU64::new(50),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xd1),
+                ..asks
             })
             .dial(vec![endpoint.clone()]);
         let policy = reading(&config, ConcurrentReads::On);
@@ -709,7 +827,7 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
             peer = world_listening_on(&sim, SESSION_HOST, |config| {
                 steady(config);
                 config.set_listen(vec![endpoint.clone()]);
-                config.zid = config_zid(0xa7 + round);
+                config.asks.zid = config_zid(0xa7 + round);
             })
             .0;
             sim.turns_with_time(10, "the listener reached again", || peer.faces_up() == 1);
@@ -764,10 +882,13 @@ fn an_owner_leaves_what_lies_behind_a_lone_datagram_to_its_sets_wait() {
         });
         let config = client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xd1),
                 idle_wait_ms: BOUND_MS,
                 lease_ms,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xd1),
+                ..asks
             })
             .dial(vec![endpoint]);
         let policy = reading(&config, ConcurrentReads::On);
@@ -1108,10 +1229,13 @@ fn a_face_that_waits_for_a_buffer_stays_with_its_owner() {
                 super::listen::host(last),
                 client_config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(id),
                         batch_size: BATCH,
                         lease_ms: 4 * u64::from(BOUND_MS),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(id),
+                        ..asks
                     })
                     .dial(vec![endpoint.clone()]),
             )

@@ -194,9 +194,12 @@ fn two_nodes(sim: &Sim) -> [StandIn; 2] {
 fn dialling_both(sim: &Sim) -> Stated {
     leasing(sim.config())
         .with(|config| CoopConfig {
-            dial_set: DialSet::Every,
             whatami: wz_session_core::WhatAmI::Peer,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            dial_set: DialSet::Every,
+            ..asks
         })
         .dial(vec![
             format!("udp/{STAND_IN_AT}"),
@@ -711,9 +714,9 @@ fn the_lease_task_keeps_the_programs_time() {
         let time = sim.program_time();
         let engine = open(
             sim,
-            leasing(sim.config()).with(|config| CoopConfig {
+            leasing(sim.config()).asking(|asks| crate::OpenAsks {
                 clock_moves: Some(time.clone()),
-                ..config
+                ..asks
             }),
             LeaseBesideRead::On,
         );

@@ -1720,6 +1720,7 @@ inputs = [
     "docs/formal/port-waits/**",
     "docs/formal/receiver-ledger/**",
     "docs/formal/transfer/**",
+    "docs/formal/waiting-reads/**",
     "docs/formal/transport/*.cfg",
     "docs/formal/transport/*.json",
     "docs/formal/transport/*.md",

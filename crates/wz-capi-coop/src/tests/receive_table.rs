@@ -343,9 +343,12 @@ fn dialling(
     let first = sim.hand(first);
     let config = client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(0xc1),
             redial_ms: core::num::NonZeroU64::new(50),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xc1),
+            ..asks
         })
         .dial(vec![endpoint.clone()]);
     let policy = policies(&config, stray);
@@ -609,12 +612,15 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
                 .map(|peer| sim.beside_each_turn(move || peer.turn()));
             let config = client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1),
                     persistence: OpenPersistence {
                         connect: OpenRetry::For { ms: 10_000 },
                         ..OpenPersistence::default()
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{at}")]);
             let policy = policies(&config, stray);
