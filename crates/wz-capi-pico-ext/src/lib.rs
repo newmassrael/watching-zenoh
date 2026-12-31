@@ -258,16 +258,8 @@ pub mod replay_publisher;
 #[cfg(feature = "replay-cache")]
 #[path = "../../wz-capi-pico/src/replay_subscriber.rs"]
 pub mod replay_subscriber;
-#[cfg(any(
-    feature = "e2e-sender",
-    feature = "e2e-receiver",
-    feature = "e2e-supervision",
-    feature = "instance-key",
-    feature = "message-catalog",
-    feature = "replay-cache",
-    feature = "transfer-endpoint",
-    feature = "transfer-sender"
-))]
+// The structs a door writes, in every build: the core view states one of them.
+#[allow(dead_code)]
 #[path = "../../wz-capi-pico/src/sized.rs"]
 mod sized;
 #[cfg(any(
