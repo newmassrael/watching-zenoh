@@ -71,10 +71,9 @@ the optional calls is a whole table.
 | `zext_object_pool_counts_t` | read (sized already) | unchanged; its reading moves onto `In`, which adds the refusal of a non-zero tail |
 
 **Fixed, not sized**, because the program allocates arrays of them and a per-element size would make
-the stride the library's guess: `zext_stream_slot_t` and `zext_replay_publisher_slot_t` (opaque storage
-rows, whose size is frozen with the header as the size of a `pthread_mutex_t` is: a library that needs
-more per row takes a new type and door) and `zext_proto_file_t` (a pair of strings; an extension is a
-new type). A layout pin holds each size.
+the stride the library's guess: `zext_proto_file_t` (a pair of strings; an extension is a new type). A
+layout pin holds its size. A row of the library's own is no type of the header: an object that keeps rows
+takes one storage and its length, and its size function answers how many bytes to give.
 
 **Not touched:** the zenoh-pico-compatible `z_*`/`zp_*` structs, whose layout is upstream's.
 

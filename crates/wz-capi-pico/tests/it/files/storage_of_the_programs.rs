@@ -1276,15 +1276,15 @@ fn a_bound_transfer_endpoint_holds_its_time_base_until_its_drop() {
     under.are_free();
 }
 
-/// A replay subscriber holds the time base its rounds run on until its drop, whatever its session
-/// runs on. Turned red by a subscriber that borrows it, or keeps it.
+/// Replay subscribers of two publishers, on a session that holds back what comes before the first
+/// answer.
 #[cfg(all(
     feature = "replay-cache",
     feature = "e2e-receiver",
     feature = "config-policy"
 ))]
-#[test]
-fn a_replay_subscriber_holds_its_time_base_until_its_drop() {
+mod replaying {
+    use super::*;
     use wz_capi_pico::closures::{
         zext_closure_replay_sample, zext_closure_replay_sample_move,
         zext_owned_closure_replay_sample_t, zext_replay_sample_t as SampleEvent,
@@ -1295,15 +1295,17 @@ fn a_replay_subscriber_holds_its_time_base_until_its_drop() {
         zext_e2e_receiver_options_t, zext_owned_e2e_receiver_t,
     };
     use wz_capi_pico::replay_subscriber::{
-        zext_owned_replay_subscriber_t, zext_replay_publisher_slot_t, zext_replay_subscriber_drop,
-        zext_replay_subscriber_loan, zext_replay_subscriber_move, zext_replay_subscriber_new,
+        zext_owned_replay_subscriber_t, zext_replay_subscriber_drop, zext_replay_subscriber_loan,
+        zext_replay_subscriber_move, zext_replay_subscriber_new_in,
         zext_replay_subscriber_options_default, zext_replay_subscriber_options_t,
-        zext_replay_subscriber_poll,
+        zext_replay_subscriber_poll, zext_replay_subscriber_storage_size,
     };
-    use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
+    use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
     use wz_capi_pico::{
         z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     };
+    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+
     const PROFILE: &CStr = cr#"{
       "name": "replay-storage",
       "fields": [{"name": "crc", "bytes": 4}, {"name": "counter", "bytes": 2},
@@ -1314,62 +1316,78 @@ fn a_replay_subscriber_holds_its_time_base_until_its_drop() {
       "length": {"field": "length", "counts": "frame"},
       "counter": {"field": "counter", "max_gap": 3, "timeout_ms": 60000}
     }"#;
+
     unsafe extern "C" fn on_sample(_: *const SampleEvent, _: *mut c_void) {}
-    let _program = crate::programs::admit();
-    // The session's own objects, which outlive it.
-    let mut under = Supplied::new(true);
-    let mut config = under.config(LISTEN);
-    for (policy, value) in [
-        (c"targeted-query", c"on"),
-        (c"replay-reply-shape", c"frame-per-sample"),
-        (c"replay-live-before-answer", c"hold-back"),
-    ] {
-        // SAFETY: a config of this frame.
-        let stated = unsafe {
-            zext_config_set_policy(
-                z_config_loan_mut(&mut config),
-                policy.as_ptr(),
-                value.as_ptr(),
-            )
-        };
-        // A build that carries one value of a policy names no other.
-        assert!(
-            stated == Z_OK || stated == Z_ERR_CONFIG_INVALID_VALUE,
-            "{policy:?}: {stated}"
-        );
-    }
-    let session = opened(config).expect("the session opens");
-    under.let_go();
-    for told in TOLD {
-        let mut supplied = Supplied::new(told);
-        // SAFETY: every pointer is to a live value of this frame, which outlives the subscriber.
+
+    /// The options of every subscriber here, by the library's own clock.
+    fn options() -> zext_replay_subscriber_options_t {
+        // SAFETY: a struct of this frame, all zero but its size.
         unsafe {
-            let mut slots: [zext_replay_publisher_slot_t; 2] = core::mem::zeroed();
-            let mut held = [0u8; 2 * (4 + 16)];
             let mut options: zext_replay_subscriber_options_t = core::mem::zeroed();
             options.struct_size = size_of::<zext_replay_subscriber_options_t>();
             zext_replay_subscriber_options_default(&mut options);
-            options.slots = slots.as_mut_ptr();
-            options.slot_count = slots.len();
-            options.held = held.as_mut_ptr();
-            options.held_len = held.len();
+            options.slot_count = 2;
+            options.held_count = 2;
             options.held_cell = 16;
             options.depth = 4;
             options.progress_ms = 100;
             options.round_ms = 1000;
-            options.time_base = supplied.time().cast();
+            options
+        }
+    }
+
+    unsafe extern "C" fn subscribed(out: *mut usize) -> ZResult {
+        // SAFETY: the storage's own count.
+        unsafe { zext_replay_subscriber_storage_size(&options(), out) }
+    }
+
+    /// The session, on `under`'s objects.
+    fn session(under: &mut Supplied) -> z_owned_session_t {
+        let mut config = under.config(LISTEN);
+        for (policy, value) in [
+            (c"targeted-query", c"on"),
+            (c"replay-reply-shape", c"frame-per-sample"),
+            (c"replay-live-before-answer", c"hold-back"),
+        ] {
+            // SAFETY: a config of this frame.
+            let stated = unsafe {
+                zext_config_set_policy(
+                    z_config_loan_mut(&mut config),
+                    policy.as_ptr(),
+                    value.as_ptr(),
+                )
+            };
+            // A build that carries one value of a policy names no other.
+            assert!(
+                stated == Z_OK || stated == Z_ERR_CONFIG_INVALID_VALUE,
+                "{policy:?}: {stated}"
+            );
+        }
+        opened(config).expect("the session opens")
+    }
+
+    /// The subscriber made in the `len` bytes at `bytes`, which hold it until it is dropped, or the
+    /// code of its refusal.
+    unsafe fn made(
+        session: &z_owned_session_t,
+        (bytes, len): (*mut c_void, usize),
+        options: &zext_replay_subscriber_options_t,
+    ) -> Result<zext_owned_replay_subscriber_t, ZResult> {
+        // SAFETY: every pointer is to a live value of this frame, and the storage is the caller's.
+        unsafe {
             let mut judging: zext_e2e_receiver_options_t = core::mem::zeroed();
             judging.struct_size = size_of::<zext_e2e_receiver_options_t>();
             zext_e2e_receiver_options_default(&mut judging);
             judging.streams = 1;
             let mut judge: zext_owned_e2e_receiver_t = core::mem::zeroed();
+            let none = core::ptr::null_mut();
             assert_eq!(
                 zext_e2e_receiver_new(
                     &mut judge,
                     PROFILE.as_ptr(),
                     core::ptr::null(),
                     &judging,
-                    core::ptr::null_mut(),
+                    none,
                 ),
                 Z_OK
             );
@@ -1378,45 +1396,93 @@ fn a_replay_subscriber_holds_its_time_base_until_its_drop() {
                 z_view_keyexpr_from_str(&mut key, c"demo/storage/replay".as_ptr()),
                 Z_OK
             );
-            let mut hears = zext_owned_closure_replay_sample_t {
-                context: core::ptr::null_mut(),
-                call: None,
-                drop: None,
-            };
+            let mut hears: zext_owned_closure_replay_sample_t = core::mem::zeroed();
+            let none = core::ptr::null_mut();
             assert_eq!(
-                zext_closure_replay_sample(
-                    &mut hears,
-                    Some(on_sample),
-                    None,
-                    core::ptr::null_mut()
-                ),
+                zext_closure_replay_sample(&mut hears, Some(on_sample), None, none),
                 Z_OK
             );
             let mut subscriber: zext_owned_replay_subscriber_t = core::mem::zeroed();
-            assert_eq!(
-                zext_replay_subscriber_new(
-                    &mut subscriber,
-                    z_session_loan(&session),
-                    z_view_keyexpr_loan(&key),
-                    c"/ask".as_ptr(),
-                    zext_e2e_receiver_move(&mut judge),
-                    zext_closure_replay_sample_move(&mut hears),
-                    &options,
-                ),
-                Z_OK
+            let answer = zext_replay_subscriber_new_in(
+                &mut subscriber,
+                bytes,
+                len,
+                z_session_loan(session),
+                z_view_keyexpr_loan(&key),
+                c"/ask".as_ptr(),
+                zext_e2e_receiver_move(&mut judge),
+                zext_closure_replay_sample_move(&mut hears),
+                options,
             );
-            supplied.let_go();
-            supplied.are_held([true, false, false], "by the subscriber");
+            if answer == Z_OK {
+                Ok(subscriber)
+            } else {
+                Err(answer)
+            }
+        }
+    }
+
+    fn read_and_drop(mut subscriber: zext_owned_replay_subscriber_t) {
+        // SAFETY: a live subscriber, dropped once.
+        unsafe {
             assert_eq!(
                 zext_replay_subscriber_poll(zext_replay_subscriber_loan(&subscriber)),
                 Z_OK
             );
             zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut subscriber));
         }
-        supplied.are_free();
     }
-    drop_session(session);
-    under.are_free();
+
+    /// A replay subscriber starts at any address, keeps its publishers and what it holds back there,
+    /// and gives the program's bytes back at its drop. Turned red by a subscriber that reads its
+    /// storage after its drop or writes past it, or one that takes a byte fewer than it said.
+    #[test]
+    fn a_replay_subscribers_bytes_start_anywhere_and_are_free_after_its_drop() {
+        let _program = crate::programs::admit();
+        let mut under = Supplied::new(true);
+        let session = session(&mut under);
+        under.let_go();
+        let lay = |bytes, len| {
+            // SAFETY: the subscriber is dropped before this answers.
+            match unsafe { made(&session, (bytes, len), &options()) } {
+                Ok(subscriber) => {
+                    read_and_drop(subscriber);
+                    Z_OK
+                }
+                Err(code) => code,
+            }
+        };
+        // SAFETY: nothing lies in the storage once `lay` answered.
+        unsafe { lies_in_what_it_was_told(subscribed, Z_EINVAL, lay) };
+        drop_session(session);
+        under.are_free();
+    }
+
+    /// A replay subscriber holds the time base its rounds run on until its drop, whatever its session
+    /// runs on. Turned red by a subscriber that borrows it, or keeps it.
+    #[test]
+    fn a_replay_subscriber_holds_its_time_base_until_its_drop() {
+        let _program = crate::programs::admit();
+        // The session's own objects, which outlive it.
+        let mut under = Supplied::new(true);
+        let session = session(&mut under);
+        under.let_go();
+        for told in TOLD {
+            let mut supplied = Supplied::new(told);
+            let storage = ProgramStorage::of(subscribed);
+            let mut options = options();
+            options.time_base = supplied.time().cast();
+            // SAFETY: the storage outlives the subscriber.
+            let subscriber =
+                unsafe { made(&session, (storage.at(), storage.bytes()), &options) }.expect("made");
+            supplied.let_go();
+            supplied.are_held([true, false, false], "by the subscriber");
+            read_and_drop(subscriber);
+            supplied.are_free();
+        }
+        drop_session(session);
+        under.are_free();
+    }
 }
 
 /// A program of one thread that drops a session while another is open, the peer of its link: the

@@ -207,21 +207,22 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             "CONTROL: the open only began the dial, which nobody answers"
         );
 
-        // SAFETY: a slot is plain words the subscriber writes before it reads them.
-        let mut slots: [zext_replay_publisher_slot_t; 2] = core::mem::zeroed();
-        let mut held = [0u8; 2 * (4 + 16)];
         let mut subscriber_options: zext_replay_subscriber_options_t = core::mem::zeroed();
         subscriber_options.struct_size = core::mem::size_of::<zext_replay_subscriber_options_t>();
         zext_replay_subscriber_options_default(&mut subscriber_options);
-        subscriber_options.slots = slots.as_mut_ptr();
-        subscriber_options.slot_count = slots.len();
-        subscriber_options.held = held.as_mut_ptr();
-        subscriber_options.held_len = held.len();
+        subscriber_options.slot_count = 2;
+        subscriber_options.held_count = 2;
         subscriber_options.held_cell = 16;
         subscriber_options.depth = 4;
         subscriber_options.progress_ms = 100;
         subscriber_options.round_ms = 1000;
         subscriber_options.time_base = zext_time_base_loan(&time_base).cast();
+        let mut len = 0;
+        assert_eq!(
+            zext_replay_subscriber_storage_size(&subscriber_options, &mut len),
+            Z_OK
+        );
+        let storage = ProgramStorage::holding(len, 1);
         let mut receiver_options: zext_e2e_receiver_options_t = core::mem::zeroed();
         receiver_options.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
         zext_e2e_receiver_options_default(&mut receiver_options);
@@ -258,14 +259,16 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
         );
         let mut this: zext_owned_replay_subscriber_t = core::mem::zeroed();
         assert_eq!(
-            zext_replay_subscriber_new(
+            zext_replay_subscriber_new_in(
                 &mut this,
+                storage.at(),
+                storage.bytes(),
                 session,
                 z_view_keyexpr_loan(&key),
                 c"/ask".as_ptr(),
                 zext_e2e_receiver_move(&mut receiver),
                 zext_closure_replay_sample_move(&mut callback),
-                &subscriber_options,
+                &subscriber_options
             ),
             Z_OK
         );

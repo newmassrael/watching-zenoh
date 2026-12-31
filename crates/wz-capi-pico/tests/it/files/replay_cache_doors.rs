@@ -55,6 +55,7 @@ use wz_capi_pico::{
     z_publisher_move, z_session_loan, z_undeclare_publisher, z_view_keyexpr_from_str,
     z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_session_core::policy::SessionPolicy;
 
 use crate::streams::Streams;
@@ -284,8 +285,7 @@ struct Listener {
     session: Node,
     subscriber: zext_owned_replay_subscriber_t,
     seen: Seen,
-    _slots: Vec<zext_replay_publisher_slot_t>,
-    _held: Vec<u8>,
+    _storage: ProgramStorage,
 }
 
 impl Listener {
@@ -307,22 +307,23 @@ impl Listener {
             ),
             Z_OK
         );
-        let mut slots: Vec<zext_replay_publisher_slot_t> = vec![std::mem::zeroed(); 4];
-        let held_cell = 64;
-        let mut held = vec![0u8; 8 * (4 + held_cell)];
         let mut options: zext_replay_subscriber_options_t = std::mem::zeroed();
         options.struct_size = core::mem::size_of::<zext_replay_subscriber_options_t>();
         zext_replay_subscriber_options_default(&mut options);
-        options.slots = slots.as_mut_ptr();
-        options.slot_count = slots.len();
-        options.held = held.as_mut_ptr();
-        options.held_len = held.len();
-        options.held_cell = held_cell;
+        options.slot_count = 4;
+        options.held_count = 8;
+        options.held_cell = 64;
         options.depth = DEPTH as usize;
         options.progress_ms = 3000;
         options.round_ms = 9000;
         let segments = CString::new(SEGMENTS).unwrap();
         options.segment_profile = segments.as_ptr();
+        let mut len = 0;
+        assert_eq!(
+            zext_replay_subscriber_storage_size(&options, &mut len),
+            Z_OK
+        );
+        let storage = ProgramStorage::holding(len, 1);
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let context = Box::into_raw(Box::new(seen.clone())).cast::<c_void>();
         let ke = view(KEY);
@@ -337,14 +338,16 @@ impl Listener {
         );
         let mut subscriber: zext_owned_replay_subscriber_t = std::mem::zeroed();
         assert_eq!(
-            zext_replay_subscriber_new(
+            zext_replay_subscriber_new_in(
                 &mut subscriber,
+                storage.at(),
+                storage.bytes(),
                 z_session_loan(&*session),
                 z_view_keyexpr_loan(&ke),
                 SUFFIX.as_ptr(),
                 zext_e2e_receiver_move(&mut receiver),
                 zext_closure_replay_sample_move(&mut callback),
-                &options,
+                &options
             ),
             Z_OK
         );
@@ -353,8 +356,7 @@ impl Listener {
             session,
             subscriber,
             seen,
-            _slots: slots,
-            _held: held,
+            _storage: storage,
         }
     }
 
