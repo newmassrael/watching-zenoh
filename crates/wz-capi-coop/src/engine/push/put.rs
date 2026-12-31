@@ -8243,10 +8243,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// tries its transmit lock: one another send holds is answered by what that send marks it is
     /// doing ([`SendingOn`]), whether it holds the session's lock or writes the faces with it let
     /// go of (`Self::legs_after_take`), by the faces' room as `Self::live_to_publish` says of the
-    /// session. A send of this build waits for its link's room with the lock held, so a turn in
-    /// the lock's line would be a wait for another send's room.
+    /// session. A send of this build waits for its link's room, or its group's, with the lock held,
+    /// so a turn in the lock's line would be a wait for another send's room.
     // Out of line: the loop that asks the faces for room is taken only when the lock is held.
-    #[cfg(all(wz_send_lock, not(wz_lock_turns)))]
+    #[cfg(wz_lock_held_in_room_wait)]
     #[inline(never)]
     pub(in crate::engine) fn send_to_publish(
         &self,

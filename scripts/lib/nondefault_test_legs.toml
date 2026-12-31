@@ -5337,14 +5337,14 @@
 "wz-capi-coop:tests::path_lease:::714e0762 time-base" = ""
 
 # The same where the faces share the send lock and no send waits for room with it held
-# (`reader-never-waits` without `face-send-places`). Scope `lane`, as the leg beside it.
+# (`reader-never-waits` without `face-send-places`, and with no group, whose sends do). Scope
+# `lane`, as the leg beside it.
 "wz-capi-coop:tests::place_turn:::ab00209f" = "wz-capi-coop|lane|tests::place_turn::|"
 "wz-capi-coop:tests::place_turn:::ab00209f -default" = ""
 "wz-capi-coop:tests::place_turn:::ab00209f admission-retry" = ""
 "wz-capi-coop:tests::place_turn:::ab00209f atomic-tx" = ""
 "wz-capi-coop:tests::place_turn:::ab00209f c-library-form" = ""
 "wz-capi-coop:tests::place_turn:::ab00209f declaration-refusal-excludes" = ""
-"wz-capi-coop:tests::place_turn:::ab00209f group-host" = ""
 "wz-capi-coop:tests::place_turn:::ab00209f host-pages" = ""
 "wz-capi-coop:tests::place_turn:::ab00209f host-sys" = ""
 "wz-capi-coop:tests::place_turn:::ab00209f lease-expiry-close" = ""

@@ -258,6 +258,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_lock_turns)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lock_held_in_room_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_legs)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
@@ -756,10 +757,17 @@ fn main() {
     if place_turns {
         println!("cargo:rustc-cfg=wz_place_turns");
     }
+    // Where a body waits for room with the session's send lock held: each link's send, where sends
+    // wait in place, and a put's leg on a group, which asks its room in its call under that lock
+    // (`direct::Session::group_ask`). Every such body is named here, and here alone.
+    let lock_held_in_room_wait = send_lock && (in_place || set("CARGO_FEATURE_GROUP"));
+    if lock_held_in_room_wait {
+        println!("cargo:rustc-cfg=wz_lock_held_in_room_wait");
+    }
     // Where the faces share the session's send lock and no send waits for room with it held, a
     // droppable publish that finds that lock held waits for its turn on it the same way
     // (`Session::send_to_publish`).
-    let lock_turns = pushes && send_lock && !in_place;
+    let lock_turns = pushes && send_lock && !lock_held_in_room_wait;
     if lock_turns {
         println!("cargo:rustc-cfg=wz_lock_turns");
     }
