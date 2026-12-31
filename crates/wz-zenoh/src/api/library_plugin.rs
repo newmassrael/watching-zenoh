@@ -17,8 +17,8 @@ use std::{
 };
 
 use serde::de::DeserializeOwned;
-use wz_library_abi::{Instance, Line, Sink, Text, OK, STATUS_PLUGINS, STATUS_REPORT, STATUS_SPACE};
-use wz_library_host::{said, Opened, Refused, Running, Said};
+use wz_library_abi::{Instance, Line, Sink, Text, STATUS_PLUGINS, STATUS_REPORT, STATUS_SPACE};
+use wz_library_host::{Opened, Refused, Running, Said};
 use wz_plugin_abi::PluginTable;
 use zenoh_keyexpr::keyexpr;
 
@@ -70,7 +70,7 @@ impl LibraryPlugin {
             return Vec::new();
         };
         let text = |text: Option<&str>| text.map_or(Text::NONE, Text::lend);
-        let (code, lines) = said(|to| {
+        let answer = Refused::unless_ok(|to| {
             // SAFETY: the library's call on the instance it began, which runs, with no other call on
             // it while the lock is held; the texts and the sink are lent for the call.
             unsafe {
@@ -83,11 +83,10 @@ impl LibraryPlugin {
                 )
             }
         });
-        if code == OK {
-            return lines;
-        }
-        tracing::debug!("Plugin `{}` answered {code} to the status {of}", self.id);
-        Vec::new()
+        answer.unwrap_or_else(|refused| {
+            tracing::debug!("Plugin `{}` refuses the status {of}: {refused}", self.id);
+            Vec::new()
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Running<PluginTable>>> {

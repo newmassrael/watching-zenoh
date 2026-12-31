@@ -138,13 +138,32 @@ impl fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 impl Refused {
-    /// Makes a call that says to the sink it is handed why it refuses, and reads its answer.
-    pub fn unless_ok(call: impl FnOnce(Sink<Line>) -> c_int) -> Result<(), Self> {
-        let (code, said) = said(call);
-        if code == OK {
-            return Ok(());
+    /// Makes a call that says lines to the sink it is handed, and reads its answer: what it said, or
+    /// that as the reason where it refuses.
+    pub fn unless_ok(call: impl FnOnce(Sink<Line>) -> c_int) -> Result<Vec<Said>, Self> {
+        /// Keeps one line.
+        unsafe extern "C" fn take(ctx: *mut c_void, line: *const Line) -> c_int {
+            // SAFETY: `ctx` is the list below, which outlives the call and is reached through this
+            // pointer alone while it runs; the line is the library's, lent for this call, and says
+            // its size in its first field.
+            unsafe {
+                let line = read_sized(line, (&raw const (*line).size).read());
+                (*ctx.cast::<Vec<Said>>()).push(Said {
+                    key: line.key.bytes().map(<[u8]>::to_vec),
+                    value: line.value.bytes().map(<[u8]>::to_vec),
+                });
+            }
+            OK
         }
-        let reasons: Vec<_> = said
+        let mut lines: Vec<Said> = Vec::new();
+        let code = call(Sink {
+            ctx: ptr::from_mut(&mut lines).cast(),
+            say: take,
+        });
+        if code == OK {
+            return Ok(lines);
+        }
+        let reasons: Vec<_> = lines
             .iter()
             .filter_map(|line| line.value.as_deref().map(String::from_utf8_lossy))
             .filter(|reason| !reason.is_empty())
@@ -164,30 +183,6 @@ impl Refused {
 pub struct Said {
     pub key: Option<Vec<u8>>,
     pub value: Option<Vec<u8>>,
-}
-
-/// Makes a call that says lines to the sink it is handed: its answer, and the lines in their order.
-pub fn said(call: impl FnOnce(Sink<Line>) -> c_int) -> (c_int, Vec<Said>) {
-    /// Keeps one line.
-    unsafe extern "C" fn take(ctx: *mut c_void, line: *const Line) -> c_int {
-        // SAFETY: `ctx` is the list below, which outlives the call and is reached through this
-        // pointer alone while it runs; the line is the library's, lent for this call, and says its
-        // size in its first field.
-        unsafe {
-            let line = read_sized(line, (&raw const (*line).size).read());
-            (*ctx.cast::<Vec<Said>>()).push(Said {
-                key: line.key.bytes().map(<[u8]>::to_vec),
-                value: line.value.bytes().map(<[u8]>::to_vec),
-            });
-        }
-        OK
-    }
-    let mut lines = Vec::new();
-    let code = call(Sink {
-        ctx: ptr::from_mut(&mut lines).cast(),
-        say: take,
-    });
-    (code, lines)
 }
 
 /// The call that begins an instance, as a table answers it.

@@ -28,7 +28,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wz_library_abi::{read_sized, Instance, Line, Sink, Text, OK, STATUS_SPACE};
-use wz_library_host::{said, OpenError, Opened, Refused, Running, Said};
+use wz_library_host::{OpenError, Opened, Refused, Running, Said};
 use wz_session_core::json5;
 use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_storage::storage_backend::{
@@ -145,12 +145,12 @@ impl DynamicVolume {
     fn stated(&self) -> Option<String> {
         let status = self.calls.status?;
         let running = self.running();
-        let (code, lines) = said(|to| {
+        let lines = Refused::unless_ok(|to| {
             // SAFETY: the table's call on its own instance, which is open and locked; the sink is
             // lent for the call.
             unsafe { status(running.instance(), STATUS_SPACE, Text::NONE, Text::NONE, to) }
         });
-        (code == OK).then(|| as_json(&self.id, lines.first()?))?
+        as_json(&self.id, lines.ok()?.first()?)
     }
 }
 

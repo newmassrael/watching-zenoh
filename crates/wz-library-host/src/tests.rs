@@ -367,7 +367,7 @@ fn a_file_with_no_entry_is_told_by_its_path_and_symbol() {
 /// Turned red by a text that was not stated kept as an empty one, or by bytes changed on the way.
 #[test]
 fn what_a_library_says_is_kept_as_it_said_it() {
-    let (code, lines) = said(|to| {
+    let lines = Refused::unless_ok(|to| {
         for (key, value) in [(Text::NONE, Text::lend("")), (Text::lend("k"), Text::NONE)] {
             let line = Line {
                 size: size_of::<Line>() as u32,
@@ -377,9 +377,9 @@ fn what_a_library_says_is_kept_as_it_said_it() {
             // SAFETY: this call's sink, and a line that outlives the call.
             assert_eq!(unsafe { (to.say)(to.ctx, &line) }, OK);
         }
-        7
-    });
-    assert_eq!(code, 7);
+        OK
+    })
+    .unwrap();
     let kept = |key: Option<&str>, value: Option<&str>| Said {
         key: key.map(|key| key.as_bytes().to_vec()),
         value: value.map(|value| value.as_bytes().to_vec()),
@@ -390,7 +390,7 @@ fn what_a_library_says_is_kept_as_it_said_it() {
 /// Turned red by an answer that is not `OK` read as one.
 #[test]
 fn every_answer_but_ok_refuses() {
-    assert_eq!(Refused::unless_ok(|_| OK), Ok(()));
+    assert_eq!(Refused::unless_ok(|_| OK), Ok(Vec::new()));
     let refused = Refused::unless_ok(|_| ERR).unwrap_err();
     assert_eq!(refused.reason, "it gave no reason (code -1)");
 }
