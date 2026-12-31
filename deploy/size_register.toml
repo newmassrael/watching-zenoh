@@ -1034,3 +1034,7 @@ about = "BSS: the library's static state in the context its first object lays, o
 [[document]]
 path = "docs/size/steps/session2-stack.md"
 about = "S2: session 2's stack, a query handed by its face's turn so the receive's frames are off the callback's stack (replacement S2)"
+
+[[document]]
+path = "docs/size/steps/token-postings.md"
+about = "From a key to the rows that say it: a list its block heads, in place of the walks a lost link, a snapshot and a member's declaration make (replacement token-postings)"

@@ -551,6 +551,12 @@ debug = "line-tables-only"
 [profile.dev.package.librocksdb-sys]
 debug = false
 
+# The model checker of the threads (`wz-host-sync`'s `model`) runs at each point of every schedule a
+# search makes, and built with no optimization it took a quarter of the search's time. The level alone
+# is stated: what a test build checks (`debug-assertions`, `overflow-checks`) stays the profile's.
+[profile.dev.package.wz-host-sync]
+opt-level = 3
+
 # The optimized build of the work in this tree (`cargo build --release`, the lanes and benches
 # that want optimized code), never the packaged build: `ship` below builds that. Thin LTO
 # links in a fraction of the time and keeps each crate's code apart, so a generic function

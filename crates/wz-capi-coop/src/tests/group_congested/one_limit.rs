@@ -135,6 +135,31 @@ impl Scene {
     }
 }
 
+/// More waits than a put held by one link makes, which reads its peer's progress a few times in its
+/// wait, and a tenth of what looks each millisecond make.
+const SLEEPS: usize = CLOSE_WAIT as usize / 10_000;
+
+/// A put held by a full link alone sleeps for that link's room, in a session that joins a group which
+/// takes the put as in one that joins none. Turned red by a look each millisecond wherever the
+/// session joins a group.
+#[test]
+fn a_put_held_by_a_link_alone_sleeps_for_its_room_beside_a_group() {
+    each_seed(|seed| {
+        let kept = Scene::kept(seed, 1);
+        let scene = Scene::new(seed, 1, true);
+        scene.fill_links();
+        for _ in 0..kept {
+            assert_eq!(scene.put(CongestionControl::Block).1, 0, "seed {seed:#x}");
+        }
+        let _ = scene.sim.take_asked_waits();
+        let (sent, took) = scene.put(CongestionControl::Block);
+        assert!(took >= CLOSE_WAIT, "seed {seed:#x}: {took} us, {sent:?}");
+        let waits = scene.sim.take_asked_waits();
+        assert!(waits.len() < SLEEPS, "seed {seed:#x}: {waits:?}");
+        SessionDrive::close(&*scene.member);
+    });
+}
+
 /// The key whose value has a callback put.
 const ASKED: &str = "demo/limit/asked";
 

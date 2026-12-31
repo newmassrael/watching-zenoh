@@ -1186,7 +1186,7 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
 /// added is no byte of the group's row and is read here, in no line below.
 #[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
 const JOIN_PARAMETERS: usize =
-    (511 + size_of::<wz_session_core::policy::SessionPolicy>()).next_multiple_of(8);
+    (507 + size_of::<wz_session_core::policy::SessionPolicy>()).next_multiple_of(8);
 
 /// The rows of a session's arena that hold its group, and their bytes, in the one form
 /// `--no-default-features --features std,group-host,connectivity` (`wz_group_bytes`): one thread
@@ -1206,7 +1206,7 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         rows,
         [
-            ("group rows", 1, 11_192 + JOIN_PARAMETERS),
+            ("group rows", 1, 10_936 + JOIN_PARAMETERS),
             ("link group receive buffers", 1, 2_048),
             ("link group transmit slots", 1, 1_450),
         ],
@@ -1215,7 +1215,7 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
     assert_eq!(
         bytes,
-        14_690 + JOIN_PARAMETERS,
+        14_434 + JOIN_PARAMETERS,
         "the bytes of the group's rows"
     );
 }
@@ -1237,7 +1237,7 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         held,
         [
-            ("group row", 11_192 + JOIN_PARAMETERS),
+            ("group row", 10_936 + JOIN_PARAMETERS),
             ("read slot", 88),
             ("send part", 64),
             ("join", 8),
@@ -1246,13 +1246,13 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
             ("join parameters", JOIN_PARAMETERS),
             ("join facts", 96),
             ("row cells", 72),
-            ("member table", 10_408),
+            ("member table", 10_152),
             ("member buffers", 48),
             ("plan", 352),
         ]
     );
     let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();
-    assert_eq!(apart, 11_344 + JOIN_PARAMETERS, "the three held apart");
+    assert_eq!(apart, 11_088 + JOIN_PARAMETERS, "the three held apart");
 }
 
 /// The rows of the ports a session listens on lie in its arena, laid out with the open's holds

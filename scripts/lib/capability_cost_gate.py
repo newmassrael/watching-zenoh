@@ -142,8 +142,9 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
   `pico_host_ceiling.py`'s, which both lanes import; this gate holds the table to the population
   of both, each case with the target its lane holds it to (`ceiling_cases`), so a Windows row is
   checked for its shape on every tree, wherever it is graded.
-- TARGETS. Every case of this gate but `pico-peer-all` and its doors is held to WIN as above
-  (`Case.ceiling_target`), the crate's default among them, which is zenoh-pico's own default build.
+- TARGETS. Every case of this gate but `pico-peer-all` and the doors is held to WIN as above
+  (`Case.ceiling_target`), `pico-default` among them, which is zenoh-pico's own default build: the
+  crate's default without what mends a judged defect of zenoh-pico's, each of which is a door over it.
   `pico-peer-all` carries every extension and the all-doors DLL whole carries work zenoh-pico
   does not, so neither has a win target: each row is a ratchet that only refuses growth, with no
   debt and no lock. The extensions of `pico-peer-all` zenoh-pico has no switch of at all are told
@@ -1771,9 +1772,11 @@ CASES: tuple[Case, ...] = (
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          **NOSTD_FORM,
          note="the peer, with the scout zenoh-pico's own build has beside it"),
-    # The crate's default: zenoh-pico's own default build and nothing beyond it (owner, 2026-12-07;
-    # `wz_config.default_build_findings` holds the manifest to it), so the case is that bundle
-    # like for like and is held to WIN as the client and peer cases are.
+    # The crate's default without the capabilities that mend a judged defect of zenoh-pico's, which
+    # it has over zenoh-pico's own default build (`wz_config.default_build_findings` holds the
+    # manifest to the two, `wz_config.like_for_like_findings` the form to what is left of it), so the
+    # case is that bundle like for like and is held to WIN as the client and peer cases are. Each it
+    # is built without is a door of its own over it, below.
     form_case("pico-default", "libwz_capi_pico.so", nostd_form,
          # 2026-12-08 -- set from its first reading at `ef3659c8ad` (GNU ld 2.42), 650,297 against
          # zenoh-pico's 506,925 as the same build, by `budget_for`.
@@ -1794,6 +1797,19 @@ CASES: tuple[Case, ...] = (
               "liveliness planes and the multi-threaded arm, with none of wz's extensions. Its "
               "first reading is a loss, 1.2828 times zenoh-pico's text, held as a ratchet under "
               "the size debt its ceiling row names"),
+    # The crate's default whole: the build above with what mends a judged defect of zenoh-pico's, held
+    # to the bytes it adds there.
+    Case("pico-default-with-lost-declarations-asked", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+         forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
+                 STD_RUNTIME, ADVANCED, CONNECTIVITY, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
+                 POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, PORT_SINKS,
+                 HANDSHAKE_SIEVE, *COOP_REMOVED),
+         require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
+         **NOSTD_FORM, exports=611,
+         over="pico-default", ceiling_target=TARGET_BUDGET,
+         note="the crate's default: pico-default with the ask for the key of a number whose "
+              "declaration a link lost, which zenoh-pico's session never makes. No budget and no "
+              "ceiling row until the first reading: --measure prints both"),
     # The control of wz's own planes of the pico ABI. The crate's default was their control while it
     # turned them on; a build that has them is named now: `host-peer-all`, the registered profile
     # with every extension of this ABI on, of which a library a repository builds turns on a part.
@@ -5246,7 +5262,7 @@ def cmd_selftest() -> int:
                     for name in ("package", "lib", "profile", "cargo_configs")))
     if wz_config.kconfiglib_module() is not None:
         expect("the control has what the crate's default has, and the digest's door over it",
-               case_features(by_id["pico-default"]) - case_features(control)
+               case_features(by_id["pico-default-with-lost-declarations-asked"]) - case_features(control)
                == {"default"}
                and digest_door(control, case_features(control)))
         built_with = [case_features(by_id[f"pico-peer-all-with-{feature}"])
@@ -5256,6 +5272,14 @@ def cmd_selftest() -> int:
                not set(PEER_ALL_APART) & case_features(control)
                and all(set(PEER_ALL_APART) & feats == set(PEER_ALL_APART[:n + 1])
                        for n, feats in enumerate(built_with)))
+    whole, mended = by_id["pico-default-with-lost-declarations-asked"], by_id["pico-default"]
+    expect("the crate's default is the like-for-like case with what mends a defect of zenoh-pico's and "
+           "nothing else, built in its form",
+           whole.features is None and whole.over == mended.id
+           and case_features(whole) - case_features(mended) == {"default", "lost-declarations-asked"}
+           and case_features(mended) <= case_features(whole)
+           and (whole.package, whole.lib, whole.profile, whole.cargo_configs)
+           == (mended.package, mended.lib, mended.profile, mended.cargo_configs))
     expect("only a pico case reads its features from a profile, and it states none of its own",
            all(c.package == "wz-capi-pico" and c.features is None
                for c in CASES if c.features_from is not None))
@@ -5654,10 +5678,12 @@ def cmd_selftest() -> int:
            and row_findings("t", {**ratchet, "budget": 1}, TARGET_WIN) != [])
     ratcheted = {"pico-peer-all", "pico-api-coop-nostd-key-interest"}
     told_apart = {f"pico-peer-all-with-{feature}" for feature in PEER_ALL_APART}
+    told_apart.add("pico-default-with-lost-declarations-asked")
     expect("pico-peer-all carries every extension and the twin with the key Interests of zenoh's "
            "contract carries a capability zenoh-pico has no switch of, so both are held to a "
-           "growth-only ratchet, each extension told apart from pico-peer-all to a door's budget, "
-           "the other cases of this gate to WIN, the crate's default among them",
+           "growth-only ratchet, each extension told apart from pico-peer-all and what mends a defect "
+           "over zenoh-pico's own default build to a door's budget, the other cases of this gate to "
+           "WIN, that build among them",
            all(target == (TARGET_RATCHET if case_id in ratcheted
                           else TARGET_BUDGET if case_id in told_apart else TARGET_WIN)
                for case_id, target in ceiling_cases().items()

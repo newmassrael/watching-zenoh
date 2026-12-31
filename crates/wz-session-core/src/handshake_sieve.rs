@@ -260,7 +260,7 @@ fn pass_over(unit: &mut [u8], at: usize, len: usize, end: &mut usize) {
 /// The bytes of an extension of `header` in front of its body, its header included, and the
 /// bytes of its body, read off `after`, the bytes behind the header; `None` while the length is
 /// not all there, and for the reserved encoding.
-pub(crate) fn extension(header: u8, after: &[u8]) -> Option<(usize, usize)> {
+fn extension(header: u8, after: &[u8]) -> Option<(usize, usize)> {
     match header & EXT_ENC_MASK {
         EXT_ENC_UNIT => Some((1, 0)),
         EXT_ENC_Z64 => decode_zint(after).map(|(_, used)| (used.saturating_add(1), 0)),
@@ -271,6 +271,37 @@ pub(crate) fn extension(header: u8, after: &[u8]) -> Option<(usize, usize)> {
             )
         }),
         _ => None,
+    }
+}
+
+/// What the last extension of the identity of `header` carries in the chain whose first header lies at
+/// `at` of `unit`: a z64's encoding, or a byte bundle without its length. None where the chain holds
+/// none of the identity, and where it is cut short or holds an entry of the reserved encoding.
+#[cfg(any(
+    all(feature = "storage-profile", feature = "datagram-close-tag"),
+    feature = "receiver-credit"
+))]
+pub(crate) fn last_said(unit: &[u8], mut at: usize, header: u8) -> Option<&[u8]> {
+    let mut said = None;
+    loop {
+        let &entry = unit.get(at)?;
+        let behind = at.checked_add(1)?;
+        let (lead, len) = extension(entry, unit.get(behind..)?)?;
+        let body = at.checked_add(lead)?;
+        let end = body.checked_add(len)?;
+        let from = if entry & EXT_ENC_MASK == EXT_ENC_ZBUF {
+            body
+        } else {
+            behind
+        };
+        let carries = unit.get(from..end)?;
+        if ext_eid(entry) == ext_eid(header) {
+            said = Some(carries);
+        }
+        if entry & EXT_FLAG_Z == 0 {
+            return said;
+        }
+        at = end;
     }
 }
 
