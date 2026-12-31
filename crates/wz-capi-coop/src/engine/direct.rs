@@ -27040,8 +27040,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[cold]
     #[inline(never)]
-    pub(super) fn linked_faces(&self) -> super::answered::PutFaces {
-        let mut up = super::answered::PutFaces::none(0);
+    pub(super) fn linked_faces(
+        &self,
+    ) -> wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WORDS }> {
+        let mut up = wz_session_core::handed::FaceSlots::none(0);
         for (at, face) in self.direct.slots().enumerate() {
             let is_up = face.is_some_and(|face| {
                 #[cfg(feature = "group")]
