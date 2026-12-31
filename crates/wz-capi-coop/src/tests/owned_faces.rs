@@ -1270,6 +1270,137 @@ fn a_write_left_owed_on_an_owned_face_wakes_its_owner_and_takes_no_heap() {
     });
 }
 
+/// A row that left an owner in a long turn, had its link end and another placed in it, and came back to
+/// that owner before the turn ended, is taken in as one given anew: once the owner read its share again,
+/// what the new peer sends ends its wait. Each step is the test's to make: inside a callback of the
+/// first owner's, the second takes its other face as stuck and sees that link end, and the seat places a
+/// new client's link in the row and gives it back to the first, which holds as few faces as the
+/// second. The clock stands from there, so no due of the link hides a socket the set does not hold.
+/// CONTROLs: the owner of the row at each step, and the wait that nothing ends before the new
+/// client's put. Turned red by an owner that reads its share again by the rows alone
+/// (`Owned::follow`): its set holds the closed socket of the link before. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_last() {
+    use std::cell::RefCell;
+
+    use super::sim::{as_another_thread, HandedSession, TurnedOwner};
+    use crate::engine::owners::PooledSession;
+
+    /// The put whose callback stands while the row goes round.
+    const STANDS: &[u8] = b"stands";
+    /// The turns an owner is given to do what it is turned for.
+    const ENOUGH: usize = 8;
+    /// What passes between two looks of an owner that watches another's turn.
+    const LOOK_MS: u64 = 10;
+
+    type Scene = Box<dyn FnOnce()>;
+    std::thread_local! {
+        /// What the other threads do while the callback stands.
+        static BESIDE: RefCell<Option<Scene>> = const { RefCell::new(None) };
+    }
+    /// What the scene leaves: whether the second owner took the row, whether it gave it back, and
+    /// what lives on, the second owner and the new client.
+    type Left = Rc<RefCell<Option<(bool, bool, TurnedOwner, HandedSession)>>>;
+
+    fn owner_of(session: &IpEngine, at: usize) -> Option<usize> {
+        PooledSession::owners(session).owner_of(at)
+    }
+
+    each_seed(|seed| {
+        let sim = Rc::new(Sim::new(seed));
+        let (listener, endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
+        listener
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        if sample.payload.to_vec() == STANDS {
+                            if let Some(scene) = BESIDE.with(RefCell::take) {
+                                as_another_thread(scene);
+                            }
+                        }
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        // Each face to the owner holding the fewest: the first, the second, the first again.
+        let joins = |last, id, faces| {
+            let peer = world_client(&sim, &endpoint, last, id);
+            sim.turns_until("CONTROL: the face owned", || owned(&listener) == faces);
+            peer
+        };
+        let slow = joins(3, 0xc1, 1);
+        let _other = joins(4, 0xc2, 2);
+        let gone = joins(5, 0xc3, 3);
+        sim.turns_to_rest();
+        let rows: Vec<_> = (0..3).map(|at| owner_of(&listener, at)).collect();
+        assert_eq!(rows, [Some(0), Some(1), Some(0)], "CONTROL ({seed:#x})");
+        /// The row of the last client.
+        const ROW: usize = 2;
+
+        let mut owners = listener.take_owners().into_iter();
+        let mut first = owners.next().expect("the first owner");
+        let mut second = owners.next().expect("the second owner");
+        let left = Left::default();
+        let (world, session, into) = (sim.clone(), listener.engine_hold(), left.clone());
+        let at = endpoint.clone();
+        let scene: Scene = Box::new(move || {
+            for _ in 0..ENOUGH {
+                if owner_of(&session, ROW) == Some(1) {
+                    break;
+                }
+                second.turn_as_its_thread(&world);
+                world.advance_ms(LOOK_MS);
+            }
+            let taken = owner_of(&session, ROW) == Some(1);
+            drop(gone);
+            for _ in 0..ENOUGH {
+                if owner_of(&session, ROW) != Some(1) {
+                    break;
+                }
+                second.turn_as_its_thread(&world);
+            }
+            let given_back = owner_of(&session, ROW).is_none();
+            let new = world_client(&world, &at, 6, 0xc4);
+            world.turns_until("CONTROL: the row the first owner's again", || {
+                owner_of(&session, ROW) == Some(0)
+            });
+            *into.borrow_mut() = Some((taken, given_back, second, new));
+        });
+        BESIDE.with(|beside| *beside.borrow_mut() = Some(scene));
+        put(&slow, KEY, STANDS);
+        assert!(first.wait_ends(&sim), "CONTROL: the slow put ({seed:#x})");
+        first.turn_as_its_thread(&sim);
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL ({seed:#x})");
+        let (taken, given_back, _second, new) = left.take().expect("the scene ran in the callback");
+        assert!(taken, "CONTROL: the second owner's ({seed:#x})");
+        assert!(given_back, "CONTROL: its link ended ({seed:#x})");
+
+        // Its share moved, which it reads again at this turn, and what the new link brought so far.
+        for _ in 0..ENOUGH {
+            first.turn_as_its_thread(&sim);
+            if !first.wait_ends(&sim) {
+                break;
+            }
+        }
+        assert!(!first.wait_ends(&sim), "CONTROL: nothing left ({seed:#x})");
+        put(&new, KEY, b"new");
+        assert!(
+            first.wait_ends(&sim),
+            "the first owner's set holds the row's new link ({seed:#x})"
+        );
+        first.turn_as_its_thread(&sim);
+        assert_eq!(heard.load(Ordering::SeqCst), 2, "the new client's put");
+    });
+}
+
 /// An owner that finds the read slot of a face its wait found ready held elsewhere sleeps till the
 /// holder lets go of it, which wakes the owner: the input is heard then, the clock standing. CONTROL:
 /// the owner tried the slot while it was held, and heard nothing. Turned red by a holder that wakes

@@ -1329,68 +1329,6 @@ impl Drop for PoolOwner {
     }
 }
 
-/// An owner a test turns itself, its pool making no thread for it (`OwnerPool::turn_by_hand`), so
-/// what comes between two of its turns is the test's to order. Let go of, it runs to its end on a
-/// thread of its own, as a session's close waits for the owners to let go of its faces.
-#[cfg(all(test, wz_host_listen_tests))]
-pub(crate) struct HandTurned {
-    pool: &'static OwnerPool,
-    owner: OwnerLoop,
-}
-
-#[cfg(all(test, wz_host_listen_tests))]
-impl HandTurned {
-    /// The owner `member` of `pool`, turned by nobody yet.
-    pub(crate) fn new(pool: &'static OwnerPool, member: usize) -> Self {
-        Self {
-            pool,
-            owner: OwnerLoop::new(member),
-        }
-    }
-
-    /// One turn on the calling thread, of what the last wait found.
-    pub(crate) fn turn(&mut self) {
-        let me = self.owner.me;
-        let (Some(set), Some(place)) = (self.pool.set(me), self.pool.place(me)) else {
-            return;
-        };
-        let here = os::current_word();
-        place.word.store(here, Ordering::Release);
-        let _ = self.pool.owner_turn(&mut self.owner, set);
-        let _ = place
-            .word
-            .compare_exchange(here, 0, Ordering::AcqRel, Ordering::Acquire);
-        self.owner.found = 0;
-    }
-
-    /// Whether its set holds the face of row `at` by the link the face has now.
-    pub(crate) fn holds(&self, at: usize) -> bool {
-        self.owner.entries.iter().any(|entry| {
-            entry.mine.faces.iter().any(|owned| {
-                owned.at == at
-                    && owned.on.is_some()
-                    && entry.of.reach.held_link(owned) == LinkInSet::Stands
-            })
-        })
-    }
-
-    /// One wait on its set, of up to `ms`: whether it found a face ready.
-    pub(crate) fn wait(&mut self, ms: u32) -> bool {
-        if let Some(set) = self.pool.set(self.owner.me) {
-            self.owner.found = set.wait(&mut self.owner.keys, ms);
-        }
-        self.owner.found > 0
-    }
-}
-
-#[cfg(all(test, wz_host_listen_tests))]
-impl Drop for HandTurned {
-    fn drop(&mut self) {
-        let (pool, me) = (self.pool, self.owner.me);
-        std::thread::spawn(move || pool.run_owner(me));
-    }
-}
-
 // An owner lets go of a session's entry once its faces left it, moved to another owner as well
 // as given back: a wait it counted for them ends there, as its next turn of them would end it.
 #[cfg(test)]
@@ -1428,9 +1366,6 @@ pub(crate) struct OwnerPool {
     /// Whether the heap refuses the next row an owner takes in.
     #[cfg(test)]
     refuse_row: AtomicBool,
-    /// Whether the pool's owners are made with no thread, each turned by the test (`HandTurned`).
-    #[cfg(all(test, wz_host_listen_tests))]
-    by_hand: AtomicBool,
 }
 
 /// The pool as its first start laid it (`OwnerPool::lay`): its lock and as many places as the
@@ -1558,8 +1493,6 @@ impl OwnerPool {
             refuse_threads: AtomicBool::new(false),
             #[cfg(test)]
             refuse_row: AtomicBool::new(false),
-            #[cfg(all(test, wz_host_listen_tests))]
-            by_hand: AtomicBool::new(false),
         }
     }
 
@@ -1859,13 +1792,6 @@ impl OwnerPool {
     #[cfg(test)]
     fn row_room(&self) -> bool {
         !self.refuse_row.swap(false, Ordering::Relaxed)
-    }
-
-    /// Have the pool's owners made from here on with no thread of their own, the test turning each
-    /// (`HandTurned`).
-    #[cfg(all(test, wz_host_listen_tests))]
-    pub(crate) fn turn_by_hand(&self) {
-        self.by_hand.store(true, Ordering::Relaxed);
     }
 
     /// The set of the owner `member`, once one was made.
@@ -2406,11 +2332,6 @@ impl OwnerPool {
             place
                 .keep(set.ok_or(os::ThreadRefused::NoThread)?)
                 .map_err(no_room)?;
-        }
-        #[cfg(all(test, wz_host_listen_tests))]
-        if self.by_hand.load(Ordering::Relaxed) {
-            place.live.store(true, Ordering::Release);
-            return Ok(());
         }
         #[cfg(feature = "driven-reader")]
         if self.driver_start().is_some() {
