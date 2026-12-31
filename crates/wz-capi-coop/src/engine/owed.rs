@@ -1253,6 +1253,71 @@ const fn with_ring_at(word: usize, shift: u32, to: usize) -> usize {
     (word & !(RING_BITS << shift)) | ((to & RING_BITS) << shift)
 }
 
+/// The puts laid for the row of a group, as the group's send part takes them under the row's send place
+/// (`group::GroupTx::send_laid`): the session's store and the row's mark, borrowed where they lie.
+#[cfg(wz_lays_on_groups)]
+pub(super) struct LaidFor {
+    answers: core::ptr::NonNull<OwedAnswers>,
+    mark: core::ptr::NonNull<OwesMark>,
+    at: usize,
+    /// Whether what is sent now is answered as one, which no put goes among.
+    apart: core::cell::Cell<bool>,
+}
+
+#[cfg(wz_lays_on_groups)]
+impl LaidFor {
+    /// The puts `answers` holds for the row at place `at`, whose mark is `mark`.
+    ///
+    /// # Safety
+    ///
+    /// Both stay where they lie for as long as this one is used.
+    pub(super) unsafe fn of(answers: &OwedAnswers, mark: &OwesMark, at: usize) -> Self {
+        Self {
+            answers: core::ptr::NonNull::from(answers),
+            mark: core::ptr::NonNull::from(mark),
+            at,
+            apart: core::cell::Cell::new(false),
+        }
+    }
+
+    /// Those of no row, for a test of what holds them that reaches none.
+    #[cfg(test)]
+    pub(super) const fn of_no_row() -> Self {
+        Self {
+            answers: core::ptr::NonNull::dangling(),
+            mark: core::ptr::NonNull::dangling(),
+            at: 0,
+            apart: core::cell::Cell::new(false),
+        }
+    }
+
+    fn mark(&self) -> &OwesMark {
+        // SAFETY: the contract of `Self::of`.
+        unsafe { self.mark.as_ref() }
+    }
+
+    /// Whether a put is laid that may leave now.
+    #[inline(always)]
+    pub(super) fn any(&self) -> bool {
+        self.mark().holds_laid() && !self.apart.get()
+    }
+
+    /// The first of them whose priority is none of `past` ([`OwedAnswers::first_laid`]).
+    pub(super) fn first(&self, past: Priorities) -> Option<InHand<'_>> {
+        // SAFETY: the contract of `Self::of`.
+        let answers = unsafe { self.answers.as_ref() };
+        answers.first_laid(self.at, self.mark(), past)
+    }
+
+    /// `said`, with no put sent among what it sends.
+    pub(super) fn with_none_among<U>(&self, said: impl FnOnce() -> U) -> U {
+        self.apart.set(true);
+        let said = said();
+        self.apart.set(false);
+        said
+    }
+}
+
 /// The answers the session's reader owes its links, and how many faces are marked as owing
 /// ([`OwesMark`]), read with no lock.
 ///
@@ -1385,7 +1450,7 @@ impl OwedAnswers {
         &self,
         at: usize,
         mark: &OwesMark,
-        generation: u64,
+        (generation, sender): (u64, u64),
         write: impl FnOnce(PutRoom<'_, '_>) -> Option<WrittenPut>,
     ) -> Option<Laid<'_>> {
         let ring = self.rings.to_lay(at)?;
@@ -1398,6 +1463,7 @@ impl OwedAnswers {
         let put = LaidPut {
             generation,
             behind,
+            sender,
             offered: false,
             written,
         };
@@ -1845,7 +1911,7 @@ mod tests {
         let of = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         assert!(owed.first_laid(3, &mark, Priorities::NONE).is_none());
         assert!(owed.hold(of, &mark, reply(2, 0xa1)).is_ok());
-        assert!(owed.lay(3, &mark, 1, put(4, 0xb1)).is_some());
+        assert!(owed.lay(3, &mark, (1, 0), put(4, 0xb1)).is_some());
         assert!(owed.hold(of, &mark, reply(2, 0xa2)).is_ok());
         assert!(mark.holds_laid() && mark.owes() && owed.owing_any());
         let goes = || {
@@ -1868,7 +1934,10 @@ mod tests {
             Some(Sent::Took)
         );
         assert!(!mark.owes() && !owed.owing_any());
-        assert!(owed.lay(99, &mark, 1, put(4, 0xb1)).is_none(), "no place");
+        assert!(
+            owed.lay(99, &mark, (1, 0), put(4, 0xb1)).is_none(),
+            "no place"
+        );
         assert!(!mark.holds_laid());
     }
 

@@ -1285,6 +1285,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_put_rings)");
     println!("cargo:rustc-check-cfg=cfg(wz_keeps_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_lays_puts)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lays_on_groups)");
     // A place of the faces has a ring of puts written for whoever sends on it next
     // (`src/engine/laid.rs`), where the open may reserve its address and touch none of its pages, each
     // face's leg is sent under its own place and the reader sends what a place is owed.
@@ -1294,6 +1295,10 @@ fn main() {
     let lays_puts = put_rings && place_turns && threads;
     if lays_puts {
         println!("cargo:rustc-cfg=wz_lays_puts");
+        // A governed group judges a put by the parts it is written from, which one laid no longer has.
+        if set("CARGO_FEATURE_GROUP") && !set("CARGO_FEATURE_ACCESS_ACL_MULTICAST") {
+            println!("cargo:rustc-cfg=wz_lays_on_groups");
+        }
     }
     let mut keeps_puts = false;
     if set("CARGO_FEATURE_DECLARE")

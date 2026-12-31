@@ -181,6 +181,9 @@ pub(super) struct LaidPut {
     pub(super) generation: u64,
     /// How many replies had been held for the place as it was made, which leave before it.
     pub(super) behind: u32,
+    /// The name of its caller's sends, zero for none, under which its link may keep a chain of it no send
+    /// goes on with.
+    pub(super) sender: u64,
     /// Whether its link was offered it, and had no room: its rules admitted it then.
     pub(super) offered: bool,
     /// What its writer said of it.
@@ -466,7 +469,6 @@ impl Drop for InHand<'_> {
 mod tests {
     use super::*;
     use alloc::boxed::Box;
-    use alloc::vec::Vec;
     use wz_session_core::sample::QosLevel;
     use wz_session_core::session_actions::SendAs;
 
@@ -479,6 +481,7 @@ mod tests {
         LaidPut {
             generation: 1,
             behind: 0,
+            sender: 0,
             offered: false,
             written: WrittenPut {
                 len,
@@ -621,7 +624,7 @@ mod tests {
         fn each_writers_puts_are_taken_once_in_its_order() {
             check(|| {
                 let ring = ring();
-                let mut seen: Vec<u8> = Vec::new();
+                let mut seen = alloc::vec::Vec::<u8>::new();
                 scope(|threads| {
                     let one = threads.spawn(|| assert!(lay(&ring, 1, 10) && lay(&ring, 2, 11)));
                     let other = threads.spawn(|| assert!(lay(&ring, 3, 20)));
@@ -633,7 +636,8 @@ mod tests {
                 while let Some((byte, _)) = take(&ring) {
                     seen.push(byte);
                 }
-                let ones: Vec<u8> = seen.iter().copied().filter(|byte| *byte < 20).collect();
+                let ones: alloc::vec::Vec<u8> =
+                    seen.iter().copied().filter(|byte| *byte < 20).collect();
                 assert_eq!(ones, [10, 11], "{seen:?}");
                 assert_eq!(seen.len(), 3, "{seen:?}");
             });

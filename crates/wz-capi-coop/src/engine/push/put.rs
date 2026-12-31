@@ -5158,7 +5158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn lay_put(&self, legs: &UnheldLegs<'_, '_>, at: usize) -> bool {
-        if !self.laid_on(at, legs.reached, legs.leg) {
+        if !self.laid_on(at, legs.reached, legs.leg, legs.sender) {
             return false;
         }
         #[cfg(wz_write_reports)]
