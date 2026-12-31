@@ -4513,6 +4513,8 @@ impl LostCause {
     /// `Other`, there being no number of a stack for it. A build with `call-cause` names what this
     /// side found, what the peer sent that it could not take, a certificate that ran out, and its own
     /// close however it ended, by their own kinds.
+    // Out of line: a link's end is read by it twice in one body and again behind that body.
+    #[cfg_attr(feature = "call-cause", inline(never))]
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
