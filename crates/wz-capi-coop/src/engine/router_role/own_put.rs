@@ -150,7 +150,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             #[cfg(feature = "link-history-gate")]
-            if let Some(gate) = gate {
+            if let Some(gate) = way.gate {
                 return self.gate_admits(gate, at);
             }
             true
@@ -161,7 +161,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))]
         let asks = false;
         #[cfg(feature = "link-history-gate")]
-        let asks = asks || gate.is_some();
+        let asks = asks || way.gate.is_some();
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         let asks = asks || named.is_some();
         let own = OwnSends {
