@@ -6387,6 +6387,33 @@ impl<
         }
     }
 
+    /// Whether the member tagged `sender` is known to hold a token
+    /// (`MulticastDispatcher::holds_tokens`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn holds_tokens(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.holds_tokens(row))
+    }
+
+    /// The member tagged `sender` declared something by a key it `spelt`, or by a number
+    /// (`MulticastDispatcher::note_named`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn note_named(&self, sender: u64, spelt: bool) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_named(row, spelt);
+        }
+    }
+
+    /// The member tagged `sender` declared a token, or took one back, and `holds` one since or none
+    /// (`MulticastDispatcher::note_tokens`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn note_tokens(&self, sender: u64, holds: bool) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_tokens(row, holds);
+        }
+    }
+
     /// The member whose records are handed under the tag `sender` holds what its node declared at an
     /// address that ended, or took back a token by an id that names none: it is asked behind the JOIN
     /// that is owed for it (`MulticastDispatcher::note_handed_on`). Under the session's lock.

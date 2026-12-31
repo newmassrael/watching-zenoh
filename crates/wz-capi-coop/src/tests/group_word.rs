@@ -9,6 +9,12 @@
 //! all is quiet it owes no ask. What it did not hear of a node it did not let go of stays unknown to it,
 //! as in its first release: it asks a returned member for tokens, and no other.
 //!
+//! One limit is named here (`Node::unlearned`): where a member it knew had declared nothing as its own
+//! link ended, the session asks no returned member for tokens, as that ask may make a node that shares
+//! a list of keys leave and such a member may be one. A token a node held as the link ended, or says
+//! before a JOIN of it is heard again, is then unknown until the node says it again. An ask of a
+//! returned member for what it declares from then on, which none leaves for, is to close it.
+//!
 //! Two ways after which the session holds and owes the same go on as one (`Group::print`), as do
 //! two that differ by which node, which key or which address did it alone.
 
@@ -132,6 +138,16 @@ struct Node {
     /// Whether the session did not hear all it said of its tokens while it held the node for one that
     /// stands, and heard no answer to an ask for them since.
     untold: bool,
+    /// Whether the session heard it declare anything.
+    declared: bool,
+    /// Whether the session heard a JOIN of it.
+    met: bool,
+    /// Whether it stood as the session's own link ended beside one, or as one, that had declared
+    /// nothing, and no JOIN of it was heard since.
+    cut: bool,
+    /// The ids of the tokens it held as it was [`Self::cut`] or said while it is, and has not been
+    /// heard to say since.
+    unlearned: Vec<u64>,
 }
 
 struct Group {
@@ -224,15 +240,24 @@ impl Group {
             self.whose[self.nodes[node].at.expect("it stands")] = Some(node);
             self.nodes[node].unheard = false;
             self.nodes[node].hidden = false;
+            self.nodes[node].cut = false;
+            self.nodes[node].met = true;
         }
         self.sends(node, &join);
     }
 
     fn says(&mut self, node: usize, id: u64, key: usize, asked: Option<u64>) {
         if self.is_heard(node) {
-            self.nodes[node].fresh.push(id);
-            self.nodes[node].before.retain(|said| *said != id);
+            let node = &mut self.nodes[node];
+            node.fresh.push(id);
+            node.before.retain(|said| *said != id);
+            node.unlearned.retain(|said| *said != id);
+            node.declared = true;
         } else if asked.is_none() {
+            let says = &mut self.nodes[node];
+            if says.cut && !says.unlearned.contains(&id) {
+                says.unlearned.push(id);
+            }
             self.misses(node);
         }
         self.declares(node, token(id, key, asked));
@@ -356,6 +381,7 @@ impl Group {
                 if again {
                     opened.tokens.clear();
                     opened.heard.clear();
+                    opened.unlearned.clear();
                     opened.ids = 0;
                 }
                 opened.before = opened.heard.clone();
@@ -438,7 +464,16 @@ impl Group {
                     }
                 }
                 self.whose = [None; 3];
+                let silent = self.nodes.iter().any(|node| node.met && !node.declared);
                 for node in &mut self.nodes {
+                    if node.at.is_some() && !node.unheard {
+                        node.cut = silent;
+                        node.unlearned = if silent {
+                            node.heard.clone()
+                        } else {
+                            Vec::new()
+                        };
+                    }
                     node.unheard = node.at.is_some();
                     node.hidden = false;
                     node.heard.clear();
@@ -700,7 +735,14 @@ impl Group {
                 let holds = node.tokens.iter().any(|t| t.1 == key);
                 node.at.is_some() && (node.untold || self.is_doubted(at)) && (holds || !held)
             };
-            if held != self.alive[key] && !(0..NODES).any(excused) {
+            let unlearned = |node: &Node| {
+                let holds = node
+                    .at
+                    .and_then(|_| node.tokens.iter().find(|t| t.1 == key));
+                holds.is_none_or(|(id, _)| node.unlearned.contains(id))
+            };
+            let unlearned = held && self.nodes.iter().all(unlearned);
+            if held != self.alive[key] && !unlearned && !(0..NODES).any(excused) {
                 let what = if held { "unknown" } else { "still alive" };
                 return Err(format!("{what} at rest"));
             }
@@ -819,7 +861,7 @@ impl Group {
                 let tokens = node.tokens.iter();
                 let tokens: Vec<_> = tokens
                     .map(|t| {
-                        let told = [&node.heard, &node.before, &node.let_go];
+                        let told = [&node.heard, &node.before, &node.let_go, &node.unlearned];
                         (t.0, keys[t.1], told.map(|ids| ids.contains(&t.0)))
                     })
                     .collect();
@@ -829,6 +871,9 @@ impl Group {
                     node.unheard,
                     node.hidden,
                     node.untold,
+                    node.met,
+                    node.declared,
+                    node.cut,
                 );
                 (
                     nodes[at],
@@ -929,6 +974,7 @@ fn walks_every_way(replays: bool) {
         }
         ways = longer;
     }
+    println!("{walks} ways of {DEPTH} events, {} apart", seen.len());
     assert!(walks > 10_000, "the ways fork: {walks}");
 }
 

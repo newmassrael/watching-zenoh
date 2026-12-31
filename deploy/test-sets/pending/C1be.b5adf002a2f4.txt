@@ -1,0 +1,10 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1be wz-session-core lib :: wz-session-core|src/lib.rs|dropped::tests::a_chain_ended_here_names_the_drop_and_one_ended_by_its_link_names_none" = ""
+"C1be wz-session-core lib :: wz-session-core|src/lib.rs|dropped::tests::the_first_overlong_message_is_told_behind_two_refused_a_buffer" = ""
+"C1be wz-session-core lib :: wz-session-core|src/lib.rs|reply_hold::tests::a_place_taken_for_a_reply_is_kept_for_it" = ""
+"C1be wz-session-core lib :: wz-session-core|src/lib.rs|session_tables::tests::an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read" = ""
+"C1be wz-session-core lib :: wz-session-core|src/lib.rs|transport_refusal::tests::a_ports_refusal_is_told_with_the_code_its_host_left" = ""

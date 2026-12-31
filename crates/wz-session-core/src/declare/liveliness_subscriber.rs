@@ -684,6 +684,20 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.iter(keys)
     }
 
+    /// Whether a token of the group's member tagged `sender` stands here.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub fn stands_of(self, sender: u64) -> bool {
+        let (table, keys) = self.parts();
+        let ids = ids_of(sender);
+        let mut rows = table.0.rows(keys, TOKEN).into_entries();
+        rows.any(|(id, row)| !row.said.is_gone() && ids.contains(&id))
+    }
+
     /// Whether a row is held under `id`, whatever it says.
     #[cfg(feature = "storage-profile")]
     pub fn names(self, id: u64) -> bool {
