@@ -2719,31 +2719,34 @@ typedef struct wz_capi_c_transfer_put_t {
 } wz_capi_c_transfer_put_t;
 
 /* What came of a message: 112 bytes on a 64-bit target, 104 on a 32-bit one,
- * with no padding. A number that does not apply is 0. A struct_size that ends
- * before key is taken, and key is then not written. */
+ * with no padding. A number that does not apply is 0. */
 typedef struct wz_capi_c_transfer_endpoint_event_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
+  const uint8_t *whole; /* the message received whole, in the storage until
+                           it is given back; NULL for another event */
+  size_t whole_len;
   uint64_t id;       /* the id of the transfer received; 0 for a protocol
                         that states none */
-  uint64_t sender;   /* the number its sender is known by */
   uint64_t target;   /* the number of the message it moved */
-  uint64_t total;    /* the bytes it moved */
-  uint64_t reason;   /* the reason its sender gave a transfer up for */
-  uint64_t bytes;    /* how many bytes of a message that failed had arrived */
+  uint64_t key;      /* the key of the instance of the message received */
+  uint64_t sender;   /* the number its sender is known by */
   uint64_t receiver; /* the receiver a message sent is over for */
+  uint64_t total;    /* the bytes it moved */
+  uint64_t bytes;    /* how many bytes of a message that failed had arrived */
+  uint64_t reason;   /* the reason its sender gave a transfer up for */
   uint64_t result;   /* what that receiver last said of it */
   uint32_t message;  /* the message sent, by the number its send gave it */
   uint32_t place;    /* the place a message received whole lies in */
+  wz_capi_c_transfer_has_t has; /* WZ_CAPI_C_TRANSFER_HAS_* of the numbers said */
   wz_capi_c_transfer_event_kind_t kind; /* WZ_CAPI_C_TRANSFER_EVENT_* */
   wz_capi_c_transfer_end_t end;         /* for _RECEIVER_ENDED */
   wz_capi_c_transfer_failure_t failure; /* for _FAILED */
   wz_capi_c_transfer_answer_t answer; /* for _RECEIVER_ENDED, the receiver's
                                     answer to the offer: a refused one's
                                     cause */
-  wz_capi_c_transfer_has_t has; /* WZ_CAPI_C_TRANSFER_HAS_* of the numbers said */
   bool asks; /* for _OFFERED, true when the program is to take or refuse the
                    transfer with wz_capi_c_transfer_endpoint_admit; false for one
                    of a protocol with no offer, opened by its first piece,
@@ -2752,11 +2755,7 @@ typedef struct wz_capi_c_transfer_endpoint_event_t {
                    true when the program is to keep or reject the message with
                    wz_capi_c_transfer_endpoint_judge, which it does not give back
                    until then */
-  uint8_t reserved[1];
-  const uint8_t *whole; /* the message received whole, in the storage until
-                           it is given back; NULL for another event */
-  size_t whole_len;
-  uint64_t key; /* the key of the instance of the message received */
+  uint8_t reserved; /* zero */
 } wz_capi_c_transfer_endpoint_event_t;
 
 /* What an endpoint counted since it was made: 16 bytes on every target, with
@@ -3010,21 +3009,15 @@ bool wz_capi_c_internal_transfer_endpoint_check(
  * (revision @abi-revision(capi-c-transfer-binding-stable)). */
 
 /* How an endpoint is bound to its session
- * (wz_capi_c_transfer_endpoint_bind): 16 bytes on every target, with no
- * padding; the layout of zext_transfer_binding_options_t. */
+ * (wz_capi_c_transfer_endpoint_bind): 16 bytes on a 64-bit target, 8 on a
+ * 32-bit one, with no padding; the layout of zext_transfer_binding_options_t. */
 typedef struct wz_capi_c_transfer_binding_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
   const wz_capi_c_loaned_time_base_t *time_base; /* the clock of the
                                                     endpoint's times, held
                                                     while it is bound; NULL:
                                                     the host's monotonic
                                                     clock from the bind */
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_tail; /* zero; the pointer takes 8 bytes on every target */
-#endif
 } wz_capi_c_transfer_binding_options_t;
 
 /* The host's monotonic clock. */

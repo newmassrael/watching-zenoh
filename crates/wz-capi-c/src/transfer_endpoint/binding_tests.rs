@@ -21,8 +21,8 @@ use crate::abi::{
 use crate::bytes::z_bytes_copy_from_buf;
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::result::{
-    WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_FOUND, WZ_CAPI_C_E_POLICY_OFF, WZ_CAPI_C_E_UNSUPPORTED,
-    Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK,
+    WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_FOUND, WZ_CAPI_C_E_POLICY_OFF, Z_EINVAL, Z_ENULL, Z_EPARSE,
+    Z_OK,
 };
 use crate::session::z_session_loan;
 use crate::sim_world::{Node, World};
@@ -635,13 +635,6 @@ fn a_binding_is_refused_what_it_cannot_carry() {
             said,
             "the key of channel 1 holds a wildcard, which no put names"
         );
-        if core::mem::size_of::<usize>() < 8 {
-            let reserved = wz_capi_c_transfer_binding_options_t {
-                reserved_tail: [1; 8 - core::mem::size_of::<usize>()],
-                ..defaults
-            };
-            assert_eq!(bind(&this, zs, &keys, &reserved).0, WZ_CAPI_C_E_UNSUPPORTED);
-        }
         assert_eq!(
             bind(&this, z_session_loan(&*off), &keys, &defaults).0,
             WZ_CAPI_C_E_POLICY_OFF

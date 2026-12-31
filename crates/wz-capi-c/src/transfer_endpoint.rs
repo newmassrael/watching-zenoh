@@ -1319,7 +1319,7 @@ mod tests {
             assert_eq!(asked.len(), 1);
             assert_eq!(
                 (asked[0].kind, asked[0].asks),
-                (ZEXT_TRANSFER_EVENT_RECEIVED, 1)
+                (ZEXT_TRANSFER_EVENT_RECEIVED, true)
             );
             let place = asked[0].place;
             let reject = |reason| wz_capi_c_transfer_endpoint_reject(receiver, place, reason, 0);
