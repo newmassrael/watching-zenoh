@@ -1685,7 +1685,6 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     notes: super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
     /// Whether the records handed are retractions no member said (`DirectSink::retract_rows`), of one
     /// that left or that said again all it declares without them.
-    #[cfg(feature = "liveliness")]
     left: bool,
     /// Whether the member they are of said of none that it is over, and may be met again: its tokens
     /// are told gone and their rows stay (`TokenNews::keeps`).
@@ -1895,7 +1894,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             turned: face,
             group: Some(GroupHold {
                 notes: super::group::GroupNotes::of(records.actions),
-                #[cfg(feature = "liveliness")]
                 left: false,
                 #[cfg(feature = "liveliness")]
                 keeps: false,
@@ -2958,7 +2956,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cold]
     #[inline(never)]
     fn retract_rows(&mut self, mut rows: wz_session_core::multicast_member_scope::MemberRows) {
-        #[cfg(feature = "liveliness")]
         self.retracts_member(true);
         let face = self.records.face;
         loop {
@@ -2974,7 +2971,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             };
             retraction.lend(|record| self.hand_record(RecordKind::Declare, record));
         }
-        #[cfg(feature = "liveliness")]
         self.retracts_member(false);
     }
 
@@ -3356,7 +3352,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Note whether the records handed from here on are retractions no member said.
-    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cfg(feature = "group")]
     fn retracts_member(&mut self, left: bool) {
         if let Some(group) = &mut self.group {
             group.left = left;
@@ -3551,14 +3547,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 moved
             } else {
                 #[cfg(feature = "group")]
-                self.names_none(&mut held.0, declare);
-                self.declare(&mut held.0, declare, None)
+                let spent = self.names_none(&mut held.0, declare);
+                #[cfg(not(feature = "group"))]
+                let spent = false;
+                !spent && self.declare(&mut held.0, declare, None)
             }
             #[cfg(not(feature = "liveliness"))]
             {
                 #[cfg(feature = "group")]
-                self.names_none(&mut held.0, declare);
-                self.declare(&mut held.0, declare)
+                let spent = self.names_none(&mut held.0, declare);
+                #[cfg(not(feature = "group"))]
+                let spent = false;
+                !spent && self.declare(&mut held.0, declare)
             }
         };
         if let Some(held) = taken {
@@ -4754,9 +4754,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Have the entity `declare` names held under the name its member gives it
     /// (`registry::name_entity`), before it is read. Whether that member takes back by it what no word of
-    /// it says it holds, so nothing ends: a token by an id that names none it was heard to say, or what
-    /// its node said at an address it was met at since. Where nothing says what the node holds, it is
-    /// asked for what it declares.
+    /// it says it holds, so nothing ends: a token by an id that names none it was heard to say, or
+    /// anything where it says so at an address its node was not met at last. Where nothing says what the
+    /// node holds, it is asked for what it declares.
     #[cfg(feature = "group")]
     #[inline]
     fn names_none(
@@ -4768,7 +4768,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return false;
         };
         // One no member said names the very row it takes away.
-        #[cfg(feature = "liveliness")]
         if group.left {
             return false;
         }
@@ -4785,7 +4784,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             place.row.peer.remote().key_of(kind, id).is_some()
         };
         let by_key = wz_session_core::declare::remote::said_by_key(kind, id);
-        if !by_key && names(id) {
+        // A retraction that may be late ends nothing, the row it names at its own address neither.
+        let late =
+            || taken_back && group.notes.stands_beside(sender) && !group.notes.is_met_last(sender);
+        if !by_key && names(id) && !late() {
             return false;
         }
         // One said by its key is found by it among those of its own address, and a token taken back by
@@ -4804,7 +4806,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             group.notes.is_met_last(sender),
         );
         if named.asks {
-            group.notes.note_owed(sender);
+            // An answer that is on its way may have said what a late retraction names ahead of it, so it is
+            // none of the whole.
+            if named.spent {
+                group.notes.note_handed_on(sender);
+            } else {
+                group.notes.note_owed(sender);
+            }
         }
         named.spent
     }

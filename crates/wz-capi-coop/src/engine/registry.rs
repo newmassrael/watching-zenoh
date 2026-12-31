@@ -4707,8 +4707,8 @@ unsafe fn said_on<'t>(
 ///
 /// Where the node was not met last at the address that says it (`GroupNotes::is_met_last`), the word is
 /// one of the life the node is in or one of a life before that came late, and nothing on the wire tells
-/// which. What it declares is held as said there, it ends nothing said elsewhere, and the answer of the
-/// node tells.
+/// which. What it declares is held as said there, it ends nothing, said there or elsewhere, and the answer
+/// of the node tells.
 // Out of line: an entity comes by a name of its own, and is taken back by it.
 #[cfg(feature = "group")]
 #[cold]
@@ -4741,7 +4741,9 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
     let key = named_key(declare, spaces, composed);
     let by_key = said_by_key(kind, id);
     let own = key.filter(|_| by_key);
-    if own.is_some_and(|key| (place.row.peer.remote().held_by_key(kind, sender, key)).is_some()) {
+    if (last || !taken_back)
+        && own.is_some_and(|key| (place.row.peer.remote().held_by_key(kind, sender, key)).is_some())
+    {
         // Its Declare finds it at the address that says it.
         return Named::default();
     }
@@ -4775,7 +4777,7 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
             let says = |held| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
             let Some(key) = key else {
                 return Named {
-                    asks: taken_back && !last && alike(&|held, _| far(held)).is_some(),
+                    asks: taken_back && !last && alike(&|_, _| true).is_some(),
                     spent: taken_back && tokens.iter().any(|(held, _)| says(held)),
                 };
             };
@@ -4793,7 +4795,8 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
             (found, ended, asks)
         }
     };
-    let late = !last && found.into_iter().chain(ended).any(far);
+    // What a late word declared lies where that came from, so where it lies tells no more than the word.
+    let late = !last && (found.into_iter().chain(ended)).any(|held| taken_back || far(held));
     // The token `record` names is given its name once the one that ends has left it.
     let renamed = ended.filter(|_| !asks && !late).or(found);
     if let Some((held, place)) = renamed
@@ -4813,10 +4816,10 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
 #[cfg(feature = "group")]
 #[derive(Clone, Copy, Default)]
 pub(super) struct Named {
-    /// Whether the member is asked for what it declares: what the word names stands elsewhere, and
-    /// nothing says which of them its node holds.
+    /// Whether the member is asked for what it declares: the word may be late or what it names stands
+    /// elsewhere, and nothing says what its node holds.
     pub(super) asks: bool,
-    /// Whether it takes back what no word of its member says it holds: nothing ends by it.
+    /// Whether it takes back what no word of its member says it holds, or may be late: nothing ends by it.
     pub(super) spent: bool,
 }
 
