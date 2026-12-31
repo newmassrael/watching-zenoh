@@ -2696,7 +2696,7 @@ pub struct SessionLinkActions<R: SessionRuntime, T: TimeSource> {
 /// would have run: the job is owned for the reason upstream owns its message
 /// before `spawn_blocking` (`NetworkMessageExt::to_owned(&msg)`), and carrying
 /// the bytes rather than a typed message keeps ONE chokepoint — the session's
-/// private `dispatch_network_message_at` — for every kind a session
+/// private `dispatch_network_message_of` — for every kind a session
 /// sends. Opaque to the runtime, which only passes it back to
 /// [`SessionLinkActions::run_block_first_job`].
 ///
@@ -2732,7 +2732,7 @@ pub const KEEPS_FIRSTS: bool = cfg!(wz_first_waits);
 const _: () =
     assert!(!(DispatchStage::FIRST_PLACE as u64) & crate::tx_deadline::MANY_MESSAGES != 0);
 
-/// Which pass through [`SessionLinkActions::dispatch_network_message_at`] a message is on: what
+/// Which pass through [`SessionLinkActions::dispatch_network_message_of`] a message is on: what
 /// holds of its send, a bit for each answer the chokepoint asks. A stage is one of the values named
 /// below, so the chokepoint reads the word and never which stage it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3144,7 +3144,7 @@ macro_rules! answer_no_room {
     }};
 }
 
-/// How a pass through [`SessionLinkActions::dispatch_network_message_at`] ended, when it did not
+/// How a pass through [`SessionLinkActions::dispatch_network_message_of`] ended, when it did not
 /// fail: the message left, or (only on `DispatchStage::PROBE`) its conduit had no room for it, or
 /// it is a chain of fragments, and nothing was sent, counted or closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6367,7 +6367,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the core owns
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if msg.congestion_control() == CongestionControl::BlockFirst {`).
     ///
-    /// Called by [`Self::dispatch_network_message_at`] for a `BlockFirst` message
+    /// Called by [`Self::dispatch_network_message_of`] for a `BlockFirst` message
     /// once the session has a link to send on. Answers `false` when the caller
     /// is to send the message NOW: this session has no hand-off (a runtime
     /// without a second thread, which sends block-first as blocking). Answers
@@ -6476,9 +6476,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // A failure has no caller to reach, as upstream's background push has
         // none: a congestion close or a lost link surfaces through the
         // session's own machinery.
-        let _ = self.dispatch_network_message_at(
+        let _ = self.dispatch_network_message_of(
             DispatchStage::SCHEDULED,
-            crate::transport_tx::OutboundMessage {
+            &crate::transport_tx::OutboundMessage {
                 outbound: crate::transport_tx::Outbound {
                     conduit: Conduit::new(priority, reliable),
                     qos,
@@ -7672,7 +7672,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `mtu = min(link MTU, negotiated batch_size)` where the
     /// negotiated value is `min(own, peer)` (unicast/transport.c:47-49
     /// sizes the TX wbuf to exactly that). Closes the R311jm carry —
-    /// before this, `dispatch_network_message_at` sized against the LOCAL
+    /// before this, `dispatch_network_message_of` sized against the LOCAL
     /// advertisement only and a frame could exceed what the peer's RX
     /// buffer accepts.
     ///
@@ -9300,7 +9300,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (the session is up while ≥1 link is live — a dead link fails over); for a
     /// SINGLE-link session (empty set) it is this binding's own `self.link` F2
     /// gate, byte-identical to the pre-multilink behavior. Read on the data send
-    /// hot path (`Self::dispatch_network_message_at`).
+    /// hot path (`Self::dispatch_network_message_of`).
     #[cfg(feature = "transport-multilink")]
     pub fn session_send_available(&self) -> bool {
         if self.link_count() > 0 {
@@ -10081,7 +10081,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// transport-lowlatency — the negotiated lowlatency capability for this
-    /// session. Read by the lean tx seam (`Self::dispatch_network_message_at`)
+    /// session. Read by the lean tx seam (`Self::dispatch_network_message_of`)
     /// and the lean rx seam (`drive::dispatch_datagram`); true only
     /// when BOTH peers offered the ext.
     #[cfg(feature = "transport-lowlatency")]
@@ -13143,18 +13143,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (`Self::dispatch_asked`).
     #[cfg(wz_data_send)]
     #[inline(always)]
-    fn dispatch_network_message_at(
-        &self,
-        stage: DispatchStage,
-        message: crate::transport_tx::OutboundMessage<'_>,
-    ) -> Result<Dispatched, SendWireError> {
-        self.dispatch_network_message_of(stage, &message)
-    }
-
-    /// [`Self::dispatch_network_message_at`] of a message its caller holds, which is not copied for
-    /// the send.
-    #[cfg(wz_data_send)]
-    #[inline(always)]
     fn dispatch_network_message_of(
         &self,
         stage: DispatchStage,
@@ -14118,7 +14106,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// room, would wait for the sender, who waits for it (measured: a publisher of kilobyte
     /// messages stopped for good within seconds, on both threads asleep). Skipping is safe
     /// because a sender that finds the writer owed a flush asks for one again when it is done
-    /// with the conduit, whatever the outcome ([`Self::dispatch_network_message_at`]'s last
+    /// with the conduit, whatever the outcome ([`Self::dispatch_network_message_of`]'s last
     /// step), and the writer then runs this again and finds the lock free.
     ///
     /// Two callers need the answer. The writer's flush ([`Self::flush_staged`]) hands it on:
@@ -14658,7 +14646,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let qos = &mut message.outbound.qos;
             *qos = qos.with_congestion(crate::qos::CongestionControl::Block);
         }
-        self.dispatch_network_message_at(stage, message)
+        self.dispatch_network_message_of(stage, &message)
     }
 
     /// Open the batching window for good, because the link's writer pulls what the conduits
@@ -14941,7 +14929,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R311jq — typed chokepoint entries: each hands its per-type body
     /// encoder (`crate::frame_encode::*_body`, the single home of the
-    /// encode projection) to [`Self::dispatch_network_message_at`], which
+    /// encode projection) to [`Self::dispatch_network_message_of`], which
     /// owns the frame SN. cfg = the union of the routed `send_*` callers
     /// (a build where no caller exists must not carry the dead symbol).
     #[cfg(feature = "codec-push")]
@@ -14954,7 +14942,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendWireError> {
         let class = self.outbound_push_class(&push);
         crate::owned_send::push(&push, priority, reliable, class, |message| {
-            self.dispatch_network_message_at(DispatchStage::FRESH, message)
+            self.dispatch_network_message_of(DispatchStage::FRESH, &message)
         })
         .map(|_| ())
     }
@@ -15007,7 +14995,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<Dispatched, SendWireError> {
         let class = self.outbound_push_class(push);
         crate::owned_send::push(push, priority, reliable, class, |message| {
-            self.dispatch_network_message_at(stage, message)
+            self.dispatch_network_message_of(stage, &message)
         })
     }
 
@@ -15521,9 +15509,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let class = self.stats_keys_of(encoded.stats_class(), || encoded.keyexpr());
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
-        let ended = self.dispatch_network_message_at(
+        let ended = self.dispatch_network_message_of(
             DispatchStage::PROBE,
-            crate::transport_tx::OutboundMessage::publication(
+            &crate::transport_tx::OutboundMessage::publication(
                 priority,
                 reliable,
                 encoded.qos(),
@@ -16243,7 +16231,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// band off its own `ext_qos` in `dispatch_response`), so a non-DEFAULT
     /// priority reaching a non-Push message is inert rather than mis-banded. A
     /// non-QoS session further clamps `priority` back to DEFAULT downstream in
-    /// [`Self::dispatch_network_message_at`] (`is_qos()` gate), so the twin is a no-op
+    /// [`Self::dispatch_network_message_of`] (`is_qos()` gate), so the twin is a no-op
     /// on every build that has not negotiated per-priority conduits.
     #[cfg(any(
         feature = "codec-push",
@@ -16469,7 +16457,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
         crate::owned_send::declare(declare, self.declare_form(), reliable, |message| {
-            self.dispatch_network_message_at(stage, message)
+            self.dispatch_network_message_of(stage, &message)
         })
     }
 
@@ -16697,10 +16685,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// multi-node flood fragments correctly — PROVIDED `transport-fragmentation`
     /// is on, which the `routing-peer` feature PULLS (R311rd); without it an
     /// oversize OAM is dropped at the `u16` stream guard. Co-gated on
-    /// `codec-push`: the OAM TX rides the `dispatch_network_message_at` send
+    /// `codec-push`: the OAM TX rides the `dispatch_network_message_of` send
     /// infrastructure the data plane brings (`routing-peer` pulls codec-push), so
     /// `codec-linkstate` alone — an encode-only build — does not pull this
-    /// send path (which would orphan it without `dispatch_network_message_at`).
+    /// send path (which would orphan it without `dispatch_network_message_of`).
     #[cfg(all(feature = "codec-linkstate", feature = "codec-push"))]
     #[cfg(feature = "alloc")]
     fn dispatch_oam(
@@ -16724,7 +16712,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
         crate::owned_send::oam(oam, reliable, |message| {
-            self.dispatch_network_message_at(stage, message)
+            self.dispatch_network_message_of(stage, &message)
         })
     }
 
@@ -16752,9 +16740,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let Ok(()) = oam.encode(out);
             Ok(())
         };
-        self.dispatch_network_message_at(
+        self.dispatch_network_message_of(
             DispatchStage::FRESH,
-            crate::transport_tx::OutboundMessage::oam(
+            &crate::transport_tx::OutboundMessage::oam(
                 oam.qos(),
                 reliable,
                 crate::transport_tx::size_hint(|| oam.encoded_len()),
@@ -16797,7 +16785,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "transport-batching")]
         let qos = crate::declare_ext_qos::read_request_qos(request);
         let ended = crate::owned_send::request(request, reliable, class, |message| {
-            self.dispatch_network_message_at(stage, message)
+            self.dispatch_network_message_of(stage, &message)
         })?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
@@ -16928,7 +16916,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
         crate::owned_send::interest(interest, reliable, |message| {
-            self.dispatch_network_message_at(stage, message)
+            self.dispatch_network_message_of(stage, &message)
         })
     }
 
@@ -17970,13 +17958,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             );
             #[cfg(not(feature = "transport-stats"))]
             let class = crate::stats::NetworkStatsClass::unread();
-            self.dispatch_network_message_at(
+            self.dispatch_network_message_of(
                 DispatchStage::FRESH,
                 // A Put built here carries no extension, so no `ext_qos`: the
                 // default QoS, which `read_push_qos` answers for the same message.
                 // The borrowed composition the multicast TX of a build with no
                 // allocator encodes too (`multicast_tx::MulticastTxPut`).
-                crate::transport_tx::OutboundMessage::publication(
+                &crate::transport_tx::OutboundMessage::publication(
                     priority,
                     reliable,
                     crate::sample::QosLevel::DEFAULT,
@@ -18296,9 +18284,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // and no owned mirror.
         #[cfg(all(feature = "codec-push", not(feature = "alloc")))]
         {
-            self.dispatch_network_message_at(
+            self.dispatch_network_message_of(
                 DispatchStage::FRESH,
-                crate::transport_tx::OutboundMessage::publication(
+                &crate::transport_tx::OutboundMessage::publication(
                     Priority::DEFAULT,
                     reliable,
                     crate::sample::QosLevel::DEFAULT,
@@ -21303,9 +21291,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // constant, and the link lends a slot of this size. A query the writer refuses counts as
         // zero and is refused by the encode below with its own error.
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
-        let ended = self.dispatch_network_message_at(
+        let ended = self.dispatch_network_message_of(
             DispatchStage::FRESH,
-            crate::transport_tx::OutboundMessage::query(
+            &crate::transport_tx::OutboundMessage::query(
                 qos,
                 true,
                 size,
