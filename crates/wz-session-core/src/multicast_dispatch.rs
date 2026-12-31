@@ -1311,9 +1311,9 @@ impl NodeDebt {
     }
 
     /// The member ended its answer to the last ask, whether its tokens were asked for with it (`asked`)
-    /// and whether it said them (`tokens`): whether that was the whole of what is owed. `left`, asked of an answer with nothing of it lost,
-    /// is whether it is none of the whole all the same. Where the ask for it is yet to leave, the last
-    /// was for none of it.
+    /// and whether it said them (`tokens`): whether that was the whole of what is owed. `left`, asked of
+    /// an answer with nothing of it lost, is whether it is none of the whole all the same. Where the ask
+    /// for it is yet to leave, the last was for none of it.
     fn answered(&self, (asked, tokens): (bool, bool), left: impl FnOnce() -> bool) -> bool {
         if self.is(Self::NOW) {
             return false;
@@ -1322,7 +1322,10 @@ impl NodeDebt {
         #[cfg(feature = "liveliness-subscriber")]
         let unread = !asked && !tokens && self.at() == Self::OWED && self.is_unread();
         #[cfg(not(feature = "liveliness-subscriber"))]
-        let unread = false;
+        let unread = {
+            let _ = asked;
+            false
+        };
         let whole = self.at() == Self::OWED && !unread && !left();
         let to = if whole { Self::HEARD } else { Self::HOLED };
         if whole {
