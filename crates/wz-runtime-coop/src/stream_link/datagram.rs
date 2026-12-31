@@ -1081,6 +1081,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(outcome) = self.keep_paced(peer, slot, start, len, carried) {
             return Some(outcome);
         }
+        // One the link does not keep is its session's to answer for.
+        let _ = carried;
         // What the frame's room was asked with is no wait of a batch offered later.
         #[cfg(wz_sends_wait)]
         {
