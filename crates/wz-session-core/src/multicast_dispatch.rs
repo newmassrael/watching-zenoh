@@ -2948,7 +2948,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     let same_offer = qos_next_sns.is_none();
                     !(same_offer
                         && peer.rx.whatami() == Some(baseline.whatami)
-                        && peer.rx.lease_ms() == Some(baseline.lease_ms))
+                        && peer.rx.is_held_to(baseline.lease_ms))
                 }
                 _ => false,
             };

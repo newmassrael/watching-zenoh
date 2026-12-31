@@ -12,7 +12,7 @@
 
 use super::*;
 use crate::group_member::{
-    GroupMemberAnswerEndRef, GroupMemberDueEnum as Due, GroupMemberEvent, GroupMemberMachine,
+    GroupMemberAnswerEndRef, GroupMemberCompiled, GroupMemberDueEnum as Due, GroupMemberEvent,
     GroupMemberNodeFrameRef, GroupMemberNodeJoinRef, GroupMemberTokensHeardRef,
     GroupMemberWordEndRef, GroupMemberWordTokenRef,
 };
@@ -40,8 +40,9 @@ pub(super) struct NodeSeat {
     /// The row of the address it was met at last. It stands where any of the node's does.
     last: Cell<u16>,
     /// The numbers held at that address before the JOIN that has yet to be gone on from
-    /// ([`Held::was`]).
-    was: Cell<Option<Numbers>>,
+    /// ([`Held::was`]). Of no meaning but where they are held ([`Self::was`]).
+    was: Cell<Numbers>,
+    holds_was: Cell<bool>,
     node: MemberNode,
 }
 
@@ -50,8 +51,24 @@ impl NodeSeat {
         Self {
             taken: false,
             last: Cell::new(0),
-            was: Cell::new(None),
+            was: Cell::new(Numbers {
+                heard: 0,
+                stated: 0,
+            }),
+            holds_was: Cell::new(false),
             node: MemberNode::new(),
+        }
+    }
+
+    /// The numbers held before a JOIN that has yet to be gone on from, `None` where there is no such JOIN.
+    fn was(&self) -> Option<Numbers> {
+        self.holds_was.get().then(|| self.was.get())
+    }
+
+    fn hold_was(&self, was: Option<Numbers>) {
+        self.holds_was.set(was.is_some());
+        if let Some(was) = was {
+            self.was.set(was);
         }
     }
 }
@@ -227,7 +244,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         &self,
         home: usize,
         now_ms: u64,
-        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+        event: impl FnOnce(&mut GroupMemberCompiled<Recorded>),
     ) -> NodeDuties {
         let Some(seat) = self.seat(home) else {
             return NodeDuties::NONE;
@@ -243,7 +260,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         &self,
         home: usize,
         now_ms: u64,
-        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+        event: impl FnOnce(&mut GroupMemberCompiled<Recorded>),
     ) -> NodeDuties {
         let duties = self.turn(home, now_ms, event);
         self.wakes_for(home, now_ms);
@@ -392,7 +409,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if let (Some(other), Some(seat)) = (other, self.seat(home)) {
             if usize::from(seat.last.get()) == row {
                 seat.last.set(short(other));
-                seat.was.set(None);
+                seat.hold_was(None);
             }
         }
         other.is_some()
@@ -463,7 +480,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             numbers: row
                 .and_then(|row| self.peers.get(row))
                 .and_then(PeerSlot::numbers),
-            was: seat.and_then(|seat| seat.was.get()).filter(|_| last),
+            was: seat.and_then(|seat| seat.was()).filter(|_| last),
         };
         judge_join(said, sent, ring, held)
     }
@@ -507,7 +524,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             match duty {
                 Duty::DoubtLife => {
                     anew = true;
-                    seat.was.set(before);
+                    seat.hold_was(before);
                     if let Some(ends_ms) = ends_ms {
                         seat.node.former_ends(ends_ms);
                     }
@@ -515,16 +532,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 Duty::DoubtLifeAgain => {
                     anew = true;
                     if !last {
-                        seat.was.set(before);
+                        seat.hold_was(before);
                     }
                 }
                 Duty::EndLife => {
                     anew = true;
-                    seat.was.set(None);
+                    seat.hold_was(None);
                 }
                 Duty::KeepFormer => {
                     anew = false;
-                    if let Some(was) = seat.was.take().filter(|_| last) {
+                    let was = seat.was().filter(|_| last);
+                    seat.hold_was(None);
+                    if let Some(was) = was {
                         if let Some(slot) = self.peers.get_mut(row) {
                             slot.goes_back_to(was);
                         }
@@ -534,8 +553,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
         }
         if let Some(seat) = self.seat(home) {
-            if seat.node.read(|policy| policy.proved()) {
-                seat.was.set(None);
+            if seat.node.held().proved() {
+                seat.hold_was(None);
             }
         }
         anew
@@ -666,7 +685,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         met.duties = self.turn(home, now_ms, |node| node.process_node_join_with(said));
         if let Some(seat) = self.seat(home) {
             if !was_last {
-                seat.was.set(None);
+                seat.hold_was(None);
                 seat.last.set(short(row));
             }
             seat.node
@@ -785,7 +804,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let Some((row, slot, seat)) = known else {
             return HeadIngest::UnknownPeer;
         };
-        let (proved, adrift) = (seat.node).read(|policy| (policy.proved(), policy.adrift()));
+        let (proved, adrift) = {
+            let held = seat.node.held();
+            (held.proved(), held.adrift())
+        };
         let elsewhere = usize::from(seat.last.get()) != row;
         let gates = slot.rx.gates();
         let next = || {
@@ -833,7 +855,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 return unknown;
             }
             slot.rx.heard(now_ms);
-            if seat.node.read(|policy| policy.adrift()) {
+            if seat.node.held().adrift() {
                 return HeadMet::of(stale);
             }
             let mut met = HeadMet::of(slot.gated(row, head));
@@ -847,7 +869,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             life: Some(seat.node.life.get()),
             last,
             numbers: before,
-            was: seat.was.get(),
+            was: seat.was(),
         };
         let Judged { life, was } =
             judge_frame(sn::from_wire(head.sn), slot.rx.gates().ring(), held);
@@ -869,7 +891,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         };
         let reads = self
             .seat(home)
-            .is_some_and(|seat| seat.node.here() && seat.node.read(|policy| policy.reads()));
+            .is_some_and(|seat| seat.node.here() && seat.node.held().reads());
         if !stands && reads {
             met.arrived = self.rises(row, now_ms);
         }
@@ -1021,7 +1043,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         &self,
         sender: u64,
         now_ms: u64,
-        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+        event: impl FnOnce(&mut GroupMemberCompiled<Recorded>),
     ) -> NodeDuties {
         self.home_tagged(sender)
             .map_or(NodeDuties::NONE, |home| self.give(home, now_ms, event))
@@ -1049,7 +1071,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.owes_join.next.has(NextAsk::HELD, true);
         }
         let heard = GroupMemberTokensHeardRef { stand };
-        let event = |node: &mut GroupMemberMachine<Recorded>| node.process_tokens_heard_with(heard);
+        let event =
+            |node: &mut GroupMemberCompiled<Recorded>| node.process_tokens_heard_with(heard);
         self.gives_each(from, now_ms, event, |_| true)
     }
 
@@ -1058,7 +1081,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// the ask is sure to leave, and before a word of its answers is read.
     pub fn asks_node(&self, from: usize, now_ms: u64) -> Option<(usize, NodeDuties)> {
         let event =
-            |node: &mut GroupMemberMachine<Recorded>| node.process_event(GroupMemberEvent::AskDue);
+            |node: &mut GroupMemberCompiled<Recorded>| node.process_event(GroupMemberEvent::AskDue);
         self.gives_each(from, now_ms, event, |seat| self.asks_by(seat, now_ms))
     }
 
@@ -1066,7 +1089,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         &self,
         from: usize,
         now_ms: u64,
-        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+        event: impl FnOnce(&mut GroupMemberCompiled<Recorded>),
         which: impl Fn(&NodeSeat) -> bool,
     ) -> Option<(usize, NodeDuties)> {
         let mut homes = from..self.peers.len();
@@ -1121,7 +1144,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let homes = 0..self.peers.len();
         let seats = homes.filter_map(|home| self.seat(home));
         let mut asked = seats.filter(|seat| self.asks_by(seat, now_ms));
-        let tokens = |seat: &NodeSeat| seat.node.read(|policy| policy.tokens());
+        let tokens = |seat: &NodeSeat| seat.node.held().tokens();
         asked.next().map(|first| tokens(first) || asked.any(tokens))
     }
 
