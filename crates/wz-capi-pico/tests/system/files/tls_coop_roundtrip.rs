@@ -29,7 +29,7 @@
 
 use std::ffi::{CStr, CString};
 
-use wz_capi_pico::result::Z_ERR_CONFIG_LOCATOR_INVALID;
+use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_LOCATOR_INVALID};
 use wz_capi_pico::{
     ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
     Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
@@ -254,6 +254,48 @@ fn a_dial_whose_roots_hold_no_certificate_does_not_open() {
         dial(&time, &listener, &cert),
         "CONTROL: the dial that trusts the listener",
     );
+}
+
+/// Roots given by a file and by a base64 value, of which one holds no certificate, refuse the open of
+/// a dial whose listener the other one vouches for: opened, the session would verify its peers by
+/// fewer authorities than its config names, and be told nothing of it. The CONTROL: the same dial
+/// opens and carries a put once each of the two holds a certificate, so the refusal is the empty
+/// one's.
+#[test]
+fn a_dial_does_not_open_on_the_one_of_its_two_roots_that_reads() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let scratch = Scratch::new("tls-one-root-reads");
+    let (cert, key) = localhost_cert_key_pem();
+    let (other, _) = localhost_cert_key_pem();
+    let listener = listen(&time, &cert, &key);
+    let at = listener.at("127.0.0.1");
+    let trusting = |file: &str, value: &str| {
+        let by_file = (
+            Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
+            scratch.file("root.pem", file),
+        );
+        dial_with(
+            &time,
+            &[&at],
+            &[by_file, roots(value), name_check(c"false")],
+        )
+    };
+    const NOTE: &str = "a note, and no PEM";
+    for (file, value, empty) in [
+        (cert.as_str(), NOTE, "the base64 value"),
+        (NOTE, cert.as_str(), "the file"),
+    ] {
+        assert_eq!(
+            trusting(file, value).err(),
+            Some(Z_EINVAL),
+            "{empty} holds no certificate"
+        );
+    }
+    for (file, value) in [(&cert, &other), (&other, &cert)] {
+        let client = opened(trusting(file, value), "CONTROL: both hold a certificate");
+        carries(&client, &listener);
+    }
 }
 
 /// A dial that states no name check checks the listener's name, as zenoh-pico's dial does
