@@ -1918,7 +1918,9 @@ struct Meeting {
     pools: usize,
     /// The bytes from that buffer's cell on that lie on it.
     front: usize,
-    /// Whether the first transmit slot's front is among them.
+    /// Whether the first transmit slot's front is among them, which the count of the pages an open
+    /// writes reads ([`LaidPlan::opened_pages`]).
+    #[cfg(any(test, wz_face_spans))]
     sends: bool,
 }
 
@@ -2281,6 +2283,7 @@ impl TransportRows {
         Meeting {
             pools,
             front,
+            #[cfg(any(test, wz_face_spans))]
             sends,
         }
     }
