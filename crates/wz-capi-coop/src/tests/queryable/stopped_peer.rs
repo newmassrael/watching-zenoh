@@ -930,3 +930,106 @@ fn two_sessions_that_ask_each_other_for_answers_of_every_kind_keep_their_link() 
         }
     });
 }
+
+/// A peer asks many queries, each with a small put behind it in a frame of its own, and takes none of
+/// the answers until it asked them all, or until the session reads no more of them; and reads then, at
+/// once or once the wait for its room is long over. No query is handed to the program before the answers
+/// to those before it left, so none of its replies is refused: each query is answered whole, in the order
+/// asked, and the end of one goes before the reply to the next. The CONTROL is that some query waits
+/// while the peer takes nothing. Turned red by a query handed while an answer waits past its wait for
+/// room (`owed::Debts::requests_wait`), or by a reply that goes before the end of the query before its
+/// own.
+#[test]
+fn a_peer_that_reads_late_is_answered_every_query_whole_and_in_order() {
+    /// As many as any queue between the two could hide.
+    const ASKED_IN_ALL: u32 = 5_000;
+    const REPLY: usize = 1_500;
+    for late_us in [0, 3 * WAIT_US] {
+        let seed = 0x5eed;
+        let of = format!("read {late_us} us late");
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    lease_ms: 100 * ROUTER_LEASE_MS,
+                    tx_queue: TxQueueConf {
+                        wait_before_close_us: WAIT_US,
+                        no_progress_us: None,
+                        expiry_keeps_session: true,
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xfd),
+                    ..asks
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let refused: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let handed: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let (into, asked) = (refused.clone(), handed.clone());
+        declare(&engine, "demo/stopped/**", move |engine, query, row| {
+            asked.lock().push(row.rid);
+            if reply_own(engine, query, row, &[0x5a; REPLY]).is_err() {
+                into.lock().push(row.rid);
+            }
+        });
+        sim.steps_until(&engine, 0, "the peer to see the queryable", || {
+            peer.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        let ask = |rid| {
+            asks(&peer, rid);
+            peer.send(Command::Push("demo/seen", b"put"));
+            sim.turn();
+        };
+        let mut rid = 0;
+        while rid < ASKED_IN_ALL {
+            rid += 1;
+            ask(rid);
+            sim.steps_until(&engine, 0, "the query to be read or left", || {
+                sim.waiting_for_the_session() == 0
+                    || engine.reads_stopped_for_room()
+                    || engine.leaves_a_record()
+            });
+            if engine.reads_stopped_for_room() || engine.leaves_a_record() {
+                break;
+            }
+        }
+        let read_to = rid;
+        let clock = sim.clock();
+        let from_us = clock.now_us();
+        sim.steps_with_time(&engine, STEP_MS, "the peer to be late", || {
+            clock.now_us() - from_us >= late_us
+        });
+        assert!(
+            handed.lock().len() < read_to as usize,
+            "CONTROL: a query waits of {read_to}, {of}"
+        );
+        assert_eq!(
+            refused.lock().len(),
+            0,
+            "the replies of {:?}.. of {read_to} refused, {of}",
+            refused.lock().first()
+        );
+        sim.give_room(STAND_IN_AT);
+        for rid in read_to + 1..=ASKED_IN_ALL {
+            ask(rid);
+        }
+        sim.rest(&engine);
+        assert_eq!(*refused.lock(), [], "none refused as it reads, {of}");
+        let heard: Vec<(&str, u32)> = peer.seen(|s| {
+            let ids = s.answer_ids.iter().copied();
+            s.answers.iter().map(|kind| &**kind).zip(ids).collect()
+        });
+        let whole: Vec<(&str, u32)> = (1..=ASKED_IN_ALL)
+            .flat_map(|rid| [("reply", rid), ("final", rid)])
+            .collect();
+        let first = heard.iter().zip(&whole).position(|(is, due)| is != due);
+        assert_eq!((heard.len(), first), (whole.len(), None), "{of}");
+        assert_eq!(engine.faces_up(), 1, "the link stays up, {of}");
+    }
+}
