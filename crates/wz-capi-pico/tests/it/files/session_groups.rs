@@ -635,6 +635,198 @@ fn a_listener_takes_the_links_its_limits_admit_beside_its_groups() {
     }
 }
 
+/// What the reports of a session's puts said of each of its ends: how many sends of the group and of
+/// the link were taken, and how many of each were dropped.
+#[cfg(all(
+    feature = "link-udp",
+    feature = "link-tcp",
+    feature = "publication-fallback"
+))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Told {
+    taken: [usize; 2],
+    dropped: [usize; 2],
+}
+
+/// Put `says` from `node`, droppable, with both reports asked for: what the write came to, each of
+/// its sends added to `told`, the group's first and the link's second.
+#[cfg(all(
+    feature = "link-udp",
+    feature = "link-tcp",
+    feature = "publication-fallback"
+))]
+unsafe fn put_told(node: &Node, says: &CStr, told: &mut Told) -> u8 {
+    use wz_capi_pico::link_report::{zext_link_outcome_t, zext_link_report_t};
+    use wz_capi_pico::publication::{
+        zext_put, zext_put_options_t, zext_send_report_t, ZEXT_SEND_DROPPED, ZEXT_SEND_SENT,
+    };
+    use wz_capi_pico::{z_put_options_default, z_put_options_t};
+    /// pico's: a put dropped where its link has no room.
+    const Z_CONGESTION_CONTROL_DROP: wz_capi_pico::qos::z_congestion_control_t = 0;
+
+    let mut payload = std::mem::zeroed();
+    assert_eq!(z_bytes_copy_from_str(&mut payload, says.as_ptr()), Z_OK);
+    let mut options: z_put_options_t = std::mem::zeroed();
+    z_put_options_default(&mut options);
+    options.congestion_control = Z_CONGESTION_CONTROL_DROP;
+    let mut entries: [zext_link_outcome_t; 2] = std::mem::zeroed();
+    let mut links: zext_link_report_t = std::mem::zeroed();
+    links.struct_size = size_of::<zext_link_report_t>();
+    links.entries = entries.as_mut_ptr();
+    links.capacity = entries.len();
+    let mut report: zext_send_report_t = std::mem::zeroed();
+    report.struct_size = size_of::<zext_send_report_t>();
+    let ext = zext_put_options_t {
+        report: &mut report,
+        link_report: &mut links,
+        ..zext_put_options_t::default()
+    };
+    // What a drop answers is a policy's (`peer-drop-told`); the reports say it under each.
+    let _ = zext_put(
+        z_session_loan(&**node),
+        z_view_keyexpr_loan(&spoken_on()),
+        z_bytes_move(&mut payload),
+        &options,
+        &ext,
+    );
+    assert_eq!(links.past_capacity, 0, "a send for the group and the link");
+    for entry in &entries[..links.count] {
+        let end = usize::from(entry.node.id != [0; 16]);
+        match entry.outcome {
+            ZEXT_SEND_SENT => told.taken[end] += 1,
+            ZEXT_SEND_DROPPED => told.dropped[end] += 1,
+            other => panic!("a send to an end that stands came to {other}"),
+        }
+    }
+    report.outcome
+}
+
+/// Each droppable put of a session in a group, alone or beside a link it dials, is heard by each end
+/// its report says took it and by no other: what the ends heard and what the reports say was
+/// dropped are together every put made. The write is said sent where some end took it and dropped
+/// where none did. The group has no more room first, then room again as the link's peer stops
+/// reading, so an end drops a put with the other taking it and with none. The CONTROLS are that puts
+/// were taken before each end was full and that each end dropped some. Turned red by a put that
+/// left on the group said to be dropped, as one its links had no room for
+/// (`ReportOut::found_no_room`), or by one dropped said to be sent.
+#[test]
+#[cfg(all(
+    feature = "link-udp",
+    feature = "link-tcp",
+    feature = "publication-fallback"
+))]
+fn each_put_on_a_group_is_heard_or_told_dropped() {
+    use wz_capi_pico::publication::{ZEXT_SEND_DROPPED, ZEXT_SEND_SENT};
+    /// More puts than an end of any test build holds unsent.
+    const FILL_AT_MOST: usize = 5_000;
+    const SAID: &CStr = c"a put whose reports are read";
+
+    let _program = crate::programs::admit_sessions(3);
+    for beside in [false, true] {
+        let world = World::new();
+        let streams = Streams::new();
+        // What a member has not read yet waits in the stack there, so no datagram is lost.
+        streams.keep_refused(1 << 24);
+        let [at_session, at_group, at_link] = [const { Heard::new(Vec::new()) }; 3];
+        // SAFETY: each handle is made here and let go of once; what was heard outlives the
+        // subscribers.
+        unsafe {
+            let mut opened = vec![member(
+                &world,
+                &streams,
+                &[(Z_CONFIG_LISTEN_KEY, KEY_GROUP)],
+                &[],
+                &at_group,
+            )];
+            let mut stated = vec![
+                (Z_CONFIG_MODE_KEY, c"peer"),
+                (Z_CONFIG_LISTEN_KEY, KEY_GROUP),
+            ];
+            let link = streams.next_session();
+            if beside {
+                let listens = [(Z_CONFIG_LISTEN_KEY, Streams::LOCATOR)];
+                opened.push(member(&world, &streams, &listens, &[], &at_link));
+                stated.push((Z_CONFIG_CONNECT_KEY, Streams::LOCATOR));
+            }
+            let from = streams.next_session();
+            opened.push(member(&world, &streams, &stated, &[], &at_session));
+            let session = &opened[opened.len() - 1].0;
+            world.every_until(
+                "each end to hear the session",
+                500,
+                || say(session, c"first"),
+                || holds(&at_group, c"first") && (!beside || holds(&at_link, c"first")),
+            );
+
+            let ends = 1 + usize::from(beside);
+            let mut told = Told::default();
+            let mut puts = 0;
+            // Put until `end` drops one, and one more: what the last two came to.
+            let mut fill = |told: &mut Told, end: usize| -> [u8; 2] {
+                let before = told.dropped[end];
+                loop {
+                    let outcome = put_told(session, SAID, told);
+                    puts += 1;
+                    if told.dropped[end] > before {
+                        assert!(
+                            told.taken[end] > 0,
+                            "CONTROL: end {end} took some, beside {beside}"
+                        );
+                        puts += 1;
+                        return [outcome, put_told(session, SAID, told)];
+                    }
+                    assert_eq!(outcome, ZEXT_SEND_SENT, "beside {beside}, put {puts}");
+                    assert!(puts < FILL_AT_MOST, "end {end} fills, beside {beside}");
+                }
+            };
+            streams.give_room(from, Some(0));
+            let last = fill(&mut told, 0);
+            if beside {
+                // The link has no room either, by then or by one put more.
+                let _ = fill(&mut told, 1);
+                let none = put_told(session, SAID, &mut told);
+                assert_eq!(none, ZEXT_SEND_DROPPED, "neither end has room");
+                streams.stop_reading(from, link, true);
+                streams.give_room(from, None);
+                world.for_ms(100);
+                let before = told;
+                let on_group = put_told(session, SAID, &mut told);
+                assert_eq!(told.taken[0], before.taken[0] + 1, "the group has room");
+                assert_eq!(told.dropped[1], before.dropped[1] + 1, "the link has none");
+                assert_eq!(on_group, ZEXT_SEND_SENT, "the group took it");
+                puts += 2;
+                streams.stop_reading(from, link, false);
+            } else {
+                assert_eq!(last, [ZEXT_SEND_DROPPED; 2], "the one end has no room");
+                streams.give_room(from, None);
+                world.for_ms(100);
+                let taken = put_told(session, SAID, &mut told);
+                assert_eq!(taken, ZEXT_SEND_SENT, "the group has room");
+                puts += 1;
+            }
+            // A put taken and lost, or heard with its report saying otherwise, comes in the turns
+            // after.
+            world.for_ms(1_000);
+            let heard = [&at_group, &at_link].map(|heard| {
+                let heard = heard.lock().unwrap();
+                heard.iter().filter(|says| *says == SAID.to_bytes()).count()
+            });
+            assert_eq!(heard, told.taken, "beside {beside}: {told:?}");
+            for end in 0..ends {
+                assert_eq!(
+                    heard[end] + told.dropped[end],
+                    puts,
+                    "end {end} beside {beside}: {told:?}"
+                );
+            }
+            for (node, mut subscriber) in opened {
+                z_subscriber_drop(z_subscriber_move(&mut subscriber));
+                world.close(node);
+            }
+        }
+    }
+}
+
 /// Three sessions, one in both groups and one in each: what the first puts is heard once by each
 /// of the others, what each of them puts by the first alone, and nothing one group carried is
 /// handed to the other, as zenoh-pico's peer forwards nothing between its transports. Turned red

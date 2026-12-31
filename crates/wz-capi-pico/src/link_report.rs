@@ -500,7 +500,8 @@ mod tests {
     /// said to have reached some. Only a report no program handed lets a write go on without it. The
     /// CONTROLS: one link that took it, had no room for it, or was never settled. Turned red by a
     /// link that was there read as gone, by a gone one past the room read as there, and by an engine
-    /// that notes nothing read as one that had no link. It says apart that the links that were there had
+    /// that notes nothing read as one that had no link, or by a send noted with its end read as one no
+    /// link had room for. It says apart that the links that were there had
     /// no room, each settled so or left as noted, and never of one a link took, refused, or that
     /// notes nothing.
     #[cfg(feature = "publication-fallback")]
@@ -538,9 +539,19 @@ mod tests {
             assert_eq!(read(&handed, ends), says, "handed: {ends:?}");
             assert!(!handed.goes_without(true), "a program's report");
         }
-        let group = ReportOut::unread();
-        let _ = group.note(None, None, NoRoute);
-        assert!(group.reached_none(), "noted as gone and settled no more");
+        // A group's send is noted once it was made, with its end, and settled no more.
+        let made = Refused(LinkRefusal::TooLarge);
+        for (end, says) in [
+            (NoRoute, (true, false)),
+            (Dropped, (false, true)),
+            (Sent, (false, false)),
+            (made, (false, false)),
+        ] {
+            let group = ReportOut::unread();
+            let _ = group.note(None, None, end);
+            let read = (group.reached_none(), group.found_no_room());
+            assert_eq!(read, says, "noted as {end:?} and settled no more");
+        }
 
         let out = ReportOut::unread();
         assert!(out.goes_without(true) && out.reached_none(), "noted");
@@ -562,6 +573,8 @@ mod tests {
         out.settle(first.expect("an index to settle"), LinkOutcome::Sent);
         out.settle(second.expect("an index to settle"), LinkOutcome::Dropped);
         assert_eq!(out.sends(), (2, 1), "one of the two was taken");
+        let _ = out.note(LinkSlot::new(2), None, LinkOutcome::Sent);
+        assert_eq!(out.sends(), (3, 2), "a group's, noted as taken");
     }
 
     /// A report says how it notes a group: once where it states nothing, a program's built before
