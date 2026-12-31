@@ -1221,7 +1221,9 @@ impl NodeDebt {
     #[cfg(feature = "liveliness-subscriber")]
     fn asked_in_vain(&self) {
         if self.is_unread() {
+            // An answer to the last ask on its way yet is not the whole: it says none of its tokens.
             self.set_word(0, Self::IN_VAIN);
+            self.step(Self::OWED, Self::HOLED);
         }
         if !self.owes_histories() {
             return;
@@ -9677,15 +9679,17 @@ mod tests {
         assert!(d.may_have_said_at(0), "lost before it answered");
     }
 
-    /// The answer to the ask for a member's tokens is what its end says it is: of a member that ended it
-    /// the answer to the ask behind it is one of its tokens too, and of one that ended none, as a member
-    /// that reads no such ask, it is not the whole, and the next is for the tokens that stand. One that
-    /// ended such an answer once reads the ask: where it ends none again, the ask or its answer was
-    /// lost, and the whole of what is owed is not said, to another member's ask either. What it declares
-    /// is read as said again from the ask on to the end of the answer behind it alone. The CONTROLs are the ends of asks
-    /// made without one for tokens. Turned red by a member that ends none read as one that lost it
-    /// (`NodeDebt::lost_tokens`), by one that reads the ask forgotten with the next (`NodeDebt::asked`),
-    /// or by an end of no ask noted (`NodeDebt::tokens_told`).
+    /// The answer to the ask for a member's tokens is what its end says it is: of a member that ended
+    /// it the answer to the ask behind it is one of its tokens too, and of one that ended none, as a
+    /// member that reads no such ask, it is not the whole, and the next is for the tokens that stand,
+    /// whether or not a beat of the lease came ahead of that answer. One that ended such an answer once
+    /// reads the ask: where it ends none again, the ask or its answer was lost, and the whole of what
+    /// is owed is not said, to another member's ask either. What it declares is read as said again from
+    /// the ask on to the end of the answer behind it alone. The CONTROLs are the ends of asks made
+    /// without one for tokens. Turned red by a member that ends none read as one that lost it
+    /// (`NodeDebt::lost_tokens`), by one that reads the ask forgotten with the next
+    /// (`NodeDebt::asked`), by the beat that leaves the last ask's answer the whole
+    /// (`NodeDebt::asked_in_vain`), or by an end of no ask noted (`NodeDebt::tokens_told`).
     #[cfg(feature = "liveliness-subscriber")]
     #[test]
     fn a_members_tokens_are_answered_for_by_the_end_of_their_own_ask() {
@@ -9711,13 +9715,19 @@ mod tests {
             assert!(d.says_tokens_again(0) && !d.told_tokens(0));
         };
 
-        asks_again(&mut d);
-        assert!(!d.note_answered(0), "it reads no such ask");
-        assert!(!d.told_tokens(0) && d.owes_tokens());
-        assert!(!d.says_tokens_again(0), "its answer is over");
-        d.note_asked(true);
-        assert!(d.note_answered(0), "the whole of it, as it stands");
-        assert!(!d.asks_tokens_again() && !d.owes_tokens());
+        for beat in [false, true] {
+            asks_again(&mut d);
+            if beat {
+                // Its answer comes behind the beat that has it asked again.
+                d.peers[0].debt.asked_in_vain();
+            }
+            assert!(!d.note_answered(0), "it reads no such ask, {beat}");
+            assert!(!d.told_tokens(0) && d.owes_tokens(), "{beat}");
+            assert!(!d.says_tokens_again(0), "its answer is over, {beat}");
+            d.note_asked(true);
+            assert!(d.note_answered(0), "the whole of it, as it stands, {beat}");
+            assert!(!d.asks_tokens_again() && !d.owes_tokens(), "{beat}");
+        }
 
         asks_again(&mut d);
         d.note_tokens_told(0);

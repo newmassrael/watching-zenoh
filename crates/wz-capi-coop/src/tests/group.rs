@@ -6822,15 +6822,15 @@ mod alive {
 
     /// A member let go of at its lease and met again is told by what it sent meanwhile, as the number
     /// its JOIN states says. One that sent nothing has its token told again with that JOIN, and is
-    /// asked for none. One that sent what this session did not hear, its token taken back while either
-    /// of the two was stopped, has nothing told again: it is asked to say its tokens again, and as it
-    /// answers no such ask, for those that stand, till it ended its answer, and what that holds is told,
-    /// the token it took back never. One of another life, which says its own, is asked for none. The one
-    /// it takes back right behind that JOIN is told gone again. The CONTROLs are the token told alive,
-    /// then gone. Turned red by a loss's tokens told again whatever the JOIN states
-    /// (`DirectSink::name_as_beside`), by ones told again only as the member answers
-    /// (`DirectSink::let_go_unsaid`), or by a member that sent something asked for no token
-    /// (`NodeDebt::asked_in_vain`). Run under each seed of `SEEDS`.
+    /// asked to say its tokens again, but not for those that stand. One that sent what this session did
+    /// not hear, its token taken back while either of the two was stopped, has nothing told again: it
+    /// is asked to say its tokens again, and as it answers no such ask, for those that stand, till it
+    /// ended its answer, and what that holds is told, the token it took back never. One of another
+    /// life, which says its own, is asked neither way. The one it takes back right behind that JOIN is
+    /// told gone again. The CONTROLs are the token told alive, then gone. Turned red by a loss's tokens
+    /// told again whatever the JOIN states (`DirectSink::name_as_beside`), by ones told again only as
+    /// the member answers (`DirectSink::let_go_unsaid`), or by a member that sent something asked for
+    /// no token (`NodeDebt::asked_in_vain`). Run under each seed of `SEEDS`.
     #[test]
     fn a_member_back_from_its_loss_has_its_tokens_told_by_what_it_sent_meanwhile() {
         use LivelinessSampleKind::{Delete, Put};
@@ -6915,7 +6915,8 @@ mod alive {
                 assert_eq!(asked.len() > 1, gaps, "{asked:?}, {case}");
                 assert_eq!(asked.is_empty(), !gaps, "{asked:?}, {case}");
                 let to_say_again = again_asks_of(&network, 1);
-                assert_eq!(to_say_again.is_empty(), !gaps, "{case}");
+                let goes_on = sent != Sent::AnotherLife;
+                assert_eq!(to_say_again.is_empty(), !goes_on, "{case}");
                 assert_eq!(taken(&heard), [], "till it answers, {case}");
                 let ask = *asks_of(&network, 1, true).last().expect("the ask");
                 let holds: &[_] = if gaps { &[(5, OF_TWO)] } else { &[] };
