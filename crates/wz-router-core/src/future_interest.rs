@@ -118,19 +118,25 @@ pub type FutureSubStore = FutureInterestStore<()>;
 /// flip `false -> true` re-pushes the same id carrying the new (folded) value.
 pub type FutureQablStore = FutureInterestStore<QueryableInfo>;
 
-/// What a FUTURE interest carries beside its target: whether it is AGGREGATE (a match reply is keyed
-/// on the interest keyexpr, not the concrete declaration — pico matches an aggregate interest's
-/// replies by keyexpr EQUALITY). The same for every plane: the value lives on [`Told`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Asked {
-    aggregate: bool,
+/// What a FUTURE interest carries beside its target and the plane it is stored for. The same for
+/// every plane: the value lives on [`Told`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    /// Whether it is AGGREGATE: a match reply is keyed on the interest keyexpr, not the concrete
+    /// declaration (pico matches an aggregate interest's replies by keyexpr EQUALITY).
+    pub aggregate: bool,
+    /// Whether it asks for the declarations of the key expressions too. No store answers it by
+    /// that: it is kept for the interest to be sent on to a gateway as the face asked it.
+    pub keyexprs: bool,
 }
 
-/// A face that asks for one target under two ids asks for the aggregate if either does.
+/// A face that asks for one target under two ids asks for the aggregate if either does, and for
+/// the key expressions.
 impl Held for Asked {
     fn merge(self, other: Self) -> Self {
         Self {
             aggregate: self.aggregate || other.aggregate,
+            keyexprs: self.keyexprs || other.keyexprs,
         }
     }
 }
@@ -470,7 +476,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         face: FaceId,
         interest_id: u64,
         target: Option<&str>,
-        aggregate: bool,
+        asked: Asked,
         origin: Option<InterestOrigin>,
     ) {
         let entry = self.face_entry(face);
@@ -481,7 +487,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
             Some(target) => {
                 self.remove_everything(face, interest_id);
                 self.interests
-                    .insert(keys, face, interest_id, target, Asked { aggregate });
+                    .insert(keys, face, interest_id, target, asked);
             }
             None => {
                 self.interests.remove_id(keys, face, interest_id);
@@ -501,14 +507,14 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         face: FaceId,
         interest_id: u64,
         target: impl Into<Option<String>>,
-        aggregate: bool,
+        asked: Asked,
     ) {
         self.store_with(
             keys,
             face,
             interest_id,
             target.into().as_deref(),
-            aggregate,
+            asked,
             None,
         );
     }
@@ -530,14 +536,14 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         face: FaceId,
         interest_id: u64,
         target: String,
-        aggregate: bool,
+        asked: Asked,
     ) {
         self.store_with(
             keys,
             face,
             interest_id,
             Some(&target),
-            aggregate,
+            asked,
             Some(InterestOrigin::Mesh),
         );
     }
@@ -552,14 +558,14 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         face: FaceId,
         interest_id: u64,
         target: impl Into<Option<String>>,
-        aggregate: bool,
+        asked: Asked,
     ) {
         self.store_with(
             keys,
             face,
             interest_id,
             target.into().as_deref(),
-            aggregate,
+            asked,
             Some(InterestOrigin::PeerHat),
         );
     }
@@ -716,7 +722,14 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// told nothing more of what no interest it still holds asks for: that is forgotten here and
     /// not retracted, and its withdrawal reaches the face no more, as upstream's peer hat forgets it
     /// (`zenoh/src/net/routing/hat/peer/interests.rs` @
-    /// `.remove_simple_resource_interest(msg.id);`). Upstream's record of the tokens it declared
+    /// `.remove_simple_resource_interest(msg.id);`).
+    ///
+    /// What an interest it still holds asks for stays, whenever that interest was asked. Upstream
+    /// counts for a declaration the interests that asked for it as it was told, and not one in later
+    /// declarations alone that came after (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+    /// `fn maybe_propagate_subscriber(` returns at a declaration told already): it forgets the
+    /// declaration with the first interest, and the face, which still asks, is never told that it
+    /// went. Here the face is told. Upstream's record of the tokens it declared
     /// outlives the interest under either hat, so the end of an interest in tokens is
     /// `remove_interest` for both.
     pub fn end_interest(&mut self, keys: &mut KeyTree, face: FaceId, interest_id: u64) -> bool {
@@ -989,17 +1002,17 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     }
 
     /// Every interest a face holds on a key, as it was asked: the face, the id the face gave it, its
-    /// target and whether it is aggregate. One in every key is held for a gateway beside the
+    /// target and what it carries beside it. One in every key is held for a gateway beside the
     /// stores, whole (`hold_beside_the_stores`).
     pub fn asked<'s>(
         &'s self,
         keys: &'s KeyTree,
-    ) -> impl Iterator<Item = (FaceId, u64, &'s str, bool)> + 's {
+    ) -> impl Iterator<Item = (FaceId, u64, &'s str, Asked)> + 's {
         self.faces.iter().flat_map(move |(face, _)| {
             self.interests
                 .on(keys)
                 .ids_of(*face)
-                .map(move |(id, target, asked)| (*face, id, &**target, asked.aggregate))
+                .map(move |(id, target, asked)| (*face, id, &**target, *asked))
         })
     }
 
@@ -1061,6 +1074,17 @@ mod tests {
 
     use crate::hash::RemoteKeyHasher;
 
+    /// An interest answered by each declaration it matches, as a session asks it.
+    const EACH: Asked = Asked {
+        aggregate: false,
+        keyexprs: true,
+    };
+    /// An interest answered once on its own key, as a publisher of a client asks it.
+    const AGGREGATE: Asked = Asked {
+        aggregate: true,
+        keyexprs: true,
+    };
+
     fn face(n: u64) -> FaceId {
         FaceId(n)
     }
@@ -1090,7 +1114,7 @@ mod tests {
     fn the_store_keeps_its_keys_on_the_routers_tree() {
         let mut keys = KeyTree::new(keys());
         let mut store = FutureSubStore::new(&mut keys);
-        store.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), false);
+        store.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), EACH);
         let pushes = store.pushes_for_new(&mut keys, "demo/a", None, |_, _, _, _| ());
         assert_eq!(pushes.len(), 1, "the interest is pushed to");
         assert!(keys.find("demo/**").is_some(), "what was asked");
@@ -1107,7 +1131,7 @@ mod tests {
     fn a_face_that_asks_for_everything_is_pushed_every_key() {
         let mut keys = KeyTree::new(keys());
         let mut store = FutureSubStore::new(&mut keys);
-        store.store_interest(&mut keys, face(3), 7, "demo/*".to_owned(), false);
+        store.store_interest(&mut keys, face(3), 7, "demo/*".to_owned(), EACH);
         let pushed = |store: &mut FutureSubStore, keys: &mut KeyTree, key: &str| {
             let told_all = [
                 (face(2), InterestOrigin::PeerHat),
@@ -1151,16 +1175,16 @@ mod tests {
         let mut s = FutureSubStore::new(&mut keys);
         assert_eq!(s.interests(), 0);
         assert!(!s.holds_interest(&keys, face(1), 7));
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
-        s.store_peer_hat_interest(&mut keys, face(2), 7, "demo/a".to_owned(), false);
-        s.store_reporting_only_interest(&mut keys, face(3), 1, "demo/b".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
+        s.store_peer_hat_interest(&mut keys, face(2), 7, "demo/a".to_owned(), EACH);
+        s.store_reporting_only_interest(&mut keys, face(3), 1, "demo/b".to_owned(), EACH);
         assert_eq!(s.interests(), 3);
         assert!(s.holds_interest(&keys, face(1), 7));
         assert!(
             !s.holds_interest(&keys, face(1), 8),
             "another id of the face"
         );
-        s.store_interest(&mut keys, face(1), 7, "other/**".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 7, "other/**".to_owned(), EACH);
         assert_eq!(s.interests(), 3, "a replaced interest is no new row");
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert!(!s.holds_interest(&keys, face(1), 7));
@@ -1182,9 +1206,9 @@ mod tests {
             let ask = |s: &mut FutureSubStore, keys: &mut KeyTree, id, target: Option<&str>| {
                 let target = target.map(ToOwned::to_owned);
                 if peer_hat {
-                    s.store_peer_hat_interest(keys, face(1), id, target, false);
+                    s.store_peer_hat_interest(keys, face(1), id, target, EACH);
                 } else {
-                    s.store_interest(keys, face(1), id, target, false);
+                    s.store_interest(keys, face(1), id, target, EACH);
                 }
             };
             let push = |s: &mut FutureSubStore, keys: &mut KeyTree, key: &str| -> Vec<String> {
@@ -1254,7 +1278,7 @@ mod tests {
         assert!(store
             .forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false)
             .is_empty());
-        store.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), false);
+        store.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), EACH);
         let pushed = store.pushes_for_new(&mut keys, "demo/a", None, info);
         assert_eq!(pushed.len(), 1, "the interest is pushed to: {pushed:?}");
         assert!(store.remove_interest(&mut keys, face(1), 7));
@@ -1285,7 +1309,7 @@ mod tests {
         // push, id >= 1.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let pushes = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert_eq!(pushes.len(), 1, "one push to the interest holder");
         let (f, reply_ke, id, ()) = &pushes[0];
@@ -1304,7 +1328,7 @@ mod tests {
     fn non_aggregate_reply_is_keyed_on_the_concrete_sub_ke() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), EACH);
         let pushes = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert_eq!(pushes.len(), 1);
         assert_eq!(
@@ -1317,7 +1341,7 @@ mod tests {
     fn a_second_sub_for_an_aggregate_interest_dedups() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let first = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
         assert_eq!(first.len(), 1);
         let second = s.pushes_for_new(&mut keys, "demo/b", Some(face(9)), |_, _, _, _| ());
@@ -1331,7 +1355,7 @@ mod tests {
     fn a_non_matching_sub_pushes_nothing() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         assert!(
             s.pushes_for_new(&mut keys, "other/key", Some(face(9)), |_, _, _, _| ())
                 .is_empty(),
@@ -1343,7 +1367,7 @@ mod tests {
     fn a_sub_sourced_by_the_interest_holder_is_not_echoed() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         assert!(
             s.pushes_for_new(&mut keys, "demo/data", Some(face(1)), |_, _, _, _| ())
                 .is_empty(),
@@ -1358,7 +1382,7 @@ mod tests {
         // aggregate ke must not double-declare.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let seeded_id = s.intern_current_reply(&mut keys, face(1), "demo/**", ());
         assert!(seeded_id >= 1);
         assert!(
@@ -1374,8 +1398,8 @@ mod tests {
         // a single declaration covers both (pico fires every matching filter).
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/x".to_owned(), true);
-        s.store_interest(&mut keys, face(1), 8, "demo/x".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/x".to_owned(), AGGREGATE);
+        s.store_interest(&mut keys, face(1), 8, "demo/x".to_owned(), AGGREGATE);
         let pushes = s.pushes_for_new(&mut keys, "demo/x", Some(face(9)), |_, _, _, _| ());
         assert_eq!(
             pushes.len(),
@@ -1388,8 +1412,8 @@ mod tests {
     fn two_faces_each_get_their_own_push() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
-        s.store_interest(&mut keys, face(2), 3, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
+        s.store_interest(&mut keys, face(2), 3, "demo/**".to_owned(), AGGREGATE);
         let mut pushes = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         pushes.sort_by_key(|(f, _, _, _)| f.0);
         assert_eq!(pushes.len(), 2);
@@ -1401,7 +1425,7 @@ mod tests {
     fn interest_final_removes_one_interest_and_stops_its_future_pushes() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         assert!(
             s.remove_interest(&mut keys, face(1), 7),
             "the stored interest is removed"
@@ -1426,7 +1450,7 @@ mod tests {
         // outlives the interest.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let pushed = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert_eq!(s.pushed_count(&keys, face(1)), 1);
         assert!(s.remove_interest(&mut keys, face(1), 7));
@@ -1436,7 +1460,7 @@ mod tests {
             1,
             "what was declared outlives the last interest"
         );
-        s.store_interest(&mut keys, face(1), 9, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 9, "demo/**".to_owned(), AGGREGATE);
         assert_eq!(
             s.intern_current_reply(&mut keys, face(1), "demo/**", ()),
             pushed[0].2,
@@ -1456,8 +1480,8 @@ mod tests {
         // still back a live publisher — and so does removing the last.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
-        s.store_interest(&mut keys, face(1), 8, "other/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
+        s.store_interest(&mut keys, face(1), 8, "other/**".to_owned(), AGGREGATE);
         let _ = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert_eq!(s.pushed_count(&keys, face(1)), 1);
         assert!(s.remove_interest(&mut keys, face(1), 7));
@@ -1480,8 +1504,8 @@ mod tests {
     fn purge_face_drops_everything_for_a_face() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
-        s.store_interest(&mut keys, face(2), 3, "other/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
+        s.store_interest(&mut keys, face(2), 3, "other/**".to_owned(), AGGREGATE);
         assert!(s.purge_face(&mut keys, face(1)));
         assert_eq!(s.face_count(), 1, "only face 2 remains");
         assert!(
@@ -1503,7 +1527,7 @@ mod tests {
         // retracted, so a fresh entry's ids collide with no row the face holds.)
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), EACH);
         let a = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
         let b = s.pushes_for_new(&mut keys, "demo/b", Some(face(9)), |_, _, _, _| ());
         assert_eq!(a[0].2, 1, "first alloc is 1 (0 is reserved)");
@@ -1520,7 +1544,7 @@ mod tests {
     fn a_declaration_is_retracted_after_the_interest_that_asked_for_it_ended() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/key".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 7, "demo/key".to_owned(), EACH);
         let pushed = s.pushes_for_new(&mut keys, "demo/key", Some(face(9)), |_, _, _, _| ());
         assert_eq!(pushed, [(face(1), "demo/key".to_owned(), 1_u64, ())]);
         assert!(s.remove_interest(&mut keys, face(1), 7));
@@ -1541,11 +1565,11 @@ mod tests {
     fn a_face_whose_interest_ended_is_not_given_an_id_it_still_holds() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), EACH);
         let first = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
         assert_eq!(first[0].2, 1);
         assert!(s.remove_interest(&mut keys, face(1), 7));
-        s.store_interest(&mut keys, face(1), 8, "demo/**".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 8, "demo/**".to_owned(), EACH);
         let second = s.pushes_for_new(&mut keys, "demo/b", Some(face(9)), |_, _, _, _| ());
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].2, 2, "id 1 is still the face's row for demo/a");
@@ -1569,9 +1593,9 @@ mod tests {
             let mut s = FutureSubStore::new(&mut keys);
             let ask = |s: &mut FutureSubStore, keys: &mut KeyTree, id, target: &str| {
                 if peer {
-                    s.store_peer_hat_interest(keys, face(1), id, target.to_owned(), false);
+                    s.store_peer_hat_interest(keys, face(1), id, target.to_owned(), EACH);
                 } else {
-                    s.store_interest(keys, face(1), id, target.to_owned(), false);
+                    s.store_interest(keys, face(1), id, target.to_owned(), EACH);
                 }
             };
             let push = |s: &mut FutureSubStore, keys: &mut KeyTree, key: &str| -> Vec<u64> {
@@ -1603,6 +1627,28 @@ mod tests {
         }
     }
 
+    /// An interest that comes after a declaration was told, and asks for later ones alone, keeps it
+    /// once the interest it was told for ends: the face is told its withdrawal, and is not told the
+    /// declaration a second time. Turned red by an `end_interest` that reads only the interests a
+    /// declaration was told for.
+    #[test]
+    fn an_interest_asked_after_a_declaration_was_told_keeps_it() {
+        let mut keys = KeyTree::new(keys());
+        let mut s = FutureSubStore::new(&mut keys);
+        s.store_peer_hat_interest(&mut keys, face(1), 7, "demo/**".to_owned(), EACH);
+        let told = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
+        assert_eq!(told.len(), 1);
+        s.store_peer_hat_interest(&mut keys, face(1), 8, "demo/a".to_owned(), EACH);
+        assert!(s.end_interest(&mut keys, face(1), 7));
+        let again = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
+        assert_eq!(again, [], "it holds the declaration");
+        assert_eq!(
+            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false),
+            [(face(1), "demo/a".to_owned(), 1_u64)]
+        );
+        s.assert_faces();
+    }
+
     /// An aggregate interest asks for its own target alone, so what a peer hat's face was told of a
     /// key the target meets goes with the interest that asked for the key, and the target's own
     /// answer stays until the aggregate one ends. Turned red by an `asks_for` that reads an aggregate
@@ -1611,8 +1657,8 @@ mod tests {
     fn an_aggregate_interest_left_keeps_its_own_target_alone() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_peer_hat_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
-        s.store_peer_hat_interest(&mut keys, face(1), 8, "demo/a".to_owned(), false);
+        s.store_peer_hat_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
+        s.store_peer_hat_interest(&mut keys, face(1), 8, "demo/a".to_owned(), EACH);
         let told = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
         assert_eq!(told.len(), 2, "each interest its own: {told:?}");
         assert!(s.end_interest(&mut keys, face(1), 8));
@@ -1631,11 +1677,11 @@ mod tests {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
         // Nothing declared: the end of its only interest drops it.
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), EACH);
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert_eq!(s.face_count(), 0, "a face that was told nothing goes");
         // Declared, then the interest ended: kept until the retraction of its last row.
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), EACH);
         let _ = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert_eq!(s.face_count(), 1, "a face holding a row is kept");
@@ -1647,7 +1693,7 @@ mod tests {
         assert_eq!(s.face_count(), 0, "the retraction of its last row drops it");
         s.assert_faces();
         // An end of an interest the face does not hold leaves the rows it holds.
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), EACH);
         let _ = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert!(
@@ -1680,7 +1726,7 @@ mod tests {
         };
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let _ = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert!(
@@ -1695,9 +1741,9 @@ mod tests {
         );
 
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/*".to_owned(), false);
+        s.store_interest(&mut keys, face(1), 7, "demo/*".to_owned(), EACH);
         let _ = s.pushes_for_new(&mut keys, "demo/x", Some(face(9)), |_, _, _, _| ());
-        s.store_interest(&mut keys, face(1), 8, "demo/x".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 8, "demo/x".to_owned(), AGGREGATE);
         assert_eq!(
             s.intern_current_reply(&mut keys, face(1), "demo/x", ()),
             1,
@@ -1729,7 +1775,7 @@ mod tests {
         // solicits with no matching queryable, then one is learned later -> one push.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureQablStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let pushes = s.pushes_for_new(&mut keys, "demo/svc", Some(face(9)), |_, _, _, _| {
             info(false)
         });
@@ -1751,7 +1797,7 @@ mod tests {
         // complete=true must RE-push the SAME id with the new value.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureQablStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let seeded_id = s.intern_current_reply(&mut keys, face(1), "demo/**", info(false));
         assert!(seeded_id >= 1);
         // Fold now complete=true (a complete queryable learned/merged in).
@@ -1773,7 +1819,7 @@ mod tests {
         // (a second complete source, no change) does NOT re-push.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureQablStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let _ = s.intern_current_reply(&mut keys, face(1), "demo/**", info(true));
         assert!(
             s.pushes_for_new(&mut keys, "demo/svc", Some(face(9)), |_, _, _, _| info(
@@ -1795,7 +1841,7 @@ mod tests {
         // other downgrade path — both reuse this change-symmetric store.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureQablStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let id0 = s.intern_current_reply(&mut keys, face(1), "demo/**", info(true));
         let pushes = s.pushes_for_new(&mut keys, "demo/svc", Some(face(9)), |_, _, _, _| {
             info(false)
@@ -1809,7 +1855,7 @@ mod tests {
     fn qabl_interest_final_and_purge_mirror_the_sub_plane() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureQablStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let pushed = s.pushes_for_new(&mut keys, "demo/svc", Some(face(9)), |_, _, _, _| {
             info(false)
         });
@@ -1821,7 +1867,7 @@ mod tests {
             "last interest gone -> what was declared stays"
         );
         // A fresh querier on the same face is answered under the id it holds.
-        s.store_interest(&mut keys, face(1), 9, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 9, "demo/**".to_owned(), AGGREGATE);
         assert_eq!(
             s.intern_current_reply(&mut keys, face(1), "demo/**", info(false)),
             pushed[0].2
@@ -1840,7 +1886,7 @@ mod tests {
         // the stale `told` entry (so the pico write-filter re-arms).
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let pushed = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert_eq!(pushed.len(), 1);
         let pushed_id = pushed[0].2;
@@ -1868,7 +1914,7 @@ mod tests {
         // undeclare (still_backed=true), the pushed entry is kept.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let _ = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
         assert!(
             s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| true)
@@ -1889,7 +1935,7 @@ mod tests {
         // dedup-suppressed it).
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let _ = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert_eq!(
             s.forgets_for_withdrawn(&mut keys, "demo/data", |_, _, _, _| false)
@@ -1909,7 +1955,7 @@ mod tests {
     fn a_non_intersecting_withdrawal_is_a_no_op() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let _ = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert!(
             s.forgets_for_withdrawn(&mut keys, "other/key", |_, _, _, _| false)
@@ -1925,7 +1971,7 @@ mod tests {
         // the stored completeness value.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureQablStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let pushed = s.pushes_for_new(&mut keys, "demo/svc", Some(face(9)), |_, _, _, _| {
             info(true)
         });
@@ -1949,7 +1995,7 @@ mod tests {
         // id with the downgraded value so an ALL_COMPLETE filter re-arms.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureQablStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let id0 = s.intern_current_reply(&mut keys, face(1), "demo/**", info(true));
         let re = s.re_pushes_for_withdrawn(&mut keys, "demo/svc", |_, _rk, _dest, _aggregate| {
             info(false)
@@ -1968,7 +2014,7 @@ mod tests {
         // re-folds to the SAME value -> no re-push (the intern value-diff dedup).
         let mut keys = KeyTree::new(keys());
         let mut s = FutureQablStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let _ = s.intern_current_reply(&mut keys, face(1), "demo/**", info(true));
         assert!(
             s.re_pushes_for_withdrawn(&mut keys, "demo/svc", |_, _rk, _dest, _aggregate| info(
@@ -1985,7 +2031,7 @@ mod tests {
         // qabl plane's undeclare_push drives this; the specialization is provably inert).
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let _ = s.intern_current_reply(&mut keys, face(1), "demo/**", ());
         assert!(
             s.re_pushes_for_withdrawn(&mut keys, "demo/svc", |_, _rk, _dest, _aggregate| ())
@@ -1998,7 +2044,7 @@ mod tests {
     fn re_pushes_skips_a_non_intersecting_withdrawal() {
         let mut keys = KeyTree::new(keys());
         let mut s = FutureQablStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         let _ = s.intern_current_reply(&mut keys, face(1), "demo/**", info(true));
         assert!(
             s.re_pushes_for_withdrawn(&mut keys, "other/key", |_, _rk, _dest, _aggregate| info(
@@ -2016,7 +2062,7 @@ mod tests {
         // there is no id for pico to downgrade in place.
         let mut keys = KeyTree::new(keys());
         let mut s = FutureQablStore::new(&mut keys);
-        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), AGGREGATE);
         assert!(
             s.re_pushes_for_withdrawn(&mut keys, "demo/svc", |_, _rk, _dest, _aggregate| info(
                 false
@@ -2136,18 +2182,22 @@ mod tests {
                         f,
                         draw.below(4),
                         draw.keyexpr(),
-                        draw.below(2) == 0,
+                        if draw.below(2) == 0 { AGGREGATE } else { EACH },
                     ),
                     2 => s.store_reporting_only_interest(
                         &mut keys,
                         f,
                         draw.below(4),
                         draw.keyexpr(),
-                        false,
+                        EACH,
                     ),
-                    3 => {
-                        s.store_peer_hat_interest(&mut keys, f, draw.below(4), draw.keyexpr(), true)
-                    }
+                    3 => s.store_peer_hat_interest(
+                        &mut keys,
+                        f,
+                        draw.below(4),
+                        draw.keyexpr(),
+                        AGGREGATE,
+                    ),
                     4 | 5 => {
                         let new_ke = draw.keyexpr();
                         let want = pushes_by_scan(&s, &keys, &new_ke, f);

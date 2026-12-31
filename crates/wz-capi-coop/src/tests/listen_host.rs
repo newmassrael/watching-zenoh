@@ -3879,10 +3879,11 @@ fn turned_beside<T>(
 /// turned by the test in the order that takes: the first in a callback that stands, the second taking
 /// its other face as stuck and seeing that link end, the seat placing a new client's link in the
 /// row and giving it back to the first, which holds as few faces as the second. The first is turned
-/// once, which reads its share again, and then waits: no turn at a due of the link's hides a socket
-/// its set does not hold. CONTROLs: the rows of each owner at each step, and the put of the client whose
+/// once, which reads its share again, and its set is looked at before it waits: a wait would be ended
+/// by its other face too, and no turn at a due of the link's hides a socket the set does not hold.
+/// CONTROLs: the rows of each owner at each step, and the put of the client whose
 /// callback stands heard. Turned red by an owner that reads its share again by the rows alone (`Owned::follow`):
-/// the new client's Interest lies unread.
+/// what the new client sends lies unread until a due.
 #[cfg(wz_owners)]
 #[test]
 fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_last() {
@@ -4000,10 +4001,8 @@ fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_la
     let mut first = turn.join().expect("the first owner's turn");
     assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL: the slow put");
     first.turn();
+    assert!(first.holds(row), "the set holds the row by its new link");
     let filter = asking_on(&new, QUIET);
-    until("the new link's input to end its owner's wait", || {
-        first.wait(1)
-    });
     turned_beside(core::slice::from_mut(&mut first), || {
         until("the new client to know the subscriber", || {
             !new.write_filter_active(filter)

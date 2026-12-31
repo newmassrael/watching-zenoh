@@ -164,7 +164,7 @@ impl<Abi: EngineCallbacks> GetCall<Abi> {
     }
 
     /// The call as the tables began it, not ended: what a read holds for the next reply it hands in it.
-    #[cfg(all(wz_own_snapshot, wz_leaves_answers))]
+    #[cfg(all(feature = "liveliness-get", wz_leaves_answers))]
     pub(crate) fn begun(self) -> RowCall<CoopGet<Abi>> {
         self.call
     }

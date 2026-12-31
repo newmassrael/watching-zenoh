@@ -234,8 +234,8 @@ pub(crate) struct HistoryStorage {
 /// The bytes `storage` lends: `None` when its `bytes` is null and every other member zero, and
 /// `Z_EINVAL` when one is not, with no release run, since nothing was lent. Once `bytes` is
 /// not null, its release runs on every refusal here and later: `Z_EINVAL` for an overflow this
-/// build does not name, a reserved byte set, bytes off their alignment, or fewer than one record
-/// takes.
+/// build does not name, bytes off their alignment, or fewer than one record takes. Either way
+/// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
 ///
 /// # Safety
 /// A non-null `storage.bytes` is writable for `len` bytes and left to the library until its
@@ -246,14 +246,16 @@ pub(crate) struct HistoryStorage {
 pub(crate) unsafe fn take(
     storage: &zext_history_storage_t,
 ) -> Result<Option<HistoryStorage>, ZResult> {
+    let reserved_set = storage.reserved != [0; 7];
     // SAFETY: the caller's.
     let Some(lent) = (unsafe { Lent::new(storage.bytes, storage.len) }) else {
         let lends_nothing = storage.len == 0
             && storage.release.is_none()
             && storage.release_context.is_null()
-            && storage.overflow == ZEXT_HISTORY_EVICT_OLDEST
-            && storage.reserved == [0; 7];
-        return if lends_nothing {
+            && storage.overflow == ZEXT_HISTORY_EVICT_OLDEST;
+        return if reserved_set {
+            Err(crate::result::ZEXT_ERR_UNSUPPORTED)
+        } else if lends_nothing {
             Ok(None)
         } else {
             Err(Z_EINVAL)
@@ -262,14 +264,16 @@ pub(crate) unsafe fn take(
     // SAFETY: the program that lent the bytes answers for its release being callable once, from the
     // thread that undeclares, which is any.
     let back = unsafe { GiveBack::new(storage.release, storage.bytes, storage.release_context) };
+    if reserved_set {
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
     let overflow = match storage.overflow {
         ZEXT_HISTORY_EVICT_OLDEST => Overflow::EvictOldest,
         ZEXT_HISTORY_REFUSE_NEW => Overflow::RefuseNew,
         _ => return Err(Z_EINVAL),
     };
-    if storage.reserved != [0; 7]
-        || lent_span_bytes(1, 0)
-            .is_none_or(|least| lent.fits(ZEXT_HISTORY_STORAGE_ALIGN, least).is_err())
+    if lent_span_bytes(1, 0)
+        .is_none_or(|least| lent.fits(ZEXT_HISTORY_STORAGE_ALIGN, least).is_err())
     {
         return Err(Z_EINVAL);
     }
@@ -374,10 +378,10 @@ pub unsafe extern "C" fn zext_advanced_subscriber_options_default(
 ///
 /// `Z_OK`; every code `ze_declare_advanced_publisher` answers; `Z_EINVAL` for an `ext` whose
 /// `struct_size` is short of the struct, a storage with no bytes and another member set, an
-/// unknown overflow, a reserved byte set, bytes off `ZEXT_HISTORY_STORAGE_ALIGN` or too few, or
+/// unknown overflow, bytes off `ZEXT_HISTORY_STORAGE_ALIGN` or too few, or
 /// options that enable no cache, or a link gate asked of options that enable no cache;
-/// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte of
-/// the gate set, a gate asked of a build without `link-history-gate`, or a gate the session's
+/// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte
+/// set, a gate asked of a build without `link-history-gate`, or a gate the session's
 /// engine keeps none of; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a gate past the session's table of
 /// gated publishers. Options the size rule refuses are not read, and their bytes not released.
 ///
@@ -507,11 +511,11 @@ pub unsafe extern "C" fn zext_history_storage_size(
 ///
 /// `Z_OK`; every code `ze_declare_advanced_subscriber` answers; `Z_EINVAL` for an `ext` whose
 /// `struct_size` is short of the struct, a storage with no bytes and another member set, an
-/// unknown overflow, a reserved byte set, bytes off `ZEXT_HISTORY_STORAGE_ALIGN` or fewer than
+/// unknown overflow, bytes off `ZEXT_HISTORY_STORAGE_ALIGN` or fewer than
 /// `zext_advanced_subscriber_storage_size` answers for one sample of no bytes, a `link_history`
 /// other than 0 and 1, or a link gate asked of options that ask no history;
-/// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte of
-/// the gate set, or a gate asked of a build without `link-history-gate`. Options the size rule
+/// `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a member this build lacks, a reserved byte
+/// set, or a gate asked of a build without `link-history-gate`. Options the size rule
 /// refuses are not read, and their bytes not released. The closure is consumed on every path, a
 /// null `subscriber`'s too.
 ///
@@ -735,18 +739,14 @@ mod tests {
         let mut reserved = storage(&mut words, 0, 512, 0, &released);
         reserved.reserved[6] = 1;
         let refused = [
-            storage(&mut words, 0, 512, 2, &released),
-            reserved,
-            storage(&mut words, 4, 256, 0, &released),
-            storage(&mut words, 0, least() - 8, 0, &released),
+            (storage(&mut words, 0, 512, 2, &released), Z_EINVAL),
+            (reserved, crate::result::ZEXT_ERR_UNSUPPORTED),
+            (storage(&mut words, 4, 256, 0, &released), Z_EINVAL),
+            (storage(&mut words, 0, least() - 8, 0, &released), Z_EINVAL),
         ];
-        for (at, bundle) in refused.iter().enumerate() {
+        for (at, (bundle, code)) in refused.iter().enumerate() {
             // SAFETY: as above.
-            assert_eq!(
-                unsafe { take(bundle) }.err(),
-                Some(Z_EINVAL),
-                "refusal {at}"
-            );
+            assert_eq!(unsafe { take(bundle) }.err(), Some(*code), "refusal {at}");
             assert_eq!(
                 released.0.load(Ordering::SeqCst),
                 2 + at,
@@ -781,15 +781,18 @@ mod tests {
                 overflow: ZEXT_HISTORY_REFUSE_NEW,
                 ..zext_history_storage_t::NONE
             },
-            zext_history_storage_t {
-                reserved: [0, 0, 0, 1, 0, 0, 0],
-                ..zext_history_storage_t::NONE
-            },
         ];
         for (at, bundle) in set.iter().enumerate() {
             // SAFETY: bundles of no bytes.
             assert_eq!(unsafe { take(bundle) }.err(), Some(Z_EINVAL), "member {at}");
         }
+        let reserved = zext_history_storage_t {
+            reserved: [0, 0, 0, 1, 0, 0, 0],
+            ..zext_history_storage_t::NONE
+        };
+        // SAFETY: a bundle of no bytes.
+        let refused = unsafe { take(&reserved) }.err();
+        assert_eq!(refused, Some(crate::result::ZEXT_ERR_UNSUPPORTED));
         assert_eq!(released.0.load(Ordering::SeqCst), 0);
     }
 

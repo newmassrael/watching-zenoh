@@ -86,9 +86,9 @@ typedef uint8_t zext_instance_key_last_t;
  * sender's. Stable. */
 
 /* One .proto file: the name other files import it by, and its text, both
- * NUL-terminated UTF-8, borrowed for the call. Its size is fixed with this
- * header, as an array of files the program allocates is strided by it: a
- * file that needs more is a new type. */
+ * NUL-terminated UTF-8, borrowed for the call. Two pointers, and stays so, as
+ * an array of files the program allocates is strided by it: a file that needs
+ * more is a new type. */
 typedef struct zext_proto_file_t {
   const char *name;
   const char *text;

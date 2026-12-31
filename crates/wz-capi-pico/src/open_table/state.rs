@@ -10,11 +10,12 @@ use alloc::vec::Vec;
 
 #[cfg(any(feature = "config-drive", feature = "key-set-closed"))]
 use super::frame::absent_part;
-use super::frame::{absent, Part, Row, Stated, Table, NO_TABLE};
+use super::frame::{absent, Part, Row, Rows, Stated, Table, NO_TABLE};
+use super::taken;
 use super::values::Values;
-use crate::config::{ConfigState, ValueText};
+use crate::config::{ConfigState, KeyedValues, ValueText};
 use crate::config_limits::ZEXT_CONFIG_LIMITS_KEY;
-use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 use wz_session_core::bounded::push_heap_row;
 
 /// One value of a key, the device's values in their places.
@@ -26,13 +27,38 @@ struct Filled<'f, 'v> {
 impl ValueText for Filled<'_, '_> {
     fn write_text(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         // Why a text is refused was answered before any was written ([`key_row`]).
-        let write = |piece: &str| {
+        let mut write = |piece: &str| {
             out.write_str(piece)
                 .map_err(|core::fmt::Error| Z_ERR_CONFIG_INVALID_VALUE)
         };
         self.values
-            .fill(self.text, write)
+            .fill(self.text, &mut write)
             .map_err(|_| core::fmt::Error)
+    }
+}
+
+/// The values of a table's keys but the limits', which the config judges alone.
+struct Keys<'k, 'v> {
+    rows: Rows<'static>,
+    values: &'k Values<'v>,
+}
+
+impl KeyedValues for Keys<'_, '_> {
+    fn each(
+        &self,
+        take: &mut dyn FnMut(u8, &dyn ValueText) -> core::fmt::Result,
+    ) -> core::fmt::Result {
+        // Each row was read, and its key judged, before any is handed on.
+        for row in self.rows.filter_map(Result::ok) {
+            let Ok(key) = u8::try_from(row.word(0)) else {
+                continue;
+            };
+            if key != ZEXT_CONFIG_LIMITS_KEY {
+                let (text, values) = (row.text(1), self.values);
+                take(key, &Filled { text, values })?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -41,9 +67,9 @@ impl ValueText for Filled<'_, '_> {
 fn key_row(row: &Row<'_>, values: &Values<'_>) -> Result<u8, ZResult> {
     let key = u8::try_from(row.word(0)).map_err(|_| NO_TABLE)?;
     if key == ZEXT_CONFIG_LIMITS_KEY {
-        Values::none().fill(row.text(1), |_| Ok(()))?;
+        Values::none().fill(row.text(1), &mut |_| Ok(()))?;
     } else {
-        values.fill(row.text(1), |_| Ok(()))?;
+        values.fill(row.text(1), &mut |_| Ok(()))?;
     }
     Ok(key)
 }
@@ -87,12 +113,8 @@ pub(crate) fn state_config(
         }
     }
     // Every key at once, so a config takes them all or none as it takes a document's.
-    let keys = table.rows_of(Part::Keys).filter_map(|row| {
-        let key = u8::try_from(row.word(0)).ok()?;
-        let text = row.text(1);
-        (key != ZEXT_CONFIG_LIMITS_KEY).then_some((key, Filled { text, values }))
-    });
-    answered(state.insert_each(keys))?;
+    let rows = table.rows_of(Part::Keys);
+    taken(state.insert_each(&Keys { rows, values }))?;
     let Gathered {
         ids,
         holders,
@@ -112,14 +134,6 @@ pub(crate) fn state_config(
     values.all_named()
 }
 
-/// `code` as an answer.
-fn answered(code: ZResult) -> Result<(), ZResult> {
-    match code {
-        Z_OK => Ok(()),
-        refused => Err(refused),
-    }
-}
-
 /// `value` held after the rows of `rows`.
 fn hold<T>(rows: &mut Vec<T>, value: T) -> Result<(), ZResult> {
     push_heap_row(rows, value).map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
@@ -131,6 +145,9 @@ fn zid_of(row: &Row<'_>) -> Result<[u8; 16], ZResult> {
 }
 
 /// `row` of `part` stated of `state`.
+// Out of line, as the two rows with the most in them are: what one row takes of the stack is given back
+// before the next is read, and lies beside no other's.
+#[inline(never)]
 fn state_row(
     state: &mut ConfigState,
     part: Part,
@@ -141,7 +158,7 @@ fn state_row(
     match part {
         Part::Keys => {
             if key_row(row, values)? == ZEXT_CONFIG_LIMITS_KEY {
-                answered(state.insert(ZEXT_CONFIG_LIMITS_KEY, row.text(1)))?;
+                taken(state.insert(ZEXT_CONFIG_LIMITS_KEY, row.text(1)))?;
             }
         }
         Part::KeyIds if cfg!(feature = "shared-key-ids") => {
@@ -230,6 +247,7 @@ fn settings_of(
 
 /// The path `row` states.
 #[cfg(feature = "link-settings")]
+#[inline(never)]
 fn state_path(state: &mut ConfigState, row: &Row<'_>, values: &Values<'_>) -> Result<(), ZResult> {
     use path_task::{LEASE_APART, RECEIVE};
     use wz_session_core::link_settings::PathTasks;
@@ -296,6 +314,7 @@ pub(super) mod group_from {
 
 /// The group `row` states.
 #[cfg(feature = "session-groups")]
+#[inline(never)]
 fn state_group(state: &mut ConfigState, row: &Row<'_>, values: &Values<'_>) -> Result<(), ZResult> {
     use crate::session_groups::{loopback_of, GroupOptions, GroupRow};
     let id = Some(row.text(1)).filter(|id| !id.is_empty());

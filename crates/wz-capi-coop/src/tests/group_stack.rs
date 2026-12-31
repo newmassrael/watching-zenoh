@@ -904,8 +904,7 @@ impl Turns {
     #[cfg(all(
         feature = "liveliness",
         feature = "multicast-beside-unicast",
-        feature = "query",
-        feature = "queryable"
+        any(feature = "push", all(feature = "query", feature = "queryable"))
     ))]
     pub(super) fn turn_of(&self, steps: usize, ms: u64) {
         for _ in 0..steps {

@@ -62,7 +62,21 @@ the guest).
 fragment that completed it (deploy/zephyr-patches/0003). A class processed at once already delivers it
 in order.
 
-## 4. QEMU: lan9118 RX_FFWD leaves the RX data FIFO's count behind
+## 4. Zephyr: a datagram send asked not to wait waits up to a second for its packet
+
+**Where.** subsys/net/ip/net_context.c, `context_sendto`, at daad7c59 and on main at 30fb4cf908fd.
+
+**What.** The packet of a datagram is allocated with `PKT_WAIT_TIME`, one second, whatever wait the
+caller states. A `sendto` with `ZSOCK_MSG_DONTWAIT`, on a non-blocking socket or with a `SO_SNDTIMEO`
+below a second holds its thread for up to that second while the TX packets or their buffers are all
+taken, and only then answers `ENOBUFS`.
+
+**Reproduce.** Not reproduced on a board: read in the source.
+
+**Fix.** Allocate the packet within the shorter of the caller's wait and `PKT_WAIT_TIME`
+(deploy/zephyr-patches/0004).
+
+## 5. QEMU: lan9118 RX_FFWD leaves the RX data FIFO's count behind
 
 **Where.** hw/net/lan9118.c, the write of `CSR_RX_DP_CTRL` with `RX_FFWD`, read at v8.2.2.
 

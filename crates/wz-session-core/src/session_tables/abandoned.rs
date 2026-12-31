@@ -23,7 +23,7 @@
 use core::ptr::NonNull;
 
 use crate::bounded::{KeyMaker, Storage};
-use crate::get_legs::LegColumn;
+use crate::get_legs::{bit_set, LegColumn};
 use crate::wire_id::RequestId;
 
 /// Whether an arena of the build may have the room the counts lie in.
@@ -80,15 +80,18 @@ impl Abandoned {
     }
 
     /// The query asked under `id` is over, and each link `owed` says owes it a Final still, of the
-    /// first `links` places, may answer under it. A count at its end stays there until its link
-    /// ends, as how many Finals would end it is not known then.
+    /// first `links` places, may answer under it, but for those whose bit `unasked` sets: the
+    /// request never went out there. A count at its end stays there until its link ends, as how
+    /// many Finals would end it is not known then.
     #[cold]
     #[inline(never)]
-    pub(super) fn count(&mut self, links: usize, id: u16, owed: &impl LegColumn) {
+    pub(super) fn count(&mut self, links: usize, id: u16, owed: &impl LegColumn, unasked: &[u64]) {
         let mut from = 0;
         while let Some(at) = owed.next_link(from).filter(|at| *at < links) {
             from = at.saturating_add(1);
-            self.owes(links, id, at);
+            if !bit_set(unasked, at) {
+                self.owes(links, id, at);
+            }
         }
     }
 
@@ -273,12 +276,26 @@ mod tests {
         let keys = Keys::new();
         let mut abandoned = laid(&keys, LINKS);
         assert!(!abandoned.holds(LINKS, 7), "CONTROL: none is over yet");
-        abandoned.count(LINKS, 7, &owed(1 << 1 | 1 << 9 | 1 << LINKS));
+        abandoned.count(LINKS, 7, &owed(1 << 1 | 1 << 9 | 1 << LINKS), &[]);
         assert!(!abandoned.holds(LINKS, 8), "CONTROL: another id");
         for (at, held) in [(2, true), (1, true), (1, true), (9, false)] {
             abandoned.answered(LINKS, 7, at);
             assert_eq!(abandoned.holds(LINKS, 7), held, "the Final of place {at}");
         }
+    }
+
+    /// A link whose room the query waited for was not asked, and may answer nothing under its id,
+    /// beside one that was. Turned red by a count that takes such a link for one that owes its Final.
+    #[test]
+    fn a_link_the_query_waited_for_the_room_of_holds_no_id_of_it() {
+        let keys = Keys::new();
+        let mut abandoned = laid(&keys, LINKS);
+        abandoned.count(LINKS, 7, &owed(1 << 1 | 1 << 9), &[1 << 1]);
+        assert!(abandoned.holds(LINKS, 7), "CONTROL: the one asked owes it");
+        abandoned.answered(LINKS, 7, 9);
+        assert!(!abandoned.holds(LINKS, 7), "the other was not asked");
+        abandoned.count(LINKS, 8, &owed(1 << 1), &[1 << 1]);
+        assert!(!abandoned.holds(LINKS, 8), "no link was asked");
     }
 
     /// A link that ended owes nothing more, the others what they owed; the next to stand at its
@@ -288,12 +305,12 @@ mod tests {
     fn a_links_end_lets_go_of_its_ids_and_of_no_other_links() {
         let keys = Keys::new();
         let mut abandoned = laid(&keys, LINKS);
-        abandoned.count(LINKS, 7, &owed(1 << 1 | 1 << 9));
+        abandoned.count(LINKS, 7, &owed(1 << 1 | 1 << 9), &[]);
         abandoned.link_ended(LINKS, 1);
         assert!(abandoned.holds(LINKS, 7), "the other owes its Final");
         abandoned.answered(LINKS, 7, 9);
         assert!(!abandoned.holds(LINKS, 7));
-        abandoned.count(LINKS, 8, &owed(1 << 1));
+        abandoned.count(LINKS, 8, &owed(1 << 1), &[]);
         assert!(abandoned.holds(LINKS, 8));
         assert!(!abandoned.holds(LINKS, 7), "of the link that ended");
     }
@@ -305,13 +322,13 @@ mod tests {
     fn an_id_past_a_byte_is_held_by_its_high_one_and_a_full_count_until_its_link_ends() {
         let keys = Keys::new();
         let mut abandoned = laid(&keys, 1);
-        abandoned.count(1, 0x0203, &owed(1));
+        abandoned.count(1, 0x0203, &owed(1), &[]);
         assert!(abandoned.holds(1, 0x02ff) && !abandoned.holds(1, 0x0303));
         assert!(!abandoned.holds(1, 0x0002_0000));
         abandoned.answered(1, 0x0203, 0);
         assert!(!abandoned.holds(1, 0x0203));
         for _ in 0..300 {
-            abandoned.count(1, 7, &owed(1));
+            abandoned.count(1, 7, &owed(1), &[]);
         }
         for _ in 0..300 {
             abandoned.answered(1, 7, 0);
@@ -332,7 +349,7 @@ mod tests {
         let mut abandoned_nowhere = Abandoned::default();
         assert!(abandoned_nowhere.lay::<Region>(&LentKeys::default(), LINKS));
         for counts in [&mut abandoned, &mut abandoned_nowhere] {
-            counts.count(LINKS, 7, &owed(1 << 1));
+            counts.count(LINKS, 7, &owed(1 << 1), &[]);
             counts.answered(LINKS, 7, 1);
             counts.link_ended(LINKS, 1);
             assert!(!counts.holds(LINKS, 7));

@@ -136,30 +136,52 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
 }
 
 /// Whether the record at the front of `ahead` ends what was asked for and says nothing else: a
-/// ResponseFinal, or a Declare whose body is the final of an Interest's answer. A look alone: one no
-/// read of a session would take, its chains refused, is none, and is refused by that read.
+/// ResponseFinal, or a Declare whose body is the final of an Interest's answer. A look alone, at what
+/// says the kind: whether the record is one a session takes is said by the read behind it.
 #[cfg(any(feature = "session-unicast", wz_group_frames))]
 #[cold]
 pub(crate) fn ends_an_ask(ahead: &[u8]) -> bool {
-    match record_at(&SceCursor::new(ahead)) {
+    let cursor = SceCursor::new(ahead);
+    match record_at(&cursor) {
         #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
         Some(wire_const::N_MID_RESPONSE_FINAL) => true,
         #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
         Some(wire_const::N_MID_DECLARE) => {
-            use wz_codecs::declare::{DeclareView, DeclareViewVariant};
-            let mut last = false;
-            let read = <DeclareView<'_> as LentView<'_>>::lend(
-                crate::ext_admit::ChainRules::PICO,
-                &mut SceCursor::new(ahead),
-                |view| {
-                    last = matches!(view.body, DeclareViewVariant::CodecZenohDeclFinal(_));
-                    Ok(())
-                },
-            );
-            read.is_ok() && last
+            declared_body(cursor).is_ok_and(|body| body == wire_const::D_MID_FINAL)
         }
         _ => false,
     }
+}
+
+/// The id of the body of the Declare at `cursor`, behind the Interest it answers and its extensions,
+/// which are stepped over by their headers.
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "rx-control",
+    any(feature = "session-unicast", wz_group_frames)
+))]
+fn declared_body(mut cursor: SceCursor<'_>) -> Result<u8, sce_forge_runtime::codec::CodecError> {
+    use crate::ext_header::{EXT_ENC_MASK, EXT_ENC_Z64, EXT_ENC_ZBUF, EXT_FLAG_Z};
+    let header = cursor.peek_u8()?;
+    cursor.advance(1)?;
+    if header & wire_const::FLAG_N_DECLARE_I != 0 {
+        cursor.read_vle_u64()?;
+    }
+    let mut extended = header & wire_const::FLAG_N_Z != 0;
+    while extended {
+        let entry = cursor.peek_u8()?;
+        cursor.advance(1)?;
+        let value = match entry & EXT_ENC_MASK {
+            EXT_ENC_Z64 | EXT_ENC_ZBUF => cursor.read_vle_u64()?,
+            _ => 0,
+        };
+        if entry & EXT_ENC_MASK == EXT_ENC_ZBUF {
+            // A length past what the machine counts is past the input too.
+            cursor.advance(usize::try_from(value).unwrap_or(usize::MAX))?;
+        }
+        extended = entry & EXT_FLAG_Z != 0;
+    }
+    cursor.peek_u8().map(|body| body & 0x1F)
 }
 
 /// The id of the record at `cursor`; `None` at the end of the payload, and where a transport

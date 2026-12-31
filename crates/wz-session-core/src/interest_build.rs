@@ -221,9 +221,9 @@ pub fn build_interest_liveliness_get_asking(
 /// `kinds` is the downstream interest's own kind set, propagated as the mode
 /// is (R2903): the pin forwards `options: msg.options` unchanged
 /// (`zenoh/src/net/routing/hat/peer/interests.rs` @ `options: msg.options,`).
-/// It used to be fixed at [`InterestKinds::TOKENS`] because the only broker
-/// was the liveliness one, so a publisher's SUBSCRIBERS interest could not
-/// have been brokered without asking the upstream for the wrong thing.
+/// So `K` is written only where `kinds` names it, as for
+/// [`build_interest_exact`]: a downstream that asked for no key expression
+/// declarations is not made to ask its gateway for them.
 ///
 /// `keyexpr: None` propagates an UNRESTRICTED interest (R2614) — the copy of a
 /// downstream interest that itself carried no keyexpr. The broker used to
@@ -250,16 +250,14 @@ pub fn build_interest_propagated(
     current_future: bool,
     keyexpr: Option<(crate::wire_id::ExprId, Option<&str>)>,
 ) -> Result<InterestOwned, CodecError> {
-    let mut interest = build_interest_composed(
+    build_interest_propagated_as(
         interest_id,
         kinds,
+        aggregate,
         /*current=*/ true,
         /*future=*/ current_future,
-        aggregate,
         keyexpr,
-    )?;
-    crate::declare_ext_qos::set_interest_qos(&mut interest, crate::declare_ext_qos::QOS_DECLARE)?;
-    Ok(interest)
+    )
 }
 
 /// [`build_interest_propagated`] in the mode the downstream interest was sent in, `Future`
@@ -275,8 +273,10 @@ pub fn build_interest_propagated_as(
     future: bool,
     keyexpr: Option<(crate::wire_id::ExprId, Option<&str>)>,
 ) -> Result<InterestOwned, CodecError> {
-    let mut interest =
-        build_interest_composed(interest_id, kinds, current, future, aggregate, keyexpr)?;
+    let mut interest = build_interest_of_kinds(interest_id, kinds, current, future, keyexpr)?;
+    if aggregate {
+        ask_aggregated(&mut interest);
+    }
     crate::declare_ext_qos::set_interest_qos(&mut interest, crate::declare_ext_qos::QOS_DECLARE)?;
     Ok(interest)
 }
@@ -284,7 +284,7 @@ pub fn build_interest_propagated_as(
 /// The `A` (AGGREGATE) bit of the `InterestBody` header: the mask the generated
 /// `InterestBodyOwned::ag` reads (`out/wz-codecs/interest_body.rs`) and
 /// zenoh-pico's `_Z_INTEREST_FLAG_AGGREGATE` (`1 << 7`). Private and written
-/// only by [`build_interest_composed`]; the generated owned body has no setter
+/// only by [`ask_aggregated`]; the generated owned body has no setter
 /// for it. wz's own originations leave it clear unless a caller asks, through
 /// [`build_interest_kinds_with_aggregate`], to be answered the way a zenoh-pico
 /// client is (see [`InterestKinds`]).
@@ -523,7 +523,8 @@ pub fn build_interest_asked(
 /// reorder (the two `header` bytes are distinct wire bytes, so no
 /// collision). The inner body always sets KE (asks for keyexpr
 /// declarations), as every zenoh emit site names `KEYEXPRS`; zenoh-pico's
-/// forms that leave it out go through [`build_interest_exact`]. AG stays
+/// forms that leave it out go through [`build_interest_exact`], and a downstream's
+/// goes on as it asked ([`build_interest_propagated_as`]). AG stays
 /// clear (wz stages no aggregate reply — see [`InterestKinds`]).
 ///
 /// `keyexpr_suffix.is_some()` is the ONLY source of N and the `Local`
@@ -669,10 +670,8 @@ pub(crate) const fn interest_body_header(
     kinds.bits() | r_flag | n_flag | m_flag | ag_flag
 }
 
-/// [`build_restricted_interest`] with the AGGREGATE bit — the one composition
-/// [`build_interest_propagated`] and the EMITTER-side
-/// [`build_interest_kinds_with_aggregate`] share, so the bit is set in exactly
-/// one place.
+/// [`build_restricted_interest`] with the AGGREGATE bit: what
+/// [`build_interest_kinds_with_aggregate`] writes.
 ///
 /// R2962 — the second caller. The bit is still not a kind and still not a claim
 /// that wz stages an aggregate reply (see [`InterestKinds`]): on an origination
@@ -1336,7 +1335,7 @@ mod tests {
         //   outer header = MID(0x19) | C(0x20) | Z(0x80) = 0xB9
         let current = build_interest_propagated(
             7,
-            InterestKinds::TOKENS,
+            InterestKinds::KEYEXPRS | InterestKinds::TOKENS,
             /*aggregate=*/ false,
             /*current_future=*/ false,
             Some((/*mapping_id=*/ 0, Some("demo/**"))),
@@ -1367,7 +1366,7 @@ mod tests {
         //   outer header = MID | C | F(0x40) | Z = 0xF9
         let current_future = build_interest_propagated(
             7,
-            InterestKinds::TOKENS,
+            InterestKinds::KEYEXPRS | InterestKinds::TOKENS,
             /*aggregate=*/ false,
             /*current_future=*/ true,
             Some((/*mapping_id=*/ 0, Some("demo/**"))),
@@ -1386,6 +1385,21 @@ mod tests {
             0x40,
             "F is set in the CurrentFuture mode",
         );
+
+        // A downstream that asks for no key expression declarations is propagated asking for
+        // none: K is one of the kinds, and is not written beside them.
+        for (current, future) in [(true, false), (true, true), (false, true)] {
+            let bare = build_interest_propagated_as(
+                7,
+                InterestKinds::TOKENS,
+                /*aggregate=*/ true,
+                current,
+                future,
+                Some((/*mapping_id=*/ 0, Some("demo/**"))),
+            )
+            .unwrap();
+            assert_eq!(bare.wire()[2], 0xF8, "body: TO | R | N | M | AG");
+        }
 
         // Read back through the chain reader rather than only off the bytes:
         // the wire vectors pin the ENCODING, this pins the VALUE.

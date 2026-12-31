@@ -20,13 +20,18 @@ pub(crate) const NO_TABLE: ZResult = Z_EINVAL;
 
 /// How the bytes after the head are laid out. It moves where a reader of the one before would misread
 /// them, never for a new part or a new field, and a library reads every one up to its own.
-pub(crate) const REVISION: u32 = 1;
+pub(crate) const FORMAT: u32 = 1;
 
 /// The bytes of the head this library writes, and reads of any.
-pub(crate) const HEAD_BYTES: usize = 48;
+pub(crate) const HEAD_BYTES: usize = 56;
 
 /// The bytes of a conformance digest.
 pub(crate) const DIGEST_BYTES: usize = 32;
+
+/// Where the head's numbers before the digest end, which are its size in 8 bytes, the layout and the
+/// table's length, and where the digest ends: behind it lie the flags and zeros.
+pub(crate) const DIGEST_AT: usize = 16;
+pub(crate) const FLAGS_AT: usize = DIGEST_AT + DIGEST_BYTES;
 
 /// The table is opened by the build of its digest alone.
 pub(crate) const BOUND: u32 = 1;
@@ -394,10 +399,7 @@ impl<'t> Row<'t> {
     pub(crate) fn rows(&self, at: usize) -> Rows<'t> {
         match self.cell(at) {
             Cell::Rows(rows) => rows,
-            _ => Rows {
-                bytes: Bytes(&[]),
-                fields: &[],
-            },
+            _ => Rows::NONE,
         }
     }
 }
@@ -410,6 +412,12 @@ pub(crate) struct Rows<'t> {
 }
 
 impl<'t> Rows<'t> {
+    /// No row.
+    const NONE: Self = Self {
+        bytes: Bytes(&[]),
+        fields: &[],
+    };
+
     /// The next row, as `read` reads its bytes.
     fn next_as<R>(
         &mut self,
@@ -439,13 +447,16 @@ impl<'t> Rows<'t> {
 impl<'t> Iterator for Rows<'t> {
     type Item = Result<Row<'t>, ZResult>;
 
+    #[inline(never)]
     fn next(&mut self) -> Option<Self::Item> {
         self.next_as(Row::of)
     }
 }
 
 /// The digest of this library's build, as bytes.
-pub(crate) const fn own_digest() -> [u8; DIGEST_BYTES] {
+pub(crate) const OWN_DIGEST: [u8; DIGEST_BYTES] = own_digest();
+
+const fn own_digest() -> [u8; DIGEST_BYTES] {
     const fn digit(hex: u8) -> u8 {
         match hex {
             b'0'..=b'9' => hex.wrapping_sub(b'0'),
@@ -471,7 +482,7 @@ pub(crate) const fn own_digest() -> [u8; DIGEST_BYTES] {
 pub(crate) struct Table<'t> {
     /// How its parts are laid out.
     #[cfg(feature = "open-table-tool")]
-    pub(crate) revision: u32,
+    pub(crate) format: u32,
     /// [`BOUND`], [`ASKS_TRANSPORT`] and [`ASKS_VALUES`].
     pub(crate) flags: u32,
     /// The digest of the build that made it.
@@ -480,68 +491,51 @@ pub(crate) struct Table<'t> {
 }
 
 impl<'t> Table<'t> {
-    /// The whole length of the table whose head `head` begins with, for a reader handed its address
-    /// alone, refused as [`Self::of`] refuses a layout it does not read.
-    pub(crate) fn len_of(head: &[u8; HEAD_BYTES]) -> Result<usize, ZResult> {
-        let mut head = Bytes(head);
-        head.word().ok_or(NO_TABLE)?;
-        Self::admit_layout(head.word().ok_or(NO_TABLE)?)?;
-        let _digest = head.raw(DIGEST_BYTES);
-        head.word()
-            .and_then(|len| usize::try_from(len).ok())
-            .filter(|len| *len >= HEAD_BYTES)
-            .ok_or(NO_TABLE)
-    }
-
-    /// Whether this library reads the layout `revision`.
-    fn admit_layout(revision: u32) -> Result<(), ZResult> {
-        match revision {
+    /// Whether this library reads the layout `format`.
+    fn admit_layout(format: u32) -> Result<(), ZResult> {
+        match format {
             0 => Err(NO_TABLE),
-            1..=REVISION => Ok(()),
+            1..=FORMAT => Ok(()),
             later => Err(absent(format_args!("itself in layout {later}"))),
         }
     }
 
-    /// The table `bytes` are, whole: [`NO_TABLE`] for bytes that are none or that lie at no multiple
-    /// of 4, and `ZEXT_ERR_UNSUPPORTED` for one of a later layout, or whose head states what this
-    /// library does not know. Which build it is bound to is the open's to ask ([`Self::admit_build`]).
-    pub(crate) fn of(bytes: &'t [u8]) -> Result<Self, ZResult> {
-        if !bytes.as_ptr().cast::<u32>().is_aligned() {
-            wz_session_core::diag_error!("an open table lies at a multiple of 4 bytes");
-            return Err(NO_TABLE);
-        }
-        let mut head = Bytes(bytes);
-        let size = head.word().ok_or(NO_TABLE)?;
-        let revision = head.word().ok_or(NO_TABLE)?;
-        // Before anything of the layout it names is read.
-        Self::admit_layout(revision)?;
-        let size = usize::try_from(size).map_err(|_| NO_TABLE)?;
-        let (Some(head), Some(parts)) = (bytes.get(..size), bytes.get(size..)) else {
-            return Err(NO_TABLE);
+    /// The table `words` are, whole: [`NO_TABLE`] for bytes that are none or that are cut, and
+    /// `ZEXT_ERR_UNSUPPORTED` for one of a later layout, or whose head states what this library does
+    /// not know. Which build it is bound to is the open's to ask ([`Self::admit_build`]).
+    pub(crate) fn of(words: &'t [u32]) -> Result<Self, ZResult> {
+        // SAFETY: words are bytes, borrowed as long.
+        let bytes: &'t [u8] = unsafe {
+            core::slice::from_raw_parts(words.as_ptr().cast(), core::mem::size_of_val(words))
         };
-        if size < HEAD_BYTES || size % 4 != 0 {
-            return Err(NO_TABLE);
-        }
-        let mut head = Bytes(head);
-        // The size and the layout, read above.
-        let _ = head.raw(8);
-        let digest = head
-            .raw(DIGEST_BYTES)
-            .and_then(|digest| digest.first_chunk())
-            .ok_or(NO_TABLE)?;
-        let whole = head.word().ok_or(NO_TABLE)?;
-        let flags = head.word().ok_or(NO_TABLE)?;
+        let mut front = Bytes(bytes);
+        let mut number = || front.word().ok_or(NO_TABLE);
+        let (size, size_past, format) = (number()?, number()?, number()?);
+        // Before anything of the layout it names is read.
+        Self::admit_layout(format)?;
+        let whole = number()?;
         if usize::try_from(whole).ok() != Some(bytes.len()) {
             return Err(NO_TABLE);
         }
-        if flags & !KNOWN_FLAGS != 0 || !all_zero(head.0) {
+        let (head, parts) = usize::try_from(size)
+            .ok()
+            .filter(|size| *size >= HEAD_BYTES && size.is_multiple_of(4))
+            .and_then(|size| bytes.split_at_checked(size))
+            .ok_or(NO_TABLE)?;
+        let (digest, ends) = head
+            .get(DIGEST_AT..)
+            .and_then(|head| head.split_first_chunk())
+            .ok_or(NO_TABLE)?;
+        let mut ends = Bytes(ends);
+        let flags = ends.word().ok_or(NO_TABLE)?;
+        if flags & !KNOWN_FLAGS != 0 || size_past != 0 || !all_zero(ends.0) {
             return Err(absent(format_args!(
                 "what a later library says in its head"
             )));
         }
         Ok(Self {
             #[cfg(feature = "open-table-tool")]
-            revision,
+            format,
             flags,
             digest,
             parts: Bytes(parts),
@@ -551,8 +545,7 @@ impl<'t> Table<'t> {
     /// Whether this library opens the table: one bound to another build is refused, and one made by
     /// another is told in the log.
     pub(crate) fn admit_build(&self) -> Result<(), ZResult> {
-        const OWN: [u8; DIGEST_BYTES] = own_digest();
-        if *self.digest == OWN {
+        if *self.digest == OWN_DIGEST {
             return Ok(());
         }
         if self.flags & BOUND != 0 {
@@ -562,51 +555,69 @@ impl<'t> Table<'t> {
         Ok(())
     }
 
-    /// Its parts, in their order. A part that is none ends the walk behind its refusal.
-    pub(crate) fn parts(
-        &self,
-    ) -> impl Iterator<Item = Result<Stated<'t>, ZResult>> + Clone + use<'t> {
-        let mut parts = self.parts;
-        let mut last = 0;
-        core::iter::from_fn(move || {
-            if parts.0.is_empty() {
-                return None;
-            }
-            let part = parts.word().zip(parts.counted()).and_then(|(word, body)| {
-                let number = word & 0xffff;
-                // Each once, in the order of their numbers.
-                (number > core::mem::replace(&mut last, number)).then_some((number, word, body))
-            });
-            let Some((number, word, body)) = part else {
-                parts = Bytes(&[]);
-                return Some(Err(NO_TABLE));
-            };
-            Some(Ok(match Part::of(number) {
-                Some(part) => Stated::Rows(
-                    part,
-                    Rows {
-                        bytes: Bytes(body),
-                        fields: part.fields(),
-                    },
-                ),
-                None => Stated::Unknown {
-                    number,
-                    len: body.len(),
-                    refused: word & NOT_PASSED_OVER != 0,
-                },
-            }))
-        })
+    /// Its parts, in their order.
+    pub(crate) fn parts(&self) -> Parts<'t> {
+        Parts {
+            bytes: self.parts,
+            last: 0,
+        }
     }
 
-    /// The rows of `part`, none where the table has none. The table was read whole before.
-    pub(crate) fn rows_of(&self, part: Part) -> impl Iterator<Item = Row<'t>> + Clone + use<'t> {
+    /// The rows of `part`, none where the table has none.
+    pub(crate) fn rows_of(&self, part: Part) -> Rows<'t> {
         self.parts()
-            .filter_map(move |stated| match stated {
+            .find_map(|stated| match stated {
                 Ok(Stated::Rows(held, rows)) if held == part => Some(rows),
                 _ => None,
             })
-            .flatten()
-            .filter_map(Result::ok)
+            .unwrap_or(Rows::NONE)
+    }
+}
+
+/// The parts of a table, one after another. A part that is none ends the walk behind its refusal.
+pub(crate) struct Parts<'t> {
+    bytes: Bytes<'t>,
+    /// The number of the part before.
+    last: u32,
+}
+
+impl<'t> Iterator for Parts<'t> {
+    type Item = Result<Stated<'t>, ZResult>;
+
+    // Out of line: each reader walks the parts, and each inlined carried the whole reading.
+    #[inline(never)]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.bytes.0.is_empty() {
+            return None;
+        }
+        let part = self
+            .bytes
+            .word()
+            .zip(self.bytes.counted())
+            .and_then(|(word, body)| {
+                let number = word & 0xffff;
+                // Each once, in the order of their numbers.
+                (number > core::mem::replace(&mut self.last, number))
+                    .then_some((number, word, body))
+            });
+        let Some((number, word, body)) = part else {
+            self.bytes = Bytes(&[]);
+            return Some(Err(NO_TABLE));
+        };
+        Some(Ok(match Part::of(number) {
+            Some(part) => Stated::Rows(
+                part,
+                Rows {
+                    bytes: Bytes(body),
+                    fields: part.fields(),
+                },
+            ),
+            None => Stated::Unknown {
+                number,
+                len: body.len(),
+                refused: word & NOT_PASSED_OVER != 0,
+            },
+        }))
     }
 }
 
@@ -666,6 +677,8 @@ impl Out {
         out
     }
 
+    // Out of line, as [`Self::part`] is: a table is written of some fifty fields, each a call of it.
+    #[inline(never)]
     fn push(&mut self, raw: &[u8]) {
         if self.full || self.bytes.try_reserve(raw.len()).is_err() {
             self.full = true;
@@ -697,7 +710,8 @@ impl Out {
     }
 
     /// The length of what `write` writes, before it.
-    fn sized(&mut self, write: impl FnOnce(&mut Self)) {
+    #[inline(never)]
+    fn sized(&mut self, write: &dyn Fn(&mut Self)) {
         let at = self.bytes.len();
         self.word(0);
         let from = self.bytes.len();
@@ -728,7 +742,7 @@ impl Out {
     pub(crate) fn row(&mut self, puts: &[Put<'_>]) {
         let fields = self.fields;
         debug_assert_eq!(puts.len(), fields.len(), "a value for each field");
-        self.sized(|out| {
+        self.sized(&|out| {
             for (put, field) in puts.iter().zip(fields) {
                 match (*put, field.kind) {
                     (Put::Text(text), Kind::Text) => out.counted(&[text.as_bytes()]),
@@ -761,7 +775,8 @@ impl Out {
     }
 
     /// `part` of the rows `write` writes, and nothing where it writes none.
-    pub(crate) fn part(&mut self, part: Part, write: impl FnOnce(&mut Self)) {
+    #[inline(never)]
+    pub(crate) fn part(&mut self, part: Part, write: &dyn Fn(&mut Self)) {
         let at = self.bytes.len();
         self.word(u32::from(part as u16) | NOT_PASSED_OVER);
         let from = self.bytes.len().saturating_add(4);
@@ -781,17 +796,15 @@ impl Out {
             fields: _,
         } = self;
         let whole = u32::try_from(bytes.len()).ok().filter(|_| !full)?;
-        let mut head = [0; HEAD_BYTES];
-        let (sizes, rest) = head.split_at_mut_checked(8)?;
-        let (digest, ends) = rest.split_at_mut_checked(DIGEST_BYTES)?;
-        let (size, revision) = sizes.split_at_mut_checked(4)?;
-        size.copy_from_slice(&(HEAD_BYTES as u32).to_le_bytes());
-        revision.copy_from_slice(&REVISION.to_le_bytes());
-        digest.copy_from_slice(&own_digest());
-        let (len, flagged) = ends.split_at_mut_checked(4)?;
-        len.copy_from_slice(&whole.to_le_bytes());
-        flagged.copy_from_slice(&(flags | asks).to_le_bytes());
-        bytes.get_mut(..HEAD_BYTES)?.copy_from_slice(&head);
+        // The rest of the head is the zeros it was begun with.
+        let front = [HEAD_BYTES as u32, 0, FORMAT, whole].map(u32::to_le_bytes);
+        bytes
+            .get_mut(..DIGEST_AT)?
+            .copy_from_slice(front.as_flattened());
+        bytes
+            .get_mut(DIGEST_AT..FLAGS_AT)?
+            .copy_from_slice(&OWN_DIGEST);
+        *bytes.get_mut(FLAGS_AT..)?.first_chunk_mut()? = (flags | asks).to_le_bytes();
         Some(bytes)
     }
 }

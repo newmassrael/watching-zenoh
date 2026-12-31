@@ -24,7 +24,7 @@ use crate::abi::{z_loaned_keyexpr_t, z_moved_config_t};
 use crate::pubsub::{
     z_moved_closure_sample_t, z_owned_publisher_t, z_owned_subscriber_t, z_publisher_options_t,
 };
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{open_before_links, BeforeLinks};
 use crate::session::{
     z_close, z_close_options_t, z_internal_session_null, z_loaned_session_t, z_open,
@@ -214,16 +214,16 @@ const _: () = {
 };
 
 impl zext_open_options_t {
-    /// Whether the options ask for the links at `zext_session_start`: `None` for a `start` no
-    /// `ZEXT_OPEN_START_*` names or a reserved byte set.
-    fn starts_later(&self) -> Option<bool> {
+    /// Whether the options ask for the links at `zext_session_start`: `Z_EINVAL` for a `start` no
+    /// `ZEXT_OPEN_START_*` names, `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
+    fn starts_later(&self) -> Result<bool, ZResult> {
         if self.reserved_start != 0 {
-            return None;
+            return Err(ZEXT_ERR_UNSUPPORTED);
         }
         match self.start {
-            ZEXT_OPEN_START_NOW => Some(false),
-            ZEXT_OPEN_START_LATER => Some(true),
-            _ => None,
+            ZEXT_OPEN_START_NOW => Ok(false),
+            ZEXT_OPEN_START_LATER => Ok(true),
+            _ => Err(Z_EINVAL),
         }
     }
 }
@@ -388,10 +388,10 @@ impl CloseWay {
     }
 
     /// What a close whose options `of` reads no way of is refused with, from their `on_failure`,
-    /// `pending` and `reserved_timeout`: `ZEXT_ERR_UNSUPPORTED` in a build with
-    /// `session-state` and without `close-keep-closing` for a close under
-    /// `ZEXT_CLOSE_STAY_CLOSING` that waits for the session's threads, each member's value named
-    /// and no reserved byte set; `Z_EINVAL` else.
+    /// `pending` and `reserved_timeout`: `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, and in a
+    /// build with `session-state` and without `close-keep-closing` for a close under
+    /// `ZEXT_CLOSE_STAY_CLOSING` that waits for the session's threads, each member's value named;
+    /// `Z_EINVAL` else.
     // Out of line where it reads the members again: no close such a build reads comes here, so
     // the common one carries a call alone. The members, not the options, so the options' address
     // escapes to no call and the caller keeps them in registers.
@@ -409,19 +409,21 @@ impl CloseWay {
         pending: zext_close_pending_t,
         reserved_timeout: u32,
     ) -> ZResult {
+        if reserved_timeout != 0 {
+            return ZEXT_ERR_UNSUPPORTED;
+        }
         // Each value named and `of` still refused: a deadline, or a refusal for a kept query.
         #[cfg(all(feature = "session-state", not(feature = "close-keep-closing")))]
-        if reserved_timeout == 0
-            && on_failure == ZEXT_CLOSE_STAY_CLOSING
+        if on_failure == ZEXT_CLOSE_STAY_CLOSING
             && matches!(
                 pending,
                 ZEXT_CLOSE_PENDING_END | ZEXT_CLOSE_PENDING_REFUSE | ZEXT_CLOSE_PENDING_REFUSE_KEPT
             )
         {
-            return crate::result::ZEXT_ERR_UNSUPPORTED;
+            return ZEXT_ERR_UNSUPPORTED;
         }
         #[cfg(any(not(feature = "session-state"), feature = "close-keep-closing"))]
-        let _ = (on_failure, pending, reserved_timeout);
+        let _ = (on_failure, pending);
         Z_EINVAL
     }
 
@@ -656,7 +658,7 @@ impl Elements {
             let element = *self.at(at);
             let parts = Parts::of(&element)?;
             if element.reserved_kind != [0; 7] || element.reserved_size.iter().any(|b| *b != 0) {
-                return Err(Z_EINVAL);
+                return Err(ZEXT_ERR_UNSUPPORTED);
             }
             if parts.keyexpr.is_null()
                 || parts.entity.is_null()
@@ -840,9 +842,9 @@ impl BeforeLinks for Declaring<'_> {
 /// `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this build's; `Z_ERR_NULL` for a
 /// null session, array (with a count), key, handle, or closure of a subscriber or queryable;
 /// `Z_EINVAL` for an element's `struct_size` short of the struct or not the same in every
-/// element, a reserved byte set, or a kind no `ZEXT_DECLARE_*` names; an array refused for its
-/// sizes, or a null array, is left as it was. `ZEXT_ERR_UNSUPPORTED` for a kind this build does
-/// not declare, and for declarations on the tokio engine.
+/// element, a start no `ZEXT_OPEN_START_*` names, or a kind no `ZEXT_DECLARE_*` names; an array
+/// refused for its sizes, or a null array, is left as it was. `ZEXT_ERR_UNSUPPORTED` for a reserved
+/// byte set, a kind this build does not declare, and for declarations on the tokio engine.
 ///
 /// # Safety
 /// As `z_open`'s for `session`, `config` and `options`; `ext` is null or holds its
@@ -855,54 +857,63 @@ pub unsafe extern "C" fn zext_open(
     options: *const z_open_options_t,
     ext: *const zext_open_options_t,
 ) -> ZResult {
-    let ext = if ext.is_null() {
+    let refuse = |code| {
+        forgo_open(session, config, ext);
+        code
+    };
+    let stated = if ext.is_null() {
         zext_open_options_t::DEFAULT
     } else {
         match crate::sized_in::read_in(ext) {
-            Ok(ext) => ext,
-            Err(code) => {
-                if !session.is_null() {
-                    z_internal_session_null(session);
-                }
-                consume_config(config);
-                return crate::ffi::guarded(|| code);
-            }
+            Ok(stated) => stated,
+            Err(code) => return crate::ffi::guarded(|| refuse(code)),
         }
     };
-    let later = ext.starts_later();
-    if ext.count == 0 && later == Some(false) {
+    let later = stated.starts_later();
+    if stated.count == 0 && later == Ok(false) {
         return z_open(session, config, options);
     }
     crate::ffi::guarded(|| {
-        // The out-param is null on every path that does not open, as `z_open`'s.
-        if !session.is_null() {
-            z_internal_session_null(session);
-        }
-        let elements = match elements(ext.declarations, ext.count) {
-            Ok(elements) => elements,
-            Err(code) => {
-                consume_config(config);
-                return code;
-            }
-        };
-        let judged = later
-            .ok_or(Z_EINVAL)
-            .and_then(|later| elements.judged().map(|()| later));
-        let later = match judged {
-            Ok(later) => later,
-            Err(code) => {
-                elements.forgo(0);
-                consume_config(config);
-                return code;
-            }
+        let judged = elements(stated.declarations, stated.count).and_then(|elements| {
+            let later = later?;
+            elements.judged()?;
+            Ok((elements, later))
+        });
+        let (elements, later) = match judged {
+            Ok(judged) => judged,
+            Err(code) => return refuse(code),
         };
         if session.is_null() {
-            elements.forgo(0);
-            consume_config(config);
-            return Z_ERR_NULL;
+            return refuse(Z_ERR_NULL);
         }
         open_judged(session, config, options, &elements, later)
     })
+}
+
+/// What an open refused before it began leaves: its out-param null, the declarations `ext` hands it
+/// let go of, and the config moved to it consumed, as `z_open` consumes one it refuses. An `ext` or
+/// an array no open reads hands it none.
+///
+/// # Safety
+/// As [`zext_open`]'s, none of what it is handed given to an open.
+pub(crate) unsafe fn forgo_open(
+    session: *mut z_owned_session_t,
+    config: *mut z_moved_config_t,
+    ext: *const zext_open_options_t,
+) {
+    if !session.is_null() {
+        z_internal_session_null(session);
+    }
+    if !ext.is_null() {
+        let elements = crate::sized_in::read_in(ext)
+            .and_then(|stated| elements(stated.declarations, stated.count));
+        if let Ok(elements) = elements {
+            elements.forgo(0);
+        }
+    }
+    if !config.is_null() {
+        crate::config::z_config_drop(config);
+    }
 }
 
 /// The open of [`zext_open`] once its array is judged and its session given: the
@@ -928,17 +939,6 @@ unsafe fn open_judged(
         elements.forgo(declaring.handed);
     }
     code
-}
-
-/// Consume the config the program moved to a door that opens nothing, as `z_open` consumes one it
-/// refuses.
-///
-/// # Safety
-/// `config` is null or a valid moved config.
-unsafe fn consume_config(config: *mut z_moved_config_t) {
-    if !config.is_null() {
-        crate::config::z_config_drop(config);
-    }
 }
 
 /// Undeclare the entities of `ext`'s declarations, the last first, each through its kind's
@@ -969,7 +969,8 @@ unsafe fn consume_config(config: *mut z_moved_config_t) {
 /// `ext` NULL, or a count of 0 with no member set, is `z_close`. `Z_ERR_NULL` for a null
 /// session, or a null array of a count; `Z_EINVAL` for an `ext` whose `struct_size` is short of
 /// the struct, or a member as `CloseWay::of` refuses it, or an array whose sizes `zext_open`
-/// refuses; `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a byte set past this build's, and for
+/// refuses; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, a longer `ext` with a byte set past
+/// this build's, and for
 /// a close that waits for the session's threads in a build without `close-keep-closing`;
 /// nothing undeclared or closed on these. An element whose handle is null is passed over.
 ///
@@ -1212,8 +1213,8 @@ pub(crate) mod tests {
     }
 
     /// The start member names when the links open, a program sized before it is read with the
-    /// open's one step, and a value no `ZEXT_OPEN_START_*` names or a reserved byte set is refused
-    /// with `Z_EINVAL` before a session is made, the config consumed. Turned red by an unknown
+    /// open's one step, and a value no `ZEXT_OPEN_START_*` names is refused with `Z_EINVAL`, a
+    /// reserved byte set with `ZEXT_ERR_UNSUPPORTED`, before a session is made, the config consumed. Turned red by an unknown
     /// value read as a start, or a base that takes in the new members.
     #[test]
     fn a_start_is_named_by_its_member_and_an_unknown_one_is_refused() {
@@ -1223,10 +1224,13 @@ pub(crate) mod tests {
             reserved_start,
             ..zext_open_options_t::DEFAULT
         };
-        assert_eq!(with(ZEXT_OPEN_START_NOW, 0).starts_later(), Some(false));
-        assert_eq!(with(ZEXT_OPEN_START_LATER, 0).starts_later(), Some(true));
-        assert_eq!(with(2, 0).starts_later(), None);
-        assert_eq!(with(ZEXT_OPEN_START_LATER, 1).starts_later(), None);
+        assert_eq!(with(ZEXT_OPEN_START_NOW, 0).starts_later(), Ok(false));
+        assert_eq!(with(ZEXT_OPEN_START_LATER, 0).starts_later(), Ok(true));
+        assert_eq!(with(2, 0).starts_later(), Err(Z_EINVAL));
+        assert_eq!(
+            with(ZEXT_OPEN_START_LATER, 1).starts_later(),
+            Err(ZEXT_ERR_UNSUPPORTED)
+        );
         assert_eq!(
             zext_open_options_t::BASE,
             3 * core::mem::size_of::<usize>(),
@@ -1370,8 +1374,8 @@ pub(crate) mod tests {
     }
 
     /// The close's members name a way each, a program sized before them is read with `z_close`'s,
-    /// and a value no `ZEXT_CLOSE_*` names is `Z_EINVAL` before the session is read, as a reserved
-    /// byte set is, and a deadline or the refusal for a kept query of a close that does not wait
+    /// and a value no `ZEXT_CLOSE_*` names is `Z_EINVAL` before the session is read, a reserved
+    /// byte set `ZEXT_ERR_UNSUPPORTED`, and `Z_EINVAL` a deadline or the refusal for a kept query of a close that does not wait
     /// for the session's threads. The close that leaves the session closing is named in a build
     /// with `session-state` alone; one of a build without `close-keep-closing` answers that close
     /// with a deadline or the refusal for a kept query `ZEXT_ERR_UNSUPPORTED`. The CONTROL is a
@@ -1419,14 +1423,18 @@ pub(crate) mod tests {
             with(3, ZEXT_CLOSE_PENDING_END),
             with(ZEXT_CLOSE_CONTINUE, 3),
             with(ZEXT_CLOSE_CONTINUE, 2),
-            zext_close_options_t {
-                reserved_timeout: 1,
-                ..with(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END)
-            },
             timed(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END, 1),
             timed(ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE, u32::MAX),
         ] {
             assert_eq!(way_of(&refused), Err(Z_EINVAL), "{refused:?}");
+        }
+        // Whatever way the other members name.
+        for on_failure in [ZEXT_CLOSE_CONTINUE, 2, 3] {
+            let reserved = zext_close_options_t {
+                reserved_timeout: 1,
+                ..timed(on_failure, ZEXT_CLOSE_PENDING_END, 250)
+            };
+            assert_eq!(way_of(&reserved), Err(ZEXT_ERR_UNSUPPORTED), "{reserved:?}");
         }
         // The way that leaves the session closing is named in the build that reads its state
         // alone, and unknown in any other.
@@ -1446,10 +1454,6 @@ pub(crate) mod tests {
             );
             for refused in [
                 with(ZEXT_CLOSE_STAY_CLOSING, 3),
-                zext_close_options_t {
-                    reserved_timeout: 1,
-                    ..timed(ZEXT_CLOSE_STAY_CLOSING, ZEXT_CLOSE_PENDING_END, 250)
-                },
                 with(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_REFUSE_KEPT),
                 with(ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE_KEPT),
             ] {
@@ -1595,8 +1599,8 @@ pub(crate) mod tests {
     }
 
     /// What an element states is judged before anything is taken: a null key or handle and a
-    /// subscriber without a closure are `Z_ERR_NULL`, a kind no code names and a reserved byte set
-    /// are `Z_EINVAL`, and every element of a refused array has its handle nulled and its closure
+    /// subscriber without a closure are `Z_ERR_NULL`, a kind no code names is `Z_EINVAL`, a reserved
+    /// byte set `ZEXT_ERR_UNSUPPORTED`, and every element of a refused array has its handle nulled and its closure
     /// dropped once, the config consumed and the session left null. Turned red by an array
     /// declared in part before its refusal, a reserved byte taken, or a closure the refusal leaves
     /// undropped.
@@ -1613,7 +1617,7 @@ pub(crate) mod tests {
                     ZEXT_DECLARE_SUBSCRIBER,
                     &key as *const z_loaned_keyexpr_t,
                     1,
-                    Z_EINVAL,
+                    ZEXT_ERR_UNSUPPORTED,
                 ),
             ] {
                 drops.store(0, Ordering::SeqCst);

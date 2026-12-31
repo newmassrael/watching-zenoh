@@ -21,9 +21,9 @@
 //! device brings to the open ([`values`]).
 
 pub mod door;
-pub(crate) mod frame;
 #[cfg(test)]
-mod revision_1;
+mod format_1;
+pub(crate) mod frame;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -32,3 +32,13 @@ mod text;
 pub(crate) mod values;
 #[cfg(feature = "open-table-tool")]
 mod write;
+
+use crate::result::{ZResult, Z_OK};
+
+/// `code`, what stating one thing of a config came to.
+fn taken(code: ZResult) -> Result<(), ZResult> {
+    match code {
+        Z_OK => Ok(()),
+        refused => Err(refused),
+    }
+}

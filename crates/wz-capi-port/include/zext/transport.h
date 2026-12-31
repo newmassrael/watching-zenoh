@@ -30,7 +30,12 @@ typedef uint8_t zext_link_kind_t;
 #define ZEXT_LINK_GROUP ((zext_link_kind_t)3)
 #define ZEXT_LINK_DATAGRAM_LISTEN ((zext_link_kind_t)4)
 
-/* What the program's open and send answer (WHAT THE PROGRAM'S ANSWERS DO). */
+/* What the program's open and send, and no function of the library, answer
+ * (WHAT THE PROGRAM'S ANSWERS DO). A closed link is ZEXT_LINK_CLOSED there;
+ * ZEXT_ERR_LINK_CLOSED (errors.h) is what the library's zext_transport_event,
+ * zext_transport_failed, zext_transport_received and the other calls that name
+ * a link answer, and as an answer of the program's it reads as
+ * ZEXT_LINK_FAILED. */
 typedef int8_t zext_link_result_t;
 #define ZEXT_LINK_OK ((zext_link_result_t)0)
 #define ZEXT_LINK_WOULD_BLOCK ((zext_link_result_t)1)
@@ -556,7 +561,8 @@ typedef struct zext_link_cause_t {
  * for a NULL transport or cause; Z_EINVAL for a struct_size short of the
  * struct, a kind no ZEXT_LINK_CAUSE_* names, or one of 8 to 127 but
  * _NAME_NOT_FOUND, _SECURE and _NO_SOCKET: the others are the library's own
- * findings, or a call's; ZEXT_ERR_UNSUPPORTED for a longer struct with a byte set past this library's; ZEXT_ERR_LINK_UNKNOWN,
+ * findings, or a call's; ZEXT_ERR_UNSUPPORTED for a reserved byte set and for a
+ * longer struct with a byte set past this library's; ZEXT_ERR_LINK_UNKNOWN,
  * or ZEXT_ERR_LINK_CLOSED for a link already closed, its cause not taken. */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
