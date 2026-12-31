@@ -142,11 +142,11 @@ state, allocator and runtime.
   compiles one scenario (`crates/wz-capi-pico/tests/c/additional_split_scenario.c`: the interface
   version, why a refused call failed, an end-to-end sender and receiver, a replay cache served to
   a subscriber that comes later, a subscriber let go of while its query stands, a refusal string
-  dropped across the boundary) against each form, runs it through a
-  recording relay between its two sessions, and compares the network messages each side sent. The
-  scenario's zenoh ids are fixed, so the ids and the sequence numbers derived from them are the same
-  in every run; the messages are compared as a multiset per side and channel, since which of two
-  threads of a session sends first is the scheduler's in either form. Both forms are the
+  dropped across the boundary) against each form, runs it through a recording relay between its two
+  sessions, and compares the network messages each side sent. The scenario's zenoh ids are fixed, so
+  the sequence numbers derived from them are the same in every run, and an entity is named by how far
+  its number lies from the first its session drew; the messages are compared as a multiset per side
+  and channel, since which of two threads of a session sends first is the scheduler's in either form. Both forms are the
   `pico-forms` test fixture (`scripts/pico-additional-forms.sh`): the test asks for it wherever
   it runs, Layer Epico or by name, and a form that cannot be built is a failure.
 - **A program sees one library.** The Windows package's test compiles every example and the check

@@ -11,8 +11,8 @@
  *   additional_split_scenario <listen locator> <dial locator>
  *
  * A publishing session listens on the first locator and a subscribing one dials the second (the
- * relay in front of the first). Each session's zenoh id is fixed, so the ids on the wire, and the
- * sequence numbers derived from them, are the same in every run.
+ * relay in front of the first). Each session's zenoh id is fixed, so the sequence numbers derived
+ * from them are the same in every run; the numbers of its entities start where the session draws.
  *
  * What it exercises, each across the boundary of the split form:
  *   - the interface version, asked of the core (zext_interface_version) and of the doors
@@ -49,7 +49,8 @@
 #define KEPT_KEY "test/additional/kept"
 #define KEPT_REPLAY_KEY KEPT_KEY SUFFIX
 
-/* Fixed, so that the wire is the same in every run of either form. */
+/* Fixed, so that the wire is the same in every run of either form, but for where a session's entities
+ * are numbered from. */
 #define PUBLISHER_ZID "5a5a5a5a-0000-4000-8000-000000000001"
 #define SUBSCRIBER_ZID "5a5a5a5a-0000-4000-8000-000000000002"
 
