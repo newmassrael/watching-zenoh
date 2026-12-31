@@ -28,7 +28,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wz_library_abi::{read_sized, Instance, Line, Sink, Text, OK, STATUS_SPACE};
-use wz_library_host::{OpenError, Opened, Refused, Running, Said};
+use wz_library_host::{LibraryOpenError, Opened, Refused, Running, Said};
 use wz_session_core::json5;
 use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_storage::storage_backend::{
@@ -43,7 +43,7 @@ use wz_volume_abi::{
 };
 
 /// The volume library at `path`, with no volume of it begun.
-pub fn load(path: impl AsRef<Path>) -> Result<Opened<VolumeTable>, OpenError> {
+pub fn load(path: impl AsRef<Path>) -> Result<Opened<VolumeTable>, LibraryOpenError> {
     Opened::open(path, ENTRY_SYMBOL)
 }
 

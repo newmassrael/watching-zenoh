@@ -117,6 +117,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_leaves_answers)]
             taken,
         );
+        if matches!(
+            admitted,
+            wz_session_core::session_tables::ReplyAdmitted::Refused
+        ) {
+            cold_path();
+            super::dropped::tell(
+                &mut held.0,
+                face,
+                #[cfg(wz_group_senders)]
+                sender,
+                wz_session_core::dropped::Dropped::ReplyKey(reply.rid),
+            );
+        }
         let call = admitted_call(&mut held, admitted);
         #[cfg(wz_leaves_answers)]
         self.let_go_unplaced(&mut held.0, taken);
@@ -344,16 +357,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             if !walk.step_snapshot(&core.app, &core.faces, &keys, (interest_id, get), faces) {
-                let left = if own {
-                    tables_mut(&mut core.app).own_tokens_over(get, registry::LOCAL_PLACE)
-                } else {
-                    // None are left to a later call where no other thread's may run.
+                let left = match own {
+                    #[cfg(wz_own_snapshot)]
+                    true => tables_mut(&mut core.app).own_tokens_over(get, registry::LOCAL_PLACE),
                     #[cfg(wz_leaves_answers)]
-                    {
-                        tables_mut(&mut core.app).left_tokens_over(get, faces.words())
-                    }
-                    #[cfg(not(wz_leaves_answers))]
-                    None
+                    false => tables_mut(&mut core.app).left_tokens_over(get, faces.words()),
+                    // The session's own answer none where the build's snapshots ask it for none, and
+                    // none are left to a later call where no other thread's may run.
+                    #[cfg(not(all(wz_own_snapshot, wz_leaves_answers)))]
+                    _ => None,
                 };
                 if left == Some(wz_session_core::session_tables::LegEnded::Over) {
                     let ended = self.ended_gets(core);

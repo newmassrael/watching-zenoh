@@ -441,18 +441,20 @@ impl<'f, H: ?Sized + SetBodiesHook<'f>> ::sce_forge_runtime::codec::ChainBodiesS
 /// stands at, and answers nothing (docs/adr/0225, D4, amendment of 2026-12-28).
 #[doc(hidden)]
 #[allow(dead_code)]
-pub(super) struct ShapedView6D89A8982ADBC3D7;
+pub(super) struct ShapedView421D8187B09A64FC;
 
 #[allow(dead_code)]
-impl<'a> ShapedView6D89A8982ADBC3D7 {
+impl<'a> ShapedView421D8187B09A64FC {
     /// The read of every view of the shape: each chain walked through `_hook`
     /// by the rule of its site the calling view hands it, so the hook is shown
-    /// each entry at the codec it read it for. Out of line, as a body read from two
-    /// sites or more is (docs/adr/0137).
+    /// each entry at the codec it read it for. One body in the source; whether a
+    /// view's read holds it in place or calls it is the compiler's to decide at
+    /// the build's optimization level (docs/adr/0225, D4, amendment of
+    /// 2027-01-01).
     /// Each field is stored in the place the calling view hands, and a body the
     /// views embed read into its own by the inputs the view says
     /// (docs/adr/0225, D4, amendment of 2026-12-28).
-    #[inline(never)]
+    #[inline]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn read_into_with<H: ::sce_forge_runtime::codec::ChainHook<'a, super::ext_entry::ExtEntryView<'a>> + super::shared_bodies::SetBodiesHook<'a> + super::wireexpr::WireexprHook<'a> + super::ext_entry::ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _rule_extensions: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>>, _place_header: &mut u8, _place_id: &mut u64, _input0_keyexpr: ::sce_forge_runtime::codec::HandedInput, _place_keyexpr: &mut WireexprView<'a>, _place_extensions: &mut ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>, _hook: &mut H) {
         // Streaming decode (SSOT selection: `needs_streaming`).
@@ -495,21 +497,23 @@ impl<'a> ShapedView6D89A8982ADBC3D7 {
 /// stands at, and answers nothing (docs/adr/0225, D4, amendment of 2026-12-28).
 #[doc(hidden)]
 #[allow(dead_code)]
-pub(super) struct ShapedView7181C8CCBBDE40AC;
+pub(super) struct ShapedView86D09C4FE6D6E00F;
 
 #[allow(dead_code)]
-impl<'a> ShapedView7181C8CCBBDE40AC {
+impl<'a> ShapedView86D09C4FE6D6E00F {
     /// The read of every view of the shape: each chain walked through `_hook`
     /// by the rule of its site the calling view hands it, so the hook is shown
-    /// each entry at the codec it read it for. Out of line, as a body read from two
-    /// sites or more is (docs/adr/0137).
+    /// each entry at the codec it read it for. One body in the source; whether a
+    /// view's read holds it in place or calls it is the compiler's to decide at
+    /// the build's optimization level (docs/adr/0225, D4, amendment of
+    /// 2027-01-01).
     /// What the views keep of a chain is each one's own: a view makes the keep
     /// of that walk over the places it keeps in, and hands it beside the rule
     /// (docs/adr/0225, D4, amendment of 2026-12-26).
     /// Each field is stored in the place the calling view hands, and a body the
     /// views embed read into its own by the inputs the view says
     /// (docs/adr/0225, D4, amendment of 2026-12-28).
-    #[inline(never)]
+    #[inline]
     pub(super) fn read_into_with<H: ::sce_forge_runtime::codec::ChainHook<'a, super::ext_entry::ExtEntryView<'a>> + super::ext_entry::ExtEntryHook<'a>, A0: ::sce_forge_runtime::codec::Admits>(cursor: &mut SceReader<'a>, _rule_extensions: ::sce_forge_runtime::codec::ChainSiteRule<A0>, _keep_extensions: &mut ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'a>, 0, (), ::sce_forge_runtime::codec::NoFirst, ::sce_forge_runtime::codec::KeepsOf<'_, 'a, A0>>, _place_header: &mut u8, _place_id: &mut u64, _place_extensions: &mut ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>, _hook: &mut H) where A0::Bodies: ::sce_forge_runtime::codec::ChainBodiesShown<'a, H> {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
@@ -549,18 +553,20 @@ impl<'a> ShapedView7181C8CCBBDE40AC {
 /// stands at, and answers nothing (docs/adr/0225, D4, amendment of 2026-12-28).
 #[doc(hidden)]
 #[allow(dead_code)]
-pub(super) struct ShapedViewAFCAD4A6D342662D;
+pub(super) struct ShapedViewF8E71D8E6F74AA35;
 
 #[allow(dead_code)]
-impl<'a> ShapedViewAFCAD4A6D342662D {
+impl<'a> ShapedViewF8E71D8E6F74AA35 {
     /// The read of every view of the shape: each chain walked through `_hook`
     /// by the rule of its site the calling view hands it, so the hook is shown
-    /// each entry at the codec it read it for. Out of line, as a body read from two
-    /// sites or more is (docs/adr/0137).
+    /// each entry at the codec it read it for. One body in the source; whether a
+    /// view's read holds it in place or calls it is the compiler's to decide at
+    /// the build's optimization level (docs/adr/0225, D4, amendment of
+    /// 2027-01-01).
     /// Each field is stored in the place the calling view hands, and a body the
     /// views embed read into its own by the inputs the view says
     /// (docs/adr/0225, D4, amendment of 2026-12-28).
-    #[inline(never)]
+    #[inline]
     pub(super) fn read_into_with<H: ::sce_forge_runtime::codec::ChainHook<'a, super::ext_entry::ExtEntryView<'a>> + super::shared_bodies::SetBodiesHook<'a> + super::ext_entry::ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _rule_extensions: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>>, _place_header: &mut u8, _place_extensions: &mut ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>, _hook: &mut H) {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every

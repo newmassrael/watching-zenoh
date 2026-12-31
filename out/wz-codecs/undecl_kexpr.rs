@@ -871,7 +871,7 @@ impl<'a> UndeclKexprView<'a> {
     /// to be read.
     pub fn read_into_with<H: UndeclKexprHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
         let mut _keep_extensions: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
-        super::shared_bodies::ShapedView7181C8CCBBDE40AC::read_into_with(cursor, UNDECL_KEXPR_EXTENSIONS_SITE_RULE, &mut _keep_extensions, &mut _out.header, &mut _out.id, &mut _out.extensions, _hook);
+        super::shared_bodies::ShapedView86D09C4FE6D6E00F::read_into_with(cursor, UNDECL_KEXPR_EXTENSIONS_SITE_RULE, &mut _keep_extensions, &mut _out.header, &mut _out.id, &mut _out.extensions, _hook);
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`

@@ -184,7 +184,10 @@ adminspace-introspection-handlers = ["adminspace-core"]
 # a wz "plugin" is a COMPILED-IN composable subsystem (storage_manager, rest), NOT
 # a dlopen `.so` — the AdminPlugin slice is the cargo-feature/subsystem registry the
 # host supplies, always-compiled (signature stability). Composes adminspace-core.
-adminspace-plugins-handlers = ["adminspace-core"]
+#
+# `serde` with it: a plugin states the plugins it runs as records of zenoh's shape, which name a
+# state (`adminspace::PluginState`), and a library's plugin states them as JSON.
+adminspace-plugins-handlers = ["adminspace-core", "dep:serde"]
 # adminspace-config-hotreload (§5.23, R311y239) — the config-diff-driven storage
 # lifecycle: the `storage-add` / `storage-del` admin config-WRITE sub-key parse arms
 # in parse_admin_config_write (the wz-native superset of zenoh's config-hotreload,
@@ -227,6 +230,8 @@ log = "0.4"
 # storage plane's: pulled by `adminspace-config-hotreload` alone. One server crate built on
 # another; the storage crate names nothing of this one.
 wz-storage = { path = "../wz-storage", optional = true }
+# What reads and writes a plugin's state in a record of zenoh's shape (`adminspace-plugins-handlers`).
+serde = { version = "1", optional = true, default-features = false, features = ["derive"] }
 # The gzip codec of `metrics-gzip`, the one upstream's workspace pins, on its pure-Rust backend
 # (`miniz_oxide`): no C compressor reaches a build.
 flate2 = { version = "1.1.5", optional = true, default-features = false, features = ["rust_backend"] }

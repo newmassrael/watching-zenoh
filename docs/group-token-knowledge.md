@@ -57,6 +57,7 @@ what it declared alive again as the member is heard (row 2).
 4. **A program asks for its own key.** A liveliness subscriber that wants the history asks once, as it
    is declared, and so does a get. A subscriber that wants none asks nothing. No ask of tokens is held
    by a member, so none is ended, and none is said again as the session joins again: rule 3 has asked.
+   A member that ends no answer to a subscriber's ask in its time is asked by rule 3.
 5. **Beside it, each member is asked to say its own again** (`interest_build::TOKENS_AGAIN`). Only a
    node of this crate reads that ask, so the end of an answer to it is always whole.
 6. **A node that begins is asked for by rule 5 alone.** It is met by a JOIN that states that it sent
@@ -81,7 +82,8 @@ what it declared alive again as the member is heard (row 2).
       no lease waited for. What it said since that JOIN may be of either life, and is asked for.
     - The number of the life before is of a JOIN that came late, and says nothing.
     - A count past the one heard is a hole, as row 1 has it: the member is asked for. With the same count
-      a missing number took no declaration with it, and nothing is asked.
+      a missing number took no declaration with it, and nothing is asked, but where an answer to a
+      subscriber's own ask is still out (rule 4): no count tells of what an answer lost.
     - After another life was shown, a frame that does not carry the next number is read by no one until
       the next JOIN says which of the two it is of. A token said from an address the member was not met
       at last is not read either, and is asked for.

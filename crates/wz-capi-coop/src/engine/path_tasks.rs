@@ -1272,34 +1272,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-// Read by the tests of a full group beside the session's own lease task (`tests::group_congested`),
-// built where they are.
-#[cfg(all(
-    test,
-    feature = "std",
-    feature = "lease-beside-read",
-    feature = "multicast-beside-unicast",
-    feature = "push",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads",
-    wz_group_beside,
-    any(
-        all(
-            feature = "app-transport",
-            feature = "interest-answer",
-            feature = "liveliness"
-        ),
-        all(
-            feature = "link-facts",
-            feature = "listen",
-            feature = "udp-listen",
-            wz_face_places,
-            wz_peer_progress,
-            not(feature = "multicast-send-hold")
-        )
-    )
-))]
+// Read by the tests of a full group beside the session's own lease task, built where they are
+// (`build.rs`).
+#[cfg(all(test, wz_own_lease_tests))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -1368,15 +1343,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-// Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+// Read by the tests of the host's threads alone (`tests::listen_host`, `tests::host_group`),
+// built where they are.
 #[cfg(all(
     test,
-    feature = "std",
     wz_owners,
     feature = "link-tasks",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable"
+    any(wz_host_listen_tests, wz_host_group_path_tests)
 ))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>

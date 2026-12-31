@@ -608,6 +608,7 @@ ARM_READS = {
         "crates/wz-cdylib-build/src/*.rs",
         "crates/wz-msvc-runtime/src/symbols.rs",
         "crates/wz-tls-mbedtls/build.rs",
+        "crates/wz-tls-mbedtls/src/**",
         "crates/wz-zenoh/DEFAULT_CONFIG.json5",
         "deploy/message-catalog.schema.json",
         "deploy/no_heap_ratchet.json",

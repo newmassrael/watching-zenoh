@@ -28,8 +28,11 @@ set of `FORM_TABLES` holds is a call for each form, one over words it spells a c
 variable its function gives one plain value is that value, and `WZ_TEST_ARGS` is the file of the
 `wz_test_args` before it. A call that names several packages builds each with what the others ask of it,
 and one of `--workspace` names every member but those it excludes and those the shell computes from the
-rule of `APART`, which is read here from the features that module states. Any other word the shell
-computes is not read: the count of such filters is printed, and a leg with one is taken to run no test. The tests are read from the sources (`rust_tests`, over `lane_graph`'s tokens of a Rust text): from each root of the
+rule of `APART`, which is read here from the features that module states. An array that takes each word of a
+list behind `--skip` for one part of a sweep and bare for the other (`_parting_arrays`) parts one call into
+two that together run what the call does without it, whatever the list holds, and is read as no word; that
+each part is run is its lane's gate's to hold (`layer_e_oracle_scope_gate.halves_unrun`). Any other word the
+shell computes is not read: the count of such filters is printed, and a leg with one is taken to run no test. The tests are read from the sources (`rust_tests`, over `lane_graph`'s tokens of a Rust text): from each root of the
 targets the leg selects (all of the package's when its words select none this reader reads), every
 module its `mod` items load, and in each the functions a test attribute marks. A filter selects
 a test when libtest would: the test's path holds it (equals it under `--exact`). An identifier a macro invoked where an item
@@ -708,6 +711,9 @@ _LOCAL_ARRAY = re.compile(r"\blocal\s+-a\s+")
 _FOR_WORDS = re.compile(r"^\s*for\s+([A-Za-z_]\w*)\s+in\s+(.*?)\s*;\s*do\s*$")
 _WHOLE_ARRAY = re.compile(r'"\$\{([A-Za-z_]\w*)\[@\]\}"')
 
+#: What an array that parts a sweep in two is given for each word of a list: the word, behind `--skip` for one part.
+_PARTS = re.compile(r'(?m)^[ \t]*\[\[ [^\n]* \]\] \|\| ([A-Za-z_]\w*)\+=\(--skip\)\n[ \t]*\1\+=\("\$\w+"\)$')
+
 #: The package of a call of every member of the workspace.
 EVERY = "*"
 #: The package of a call that runs a test program by its path, which this does not read.
@@ -793,6 +799,15 @@ def _loops(function: str) -> str:
     return "\n".join(lines)
 
 
+def _parting_arrays(function: str) -> frozenset[str]:
+    """The arrays of a function (`_functions`) that part a sweep in two (`_PARTS`): of each word of a list, one part
+    runs the tests it selects and the other those it does not. One bound or added to anywhere else is none, since
+    what else it holds would be a filter of both."""
+    return frozenset(name for name in _PARTS.findall(function)
+                     if re.search(rf"(?<![\w$]){name}=\(\)", function)
+                     and len(re.findall(rf"(?<![\w$]){name}(?:\[[^\]]*\])?\+?=", function)) == 3)
+
+
 def guarded_legs(tree, dirs: dict[str, list[str]]) -> tuple[list[Leg], int]:
     """The legs of run-ci.sh's `_runci_guarded_test` calls whose package is a literal word, a package's
     directories in `dirs`, and the number of filters this reader cannot read (a computed word, or a call
@@ -810,7 +825,7 @@ def guarded_legs(tree, dirs: dict[str, list[str]]) -> tuple[list[Leg], int]:
         given = dict(lane_digest.text_constants(function))
         # The digest reads an array declared without the `-a` its assignment makes needless.
         bound = lane_digest._literal_arrays(_LOCAL_ARRAY.sub("local ", function).split("\n"))
-        arrays = {f"${{{name}[@]}}": held for name, held in bound.items()}
+        arrays = {f"${{{name}[@]}}": held for name, held in {**bound, **dict.fromkeys(_parting_arrays(function), [])}.items()}
         test_file: list[str] | None = None
         for line in function.split("\n"):
             at = line.find(f"{_TEST_FILE} ")
@@ -1736,6 +1751,19 @@ def selftest() -> int:
         Leg(f"{RUNCI}:{line['apart']} (apart)", "gate", None, (), False, frozenset(), None)] and computed == 1, legs_read)
     expect("a call whose filter is computed, or that skips a test, is not taken to run it",
            [_selects(leg, "b") for leg in legs_read[2:]] == [False, False, False, False, True], legs_read)
+    # A sweep run in two parts. Red if its list is taken for a filter nothing reads, if another array the shell
+    # makes is read as none, or if what a part skips beside the list is taken to run.
+    parts = ('layer_x() {\n    _x_sweep() {\n        local part="$1"\n        local -a of_part=()\n        while read -r word; do\n'
+             '            [[ "$part" == first ]] || of_part+=(--skip)\n            of_part+=("$word")\n        done <<<"$words"\n'
+             '        out="$(_runci_guarded_test "sweep" cargo test -p gate -- --ignored "${of_part[@]}" --skip route)" || return 1\n'
+             '    }\n' + every + '}\n')
+    swept = {of: [test for _, test, _ in findings(MemoryTree({
+        **built, "crates/gate/src/lib.rs": marked, LEGS_TABLE: row_table.legs_text(["base|hook||"]), RUNCI: text})).unclaimed
+        if test in owes_leg] for of, text in {
+            "parted": parts, "added to": parts.replace("        done <", '        done; of_part+=(silent) <'),
+            "bare": parts.replace('[[ "$part" == first ]] || of_part+=(--skip)', ":")}.items()}
+    expect("a sweep run in two parts by one list runs what it runs whole",
+           swept == {"parted": ["route"], "added to": owes_leg, "bare": owes_leg}, swept)
     # Red if a form its lane passes over is a finding, or if a call no form of which lists a test is none.
     passed = lane.replace(' --lib\n    done', ' --lib -- reader_room::\n    done')
     none = forms_table.replace('"put"', '"room"')

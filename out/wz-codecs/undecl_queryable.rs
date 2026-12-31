@@ -892,7 +892,7 @@ impl<'a> UndeclQueryableView<'a> {
         _out.wire_expr = ::sce_forge_runtime::codec::Maybe::none();
         let mut _bodies_extensions = [(0x5f, UndeclQueryableExtensionsBodiesKept::WireExprExt(&mut _out.wire_expr))];
         let mut _keep_extensions: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping_bodies(::sce_forge_runtime::codec::KeptBodies::new(&mut _bodies_extensions));
-        super::shared_bodies::ShapedView7181C8CCBBDE40AC::read_into_with(cursor, UNDECL_QUERYABLE_EXTENSIONS_SITE_RULE, &mut _keep_extensions, &mut _out.header, &mut _out.id, &mut _out.extensions, _hook);
+        super::shared_bodies::ShapedView86D09C4FE6D6E00F::read_into_with(cursor, UNDECL_QUERYABLE_EXTENSIONS_SITE_RULE, &mut _keep_extensions, &mut _out.header, &mut _out.id, &mut _out.extensions, _hook);
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`

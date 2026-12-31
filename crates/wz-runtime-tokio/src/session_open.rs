@@ -7421,6 +7421,16 @@ mod tests {
     /// admitted with a key but an unresolved name, which alone is refused.
     #[test]
     fn mesh_dial_plan_admits_every_endpoint_but_an_unresolved_name() {
+        // The waits between an endpoint's dials are its own, whatever its shape.
+        let waits_as_stated = |stated: &str| {
+            let locator = parse_any_locator(stated).expect("parses");
+            let plan = mesh_dial_plan(locator).expect("has a key");
+            assert_eq!(
+                plan.locator.retry().and_then(|retry| retry.period_init_ms),
+                Some(20),
+                "{stated}"
+            );
+        };
         for admitted in [
             "tcp/127.0.0.1:7447",
             "udp/127.0.0.1:7447",
@@ -7434,6 +7444,7 @@ mod tests {
                 panic!("{admitted} must be mesh-dialable, got {l:?}");
             }));
             assert_eq!(plan.addr, "127.0.0.1:7447".parse().unwrap());
+            waits_as_stated(&format!("{admitted}#retry_period_init_ms=20"));
         }
         for admitted in [
             "unixsock-stream//tmp/wz.sock",
@@ -7447,21 +7458,13 @@ mod tests {
                 "{admitted} is mesh-dialable by its own key"
             );
         }
-        // The waits between its dials are the endpoint's own, whatever its shape.
         for stated in [
-            "tcp/127.0.0.1:7447#retry_period_init_ms=20",
             "unixsock-stream//tmp/wz.sock#retry_period_init_ms=20",
             "unixpipe//tmp/wz.pipe#retry_period_init_ms=20",
             "vsock/3:7447#retry_period_init_ms=20",
             "serial//dev/ttyUSB0#baudrate=115200;retry_period_init_ms=20",
         ] {
-            let locator = parse_any_locator(stated).expect("parses");
-            let plan = mesh_dial_plan(locator).expect("has a key");
-            assert_eq!(
-                plan.locator.retry().and_then(|retry| retry.period_init_ms),
-                Some(20),
-                "{stated}"
-            );
+            waits_as_stated(stated);
         }
         // An address that exists only after a resolution this synchronous seam
         // does not perform — the loop must never block on a resolver — for every

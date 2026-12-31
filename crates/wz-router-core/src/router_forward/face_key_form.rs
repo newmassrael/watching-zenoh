@@ -23,7 +23,9 @@ use wz_session_core::encoded_push::{EncodedPush, PushHead};
 use wz_session_core::interest_build::interest_body_mut;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::KeyWireForm;
-use wz_session_core::shared_key_ids::{reply_key, KeyIds, KeyWire, LinkKeys, ReplyKey, RequestKey};
+use wz_session_core::shared_key_ids::{
+    reply_key, KeyIds, KeyNaming, KeyWire, LinkKeys, ReplyKey, RequestKey,
+};
 use wz_session_core::transport_profile::owned::DeclareOwnedVariant;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::wireexpr_build::{aliased_wireexpr, MAPPING_FLAG, NAMED_FLAG};
@@ -37,7 +39,7 @@ pub(super) struct FaceKeyForm {
     /// (`KeyTableReading::dictionary`).
     ids: Option<KeyIds>,
     /// Whether a key sent to the face is named by the dictionary: the link's form is `shared`
-    /// (`LinkKeys::form`), the peer announced that dictionary (`LinkKeys::may_hold`), and it did not
+    /// (`LinkKeys::naming`), the peer announced that dictionary (`LinkKeys::may_hold`), and it did not
     /// announce itself a router, which keeps the mappings it was declared and is sent the declared
     /// form (the rule of `wz_session_core::shared_key_ids`).
     names_by_ids: bool,
@@ -56,7 +58,7 @@ impl FaceKeyForm {
     pub(super) fn of(keys: Option<LinkKeys>, peer_is_router: bool) -> Self {
         let shared = keys
             .as_ref()
-            .is_some_and(|keys| keys.form() == KeyWireForm::Shared);
+            .is_some_and(|keys| keys.naming() == KeyNaming::Shared);
         let may_hold = keys.as_ref().is_some_and(LinkKeys::may_hold);
         let unheard = keys.as_ref().is_some_and(LinkKeys::reads_while_whole);
         let ids = keys.and_then(|keys| keys.ids().cloned());
@@ -193,7 +195,12 @@ impl crate::linkstate_pending::AskedKey {
             suffix: self.suffix.as_deref(),
             sender_mapping: self.sender_mapping,
         };
-        reply_key(KeyWireForm::Shared, request, &self.key, reply)
+        reply_key(
+            KeyNaming::of(KeyWireForm::Shared),
+            request,
+            &self.key,
+            reply,
+        )
     }
 }
 

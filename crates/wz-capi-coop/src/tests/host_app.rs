@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,6 @@ use wz_session_core::app_link_table::{
 };
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::SessionPolicy;
 use wz_session_core::program_storage::Loose;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -66,10 +65,6 @@ struct Bridge {
     peers: Mutex<HashMap<(Side, LinkHandle), LinkHandle>>,
     /// Each group link a session joined, by the session's side.
     groups: Mutex<Vec<(Side, LinkHandle)>>,
-    /// The Frames the sessions sent on their groups.
-    group_frames: AtomicUsize,
-    /// Whether the listener's stream links take nothing more, as a full socket takes nothing.
-    full: AtomicBool,
     /// What the test asks at each write of a stream link of a side, before its bytes are handed
     /// on, and the side.
     watch: Mutex<Option<Watch>>,
@@ -173,17 +168,7 @@ impl AppPort for End {
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
         let Self(bridge, side) = self;
         if bridge.groups.lock().unwrap().contains(&(*side, link)) {
-            // The low five bits of a header are its message's id.
-            if bytes
-                .first()
-                .is_some_and(|head| head & 0x1f == wz_session_core::wire_const::T_MID_FRAME)
-            {
-                bridge.group_frames.fetch_add(1, Ordering::SeqCst);
-            }
             return ProgramSend::Wrote(bytes.len());
-        }
-        if *side == Side::Listener && bridge.full.load(Ordering::SeqCst) {
-            return ProgramSend::WouldBlock;
         }
         if let Some((watched, watch)) = bridge.watch.lock().unwrap().as_ref() {
             if watched == side {
@@ -246,16 +231,6 @@ fn open_on(
     config: crate::tests::Stated,
 ) -> (Stepped, TransportHold) {
     let policy = crate::engine::resolve_policy(&config);
-    open_on_under(bridge, side, config, policy)
-}
-
-/// [`open_on`] under `policy`, the session's policies in place of the build's defaults.
-fn open_on_under(
-    bridge: &Arc<Bridge>,
-    side: Side,
-    config: crate::tests::Stated,
-    policy: SessionPolicy,
-) -> (Stepped, TransportHold) {
     let transport = AppTransport::over_port(
         AppLinkTable::new(),
         End(Arc::clone(bridge), side),
@@ -514,14 +489,55 @@ mod beside_a_group {
     wz_prepared_puts
 ))]
 mod puts_beside_a_group {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
     use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite};
     use wz_session_core::qos::CongestionControl;
 
     use super::*;
-    use crate::tests::group_stack::{member_config, GROUP};
-    use crate::tests::DoorPut;
+    use crate::tests::sim::{each_seed, Sim, StandIn, SESSION_HOST};
+    use crate::tests::world_group::{open_member_under, MemberEngine};
+    use crate::tests::{CatchAll, DoorPut, Stated};
 
     const KEY: &str = "demo/app/beside";
+
+    /// Where the publisher listens, and the host its peer dials from.
+    const PORT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+    const PEER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+    /// A publisher of the world `sim` that joins its group and listens at [`PORT`], whose beacons
+    /// no test reaches the next of, its config changed by `tune` and its policies by `select`.
+    fn open_publisher(
+        sim: &Sim,
+        tune: impl FnOnce(&mut Stated),
+        select: impl FnOnce(&mut wz_session_core::policy::SessionPolicy),
+    ) -> EngineHold<MemberEngine> {
+        open_member_under(
+            sim,
+            SESSION_HOST,
+            0xa1,
+            |config| {
+                config.lease_ms = 60_000;
+                config.groups[0].profile.join_interval_ms = 600_000;
+                config.groups[0].profile.lease_ms = 1_800_000;
+                config.set_listen(vec![format!("tcp/{PORT}")]);
+                tune(config);
+            },
+            select,
+        )
+    }
+
+    /// A peer of `publisher` that dialled it and subscribes to every key, the publisher at rest
+    /// with it.
+    fn peer_of(sim: &Sim, publisher: &MemberEngine) -> StandIn {
+        let peer =
+            sim.tcp_stand_in_dialling_with(PEER_HOST, PORT, 0xc1, WhatAmI::Client, CatchAll::Held);
+        sim.reads_until(publisher, "the peer to come up", || {
+            publisher.faces_up() == 1 && peer.established()
+        });
+        sim.rest(publisher);
+        peer
+    }
 
     /// A publisher that joins a group and listens for peers sends its bare puts after the first as
     /// the first one's take prepared them while no peer is up, and each put after a peer came up
@@ -531,125 +547,94 @@ mod puts_beside_a_group {
     /// up, or by one kept by a take that found a peer up (`Session::put_on_faces`).
     #[test]
     fn a_put_is_kept_for_the_groups_while_no_peer_is_up_and_every_put_after_reaches_the_peer() {
-        let bridge = Arc::new(Bridge::default());
-        let (publisher, _listening) = open_on(
-            &bridge,
-            Side::Listener,
-            member_config(0xa1, GROUP)
-                .with(|config| CoopConfig {
-                    lease_ms: 60_000,
-                    ..config
-                })
-                .listen(vec![AT.to_owned()]),
-        );
-        let filter = publisher
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                KEY,
-                &WireKey::literal(),
-                None,
-                Locality::Remote,
-                None,
-            )
-            .expect("a session with ids left declares")
-            .id;
-        // The puts wait for the send lock, which a step of the read task holds as it beacons: one
-        // that may be dropped is dropped behind it.
-        let params = PublishOptions::put()
-            .with_congestion_control(CongestionControl::Block)
-            .plain_put_params()
-            .expect("a plain put");
-        let facts = crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
-            &params,
-        ));
-        let bare = || FilteredWrite::Bare(facts, wz_session_core::publish_options::WriteOwn::NONE);
-        assert_eq!(
-            publisher.put_plain_filtered(filter, b"control", &params),
-            FilteredPut::Sent(Ok(0)),
-            "CONTROL: the first plain put is sent"
-        );
-        publisher.keep_write_filter_plain(
-            filter,
-            Some((
-                wz_session_core::publish_options::QosLevels::of_plain(&params),
-                WireKey::literal().declared(),
-            )),
-        );
-        let prepared = || publisher.takes.prepared.load(Ordering::SeqCst);
-        let put = || publisher.put_as_door(filter, b"v", bare());
-        let ready = prepared();
-        for _ in 0..4 {
-            assert_eq!(put(), FilteredPut::Sent(Ok(0)));
-        }
-        assert_eq!(
-            prepared() - ready,
-            3,
-            "with no peer up, each bare put after the first is sent as kept"
-        );
-
-        let (reader, _dialling) = open_on(
-            &bridge,
-            Side::Dialler,
-            client_config()
-                .with(|config| CoopConfig {
-                    lease_ms: 60_000,
-                    ..config
-                })
-                .asking(|asks| crate::OpenAsks {
-                    zid: config_zid(0xc1),
-                    ..asks
-                })
-                .dial(vec![AT.to_owned()]),
-        );
-        let heard = Arc::new(AtomicUsize::new(0));
-        let count = heard.clone();
-        reader
-            .declare_entity_on_wire(
-                KEY,
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    }),
-                ),
-            )
-            .expect("the reader declares the subscriber");
-        // The reader's subscriber reaches the publisher before the puts counted below.
-        let stalled = Instant::now() + STALL;
-        while heard.load(Ordering::SeqCst) == 0 {
-            assert!(Instant::now() < stalled, "STALL: no put reached the peer");
-            assert_eq!(put(), FilteredPut::Sent(Ok(0)));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-        let (ready, before) = (prepared(), heard.load(Ordering::SeqCst));
-        for _ in 0..4 {
-            assert_eq!(put(), FilteredPut::Sent(Ok(0)));
-        }
-        assert_eq!(prepared(), ready, "no put is sent as kept for the groups");
-        let stalled = Instant::now() + STALL;
-        while heard.load(Ordering::SeqCst) < before + 4 {
-            assert!(
-                Instant::now() < stalled,
-                "STALL: a put after the peer came up did not reach it"
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let publisher = open_publisher(&sim, |_| {}, |_| {});
+            let filter = publisher
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            let params = PublishOptions::put()
+                .with_congestion_control(CongestionControl::Block)
+                .plain_put_params()
+                .expect("a plain put");
+            let levels = || wz_session_core::publish_options::QosLevels::of_plain(&params);
+            let facts = crate::tests::facts_of(levels());
+            let bare =
+                || FilteredWrite::Bare(facts, wz_session_core::publish_options::WriteOwn::NONE);
+            assert_eq!(
+                publisher.put_plain_filtered(filter, b"control", &params),
+                FilteredPut::Sent(Ok(0)),
+                "CONTROL: the first plain put is sent, seed {seed:#x}"
             );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        drop(reader);
-        drop(publisher);
+            publisher
+                .keep_write_filter_plain(filter, Some((levels(), WireKey::literal().declared())));
+            let prepared = || publisher.takes.prepared.load(Ordering::SeqCst);
+            // Four puts: how many of them were sent as kept.
+            let four_kept = || {
+                let ready = prepared();
+                for _ in 0..4 {
+                    assert_eq!(
+                        publisher.put_as_door(filter, b"v", bare()),
+                        FilteredPut::Sent(Ok(0)),
+                        "seed {seed:#x}"
+                    );
+                }
+                prepared() - ready
+            };
+            assert_eq!(
+                four_kept(),
+                3,
+                "with no peer up, each bare put after the first is sent as kept, seed {seed:#x}"
+            );
+
+            let peer = peer_of(&sim, &publisher);
+            let pushes = || peer.seen(|seen| seen.pushes);
+            assert_eq!(pushes(), 0, "CONTROL: none before the peer, seed {seed:#x}");
+            assert_eq!(
+                four_kept(),
+                0,
+                "no put is sent as kept for the groups once a peer is up, seed {seed:#x}"
+            );
+            sim.rest(&publisher);
+            assert_eq!(pushes(), 4, "the peer hears each of them, seed {seed:#x}");
+            SessionDrive::close(&*publisher);
+        });
+    }
+
+    /// What meets a retried put in the first of its pauses, where its peer's link took nothing on the
+    /// pass before.
+    #[cfg(feature = "admission-retry")]
+    #[derive(Clone, Copy, Debug)]
+    enum InThePause {
+        /// Nothing: the link takes nothing more.
+        Nothing,
+        /// A turn of the session's own, which finds the link full as the put did.
+        OwnTurn,
+        /// The peer, which reads again.
+        PeerReads,
     }
 
     /// A put that states an admission retry, with a peer up beside the group whose link takes
     /// nothing more, is sent to the group once, on its first pass, while every further pass offers
-    /// it to the peer alone, and succeeds. CONTROL: the peer hears the retried puts while its link
-    /// takes them. Turned red by a retry that sends the groups the put on each pass, or on none
-    /// (`Session::retry_on_links`).
+    /// it to the peer alone, and succeeds: past as many pauses as the retry states where the link
+    /// stays full, a turn of the session made in one or not, and past the one pause in which the
+    /// peer read again, which hears the put once. Each is set inside the pause, in the simulated
+    /// world, so which pass finds room is the test's to say. CONTROL: a put made while the link
+    /// takes them pauses for nothing. Turned red by a retry that sends the groups the put on each
+    /// pass, or on none (`Session::retry_on_links`).
     #[cfg(feature = "admission-retry")]
     #[test]
     fn a_put_that_states_a_retry_goes_to_the_group_on_its_first_pass_alone() {
-        use wz_runtime_coop::group_transport::UDP_GROUP_DATAGRAM;
+        use crate::tests::sim::room_again;
+        use crate::tests::world_group::GROUP_AT;
         use wz_session_core::admission_retry::AdmissionRetry;
         use wz_session_core::policy::PublisherAdmissionRetry;
         use wz_session_core::qos::Priority;
@@ -659,92 +644,85 @@ mod puts_beside_a_group {
             attempts: core::num::NonZeroU32::new(3).unwrap(),
             delay_us: 1_000,
         };
-        /// What each put carries: what one datagram of the group holds beside the Frame's head and
-        /// the key, so the group is sent a put as one Frame, which is what `Bridge` counts, and as
-        /// no chain of fragments.
-        const CARRIED: usize = UDP_GROUP_DATAGRAM as usize - 64;
-        static PAYLOAD: [u8; CARRIED] = [b'r'; CARRIED];
-        /// The most puts made before one finds the peer's link full: past the frames its send ring
-        /// holds and the two batches of the lane behind it.
+        /// What each put carries: less than one datagram of the group holds, so the group is sent
+        /// a put as one.
+        static PAYLOAD: [u8; 1_000] = [b'r'; 1_000];
+        /// The most puts made before one finds the peer's link full: past the frame its stream
+        /// owes and the two batches of the lane behind it.
         const FILL_AT_MOST: usize = 256;
 
-        let bridge = Arc::new(Bridge::default());
-        let mut config = member_config(0xa1, GROUP)
-            .with(|config| CoopConfig {
-                lease_ms: 60_000,
-                tx_queue: TxQueueConf {
-                    sizes: [2; Priority::NUM],
-                    ..client_config().tx_queue
-                },
-                ..config
-            })
-            .listen(vec![AT.to_owned()]);
-        // The read task sends the group nothing while the puts are counted: a put finds the
-        // group's send place free.
-        config.groups[0].profile.join_interval_ms = 600_000;
-        config.groups[0].profile.lease_ms = 1_800_000;
-        let mut policy = crate::engine::resolve_policy(&config);
-        policy
-            .select_publisher_admission_retry(PublisherAdmissionRetry::On)
-            .expect("a build carrying admission-retry admits it on");
-        let (publisher, _listening) = open_on_under(&bridge, Side::Listener, config, policy);
-        let (reader, _dialling) = open_on(
-            &bridge,
-            Side::Dialler,
-            client_config()
-                .with(|config| CoopConfig {
-                    lease_ms: 60_000,
-                    ..config
-                })
-                .asking(|asks| crate::OpenAsks {
-                    zid: config_zid(0xc1),
-                    ..asks
-                })
-                .dial(vec![AT.to_owned()]),
-        );
-        let heard = Arc::new(AtomicUsize::new(0));
-        let count = heard.clone();
-        reader
-            .declare_entity_on_wire(
-                KEY,
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    }),
-                ),
-            )
-            .expect("the reader declares the subscriber");
-        let retried = PublishOptions::put()
-            .with_locality(Locality::Remote)
-            .with_congestion_control(CongestionControl::Block)
-            .with_admission_retry(RETRY);
-        let put = || publisher.publish_on_wire_all(KEY, &WireKey::literal(), &PAYLOAD, &retried);
-        let stalled = Instant::now() + STALL;
-        while heard.load(Ordering::SeqCst) == 0 {
-            assert!(Instant::now() < stalled, "STALL: no put reached the peer");
-            assert_eq!(put(), Ok(0), "CONTROL: a retried put both take");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        for (meets, pauses_made) in [
+            (InThePause::Nothing, RETRY.attempts.get() as usize),
+            (InThePause::OwnTurn, RETRY.attempts.get() as usize),
+            (InThePause::PeerReads, 1),
+        ] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let publisher = open_publisher(
+                    &sim,
+                    |config| {
+                        config.tx_queue = TxQueueConf {
+                            sizes: [2; Priority::NUM],
+                            ..config.tx_queue
+                        };
+                    },
+                    |policy| {
+                        policy
+                            .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                            .expect("a build carrying admission-retry admits it on");
+                    },
+                );
+                let peer = peer_of(&sim, &publisher);
+                let retried = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block)
+                    .with_admission_retry(RETRY);
+                let pushes = || peer.seen(|seen| seen.pushes);
+                // One put: its pauses, and the group's datagrams of it.
+                let put = || {
+                    let pauses = || publisher.takes.retry_pauses.load(Ordering::Relaxed);
+                    let (sent, paused) = (sim.sent_to_group(GROUP_AT), pauses());
+                    let answer =
+                        publisher.publish_on_wire_all(KEY, &WireKey::literal(), &PAYLOAD, &retried);
+                    assert_eq!(answer, Ok(0), "{meets:?}: the put succeeds, seed {seed:#x}");
+                    (pauses() - paused, sim.sent_to_group(GROUP_AT) - sent)
+                };
+                assert_eq!(put(), (0, 1), "CONTROL: both take a put, seed {seed:#x}");
+                sim.rest(&publisher);
+                assert_eq!(pushes(), 1, "CONTROL: the peer hears it, seed {seed:#x}");
 
-        bridge.full.store(true, Ordering::SeqCst);
-        let frames = || bridge.group_frames.load(Ordering::SeqCst);
-        let pauses = || publisher.takes.retry_pauses.load(Ordering::Relaxed);
-        let found_full = (0..FILL_AT_MOST).find_map(|_| {
-            let (sent, paused) = (frames(), pauses());
-            assert_eq!(put(), Ok(0), "a retry that found no room succeeds");
-            let paused = pauses() - paused;
-            (paused > 0).then(|| (paused, frames() - sent))
-        });
-        assert_eq!(
-            found_full,
-            Some((RETRY.attempts.get() as usize, 1)),
-            "a pause for each further pass, and the group's one write"
-        );
-        bridge.full.store(false, Ordering::SeqCst);
-        drop(reader);
-        drop(publisher);
+                let peer_at = sim
+                    .dialled_from(PEER_HOST, PORT)
+                    .expect("CONTROL: the peer dialled the session");
+                sim.withhold_room(peer_at);
+                let own = publisher.clone();
+                sim.beside_a_retry_pause(move || match meets {
+                    InThePause::Nothing => {}
+                    InThePause::OwnTurn => {
+                        SessionDrive::step_once(&*own, 0)
+                            .expect("a session without its read task steps");
+                    }
+                    InThePause::PeerReads => room_again(peer_at),
+                });
+                let (before, found_full) = (0..FILL_AT_MOST)
+                    .map(|before| (before, put()))
+                    .find(|(_, (paused, _))| *paused > 0)
+                    .expect("CONTROL: a put finds the peer's link full");
+                assert_eq!(
+                    found_full,
+                    (pauses_made, 1),
+                    "{meets:?}: its pauses, and the group's one write, seed {seed:#x}"
+                );
+                sim.give_room(peer_at);
+                sim.rest(&publisher);
+                let taken = usize::from(matches!(meets, InThePause::PeerReads));
+                assert_eq!(
+                    pushes(),
+                    1 + before + taken,
+                    "{meets:?}: the peer heard each put its link took, once, seed {seed:#x}"
+                );
+                SessionDrive::close(&*publisher);
+            });
+        }
     }
 }

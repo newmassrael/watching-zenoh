@@ -838,7 +838,7 @@ impl<'a> TransportKeepAliveView<'a> {
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     pub fn read_into_with<H: TransportKeepAliveHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
-        super::shared_bodies::ShapedViewAFCAD4A6D342662D::read_into_with(cursor, TRANSPORT_KEEP_ALIVE_EXTENSIONS_SITE_RULE, &mut _out.header, &mut _out.extensions, _hook);
+        super::shared_bodies::ShapedViewF8E71D8E6F74AA35::read_into_with(cursor, TRANSPORT_KEEP_ALIVE_EXTENSIONS_SITE_RULE, &mut _out.header, &mut _out.extensions, _hook);
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`

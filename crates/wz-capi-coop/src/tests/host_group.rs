@@ -1988,15 +1988,7 @@ fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_run
 /// session with no path gives the rows to the pool. Turned red by a group's row placed with no
 /// path (`PathTaskTable::place` given the group's endpoint), or a path task that takes one group of
 /// its path alone.
-#[cfg(all(
-    wz_owners,
-    target_os = "linux",
-    feature = "link-tasks",
-    feature = "multicast-beside-unicast",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable"
-))]
+#[cfg(all(wz_owners, wz_host_group_path_tests))]
 #[test]
 fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
     use std::sync::atomic::Ordering::SeqCst;

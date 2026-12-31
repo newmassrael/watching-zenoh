@@ -230,7 +230,8 @@ fn a_put_names_a_covered_key_by_its_id_alone_to_a_holder_of_the_dictionary() {
     const TEXTS: [&str; 3] = ["lab/rig/alpha", "lab/rig", "lab/mark"];
     const DICTIONARY: &str =
         r#"dictionary: [ { id: 40, key: "lab/rig" }, { id: 41, key: "lab/rig/alpha" } ]"#;
-    let holding = |links: &str| format!(r#"zext: {{ "key-ids": {{ {DICTIONARY}{links} }} }}"#);
+    let with_dictionary =
+        |links: &str| format!(r#"zext: {{ "key-ids": {{ {DICTIONARY}{links} }} }}"#);
     each_seed(|seed| {
         for (form, holds, said) in [
             ("shared", true, [0, 0, 2]),
@@ -240,8 +241,12 @@ fn a_put_names_a_covered_key_by_its_id_alone_to_a_holder_of_the_dictionary() {
             let case = format!("under {form}, the listener holds the dictionary: {holds}");
             let world = World::seeded(seed);
             let at = World::locator(0);
-            let listening = if holds { holding("") } else { String::new() };
-            let dialling = holding(&format!(
+            let listening = if holds {
+                with_dictionary("")
+            } else {
+                String::new()
+            };
+            let dialling = with_dictionary(&format!(
                 r#", links: [ {{ locator: "{at}", form: "{form}" }} ]"#
             ));
             let [listener, dialler] = world.two_peers([&listening, &dialling]);

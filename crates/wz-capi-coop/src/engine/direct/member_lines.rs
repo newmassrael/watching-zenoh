@@ -71,7 +71,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asks = |_: &str| false;
         if let Some(place) = core.faces.get_mut(at) {
             let mut remote = place.row.peer.remote_mut();
-            remote.mark_member(member, duty, tables.last_entity_id(), &asks);
+            remote.mark_member(
+                member,
+                duty,
+                tables.last_entity_id(),
+                wz_session_core::thin_call::Consult::new(&asks),
+            );
         }
     }
 }
@@ -96,7 +101,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held.0.hand().control().turn_member(face, turned);
         self.end_held(held);
         #[cfg(feature = "liveliness")]
-        self.hand_turned_tokens(face.at(), turned);
+        self.hand_untold_tokens(face.at(), Some(turned));
     }
 
     /// Tell what each node of the group of the row `face` declared gone whose lease was over by

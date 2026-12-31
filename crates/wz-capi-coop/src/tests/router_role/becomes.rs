@@ -775,9 +775,11 @@ fn a_nodes_own_puts_go_where_its_write_filter_scope_says() {
 }
 
 /// A client's put is passed on by the node its hub becomes where the key is of the hub's closed key
-/// set, by none that holds no set, and by every open one. The client hears A's subscriber from each,
-/// which only a node passes on (the CONTROL). Turned red by a hub whose router is not handed the set
-/// the session holds (`Session::router_of`).
+/// set and by every open one; a closed one that holds no set drops it and counts it, and tells the
+/// client no subscriber on that key, as no message it takes reaches one. The put is made
+/// once the hub routes both links. Turned red by a hub whose router is not handed the set the session holds
+/// (`Session::router_of`), or by a router that asks no set of a sample (`TakenKeys::takes`) or of
+/// what a face declares (`TakenKeys::admits_declared`).
 #[cfg(all(feature = "key-set-closed", feature = "interest-answer"))]
 #[test]
 fn a_node_passes_on_what_its_key_set_takes() {
@@ -837,10 +839,14 @@ fn a_node_passes_on_what_its_key_set_takes() {
             sim.turns_until("C to be up on the hub", || {
                 hub.faces_up() == 2 && c.established()
             });
+            sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
             c.push(KEY, b"of a client");
             sim.turns_to_rest();
-            assert_eq!(held_subscribers(&c).len(), 1, "CONTROL: {key_set:?}");
-            assert_eq!(times(&a, b"of a client"), passed, "{key_set:?}");
+            let case = format!("{key_set:?}, a set: {}", set.is_some());
+            assert_eq!(times(&a, b"of a client"), passed, "{case}");
+            assert_eq!(held_subscribers(&c).len(), passed, "{case}: told of");
+            let dropped = hub.router_dropped_outside_key_set();
+            assert_eq!(dropped, Some(1 - passed), "{case}: dropped");
         });
     }
 }
@@ -1126,7 +1132,7 @@ fn asking(hub: &IpEngine, key: &str, what: wz_capi_port::GetOf<'_>) -> Answered 
     struct End(Answered);
     impl Drop for End {
         fn drop(&mut self) {
-            self.0.lock().unwrap().1 = true;
+            self.0.lock().1 = true;
         }
     }
     let answered = Answered::default();
@@ -1135,7 +1141,7 @@ fn asking(hub: &IpEngine, key: &str, what: wz_capi_port::GetOf<'_>) -> Answered 
         &wz_capi_port::GetOrder::plain(key, &WireKey::literal(), what),
         None,
         wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
-            let mut answered = end.0.lock().unwrap();
+            let mut answered = end.0.lock();
             answered.0.push(reply.keyexpr.to_owned());
         }),
     )
@@ -1240,12 +1246,12 @@ fn a_query_out_is_answered_as_the_first_client_comes(config: impl Fn() -> crate:
         sim.turns_until("A to hold the query", || asked().is_some());
         let _c = client_beside(&sim, at);
         sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
-        assert_eq!(*get.lock().unwrap(), (vec![], false), "CONTROL: not yet");
+        assert_eq!(*get.lock(), (vec![], false), "CONTROL: not yet");
         let rid = asked().expect("A holds the query");
         a.send(Command::ReplyBatch(rid, "demo/asked", 1));
         a.send(Command::EndReplies(rid));
-        sim.turns_until("the get to end", || get.lock().unwrap().1);
-        assert_eq!(get.lock().unwrap().0, ["demo/asked"], "answered once");
+        sim.turns_until("the get to end", || get.lock().1);
+        assert_eq!(get.lock().0, ["demo/asked"], "answered once");
     });
 }
 
@@ -1265,10 +1271,10 @@ fn a_liveliness_get_out_as_the_first_client_comes_is_answered_and_ends() {
         let get = asking(&hub, "demo/alive/**", wz_capi_port::GetOf::tokens(60_000));
         let _c = client_beside(&sim, at);
         sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
-        assert_eq!(*get.lock().unwrap(), (vec![], false), "CONTROL: not yet");
+        assert_eq!(*get.lock(), (vec![], false), "CONTROL: not yet");
         a.thaw();
-        sim.turns_until("the get to end", || get.lock().unwrap().1);
-        assert_eq!(get.lock().unwrap().0, ["demo/alive/a"], "answered once");
+        sim.turns_until("the get to end", || get.lock().1);
+        assert_eq!(get.lock().0, ["demo/alive/a"], "answered once");
     });
 }
 

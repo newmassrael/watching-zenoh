@@ -355,3 +355,73 @@ impl Iterator for KeyRows {
         Some((name, link.posting()?))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::keys_of;
+    use super::super::KeyRef;
+    use super::*;
+
+    /// The rows of a table that keep one key are listed from the last that joined, each leaves the list
+    /// wherever it stands in it as its key is dropped where it lies, and one that left before its key was
+    /// moved out is in it no more. Of a second table no row is listed. The same for rows that lie down
+    /// from the first. Turned red by a row left named as its key goes, or by a row that takes the rest
+    /// of the list with it.
+    #[test]
+    fn a_row_leaves_its_keys_list_as_its_key_is_dropped_in_it() {
+        const ROWS: usize = 4;
+        type Row = (u64, Option<KeyRef>);
+        let step = core::mem::size_of::<Row>() as i32;
+        for (down, gone) in [false, true]
+            .into_iter()
+            .flat_map(|down| (0..ROWS).map(move |gone| (down, gone)))
+        {
+            let keys = keys_of(256);
+            let mut rows: [Row; ROWS] = Default::default();
+            for row in &mut rows {
+                row.1 = keys.key("shared/key").ok();
+            }
+            let base = NonNull::from(&mut rows).cast::<Row>();
+            // The place `at` of a table lies here among the rows.
+            let lies = |at: usize| if down { ROWS - 1 - at } else { at };
+            // SAFETY: a row of the array each, which outlives every use of it here.
+            let row = |at: usize| unsafe { &mut (*base.as_ptr().add(lies(at))).1 };
+            let cells = (
+                // SAFETY: as above.
+                unsafe { base.add(lies(0)) }.cast::<u8>(),
+                if down { -step } else { step },
+                ROWS as u16,
+            );
+            for at in 0..ROWS {
+                let key = row(at).as_ref().expect("made above");
+                // SAFETY: the rows stand till the end of the turn, a listed one leaving its list first.
+                unsafe { key.join_own(at, cells) };
+            }
+            // SAFETY: no row changes while the list is read.
+            let listed = || -> std::vec::Vec<usize> {
+                unsafe { keys.rows_on("shared/key") }
+                    .map(|(name, _)| usize::from(name.place().expect("a row").1))
+                    .collect()
+            };
+            assert_eq!(listed(), [3, 2, 1, 0]);
+            *row(gone) = None;
+            let left: std::vec::Vec<usize> = (0..ROWS).rev().filter(|at| *at != gone).collect();
+            assert_eq!(listed(), left, "down {down}, gone {gone}");
+            let moved = left[1];
+            row(moved).as_ref().expect("a row").leave();
+            let key = row(moved).take();
+            assert_eq!(listed(), [left[0], left[2]]);
+            let elsewhere = (0_u64, key.clone());
+            let apart = elsewhere.1.as_ref().expect("cloned");
+            // SAFETY: the row stands till the end of the turn, and is listed in no list.
+            unsafe { apart.join_own(0, (NonNull::from(&elsewhere).cast(), step, 1)) };
+            assert_eq!(listed(), [left[0], left[2]], "of a second table");
+            for at in 0..ROWS {
+                *row(at) = None;
+            }
+            assert!(key.as_ref().is_some_and(KeyRef::said_by_none));
+            drop((key, elsewhere));
+            assert_eq!(keys.counts().used, 0);
+        }
+    }
+}

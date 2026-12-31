@@ -450,6 +450,8 @@ impl RowSaid {
     }
 
     /// What is known of the declaration, one of `kind`.
+    // Out of line in a build whose rows say more than one mark: whoever reads one has them all read.
+    #[cfg_attr(feature = "session-multicast", inline(never))]
     pub fn marks(self, kind: DeclKind) -> Marks {
         Marks::of(match kind {
             DeclKind::Token => self.word() / GIVEN_IDS,
@@ -460,6 +462,7 @@ impl RowSaid {
     /// The same declaration of `kind`, of which `marks` is known. A token taken back over another link
     /// carries none: its row stands for its own word alone. Of a subscriber or a queryable that is not
     /// sure no ask is told apart, as each is on it.
+    #[cfg_attr(feature = "session-multicast", inline(never))]
     pub fn marked(self, kind: DeclKind, marks: Marks) -> Self {
         if kind == DeclKind::Token {
             if self.taken_back() {

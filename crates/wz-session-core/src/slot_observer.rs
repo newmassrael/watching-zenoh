@@ -2567,7 +2567,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             went |= self.remote_subscribers.let_go_answers_of_kind(
                 peers.remote_subscribers_mut(),
                 crate::declare::remote::LocalMatch::new(&own),
-                &|key| own_tables.asks_peers_for(DeclKind::Subscriber, key, link, aggregates),
+                crate::thin_call::Consult::new(&|key: &str| {
+                    own_tables.asks_peers_for(DeclKind::Subscriber, key, link, aggregates)
+                }),
             );
         }
         #[cfg(feature = "declare-queryable")]
@@ -2575,7 +2577,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             went |= self.remote_queryables.let_go_answers_of_kind(
                 peers.remote_queryables_mut(),
                 crate::declare::remote::LocalMatch::new(&own),
-                &|key| own_tables.asks_peers_for(DeclKind::Queryable, key, link, aggregates),
+                crate::thin_call::Consult::new(&|key: &str| {
+                    own_tables.asks_peers_for(DeclKind::Queryable, key, link, aggregates)
+                }),
             );
         }
         let _ = (peers, others, aggregates);
@@ -3645,7 +3649,7 @@ mod tests {
                 sender,
                 crate::member_duty::Duty::LinesUnsure,
                 9,
-                &|_| false,
+                crate::thin_call::Consult::new(&|_: &str| false),
             );
         }
         // Sure as the ask goes out: said ahead of it, they are the answer's to say again.
@@ -3656,9 +3660,10 @@ mod tests {
         ] {
             take_from_member(&mut f, 1, &declare);
         }
-        f.peers
-            .remote_mut()
-            .asked_lines(1, &|key| !key.contains('@'));
+        f.peers.remote_mut().asked_lines(
+            1,
+            crate::thin_call::Consult::new(&|key: &str| !key.contains('@')),
+        );
         take_from_member(&mut f, 1, &token(5, "home/again"));
         let after = fx::stamped(fx::declare(fx::decl_queryable(9, 0, Some("home/ask/more"))));
         take_from_member(&mut f, 1, &after);
@@ -3677,9 +3682,12 @@ mod tests {
         assert!(retract(&mut f, MemberRows::former_of(1)).is_empty());
         let rest = MemberRows::asked_of(1, true);
         assert_eq!(retract(&mut f, rest), [("token", id(4), 1)], "of every key");
-        f.peers
-            .remote_mut()
-            .mark_member(1, crate::member_duty::Duty::DoubtLife, 9, &|_| false);
+        f.peers.remote_mut().mark_member(
+            1,
+            crate::member_duty::Duty::DoubtLife,
+            9,
+            crate::thin_call::Consult::new(&|_: &str| false),
+        );
         let former = retract(&mut f, MemberRows::former_of(1));
         let nameless = |at| id(crate::declare::remote::nameless(at));
         assert_eq!(
