@@ -37,9 +37,16 @@
         "crates/wz-session-core/src/link_step.rs",
         "crates/wz-session-core/src/link_admission.rs"
       ],
-      "features": [],
+      "features": [
+        "carries-link-takeover",
+        "link-capacity",
+        "session-unicast",
+        "session-unicast-accept",
+        "static-key-ids",
+        "transport-multilink"
+      ],
       "timeout_multiplier": 3,
-      "why": "What a unicast establishment decides: the state an acceptor's cookie carries for each extension, what a handshake step does with a message it does not await, and which of two links to one node a session keeps.",
+      "why": "What a unicast establishment decides: the state an acceptor's cookie carries for each extension, what a handshake step does with a message it does not await, and which of two links to one node a session keeps. The features compile each body of the files: the shared key table a cookie carries, the steps of an acceptor, and the places, the joined links and the taking over of a node's links.",
       "row": {
         "caught": 81,
         "missed": 28,
