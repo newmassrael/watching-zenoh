@@ -1255,7 +1255,7 @@ impl<W: MemberRow> PeerSlot<W> {
         self.rx.hold_to(lease_ms);
     }
 
-    /// The gates seeded from `baseline` and the pairs its JOIN states, going back only where `anew`: each
+    /// The gates seeded from `baseline` and the pairs its JOIN states, going back as `begins` has it: each
     /// at one before the number stated, so the frame of exactly that number passes the half-window gate
     /// (§3.2 `init_rx_seq`), as zenoh-pico does at a member's admission and at each JOIN of its
     /// (`vendor/zenoh-pico/src/transport/multicast/rx.c`:388-394, 453-456).
@@ -1264,7 +1264,7 @@ impl<W: MemberRow> PeerSlot<W> {
         mask: sn::Sn,
         baseline: &JoinBaseline,
         qos_next_sns: Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
-        anew: bool,
+        begins: sn::JoinBegins,
     ) {
         // R311y227 — a qos peer's JOIN `ext_qos` carries a DISTINCT next-SN pair
         // per priority, so seed each conduit from its OWN origin (NOT the
@@ -1275,7 +1275,7 @@ impl<W: MemberRow> PeerSlot<W> {
         // to the pre-R311y227 2-SN seed.
         #[cfg(feature = "transport-qos")]
         if let Some(pairs) = qos_next_sns {
-            self.rx.gates().seed_join_per_priority(mask, &pairs, anew);
+            self.rx.gates().seed_join_per_priority(mask, &pairs, begins);
             return;
         }
         #[cfg(not(feature = "transport-qos"))]
@@ -1284,7 +1284,7 @@ impl<W: MemberRow> PeerSlot<W> {
             mask,
             sn::from_wire(baseline.next_sn_reliable),
             sn::from_wire(baseline.next_sn_best_effort),
-            anew,
+            begins,
         );
     }
 
