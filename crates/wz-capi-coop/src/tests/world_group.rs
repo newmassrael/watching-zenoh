@@ -279,6 +279,9 @@ pub(super) struct WorldGroups {
     /// Whether a read whose one input is the group's waits in the group's receive, as it does on a
     /// host, and not beside the session's links.
     waits: bool,
+    /// Whether the session's port may have been another's before it, as one its endpoint names: the world
+    /// gives each socket a port of its own otherwise.
+    pub(super) port_again: bool,
 }
 
 impl WorldGroups {
@@ -290,6 +293,7 @@ impl WorldGroups {
             host,
             lan: None,
             waits: false,
+            port_again: false,
         };
         tune(&mut groups);
         groups
@@ -330,6 +334,9 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
             .is_none()
         {
             joined.keep(group.port());
+        }
+        if !self.port_again {
+            joined.sends_from_new_port();
         }
         let bound = |port| {
             SimUdpSocket::bind(SocketAddr::new(self.host, port))
@@ -584,6 +591,58 @@ fn a_members_link_is_told_from_the_address_the_group_is_sent_to_from() {
         );
         SessionDrive::close(&*first);
         SessionDrive::close(&*second);
+    });
+}
+
+/// A session that sends from a port the host chose has no life before it at its address: it tells its
+/// group no Close, and nothing sooner or more often than a session does: one JOIN an interval, and its
+/// token behind the first and the second. The CONTROL is one whose port may be given again, which begins
+/// with a Close and says its JOINs close together at first. Turned red by a Close told whatever the
+/// joiner says (`JoinedGroup::sends_from_new_port`), or by JOINs or tokens that come by the time a
+/// session began and not by its Close (`GroupTx::beacon_near`, `GroupTx::say_tokens`).
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+#[test]
+fn a_session_from_a_port_of_its_own_tells_its_group_no_close() {
+    use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_FRAME, T_MID_JOIN};
+
+    use super::sim::{each_seed, SESSION_HOST};
+
+    each_seed(|seed| {
+        for port_again in [false, true] {
+            let sim = Sim::new(seed);
+            let at = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+            let mut ear = SimUdpSocket::bind(SocketAddr::new(at, GROUP_AT.port()))
+                .expect("a host of its own");
+            ear.receive_group(GROUP_AT);
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.port_again = port_again);
+            let member = open_member_on(&sim, groups, 0xb2, |_| {}, |_| {});
+            member
+                .declare_entity_on_wire(
+                    "demo/alive/own",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness");
+            let mut heard = Vec::new();
+            for _ in 0..190 {
+                assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+                sim.advance_ms(10);
+                let mut buf = [0; 2_048];
+                while let Ok(Some(got)) = ear.try_recv(&mut buf) {
+                    assert!(got.len > 0, "a datagram says something");
+                    heard.push(buf[0] & 0x1f);
+                }
+            }
+            let many = |kind: u8| heard.iter().filter(|heard| **heard == kind).count();
+            let told = (many(T_MID_CLOSE), many(T_MID_JOIN), many(T_MID_FRAME));
+            // Behind the Close and its JOIN one alone, then five, the last 1,550 ms on.
+            let right = if port_again { (1, 6) } else { (0, 2) };
+            assert_eq!((told.0, told.1), right, "{port_again}, {seed:#x}");
+            assert!(told.2 >= 1, "CONTROL: {port_again}, {seed:#x}");
+            SessionDrive::close(&*member);
+        }
     });
 }
 

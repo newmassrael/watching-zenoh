@@ -78,6 +78,9 @@ pub struct OwnSends<'p> {
     pub join: Option<&'p MulticastParams>,
     /// The group's keep-alive tick, where it ends.
     pub end_tick: Option<TickEnd<'p>>,
+    /// When the beacon after this one is due, which a holder whose JOIN begins its session brings
+    /// forward ([`crate::multicast_dispatch::JOIN_BEGUN_MS`]).
+    pub next_join_ms: &'p mut u64,
 }
 
 /// The end of a group's keep-alive tick ([`OwnSends::end_tick`]).
@@ -1183,7 +1186,15 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             #[cfg(not(feature = "transport-keepalive"))]
             let end_tick = None;
             let reached = (join.is_some() || end_tick.is_some())
-                && host.write_own(link, OwnSends { join, end_tick }, stats);
+                && host.write_own(
+                    link,
+                    OwnSends {
+                        join,
+                        end_tick,
+                        next_join_ms: &mut self.beacon_due_ms,
+                    },
+                    stats,
+                );
             // A tick the holder could not end runs on, its end owed at the next step.
             #[cfg(feature = "transport-keepalive")]
             if let Some((_, next_ms)) = tick.filter(|_| reached) {

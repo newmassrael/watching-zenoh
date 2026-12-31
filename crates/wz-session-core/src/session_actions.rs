@@ -14219,6 +14219,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// number each conduit takes next and `says`, at once and behind what the batch windows hold:
     /// whether the link took it. A link has no handshake with a group, so its first JOIN taken is what
     /// establishes it ([`Self::enter_established`], its caller's to make).
+    ///
+    /// The JOIN a session begins with (`begins`) goes behind a Close in one datagram, which ends the member
+    /// the group may hold at this node's address: a zenoh node knows a member by its address and numbers it
+    /// on from the last frame it took of it, whatever its JOINs state
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `fn handle_join_from_peer`), so it drops what a node that
+    /// starts again there sends, as many frames as the life before sent. In one datagram the two are heard
+    /// in their order or not at all.
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-join",
@@ -14230,16 +14237,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         params: &crate::multicast_params::MulticastParams,
         says: &crate::multicast_join::JoinSays,
+        begins: bool,
     ) -> bool {
         self.settle_group(params);
         let route = self.route();
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
         route.advertise(self.negotiated_sn_mask(), &mut next);
-        let mut beacon = [0u8; crate::multicast_join::JOIN_WRITTEN_MAX_BYTES];
-        let written = crate::multicast_join::encode_join_saying(params, &next, says, &mut beacon);
+        let mut datagram =
+            [0u8; crate::close_reason::CLOSE_BYTES + crate::multicast_join::JOIN_WRITTEN_MAX_BYTES];
+        // A build that reads no Close sends none.
+        #[cfg(feature = "codec-close")]
+        let ahead: &[u8] = if begins {
+            &crate::handshake_encode::MULTICAST_FORMER_CLOSE
+        } else {
+            &[]
+        };
+        #[cfg(not(feature = "codec-close"))]
+        let ahead: &[u8] = {
+            let _ = begins;
+            &[]
+        };
+        let (close, beacon) = datagram.split_at_mut(ahead.len());
+        close.copy_from_slice(ahead);
+        let written = crate::multicast_join::encode_join_saying(params, &next, says, beacon);
         written
             .ok()
-            .and_then(|len| beacon.get(..len))
+            .and_then(|len| datagram.get(..ahead.len().saturating_add(len)))
             .is_some_and(|join| {
                 route.send_unframed(
                     join,
@@ -14248,33 +14271,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ),
                 )
             })
-    }
-
-    /// End the member the group may hold at this node's address, ahead of the first JOIN of a session:
-    /// a Close, at once and in a datagram of its own, as this crate's walk reads a datagram to its Close
-    /// alone. Whether the link took it. A zenoh node knows a member by its address and numbers it on
-    /// from the last frame it took of it, whatever its JOINs state
-    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `fn handle_join_from_peer`), so it drops what a node
-    /// that starts again there sends, as many frames as the life before sent. A node's Close from an
-    /// address no member is at is read as nothing.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-close",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "storage-profile",
-        feature = "transport-keepalive",
-        wz_data_send
-    ))]
-    pub fn send_close_before_join(
-        &self,
-        params: &crate::multicast_params::MulticastParams,
-    ) -> bool {
-        self.settle_group(params);
-        self.route().send_unframed(
-            &crate::handshake_encode::multicast_close_of_former(),
-            crate::transport_tx::Unframed::KeepAlive(crate::reliability::Reliability::Reliable),
-        )
     }
 
     /// Read the form of the group's datagrams off its parameters, where nothing left on the link yet: no
