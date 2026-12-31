@@ -30353,12 +30353,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Take the ask for the room of the link the query `row` names came by, as the send of another thread
-    /// takes it that found room there, and make no run of what it was asked for yet.
+    /// Take the ask for the room of the link the query `row` names came by and tell that it was looked at,
+    /// as the send of another thread does that found room there (`Self::send_owed_under`), and make no run of
+    /// what it was asked for yet.
     #[cfg(all(test, feature = "replay-cache", wz_owes_answers))]
     pub(crate) fn take_room_asked(&self, row: wz_capi_port::QueryRow) -> bool {
-        self.face_answered(row)
-            .is_some_and(|face| self.answers_owed.take_room(&face.words.owes))
+        let wake = || self.wake_kept();
+        let _takes = self.answered.takes_room(&wake);
+        let asked = self
+            .face_answered(row)
+            .is_some_and(|face| self.answers_owed.take_room(&face.words.owes));
+        if asked {
+            self.answered.room_looked();
+        }
+        asked
     }
 
     /// A look for the room of a link, for an answer kept past the table, that is under way until what this
