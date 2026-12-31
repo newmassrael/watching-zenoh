@@ -399,8 +399,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // a send on the link, which the place the link's sends are made under (the face's or the
     // session's) keeps from standing beside this question, and the read's writes, which never wait.
     // A message that finds no room is the sender's to wait for, with none of the session's holds:
-    // nothing of it is numbered or written yet. A link that has ended answers room, so the send that
-    // follows reports the end. With `lend` the room is taken as it is found, lent under the same
+    // nothing of it is numbered or written yet. A link that writes nothing more, one whose write the
+    // question itself met failing among them, answers so (`LinkRoom::Gone`): a frame built for it would
+    // be one its link did not write. With `lend` the room is taken as it is found, lent under the same
     // hold that found it.
     pub(super) fn room_now(&self, lend: bool, lane: TxLane) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
@@ -437,7 +438,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         self.write_owed(tx);
         if self.unwritable() {
-            return (free, None);
+            return (RoomAnswer::at_once(LinkRoom::Gone), None);
         }
         let (room, lent) = if lend {
             let lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);

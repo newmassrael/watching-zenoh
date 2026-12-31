@@ -183,12 +183,12 @@ enum SendsTo {
 }
 
 /// How a link of datagrams looks behind the one it took, where its reader's next wait would tell the
-/// same: at every one while there are more, and at one in eight while each comes alone. A look
-/// that finds none is one call of the stack's, and a burst after datagrams that came alone is
-/// read with a wait for each of seven at most, so few doublings bring the first near to nothing and
-/// more would make the second longer.
+/// same: at every one while there are more, and at one in 128 while each comes alone. A look that finds
+/// none is one call of the stack's, and so is the wait each datagram of a burst costs until the next
+/// look, which come to no more than the looks the datagrams before it were spared: the doublings
+/// end where the byte that counts them does.
 #[cfg(any(test, wz_readers_wait))]
-type BehindGate = LookGate<u8, 3>;
+type BehindGate = LookGate<u8, 7>;
 
 /// What becomes of a datagram the socket has no room for.
 #[cfg(any(wz_sends_wait, wz_datagram_close_waits))]
@@ -831,14 +831,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Whether the reader `by` finds the input behind the datagram just let go of at its next wait as
     /// well as here, and the gate that says which of the two is asked: none for a reader that says it
     /// waits on nothing, nor for a link whose socket is not its own, as a wait on one it shares with
-    /// a port ends for another link's input too, and another's read takes this one's off it. None
+    /// a port ends for another link's input too, and another's read takes this one's off it; nor for
+    /// one that waits in its own loop, whose reader's wait names no socket. None
     /// where a receive finds what no wait on the socket would: input off the stack already, or a
     /// read posted into the link's buffer, which only a receive posts.
     #[cfg(any(test, wz_readers_wait))]
     pub(super) fn looks_behind(&self, by: WalkedBy) -> Option<&Cell<BehindGate>> {
-        let peer = self
-            .datagram()
-            .filter(|peer| by.waits_next() && peer.sends != SendsTo::Opener)?;
+        let peer = self.datagram().filter(|peer| {
+            by.waits_next() && peer.sends != SendsTo::Opener && self.rx.owner_waits
+        })?;
         let socket = self.datagram_socket();
         let unknown = self.rx.behind.get() == Behind::PartMore
             && !socket.completes_into_buffer()

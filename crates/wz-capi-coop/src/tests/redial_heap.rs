@@ -361,16 +361,16 @@ pub(crate) fn refused_at(given: usize, f: impl FnOnce()) -> (i64, bool) {
 /// Tells, where the test fails inside a [`refused_at`], which allocation was refused and the stack
 /// that asked for it.
 #[cfg(any(
-    feature = "link-dispatch",
     feature = "tls-mbedtls",
-    feature = "tls-rustls"
+    feature = "tls-rustls",
+    all(feature = "link-dispatch", any(feature = "open-plan", wz_owners))
 ))]
 struct TellsTheRefused(usize);
 
 #[cfg(any(
-    feature = "link-dispatch",
     feature = "tls-mbedtls",
-    feature = "tls-rustls"
+    feature = "tls-rustls",
+    all(feature = "link-dispatch", any(feature = "open-plan", wz_owners))
 ))]
 impl Drop for TellsTheRefused {
     fn drop(&mut self) {
