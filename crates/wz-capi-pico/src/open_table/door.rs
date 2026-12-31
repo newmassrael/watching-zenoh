@@ -10,12 +10,13 @@
 use core::ffi::c_void;
 
 use super::frame::{Table, ASKS_TRANSPORT, DIGEST_AT, FLAGS_AT, HEAD_BYTES, NO_TABLE};
+use super::taken;
 use super::values::{zext_open_value_t, Values};
 use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
-use crate::open_declared::{zext_open, zext_open_options_t};
+use crate::open_declared::{forgo_open, zext_open, zext_open_options_t};
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
 };
 use crate::session::{z_open_options_t, z_owned_session_t};
 use crate::sized_in::SizedIn;
@@ -129,14 +130,6 @@ unsafe impl SizedIn for zext_open_device_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// `code` as an answer.
-fn answered(code: ZResult) -> Result<(), ZResult> {
-    match code {
-        Z_OK => Ok(()),
-        refused => Err(refused),
-    }
-}
-
 /// The table the `len` bytes at `table` are, none read past them.
 ///
 /// # Safety
@@ -189,38 +182,37 @@ unsafe fn state_device(
 ) -> Result<(), ZResult> {
     if !device.transport.is_null() {
         #[cfg(feature = "app-transport")]
-        answered(crate::app_transport::zext_config_set_transport(
-            config,
-            device.transport.cast(),
-        ))?;
+        taken(crate::ffi::step(|| {
+            crate::app_transport::zext_config_set_transport(config, device.transport.cast())
+        }))?;
         #[cfg(not(feature = "app-transport"))]
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     if !device.time_base.is_null() {
         #[cfg(feature = "time-base")]
-        answered(crate::time_base::zext_config_set_time_base(
-            config,
-            device.time_base.cast(),
-        ))?;
+        taken(crate::ffi::step(|| {
+            crate::time_base::zext_config_set_time_base(config, device.time_base.cast())
+        }))?;
         #[cfg(not(feature = "time-base"))]
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     if !device.entropy.is_null() {
         #[cfg(feature = "entropy-source")]
-        answered(crate::entropy::zext_config_set_entropy(
-            config,
-            device.entropy.cast(),
-        ))?;
+        taken(crate::ffi::step(|| {
+            crate::entropy::zext_config_set_entropy(config, device.entropy.cast())
+        }))?;
         #[cfg(not(feature = "entropy-source"))]
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     if !device.region.is_null() {
         #[cfg(feature = "object-pool-region")]
-        answered(crate::session_region::zext_config_set_session_region(
-            config,
-            device.region,
-            device.region_len,
-        ))?;
+        taken(crate::ffi::step(|| {
+            crate::session_region::zext_config_set_session_region(
+                config,
+                device.region,
+                device.region_len,
+            )
+        }))?;
         #[cfg(not(feature = "object-pool-region"))]
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
@@ -229,7 +221,7 @@ unsafe fn state_device(
     if let Some(zid) = device.zid.as_ref() {
         let text = zid_text(zid);
         let text = core::str::from_utf8(&text).map_err(|_| Z_EINVAL)?;
-        answered(state.insert(Z_CONFIG_SESSION_ZID_KEY, text))?;
+        taken(state.insert(Z_CONFIG_SESSION_ZID_KEY, text))?;
     }
     if device.owned_address_len != 0 {
         let address = device
@@ -274,7 +266,7 @@ pub(super) unsafe fn state_open(
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
     let values = Values::of(device.values, device.value_count)?;
-    answered(crate::config::z_config_default(config))?;
+    taken(crate::ffi::step(|| crate::config::z_config_default(config)))?;
     let state = &mut *(config.handle as *mut ConfigState);
     super::state::state_config(state, &table, &values)?;
     state_device(core::ptr::from_mut(config).cast(), &device)
@@ -309,19 +301,18 @@ pub unsafe extern "C" fn zext_open_from(
     options: *const z_open_options_t,
     ext: *const zext_open_options_t,
 ) -> ZResult {
-    let mut config = z_owned_config_t::null_value();
-    let code = crate::ffi::guarded(|| match state_open(&mut config, table, len, device) {
-        Ok(()) => Z_OK,
-        Err(code) => code,
-    });
-    let moved = core::ptr::from_mut(&mut config).cast::<z_moved_config_t>();
-    if code == Z_OK {
-        return zext_open(session, moved, options, ext);
-    }
-    crate::config::z_config_drop(moved);
-    // The one body that lets go of a session's out-param and of the declarations no open takes.
-    zext_open(session, core::ptr::null_mut(), options, ext);
-    crate::ffi::guarded(|| code)
+    crate::ffi::guarded(|| {
+        let mut config = z_owned_config_t::null_value();
+        let stated = state_open(&mut config, table, len, device);
+        let config = core::ptr::from_mut(&mut config).cast::<z_moved_config_t>();
+        match stated {
+            Ok(()) => crate::ffi::step(|| zext_open(session, config, options, ext)),
+            Err(code) => {
+                forgo_open(session, config, ext);
+                code
+            }
+        }
+    })
 }
 
 /// Write what `config` states as a table into `table`, which owns the bytes; `config` is lent and
@@ -355,7 +346,9 @@ pub unsafe extern "C" fn zext_open_table_from_config(
             return Z_EINVAL;
         }
         match super::write::table_of(state, flags) {
-            Ok(bytes) => crate::bytes::z_slice_copy_from_buf(table, bytes.as_ptr(), bytes.len()),
+            Ok(bytes) => crate::ffi::step(|| {
+                crate::bytes::z_slice_copy_from_buf(table, bytes.as_ptr(), bytes.len())
+            }),
             Err(code) => code,
         }
     })
@@ -392,9 +385,9 @@ pub unsafe extern "C" fn zext_open_table_to_text(
         }
         // SAFETY: the caller's: as many readable bytes.
         match super::text::text_of(core::slice::from_raw_parts(table.cast(), len)) {
-            Ok(told) => {
+            Ok(told) => crate::ffi::step(|| {
                 crate::bytes::z_string_copy_from_substr(text, told.as_ptr().cast(), told.len())
-            }
+            }),
             Err(code) => code,
         }
     })
