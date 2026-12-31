@@ -3055,15 +3055,6 @@ pub(super) fn member_ids(sender: u64) -> core::ops::RangeInclusive<u64> {
     sender_entity_id(sender, 0)..=sender_entity_id(sender, u64::MAX)
 }
 
-/// The ids what the members of a group declared is held under.
-#[cfg(all(
-    feature = "session-multicast",
-    feature = "codec-declare",
-    feature = "storage-profile"
-))]
-pub(super) const EVERY_MEMBER: core::ops::RangeInclusive<u64> =
-    crate::wire_id::sender_entity_id(1, 0)..=crate::wire_id::MEMBER_IDS_END - 1;
-
 /// The least number of the ids an entity of a group's member is held under where no name its node
 /// gave it stands, one it declared under `0` among them: a member counts its own from the least, and
 /// reaches none of these.

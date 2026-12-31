@@ -16118,8 +16118,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         #[cfg(not(all(feature = "transport-stats", feature = "admin-space")))]
         let _ = now_us;
-        self.lose_link(id);
-        // Each member went with the group's session, as a member's that left alone does.
+        Dispatch::over(&mut *self).control().end_link(id);
+        // Each member's transport went with the group's session, as a member's that left alone does.
         #[cfg(feature = "connectivity")]
         if let Some(group) = group_at(&self.faces, at) {
             group.members_went(&self.watchers, at);

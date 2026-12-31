@@ -56,7 +56,7 @@ use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{KeyexprExt, LentDeclaration, WrittenDeclaration};
 use wz_session_core::member_duty::NodeDuties;
 use wz_session_core::metadata::PushMetadata;
-use wz_session_core::multicast_dispatch::{AnswerEnd, MulticastConfig, TokenSaid};
+use wz_session_core::multicast_dispatch::{AnswerEnd, LapseWalk, MulticastConfig, TokenSaid};
 use wz_session_core::multicast_join::{JoinLife, JoinSays};
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "queryable")]
@@ -3443,6 +3443,23 @@ impl<
             let announced = self.changes(row).and_then(|changes| changes.announced());
             announced.is_some_and(|other| other.zid == member.zid)
         })
+    }
+
+    /// The next node `walk` finds, of a group that holds no session, whose lease was over by `now_ms`, and
+    /// what that has done to the lines of what it declared: its lease goes on whether this session hears
+    /// it or not.
+    pub(super) fn silent_by(&self, now_ms: u64, walk: &mut LapseWalk) -> Option<NodeDuties> {
+        // SAFETY: under the session's lock, which every reader of the table reads it under, and with no
+        // step of the group's session, which holds the table's other handle, as there is none.
+        let mut table = unsafe { self.slot.members().handle() }?;
+        let table = table.exclusive(self.held());
+        (table.sweep_one(now_ms, walk, &mut |_, _| {})).map(|lapsed| lapsed.duties)
+    }
+
+    /// When the first lease of the group's nodes is over, on the session's epoch
+    /// (`MulticastDispatcher::first_lapse_ms`); `u64::MAX` where none is.
+    pub(super) fn first_lapse_ms(&self) -> u64 {
+        (self.table()).map_or(u64::MAX, MemberTable::first_lapse_ms)
     }
 
     /// Every member of the group whose face is at place `at` went with its session, which lets its
