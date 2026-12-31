@@ -45,6 +45,8 @@ struct Waits {
     kept: u32,
     /// The links the session is on.
     links: usize,
+    /// How much the program was handed before the queries that fill the link.
+    before: usize,
 }
 
 /// The payload of the put of `number`, `len` bytes long.
@@ -118,9 +120,10 @@ impl Waits {
         });
         before(&sim, &router, &engine);
         sim.rest(&engine);
-        heard.lock().unwrap().clear();
+        let before = core::mem::take(&mut *heard.lock().unwrap()).len();
         sim.withhold_room(STAND_IN_AT);
         let mut waits = Self {
+            before,
             links: engine.faces_up(),
             sim,
             router,
@@ -223,6 +226,31 @@ fn puts_behind_a_query_that_waits_are_heard_after_it_in_their_order() {
                 Heard::Asked(kept + 2),
                 put(3, "put"),
             ],
+            "seed {seed:#x}"
+        );
+    });
+}
+
+/// The puts of a key the read knows by their bytes, of one put before the query, are heard behind the
+/// query as any are. The CONTROL is that those before it were heard at once. Turned red by a read that
+/// hands a put it knows before it asks what the put stands behind (`LentWalk::take_front`).
+#[test]
+fn a_put_known_by_the_ones_before_the_query_is_heard_behind_it() {
+    each_seed(|seed| {
+        let waits = Waits::after(seed, |sim, router, engine| {
+            for _ in 0..3 {
+                router.send(put_of(0, 8));
+                sim.turn();
+                sim.rest(engine);
+            }
+        });
+        assert_eq!(waits.before, 3, "CONTROL: seed {seed:#x}");
+        waits.puts(1, 8);
+        waits.puts(2, 8);
+        assert_eq!(waits.heard(), [], "seed {seed:#x}: the query waits");
+        assert_eq!(
+            waits.frees(),
+            [Heard::Asked(waits.kept), put(1, "put"), put(2, "put")],
             "seed {seed:#x}"
         );
     });
