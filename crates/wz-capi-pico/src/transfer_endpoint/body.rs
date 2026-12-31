@@ -138,7 +138,7 @@ pub const ZEXT_TRANSFER_ABORT_REASON_LEASE: zext_transfer_abort_reason_t = 2;
 pub const ZEXT_TRANSFER_ABORT_REASON_GONE: zext_transfer_abort_reason_t = 3;
 
 /// Which numbers of an event a message said (`zext_transfer_endpoint_event_t`'s has).
-pub type zext_transfer_has_t = u8;
+pub type zext_transfer_has_t = u16;
 pub const ZEXT_TRANSFER_HAS_SENDER: zext_transfer_has_t = 1;
 pub const ZEXT_TRANSFER_HAS_TARGET: zext_transfer_has_t = 2;
 pub const ZEXT_TRANSFER_HAS_TOTAL: zext_transfer_has_t = 4;
@@ -431,11 +431,11 @@ pub struct zext_transfer_endpoint_event_t {
     pub end: zext_transfer_endpoint_end_t,
     /// For `ZEXT_TRANSFER_EVENT_FAILED`, a `ZEXT_TRANSFER_FAILURE_*`.
     pub failure: zext_transfer_failure_t,
-    /// The `ZEXT_TRANSFER_HAS_*` bits of the numbers a message said.
-    pub has: zext_transfer_has_t,
     /// For `ZEXT_TRANSFER_EVENT_RECEIVER_ENDED`, the `ZEXT_TRANSFER_ANSWER_*` of the receiver's
     /// answer to the offer.
     pub answer: zext_transfer_answer_t,
+    /// The `ZEXT_TRANSFER_HAS_*` bits of the numbers a message said.
+    pub has: zext_transfer_has_t,
     /// For `ZEXT_TRANSFER_EVENT_OFFERED`, 1 when the program is to take or refuse the transfer
     /// with `zext_transfer_endpoint_admit`; 0 for one of a protocol with no offer, which opened
     /// with its first piece, is received, and is given up with
@@ -443,7 +443,7 @@ pub struct zext_transfer_endpoint_event_t {
     /// program is to keep or reject the message with `zext_transfer_endpoint_judge`, which it does
     /// not give back until then.
     pub asks: u8,
-    pub reserved: [u8; 2],
+    pub reserved: [u8; 1],
     /// The message received whole, in the program's storage until it is given back; null for
     /// another event.
     pub whole: *const u8,
@@ -462,10 +462,10 @@ const _: () = {
     assert!(offset_of!(zext_transfer_endpoint_event_t, message) == 72);
     assert!(offset_of!(zext_transfer_endpoint_event_t, place) == 76);
     assert!(offset_of!(zext_transfer_endpoint_event_t, kind) == 80);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, has) == 83);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, answer) == 84);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, asks) == 85);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, reserved) == 86);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, answer) == 83);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, has) == 84);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, asks) == 86);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, reserved) == 87);
     assert!(offset_of!(zext_transfer_endpoint_event_t, whole) == 88);
     assert!(offset_of!(zext_transfer_endpoint_event_t, whole_len) == 88 + W);
     assert!(offset_of!(zext_transfer_endpoint_event_t, key) == 88 + 2 * W);
@@ -491,10 +491,10 @@ impl Default for zext_transfer_endpoint_event_t {
             kind: ZEXT_TRANSFER_EVENT_NONE,
             end: 0,
             failure: 0,
-            has: 0,
             answer: ZEXT_TRANSFER_ANSWER_NONE,
+            has: 0,
             asks: 0,
-            reserved: [0; 2],
+            reserved: [0; 1],
             whole: core::ptr::null(),
             whole_len: 0,
             key: 0,

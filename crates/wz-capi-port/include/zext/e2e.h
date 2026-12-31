@@ -80,7 +80,7 @@ typedef uint8_t zext_e2e_status_t;
 #define ZEXT_E2E_NO_NEW_DATA ((zext_e2e_status_t)7)
 
 /* The bits of a verdict's failed. */
-typedef uint8_t zext_e2e_failed_t;
+typedef uint16_t zext_e2e_failed_t;
 #define ZEXT_E2E_FAILED_CRC ((zext_e2e_failed_t)1)
 /* the identifier is not the expected one */
 #define ZEXT_E2E_FAILED_IDENT ((zext_e2e_failed_t)2)
@@ -105,7 +105,7 @@ typedef uint8_t zext_e2e_unslotted_t;
 
 /* The bits of a verdict's has: which of its numbers hold a value (0
  * otherwise). */
-typedef uint8_t zext_e2e_has_t;
+typedef uint16_t zext_e2e_has_t;
 #define ZEXT_E2E_HAS_COUNTER ((zext_e2e_has_t)1)
 #define ZEXT_E2E_HAS_STEP ((zext_e2e_has_t)2)
 #define ZEXT_E2E_HAS_KIND ((zext_e2e_has_t)4)
@@ -552,8 +552,6 @@ typedef struct zext_e2e_verdict_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   zext_e2e_status_t status;       /* ZEXT_E2E_OK ... _NO_NEW_DATA */
-  zext_e2e_failed_t failed;       /* ZEXT_E2E_FAILED_* bits */
-  zext_e2e_has_t has;             /* ZEXT_E2E_HAS_* bits */
   bool timeout;                   /* the stream is silent past the profile's
                                      timeout, this frame judged: never for one
                                      that ends the silence (_OK, _FIRST,
@@ -564,9 +562,11 @@ typedef struct zext_e2e_verdict_t {
                                      zext_e2e_receiver_judge_no_data. Never
                                      when the profile's timeout_ms is 0, which
                                      states no timeout */
+  zext_e2e_failed_t failed;       /* ZEXT_E2E_FAILED_* bits */
+  zext_e2e_has_t has;             /* ZEXT_E2E_HAS_* bits */
   zext_e2e_unslotted_t unslotted; /* ZEXT_E2E_SLOTTED, _NOT_LISTED or
                                      _SLOTS_FULL */
-  uint8_t reserved[3];
+  uint8_t reserved[1];
   uint64_t counter;
   uint64_t step;     /* from the stream's baseline */
   uint64_t kind;     /* the message cell's parts */

@@ -29,7 +29,7 @@ typedef uint8_t zext_message_direction_t;
 #define ZEXT_MESSAGE_SUBSCRIBES ((zext_message_direction_t)2)
 
 /* The bits of zext_message_entry_t::has: what an entry states. */
-typedef uint8_t zext_message_has_t;
+typedef uint16_t zext_message_has_t;
 #define ZEXT_MESSAGE_HAS_PERIOD ((zext_message_has_t)1)
 #define ZEXT_MESSAGE_HAS_PROTECTION ((zext_message_has_t)2)
 #define ZEXT_MESSAGE_HAS_SENDERS ((zext_message_has_t)4)
@@ -85,10 +85,10 @@ typedef struct zext_message_entry_t {
   uint32_t replay_depth;  /* 0 for no replay */
   uint16_t supervision_factor; /* 0 when its reception is not supervised */
   zext_message_has_t has; /* ZEXT_MESSAGE_HAS_* */
+  uint32_t senders;       /* how many senders its receivers bind slots to */
   bool supervision_awaited; /* whether a stream can be lost before its
                                first reception */
-  uint32_t senders;       /* how many senders its receivers bind slots to */
-  uint32_t reserved;
+  uint8_t reserved[3];
 } zext_message_entry_t;
 
 /* Read and judge the catalog text, against the process's

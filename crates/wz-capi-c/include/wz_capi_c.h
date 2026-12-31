@@ -2390,7 +2390,7 @@ typedef uint8_t wz_capi_c_transfer_abort_reason_t;
 
 /* Which numbers of an event a message said (wz_capi_c_transfer_endpoint_event_t's
  * has, bits). */
-typedef uint8_t wz_capi_c_transfer_has_t;
+typedef uint16_t wz_capi_c_transfer_has_t;
 #define WZ_CAPI_C_TRANSFER_HAS_SENDER ((wz_capi_c_transfer_has_t)1)
 #define WZ_CAPI_C_TRANSFER_HAS_TARGET ((wz_capi_c_transfer_has_t)2)
 #define WZ_CAPI_C_TRANSFER_HAS_TOTAL ((wz_capi_c_transfer_has_t)4)
@@ -2542,10 +2542,10 @@ typedef struct wz_capi_c_transfer_endpoint_event_t {
   wz_capi_c_transfer_event_kind_t kind; /* WZ_CAPI_C_TRANSFER_EVENT_* */
   wz_capi_c_transfer_end_t end;         /* for _RECEIVER_ENDED */
   wz_capi_c_transfer_failure_t failure; /* for _FAILED */
-  wz_capi_c_transfer_has_t has; /* WZ_CAPI_C_TRANSFER_HAS_* of the numbers said */
   wz_capi_c_transfer_answer_t answer; /* for _RECEIVER_ENDED, the receiver's
                                     answer to the offer: a refused one's
                                     cause */
+  wz_capi_c_transfer_has_t has; /* WZ_CAPI_C_TRANSFER_HAS_* of the numbers said */
   uint8_t asks; /* for _OFFERED, 1 when the program is to take or refuse the
                    transfer with wz_capi_c_transfer_endpoint_admit; 0 for one of
                    a protocol with no offer, opened by its first piece,
@@ -2554,7 +2554,7 @@ typedef struct wz_capi_c_transfer_endpoint_event_t {
                    1 when the program is to keep or reject the message with
                    wz_capi_c_transfer_endpoint_judge, which it does not give back
                    until then */
-  uint8_t reserved[2];
+  uint8_t reserved[1];
   const uint8_t *whole; /* the message received whole, in the storage until
                            it is given back; NULL for another event */
   size_t whole_len;

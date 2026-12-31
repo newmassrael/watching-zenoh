@@ -33,13 +33,14 @@ pub const ZEXT_E2E_UNSLOTTED: zext_e2e_status_t = 6;
 pub const ZEXT_E2E_NO_NEW_DATA: zext_e2e_status_t = 7;
 
 /// The bits of `failed`.
-pub type zext_e2e_failed_t = u8;
-pub const ZEXT_E2E_FAILED_CRC: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_CRC;
-pub const ZEXT_E2E_FAILED_IDENT: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_IDENT;
-pub const ZEXT_E2E_FAILED_LENGTH: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_LENGTH;
-pub const ZEXT_E2E_FAILED_SHORT: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_SHORT;
-pub const ZEXT_E2E_FAILED_FIELD: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_FIELD;
-pub const ZEXT_E2E_FAILED_SIZE: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_SIZE;
+pub type zext_e2e_failed_t = u16;
+pub const ZEXT_E2E_FAILED_CRC: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_CRC as _;
+pub const ZEXT_E2E_FAILED_IDENT: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_IDENT as _;
+pub const ZEXT_E2E_FAILED_LENGTH: zext_e2e_failed_t =
+    wz_app_frame::e2e_receiver::FAILED_LENGTH as _;
+pub const ZEXT_E2E_FAILED_SHORT: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_SHORT as _;
+pub const ZEXT_E2E_FAILED_FIELD: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_FIELD as _;
+pub const ZEXT_E2E_FAILED_SIZE: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_SIZE as _;
 
 /// The values of `unslotted`.
 pub type zext_e2e_unslotted_t = u8;
@@ -48,7 +49,7 @@ pub const ZEXT_E2E_NOT_LISTED: zext_e2e_unslotted_t = 1;
 pub const ZEXT_E2E_SLOTS_FULL: zext_e2e_unslotted_t = 2;
 
 /// The bits of `has`: which of the optional numbers of a verdict hold a value.
-pub type zext_e2e_has_t = u8;
+pub type zext_e2e_has_t = u16;
 pub const ZEXT_E2E_HAS_COUNTER: zext_e2e_has_t = 1;
 pub const ZEXT_E2E_HAS_STEP: zext_e2e_has_t = 2;
 pub const ZEXT_E2E_HAS_KIND: zext_e2e_has_t = 4;
@@ -70,15 +71,15 @@ pub struct zext_e2e_verdict_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// A `ZEXT_E2E_*` status.
     pub status: zext_e2e_status_t,
+    /// See [`wz_session_core::frame_verdict::Verdict::timeout`].
+    pub timeout: bool,
     /// The `ZEXT_E2E_FAILED_*` bits of the integrity checks the frame failed.
     pub failed: zext_e2e_failed_t,
     /// The `ZEXT_E2E_HAS_*` bits.
     pub has: zext_e2e_has_t,
-    /// See [`wz_session_core::frame_verdict::Verdict::timeout`].
-    pub timeout: bool,
     /// For `ZEXT_E2E_UNSLOTTED`, why: `ZEXT_E2E_NOT_LISTED` or `_SLOTS_FULL`.
     pub unslotted: zext_e2e_unslotted_t,
-    pub reserved: [u8; 3],
+    pub reserved: [u8; 1],
     /// The counter the frame carries.
     pub counter: u64,
     /// The step from the stream's baseline.
@@ -106,11 +107,11 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     const W: usize = size_of::<usize>();
     assert!(offset_of!(zext_e2e_verdict_t, status) == 8);
-    assert!(offset_of!(zext_e2e_verdict_t, failed) == 9);
-    assert!(offset_of!(zext_e2e_verdict_t, has) == 10);
-    assert!(offset_of!(zext_e2e_verdict_t, timeout) == 11);
-    assert!(offset_of!(zext_e2e_verdict_t, unslotted) == 12);
-    assert!(offset_of!(zext_e2e_verdict_t, reserved) == 13);
+    assert!(offset_of!(zext_e2e_verdict_t, timeout) == 9);
+    assert!(offset_of!(zext_e2e_verdict_t, failed) == 10);
+    assert!(offset_of!(zext_e2e_verdict_t, has) == 12);
+    assert!(offset_of!(zext_e2e_verdict_t, unslotted) == 14);
+    assert!(offset_of!(zext_e2e_verdict_t, reserved) == 15);
     assert!(offset_of!(zext_e2e_verdict_t, counter) == 16);
     assert!(offset_of!(zext_e2e_verdict_t, silence_ms) == 56);
     assert!(offset_of!(zext_e2e_verdict_t, stream) == 64);
@@ -125,7 +126,7 @@ impl Default for zext_e2e_verdict_t {
         Self {
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
-            reserved: [0; 3],
+            reserved: [0; 1],
             struct_size: core::mem::size_of::<Self>(),
             status: 0,
             failed: 0,
@@ -165,7 +166,7 @@ pub(crate) fn to_c(verdict: &Verdict) -> zext_e2e_verdict_t {
             Status::Unslotted => ZEXT_E2E_UNSLOTTED,
             Status::NoNewData => ZEXT_E2E_NO_NEW_DATA,
         },
-        failed: verdict.failed,
+        failed: verdict.failed.into(),
         timeout: verdict.timeout,
         unslotted: match verdict.unslotted {
             None => ZEXT_E2E_SLOTTED,

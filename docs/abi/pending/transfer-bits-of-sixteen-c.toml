@@ -1,0 +1,10 @@
+summary = '''
+The bits of a transfer event's `has` (`wz_capi_c_transfer_has_t`) are `uint16_t` in place of
+`uint8_t`, so that a bit past the eighth has a place. `wz_capi_c_transfer_endpoint_event_t` keeps its
+size: the second byte comes from its reserved bytes, `answer` moves to 83, `has` to 84 and `asks` to
+86. The bits keep their numbers. A program is built again.
+'''
+change = "break"
+family = "capi-c"
+reason = '''the owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"
