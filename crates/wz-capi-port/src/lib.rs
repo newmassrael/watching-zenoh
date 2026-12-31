@@ -1197,7 +1197,8 @@ pub enum FanoutError {
     /// congestion drop is the publish's success, and this is never answered of one. Nor is it of a
     /// peer's that no link had room for, each of which counts it, in a session its library drives
     /// whose `peer-drop-told` policy is off: that publish is answered as sent, as zenoh-pico's peer
-    /// answers one, and handed to the session's own subscribers. Answered too
+    /// answers one, and handed to the session's own subscribers. One its groups alone were there
+    /// for is answered this whatever that policy says. Answered too
     /// of a publish, whether or not it may be dropped, whose datagram the stack of a link that
     /// still stands refused, where the session answers a write its link failed
     /// (`send-without-link = refuse`).

@@ -4935,7 +4935,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Stor
     /// `link-loss-count` — the messages the links let go of had lost when they went, and those lost
     /// to them after, saturating: what [`Self::messages_lost`] goes on from.
     #[cfg(feature = "link-loss-count")]
-    ended_messages_lost: u64,
+    ended_messages_lost: core::cell::Cell<u64>,
     /// `link-loss-count` — of those, the messages answered as sent, until the log says them
     /// ([`Self::take_never_left`]).
     #[cfg(feature = "link-loss-count")]
@@ -5037,7 +5037,7 @@ impl<
             #[cfg(feature = "lifetime-counts")]
             addr_of_mut!((*place).retired_totals).write(LinkTotals::default());
             #[cfg(feature = "link-loss-count")]
-            addr_of_mut!((*place).ended_messages_lost).write(0);
+            addr_of_mut!((*place).ended_messages_lost).write(core::cell::Cell::new(0));
             #[cfg(feature = "link-loss-count")]
             addr_of_mut!((*place).never_left).write(wz_session_core::link::NeverLeft::default());
         }
@@ -5201,14 +5201,15 @@ impl<
         faces
             .placed()
             .filter_map(|(_, place)| lost_of(&place.link))
-            .fold(self.ended_messages_lost, u64::saturating_add)
+            .fold(self.ended_messages_lost.get(), u64::saturating_add)
     }
 
     /// `link-loss-count` — count `messages` lost that no link held now counts: those a link let go
     /// of had lost, and those of senders that waited for its room and came back after.
     #[cfg(feature = "link-loss-count")]
-    pub fn retire_lost(&mut self, messages: u64) {
-        self.ended_messages_lost = self.ended_messages_lost.saturating_add(messages);
+    pub fn retire_lost(&self, messages: u64) {
+        let lost = &self.ended_messages_lost;
+        lost.set(lost.get().saturating_add(messages));
     }
 
     /// `link-loss-count` — `left` beside what the links let go of were answered as sent for and never
