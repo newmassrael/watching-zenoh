@@ -68,6 +68,12 @@ fn sender(sim: &Sim, listens: bool, keeps: bool) -> Member {
             policy
                 .select_multi_route_atomic_tx(wz_session_core::policy::MultiRouteAtomicTx::On)
                 .expect("the test build's domain holds every value");
+            #[cfg(feature = "admission-retry")]
+            policy
+                .select_publisher_admission_retry(
+                    wz_session_core::policy::PublisherAdmissionRetry::On,
+                )
+                .expect("the test build's domain holds every value");
             #[cfg(feature = "link-sets")]
             policy
                 .select_entity_link_restriction(wz_session_core::policy::EntityLinkRestriction::On)
@@ -629,7 +635,9 @@ mod beside_a_face {
 
     /// An all-or-none put to a face and a group whose socket is full reaches neither, whether the
     /// group's link keeps what the socket refuses, its own queue full too, or keeps nothing, and is
-    /// answered as a put dropped. Once the group has room the next reaches both, which is the
+    /// answered as a put dropped, lost once, on the group's link, but for one whose retry is spent,
+    /// which its caller is refused and is lost nowhere. Once the group has room the next
+    /// reaches both, which is the
     /// CONTROL that the group was all that held it back. Turned red by a group whose want of room is
     /// read as no part in the put (`Session::promise_groups`), under which the face hears the first.
     #[test]
@@ -647,7 +655,30 @@ mod beside_a_face {
                 if keeps {
                     fill_the_groups_link(&sender);
                 }
+                #[cfg(feature = "link-facts")]
+                let lost = || {
+                    wz_capi_port::SessionApi::session_link_counts(&*sender.session)
+                        .messages_lost_this_life
+                };
+                #[cfg(feature = "link-facts")]
+                let before = lost();
                 let answer = put_all_or_none(&*sender, "lab/all", b"first");
+                #[cfg(feature = "link-facts")]
+                assert_eq!(lost(), before + 1, "keeps {keeps}: lost on the group");
+                // One that asked again is refused to its caller, whose it is still.
+                #[cfg(all(feature = "admission-retry", feature = "link-facts"))]
+                {
+                    let retry = wz_session_core::admission_retry::AdmissionRetry::new(3, 1_000);
+                    let again = super::super::all_or_none()
+                        .with_admission_retry(retry.expect("further passes"));
+                    let literal = wz_capi_port::WireKey::literal();
+                    assert_eq!(
+                        sender.publish_on_wire_all("lab/all", &literal, b"again", &again),
+                        Err(FanoutError::RetrySpent),
+                        "keeps {keeps}"
+                    );
+                    assert_eq!(lost(), before + 1, "keeps {keeps}: its caller's still");
+                }
                 sim.fill_group_for(GROUP_AT, 0);
                 sim.turns_to_rest();
                 assert_eq!(

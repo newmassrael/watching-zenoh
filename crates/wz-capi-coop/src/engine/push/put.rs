@@ -5210,10 +5210,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Count what a pass of a put left with no room on `no_room` lost on each of those links where
-    /// no pass follows it, `over`: a retried put's offer counts nothing, as another may, and neither
-    /// does an all-or-none put's asking for promises. A put no link took and its caller is refused is
-    /// lost on none (`SendWait::settles_refused`).
-    #[cfg(any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen")))]
+    /// no pass follows it, `over`: a retried put's offer counts nothing, as another may. A put no link
+    /// took and its caller is refused is lost on none (`SendWait::settles_refused`).
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
     #[inline(always)]
     fn given_up_for(&self, over: bool, wait: &SendWait, no_room: &DroppedOn) {
         #[cfg(wz_counts_refused)]
@@ -5303,10 +5302,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
         )?;
-        #[cfg(all(feature = "group", wz_counts_refused))]
-        self.count_groups_missed(sent.is_some(), wait, &short);
+        #[cfg(wz_counts_refused)]
+        self.count_short_of_whole(sent.is_some(), retry, wait, &short);
         if sent.is_none() {
-            self.given_up_for(true, wait, &short);
             return Ok(None);
         }
         let sent = self.chains_to_their_end(
@@ -5369,12 +5367,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         refused.map_or(Ok(asked), Err)
     }
 
-    /// Count an all-or-none put lost on each group of `missed` (`Self::promise_groups`): `sent` to
-    /// the others it reaches, or to none and dropped (`SendWait::settles_refused`).
-    #[cfg(all(wz_atomic_tx, feature = "group", wz_counts_refused))]
-    fn count_groups_missed(&self, sent: bool, wait: &SendWait, missed: &DroppedOn) {
-        if !missed.is_empty() && (sent || wait.settles_refused()) {
-            self.count_on_groups(missed);
+    /// Count an all-or-none put lost once on each link and group of `missed` that did not carry it,
+    /// which its asking for promises counted nowhere: `sent` to the others it reaches, or to none and
+    /// dropped. Its caller is answered of the drop as of a put sent, whether it may be dropped or not
+    /// (`atomic::unsent`), but for one that stated a `retry` and may not be dropped, which is refused
+    /// and so its caller's still (`SendWait::settles_refused`).
+    #[cfg(all(wz_atomic_tx, wz_counts_refused))]
+    fn count_short_of_whole(
+        &self,
+        sent: bool,
+        retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
+        wait: &SendWait,
+        missed: &DroppedOn,
+    ) {
+        if missed.is_empty() || !(sent || retry.is_none() || wait.settles_refused()) {
+            return;
+        }
+        #[cfg(feature = "group")]
+        self.count_on_groups(missed);
+        if !sent {
+            self.count_given_up(missed);
         }
     }
 
@@ -5877,10 +5889,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         )?;
         drop(held);
-        #[cfg(all(feature = "group", wz_counts_refused))]
-        self.count_groups_missed(sent.is_some(), wait, &short);
+        #[cfg(wz_counts_refused)]
+        self.count_short_of_whole(sent.is_some(), retry, wait, &short);
         if sent.is_none() {
-            self.given_up_for(true, wait, &short);
             return Ok(None);
         }
         let sent = self.chains_to_their_end(
