@@ -7072,6 +7072,33 @@ impl<W: LinkWaits> LinkRooms<W> {
         &self.waits
     }
 
+    /// What a wait for room on the link of the face at place `at` waits on, where it names one.
+    #[cfg(feature = "group")]
+    pub(crate) fn room_of(&self, at: usize) -> Option<WaitOn> {
+        #[cfg(wz_held_waits)]
+        {
+            let place = lock(&self.rooms).places.get(at).copied().flatten();
+            place?.on
+        }
+        #[cfg(not(wz_held_waits))]
+        {
+            let _ = at;
+            None
+        }
+    }
+
+    /// Whether the link whose room `on` names takes bytes now, asked with no wait. One of the
+    /// program's transport that takes none keeps the session's wake, as in a wait.
+    #[cfg(feature = "group")]
+    pub(crate) fn takes_now(&self, on: WaitOn) -> bool {
+        if matches!(on, WaitOn::AppLink(_)) {
+            return self
+                .waits
+                .any_ready(&[wz_runtime_coop::session_drive::LinkWait::room(on)]);
+        }
+        self.waits.wait_room(on, 0)
+    }
+
     /// Make the bell of the sends that sleep in the stack's waits, before any does.
     #[cfg(wz_behind_waiters)]
     pub(crate) fn hang_bell(&mut self) -> Result<(), wz_session_core::link::HeapRefused> {
@@ -17469,6 +17496,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .joins()
                 .filter(move |group| !lent.holds(group.at())),
         );
+        // A full group's room, where another handle than its input's names it.
+        #[cfg(feature = "group")]
+        let others = {
+            let rooms = &self.engine.rooms;
+            others.chain(
+                (groups_of(&self.faces).joins())
+                    .filter(move |group| !lent.holds(group.at()) && group.waits_apart_for_room())
+                    .filter_map(move |group| rooms.room_of(group.at()).map(LinkWait::room)),
+            )
+        };
         #[cfg(not(feature = "group"))]
         let others = core::iter::empty::<LinkWait>();
         // The scouting group the session answers on, after its ports, dials and groups.

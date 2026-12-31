@@ -73,6 +73,20 @@ mod one_limit;
     )
 ))]
 mod owed;
+#[cfg(all(
+    feature = "link-facts",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "udp-listen",
+    wz_face_places,
+    wz_peer_progress,
+    not(feature = "multicast-send-hold")
+))]
+mod own_sends;
 #[cfg(all(feature = "app-transport", feature = "push", wz_face_places))]
 mod program_wait;
 #[cfg(feature = "send-wait")]
