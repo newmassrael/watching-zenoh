@@ -517,7 +517,7 @@ impl wz_session_core::entropy::EntropyHolding for SeededEntropy {}
 /// without it.
 #[cfg(not(feature = "model"))]
 #[derive(Default)]
-struct Handover;
+struct Handover(());
 
 #[cfg(not(feature = "model"))]
 impl Handover {
