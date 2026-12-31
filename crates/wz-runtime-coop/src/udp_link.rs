@@ -6312,7 +6312,7 @@ mod tests {
         queue(b"second", PEER);
         assert_eq!(link.read_ahead(ReadBy::Reader(&store)), Some(true));
         assert!(link.looped().inbound.borrow().is_empty(), "all of it read");
-        assert_eq!(store.units.borrow().len(), 2);
+        assert_eq!(store.units(), 2);
         queue(b"later", PEER);
         link.unit_over(unit, AfterUnit::Passed);
         for sent in [&b"first"[..], b"second", b"later"] {

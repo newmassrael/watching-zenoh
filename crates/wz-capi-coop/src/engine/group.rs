@@ -6814,8 +6814,8 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` holds what its node declared at an
-    /// address that ended, or took back a token by an id that names none: it is asked behind the JOIN
-    /// that is owed for it (`MulticastDispatcher::note_handed_on`). Under the session's lock.
+    /// address that ended, or took something back at an address its node was not met at last: it is asked
+    /// behind the JOIN that is owed for it (`MulticastDispatcher::note_handed_on`). Under the session's lock.
     #[cold]
     pub(super) fn note_handed_on(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {

@@ -145,15 +145,13 @@ pub(super) const DIAL_FACE: FaceId = 1 << 62;
 pub(super) const LEG_PLACES: usize = FACE_SETS;
 
 /// The places of a get's column: each place of the face table and, where the session answers its
-/// own gets, the session itself ([`LOCAL_PLACE`]), in the router role, the router, in a build whose
-/// subscribers' columns ask again, the links that had no room ([`ROOM_PLACE`]), and, in a build
+/// own gets, the session itself ([`LOCAL_PLACE`]), in the router role, the router, and, in a build
 /// that joins groups or whose request waits for its links' room, the get's own issue
 /// ([`ISSUE_PLACE`]).
 #[cfg(feature = "query")]
 pub(super) const LEG_FACES: usize = LEG_PLACES
     + cfg!(any(feature = "local-queryable", wz_own_snapshot)) as usize
     + cfg!(feature = "router") as usize
-    + cfg!(wz_asks_again) as usize
     + cfg!(any(feature = "group", wz_issue_waits)) as usize;
 
 /// The place of a get's leg on the router the engine owns (`router`): one past the session's own,
@@ -169,12 +167,6 @@ pub(super) const ROUTER_PLACE: usize =
 /// alone. The last place of the column, which no face takes, so no loss ends the leg.
 #[cfg(all(feature = "query", any(feature = "group", wz_issue_waits)))]
 pub(super) const ISSUE_PLACE: usize = LEG_FACES - 1;
-
-/// The place of the leg a column's get is owed by the links that had no room for it, until one of
-/// them has some or is lost (`unasked`): before the issue's own, which no face takes.
-#[cfg(wz_asks_again)]
-pub(super) const ROOM_PLACE: usize =
-    LEG_FACES - 1 - cfg!(any(feature = "group", wz_issue_waits)) as usize;
 
 /// The place of a get's leg on the session itself in the get's column, a query's on its own
 /// queryables and a snapshot's on its own tokens: one past every place of the face table, which no
@@ -4715,8 +4707,8 @@ unsafe fn said_on<'t>(
 ///
 /// Where the node was not met last at the address that says it (`GroupNotes::is_met_last`), the word is
 /// one of the life the node is in or one of a life before that came late, and nothing on the wire tells
-/// which. What it declares is held as said there, it ends nothing said elsewhere, and the answer of the
-/// node tells.
+/// which. What it declares is held as said there, it ends nothing, said there or elsewhere, and the answer
+/// of the node tells.
 // Out of line: an entity comes by a name of its own, and is taken back by it.
 #[cfg(feature = "group")]
 #[cold]
@@ -4749,7 +4741,9 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
     let key = named_key(declare, spaces, composed);
     let by_key = said_by_key(kind, id);
     let own = key.filter(|_| by_key);
-    if own.is_some_and(|key| (place.row.peer.remote().held_by_key(kind, sender, key)).is_some()) {
+    if (last || !taken_back)
+        && own.is_some_and(|key| (place.row.peer.remote().held_by_key(kind, sender, key)).is_some())
+    {
         // Its Declare finds it at the address that says it.
         return Named::default();
     }
@@ -4783,7 +4777,7 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
             let says = |held| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
             let Some(key) = key else {
                 return Named {
-                    asks: taken_back && !last && alike(&|held, _| far(held)).is_some(),
+                    asks: taken_back && !last && alike(&|_, _| true).is_some(),
                     spent: taken_back && tokens.iter().any(|(held, _)| says(held)),
                 };
             };
@@ -4801,7 +4795,8 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
             (found, ended, asks)
         }
     };
-    let late = !last && found.into_iter().chain(ended).any(far);
+    // What a late word declared lies where that came from, so where it lies tells no more than the word.
+    let late = !last && (found.into_iter().chain(ended)).any(|held| taken_back || far(held));
     // The token `record` names is given its name once the one that ends has left it.
     let renamed = ended.filter(|_| !asks && !late).or(found);
     if let Some((held, place)) = renamed
@@ -4821,10 +4816,10 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
 #[cfg(feature = "group")]
 #[derive(Clone, Copy, Default)]
 pub(super) struct Named {
-    /// Whether the member is asked for what it declares: what the word names stands elsewhere, and
-    /// nothing says which of them its node holds.
+    /// Whether the member is asked for what it declares: the word may be late or what it names stands
+    /// elsewhere, and nothing says what its node holds.
     pub(super) asks: bool,
-    /// Whether it takes back what no word of its member says it holds: nothing ends by it.
+    /// Whether it takes back what no word of its member says it holds, or may be late: nothing ends by it.
     pub(super) spent: bool,
 }
 
@@ -5500,12 +5495,6 @@ mod leg_tests {
             Some(1),
             "the router the engine owns"
         );
-        #[cfg(wz_asks_again)]
-        assert_eq!(
-            owed.owe(ROOM_PLACE, LegOwes::Final),
-            Some(1),
-            "the links that had no room"
-        );
         #[cfg(any(feature = "group", wz_issue_waits))]
         assert_eq!(
             owed.owe(ISSUE_PLACE, LegOwes::Final),
@@ -5515,7 +5504,6 @@ mod leg_tests {
         let past = LEG_PLACES
             + usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)))
             + usize::from(cfg!(feature = "router"))
-            + usize::from(cfg!(wz_asks_again))
             + usize::from(cfg!(any(feature = "group", wz_issue_waits)));
         assert!(
             past >= LEG_FACES && !owed.owes(past),

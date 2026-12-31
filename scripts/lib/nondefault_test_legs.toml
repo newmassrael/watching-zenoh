@@ -5743,6 +5743,16 @@
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee router" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee routing-namespace" = ""
 
+# A column's get left out of a full link as its session becomes a node (`wz_asks_again` beside the router).
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032" = "wz-capi-coop|hook|tests::router_role::becomes::a_columns_get_|"
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 advanced" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 get-asks-answerers" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 listen" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 push" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 query" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 queryable" = ""
+"wz-capi-coop:tests::router_role::becomes::a_columns_get_:f8d0e032 router" = ""
+
 # A session of a closed key set that becomes a node: the only leg that builds the router beside the
 # closed set.
 "wz-capi-coop:tests::router_role::becomes::a_node_passes_on_what_its_key_set_takes:11824e0d" = "wz-capi-coop|hook|tests::router_role::becomes::a_node_passes_on_what_its_key_set_takes|"
@@ -14463,9 +14473,19 @@
 "wz-session-core:tests:::6836c700 tx-fragment-credit" = ""
 "wz-session-core:tests:::6836c700 tx-lend-only" = ""
 
-# What a loss says of the replies after it and of its get's end (`reply-loss-marks`).
+# What a loss says of the replies after it and of its get's end, and what each face answered of a get
+# that keeps every thing it is short of (`reply-loss-marks`).
+"wz-session-core:tests::a_face_is_heard_apart_from_:15ba3089" = "wz-session-core|hook|tests::a_face_is_heard_apart_from_|"
+"wz-session-core:tests::a_face_is_heard_apart_from_:15ba3089 reply-loss-marks" = ""
+"wz-session-core:tests::a_get_is_short_of_each_:15ba3089" = "wz-session-core|hook|tests::a_get_is_short_of_each_|"
+"wz-session-core:tests::a_get_is_short_of_each_:15ba3089 reply-loss-marks" = ""
+"wz-session-core:tests::a_groups_member_is_heard_apart_:ebaaf0d6" = "wz-session-core|hook|tests::a_groups_member_is_heard_apart_|"
+"wz-session-core:tests::a_groups_member_is_heard_apart_:ebaaf0d6 reply-loss-marks" = ""
+"wz-session-core:tests::a_groups_member_is_heard_apart_:ebaaf0d6 session-multicast" = ""
 "wz-session-core:tests::a_loss_is_told_by_:b92d62fa" = "wz-session-core|hook|tests::a_loss_is_told_by_|"
 "wz-session-core:tests::a_loss_is_told_by_:b92d62fa reply-loss-marks" = ""
+"wz-session-core:tests::a_part_of_an_answer_lost_:15ba3089" = "wz-session-core|hook|tests::a_part_of_an_answer_lost_|"
+"wz-session-core:tests::a_part_of_an_answer_lost_:15ba3089 reply-loss-marks" = ""
 "wz-session-core:text_out::tests:::912fb12d" = "wz-session-core|hook|text_out::tests::|"
 "wz-session-core:text_out::tests:::912fb12d host-address-text" = ""
 
