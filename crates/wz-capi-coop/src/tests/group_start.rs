@@ -27,7 +27,9 @@ use wz_session_core::wire_id::{EntityId, RequestNames};
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
-use super::group_wire::{asks_what_stands, beacon, beacon_at, hand_in, walk_datagram};
+use super::group_wire::{
+    asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
+};
 use super::sim::{each_seed, Sim};
 use super::{rejoined_after, CatchAll};
 use crate::EngineHold;
@@ -1106,6 +1108,9 @@ struct Stock {
     tokens: Vec<(u64, u8)>,
     /// Each answer it was told the end of, as [`Self::tokens`].
     ends: Vec<(u64, u8)>,
+    /// How many values and how many queries it was sent.
+    puts: usize,
+    queries: usize,
 }
 
 impl Stock {
@@ -1117,6 +1122,8 @@ impl Stock {
             at: network.datagrams.lock().unwrap().len(),
             tokens: Vec::new(),
             ends: Vec::new(),
+            puts: 0,
+            queries: 0,
         }
     }
 
@@ -1147,9 +1154,19 @@ impl Stock {
             }
             *next = sn + 1;
             let (tokens, ends) = (&mut self.tokens, &mut self.ends);
+            let (puts, queries) = (&mut self.puts, &mut self.queries);
             walk_datagram(datagram, |message| {
-                let Some(NetworkMessage::Declare(declare)) = message else {
-                    return;
+                let declare = match message {
+                    Some(NetworkMessage::Declare(declare)) => declare,
+                    Some(NetworkMessage::Push(_)) => {
+                        *puts += 1;
+                        return;
+                    }
+                    Some(NetworkMessage::Request(_)) => {
+                        *queries += 1;
+                        return;
+                    }
+                    _ => return,
                 };
                 let Some(asked) = declare.interest_id.as_option().copied() else {
                     return;
@@ -3043,5 +3060,114 @@ fn what_a_group_owes_leaves_before_what_its_program_puts() {
             "CONTROL: the put left, seed {seed:#x}"
         );
         group.close();
+    });
+}
+
+/// A node that opens its transport anew fifty times a second, each time at another address under the id
+/// it had, as zenoh-pico does at each declaration that names a key by a number it was not told
+/// (`vendor/zenoh-pico/src/session/interest.c` @ `_Z_ERROR_RETURN(_Z_ERR_KEYEXPR_UNKNOWN);`), hears
+/// each value put and each query while it stands, and is answered each time it asks: what is said to it
+/// goes behind a JOIN, however lately the last left. The JOINs are no more than its openings; those of
+/// a member that says nothing lie [`JOIN_APART_MS`] apart but for the node's asks; and none leaves once
+/// the node stays, two members answering no JOIN of each other's. The CONTROL is a JOIN each interval of
+/// a member that says nothing. Turned red by a message that takes no JOIN ahead
+/// (`MulticastDispatcher::tells_owed_join`), by an answer kept for the JOIN's time
+/// (`DirectSink::answer_member`), or by a JOIN at once for each opening (`JoinDebt::owe`). Run under
+/// each seed of `SEEDS`.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
+    use wz_session_core::locality::Locality;
+    const OPENINGS: u16 = 78;
+    const APART_MS: u64 = 20;
+    /// One opening in so many the node asks, and one in so many it is asked.
+    const NTH: u16 = 8;
+    let options =
+        wz_session_core::publish_options::PublishOptions::put().with_locality(Locality::Remote);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        network.keeps.store(true, Ordering::SeqCst);
+        let members = open_members(&turns, &network, 2, 0, 60_000);
+        turns.for_ms(1_000);
+        let joins = || [1, 2].map(|member| network.beacons_of(member));
+        let lasts_ms = u64::from(OPENINGS) * APART_MS;
+        // At most: one an interval, and those the interval widens by.
+        let apart = usize::try_from(lasts_ms / JOIN_APART_MS).expect("a few")
+            + (JOIN_APART_MS / JOIN_AGAIN_MS).ilog2() as usize
+            + 2;
+        let mut missed = Vec::new();
+        for says in [true, false] {
+            let before = joins();
+            let mut asked = 0;
+            for opening in 0..OPENINGS {
+                let mut stock = Stock::opens(&network, true);
+                let port = 10_000 + opening + if says { 0 } else { OPENINGS };
+                let from = format!("udp/192.0.2.{STOCK}:{port}");
+                for member in [1, 2] {
+                    hand_in_from(&network, member, &from, &beacon(STOCK));
+                }
+                turns.turn_of(3, 1);
+                let asks = says && opening % NTH == 1;
+                let is_asked = says && opening % NTH == 2;
+                if says {
+                    members[0]
+                        .publish_on_wire_all("demo/said", &WireKey::literal(), b"said", &options)
+                        .expect("a put the group carries");
+                }
+                if is_asked {
+                    let mut ask = wz_session_core::query_options::QueryOptions::get();
+                    ask.allowed_destination = Locality::Remote;
+                    ask.timeout_ms = 10;
+                    let of = wz_capi_port::GetOf::Query(ask.ask());
+                    let _ = get(&members[0], "demo/asked", of);
+                }
+                turns.turn_of(3, 4);
+                if asks {
+                    asked += 1;
+                    let key = Some((0, Some("demo/alive/**")));
+                    let ask = build_interest_exact(1, InterestKinds::TOKENS, true, false, key);
+                    let ask = encode_frame_with_interest(0, ask.expect("an Interest"), true);
+                    for member in [1, 2] {
+                        hand_in_from(&network, member, &from, &ask);
+                    }
+                }
+                for _ in 5..APART_MS {
+                    turns.turn_of(3, 1);
+                }
+                stock.reads(&network);
+                let heard = (stock.puts, stock.queries);
+                if heard != (usize::from(says), usize::from(is_asked)) {
+                    missed.push(format!("opening {opening}: {heard:?}"));
+                }
+                stock.tokens.sort_unstable();
+                stock.ends.sort_unstable();
+                let whole: &[(u64, u8)] = if asks { &[(1, 1), (1, 2)] } else { &[] };
+                if stock.tokens != whole || stock.ends != whole {
+                    let (tokens, ends) = (&stock.tokens, &stock.ends);
+                    missed.push(format!("opening {opening}: {tokens:?} {ends:?}"));
+                }
+            }
+            let said = [0, 1].map(|at| joins()[at] - before[at]);
+            let most = [if says { OPENINGS.into() } else { apart }, apart + asked];
+            assert!(
+                said[0] <= most[0] && said[1] <= most[1],
+                "{said:?}, says {says}, seed {seed:#x}"
+            );
+            assert!(said[1] >= apart / 2, "CONTROL: {said:?}, seed {seed:#x}");
+        }
+        assert!(missed.is_empty(), "seed {seed:#x}: {missed:#?}");
+        turns.for_ms(2 * JOIN_APART_MS);
+        let before = joins();
+        turns.for_ms(2_000);
+        assert_eq!(joins(), before, "the node stays, seed {seed:#x}");
+        for session in &members {
+            SessionDrive::close(&**session);
+        }
     });
 }
