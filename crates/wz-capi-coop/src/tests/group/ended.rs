@@ -263,7 +263,10 @@ fn meet<D, W>(
         network.unheard.lock().unwrap().clear();
         (declared, met)
     };
-    turns.for_ms(200);
+    // What was lost is asked for as the next number is heard, so what is told next goes at once.
+    if heard != Heard::Lost {
+        turns.for_ms(200);
+    }
     ([first, second], declared, watched)
 }
 

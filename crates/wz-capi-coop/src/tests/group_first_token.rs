@@ -42,8 +42,6 @@ enum Answers {
     /// It ends its answer to those zenoh-pico's members answer, and leaves out of it the tokens it
     /// holds.
     Ends,
-    /// None.
-    Nothing,
 }
 
 /// A node of the group the test plays.
@@ -222,7 +220,6 @@ impl Group {
     fn answers(&mut self, at: usize, ask: Ask) {
         let node = &self.nodes[at];
         let answers = match node.answers {
-            Answers::Nothing => false,
             Answers::Known | Answers::Ends => !ask.again,
             Answers::Every => true,
         };
