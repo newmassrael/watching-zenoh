@@ -560,7 +560,7 @@ fn a_groups_end_says_what_its_window_held() {
 /// does: written where the host had no room for one send, and not written where it lost the datagram,
 /// what the window held being counted lost once and told by that answer alone. The CONTROLs are the put
 /// alone, and that each refusal met a datagram. Turned red by a group whose window answers nothing of
-/// what its link lost (`GroupTx::batch`), or by a loss the next send answers again.
+/// what its link lost (`GroupTx::batch`).
 #[cfg(all(
     feature = "push",
     feature = "query",
@@ -574,14 +574,14 @@ fn a_groups_window_the_host_refuses_answers_as_the_put_in_it() {
     use wz_capi_port::{BatchStep, SessionApi};
     use CongestionControl::{Block, Drop};
 
-    /// EAGAIN and ENOBUFS, as Linux numbers them, which say the socket has no room now, and
-    /// ENETUNREACH, EPERM and EMSGSIZE, which lose the datagram.
+    /// ENETUNREACH, EPERM and EMSGSIZE, as Linux numbers them, which lose the datagram, and EAGAIN and
+    /// ENOBUFS, which say the socket has no room now.
     const REFUSALS: [(i32, bool); 5] = [
-        (11, true),
-        (105, true),
         (101, false),
         (1, false),
         (90, false),
+        (11, true),
+        (105, true),
     ];
 
     each_seed(|seed| {

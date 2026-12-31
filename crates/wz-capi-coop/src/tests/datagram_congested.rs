@@ -238,7 +238,7 @@ fn a_put_refused_behind_a_batch_given_up_for_room_is_its_callers_and_not_lost() 
     });
 }
 
-/// Bytes of a put of a window's scenes: two share a datagram, and three do not.
+/// Bytes of a put of a window's scenes, of which a datagram holds one and no more than two.
 const WINDOW_BODY: usize = 600;
 
 /// Put `value` in [`WINDOW_BODY`] bytes on `client` as `congestion` says: its answer, and how long it
@@ -317,6 +317,52 @@ fn a_windows_batch_refused_at_first_leaves_once_its_socket_has_room() {
             SessionDrive::close(&*client);
         });
     }
+}
+
+/// A window whose datagram the stack loses answers its flush and its stop as the put in it alone does,
+/// and what it held is counted lost once. The CONTROLs are the put alone and that each refusal met a
+/// datagram.
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "session-counts",
+    feature = "udp-listen",
+    any(feature = "threads", feature = "link-facts")
+))]
+#[test]
+fn a_window_whose_datagram_is_lost_answers_as_the_put_in_it() {
+    use wz_capi_port::{BatchStep, SessionApi};
+
+    /// ENETUNREACH, EPERM and EMSGSIZE, as Linux numbers them.
+    const LOSES: [i32; 3] = [101, 1, 90];
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim);
+        let lost = || SessionApi::session_counts(&*client).map_or(0, |counts| counts.messages_lost);
+        for errno in LOSES {
+            for congestion in [CongestionControl::Drop, CongestionControl::Block] {
+                for step in [BatchStep::Flush, BatchStep::Stop] {
+                    let case = format!("errno {errno}, {congestion:?}, {step:?}, seed {seed:#x}");
+                    sim.refuse_next_datagram_of(SESSION_HOST, 0, errno);
+                    let (alone, _) = put(&sim, &client, 1, congestion);
+                    assert!(alone.is_err(), "CONTROL: {alone:?}, {case}");
+                    assert_eq!(client.batch_all(BatchStep::Start), 1, "CONTROL: {case}");
+                    let held = put(&sim, &client, 2, congestion);
+                    assert_eq!(held, (Ok(0), 0), "CONTROL: the window holds it, {case}");
+                    let before = lost();
+                    sim.refuse_next_datagram_of(SESSION_HOST, 0, errno);
+                    assert!(!client.batch_step(step).written, "{case}");
+                    assert!(!sim.owes_a_refusal(SESSION_HOST), "CONTROL: {case}");
+                    assert_eq!(lost() - before, 1, "{case}");
+                    assert!(client.batch_step(BatchStep::Stop).written, "{case}");
+                    assert_eq!(lost() - before, 1, "told once, {case}");
+                }
+            }
+        }
+        sim.rest(&client);
+        assert_eq!(heard(&router), [], "nothing left");
+        SessionDrive::close(&*client);
+    });
 }
 
 /// A window's batch whose socket never has room is given up once the wait of its messages is over, and
@@ -438,7 +484,8 @@ fn a_flush_and_a_stop_wait_for_the_room_of_what_the_window_holds() {
                     assert_eq!(client.batch_all(BatchStep::Start), 1, "the link's window");
                     let mut sent = Vec::new();
                     for (value, congestion) in (1..).zip(holds) {
-                        let put = put_in_window(&sim, &client, value, *congestion);
+                        // Of a byte each, so one batch holds them.
+                        let put = put(&sim, &client, value, *congestion);
                         assert_eq!(put, (Ok(0), 0), "CONTROL: {case}");
                         sent.push(value);
                     }
