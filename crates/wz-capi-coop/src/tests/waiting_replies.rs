@@ -730,11 +730,13 @@ fn a_refused_reply_takes_none_told_sent_with_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A reply the session holds past its wait for room, told its maker as sent, holds nothing back: the
-/// other link's peer is answered at once and hears of the session within its lease, and a later query of
-/// the peer that rests is handed. It leaves once there is room, its Final behind it. The CONTROLS are the
+/// A reply the session holds past its wait for room, told its maker as sent, holds nothing of another
+/// link back: its peer is answered at once and hears of the session within its lease. A later query of
+/// the peer that rests waits, as its answer has no room either. The reply leaves once there is room, its
+/// Final behind it, and the later query is answered then. The CONTROLS are the
 /// wait, spent and counted once, and the reply unheard. Turned red by a reply that still counts as owed
-/// (`owed::owes_in`), or by one whose wait begins again.
+/// (`owed::owes_in`), by one whose wait begins again, or by a query handed with no room for its answer
+/// (`owed::Debts::requests_wait`).
 #[cfg(all(
     wz_runtime_link_owes,
     feature = "listen",
@@ -767,8 +769,8 @@ fn a_reply_held_past_its_wait_holds_nothing_back() {
         });
         other.send(asks(RID, "demo/short/b"));
         router.send(asks(RID + 1, "demo/short/c"));
-        sim.steps_until(&engine, 0, "each later query to be answered", || {
-            handed(3) && heard_of(&other, RID).2 == 1
+        sim.steps_until(&engine, 0, "the other link's query to be answered", || {
+            handed(2) && heard_of(&other, RID).2 == 1
         });
         assert_eq!(heard_of(&other, RID), (usize::from(REPLIES), 0, 1));
         // Neither peer speaks meanwhile, so for less than the lease that would end its link.
@@ -784,11 +786,13 @@ fn a_reply_held_past_its_wait_holds_nothing_back() {
         sim.keeps_alive(0, from, lease_ms);
         assert_eq!(engine.faces_up(), 2, "seed {seed:#x}");
         assert_eq!(heard_of(&router, RID), (0, 0, 0), "CONTROL: it rests");
+        assert!(handed(2), "the later query waits, seed {seed:#x}");
         let went = told.lock().unwrap().clone();
         assert!(went[0] > 1 && went[0] < usize::from(REPLIES), "CONTROL");
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
         assert_eq!(heard_of(&router, RID), (went[0], 1, 1), "seed {seed:#x}");
+        assert!(handed(3), "the later query is handed, seed {seed:#x}");
         assert_eq!(heard_of(&router, RID + 1).2, 1, "seed {seed:#x}");
     });
 }

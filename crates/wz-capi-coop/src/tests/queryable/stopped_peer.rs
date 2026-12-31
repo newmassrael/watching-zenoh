@@ -117,13 +117,13 @@ fn owing(sim: &Sim, peer: &StandIn, engine: &EngineHold<IpEngine>, rid: u32) {
     assert_eq!(engine.answers_expired(), before, "CONTROL: they wait");
 }
 
-/// The answers of a query kept behind a query whose answers spent the wait for a peer that takes
-/// nothing wait for nothing more. Once the peer took what it was owed, an answer waits for it whole
-/// again. Both hold where the stack counts nothing of its peer. The CONTROL is the first query's
-/// wait, whole. Turned red by a wait each answer counts from its own beginning
-/// (`Session::owed_until`), or by a rest that outlives what the peer took.
+/// A query kept behind a query whose answers spent the wait for a peer that takes nothing waits on, as
+/// the link has no more room for its answer than before, and is answered once the peer takes what it was
+/// owed: an answer waits for the peer whole again then. Both hold where the stack counts nothing of its
+/// peer. The CONTROL is the first query's wait, whole. Turned red by a query handed past the wait of the
+/// answers before it (`owed::Debts::requests_wait`), or by a rest that outlives what the peer took.
 #[test]
-fn a_later_answer_to_a_stopped_peer_waits_for_nothing_more() {
+fn a_later_query_of_a_stopped_peer_waits_past_the_wait_of_the_answer_before_it() {
     each_seed(|seed| {
         for uncounted in [false, true] {
             let (sim, peer, engine) = answering(seed, true, uncounted);
@@ -139,8 +139,11 @@ fn a_later_answer_to_a_stopped_peer_waits_for_nothing_more() {
                     (WAIT_US..WAIT_US + SOON_US).contains(&first_us),
                     "CONTROL: {first_us} us, {of}"
                 );
-                let later_us = until_expired(&sim, &engine, before + 2);
-                assert!(later_us <= SOON_US, "{later_us} us, {of}");
+                let from_us = sim.clock().now_us();
+                sim.steps_with_time(&engine, STEP_MS, "two waits more", || {
+                    sim.clock().now_us() - from_us >= 2 * WAIT_US
+                });
+                assert_eq!(engine.answers_expired(), before + 1, "it waits, {of}");
                 sim.give_room(STAND_IN_AT);
                 sim.rest(&engine);
                 assert_eq!(

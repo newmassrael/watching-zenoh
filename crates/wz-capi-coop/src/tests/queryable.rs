@@ -5661,13 +5661,13 @@ fn a_put_behind_owed_answers(around: fn(&EngineHold<super::sim::IpEngine>, &mut 
 /// owes it settled by the session's expiry policy: the first query's reply is the one frame the
 /// stream link keeps of what its stream did not take, its Final finds no room and is left in its
 /// row, and the next query the read takes is kept, not handed, while the link owes it. With the
-/// policy that keeps the session, the Final's wait is counted and holds nothing back any more, the kept
-/// query is handed, and once the link takes bytes again the reply the link kept, the late Final and
-/// the next query's answer reach the router; with the policy that
+/// policy that keeps the session, the Final's wait is counted, the kept query waits on, and once the
+/// link takes bytes again the reply the link kept and the late Final reach the router, and then the kept
+/// query is handed and answered; with the policy that
 /// closes it, the session is closed. The CONTROL is the session before the wait is spent, the
 /// first query alone handed. Turned red by a wait the expiry does not end, by an owed answer let go
-/// of before its wait, by one past its wait uncounted or never sent though the link lives, or by an answer of the next query
-/// lost.
+/// of before its wait, by one past its wait uncounted or never sent though the link lives, by an answer of the next query
+/// lost, or by a query handed before the late Final left, whose reply goes before that Final.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
@@ -5754,6 +5754,15 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
                 router.seen(|s| s.answers.is_empty()),
                 "nothing reached the router while the link took no bytes"
             );
+            let from_us = sim.clock().now_us();
+            sim.steps_with_time(&engine, 5, "two waits more", || {
+                sim.clock().now_us() - from_us >= 2 * WAIT_US
+            });
+            assert_eq!(
+                *asked.lock().unwrap(),
+                1,
+                "the next query waits while the link has no room for its answer"
+            );
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
             assert_eq!(
@@ -5763,16 +5772,16 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             );
             assert_eq!(
                 engine.answers_expired(),
-                2,
-                "each query's Final: the peer took nothing between their waits, so the next one's was over"
+                1,
+                "the first query's Final alone waited past the bound"
             );
             assert_eq!(
                 router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
                 (
-                    vec!["reply", "reply", "final", "final"],
-                    vec![43, 44, 43, 44]
+                    vec!["reply", "final", "reply", "final"],
+                    vec![43, 43, 44, 44]
                 ),
-                "the reply the link kept and the next query's, then the late Final and the next one's"
+                "the reply the link kept and the late Final, then the next query's answer"
             );
         });
     }
