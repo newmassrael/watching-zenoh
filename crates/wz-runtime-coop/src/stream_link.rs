@@ -13442,6 +13442,42 @@ mod tests {
             assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
         }
 
+        /// A send that waits in its link as a close of its session begins gives up once nothing is
+        /// left of the close, the turn the close began in taken off it whole, and the link ends as
+        /// one whose close gave up on its peer. CONTROL: beside no close it waits its whole wait, a
+        /// look at a time, and the link stands. Turned red by a wait made in one turn, or by one the
+        /// close is not told of.
+        #[cfg(wz_close_time)]
+        #[test]
+        fn a_send_that_waits_in_its_link_ends_with_the_time_of_the_close_beside_it() {
+            use wz_session_core::close_time::{CloseTime, CloseTimeLend};
+            const LOOK_US: u64 = CloseTime::LOOK_US;
+            for closes in [false, true] {
+                let word = std::rc::Rc::new(CloseTime::new());
+                let link = shaped(5 * LOOK_US / 2);
+                // SAFETY: the word is dropped after the link's last wait.
+                link.lend_close_time(unsafe { CloseTimeLend::new(&word) });
+                if closes {
+                    let begun = std::rc::Rc::clone(&word);
+                    *link.pipe().beside_wait.borrow_mut() =
+                        Some(std::boxed::Box::new(move || begun.begin(LOOK_US + 7)));
+                }
+                let sent = send_lent(&link, b"first", Some(0));
+                let waits = link.pipe().room_waits.borrow().clone();
+                if !closes {
+                    assert_eq!(waits, [LOOK_US, LOOK_US, LOOK_US / 2], "CONTROL");
+                    assert_eq!(sent, LinkSendOutcome::Dropped(LinkDropCause::NoRoom));
+                    assert!(!link.unwritable(), "CONTROL: the link stands");
+                    continue;
+                }
+                assert_eq!(waits, [LOOK_US, 7]);
+                assert_eq!(word.left_us(), Some(0));
+                assert_eq!(sent, LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
+                let why = link.error.get().map(SocketFault::cause);
+                assert_eq!(why, Some(LostCause::CloseExpired));
+            }
+        }
+
         /// A send that waits on the thread that reads its link reads it ahead: input that is no
         /// Close leaves it waiting out its bound, and the link then hands that input over. Turned
         /// red by a wait for room alone.
@@ -14005,47 +14041,6 @@ mod tests {
                 assert!(link.ended_a_wait(), "ends {ends}");
                 assert!(!link.ended_a_wait(), "ends {ends}: said once");
                 ends_for_its_peer(&link, ends);
-            }
-        }
-
-        /// A send that waits in its link as a close of its session begins gives up once nothing is
-        /// left of the close, the turn the close began in taken off it whole, and the link ends as
-        /// one whose close gave up on its peer. CONTROL: beside no close it waits its whole wait, a
-        /// look at a time, and the link stands. Turned red by a wait made in one turn, or by one the
-        /// close is not told of.
-        #[cfg(wz_close_time)]
-        #[test]
-        fn a_send_that_waits_in_its_link_ends_with_the_time_of_the_close_beside_it() {
-            use wz_session_core::close_time::{CloseTime, CloseTimeLend};
-            const LOOK_US: u64 = CloseTime::LOOK_US;
-            let wait = RoomWait::Block {
-                wait_us: 5 * LOOK_US / 2,
-            };
-            for closes in [false, true] {
-                let word = std::rc::Rc::new(CloseTime::new());
-                let link = full();
-                // SAFETY: the word is dropped after the link's last wait.
-                link.lend_close_time(unsafe { CloseTimeLend::new(&word) });
-                let begun = std::rc::Rc::clone(&word);
-                if closes {
-                    *link.pipe().beside_wait.borrow_mut() =
-                        Some(std::boxed::Box::new(move || begun.begin(LOOK_US + 7)));
-                }
-                let (answer, lent) = link.room_for(true, TxLane::of(Priority::DEFAULT), wait);
-                assert!(lent.is_none(), "closes {closes}: nothing is lent");
-                let waits = link.pipe().room_waits.borrow().clone();
-                if !closes {
-                    assert_eq!(waits, [LOOK_US, LOOK_US, LOOK_US / 2], "CONTROL");
-                    assert_eq!(answer.room, LinkRoom::Congested);
-                    assert!(!link.unwritable(), "CONTROL: the link stands");
-                    continue;
-                }
-                assert_eq!(waits, [LOOK_US, 7]);
-                assert_eq!(word.left_us(), Some(0));
-                assert!(link.unwritable(), "the link ended");
-                assert!(link.ended_a_wait(), "in that wait");
-                let why = link.error.get().map(SocketFault::cause);
-                assert_eq!(why, Some(LostCause::CloseExpired));
             }
         }
 
