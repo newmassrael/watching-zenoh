@@ -1,0 +1,12 @@
+family = "capi-c"
+summary = '''
+`z_put`, `z_delete`, `z_publisher_put` and `z_publisher_delete` answer `Z_EGENERIC` for a write that no link
+took and whose link or group was lost, or that was made while the session holds no transport, in a session
+that states `refuse` at `zext/policies/send-without-link`. Before, each answered `Z_OK` whatever the session
+states. Where the session states nothing the code is `Z_OK`, as zenoh-c's is. What `wz_capi_c.h` says of a
+write made with no link up in a session the application drives, that it is refused and counted, is of a
+session that states `refuse` alone.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a session that asks to be told of a write nobody was sent is told of it, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"
