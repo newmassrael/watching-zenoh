@@ -1695,6 +1695,7 @@ help = "What a session lost and let go of since it opened, over every link it he
 [[capability]]
 id = "send-wait"
 kconfig = "WZ_CAP_SEND_WAIT"
+basis = "use: A program that puts a device to sleep, or ends, after it gave its session values to send waits until they were written, and learns which were lost."
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
