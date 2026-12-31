@@ -15993,7 +15993,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             // Whether every key of its own was asked for: one the session's rules refuse, or that no
             // datagram holds, is not.
             #[cfg(feature = "liveliness")]
-            let mut verbatim = stand;
+            let (mut verbatim, mut told) = (stand, None);
             #[cfg(not(feature = "liveliness"))]
             let verbatim = false;
             #[cfg(feature = "liveliness")]
@@ -16021,10 +16021,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                         Some(group::EVERY_KEY),
                     )
                 };
-                group.answer_own(push, tables(app), &own);
+                told = Some(own);
             }
             if !group.ask_returned(push, id) {
                 return None;
+            }
+            // Behind the last ask: a member takes them for its own as it reads that one, and reads the
+            // end of an answer that comes before as one to no ask of its own.
+            #[cfg(feature = "liveliness")]
+            if let Some(told) = &told {
+                group.answer_own(push, tables(app), told);
             }
             group.answer_own(push, tables(app), &own(id, true, false, None));
             Some((id, (stand, says_again), verbatim))

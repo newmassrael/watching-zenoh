@@ -5674,11 +5674,34 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             slot.standing.has_no(Standing::WHOLE);
             #[cfg(feature = "group-key-form")]
             slot.list.missed();
+        } else if head.reliable && self.debt_of(slot).is_doubted() {
+            self.note_number_again(peer_idx, slot, verdict);
         }
         HeadIngest::Judged {
             peer_idx,
             sn_mask: slot.rx.gates().ring(),
             verdict,
+        }
+    }
+
+    /// A frame of the member in row `row` was judged `verdict` since a JOIN there stated what the one
+    /// before it did, as the first word of a life begun again does and one come late
+    /// ([`NodeDebt::DOUBTED`]). In its turn behind that JOIN, it has a number heard of the node before,
+    /// and none says a number twice in one life: it began again, and what it said before ends as the
+    /// lease of that life does. One that goes on is heard past what the JOIN stated. Of a node that
+    /// numbers each priority apart nothing says that this one's was heard before.
+    #[cold]
+    fn note_number_again(&self, row: usize, slot: &PeerSlot<W>, verdict: sn::RxAdmit) {
+        #[cfg(feature = "transport-qos")]
+        let apart = slot.offered_qos;
+        #[cfg(not(feature = "transport-qos"))]
+        let apart = false;
+        let began = matches!(verdict, sn::RxAdmit::Accept)
+            && slot.standing.is(Standing::WHOLE)
+            && !slot.standing.is(Standing::BESIDE)
+            && self.is_met_last(row);
+        if began && !apart {
+            self.debt_of(slot).has(NodeDebt::DOUBTED, false);
         }
     }
 
@@ -11431,6 +11454,26 @@ mod tests {
             assert_eq!(asks.len(), 2, "{before:?}: {asks:?}");
             let by_then = over.is_some_and(|over| over <= 3_000 + JOIN_APART_MS);
             assert!(by_then, "{before:?}: {over:?}");
+        }
+    }
+
+    /// A JOIN that states what the one before it did leaves it open whether the node began again, until a
+    /// frame says which: one of the number stated was heard of it before, so it did, and one past that
+    /// says no more than the JOIN. The CONTROL is the doubt ahead of the frame. Turned red by a doubt no
+    /// frame ends, or by any that does (`MulticastDispatcher::note_number_again`).
+    #[test]
+    fn a_number_said_again_behind_a_join_shows_a_life_begun_again() {
+        for (sn, doubted) in [(0, false), (1, true)] {
+            let mut d = running_dispatcher::<2>(8_000);
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            let _ = d.admit_member_head(SRC_A, frame_head(true, 0), 0);
+            assert!(!d.doubted_at(0), "CONTROL: one JOIN");
+            d.ingest_join(ZID_A, SRC_A, sn0(), 1_000);
+            assert!(d.doubted_at(0), "CONTROL: ahead of the frame {sn}");
+            let _ = d.admit_member_head(SRC_A, frame_head(true, sn), 1_000);
+            assert_eq!(d.doubted_at(0), doubted, "the frame {sn}");
+            let _ = d.admit_member_head(SRC_A, frame_head(true, sn + 1), 1_000);
+            assert_eq!(d.doubted_at(0), doubted, "behind the frame {sn}");
         }
     }
 
