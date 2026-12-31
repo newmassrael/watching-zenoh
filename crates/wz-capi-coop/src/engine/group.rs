@@ -10887,6 +10887,37 @@ mod place_tests {
         );
     }
 
+    /// The ask for the tokens a member may have left unsaid goes out by an id that says whose it is, by
+    /// whatever id the ask behind it goes: one a session counts from one too, as it is where it met one
+    /// member alone. A member names what it answers by that id and the group hears it, so one an entity
+    /// or another member's ask has would be read as told that this node knows what stands. Turned red
+    /// by an id counted down from the ask behind it as it is.
+    #[cfg(all(feature = "liveliness", feature = "interest-answer"))]
+    #[test]
+    fn the_ask_for_what_was_left_unsaid_says_whose_it_is() {
+        use wz_session_core::multicast_dispatch::{group_ask_id, group_asker};
+        let row = GroupRow::vacant();
+        // SAFETY: the row lies on this frame, reached by this thread alone, and no reference made
+        // through it is live across the call.
+        let written = unsafe {
+            row.params_or_write(|place| {
+                *place = Some(params());
+                Ok::<_, ()>(())
+            })
+        };
+        let own = written.expect("the join's parameters").zid;
+        let ours = group_asker(group_ask_id(&own, 0).into());
+        assert!(ours.is_some(), "CONTROL");
+        for nth in [0, 1, 2, 5, 2_047, 2_048] {
+            for behind in [nth, group_ask_id(&own, nth)] {
+                let ahead = row.tokens_ask(behind);
+                assert_eq!(group_asker(ahead.into()), ours, "ahead of {behind:#x}");
+                assert_ne!(ahead, behind);
+                assert_eq!(group_asker(row.tokens_ask(ahead).into()), ours);
+            }
+        }
+    }
+
     /// A group's row keeps what its join is until another join is held in it: a join that begins
     /// renews the cells where they lie, which a handle of the join before then reaches; one whose
     /// link was not placed is over with no end to read, and leaves the facts of the join before;
