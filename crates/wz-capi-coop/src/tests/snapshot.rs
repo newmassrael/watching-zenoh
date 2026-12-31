@@ -632,7 +632,7 @@ fn a_snapshot_is_handed_a_key_its_session_answered_once() {
 #[cfg(all(feature = "liveliness-to-self", feature = "std"))]
 #[test]
 fn a_peers_answer_read_inside_the_issue_comes_after_the_own_tokens_once() {
-    /// The reads that bring the peer's answer at most, and the Interest ids looked among.
+    /// The reads that bring the peer's answer at most.
     const READS: usize = 64;
     for between_own_tokens in [false, true] {
         each_seed(|seed| {
@@ -665,9 +665,11 @@ fn a_peers_answer_read_inside_the_issue_comes_after_the_own_tokens_once() {
                 handed(engine) > before
                     || between_own_tokens
                         && engine.read_tables(|tables| {
-                            (0..READS as u32)
-                                .filter_map(|id| tables.kept_pending_get(tables.snapshot_get(id)?))
-                                .any(|snapshot| snapshot.own_tokens_handed())
+                            // The snapshot's id is the last one given.
+                            tables
+                                .snapshot_get(tables.last_entity_id())
+                                .and_then(|asked| tables.kept_pending_get(asked))
+                                .is_some_and(|snapshot| snapshot.own_tokens_handed())
                         })
             };
             let session = crate::EngineHold::downgrade(&engine);
