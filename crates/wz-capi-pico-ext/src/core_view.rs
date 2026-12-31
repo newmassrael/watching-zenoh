@@ -204,8 +204,12 @@ pub mod keyexpr {
 
 /// The versioned extension interface (`crate::ext_interface`).
 pub mod ext_interface {
-    // The version these doors are built against, which the core's file states for both libraries.
-    pub use crate::interface_version::{ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR};
+    // The version these doors are built against and the roles they have the core run a call in,
+    // which the core's file states for both libraries.
+    pub use crate::interface_version::{
+        ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
+        ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR,
+    };
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -347,6 +351,14 @@ pub mod ext_interface {
             ) -> crate::result::ZResult;
             pub fn zext_interface_run_in_callback(
                 body: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+                context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "call-cause")]
+            pub fn zext_interface_call(
+                role: u8,
+                body: Option<
+                    unsafe extern "C" fn(context: *mut core::ffi::c_void) -> crate::result::ZResult,
+                >,
                 context: *mut core::ffi::c_void,
             ) -> crate::result::ZResult;
             #[cfg(feature = "time-base")]
