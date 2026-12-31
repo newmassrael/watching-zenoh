@@ -446,8 +446,8 @@ pub(crate) struct PublisherState {
     /// The row's loan words ([`RowLoan`]), the row's facts beside them
     /// ([`FilterFacts::beside_loan`]).
     loan: NonNull<[usize; KEY_LOAN_WORDS]>,
-    /// The matching listeners declared in the background on this publisher.
-    pub(crate) matching: crate::matching::MatchingHolds,
+    /// What the matching listeners declared in the background on this publisher stand on.
+    pub(crate) matching: crate::matching::MatchingFilter,
     /// What the session copies a large put into its provider by, kept from the declaration
     /// because a put on the publisher is made without the session handle; `None` for a session
     /// opened without a provider.
@@ -1061,7 +1061,7 @@ pub(crate) unsafe fn declare_publisher_stated(
             engine,
             filter,
             loan,
-            matching: crate::matching::MatchingHolds::new(),
+            matching: crate::matching::MatchingFilter::new(),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")

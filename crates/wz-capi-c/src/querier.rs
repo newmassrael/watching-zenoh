@@ -31,7 +31,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::get::{issue_get, z_query_consolidation_t, CReplyClosure, Carried};
 use crate::keyexpr::keyexpr_str;
 use crate::matching::{
-    matching_sink, z_moved_closure_matching_status_t, CMatchClosure, MatchingHolds,
+    matching_sink, z_moved_closure_matching_status_t, CMatchClosure, MatchingFilter,
 };
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
@@ -209,8 +209,8 @@ pub(crate) struct QuerierState {
     keyexpr: crate::abi::z_loaned_keyexpr_t,
     /// The per-declaration options every `z_querier_get` starts from.
     base: QueryOptions,
-    /// The matching listeners declared in the background on this querier.
-    matching: MatchingHolds,
+    /// What the matching listeners declared in the background on this querier stand on.
+    matching: MatchingFilter,
     /// What the session copies a large value into its provider by, kept from the declaration
     /// because a get on the querier is made without the session handle; `None` for a session
     /// opened without a provider.
@@ -418,7 +418,7 @@ pub(crate) unsafe fn declare_querier_stated(
             filter,
             keyexpr,
             base,
-            matching: MatchingHolds::new(),
+            matching: MatchingFilter::new(),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
