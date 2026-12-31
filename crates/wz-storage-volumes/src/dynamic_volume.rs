@@ -27,8 +27,9 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use wz_library_abi::{read_sized, Instance, Line, Sink, Text, OK};
-use wz_library_host::{OpenError, Opened, Refused, Running};
+use wz_library_abi::{read_sized, Instance, Line, Sink, Text, OK, STATUS_SPACE};
+use wz_library_host::{said, OpenError, Opened, Refused, Running, Said};
+use wz_session_core::json5;
 use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_storage::storage_backend::{
     History, StorageBackend, StorageInsertionResult, StorageReadError, StorageWriteError,
@@ -55,7 +56,7 @@ pub fn declared_id(opened: &Opened<VolumeTable>) -> &str {
     unsafe { opened.table().id.as_str() }.unwrap_or_default()
 }
 
-/// The calls of a volume's table, each of them there.
+/// The calls of a volume's table, each a host needs there.
 #[derive(Clone, Copy)]
 struct Calls {
     capability: unsafe extern "C" fn(Instance) -> VolumeCapability,
@@ -65,6 +66,8 @@ struct Calls {
     store_delete: unsafe extern "C" fn(Instance, *const StoredEntry) -> c_int,
     store_entries: unsafe extern "C" fn(Instance, Sink<StoredEntry>) -> c_int,
     store_drop: unsafe extern "C" fn(Instance),
+    /// The one a volume may leave out.
+    status: Option<unsafe extern "C" fn(Instance, u32, Text, Text, Sink<Line>) -> c_int>,
 }
 
 impl Calls {
@@ -76,6 +79,7 @@ impl Calls {
             store_delete: table.store_delete?,
             store_entries: table.store_entries?,
             store_drop: table.store_drop?,
+            status: table.status,
         })
     }
 }
@@ -136,11 +140,43 @@ impl DynamicVolume {
         // Nothing this side does under the lock leaves the instance half changed.
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// What the volume states of itself in the admin space, if it does.
+    fn stated(&self) -> Option<String> {
+        let status = self.calls.status?;
+        let running = self.running();
+        let (code, lines) = said(|to| {
+            // SAFETY: the table's call on its own instance, which is open and locked; the sink is
+            // lent for the call.
+            unsafe { status(running.instance(), STATUS_SPACE, Text::NONE, Text::NONE, to) }
+        });
+        (code == OK).then(|| as_json(&self.id, lines.first()?))?
+    }
+}
+
+/// The value of a line the volume `id` said, as JSON, or nothing, said to the log, of one that is not.
+///
+/// It is read and written anew: the space's document has it in its midst, where a value that ends
+/// early or late would make another document of it.
+fn as_json(id: &str, line: &Said) -> Option<String> {
+    let text = std::str::from_utf8(line.value.as_deref()?).ok();
+    let json = text
+        .and_then(|text| json5::parse(text).ok())
+        .and_then(|value| value.to_upstream_value_json_text().ok());
+    if json.is_none() {
+        log::error!("volume `{id}` states {line:?}, which is no JSON");
+    }
+    json
 }
 
 impl Volume for DynamicVolume {
     fn admin_path(&self) -> Option<String> {
         Some(self.path.display().to_string())
+    }
+
+    fn admin_status(&self, _version: &str) -> String {
+        self.stated()
+            .unwrap_or_else(|| self.capability().to_admin_json())
     }
 
     fn capability(&self) -> Capability {

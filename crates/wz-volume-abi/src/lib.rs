@@ -124,7 +124,7 @@ pub struct StoredEntry {
     pub ts_zid_len: usize,
 }
 
-/// A volume's calls. A host refuses a library that offers one of them null.
+/// A volume's calls. A host refuses a library that offers one of the first shape's null.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct VolumeTable {
@@ -178,6 +178,22 @@ pub struct VolumeTable {
         Option<unsafe extern "C" fn(store: Instance, to: Sink<StoredEntry>) -> c_int>,
     /// Drops the store, not what it holds. Called once for each that was made.
     pub store_drop: Option<unsafe extern "C" fn(store: Instance)>,
+    /// Says to `to` what the volume states of itself, as `of` asks. A host asks `STATUS_SPACE` of
+    /// `wz-library-abi`, of the volume's own key alone: `query` and `root` are not stated, and the
+    /// answer is one line under no key, whose value is JSON. An answer other than `OK` says nothing,
+    /// which is how a volume answers an `of` it does not know.
+    ///
+    /// Where it is none or says nothing, the space has what the volume promises
+    /// ([`Self::capability`]). The first shape ends before it.
+    pub status: Option<
+        unsafe extern "C" fn(
+            volume: Instance,
+            of: u32,
+            query: Text,
+            root: Text,
+            to: Sink<Line>,
+        ) -> c_int,
+    >,
 }
 
 // SAFETY: `repr(C)`, every field a `Text` or an `Option` of a function pointer, and the first shape
@@ -247,7 +263,8 @@ const _: () = {
     assert!(offset_of!(VolumeTable, store_delete) == 13 * WORD);
     assert!(offset_of!(VolumeTable, store_entries) == 14 * WORD);
     assert!(offset_of!(VolumeTable, store_drop) == 15 * WORD);
-    assert!(size_of::<VolumeTable>() == 16 * WORD);
+    assert!(offset_of!(VolumeTable, status) == 16 * WORD);
+    assert!(size_of::<VolumeTable>() == 17 * WORD);
 
     assert!(offset_of!(StoreConfig, size) == 0);
     assert!(offset_of!(StoreConfig, name) == WORD);

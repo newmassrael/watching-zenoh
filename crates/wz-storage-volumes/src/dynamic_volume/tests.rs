@@ -396,6 +396,52 @@ fn a_volume_is_closed_once_after_the_last_of_its_stores() {
     assert_eq!(logged(), [line("closed")]);
 }
 
+/// The space has what a volume states of itself, and what it promises where it states nothing.
+///
+/// Turned red by a host that does not ask it, or that has nothing for a library of the first shape.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the test loads a volume's shared library and keeps its store in the host's temporary \
+              directory, neither of which the interpreter does"
+)]
+fn a_volume_states_itself_or_what_it_promises() {
+    let root = tempfile::tempdir().unwrap();
+    let mut volume = volume_over(root.path());
+    let stated = json5::parse(&volume.admin_status("9.9.9")).unwrap();
+    let text = |text: &str| json5::Json5Value::String(text.to_owned());
+    assert_eq!(
+        stated.get("root"),
+        Some(&text(root.path().to_str().unwrap()))
+    );
+    assert_eq!(
+        stated.get("version"),
+        Some(&text(env!("CARGO_PKG_VERSION")))
+    );
+    volume.calls.status = None;
+    assert_eq!(
+        volume.admin_status("9.9.9"),
+        volume.capability().to_admin_json()
+    );
+}
+
+/// Turned red by a value handed on as the library wrote it, or by one that is no JSON taken.
+#[test]
+fn what_a_volume_states_is_read_before_it_is_handed_on() {
+    let read = |value: Option<&[u8]>| {
+        let line = Said {
+            key: None,
+            value: value.map(<[u8]>::to_vec),
+        };
+        as_json("v", &line)
+    };
+    assert_eq!(read(Some(b"{\"a\": 1}")).as_deref(), Some("{\"a\":1}"));
+    assert_eq!(read(Some(b"{\"a\":1},\"b\"")), None);
+    assert_eq!(read(Some(b"")), None);
+    assert_eq!(read(Some(b"\xff")), None);
+    assert_eq!(read(None), None);
+}
+
 /// What a store told of, as the mirror has it.
 fn mirrored(told: &[*const StoredEntry]) -> Mirror {
     let mut mirror = Mirror::new();

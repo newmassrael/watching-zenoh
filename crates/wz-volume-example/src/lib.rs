@@ -35,7 +35,9 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use wz_library_abi::{read_sized, Entry, HostTable, Instance, Line, Sink, Text, ERR, LOG_INFO, OK};
+use wz_library_abi::{
+    read_sized, Entry, HostTable, Instance, Line, Sink, Text, ERR, LOG_INFO, OK, STATUS_SPACE,
+};
 use wz_volume_abi::{
     StoreConfig, StoredEntry, VolumeCapability, VolumeTable, DELETED, HISTORY_LATEST, INSERTED,
     PERSISTENCE_DURABLE, REPLACED,
@@ -426,6 +428,48 @@ unsafe extern "C" fn store_drop(store: Instance) {
     drop(unsafe { Box::from_raw(store.cast::<Store>()) });
 }
 
+/// `text` as JSON writes one.
+fn json(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Says the directory the volume is over and its version, as upstream's filesystem volume does
+/// (`zenoh-backend-filesystem`'s `get_admin_status`).
+unsafe extern "C" fn status(
+    volume: Instance,
+    of: u32,
+    _query: Text,
+    _root: Text,
+    to: Sink<Line>,
+) -> c_int {
+    if of != STATUS_SPACE {
+        return ERR;
+    }
+    // SAFETY: `open` made the volume, and it is not closed.
+    let volume = unsafe { &*volume.cast::<Volume>() };
+    let value = format!(
+        "{{\"root\":{},\"version\":{}}}",
+        json(&volume.root.to_string_lossy()),
+        json(env!("CARGO_PKG_VERSION"))
+    );
+    let line = Line {
+        size: size_of::<Line>() as u32,
+        key: Text::NONE,
+        value: Text::lend(&value),
+    };
+    // SAFETY: the host's sink, of this call; the line outlives it.
+    unsafe { (to.say)(to.ctx, &line) }
+}
+
 static TABLE: VolumeTable = VolumeTable {
     id: Text::from_static("wzvol_example"),
     name: Text::from_static("wz-volume-example (durable file volume)"),
@@ -439,6 +483,7 @@ static TABLE: VolumeTable = VolumeTable {
     store_delete: Some(store_delete),
     store_entries: Some(store_entries),
     store_drop: Some(store_drop),
+    status: Some(status),
 };
 
 static ENTRY: Entry<VolumeTable> = Entry::new(&TABLE);
