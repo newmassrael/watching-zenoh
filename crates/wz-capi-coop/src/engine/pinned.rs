@@ -969,7 +969,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand what waited for a call of a get that is over ([`Self::get_call_ended`]): the replies that
-    /// came meanwhile, one in each call and its room given back after each, till none waits, then the
+    /// came meanwhile, one in each call and its room given back after each, till none waits, then what
+    /// a snapshot's issue left of the session's own tokens (`Self::own_tokens_left`), and the
     /// ends left to follow them. A walk and no call within a call, so replies that keep coming take no
     /// more stack. An owner of the pool is marked blocked meanwhile, so the links it holds are read by
     /// another however long the calls stand; and past `CALLS_US` it leaves the rest owed to the pool
@@ -980,52 +981,112 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn hand_what_waited(&self) {
         #[cfg(all(wz_leaves_answers, wz_owners))]
         let (mut blocked, began_us) = (None, self.owners_now_us());
-        while let Some(waited) = self.unreleased().and_then(|mut core| {
-            let waited = tables_mut(&mut core.0.app).take_waiting();
-            // Nothing waits: the call or the room is the line's.
-            #[cfg(wz_leaves_answers)]
-            if waited.is_none() {
-                self.tell_line(&mut core.0);
+        loop {
+            while let Some(waited) = self.unreleased().and_then(|mut core| {
+                let waited = tables_mut(&mut core.0.app).take_waiting();
+                // Nothing waits: the call or the room is the line's.
+                #[cfg(wz_leaves_answers)]
+                if waited.is_none() {
+                    self.tell_line(&mut core.0);
+                }
+                #[cfg(all(feature = "advanced", wz_leaves_answers))]
+                if waited.is_none() {
+                    core.0.engine.calls_over();
+                }
+                waited
+            }) {
+                #[cfg(all(wz_leaves_answers, wz_owners))]
+                if blocked.is_none() {
+                    blocked = self.pool().hand_on_here();
+                }
+                let rid = wz_session_core::session_tables::request_of(waited.handle);
+                let left = GetLeft::new(self, Some(GetCall::<Abi>::new(waited.call)));
+                self.deliveries.within(|| {
+                    if let Some(call) = &left.call {
+                        // SAFETY: the tables stand and keep their rows apart from themselves
+                        // (`ROWS_STAY_APART`), and the rows of the chain are lent to this walk alone.
+                        unsafe {
+                            waited
+                                .held
+                                .each(|reply| call.hand(&reply.record(rid).in_its_last_call()))
+                        };
+                    }
+                });
+                // SAFETY: as above, and no row of the chain is read after.
+                unsafe { waited.held.give_back() };
+                #[cfg(wz_leaves_answers)]
+                self.tell_left();
+                // What came meanwhile is this walk's next.
+                if let Some(end) = left.made().map(GetCall::end) {
+                    if !matches!(end, CallEnd::Again) {
+                        self.get_call_ended(end);
+                    }
+                }
+                #[cfg(all(wz_leaves_answers, wz_owners))]
+                if self.owe_waiting(began_us) {
+                    return;
+                }
             }
-            #[cfg(all(feature = "advanced", wz_leaves_answers))]
-            if waited.is_none() {
-                core.0.engine.calls_over();
-            }
-            waited
-        }) {
+            // The own tokens an issue left come behind the replies that wait.
+            let Some(snapshot) = self.own_tokens_left() else {
+                break;
+            };
             #[cfg(all(wz_leaves_answers, wz_owners))]
             if blocked.is_none() {
                 blocked = self.pool().hand_on_here();
             }
-            let rid = wz_session_core::session_tables::request_of(waited.handle);
-            let left = GetLeft::new(self, Some(GetCall::<Abi>::new(waited.call)));
-            self.deliveries.within(|| {
-                if let Some(call) = &left.call {
-                    // SAFETY: the tables stand and keep their rows apart from themselves
-                    // (`ROWS_STAY_APART`), and the rows of the chain are lent to this walk alone.
-                    unsafe {
-                        waited
-                            .held
-                            .each(|reply| call.hand(&reply.record(rid).in_its_last_call()))
-                    };
-                }
-            });
-            // SAFETY: as above, and no row of the chain is read after.
-            unsafe { waited.held.give_back() };
-            #[cfg(wz_leaves_answers)]
-            self.tell_left();
-            // What came meanwhile is this walk's next.
-            if let Some(end) = left.made().map(GetCall::end) {
-                if !matches!(end, CallEnd::Again) {
-                    self.get_call_ended(end);
-                }
-            }
+            self.hand_own_tokens_left(snapshot);
             #[cfg(all(wz_leaves_answers, wz_owners))]
             if self.owe_waiting(began_us) {
                 return;
             }
         }
         self.end_left_gets();
+    }
+
+    /// A snapshot whose issue left some of the session's own tokens to the end of the call of it that ran
+    /// (`SessionTables::leave_own_tokens`), with the id it is asked under.
+    #[cfg(feature = "query")]
+    #[inline(always)]
+    fn own_tokens_left(
+        &self,
+    ) -> Option<(
+        wz_session_core::wire_id::InterestId,
+        wz_session_core::session_tables::PendingGetHandle,
+    )> {
+        #[cfg(all(wz_own_snapshot, wz_leaves_answers))]
+        {
+            tables(&self.live()?.0.app).next_own_tokens_left()
+        }
+        #[cfg(not(all(wz_own_snapshot, wz_leaves_answers)))]
+        {
+            None
+        }
+    }
+
+    /// Hand `snapshot` those ([`Self::own_tokens_left`]).
+    #[cfg(feature = "query")]
+    #[inline(always)]
+    fn hand_own_tokens_left(
+        &self,
+        snapshot: (
+            wz_session_core::wire_id::InterestId,
+            wz_session_core::session_tables::PendingGetHandle,
+        ),
+    ) {
+        #[cfg(all(wz_own_snapshot, wz_leaves_answers))]
+        {
+            let mut taken = None;
+            self.hand_own_tokens(None, snapshot, None, &mut taken);
+            // What waited for that call meanwhile is the next of the walk this is made in.
+            if let Some(end) = super::replies::kept_call_ended::<Abi>(&mut taken) {
+                if !matches!(end, CallEnd::Again) {
+                    self.get_call_ended(end);
+                }
+            }
+        }
+        #[cfg(not(all(wz_own_snapshot, wz_leaves_answers)))]
+        let _ = snapshot;
     }
 
     /// Hand `sample` to the subscriber `row`, the record of the row `entity` a call was begun on,

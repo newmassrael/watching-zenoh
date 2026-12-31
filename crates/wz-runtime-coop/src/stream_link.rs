@@ -7272,10 +7272,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     //
     // A datagram link owes its socket a write only where it keeps a frame the socket refused
-    // (`multicast-send-hold`), or its session or a sender does: it waits for room on no other.
+    // (`fragment-pacing`), or its session or a sender does: it waits for room on no other.
     pub(crate) fn room_wait(&self) -> Option<WaitOn> {
         if let Some(_peer) = self.datagram() {
-            #[cfg(feature = "multicast-send-hold")]
+            #[cfg(feature = "fragment-pacing")]
             if _peer.paced.refused() {
                 return self.datagram_socket().room_wait();
             }

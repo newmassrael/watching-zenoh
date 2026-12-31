@@ -87,6 +87,8 @@ impl keyexpr {
     }
 
     /// Returns `true` if `self` includes `other`, i.e. the set defined by `self` contains every key belonging to the set defined by `other`.
+    ///
+    /// Zenoh 1.10.2 answers `false` for some of these where `self` has a `*` before a `**` and `other` has its `**` elsewhere, as for `*/**` and `**/a`; here the answer is `true`.
     pub fn includes(&self, other: &Self) -> bool {
         wz_keyexpr_match::keyexpr_includes(self.as_str(), other.as_str())
     }
