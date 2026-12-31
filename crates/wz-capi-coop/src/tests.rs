@@ -9577,6 +9577,9 @@ mod open_origin;
 mod close_ports;
 // What a session's close tells the peer of each of its links.
 mod close_tells;
+// A program's wait for what it had its session send.
+#[cfg(all(feature = "send-wait", feature = "push"))]
+mod send_wait;
 // What a session's close writes of what its links hold, and how long it waits for their room.
 // Two sessions of one thread, each a peer of the other: what the close of the first leaves to the
 // reads of the second.

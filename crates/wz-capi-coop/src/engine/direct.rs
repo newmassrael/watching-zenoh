@@ -105,7 +105,8 @@ use wz_session_core::session_tables::told::Owed;
     wz_transmit_hold,
     wz_keeps_between,
     wz_peer_progress,
-    wz_owes_answers
+    wz_owes_answers,
+    feature = "send-wait"
 ))]
 use row_site::hold_written;
 #[cfg(any(wz_face_places, wz_send_lock))]
@@ -333,6 +334,8 @@ pub(super) mod last_writes;
 #[cfg(feature = "listen")]
 mod peer_turns;
 mod row_site;
+#[cfg(feature = "send-wait")]
+mod send_wait;
 
 /// What a put sends the groups it reaches (`Session::put_on_group_rows`), lent to each of its passes.
 #[cfg(all(wz_face_places, feature = "group"))]

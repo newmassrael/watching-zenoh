@@ -1723,6 +1723,22 @@ impl RowCells {
         }
     }
 
+    /// Whether the join was told a declaration it had no room to send, and has yet to
+    /// ([`HELD`]).
+    fn holds_declarations(&self) -> bool {
+        let owed = self.untold.load(Ordering::Acquire);
+        #[cfg(not(wz_told_at_once))]
+        {
+            owed & HELD != 0
+        }
+        // The walk of all that stands is what tells it there, and one of what a member's answer left
+        // out is told again.
+        #[cfg(wz_told_at_once)]
+        {
+            owed & WALK_PLACE != 0 && owed & DECLARATIONS_ALONE == 0
+        }
+    }
+
     /// Owe the session's next step the frame a message left open: whether it was owed none
     /// before, so the step is asked for once a frame.
     #[cfg(wz_tx_coalesce)]
@@ -5067,6 +5083,36 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         })
     }
 
+    /// Whether the group holds something its link did not take yet of what it was sent, beside the
+    /// answers its row owes (`OwesMark`): what the session's read left for the next holder of the send
+    /// place, a declaration, the end of a query, a frame a message left open, or what the link keeps
+    /// for its pacing or its socket's room, offered it once more here. Read through the row's send
+    /// place its caller holds.
+    #[cfg(feature = "send-wait")]
+    pub(super) fn holds_unsent(&self) -> bool {
+        #[cfg(wz_read_leaves)]
+        if self.read_left() {
+            return true;
+        }
+        #[cfg(wz_owes_answers)]
+        if !self.row.finals.is_empty() {
+            return true;
+        }
+        #[cfg(wz_tx_coalesce)]
+        if self.cells().owes_drive() {
+            return true;
+        }
+        #[cfg(feature = "fragment-pacing")]
+        if self.actions.link_keeps_paced() {
+            return true;
+        }
+        #[cfg(feature = "multicast-send-hold")]
+        if self.keeps_refused() {
+            return true;
+        }
+        self.cells().holds_declarations()
+    }
+
     /// Send what the link keeps that came due, and a frame a message left open: ahead of the group's
     /// own sends, through the row's send place its caller holds. None is owed after it.
     fn drive_held(&self) {
@@ -7937,14 +7983,8 @@ impl<
         if !self.holds_session() || !self.place().carries() {
             return false;
         }
-        #[cfg(not(wz_told_at_once))]
-        let owes = |owed: u32| owed & HELD != 0;
-        // The walk of all that stands is what tells it there, and one of what a member's answer left
-        // out is told again.
-        #[cfg(wz_told_at_once)]
-        let owes = |owed: u32| owed & WALK_PLACE != 0 && owed & DECLARATIONS_ALONE == 0;
         let notes = self.notes();
-        if owes(notes.cells().untold.load(Ordering::Acquire)) {
+        if notes.cells().holds_declarations() {
             return true;
         }
         #[cfg(feature = "multicast-send-hold")]

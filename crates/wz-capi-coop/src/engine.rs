@@ -34027,11 +34027,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|facts| wz_capi_port::EndpointFacts { up: false, ..facts }))
     }
 
+    /// What the links and the groups of a session counted since its open: its links' totals, those up
+    /// and those let go of (`LinkSupervisor::link_totals`), the joins of its groups that ended among
+    /// them, and its groups', those joined. Read under the session's lock, the one a link or a join is
+    /// let go of under, so one that goes meanwhile is counted once.
+    #[cfg(feature = "session-counts")]
+    fn totals_of(state: &EngineState<L, C, Abi>) -> wz_runtime_coop::faces::LinkTotals {
+        let totals = state.engine.transport.links.link_totals(&state.faces);
+        #[cfg(feature = "group")]
+        let totals = {
+            let mut totals = totals;
+            for group in groups_of(&state.faces).joins() {
+                totals.absorb(&group.totals());
+            }
+            totals
+        };
+        totals
+    }
+
     /// The session's [`SessionApi::session_counts`]: what it counted since its open, `None` once
-    /// it closed. Its links' totals, those up and those let go of
-    /// (`LinkSupervisor::link_totals`), the joins of its groups that ended among them, and its
-    /// groups', those joined, are read under the session's lock, the one a
-    /// link or a join is let go of under, so one that goes meanwhile is counted once. What the
+    /// it closed: its links' and its groups' (`Self::totals_of`) and its own. What the
     /// dispatch lanes let go of is read past that lock, as every task of a path is. What the caches of
     /// a history lost is the ABI's to write (`AbiPlaces::write_counts`). What the build
     /// keeps no count of is said so (`SessionCounts::NONE_KEPT`): the transport counters without
@@ -34040,15 +34055,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn session_counts(&self) -> Option<wz_capi_port::SessionCounts> {
         let core = self.live()?;
         let engine = &core.0.engine;
-        let totals = engine.transport.links.link_totals(&core.0.faces);
-        #[cfg(feature = "group")]
-        let totals = {
-            let mut totals = totals;
-            for group in groups_of(&core.0.faces).joins() {
-                totals.absorb(&group.totals());
-            }
-            totals
-        };
+        let totals = Self::totals_of(&core.0);
         let counts = wz_capi_port::SessionCounts {
             links_lost: engine.links_lost,
             #[cfg(feature = "link-loss-detail")]

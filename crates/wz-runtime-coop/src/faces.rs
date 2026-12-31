@@ -2786,6 +2786,14 @@ impl SiteFacts {
         self.drained.load(Ordering::Acquire) != self.written.load(Ordering::Acquire)
     }
 
+    /// Whether every write counted by `mark` was drained since ([`Self::write_mark`]). The writes of a
+    /// place given another link were all drained as the one before went.
+    #[inline]
+    #[cfg(wz_link_owes)]
+    pub fn drained_to(&self, mark: WriteMark) -> bool {
+        self.drained.load(Ordering::Acquire).wrapping_sub(mark.0) <= u32::MAX / 2
+    }
+
     /// The facts of no link, as the place is given a link or emptied of one under a hold the
     /// holder of the face's read took: the read's, and the write counts.
     fn clear(&self) {
