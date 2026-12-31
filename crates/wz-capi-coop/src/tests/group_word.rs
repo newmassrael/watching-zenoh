@@ -26,6 +26,7 @@ use wz_session_core::join_decode::read_join;
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::multicast_dispatch::RowRead;
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::transport_profile::owned::DeclareOwnedVariant;
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core_test_support as fx;
 
@@ -551,6 +552,16 @@ impl Group {
     fn hears(&mut self) {
         let datagrams = self.network.datagrams.lock().unwrap();
         for (_, datagram) in &datagrams[self.read..] {
+            // A key an ask names by a number is declared ahead of it, where it is asked.
+            let mut numbers = Vec::new();
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Declare(declare)) = message {
+                    if let DeclareOwnedVariant::CodecZenohDeclKexpr(key) = &declare.body {
+                        let (_, text) = id_and_suffix(&key.keyexpr.body);
+                        numbers.push((key.id, text.unwrap_or_default().to_owned()));
+                    }
+                }
+            });
             for node in self.nodes.iter_mut().filter(|node| node.at.is_some()) {
                 if read_join(datagram).is_some() {
                     node.knows = true;
@@ -568,8 +579,10 @@ impl Group {
                         return;
                     };
                     let key = body.keyexpr.as_option().map(|key| {
-                        let (_, suffix) = id_and_suffix(&key.body);
-                        suffix.unwrap_or_default().to_owned()
+                        let (number, suffix) = id_and_suffix(&key.body);
+                        let named = numbers.iter().find(|(id, _)| *id == u64::from(number));
+                        let named = named.map_or("", |(_, text)| text);
+                        [named, suffix.unwrap_or_default()].concat()
                     });
                     node.asked.push(Asked { ask, key });
                 });
@@ -580,7 +593,8 @@ impl Group {
 
     fn answers(&mut self, node: usize) {
         for Asked { ask, key: on } in core::mem::take(&mut self.nodes[node].asked) {
-            if ask.tokens && on.is_none() && self.is_heard(node) {
+            let every = on.as_ref().is_none_or(|on| on == "**");
+            if ask.tokens && every && self.is_heard(node) {
                 self.nodes[node].untold = false;
             }
             for (id, key) in self.nodes[node].tokens.clone() {

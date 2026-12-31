@@ -323,7 +323,9 @@ fn judges_one(wrong: &mut Vec<String>, gone_ms: u64, run: Run) {
         && run.stated == 0
         && run.id != Some(1)
         && run.past_ms <= run.lease_ms + STEPLESS_MS;
-    let answers = run.reads && run.asked != Asked::Silent;
+    // It shows that by its answer to either ask: to the one for the tokens said again by its end, to the
+    // one for those that stand by a token of it.
+    let answers = run.asked != Asked::Silent && (run.reads || run.id.is_some());
     let gone_ms = if doubted {
         run.past_ms + run.lease_ms
     } else {
@@ -890,9 +892,13 @@ fn an_answer_to_anothers_ask_lets_go_of_nothing() {
 }
 
 /// A member that stood still past its lease, and is heard again in the life it said its token in, is
-/// told there again within a lease of it whatever of the asks is lost, and once; one that took the
-/// token back as it stood still is told gone, where it was told there, as soon as it answers. The
-/// CONTROL is its going, told as its lease ends. Turned red by a member asked at its JOINs
+/// told there again as it is heard, whatever of the asks is lost, and once. One that took the token back
+/// as it stood still is told there too, and gone as soon as it answers. That is the group's rule and no
+/// chance of its steps: what a lease told gone is told there again as its member comes back in the life
+/// that said it, as nothing but that life's own word, a whole answer or its end takes it back, and a
+/// member that ends no whole answer would else hide a token that stands (`PutAgain` of
+/// `docs/formal/group-tokens/GroupMemberKnowledge.tla`). The CONTROL is its going, told as its lease
+/// ends. Turned red by a member asked at its JOINs
 /// (`MulticastDispatcher::note_joined`), by one asked a number of times alone (`AskAgain::APART`), or
 /// by a loss that lets go of the rows (`TokenNews::keeps`).
 #[test]
@@ -927,19 +933,17 @@ fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
                 let answered = deaf.heard_by(lease_ms);
                 world.goes_on(&mut node, lease_ms, answered + 3 * lease_ms, deaf);
                 let told = world.takes_told();
-                let by = answered.min(lease_ms + GONE_MS);
-                let kinds: Vec<_> = told.iter().map(|(_, kind, _)| *kind).collect();
-                let right = if holds {
-                    kinds == [Put] && told[0].0 <= by
-                } else if answered <= lease_ms {
-                    kinds.is_empty()
-                } else {
-                    // Told by the lease where no answer came by then.
-                    (kinds.is_empty() || kinds == [Put, Delete])
-                        && told.last().is_none_or(|(at, ..)| *at <= answered)
-                };
+                let there = matches!(told.first(), Some((at, Put, _)) if *at <= SOON_MS);
+                let right = there
+                    && match &told[1..] {
+                        [] => holds,
+                        [(at, Delete, _)] => !holds && *at <= answered,
+                        _ => false,
+                    };
                 if !right {
-                    wrong.push(format!("{lease_ms} {deaf:?} {holds}: by {by}: {told:?}"));
+                    wrong.push(format!(
+                        "{lease_ms} {deaf:?} {holds}: by {answered}: {told:?}"
+                    ));
                 }
                 SessionDrive::close(&*world.session);
             }
@@ -1092,9 +1096,10 @@ enum Met {
 /// lease and one met at another address are asked for their tokens as long as they are not heard to
 /// answer, and what each holds is told there soon after it can hear. So is one met first, which the
 /// subscriber's own history asks. What the life before said ends with that life and is never told there
-/// again, but where the new one had sent as many datagrams by the JOIN it is met by: nothing on the
-/// wire tells that JOIN from one of the life before, so its token is there again till the node's answer
-/// leaves it out. What a node said at another address and goes on holding stands, or, where that
+/// again, but where the new one had sent as many datagrams by the JOIN it is met by, or more: nothing on
+/// the wire tells that JOIN from one of the life before, and what a lease told gone is told there again
+/// as its member comes back in the life that said it, so its token is there till the node's answer leaves
+/// it out. What a node said at another address and goes on holding stands, or, where that
 /// address's lease ended before the node answered, is told gone by it and there by the answer. Turned
 /// red by an ask made a number of times (`AskAgain::APART`), by a node that came back asked for none
 /// where it states no loss (`NodeDebt::says_again`), by the rows of a life that is over told there
@@ -1150,8 +1155,11 @@ fn what_a_node_holds_is_asked_for_until_it_answers() {
                 let soon = |at: &[u64]| matches!(at, [at] if *at <= answered);
                 let right = match met {
                     Met::First => soon(&old) && gone.is_empty(),
-                    Met::Lost => old.is_empty() && gone.is_empty() && soon(&new),
-                    Met::Alike => old.len() == 1 && soon(&gone) && soon(&new) && old[0] <= gone[0],
+                    Met::Lost | Met::Alike => {
+                        matches!(old[..], [at] if at <= SOON_MS)
+                            && matches!(gone[..], [at] if at >= old[0] && at <= answered)
+                            && soon(&new)
+                    }
                     Met::Restarts => old.is_empty() && gone.len() == 1 && soon(&new),
                     Met::Moves if told.is_empty() => answered >= SOON_MS,
                     Met::Moves => {
