@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: be60fae9b9bb893c7f70b358cd3f1f48d60a0a3720d5e659f306b587732b4296
+// source-hash: 5fea0502b2eb9fa15094b0da55ad981301bcfc434d6a38f1fcb2d8a71619e054
 // source: group_member.scxml
 
 
@@ -510,21 +510,21 @@ pub const GROUP_MEMBER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, true),
             // Knowledge, transition at 844:7
             TransitionRow::new(Some(StateId(5)), Target::NONE, true, false),
-            // Right, transition at 852:9
+            // Right, transition at 849:9
             TransitionRow::new(Some(StateId(6)), Target::NONE, false, true),
-            // Right, transition at 856:9
+            // Right, transition at 853:9
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(8)), false, true),
-            // Right, transition at 863:9
+            // Right, transition at 860:9
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(8)), false, true),
-            // Right, transition at 869:9
+            // Right, transition at 866:9
             TransitionRow::new(Some(StateId(6)), Target::NONE, false, true),
-            // Right, transition at 874:9
+            // Right, transition at 871:9
             TransitionRow::new(Some(StateId(6)), Target::NONE, false, true),
-            // Right, transition at 878:9
+            // Right, transition at 875:9
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(8)), false, false),
-            // Right, transition at 881:9
+            // Right, transition at 878:9
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, true),
-            // Right, transition at 887:9
+            // Right, transition at 884:9
             TransitionRow::new(Some(StateId(6)), Target::NONE, false, false),
             // Awaited, transition at 902:9
             TransitionRow::new(Some(StateId(7)), Target::state(StateId(8)), false, false),
@@ -532,41 +532,41 @@ pub const GROUP_MEMBER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             TransitionRow::new(Some(StateId(7)), Target::state(StateId(6)), false, true),
             // Awaited, transition at 909:9
             TransitionRow::new(Some(StateId(7)), Target::state(StateId(8)), false, false),
-            // ToAsk, transition at 929:9
+            // ToAsk, transition at 932:9
             TransitionRow::new(Some(StateId(8)), Target::state(StateId(9)), false, true),
-            // ToAsk, transition at 936:9
+            // ToAsk, transition at 939:9
             TransitionRow::new(Some(StateId(8)), Target::state(StateId(8)), false, true),
-            // Waiting, transition at 948:9
-            TransitionRow::new(Some(StateId(9)), Target::state(StateId(8)), false, false),
-            // Waiting, transition at 950:9
-            TransitionRow::new(Some(StateId(9)), Target::state(StateId(8)), false, false),
             // Waiting, transition at 954:9
+            TransitionRow::new(Some(StateId(9)), Target::state(StateId(8)), false, false),
+            // Waiting, transition at 956:9
+            TransitionRow::new(Some(StateId(9)), Target::state(StateId(8)), false, false),
+            // Waiting, transition at 960:9
             TransitionRow::new(Some(StateId(9)), Target::state(StateId(7)), false, true),
-            // Waiting, transition at 961:9
+            // Waiting, transition at 967:9
             TransitionRow::new(Some(StateId(9)), Target::state(StateId(6)), false, true),
-            // Waiting, transition at 969:9
+            // Waiting, transition at 975:9
             TransitionRow::new(Some(StateId(9)), Target::NONE, false, true),
-            // Waiting, transition at 973:9
+            // Waiting, transition at 979:9
             TransitionRow::new(Some(StateId(9)), Target::state(StateId(6)), false, true),
-            // Waiting, transition at 987:9
-            TransitionRow::new(Some(StateId(9)), Target::NONE, false, true),
             // Waiting, transition at 993:9
+            TransitionRow::new(Some(StateId(9)), Target::NONE, false, true),
+            // Waiting, transition at 999:9
             TransitionRow::new(Some(StateId(9)), Target::state(StateId(8)), false, true),
-            // Waiting, transition at 998:9
+            // Waiting, transition at 1004:9
             TransitionRow::new(Some(StateId(9)), Target::state(StateId(10)), false, true),
-            // NoWay, transition at 1012:9
+            // NoWay, transition at 1021:9
             TransitionRow::new(Some(StateId(10)), Target::state(StateId(7)), false, true),
-            // NoWay, transition at 1018:9
+            // NoWay, transition at 1027:9
             TransitionRow::new(Some(StateId(10)), Target::state(StateId(6)), false, true),
-            // NoWay, transition at 1025:9
+            // NoWay, transition at 1034:9
             TransitionRow::new(Some(StateId(10)), Target::NONE, false, true),
-            // NoWay, transition at 1029:9
+            // NoWay, transition at 1038:9
             TransitionRow::new(Some(StateId(10)), Target::state(StateId(6)), false, true),
-            // NoWay, transition at 1042:9
+            // NoWay, transition at 1051:9
             TransitionRow::new(Some(StateId(10)), Target::NONE, false, true),
-            // NoWay, transition at 1046:9
+            // NoWay, transition at 1055:9
             TransitionRow::new(Some(StateId(10)), Target::state(StateId(8)), false, false),
-            // NoWay, transition at 1049:9
+            // NoWay, transition at 1058:9
             TransitionRow::new(Some(StateId(10)), Target::state(StateId(7)), false, true),
             // Life, initial
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
@@ -587,7 +587,7 @@ pub const GROUP_MEMBER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         parallel: Some(&::sce_rust_runtime::PARALLEL),
         selection: Some(SelectionRows {
             first_written: &[/* Member */ TransitionId(0), /* Life */ TransitionId(0), /* None */ TransitionId(5), /* Here */ TransitionId(13), /* Doubt */ TransitionId(38), /* Knowledge */ TransitionId(62), /* Right */ TransitionId(95), /* Awaited */ TransitionId(103), /* ToAsk */ TransitionId(106), /* Waiting */ TransitionId(108), /* NoWay */ TransitionId(117), /* end */ TransitionId(124)],
-            triggers: &[/* Life, transition at 218:7 */ TriggerRow::at(0), /* Life, transition at 221:7 */ TriggerRow::at(2), /* Life, transition at 224:7 */ TriggerRow::at(4), /* Life, transition at 227:7 */ TriggerRow::at(6), /* Life, transition at 230:7 */ TriggerRow::at(8), /* None, transition at 236:9 */ TriggerRow::at(10), /* None, transition at 246:9 */ TriggerRow::at(10), /* None, transition at 258:9 */ TriggerRow::at(10), /* None, transition at 269:9 */ TriggerRow::at(10), /* None, transition at 279:9 */ TriggerRow::at(10), /* None, transition at 288:9 */ TriggerRow::at(10), /* None, transition at 299:9 */ TriggerRow::at(10), /* None, transition at 309:9 */ TriggerRow::at(10), /* Here, transition at 331:9 */ TriggerRow::at(10), /* Here, transition at 333:9 */ TriggerRow::at(10), /* Here, transition at 340:9 */ TriggerRow::at(10), /* Here, transition at 349:9 */ TriggerRow::at(10), /* Here, transition at 358:9 */ TriggerRow::at(10), /* Here, transition at 367:9 */ TriggerRow::at(10), /* Here, transition at 373:9 */ TriggerRow::at(10), /* Here, transition at 379:9 */ TriggerRow::at(10), /* Here, transition at 389:9 */ TriggerRow::at(10), /* Here, transition at 399:9 */ TriggerRow::at(10), /* Here, transition at 405:9 */ TriggerRow::at(10), /* Here, transition at 412:9 */ TriggerRow::at(10), /* Here, transition at 419:9 */ TriggerRow::at(10), /* Here, transition at 425:9 */ TriggerRow::at(10), /* Here, transition at 431:9 */ TriggerRow::at(0), /* Here, transition at 438:9 */ TriggerRow::at(0), /* Here, transition at 443:9 */ TriggerRow::at(0), /* Here, transition at 450:9 */ TriggerRow::at(0), /* Here, transition at 459:9 */ TriggerRow::at(0), /* Here, transition at 464:9 */ TriggerRow::at(0), /* Here, transition at 470:9 */ TriggerRow::at(0), /* Here, transition at 476:9 */ TriggerRow::at(2), /* Here, transition at 479:9 */ TriggerRow::at(2), /* Here, transition at 482:9 */ TriggerRow::at(4), /* Here, transition at 485:9 */ TriggerRow::at(6), /* Doubt, transition at 490:9 */ TriggerRow::at(10), /* Doubt, transition at 492:9 */ TriggerRow::at(10), /* Doubt, transition at 500:9 */ TriggerRow::at(10), /* Doubt, transition at 508:9 */ TriggerRow::at(10), /* Doubt, transition at 518:9 */ TriggerRow::at(10), /* Doubt, transition at 528:9 */ TriggerRow::at(10), /* Doubt, transition at 535:9 */ TriggerRow::at(10), /* Doubt, transition at 542:9 */ TriggerRow::at(10), /* Doubt, transition at 553:9 */ TriggerRow::at(10), /* Doubt, transition at 564:9 */ TriggerRow::at(10), /* Doubt, transition at 572:9 */ TriggerRow::at(10), /* Doubt, transition at 581:9 */ TriggerRow::at(10), /* Doubt, transition at 589:9 */ TriggerRow::at(10), /* Doubt, transition at 597:9 */ TriggerRow::at(10), /* Doubt, transition at 602:9 */ TriggerRow::at(0), /* Doubt, transition at 608:9 */ TriggerRow::at(0), /* Doubt, transition at 613:9 */ TriggerRow::at(0), /* Doubt, transition at 622:9 */ TriggerRow::at(0), /* Doubt, transition at 632:9 */ TriggerRow::at(0), /* Doubt, transition at 640:9 */ TriggerRow::at(0), /* Doubt, transition at 648:9 */ TriggerRow::at(0), /* Doubt, transition at 655:9 */ TriggerRow::at(2), /* Doubt, transition at 656:9 */ TriggerRow::at(4), /* Doubt, transition at 659:9 */ TriggerRow::at(8), /* Knowledge, transition at 669:7 */ TriggerRow::at(12), /* Knowledge, transition at 675:7 */ TriggerRow::at(14), /* Knowledge, transition at 679:7 */ TriggerRow::at(16), /* Knowledge, transition at 682:7 */ TriggerRow::at(18), /* Knowledge, transition at 685:7 */ TriggerRow::at(20), /* Knowledge, transition at 697:7 */ TriggerRow::at(22), /* Knowledge, transition at 710:7 */ TriggerRow::at(24), /* Knowledge, transition at 723:7 */ TriggerRow::at(24), /* Knowledge, transition at 734:7 */ TriggerRow::at(26), /* Knowledge, transition at 739:7 */ TriggerRow::at(28), /* Knowledge, transition at 743:7 */ TriggerRow::at(30), /* Knowledge, transition at 744:7 */ TriggerRow::at(32), /* Knowledge, transition at 749:7 */ TriggerRow::at(32), /* Knowledge, transition at 750:7 */ TriggerRow::at(34), /* Knowledge, transition at 765:7 */ TriggerRow::at(36), /* Knowledge, transition at 771:7 */ TriggerRow::at(36), /* Knowledge, transition at 778:7 */ TriggerRow::at(36), /* Knowledge, transition at 786:7 */ TriggerRow::at(36), /* Knowledge, transition at 794:7 */ TriggerRow::at(36), /* Knowledge, transition at 799:7 */ TriggerRow::at(36), /* Knowledge, transition at 803:7 */ TriggerRow::at(38), /* Knowledge, transition at 808:7 */ TriggerRow::at(38), /* Knowledge, transition at 813:7 */ TriggerRow::at(40), /* Knowledge, transition at 818:7 */ TriggerRow::at(42), /* Knowledge, transition at 824:7 */ TriggerRow::at(42), /* Knowledge, transition at 825:7 */ TriggerRow::at(44), /* Knowledge, transition at 830:7 */ TriggerRow::at(44), /* Knowledge, transition at 831:7 */ TriggerRow::at(46), /* Knowledge, transition at 832:7 */ TriggerRow::at(48), /* Knowledge, transition at 834:7 */ TriggerRow::at(50), /* Knowledge, transition at 836:7 */ TriggerRow::at(52), /* Knowledge, transition at 839:7 */ TriggerRow::at(52), /* Knowledge, transition at 844:7 */ TriggerRow::at(52), /* Right, transition at 852:9 */ TriggerRow::at(12), /* Right, transition at 856:9 */ TriggerRow::at(26), /* Right, transition at 863:9 */ TriggerRow::at(44), /* Right, transition at 869:9 */ TriggerRow::at(42), /* Right, transition at 874:9 */ TriggerRow::at(42), /* Right, transition at 878:9 */ TriggerRow::at(52), /* Right, transition at 881:9 */ TriggerRow::at(52), /* Right, transition at 887:9 */ TriggerRow::at(52), /* Awaited, transition at 902:9 */ TriggerRow::at(30), /* Awaited, transition at 903:9 */ TriggerRow::at(42), /* Awaited, transition at 909:9 */ TriggerRow::at(48), /* ToAsk, transition at 929:9 */ TriggerRow::at(46), /* ToAsk, transition at 936:9 */ TriggerRow::at(50), /* Waiting, transition at 948:9 */ TriggerRow::at(30), /* Waiting, transition at 950:9 */ TriggerRow::at(52), /* Waiting, transition at 954:9 */ TriggerRow::at(42), /* Waiting, transition at 961:9 */ TriggerRow::at(42), /* Waiting, transition at 969:9 */ TriggerRow::at(42), /* Waiting, transition at 973:9 */ TriggerRow::at(42), /* Waiting, transition at 987:9 */ TriggerRow::at(42), /* Waiting, transition at 993:9 */ TriggerRow::at(48), /* Waiting, transition at 998:9 */ TriggerRow::at(48), /* NoWay, transition at 1012:9 */ TriggerRow::at(42), /* NoWay, transition at 1018:9 */ TriggerRow::at(42), /* NoWay, transition at 1025:9 */ TriggerRow::at(42), /* NoWay, transition at 1029:9 */ TriggerRow::at(42), /* NoWay, transition at 1042:9 */ TriggerRow::at(50), /* NoWay, transition at 1046:9 */ TriggerRow::at(52), /* NoWay, transition at 1049:9 */ TriggerRow::at(52), /* Life, initial */ TriggerRow::NONE, /* Knowledge, initial */ TriggerRow::NONE, /* the document's initial transition */ TriggerRow::NONE],
+            triggers: &[/* Life, transition at 218:7 */ TriggerRow::at(0), /* Life, transition at 221:7 */ TriggerRow::at(2), /* Life, transition at 224:7 */ TriggerRow::at(4), /* Life, transition at 227:7 */ TriggerRow::at(6), /* Life, transition at 230:7 */ TriggerRow::at(8), /* None, transition at 236:9 */ TriggerRow::at(10), /* None, transition at 246:9 */ TriggerRow::at(10), /* None, transition at 258:9 */ TriggerRow::at(10), /* None, transition at 269:9 */ TriggerRow::at(10), /* None, transition at 279:9 */ TriggerRow::at(10), /* None, transition at 288:9 */ TriggerRow::at(10), /* None, transition at 299:9 */ TriggerRow::at(10), /* None, transition at 309:9 */ TriggerRow::at(10), /* Here, transition at 331:9 */ TriggerRow::at(10), /* Here, transition at 333:9 */ TriggerRow::at(10), /* Here, transition at 340:9 */ TriggerRow::at(10), /* Here, transition at 349:9 */ TriggerRow::at(10), /* Here, transition at 358:9 */ TriggerRow::at(10), /* Here, transition at 367:9 */ TriggerRow::at(10), /* Here, transition at 373:9 */ TriggerRow::at(10), /* Here, transition at 379:9 */ TriggerRow::at(10), /* Here, transition at 389:9 */ TriggerRow::at(10), /* Here, transition at 399:9 */ TriggerRow::at(10), /* Here, transition at 405:9 */ TriggerRow::at(10), /* Here, transition at 412:9 */ TriggerRow::at(10), /* Here, transition at 419:9 */ TriggerRow::at(10), /* Here, transition at 425:9 */ TriggerRow::at(10), /* Here, transition at 431:9 */ TriggerRow::at(0), /* Here, transition at 438:9 */ TriggerRow::at(0), /* Here, transition at 443:9 */ TriggerRow::at(0), /* Here, transition at 450:9 */ TriggerRow::at(0), /* Here, transition at 459:9 */ TriggerRow::at(0), /* Here, transition at 464:9 */ TriggerRow::at(0), /* Here, transition at 470:9 */ TriggerRow::at(0), /* Here, transition at 476:9 */ TriggerRow::at(2), /* Here, transition at 479:9 */ TriggerRow::at(2), /* Here, transition at 482:9 */ TriggerRow::at(4), /* Here, transition at 485:9 */ TriggerRow::at(6), /* Doubt, transition at 490:9 */ TriggerRow::at(10), /* Doubt, transition at 492:9 */ TriggerRow::at(10), /* Doubt, transition at 500:9 */ TriggerRow::at(10), /* Doubt, transition at 508:9 */ TriggerRow::at(10), /* Doubt, transition at 518:9 */ TriggerRow::at(10), /* Doubt, transition at 528:9 */ TriggerRow::at(10), /* Doubt, transition at 535:9 */ TriggerRow::at(10), /* Doubt, transition at 542:9 */ TriggerRow::at(10), /* Doubt, transition at 553:9 */ TriggerRow::at(10), /* Doubt, transition at 564:9 */ TriggerRow::at(10), /* Doubt, transition at 572:9 */ TriggerRow::at(10), /* Doubt, transition at 581:9 */ TriggerRow::at(10), /* Doubt, transition at 589:9 */ TriggerRow::at(10), /* Doubt, transition at 597:9 */ TriggerRow::at(10), /* Doubt, transition at 602:9 */ TriggerRow::at(0), /* Doubt, transition at 608:9 */ TriggerRow::at(0), /* Doubt, transition at 613:9 */ TriggerRow::at(0), /* Doubt, transition at 622:9 */ TriggerRow::at(0), /* Doubt, transition at 632:9 */ TriggerRow::at(0), /* Doubt, transition at 640:9 */ TriggerRow::at(0), /* Doubt, transition at 648:9 */ TriggerRow::at(0), /* Doubt, transition at 655:9 */ TriggerRow::at(2), /* Doubt, transition at 656:9 */ TriggerRow::at(4), /* Doubt, transition at 659:9 */ TriggerRow::at(8), /* Knowledge, transition at 669:7 */ TriggerRow::at(12), /* Knowledge, transition at 675:7 */ TriggerRow::at(14), /* Knowledge, transition at 679:7 */ TriggerRow::at(16), /* Knowledge, transition at 682:7 */ TriggerRow::at(18), /* Knowledge, transition at 685:7 */ TriggerRow::at(20), /* Knowledge, transition at 697:7 */ TriggerRow::at(22), /* Knowledge, transition at 710:7 */ TriggerRow::at(24), /* Knowledge, transition at 723:7 */ TriggerRow::at(24), /* Knowledge, transition at 734:7 */ TriggerRow::at(26), /* Knowledge, transition at 739:7 */ TriggerRow::at(28), /* Knowledge, transition at 743:7 */ TriggerRow::at(30), /* Knowledge, transition at 744:7 */ TriggerRow::at(32), /* Knowledge, transition at 749:7 */ TriggerRow::at(32), /* Knowledge, transition at 750:7 */ TriggerRow::at(34), /* Knowledge, transition at 765:7 */ TriggerRow::at(36), /* Knowledge, transition at 771:7 */ TriggerRow::at(36), /* Knowledge, transition at 778:7 */ TriggerRow::at(36), /* Knowledge, transition at 786:7 */ TriggerRow::at(36), /* Knowledge, transition at 794:7 */ TriggerRow::at(36), /* Knowledge, transition at 799:7 */ TriggerRow::at(36), /* Knowledge, transition at 803:7 */ TriggerRow::at(38), /* Knowledge, transition at 808:7 */ TriggerRow::at(38), /* Knowledge, transition at 813:7 */ TriggerRow::at(40), /* Knowledge, transition at 818:7 */ TriggerRow::at(42), /* Knowledge, transition at 824:7 */ TriggerRow::at(42), /* Knowledge, transition at 825:7 */ TriggerRow::at(44), /* Knowledge, transition at 830:7 */ TriggerRow::at(44), /* Knowledge, transition at 831:7 */ TriggerRow::at(46), /* Knowledge, transition at 832:7 */ TriggerRow::at(48), /* Knowledge, transition at 834:7 */ TriggerRow::at(50), /* Knowledge, transition at 836:7 */ TriggerRow::at(52), /* Knowledge, transition at 839:7 */ TriggerRow::at(52), /* Knowledge, transition at 844:7 */ TriggerRow::at(52), /* Right, transition at 849:9 */ TriggerRow::at(12), /* Right, transition at 853:9 */ TriggerRow::at(26), /* Right, transition at 860:9 */ TriggerRow::at(44), /* Right, transition at 866:9 */ TriggerRow::at(42), /* Right, transition at 871:9 */ TriggerRow::at(42), /* Right, transition at 875:9 */ TriggerRow::at(52), /* Right, transition at 878:9 */ TriggerRow::at(52), /* Right, transition at 884:9 */ TriggerRow::at(52), /* Awaited, transition at 902:9 */ TriggerRow::at(30), /* Awaited, transition at 903:9 */ TriggerRow::at(42), /* Awaited, transition at 909:9 */ TriggerRow::at(48), /* ToAsk, transition at 932:9 */ TriggerRow::at(46), /* ToAsk, transition at 939:9 */ TriggerRow::at(50), /* Waiting, transition at 954:9 */ TriggerRow::at(30), /* Waiting, transition at 956:9 */ TriggerRow::at(52), /* Waiting, transition at 960:9 */ TriggerRow::at(42), /* Waiting, transition at 967:9 */ TriggerRow::at(42), /* Waiting, transition at 975:9 */ TriggerRow::at(42), /* Waiting, transition at 979:9 */ TriggerRow::at(42), /* Waiting, transition at 993:9 */ TriggerRow::at(42), /* Waiting, transition at 999:9 */ TriggerRow::at(48), /* Waiting, transition at 1004:9 */ TriggerRow::at(48), /* NoWay, transition at 1021:9 */ TriggerRow::at(42), /* NoWay, transition at 1027:9 */ TriggerRow::at(42), /* NoWay, transition at 1034:9 */ TriggerRow::at(42), /* NoWay, transition at 1038:9 */ TriggerRow::at(42), /* NoWay, transition at 1051:9 */ TriggerRow::at(50), /* NoWay, transition at 1055:9 */ TriggerRow::at(52), /* NoWay, transition at 1058:9 */ TriggerRow::at(52), /* Life, initial */ TriggerRow::NONE, /* Knowledge, initial */ TriggerRow::NONE, /* the document's initial transition */ TriggerRow::NONE],
             trigger_events: &[/* node.frame */ TriggerEvent::count(1), /* node.frame */ TriggerEvent::new(EventId(16)), /* node.hole */ TriggerEvent::count(1), /* node.hole */ TriggerEvent::new(EventId(17)), /* node.left */ TriggerEvent::count(1), /* node.left */ TriggerEvent::new(EventId(19)), /* node.silent */ TriggerEvent::count(1), /* node.silent */ TriggerEvent::new(EventId(20)), /* row.taken */ TriggerEvent::count(1), /* row.taken */ TriggerEvent::new(EventId(21)), /* node.join */ TriggerEvent::count(1), /* node.join */ TriggerEvent::new(EventId(18)), /* known.back */ TriggerEvent::count(1), /* known.back */ TriggerEvent::new(EventId(5)), /* known.met */ TriggerEvent::count(1), /* known.met */ TriggerEvent::new(EventId(10)), /* known.stood */ TriggerEvent::count(1), /* known.stood */ TriggerEvent::new(EventId(13)), /* known.awaited */ TriggerEvent::count(1), /* known.awaited */ TriggerEvent::new(EventId(4)), /* known.unknown */ TriggerEvent::count(1), /* known.unknown */ TriggerEvent::new(EventId(14)), /* known.unproved */ TriggerEvent::count(1), /* known.unproved */ TriggerEvent::new(EventId(15)), /* known.other */ TriggerEvent::count(1), /* known.other */ TriggerEvent::new(EventId(11)), /* known.former */ TriggerEvent::count(1), /* known.former */ TriggerEvent::new(EventId(6)), /* known.hole */ TriggerEvent::count(1), /* known.hole */ TriggerEvent::new(EventId(8)), /* known.skipped */ TriggerEvent::count(1), /* known.skipped */ TriggerEvent::new(EventId(12)), /* known.joined */ TriggerEvent::count(1), /* known.joined */ TriggerEvent::new(EventId(9)), /* known.gone */ TriggerEvent::count(1), /* known.gone */ TriggerEvent::new(EventId(7)), /* word.token */ TriggerEvent::count(1), /* word.token */ TriggerEvent::new(EventId(25)), /* word.end */ TriggerEvent::count(1), /* word.end */ TriggerEvent::new(EventId(24)), /* word.unread */ TriggerEvent::count(1), /* word.unread */ TriggerEvent::new(EventId(26)), /* answer.end */ TriggerEvent::count(1), /* answer.end */ TriggerEvent::new(EventId(0)), /* former.over */ TriggerEvent::count(1), /* former.over */ TriggerEvent::new(EventId(3)), /* ask.due */ TriggerEvent::count(1), /* ask.due */ TriggerEvent::new(EventId(1)), /* window.over */ TriggerEvent::count(1), /* window.over */ TriggerEvent::new(EventId(23)), /* beat.over */ TriggerEvent::count(1), /* beat.over */ TriggerEvent::new(EventId(2)), /* tokens.heard */ TriggerEvent::count(1), /* tokens.heard */ TriggerEvent::new(EventId(22))],
         }),
         candidates: None,
@@ -1961,7 +1961,6 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
             GroupMemberState::ID_Awaited => self.sce_on_entry_Awaited(sce_event_data, engine, is_default_entry),
             GroupMemberState::ID_Here => self.sce_on_entry_Here(sce_event_data, engine, is_default_entry),
             GroupMemberState::ID_NoWay => self.sce_on_entry_NoWay(sce_event_data, engine, is_default_entry),
-            GroupMemberState::ID_Right => self.sce_on_entry_Right(sce_event_data, engine, is_default_entry),
             GroupMemberState::ID_ToAsk => self.sce_on_entry_ToAsk(sce_event_data, engine, is_default_entry),
             GroupMemberState::ID_Waiting => self.sce_on_entry_Waiting(sce_event_data, engine, is_default_entry),
             _ => {}
@@ -1988,7 +1987,11 @@ impl<A: GroupMemberActions + 'static> StatePolicy for GroupMemberPolicy<A> {
         // set records before its first exit (W3C SCXML 3.10), and removes
         // `state` from the configuration after this returns.
         match state {
+            GroupMemberState::ID_Awaited => self.sce_on_exit_Awaited(sce_event_data, engine),
             GroupMemberState::ID_Here => self.sce_on_exit_Here(sce_event_data, engine),
+            GroupMemberState::ID_NoWay => self.sce_on_exit_NoWay(sce_event_data, engine),
+            GroupMemberState::ID_ToAsk => self.sce_on_exit_ToAsk(sce_event_data, engine),
+            GroupMemberState::ID_Waiting => self.sce_on_exit_Waiting(sce_event_data, engine),
             _ => {}
         }
     }
@@ -2422,7 +2425,7 @@ impl<A: GroupMemberActions + 'static> GroupMemberPolicy<A> {
     // W3C SCXML 3.7: what entering `Awaited` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Awaited(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: group_member.scxml:892 :: Awaited :: _state_body
+                // SCE-MAP: group_member.scxml:889 :: Awaited :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -2474,28 +2477,13 @@ self.v_here = true;
     // W3C SCXML 3.7: what entering `NoWay` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_NoWay(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: group_member.scxml:1006 :: NoWay :: _state_body
+                // SCE-MAP: group_member.scxml:1012 :: NoWay :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
 
 // W3C SCXML 5.3: <assign location="due">
 self.v_due = GroupMemberDueEnum::Beat;
-
-
-                }
-    }
-
-    // W3C SCXML 3.7: what entering `Right` runs, a function of its own (docs/adr/0175, D8).
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Right(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: group_member.scxml:848 :: Right :: _state_body
-                // W3C SCXML 3.8: onentry block 1/1
-                // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
-                'action_block: {
-
-// W3C SCXML 5.3: <assign location="due">
-self.v_due = GroupMemberDueEnum::None;
 
 
                 }
@@ -2542,7 +2530,7 @@ self.v_due = GroupMemberDueEnum::Beat;
     // W3C SCXML 3.7: what entering `Waiting` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Waiting(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: group_member.scxml:944 :: Waiting :: _state_body
+                // SCE-MAP: group_member.scxml:947 :: Waiting :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -2554,6 +2542,21 @@ self.v_due = GroupMemberDueEnum::Window;
                 }
     }
 
+
+    // W3C SCXML 3.8: the <onexit> blocks of `Awaited`, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_exit_Awaited(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:889 :: Awaited :: _state_body
+                // W3C SCXML 3.9: onexit block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.9: error stops block)
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::None;
+
+
+                }
+    }
 
     // W3C SCXML 3.8: the <onexit> blocks of `Here`, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
@@ -2575,6 +2578,51 @@ self.v_due = GroupMemberDueEnum::None;
 
             // W3C SCXML G.7: <sce:action name="went">
             self.actions.went();
+
+                }
+    }
+
+    // W3C SCXML 3.8: the <onexit> blocks of `NoWay`, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_exit_NoWay(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:1012 :: NoWay :: _state_body
+                // W3C SCXML 3.9: onexit block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.9: error stops block)
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::None;
+
+
+                }
+    }
+
+    // W3C SCXML 3.8: the <onexit> blocks of `ToAsk`, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_exit_ToAsk(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:915 :: ToAsk :: _state_body
+                // W3C SCXML 3.9: onexit block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.9: error stops block)
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::None;
+
+
+                }
+    }
+
+    // W3C SCXML 3.8: the <onexit> blocks of `Waiting`, a function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_on_exit_Waiting(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: group_member.scxml:947 :: Waiting :: _state_body
+                // W3C SCXML 3.9: onexit block 1/1
+                // Labeled block allows actions to break out on error (W3C 3.9: error stops block)
+                'action_block: {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::None;
+
 
                 }
     }
@@ -4684,7 +4732,7 @@ engine.raise_event(GroupMemberEvent::KnownHole);
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_117(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:1012 :: NoWay :: _transition_0
+                // SCE-MAP: group_member.scxml:1021 :: NoWay :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4704,7 +4752,7 @@ self.v_partial = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_118(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:1018 :: NoWay :: _transition_1
+                // SCE-MAP: group_member.scxml:1027 :: NoWay :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4729,7 +4777,7 @@ self.v_asks = 0;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_119(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:1025 :: NoWay :: _transition_2
+                // SCE-MAP: group_member.scxml:1034 :: NoWay :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4744,7 +4792,7 @@ self.v_asks = 0;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_120(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:1029 :: NoWay :: _transition_3
+                // SCE-MAP: group_member.scxml:1038 :: NoWay :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4799,7 +4847,7 @@ self.v_last = false;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_121(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:1042 :: NoWay :: _transition_4
+                // SCE-MAP: group_member.scxml:1051 :: NoWay :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4820,7 +4868,7 @@ self.v_due = GroupMemberDueEnum::None;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_123(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:1049 :: NoWay :: _transition_6
+                // SCE-MAP: group_member.scxml:1058 :: NoWay :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4836,7 +4884,7 @@ self.v_owed = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_95(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:852 :: Right :: _transition_0
+                // SCE-MAP: group_member.scxml:849 :: Right :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4851,7 +4899,7 @@ self.v_owed = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_96(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:856 :: Right :: _transition_1
+                // SCE-MAP: group_member.scxml:853 :: Right :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4871,7 +4919,7 @@ self.v_missing = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_97(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:863 :: Right :: _transition_2
+                // SCE-MAP: group_member.scxml:860 :: Right :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4887,7 +4935,7 @@ self.v_missing = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_98(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:869 :: Right :: _transition_3
+                // SCE-MAP: group_member.scxml:866 :: Right :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4902,7 +4950,7 @@ self.v_missing = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_99(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:874 :: Right :: _transition_4
+                // SCE-MAP: group_member.scxml:871 :: Right :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4917,7 +4965,7 @@ self.v_missing = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_101(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:881 :: Right :: _transition_6
+                // SCE-MAP: group_member.scxml:878 :: Right :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4933,7 +4981,7 @@ self.v_owed = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_106(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:929 :: ToAsk :: _transition_0
+                // SCE-MAP: group_member.scxml:932 :: ToAsk :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4958,7 +5006,7 @@ self.v_last = false;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_107(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:936 :: ToAsk :: _transition_1
+                // SCE-MAP: group_member.scxml:939 :: ToAsk :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4974,7 +5022,7 @@ self.v_asks = 0;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_110(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:954 :: Waiting :: _transition_2
+                // SCE-MAP: group_member.scxml:960 :: Waiting :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -4999,7 +5047,7 @@ self.v_last = false;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_111(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:961 :: Waiting :: _transition_3
+                // SCE-MAP: group_member.scxml:967 :: Waiting :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -5029,7 +5077,7 @@ self.v_last = false;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_112(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:969 :: Waiting :: _transition_4
+                // SCE-MAP: group_member.scxml:975 :: Waiting :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -5044,7 +5092,7 @@ self.v_last = false;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_113(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:973 :: Waiting :: _transition_5
+                // SCE-MAP: group_member.scxml:979 :: Waiting :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -5099,7 +5147,7 @@ self.v_last = false;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_114(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:987 :: Waiting :: _transition_6
+                // SCE-MAP: group_member.scxml:993 :: Waiting :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -5115,7 +5163,7 @@ self.v_last = true;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_115(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:993 :: Waiting :: _transition_7
+                // SCE-MAP: group_member.scxml:999 :: Waiting :: _transition_7
                 // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -5131,7 +5179,7 @@ self.v_last = false;
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_116(&mut self, _sce_event_data: GroupMemberEventData, _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: group_member.scxml:998 :: Waiting :: _transition_8
+                // SCE-MAP: group_member.scxml:1004 :: Waiting :: _transition_8
                 // W3C SCXML 3.13: Transition 8 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -5180,16 +5228,6 @@ self.v_here = true;
 
             // W3C SCXML G.7: <sce:action name="came">
             self.actions.came();
-
-        }
-    }
-
-    fn sce_enter_6(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
-        'action_block: {
-
-// W3C SCXML 5.3: <assign location="due">
-self.v_due = GroupMemberDueEnum::None;
-
 
         }
     }
@@ -5290,6 +5328,46 @@ self.v_due = GroupMemberDueEnum::None;
 
             // W3C SCXML G.7: <sce:action name="went">
             self.actions.went();
+
+        }
+    }
+
+    fn sce_exit_7(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::None;
+
+
+        }
+    }
+
+    fn sce_exit_8(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::None;
+
+
+        }
+    }
+
+    fn sce_exit_9(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::None;
+
+
+        }
+    }
+
+    fn sce_exit_10(&mut self, _engine: &mut ::sce_rust_runtime::CompiledRun<GroupMemberState, GroupMemberEvent, ::sce_rust_runtime::Untimed, ::sce_rust_runtime::CompiledQueue<GroupMemberPolicy<A>>, ::sce_rust_runtime::NoDoneData, ::sce_rust_runtime::Uninvoked, ::sce_rust_runtime::Configured<GroupMemberState, 0>>) {
+        'action_block: {
+
+// W3C SCXML 5.3: <assign location="due">
+self.v_due = GroupMemberDueEnum::None;
+
 
         }
     }
@@ -9620,6 +9698,24 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
     /// before it is not, then all of them removed from the configuration, as
     /// Appendix D's exitStates and exitInterpreter remove them.
     fn sce_exit_set(&mut self, sce_exit: u16) {
+        if (sce_exit & 0x400) != 0 {
+            self.policy.sce_exit_10(&mut self.run);
+        }
+        if (sce_exit & 0x200) != 0 {
+            let sce_active = self.run.configuration_bits() & !(sce_exit & 0x400);
+            self.run.set_configuration_bits(sce_active);
+            self.policy.sce_exit_9(&mut self.run);
+        }
+        if (sce_exit & 0x100) != 0 {
+            let sce_active = self.run.configuration_bits() & !(sce_exit & 0x600);
+            self.run.set_configuration_bits(sce_active);
+            self.policy.sce_exit_8(&mut self.run);
+        }
+        if (sce_exit & 0x80) != 0 {
+            let sce_active = self.run.configuration_bits() & !(sce_exit & 0x700);
+            self.run.set_configuration_bits(sce_active);
+            self.policy.sce_exit_7(&mut self.run);
+        }
         if (sce_exit & 0x8) != 0 {
             let sce_active = self.run.configuration_bits() & !(sce_exit & 0x7f0);
             self.run.set_configuration_bits(sce_active);
@@ -9640,11 +9736,6 @@ impl<A: GroupMemberActions + 'static> GroupMemberCompiled<A> {
             let sce_active = self.run.configuration_bits() | (sce_enter & 0xf);
             self.run.set_configuration_bits(sce_active);
             self.policy.sce_enter_3(&mut self.run);
-        }
-        if (sce_enter & 0x40) != 0 {
-            let sce_active = self.run.configuration_bits() | (sce_enter & 0x7f);
-            self.run.set_configuration_bits(sce_active);
-            self.policy.sce_enter_6(&mut self.run);
         }
         if (sce_enter & 0x80) != 0 {
             let sce_active = self.run.configuration_bits() | (sce_enter & 0xff);
@@ -9767,6 +9858,91 @@ pub const GROUP_MEMBER_HELD_BYTES: usize = 4;
 /// (docs/adr/0045).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GroupMemberHeld([u8; GROUP_MEMBER_HELD_BYTES]);
+
+impl GroupMemberHeld {
+    /// What `initialize` leaves, for a machine that has taken no event: the
+    /// document's first entry runs no content, raises nothing and enables no
+    /// eventless transition, so a machine taken up from this has skipped
+    /// nothing.
+    pub const INITIAL: Self = {
+        let mut sce_held = ::sce_rust_runtime::compiled::HeldWriter::new();
+        // The region `Life`.
+        sce_held.put(2, 0);
+        // The region `Knowledge`.
+        sce_held.put(3, 0);
+        // The current state among the active ones.
+        sce_held.put(1, 0);
+        // The variable `reads`.
+        let v_reads: bool = false;
+        sce_held.put(1, v_reads as u64);
+
+        // The variable `adrift`.
+        let v_adrift: bool = false;
+        sce_held.put(1, v_adrift as u64);
+
+        // The variable `named`.
+        let v_named: bool = false;
+        sce_held.put(1, v_named as u64);
+
+        // The variable `before`.
+        let v_before: bool = false;
+        sce_held.put(1, v_before as u64);
+
+        // The variable `proved`.
+        let v_proved: bool = false;
+        sce_held.put(1, v_proved as u64);
+
+        // The variable `here`.
+        let v_here: bool = false;
+        sce_held.put(1, v_here as u64);
+
+        // The variable `answers`.
+        let v_answers: bool = false;
+        sce_held.put(1, v_answers as u64);
+
+        // The variable `asks`.
+        let v_asks: u8 = 0;
+        sce_held.put(8, v_asks as u64);
+
+        // The variable `last`.
+        let v_last: bool = false;
+        sce_held.put(1, v_last as u64);
+
+        // The variable `recent`.
+        let v_recent: bool = false;
+        sce_held.put(1, v_recent as u64);
+
+        // The variable `said`.
+        let v_said: bool = false;
+        sce_held.put(1, v_said as u64);
+
+        // The variable `partial`.
+        let v_partial: bool = false;
+        sce_held.put(1, v_partial as u64);
+
+        // The variable `missing`.
+        let v_missing: bool = false;
+        sce_held.put(1, v_missing as u64);
+
+        // The variable `tokens`.
+        let v_tokens: bool = false;
+        sce_held.put(1, v_tokens as u64);
+
+        // The variable `owed`.
+        let v_owed: bool = false;
+        sce_held.put(1, v_owed as u64);
+
+        // The variable `doubted`.
+        let v_doubted: bool = false;
+        sce_held.put(1, v_doubted as u64);
+
+        // The variable `due`.
+        let v_due: GroupMemberDueEnum = GroupMemberDueEnum::None;
+        sce_held.put(2, match v_due { GroupMemberDueEnum::None => 0, GroupMemberDueEnum::Ask => 1, GroupMemberDueEnum::Window => 2, GroupMemberDueEnum::Beat => 3, });
+
+        Self(sce_held.done())
+    };
+}
 
 /// What the document publishes, read from the value alone (docs/adr/0252, D9):
 /// each answers what the policy's reader of the same name answers on the
