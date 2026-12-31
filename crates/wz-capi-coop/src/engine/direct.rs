@@ -1781,10 +1781,6 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// Whether the records handed are retractions no member said (`DirectSink::retract_rows`), of one
     /// that left or that said again all it declares without them.
     left: bool,
-    /// Whether the member they are of said of none that it is over, and may be met again: its tokens
-    /// are told gone and their rows stay (`TokenNews::keeps`).
-    #[cfg(feature = "liveliness")]
-    keeps: bool,
     /// The last entity id handed out as the records being handed came (`EventSink::came_after`).
     #[cfg(feature = "liveliness")]
     given: wz_session_core::wire_id::EntityId,
@@ -1994,8 +1990,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             group: Some(GroupHold {
                 notes: super::group::GroupNotes::of(records.actions),
                 left: false,
-                #[cfg(feature = "liveliness")]
-                keeps: false,
                 #[cfg(feature = "liveliness")]
                 given: wz_session_core::wire_id::EntityId::MAX,
                 #[cfg(feature = "liveliness")]
@@ -3012,102 +3006,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cold]
     #[inline(never)]
     fn node_lines(&mut self, of: NodeDuties, every: bool) {
+        let member = wz_session_core::wire_id::sender_tag(of.sender);
         for duty in of.duties {
-            self.member_lines(wz_session_core::wire_id::sender_tag(of.sender), duty, every);
-        }
-    }
-
-    /// Do `duty` for the lines held of the node tagged `member`: `every` where a sweep of its tokens takes
-    /// those on every key.
-    #[cfg(feature = "group")]
-    fn member_lines(&mut self, member: u64, duty: Duty, every: bool) {
-        use wz_session_core::multicast_member_scope::{MemberRows, TokensTold};
-        #[cfg(feature = "threads")]
-        self.let_go();
-        match duty {
-            Duty::DoubtLife | Duty::DoubtLifeAgain => {
-                self.lent_row(|row| row.peer.remote_mut().mark_member_unheard(member));
-            }
-            Duty::EndLife => {
-                self.retract_rows(MemberRows::of(member));
-                self.forget_let_go(member);
-            }
-            Duty::Went => {
-                #[cfg(feature = "liveliness")]
-                self.keeps_tokens(true);
-                self.retract_rows(MemberRows::of(member));
-                #[cfg(feature = "liveliness")]
-                self.keeps_tokens(false);
-            }
-            Duty::TellHeld => {
-                #[cfg(feature = "liveliness")]
-                let _ = (self.engine).hand_let_go_tokens(self.records.face.at(), member);
-            }
-            Duty::SweepAsked => {
-                let told = if every {
-                    TokensTold::Every
-                } else {
-                    TokensTold::Asked
-                };
-                self.retract_rows(MemberRows::unheard_of(member, told));
-                self.forget_let_go(member);
-            }
-            Duty::SweepRest => {
-                self.retract_rows(MemberRows::unheard_of(member, TokensTold::Unknown));
-            }
-            Duty::SweepFormer => {
-                #[cfg(feature = "liveliness")]
-                self.retract_rows(MemberRows::nameless_of(member));
-            }
-            Duty::DropLines => {
-                self.retract_rows(MemberRows::of(member));
-                self.forget_let_go(member);
-            }
-            // The marks of an ask are made as it leaves (`Groups::ask_returned`), and a line said or taken
-            // back is by the record that says so.
-            Duty::Came
-            | Duty::LinesUnsure
-            | Duty::KeepFormer
-            | Duty::SettleLines
-            | Duty::SayAsk
-            | Duty::AwaitEnd
-            | Duty::StandLine
-            | Duty::StandOld
-            | Duty::EndLine => {}
-        }
-        // It hears this session from the JOIN it is owed on, as a node met does.
-        #[cfg(feature = "interest-answer")]
-        if matches!(duty, Duty::DoubtLife | Duty::DoubtLifeAgain | Duty::EndLife) {
-            #[cfg(feature = "threads")]
-            self.let_go();
-            let held = self.engine.live();
-            if let Some(group) = self.group.as_ref().filter(|_| held.is_some()) {
-                group.notes.owe_newcomer(member);
+            self.member_lines(member, duty, every);
+            // It hears this session from the JOIN it is owed on, as a node met does.
+            #[cfg(feature = "interest-answer")]
+            if matches!(duty, Duty::DoubtLife | Duty::DoubtLifeAgain | Duty::EndLife) {
+                #[cfg(feature = "threads")]
+                self.let_go();
+                let held = self.engine.live();
+                if let Some(group) = self.group.as_ref().filter(|_| held.is_some()) {
+                    group.notes.owe_newcomer(member);
+                }
             }
         }
-    }
-
-    /// Lend `f` the row of the group's face, which holds what its members declared, with the session taken.
-    #[cfg(feature = "group")]
-    fn lent_row(&mut self, f: impl FnOnce(&mut super::registry::FaceRow)) {
-        #[cfg(feature = "threads")]
-        self.let_go();
-        let at = self.records.face.at();
-        let mut held = self.engine.live();
-        if let Some(place) = held.as_mut().and_then(|held| held.0.faces.get_mut(at)) {
-            f(&mut place.row);
-        }
-    }
-
-    /// Let go of the tokens the node tagged `member` was told gone with.
-    #[cfg(feature = "group")]
-    fn forget_let_go(&mut self, member: u64) {
-        #[cfg(feature = "liveliness")]
-        self.lent_row(|row| {
-            let _ = row.peer.tokens_mut().forget_let_go(member);
-        });
-        #[cfg(not(feature = "liveliness"))]
-        let _ = member;
     }
 
     /// Hand out the retraction of each of `rows`, as a record its member sent. A token it takes back
@@ -3315,14 +3227,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn retracts_member(&mut self, left: bool) {
         if let Some(group) = &mut self.group {
             group.left = left;
-        }
-    }
-
-    /// Note whether the tokens of the member the records handed from here on retract keep their rows.
-    #[cfg(all(feature = "group", feature = "liveliness"))]
-    fn keeps_tokens(&mut self, keeps: bool) {
-        if let Some(group) = &mut self.group {
-            group.keeps = keeps;
         }
     }
 
@@ -4768,8 +4672,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let named = declare.view().interest_id.as_option().copied();
         let mut moved = false;
         if wz_session_core::extbound::answers_current_interest(named) {
+            let given = tables(&core.0.app).last_entity_id();
             if let Some(place) = core.0.faces.get_mut(self.records.face.at()) {
-                place.row.peer.tokens_mut().set_aside(id);
+                place.row.peer.tokens_mut().set_aside(id, given);
             }
         } else {
             self.retracts_member(true);
@@ -4833,8 +4738,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 room.returned =
                     place.is_some_and(|place| place.row.peer.tokens().holds_let_go(member));
             }
-            room.news
-                .keeps(self.group.as_ref().is_some_and(|group| group.keeps));
             #[cfg(feature = "group")]
             if let Some(group) = &self.group {
                 room.news.came_after(group.given);

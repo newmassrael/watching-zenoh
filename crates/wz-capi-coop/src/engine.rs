@@ -16042,21 +16042,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         if tokens && joins {
             push.note_heeds(true);
         }
-        let (mut from, mut marks) = (0, false);
-        while let Some((next, node)) = group.asks_node(id, (from, now_ms)) {
-            marks |= node.duties.has(wz_session_core::member_duty::Duty::SayAsk);
+        #[cfg(not(feature = "declare"))]
+        let _ = verbatim;
+        let mut from = 0;
+        while let Some((next, node)) =
+            group_at(&self.faces, at).and_then(|group| group.asks_node(id, (from, now_ms)))
+        {
+            #[cfg(feature = "declare")]
+            if node.duties.has(wz_session_core::member_duty::Duty::SayAsk) {
+                self.mark_asked((at, node.sender), tokens.then_some(verbatim));
+            }
+            #[cfg(not(feature = "declare"))]
+            let _ = node;
             from = next;
         }
-        #[cfg(feature = "declare")]
-        if marks {
-            self.mark_asked(at, tokens.then_some(verbatim));
-        }
-        #[cfg(not(feature = "declare"))]
-        let _ = (marks, verbatim);
         true
     }
 
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", feature = "declare"))]
     fn mark_asked(&mut self, (at, member): (usize, u64), tokens: Option<bool>) {
         #[cfg(feature = "liveliness")]
         let (nth, app) = (

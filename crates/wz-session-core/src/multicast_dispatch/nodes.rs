@@ -1419,6 +1419,7 @@ mod tests {
         assert!(!d.takes_ask(1_000, &own), "its JOIN is owed yet");
         assert!(d.take_owed_join());
         d.note_joined(1_000, true);
+        assert!(walks(&mut d, 1_000).is_empty());
         let asked_ms = (1_000..1_000 + LEASE_MS).find(|now_ms| d.takes_ask(*now_ms, &own));
         let asked_ms = asked_ms.expect("within a lease");
         let (next, duties) = d.asks_node(0, asked_ms).expect("the node is to be asked");
@@ -1565,7 +1566,11 @@ mod tests {
 
         let one = d.close_by_src(SRC_B, 1_000).expect("it stood there");
         assert_eq!(one.lost.map(|lost| lost.sender), Some(tag));
-        assert!(told(one.duties).is_empty(), "it stands at the other");
+        assert_eq!(
+            told(one.duties),
+            [Duty::LinesUnsure],
+            "it stands at the other"
+        );
         assert_eq!(d.row_tagged(tag), Some(0));
         let last = d.close_by_src(SRC_A, 1_000).expect("it stood there");
         assert_eq!(told(last.duties), [Duty::Went, Duty::DropLines]);
@@ -1702,7 +1707,12 @@ mod tests {
         assert_eq!(met.outcome, JoinOutcome::Admitted);
         let left = met.left.map(|lost| (lost.reason, lost.sender));
         assert_eq!(left, Some((MulticastPeerLostReason::Replaced, tag)));
-        assert!(told(met.gone).is_empty() && told(met.taken).is_empty());
+        assert_eq!(
+            told(met.gone),
+            [Duty::LinesUnsure],
+            "what was said there alone"
+        );
+        assert!(told(met.taken).is_empty());
         assert_eq!(told(met.duties), [Duty::DoubtLife, Duty::LinesUnsure]);
         assert_eq!((d.active_peers(), d.sender_at(0)), (1, tag));
         let other = joins(&mut d, (ZID_B, SRC_A), None, 0, 2_000);

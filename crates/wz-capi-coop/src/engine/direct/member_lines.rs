@@ -46,11 +46,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Duty::Went => self.turn_member(member, false),
             Duty::TellHeld => self.turn_member(member, true),
-            Duty::SweepUnsure => self.retract_rows(MemberRows::asked_of(member, every)),
+            Duty::SweepAsked => self.retract_rows(MemberRows::asked_of(member, every)),
             Duty::SweepRest => self.retract_rows(MemberRows::rest_of(member)),
             Duty::SweepFormer => self.retract_rows(MemberRows::former_of(member)),
             Duty::DropLines => self.retract_rows(MemberRows::of(member)),
-            Duty::Came | Duty::SayAsk | Duty::StandLine | Duty::EndLine => {}
+            Duty::Came
+            | Duty::SayAsk
+            | Duty::AwaitEnd
+            | Duty::StandLine
+            | Duty::StandOld
+            | Duty::EndLine => {}
         }
     }
 

@@ -4713,7 +4713,7 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
         #[cfg(feature = "liveliness")]
         {
             use wz_session_core::extbound::answers_current_interest;
-            use wz_session_core::wire_id::{entity_sender, EntityId};
+            use wz_session_core::wire_id::entity_sender;
             let tokens = place.row.peer.tokens();
             let Some(key) = key else {
                 return taken_back
@@ -4727,7 +4727,7 @@ pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
                 let named = declare.interest_id.as_option().copied();
                 let ends = |on: &&str| {
                     *on != key
-                        && tokens.holds(before, on, EntityId::MAX)
+                        && tokens.said_on(before, on).is_some_and(|row| !row.is_gone())
                         && !answers_current_interest(named)
                 };
                 on.filter(ends).filter(|_| said().is_none()).map(|_| before)
