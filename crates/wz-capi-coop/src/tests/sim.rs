@@ -59,7 +59,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Wake, Waker};
 
 #[cfg(feature = "model")]
-use wz_host_sync::model::Carried;
+use wz_host_sync::model::Handover;
 
 #[cfg(all(
     wz_owners,
@@ -520,14 +520,14 @@ impl EntropySource for SeededEntropy {
 
 impl wz_session_core::entropy::EntropyHolding for SeededEntropy {}
 
-/// What the network orders for a run of the checker (`wz_host_sync::model::Carried`): nothing in a build
+/// What the network orders for a run of the checker (`wz_host_sync::model::Handover`): nothing in a build
 /// without it.
 #[cfg(not(feature = "model"))]
 #[derive(Default)]
-struct Carried;
+struct Handover;
 
 #[cfg(not(feature = "model"))]
-impl Carried {
+impl Handover {
     fn give(&mut self) {}
     fn take(&self) {}
 }
@@ -536,12 +536,12 @@ impl Carried {
 struct Datagram {
     from: SocketAddr,
     bytes: Vec<u8>,
-    carried: Carried,
+    carried: Handover,
 }
 
 impl Datagram {
     fn sent(from: SocketAddr, bytes: &[u8]) -> Self {
-        let mut carried = Carried::default();
+        let mut carried = Handover::default();
         carried.give();
         Self {
             from,
@@ -587,7 +587,7 @@ struct StreamEnd {
     /// Those whose acknowledgement never came ([`Sim::lose_acknowledgements`]).
     held: u32,
     /// What was done before the last bytes, or the end, came here.
-    carried: Carried,
+    carried: Handover,
 }
 
 impl StreamEnd {
@@ -603,7 +603,7 @@ impl StreamEnd {
             peer_shut: false,
             acked: 0,
             held: 0,
-            carried: Carried::default(),
+            carried: Handover::default(),
         }
     }
 

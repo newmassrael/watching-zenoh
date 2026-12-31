@@ -23,7 +23,7 @@ mod models {
     use core::ptr::NonNull;
 
     use wz_host_sync::atomic::{fence, AtomicU32, AtomicU8, Ordering};
-    use wz_host_sync::model::{check, check_with, switch_point, Carried, Search};
+    use wz_host_sync::model::{check, check_with, switch_point, Handover, Search};
     use wz_host_sync::{spawn_fn, spawn_on, Parker, RawLock, ThreadRecord};
 
     /// Message passing over a flag: one thread writes the data and then the flag, the other reads
@@ -75,11 +75,11 @@ mod models {
 
     /// Message passing over a stack of the host's, whose own lock orders the two for no checker: one thread
     /// writes the data and gives the stack a byte, the other takes the byte, if it came, and reads the
-    /// data. `ordered`: the byte carries what was done before it (`Carried`).
+    /// data. `ordered`: the byte carries what was done before it (`Handover`).
     fn message_passing_over_a_stack(ordered: bool) {
         check(move || {
             let data = Arc::new(AtomicU32::new(0));
-            let stack = Arc::new(std::sync::Mutex::new((false, Carried::default())));
+            let stack = Arc::new(std::sync::Mutex::new((false, Handover::default())));
             let writer = {
                 let (data, stack) = (Arc::clone(&data), Arc::clone(&stack));
                 spawn_fn(move || {
@@ -119,7 +119,7 @@ mod models {
     }
 
     /// What a thread took of a stack comes after what was done before it was given. Turned red by a
-    /// clock left with either side (`Carried::give`, `Carried::take`).
+    /// clock left with either side (`Handover::give`, `Handover::take`).
     #[test]
     fn what_a_stack_carries_comes_after_what_its_sender_did() {
         message_passing_over_a_stack(true);

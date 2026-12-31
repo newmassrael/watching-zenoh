@@ -2020,9 +2020,9 @@ fn wait_for_good() -> ! {
 /// thread reads the answer to what another asked, and a flag as it stood before the asking, would be a
 /// fault no host shows. Neither side is a point where another thread may run.
 #[derive(Clone, Debug, Default)]
-pub struct Carried(Vec<u64>);
+pub struct Handover(Vec<u64>);
 
-impl Carried {
+impl Handover {
     /// The calling thread gives the stack something: what it did so far goes with it.
     pub fn give(&mut self) {
         let _ = in_run(|run, place| {
