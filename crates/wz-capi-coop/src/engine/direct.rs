@@ -5568,13 +5568,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "group", feature = "liveliness"))]
     fn given(&self) -> wz_session_core::wire_id::EntityId {
         let last = |core: &EngineState<L, C, Abi>| tables(&core.app).last_entity_id();
+        // Asked with the lock held (`Self::hold`).
         #[cfg(feature = "threads")]
-        let held = self.held.as_ref().map(|held| last(&held.0));
+        let given = self.held.as_ref().map(|held| last(&held.0));
         #[cfg(not(feature = "threads"))]
-        let held = None;
+        let given = self.engine.live().map(|held| last(&held.0));
         // A session that closed hands out no more.
-        held.or_else(|| self.engine.live().map(|held| last(&held.0)))
-            .unwrap_or(wz_session_core::wire_id::EntityId::MAX)
+        given.unwrap_or(wz_session_core::wire_id::EntityId::MAX)
     }
 
     #[cfg(all(feature = "group", feature = "liveliness"))]
