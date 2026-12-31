@@ -15,7 +15,7 @@ const LIFE: u32 = 5;
 /// and the life held behind it.
 fn joins(said: SaidLife, life: HeldLife) -> (MemberLife, HeldLife) {
     let held = Held {
-        life: Some(life),
+        life,
         last: true,
         numbers: Some(Numbers {
             heard: sn::from_wire(6),

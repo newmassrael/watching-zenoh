@@ -25,7 +25,14 @@ mod generated {
             )*
         };
     }
-    generated!(member_life_verdict, member_life, member_join);
+    generated!(
+        member_life_verdict,
+        member_numbers_schema,
+        member_near,
+        member_life,
+        member_join,
+        member_join_was,
+    );
 }
 
 /// What a number a member states says of the life it is in.
@@ -104,11 +111,11 @@ impl HeldLife {
 /// came from.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Held {
-    /// The life held; `None` of a node not met.
-    pub life: Option<HeldLife>,
+    /// The life held; none of a node not met.
+    pub life: HeldLife,
     /// The node was met at that address last.
     pub last: bool,
-    /// The numbers held there, `None` where it was not met.
+    /// The numbers held of the node there, `None` where it was not met.
     pub numbers: Option<Numbers>,
     /// Those held there before its last JOIN read as unknown, till a frame went on from that JOIN.
     pub was: Option<Numbers>,
@@ -136,50 +143,46 @@ pub(crate) fn member_life(ring: Sn, sent: Sn, held: Option<Numbers>) -> MemberLi
     })
 }
 
+/// `numbers` as the documents take them.
+fn given(numbers: Option<Numbers>) -> generated::member_numbers_schema::MemberNumbersSchemaPayload {
+    generated::member_numbers_schema::MemberNumbersSchemaPayload {
+        held: numbers.is_some(),
+        heard: numbers.map_or(0, |numbers| word(numbers.heard)),
+        stated: numbers.map_or(0, |numbers| numbers.stated),
+    }
+}
+
 /// What a JOIN that states `sent` next on the ring `ring` and says `said` of its life says of the life
-/// `held` (`member_join_schema.scxml`): the one place that is judged.
+/// `held`: the answers of `sources/algorithms/member_join.scxml` and `member_join_was.scxml`.
 pub(crate) fn judge_join(said: Option<SaidLife>, sent: Sn, ring: Sn, held: Held) -> Judged {
     let SaidLife { number, changes } = said.unwrap_or(SaidLife {
         number: 0,
         changes: 0,
     });
-    let life = held.life.unwrap_or_default();
-    // An address with no number of the node's held says of none that it was missed there.
-    let first = Numbers {
-        heard: sent.wrapping_sub(1) & ring,
-        stated: word(sent),
-    };
-    let at = held.numbers.unwrap_or(first);
-    let named = number != 0 || life.number != 0;
+    let (sent, ring) = (word(sent), word(ring));
+    let at = given(held.numbers);
     Judged {
-        life: if held.last || named {
-            generated::member_join::member_join(
-                number,
-                changes,
-                life.number,
-                life.changes,
-                life.last,
-                held.life.is_some() && held.numbers.is_some(),
-                word(sent),
-                word(at.heard),
-                at.stated,
-                word(ring),
-            )
-        } else {
-            MemberLife::Unknown
-        },
-        was: if named {
-            MemberLife::Unknown
-        } else if held.last {
-            member_life(ring, sent, held.was)
-        } else {
-            // A node counts what it says from all its addresses by one number: back at one, it goes on from
-            // what it said at the last as well, or began again.
-            match held.since.map(|since| member_life(ring, sent, Some(since))) {
-                Some(MemberLife::Unknown) => MemberLife::Unknown,
-                _ => member_life(ring, sent, held.numbers),
-            }
-        },
+        life: generated::member_join::member_join(
+            number,
+            changes,
+            held.life.number,
+            held.life.changes,
+            held.life.last,
+            held.last,
+            at,
+            sent,
+            ring,
+        ),
+        was: generated::member_join_was::member_join_was(
+            number,
+            held.life.number,
+            held.last,
+            at,
+            given(held.was),
+            given(held.since),
+            sent,
+            ring,
+        ),
     }
 }
 
@@ -369,7 +372,7 @@ mod tests {
     fn a_join_is_read_by_the_numbers_of_the_address_it_came_from() {
         let ring = sn::mask_from_res(2);
         let read = |last, numbers, was| {
-            let life = Some(HeldLife::default());
+            let life = HeldLife::default();
             let held = Held {
                 life,
                 last,
@@ -391,7 +394,7 @@ mod tests {
         assert_eq!(read(false, numbers(4, 4), None), (Unknown, SameMissed));
         assert_eq!(read(false, None, None), (Unknown, Unknown));
         let held = Held {
-            life: None,
+            life: HeldLife::default(),
             last: false,
             numbers: None,
             was: None,
@@ -402,14 +405,16 @@ mod tests {
     }
 
     /// A node back at an address goes on there where what it states is past what it said at the address it
-    /// was met at since, or states no less than its last JOIN there with nothing said behind it. Turned red
-    /// by a JOIN read by the numbers of its own address alone.
+    /// was met at since, or states no less than its last JOIN there with nothing said behind it, and where
+    /// the numbers of the two are further apart than one count leaves them. Turned red by a JOIN read by the
+    /// numbers of its own address alone, by one read by those of another count, or by a bound of
+    /// `member_near.scxml` moved by one.
     #[test]
     fn a_join_from_an_address_left_goes_on_from_what_was_said_since() {
         let ring = sn::mask_from_res(2);
         let read = |since| {
             let held = Held {
-                life: Some(HeldLife::default()),
+                life: HeldLife::default(),
                 last: false,
                 numbers: numbers(6, 6),
                 was: None,
@@ -418,10 +423,20 @@ mod tests {
             judge_join(None, sn::from_wire(7), ring, held).was
         };
         use MemberLife::{Same, Unknown};
-        for goes_on in [None, numbers(5, 6), numbers(6, 7)] {
+        let round = sn::to_wire(ring) + 1;
+        let near = 65_536;
+        let apart = [6 + near + 1, round + 6 - near - 1].map(|heard| numbers(heard, heard as u32));
+        for goes_on in [None, numbers(5, 6), numbers(6, 7), apart[0], apart[1]] {
             assert_eq!(read(goes_on), Same, "{goes_on:?}");
         }
-        for over in [numbers(7, 7), numbers(9, 8), numbers(900, 800)] {
+        let near = [6 + near, round + 6 - near].map(|heard| numbers(heard, heard as u32));
+        for over in [
+            numbers(7, 7),
+            numbers(9, 8),
+            numbers(900, 800),
+            near[0],
+            near[1],
+        ] {
             assert_eq!(read(over), Unknown, "{over:?}");
         }
     }
@@ -435,7 +450,7 @@ mod tests {
         let says = |number, changes| Some(SaidLife { number, changes });
         let read = |said, life, last, numbers| {
             let held = Held {
-                life: Some(life),
+                life,
                 last,
                 numbers,
                 was: None,
@@ -471,7 +486,7 @@ mod tests {
     fn a_frame_is_read_by_the_numbers_held_and_by_those_before() {
         let ring = sn::mask_from_res(2);
         let held = Held {
-            life: Some(HeldLife::default()),
+            life: HeldLife::default(),
             last: true,
             numbers: numbers(900, 901),
             was: numbers(6, 6),

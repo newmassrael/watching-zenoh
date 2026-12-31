@@ -498,9 +498,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .filter(|_| !last)
             .map(|seat| usize::from(seat.last.get()));
         let held = Held {
-            life: seat.map(|seat| seat.node.life.get()),
+            life: seat.map_or_else(Default::default, |seat| seat.node.life.get()),
             last,
             numbers: row
+                .filter(|_| seat.is_some())
                 .and_then(|row| self.peers.get(row))
                 .and_then(PeerSlot::numbers),
             was: seat.and_then(|seat| seat.was()).filter(|_| last),
@@ -916,7 +917,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         let before = slot.numbers();
         let held = Held {
-            life: Some(seat.node.life.get()),
+            life: seat.node.life.get(),
             last,
             numbers: before,
             was: seat.was(),

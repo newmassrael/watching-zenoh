@@ -14,18 +14,20 @@
     held    the number of the life the row holds, 0 of a node whose JOINs said none
     counted how many of its changes were heard, and stated by the JOINs before this one
     last    the number of the life held before that one, 0 of none
-    met     the row holds a number heard of the node
-    sent, heard, stated, ring
-            as member_life.scxml takes them. Asked with the numbers held before a JOIN of a node that
-            says no life, it answers whether that JOIN came late
+    here    the node was met last at the address the JOIN came from
+    at      the numbers held of the node at that address
+    sent, ring
+            as member_life.scxml takes them
 
     - A node says the number of its life in each JOIN of it or in none, so a JOIN with one of a row
       without, or one without of a row with one, is of another life. Which lines are its is not known.
-    - Of a node that says none, one that does not go on in the life held is unknown.
+    - Of a node that says none, one that does not go on in the life held is unknown, and so is each
+      from another address than the one it was met at last: of that member_join_was.scxml tells.
     - The number of the life before is of a JOIN that came late: it says nothing of the node now.
     - Any other number but the one held is another life.
     - In the life held, a count past the one heard is a change that was not heard. No other number
-      missed took one with it, so one says only that an answer under way may lack a part.
+      missed took one with it, so one says only that an answer under way may lack a part. An address
+      with no number held says of none that it was missed there.
     - A JOIN that came late states a count and a number behind what was heard, and says nothing.
 
   The count goes round at 2147483648: a row holds 31 bits of it. Half of that is ahead, and no lease
@@ -37,6 +39,7 @@
        name="member_join"
        version="1.0">
   <sce:import kind="enum" src="member_life_verdict.scxml" as="Verdict"/>
+  <sce:import kind="event-schema" src="member_numbers_schema.scxml" as="Numbers"/>
   <sce:import kind="algorithm" src="member_life.scxml" as="member_life"/>
   <sce:signature>
     <sce:param name="life" type="uint32"/>
@@ -44,10 +47,9 @@
     <sce:param name="held" type="uint32"/>
     <sce:param name="counted" type="uint32"/>
     <sce:param name="last" type="uint32"/>
-    <sce:param name="met" type="bool"/>
+    <sce:param name="here" type="bool"/>
+    <sce:param name="at" type="record:Numbers"/>
     <sce:param name="sent" type="uint32"/>
-    <sce:param name="heard" type="uint32"/>
-    <sce:param name="stated" type="uint32"/>
     <sce:param name="ring" type="uint32"/>
     <sce:return type="enum:Verdict"/>
   </sce:signature>
@@ -56,10 +58,10 @@
       <sce:return expr="Verdict.unknown_named"/>
     </sce:if>
     <sce:if cond="life === 0">
-      <sce:if cond="!met || held !== 0">
+      <sce:if cond="held !== 0 || !here || !at.held">
         <sce:return expr="Verdict.unknown"/>
       </sce:if>
-      <sce:return expr="member_life(sent, heard, stated, ring)"/>
+      <sce:return expr="member_life(sent, at.heard, at.stated, ring)"/>
     </sce:if>
     <sce:if cond="life !== held">
       <sce:if cond="life === last">
@@ -71,9 +73,11 @@
     <sce:if cond="changed !== 0 &amp;&amp; changed &lt;= 1073741823">
       <sce:return expr="Verdict.same_missed"/>
     </sce:if>
-    <sce:var name="ahead" type="uint32" init="wrappingSub(sent, heard) &amp; ring"/>
-    <sce:if cond="ahead &gt; 1 &amp;&amp; ahead &lt;= (ring &gt;&gt; 1)">
-      <sce:return expr="Verdict.same_skipped"/>
+    <sce:if cond="at.held">
+      <sce:var name="ahead" type="uint32" init="wrappingSub(sent, at.heard) &amp; ring"/>
+      <sce:if cond="ahead &gt; 1 &amp;&amp; ahead &lt;= (ring &gt;&gt; 1)">
+        <sce:return expr="Verdict.same_skipped"/>
+      </sce:if>
     </sce:if>
     <sce:return expr="Verdict.same"/>
   </sce:body>

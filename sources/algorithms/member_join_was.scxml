@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What a JOIN says of the life its node is in by the numbers held of the node beside those
+  member_join.scxml reads: `was` of ../session/proposed/member_join_schema.scxml.
+
+    life    the number the JOIN gives the node's life, 0 of a node that says none
+    held    the number of the life the row holds, 0 of a node whose JOINs said none
+    here    the node was met last at the address the JOIN came from
+    at      the numbers held at that address
+    before  those held there before the last JOIN read as unknown, till a frame goes on from that one
+    last    the numbers held at the address the node was met at last
+    sent, ring
+            as member_life.scxml takes them
+
+    - A node that says the number of its life is told by that alone.
+    - At the address it was met at last, a JOIN that goes on from `before` came behind the one read as
+      unknown, which was late.
+    - At another it goes on from the numbers held there, or its life is not known. Of a node whose
+      addresses go by one count it goes on from the number heard at the last as well: one behind that
+      began again, though it follows what was said here in the life before.
+    - The numbers of two addresses are of one count where they lie as near one another as one count
+      leaves them while a row is kept (member_near.scxml). A node of zenoh with two links to the group
+      counts apart at each, from any number, and its JOINs come from both by turns: neither count says
+      anything of the other.
+
+  Two counts that begin near one another are read as one, once in 2048 on a ring of 28 bits: such a node
+  is held to begin again where the one that is behind says a JOIN, and is asked. One that begins again
+  near a number held at an address it left, and far from the last, is read as the life held, as
+  member_life.scxml says of any.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="member_join_was"
+       version="1.0">
+  <sce:import kind="enum" src="member_life_verdict.scxml" as="Verdict"/>
+  <sce:import kind="event-schema" src="member_numbers_schema.scxml" as="Numbers"/>
+  <sce:import kind="algorithm" src="member_near.scxml" as="member_near"/>
+  <sce:import kind="algorithm" src="member_life.scxml" as="member_life"/>
+  <sce:signature>
+    <sce:param name="life" type="uint32"/>
+    <sce:param name="held" type="uint32"/>
+    <sce:param name="here" type="bool"/>
+    <sce:param name="at" type="record:Numbers"/>
+    <sce:param name="before" type="record:Numbers"/>
+    <sce:param name="last" type="record:Numbers"/>
+    <sce:param name="sent" type="uint32"/>
+    <sce:param name="ring" type="uint32"/>
+    <sce:return type="enum:Verdict"/>
+  </sce:signature>
+  <sce:body>
+    <sce:if cond="life !== 0 || held !== 0">
+      <sce:return expr="Verdict.unknown"/>
+    </sce:if>
+    <sce:if cond="here">
+      <sce:if cond="!before.held">
+        <sce:return expr="Verdict.unknown"/>
+      </sce:if>
+      <sce:return expr="member_life(sent, before.heard, before.stated, ring)"/>
+    </sce:if>
+    <sce:if cond="!at.held">
+      <sce:return expr="Verdict.unknown"/>
+    </sce:if>
+    <sce:if cond="last.held">
+      <sce:var name="near" type="uint32" init="member_near(ring)"/>
+      <sce:var name="ahead" type="uint32" init="wrappingSub(last.heard, at.heard) &amp; ring"/>
+      <sce:var name="behind" type="uint32" init="wrappingSub(at.heard, last.heard) &amp; ring"/>
+      <sce:if cond="ahead &lt;= near || behind &lt;= near">
+        <sce:if cond="member_life(sent, last.heard, last.stated, ring) === Verdict.unknown">
+          <sce:return expr="Verdict.unknown"/>
+        </sce:if>
+      </sce:if>
+    </sce:if>
+    <sce:return expr="member_life(sent, at.heard, at.stated, ring)"/>
+  </sce:body>
+</scxml>
