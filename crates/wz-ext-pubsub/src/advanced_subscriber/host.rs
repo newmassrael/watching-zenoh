@@ -2069,7 +2069,9 @@ fn is_of_own<E: SubscriberHost>(shared: &Shared<E>, on: GetOn<'_>) -> bool {
     E::upgrade(&shared.engine).is_some_and(|engine| {
         let own = engine.session_zid();
         match on {
-            GetOn::Of { source, .. } => source.node() == own.as_slice(),
+            GetOn::Of { source, .. } => {
+                wz_session_core::peer_target::names_node(source.node(), own.as_slice())
+            }
             // A token whose node its key does not say.
             GetOn::History | GetOn::Token(_) | GetOn::Peer(_) => false,
         }

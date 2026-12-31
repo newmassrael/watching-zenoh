@@ -982,6 +982,8 @@ impl Slot {
 
 /// The slot `socket` holds, with [`SLOTS`]' lock held: among the slots of every run made, as many
 /// as the sessions' links. A free slot holds the invalid handle, which no socket is.
+// Out of line, as [`find`] is: a socket is looked for once, and its key names its slot from then on.
+#[inline(never)]
 fn find_in(slots: &Vacant, socket: usize) -> Option<&'static Slot> {
     if socket == ws::INVALID_SOCKET {
         return None;
@@ -990,6 +992,8 @@ fn find_in(slots: &Vacant, socket: usize) -> Option<&'static Slot> {
 }
 
 /// The slot `socket` holds, where a session's port associated it and its value has not gone.
+#[cold]
+#[inline(never)]
 fn find(socket: usize) -> Option<&'static Slot> {
     find_with(socket, Some)
 }

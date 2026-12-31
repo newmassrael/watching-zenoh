@@ -958,8 +958,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
         keys: &P::Keys,
         asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool,
     ) {
-        let kinds = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
-        self.mark_unheard_of(keys, &kinds, asks);
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+            self.mark_unheard_of(keys, kind, asks);
+        }
     }
 
     /// Hold what the member `sender` declared under no name of its own, unheard, as it began again and
@@ -1004,32 +1005,32 @@ impl<P: Storage> RemoteDeclPeer<P> {
         let _ = self.set_all_aside(keys, kind, named, &mut |_| true, sender);
     }
 
-    /// [`Self::mark_unheard`] of `kinds` alone, the marks of the others left as they are.
+    /// [`Self::mark_unheard`] of `kind` alone, the marks of the others left as they are.
+    // Out of line: each walk of the kinds had it laid out once for each.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[inline(never)]
     fn mark_unheard_of(
         &mut self,
         keys: &P::Keys,
-        kinds: &[DeclKind],
+        kind: DeclKind,
         asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool,
     ) {
         use crate::id_map::IdMap;
-        for &kind in kinds {
-            let unheard = asks(kind, None);
-            // SAFETY: as `declared_ref`'s.
-            let mut rows =
-                unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
-            rows.change_each(&mut |row| {
-                let asked = unheard && asks(kind, Some(row.keyexpr.as_ref()));
-                row.said = row.said.marked(asked);
-            });
-            let missing = self.missing.of_mut(kind);
-            if *missing != Missing::Nothing {
-                *missing = if unheard {
-                    Missing::Asked
-                } else {
-                    Missing::Some
-                };
-            }
+        let unheard = asks(kind, None);
+        // SAFETY: as `declared_ref`'s.
+        let mut rows =
+            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
+        rows.change_each(&mut |row| {
+            let asked = unheard && asks(kind, Some(row.keyexpr.as_ref()));
+            row.said = row.said.marked(asked);
+        });
+        let missing = self.missing.of_mut(kind);
+        if *missing != Missing::Nothing {
+            *missing = if unheard {
+                Missing::Asked
+            } else {
+                Missing::Some
+            };
         }
     }
 
@@ -1932,8 +1933,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     #[cold]
     pub fn mark_entities_unheard(&mut self) {
         let (peer, keys) = self.parts();
-        let kinds = [DeclKind::Subscriber, DeclKind::Queryable];
-        peer.mark_unheard_of(keys, &kinds, &mut |_, _| true);
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
+            peer.mark_unheard_of(keys, kind, &mut |_, _| true);
+        }
     }
 
     /// Hold what a group's member tagged `from` declared as the one tagged `to` did from here on, as
