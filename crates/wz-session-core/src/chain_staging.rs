@@ -50,7 +50,7 @@
 //! question asked of the arena, on the same rule as `append`, so the answer
 //! stays the trait's.
 
-use crate::byte_cells::{ByteBuf, CellFlag, KeptBytes, LentByteCells};
+use crate::byte_cells::{CellFlag, KeptBytes, LentByteCells, LentCell};
 #[cfg(feature = "alloc")]
 use crate::byte_cells::{HeapByteCells, KeptOwn, OwnBuf};
 use core::cell::Cell;
@@ -568,7 +568,7 @@ impl ChainLen {
 
 /// One chain's staging in a [`LentStaging`]: its buffer, and how much of it is staged.
 pub struct LentChain<F: CellFlag = Cell<bool>> {
-    buf: ByteBuf<F>,
+    buf: LentCell<F>,
     len: ChainLen,
     /// Bytes handed out by the most recent [`ChainStaging::buf`] and not yet resolved by
     /// [`ChainStaging::commit`].
@@ -653,7 +653,7 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, 
         if self.held >= self.chains {
             return None;
         }
-        let buf = self.cells?.claim()?;
+        let buf = self.cells?.lend()?;
         // Below the count of its chains.
         self.held = self.held.wrapping_add(1);
         Some(LentChain {
