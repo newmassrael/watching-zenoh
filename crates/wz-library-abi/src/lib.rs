@@ -19,7 +19,8 @@
 //! ([`HostTable`]) and every record that crosses by pointer; [`read_sized`] is its one body.
 //!
 //! What a field means, its place and its type never change within a major. The major's first shape
-//! ([`Table::FIRST_SIZE`]) is the least a library may state.
+//! ([`Table::FIRST_SIZE`]) is the least a library may state. No shape ends in padding: a field of
+//! later would lie in it, inside the size of a side that never wrote it.
 //!
 //! # What crosses
 //!
