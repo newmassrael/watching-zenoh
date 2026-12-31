@@ -5443,45 +5443,49 @@ mod routed_shared_memory {
 
     /// A reply with a buffer of shared memory the router hands the routing session's own get is told
     /// in the last call that reads it, and nothing else of the session holds it, so the get's callback
-    /// holds the buffer alone, as upstream's does. Turned red by a routed reply that says nothing of
-    /// its call.
+    /// holds the buffer alone, as upstream's does: one handed as it comes, and one kept until its get
+    /// ends (`ConsolidationMode::Latest`). Turned red by a routed reply that says nothing of its call.
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
     fn a_routed_reply_with_a_buffer_is_told_in_its_last_call() {
+        use wz_session_core::query_mode::ConsolidationMode;
         use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
-            let [hub, b, _c] = hub_with_b_and_c(&sim, true);
-            answering_with(&b, in_buffer().send_handle());
-            sim.turns_to_rest();
-            let told = Told::default();
-            let into = told.clone();
-            hub.issue_get(
-                &wz_capi_port::GetOrder::plain(
-                    SENT,
-                    &WireKey::literal(),
-                    wz_capi_port::GetOf::Query(
-                        QueryOptions::get()
-                            .with_allowed_destination(Locality::Remote)
-                            .with_timeout_ms(60_000)
-                            .ask(),
+        for mode in [ConsolidationMode::None, ConsolidationMode::Latest] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+                answering_with(&b, in_buffer().send_handle());
+                sim.turns_to_rest();
+                let told = Told::default();
+                let into = told.clone();
+                hub.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        SENT,
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(
+                            QueryOptions::get()
+                                .with_allowed_destination(Locality::Remote)
+                                .with_consolidation(mode)
+                                .with_timeout_ms(60_000)
+                                .ask(),
+                        ),
                     ),
-                ),
-                None,
-                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
-                    if reply.kind == ReplyKind::Put {
-                        let alone = reply.payload_shared.is_some_and(RxBytes::is_sole);
-                        into.lock().unwrap().push((reply.last_call, alone));
-                    }
-                }),
-            )
-            .expect("the hub asks");
-            sim.turns_until("the hub's get to be handed the reply", || {
-                !told.lock().unwrap().is_empty()
+                    None,
+                    wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        if reply.kind == ReplyKind::Put {
+                            let alone = reply.payload_shared.is_some_and(RxBytes::is_sole);
+                            into.lock().unwrap().push((reply.last_call, alone));
+                        }
+                    }),
+                )
+                .expect("the hub asks");
+                sim.turns_until("the hub's get to be handed the reply", || {
+                    !told.lock().unwrap().is_empty()
+                });
+                assert_eq!(*told.lock().unwrap(), [(true, true)], "{mode:?}");
             });
-            assert_eq!(*told.lock().unwrap(), [(true, true)]);
-        });
+        }
     }
 
     /// A put of a buffer of shared memory the router hands two subscribers of the routing session is
