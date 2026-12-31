@@ -4286,6 +4286,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
     ) -> wz_session_core::session_tables::ReplyAdmitted<GetCall<Abi>> {
+        #[cfg(wz_counts_others)]
         use wz_session_core::session_tables::ReplyAdmitted;
         let (at, _) = token;
         #[cfg(wz_counts_others)]
