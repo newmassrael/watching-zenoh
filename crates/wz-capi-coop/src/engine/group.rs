@@ -55,7 +55,7 @@ use wz_session_core::group_step::OwnDues;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{KeyexprExt, LentDeclaration, WrittenDeclaration};
 use wz_session_core::metadata::PushMetadata;
-use wz_session_core::multicast_dispatch::MulticastConfig;
+use wz_session_core::multicast_dispatch::{MulticastConfig, TokensTold};
 use wz_session_core::multicast_join::{JoinLife, JoinSays};
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "queryable")]
@@ -3614,6 +3614,28 @@ impl<
         ask_id: wz_session_core::wire_id::InterestId,
     ) -> Option<bool> {
         let again_id = push.tokens_ask(ask_id);
+        let says_again = self.may_ask_again(push);
+        let again = says_again.then_some(u64::from(again_id));
+        self.ask_tokens_held(push, (push.tokens_ask(again_id), EVERY_KEY), again)
+            .then_some(says_again)
+    }
+
+    /// Ask each member to say its own tokens again alone, ahead of the ask `ask_id` for the rest and by
+    /// the id [`Self::ask_every_token`] has it by. Whether it was asked. Under the row's send place and
+    /// the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn ask_tokens_again(
+        &self,
+        push: &GroupTx<K, C>,
+        ask_id: wz_session_core::wire_id::InterestId,
+    ) -> bool {
+        let id = u64::from(push.tokens_ask(ask_id));
+        self.may_ask_again(push) && push.asks(&GroupAsk::TokensAgain { id })
+    }
+
+    /// Whether the session's egress rules let it ask the group's members to say their tokens again.
+    #[cfg(feature = "liveliness")]
+    fn may_ask_again(&self, push: &GroupTx<K, C>) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         let says_again = {
             let ask = wz_session_core::interest_build::TOKENS_AGAIN;
@@ -3625,10 +3647,11 @@ impl<
             !told_refused(push, kind, None)
         };
         #[cfg(not(feature = "access-acl-multicast"))]
-        let says_again = true;
-        let again = says_again.then_some(u64::from(again_id));
-        self.ask_tokens_held(push, (push.tokens_ask(again_id), EVERY_KEY), again)
-            .then_some(says_again)
+        let says_again = {
+            let _ = push;
+            true
+        };
+        says_again
     }
 
     /// Ask the group, by the Interest and on the key `ask` names, for the tokens its members hold there,
@@ -3659,14 +3682,21 @@ impl<
             .is_some_and(found_room)
     }
 
-    /// Whether the next ask of what the members declared has one for their tokens ahead of it
-    /// ([`Self::ask_every_token`]), where this session hears them: the first of the join, what stood
-    /// before it being told by no member unasked, and one made as a member may have said something of
-    /// its tokens this node did not hear (`MulticastDispatcher::asks_tokens_again`). Under the session's
-    /// lock.
+    /// Whether the next ask of what the members declared has one for their tokens ahead of it, where
+    /// this session hears them, and whether for those that stand too ([`Self::ask_every_token`]) or for
+    /// each to say its own again alone ([`Self::ask_tokens_again`]). For those that stand: the first of
+    /// the join, what stood before it being told by no member unasked, and one made as a member may
+    /// have said something of its tokens this node did not hear
+    /// (`MulticastDispatcher::asks_tokens_that_stand`). Under the session's lock.
     #[cfg(feature = "liveliness")]
-    pub(super) fn asks_tokens(&self) -> bool {
-        self.asked_none() || self.table().is_some_and(|table| table.asks_tokens_again())
+    pub(super) fn asks_tokens(&self) -> Option<bool> {
+        let table = self.table();
+        if self.asked_none() || table.is_some_and(|table| table.asks_tokens_that_stand()) {
+            return Some(true);
+        }
+        table
+            .is_some_and(|table| table.asks_tokens_again())
+            .then_some(false)
     }
 
     /// Whether the join made no ask of what the members declared yet.
@@ -3747,7 +3777,7 @@ impl<
     ) -> bool {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&push.actions.clock);
         #[cfg(feature = "liveliness")]
-        let more = hears && !tokens && (self.asked_none() || !again && self.asks_tokens());
+        let more = hears && !tokens && self.asks_tokens().is_some_and(|stand| stand || !again);
         #[cfg(not(feature = "liveliness"))]
         let more = false;
         let table = self.table().filter(|_| !more);
@@ -6472,24 +6502,6 @@ pub(super) fn member_tag(row: usize) -> Option<u64> {
     u64::try_from(row).ok()?.checked_add(1)
 }
 
-/// Whether a member of `table` may leave the group for an ask of the tokens that stand
-/// (`MulticastDispatcher::next_shy`): one that is not known to hold a token. `holds` answers of a
-/// member, by its tag, whether it is held to hold one, or with `true` one it said since the group was
-/// asked last: what a member of which something was lost said before may be taken back by now.
-#[cfg(feature = "liveliness")]
-#[cold]
-fn may_leave(table: &MemberTable, holds: impl Fn(u64, bool) -> bool) -> bool {
-    let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row.wrapping_add(1)));
-    let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
-    shy.any(|row| {
-        let holds = |at| member_tag(at).is_some_and(|member| holds(member, table.gapped_at(row)));
-        // Its token may be one its node said at another of its addresses.
-        let beside = |at: Option<usize>| table.row_beside(row, at);
-        let mut others = core::iter::successors(beside(None), |at| beside(Some(*at)));
-        table.may_have_said_at(row) || !(holds(row) || others.any(holds))
-    })
-}
-
 /// What a group's read notes each event of the group's session against before it is handed out,
 /// as only a group's events ask: the asks of its members, and its members.
 pub(super) struct GroupNotes<
@@ -6957,19 +6969,13 @@ impl<
     }
 
     /// The tag of the first member past the one tagged `after` whose tokens its loss told gone and no
-    /// ask brings back (`MulticastDispatcher::next_held_back`), as a member may leave the group for the
-    /// one that would ([`may_leave`]). Under the session's lock.
+    /// ask is known to bring back (`MulticastDispatcher::next_held_back`). Under the session's lock.
     #[cfg(feature = "liveliness")]
     #[cold]
-    pub(super) fn next_held_back(
-        &self,
-        after: u64,
-        holds: impl Fn(u64, bool) -> bool,
-    ) -> Option<u64> {
-        let table = self.member_table()?;
+    pub(super) fn next_held_back(&self, after: u64) -> Option<u64> {
         // A tag is its row counted from one, so the row past it is the tag itself.
-        let row = table.next_held_back(usize::try_from(after).ok()?)?;
-        member_tag(row).filter(|_| may_leave(table, holds))
+        let past = usize::try_from(after).ok()?;
+        member_tag(self.member_table()?.next_held_back(past)?)
     }
 
     /// Whether the node of the member tagged `sender` was heard no more at its address that ended once
@@ -7005,13 +7011,28 @@ impl<
             .is_some_and(|(row, table)| table.gapped_at(row))
     }
 
-    /// Whether the end of the answer of the member tagged `sender` to the last ask of what the members
-    /// declared is that of its tokens too (`MulticastDispatcher::told_tokens`). Under the session's
+    /// Which of its tokens the end of the answer of the member tagged `sender` to the last ask of what
+    /// the members declared is the end of (`MulticastDispatcher::told_tokens`). Under the session's
     /// lock.
-    pub(super) fn told_tokens(&self, sender: u64) -> bool {
+    pub(super) fn told_tokens(&self, sender: u64) -> TokensTold {
         member_row(sender)
             .zip(self.member_table())
-            .is_some_and(|(row, table)| table.told_tokens(row))
+            .map_or(TokensTold::Unknown, |(row, table)| table.told_tokens(row))
+    }
+
+    /// The member tagged `sender` said a token in answer to the ask `id`: noted where that is the last for
+    /// the tokens the members hold (`MulticastDispatcher::note_said_in_answer`), and of no other, whose
+    /// form nothing here says. Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn note_said_in_answer(&self, held: Hold<'_>, sender: u64, id: u64) {
+        let Some((row, table)) = member_row(sender).zip(self.member_table()) else {
+            return;
+        };
+        let last = self.cells().asked_returned.at(held).get();
+        let of_row = self.slot.row();
+        if table.asked_tokens() && u64::from(of_row.tokens_ask(of_row.tokens_ask(last))) == id {
+            table.note_said_in_answer(row);
+        }
     }
 
     /// Whether a token the member tagged `sender` declares unasked may be one it says again

@@ -104,14 +104,14 @@ pub(super) fn hand_in_from(network: &Network, to: u8, from: &str, datagram: &[u8
 }
 
 /// Whether `asked` is a session's ask of its group for all that stands of its members' subscribers and
-/// queryables, or a liveliness subscriber's for the tokens that stand and those to come.
+/// queryables. Their tokens are asked for apart (`docs/group-token-knowledge.md`, rule 2).
 #[cfg(feature = "liveliness")]
 pub(super) fn asks_what_stands(
     asked: &wz_session_core::transport_profile::owned::InterestOwned,
 ) -> bool {
     let of_all = wz_session_core::interest_build::interest_body(&asked.header_c_or_f)
         .is_some_and(|body| body.su() && body.keyexpr.as_option().is_none());
-    asked.c() && (asked.f() || of_all)
+    asked.c() && of_all
 }
 
 /// An Interest that asks a member to say what it holds.

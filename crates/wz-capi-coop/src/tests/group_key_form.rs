@@ -1043,8 +1043,9 @@ fn a_late_members_past_values_are_answered_by_number() {
             .until("the past value", || !heard.lock().is_empty());
         assert_eq!(*heard.lock(), [b"past".to_vec()]);
         // A key with a wildcard is named by no entry it lies below (`KeyIds::shared_wire`).
-        let (asks, others): (Vec<_>, Vec<_>) = (world.said_with(KEY).into_iter())
-            .partition(|said| said.contains("/@adv/") && said.contains("**"));
+        let whole = (world.said_with(KEY).into_iter()).filter(|said| said.contains(KEY));
+        let (asks, others): (Vec<_>, Vec<_>) =
+            whole.partition(|said| said.contains("/@adv/") && said.contains("**"));
         assert!(!asks.is_empty(), "CONTROL: what the late member asked on");
         assert_eq!(others, [""; 0], "seed {seed:#x}");
         close(&[&publishes, &late]);

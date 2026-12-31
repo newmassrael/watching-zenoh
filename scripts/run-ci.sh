@@ -19346,9 +19346,11 @@ layer_c1bp_plugin_dynamic_loading() {
     }
     _runci_legs_open C1bp || return 1
     _runci_leg build-plugin-example -- _runci_fixture wz-plugin-example
-    # The ABI contract's own gate: the compatibility check is a pure function, so
-    # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
-    # ABI needs a second plugin built against a different contract.
+    # What every loaded library shares: the entry's gate, a table read by its size, the values that
+    # cross. The gate is a pure function, so it is told each refusal here, which a library built
+    # against another contract would be needed for.
+    _runci_leg test-library-abi -- _runci_guarded_test "C1bp test-library-abi" cargo test -p wz-library-abi --no-fail-fast --quiet
+    # The plugin's own part of the contract.
     _runci_leg test-plugin-abi -- _runci_guarded_test "C1bp test-plugin-abi" cargo test -p wz-plugin-abi --no-fail-fast --quiet
     # The node's plugins manager: the library loader, its ABI gate, the lifecycle
     # and the admin space's record of each plugin. Drives the REAL `.so` built
@@ -28578,15 +28580,12 @@ layer_c1bv_dynamic_volume_loading() {
     # the two ABIs having distinct entry symbols.
     _runci_leg example-volume -- _runci_fixture wz-volume-example
     _runci_leg example-plugin -- _runci_fixture wz-plugin-example
-    # The ABI contract's own gate: the compatibility check is a pure function, so
-    # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
-    # ABI needs a volume built against a different contract. It checks TWO layout
-    # fingerprints (vtable AND StoredEntry), unlike the plugin ABI, because this
-    # one passes a struct BY POINTER.
+    # The volume's part of the contract; what every loaded library shares is judged in C1bp.
     _runci_leg volume-abi-tests -- _runci_guarded_test "C1bv volume-abi-tests" cargo test -p wz-volume-abi --no-fail-fast --quiet
-    # The host: dlopen, the gate, the mirror rebuild, put/delete/entries across the
-    # boundary, and the out-of-band counters that establish the host really called
-    # THROUGH the vtable. Drives the REAL `.so` built above.
+    # The host's side of any loaded library: opened, judged, begun, ended once.
+    _runci_leg library-host -- _runci_guarded_test "C1bv library-host" cargo test -p wz-library-host --no-fail-fast --quiet
+    # The volume a library runs: its stores, the mirror, what it holds across a restart. Drives the
+    # REAL `.so` built above.
     _runci_leg host --after example-volume,example-plugin -- _runci_guarded_test "C1bv host" \
         cargo test -p wz-storage-volumes \
         --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume::
@@ -28599,7 +28598,7 @@ layer_c1bv_dynamic_volume_loading() {
         --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings
     _runci_leg runtime-tokio-clippy -- _c1bv_cargo clippy -p wz-runtime-tokio --no-default-features \
         --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings
-    _runci_leg volume-abi-clippy -- _c1bv_cargo clippy -p wz-volume-abi -p wz-volume-example --all-targets \
+    _runci_leg volume-abi-clippy -- _c1bv_cargo clippy -p wz-volume-abi -p wz-volume-example -p wz-library-host --all-targets \
         -- -D warnings
     _runci_legs_close
 }

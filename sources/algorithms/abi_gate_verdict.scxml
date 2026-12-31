@@ -4,16 +4,20 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  The compatibility gate of a C ABI that two sides of a `dlopen` boundary link independently: a
-  host and a plugin (wz-plugin-abi), or a host and a storage volume (wz-volume-abi, which adds
-  the layout of the record it passes by pointer, volume_abi_verdict.scxml). The host compares
-  what it knows with what the loaded library declares, before reading its call table:
+  The compatibility gate of the C ABI that two sides of a `dlopen` boundary link independently: a
+  host and a library it loads, of whichever kind (wz-library-abi; a plugin's is wz-plugin-abi, a
+  storage volume's wz-volume-abi). The host compares what it knows with what the loaded library
+  declares, before reading its call table:
 
-    0  compatible: the call table may be read;
+    0  compatible: the call table may be read, as far as the smaller of the two sizes;
     1  the ABI major differs, in either direction: the table's meaning is not shared;
-    2  the library's ABI minor is above the host's: it may reach for a field the host does not
-       have (an older minor is accepted, since a host may know fields the library never fills);
-    3  the call table's size or alignment differs at the same declared ABI: a stale rebuild.
+    2  the library's ABI minor is above the host's: it may rely on a meaning the host does not
+       give (an older minor is accepted, since a host may give meanings the library never uses);
+    3  the call table is smaller than the first shape of the major, which every table of it has;
+    4  the call table's alignment differs.
+
+  A table grows at its end without a new major, so a size above the host's is no difference: the
+  host reads what it knows, and a field past the library's size is one the library does not state.
 
   The checks are made in that order and the first that fails names the verdict. The numbers are
   all `uint32`, as the descriptor carries them, and only compared, so the predicate cannot fail.
@@ -35,7 +39,7 @@
     <sce:param name="plugin_major" type="uint32"/>
     <sce:param name="host_minor" type="uint32"/>
     <sce:param name="plugin_minor" type="uint32"/>
-    <sce:param name="host_size" type="uint32"/>
+    <sce:param name="host_first_size" type="uint32"/>
     <sce:param name="plugin_size" type="uint32"/>
     <sce:param name="host_align" type="uint32"/>
     <sce:param name="plugin_align" type="uint32"/>
@@ -48,8 +52,11 @@
     <sce:if cond="plugin_minor &gt; host_minor">
       <sce:return expr="2"/>
     </sce:if>
-    <sce:if cond="plugin_size !== host_size || plugin_align !== host_align">
+    <sce:if cond="plugin_size &lt; host_first_size">
       <sce:return expr="3"/>
+    </sce:if>
+    <sce:if cond="plugin_align !== host_align">
+      <sce:return expr="4"/>
     </sce:if>
     <sce:return expr="0"/>
   </sce:body>
