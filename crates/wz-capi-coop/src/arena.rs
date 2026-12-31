@@ -6042,14 +6042,15 @@ impl PlanShape {
     /// The waits a read of this session makes at once, a row each for the session's life so that
     /// none grows after its open: the link of each face the session may hold (the dial role's and
     /// each one `max_faces` admits beside its groups, accepted or attached after the open), each
-    /// port, each group it joins, the session's wake waited on beside them (`EngineHalf::wake`),
+    /// port, each group it joins and that group's room (`RowCells::for_room`), the session's wake
+    /// waited on beside them (`EngineHalf::wake`),
     /// and the socket a build that answers Scouts binds for them, counted whether or not a config
     /// asks it, so a region laid out by a shape admits a config that does.
     pub(crate) const fn read_waits(&self) -> usize {
         faces_beside(self.max_faces, self.groups)
             .saturating_add(2)
             .saturating_add(self.listens)
-            .saturating_add(group_rows(self.groups))
+            .saturating_add(group_rows(self.groups).saturating_mul(2))
             .saturating_add(cfg!(feature = "scout-answer") as usize)
     }
 

@@ -2968,7 +2968,10 @@ fn unanswered(
     let mut slot = 0;
     while let Some((_, source, state)) = sources.next_held(&mut slot) {
         let out = state.behind(source.order(), history_pending) || state.pending_queries != 0;
-        if out && source.node() == of.node() && state.marks.has(SourceState::ANSWERS) {
+        if out
+            && state.marks.has(SourceState::ANSWERS)
+            && wz_session_core::peer_target::names_node(source.node(), of.node())
+        {
             return false;
         }
     }
@@ -4918,7 +4921,9 @@ impl State {
     /// of before it ran out of its time, so its node's answer may be cut short. Passed over are the
     /// sources of `own`, this session's node, those whose node gave all of its answer, and those that
     /// wait for a second get already.
+    // Out of line, as [`Self::node_asked`] is: the walk that asks each had it laid out twice.
     #[cfg(feature = "engine-host")]
+    #[inline(never)]
     pub(super) fn node_to_ask_again(
         &mut self,
         from: &mut usize,
@@ -4926,7 +4931,11 @@ impl State {
     ) -> Option<(SourceTag, SourceKey)> {
         loop {
             let (tag, source, state) = self.sources.next_held(from)?;
-            if state.is_asked_again(source, own) {
+            let waits = state.behind(source.order(), true);
+            if waits
+                && state.begun()
+                && !wz_session_core::peer_target::names_node(source.node(), own)
+            {
                 return Some((tag, source.clone()));
             }
         }
@@ -4963,6 +4972,7 @@ impl State {
     /// waits for that and for none after it. Told once the get is taken, as one that is not leaves
     /// them waiting for the history owed.
     #[cfg(feature = "engine-host")]
+    #[inline(never)]
     pub(super) fn node_asked(&mut self, node: Option<&[u8]>) {
         let mut slot = 0;
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
@@ -6444,19 +6454,20 @@ impl State {
     #[cold]
     #[inline(never)]
     fn follows_loss(&mut self, source: &SourceKey) -> (bool, bool) {
+        let met = self.sources.get_mut(source);
+        let met = met.map(|(slot, state)| (slot, state.links.has(SourceState::LOST)));
         let lost = self.losses.take(Self::LOSS);
         if lost {
             self.losses.set(Self::LOST, true);
             let mut slot = 0;
-            while let Some((_, key, state)) = self.sources.next_held(&mut slot) {
-                if key != source {
+            while let Some((tag, _, state)) = self.sources.next_held(&mut slot) {
+                if met.is_none_or(|(own, _)| own != tag.slot()) {
                     state.links.set(SourceState::LOST, true);
                 }
             }
         }
-        let met = self.sources.get_mut(source);
         // The first of a source may follow any loss there was.
-        let before = met.is_none_or(|(_, state)| state.links.has(SourceState::LOST));
+        let before = met.is_none_or(|(_, before)| before);
         (lost || before, before && self.every_out() > 1)
     }
 

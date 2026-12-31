@@ -1266,6 +1266,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+// Read by the tests of a full group beside the session's own lease task (`tests::group_congested`),
+// built where they are.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "lease-beside-read",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    wz_group_beside
+))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// [`Self::path_lease_turn`] of the session's own lease task, which keeps its groups too.
+    pub(crate) fn own_lease_turn(&self) -> Option<u64> {
+        self.path_lease_turn(EVERY_LINK)
+    }
+}
+
 // Read by the tests of the paths' lease tasks (`tests::path_lease`), built where they are.
 #[cfg(all(test, feature = "std", feature = "link-tasks"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>

@@ -300,6 +300,46 @@ impl<P> GatePlace<P> {
     }
 }
 
+impl<P> GatePlace<P> {
+    /// Hold the gate of the place, row `at`'s, whose word `id` is, where the row is free: made first
+    /// where no declare made it yet, `beside` handed each word of it another declare may come
+    /// beside. `None` where a listener holds the row, or another declare takes it.
+    // Out of line: a declare's look at the rows had it laid out once for each.
+    #[inline(never)]
+    fn free(
+        &self,
+        id: &AtomicUsize,
+        at: usize,
+        beside: &impl Fn(usize),
+    ) -> Option<CalledGuard<'_, Slot<P>>> {
+        // A row's gate is taken only while it is free, when no call holds it for longer than a
+        // look: a call of this thread's own under way holds another.
+        match id.load(Ordering::Acquire) {
+            FREE => {}
+            // One declare makes the gate, and holds the row it made it for; another beside it
+            // finds the row held.
+            UNMADE => {
+                beside(UNMADE);
+                id.compare_exchange(UNMADE, MAKING, Ordering::Relaxed, Ordering::Relaxed)
+                    .ok()?;
+                beside(MAKING);
+                // SAFETY: the word is this declare's, turned from unmade to making, so no gate
+                // was made here and none reads the place until the declare stores the word; the
+                // listeners stay where they are until they drop (`FaceListeners::init_at`).
+                unsafe {
+                    let gate = self.0.get().cast::<ListenerGate<P>>();
+                    ListenerGate::init_at(NonNull::new_unchecked(gate), at);
+                }
+            }
+            _ => return None,
+        }
+        // SAFETY: made just above, or before the word read as free.
+        let slot = lock(&unsafe { self.gate() }.gate);
+        // Taken by a declare beside this one since the word was read.
+        slot.listening.is_none().then_some(slot)
+    }
+}
+
 impl<P> Drop for ListenerRows<P> {
     /// The gates made go, each with the listener it holds; a place none was made in holds nothing.
     fn drop(&mut self) {
@@ -345,37 +385,9 @@ impl<P: FaceListener> ListenerRows<P> {
             if !quota.admits(within) {
                 break;
             }
-            // A row's gate is taken only while it is free, when no call holds it for longer than a
-            // look: a call of this thread's own under way holds another.
-            match id.load(Ordering::Acquire) {
-                FREE => {}
-                // One declare makes the gate, and holds the row it made it for; another beside it
-                // finds the row held.
-                UNMADE => {
-                    beside(UNMADE);
-                    let first =
-                        id.compare_exchange(UNMADE, MAKING, Ordering::Relaxed, Ordering::Relaxed);
-                    if first.is_err() {
-                        continue;
-                    }
-                    beside(MAKING);
-                    // SAFETY: the word is this declare's, turned from unmade to making, so no gate
-                    // was made here and none reads the place until the word is stored below; the
-                    // listeners stay where they are until they drop (`FaceListeners::init_at`).
-                    unsafe {
-                        let gate = place.0.get().cast::<ListenerGate<P>>();
-                        ListenerGate::init_at(NonNull::new_unchecked(gate), at);
-                    }
-                }
-                _ => continue,
-            }
-            // SAFETY: made just above, or before the word read as free.
-            let gate = unsafe { place.gate() };
-            let mut slot = lock(&gate.gate);
-            // Taken by a declare beside this one since the word was read.
-            if slot.listening.is_some() {
+            let Some(mut slot) = place.free(id, at, &beside) else {
                 continue;
-            }
+            };
             let given = slot.next;
             slot.next = match given.checked_add(ROWS) {
                 Some(next) if next != RETIRED => next,

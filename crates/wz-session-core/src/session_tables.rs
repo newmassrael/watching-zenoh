@@ -8256,12 +8256,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let kind = ListenerKind::Matching;
                 let filter = self
                     .room(Quota::of_entity(kind, false), self.entity_bound(kind))
-                    .and_then(|()| {
-                        // One that counts the peers asks them by an Interest of its own.
-                        let owner = FilterOwner::KeyListener { peers };
-                        let ask = peers.then_some(false);
-                        self.declare_filter(plane, key, count_local, ask, None, owner)
-                    });
+                    .and_then(|()| self.declare_matching_filter(plane, key, count_local, peers));
                 match filter {
                     Ok(filter) => {
                         let row = MatchingRow {
@@ -8286,6 +8281,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         *left = Some(TakenRow::Matching(callback));
         Err(why)
+    }
+
+    /// Declare a write filter that holds no write back and counts what a matching status of
+    /// `plane` on `key` reads: the session's own entities where `count_local`, the peers'
+    /// declarations by an Interest of its own where `peers`. What the listeners of one entity whose
+    /// own filter counts otherwise are declared on ([`MatchingOn::Filter`]), so they are one
+    /// question to the peers and go together with it; a listener on a key owns one alone.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn declare_matching_filter(
+        &mut self,
+        plane: Plane,
+        key: &str,
+        count_local: bool,
+        peers: bool,
+    ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
+        let owner = FilterOwner::KeyListener { peers };
+        let ask = peers.then_some(false);
+        self.declare_filter(plane, key, count_local, ask, None, owner)
     }
 
     /// A matching listener declared on the write filter `filter`, the first the one table of

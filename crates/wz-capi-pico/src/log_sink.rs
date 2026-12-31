@@ -13,7 +13,8 @@
 //! process (`Ring`); it is handed to the program's sink later, where the delivering thread holds
 //! nothing of the library: the session core's `diag::flush`, which the engine calls at the end of
 //! each pass of a read task and the doors call at the end of a step of a session the application
-//! drives and at the return of `z_open`, `z_close` and `z_scout`. One thread delivers at a time,
+//! drives and, whatever they answer, at the return of those that open, close or scout, plan a config,
+//! or read a document or an open table (`crate::ffi::HandsOn`). One thread delivers at a time,
 //! and a delivery hands on what the ring held when it began, so a record written from inside the
 //! program's `write` waits for the next.
 //!
