@@ -3428,7 +3428,7 @@ fn tried<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
 }
 
-/// Ask the peer of `actions` for all it declares under `id`, or, with `ends`, end that ask
+/// Ask the peer of `actions` for all it declares under `id`, its tokens where `tokens`, or, with `ends`, end that ask
 /// (`SessionLinkActions::ask_declarations`), with room asked for once: what the link did with it.
 #[cold]
 #[inline(never)]
@@ -3436,8 +3436,9 @@ pub(super) fn ask_declarations<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     id: EntityId,
     ends: bool,
+    tokens: bool,
 ) -> Wrote {
-    let ask = || actions.ask_declarations(id.into(), ends).is_ok();
+    let ask = || actions.ask_declarations(id.into(), ends, tokens).is_ok();
     tried(actions, Some(RoomAsk::Tries), &mut false, ask)
 }
 

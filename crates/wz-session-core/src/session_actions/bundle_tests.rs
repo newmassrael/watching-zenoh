@@ -3945,6 +3945,45 @@ mod egress_gate {
         }
     }
 
+    /// An ask for all a peer declares that the gate refuses for its tokens is not written, and the same
+    /// ask without them is, for the subscribers and the queryables alone; a link with no gate asks for
+    /// all three. Turned red by an ask for tokens written past the gate, by one without them that names
+    /// them all the same, or by a gate that is asked of the second as of one for tokens.
+    #[test]
+    fn an_ask_refused_for_its_tokens_is_written_without_them() {
+        /// The kinds an Interest names, in its last byte where it names no key.
+        fn kinds_of_last(link: &CountingLink) -> Option<u8> {
+            let frames = link
+                .frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            frames.last()?.last().map(|kinds| kinds & 0x0f)
+        }
+        let refuses_tokens: EgressGate<PlainRuntime, StillClock> =
+            Box::new(|facts: &JudgedFacts<'_>, _: &Actions, _: EgressAsk| {
+                if matches!(facts.kind(), JudgedKind::Interest { tokens: true, .. }) {
+                    EgressVerdict::Refuse
+                } else {
+                    EgressVerdict::Admit
+                }
+            });
+        let (actions, link) = established_bundle();
+        assert!(actions.may_ask_tokens(), "no gate");
+        assert_eq!(actions.ask_declarations(7, false, true), Ok(()));
+        assert_eq!(kinds_of_last(&link), Some(0x0e), "all three kinds");
+
+        let (actions, link) = established_bundle();
+        actions.set_egress_gate(Some(refuses_tokens));
+        assert!(!actions.may_ask_tokens());
+        assert_eq!(
+            actions.ask_declarations(7, false, true),
+            Err(SendWireError::EgressRefused)
+        );
+        assert_eq!(written(&link), 0, "the refused ask is not written");
+        assert_eq!(actions.ask_declarations(7, false, false), Ok(()));
+        assert_eq!(kinds_of_last(&link), Some(0x06), "no tokens");
+    }
+
     /// A link-state list sent from its bytes (`SessionLinkActions::send_linkstate_list`) is asked
     /// of the gate once, as an OAM, which names no key. Refused, it is consumed with nothing
     /// written, as the owned OAM the gate refuses is; admitted, it is written. Turned red by a
