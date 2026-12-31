@@ -39,16 +39,7 @@ const ZID_DIGITS: usize = 32;
 /// after any of its chunks. `None` for a key of any other shape. The last `@adv` of the key begins
 /// what was added to `K`, whose metadata may be of several chunks.
 pub fn base_of_derived_key(key: &str) -> Option<&str> {
-    let mut before = key;
-    let base = loop {
-        let (rest, chunk) = rsplit_once(before, CHUNK)?;
-        if chunk == KE_ADV_PREFIX {
-            break rest;
-        }
-        before = rest;
-    };
-    // What follows `base/@adv/`: `before` ends at the `@adv`.
-    let added = key.get(before.len().saturating_add(1)..)?;
+    let (base, added) = split_at_added(key)?;
     let mut chunks = split(added, CHUNK);
     for spells in [spells_kind, spells_zid, spells_id] {
         let chunk = chunks.next()?;
@@ -68,6 +59,42 @@ pub fn base_of_derived_key(key: &str) -> Option<&str> {
 /// A publisher's kind or a subscriber's, or either, as a get of a publisher's cache asks.
 fn spells_kind(chunk: &str) -> bool {
     matches!(chunk, KE_ADV_PUB | KE_ADV_SUB | "*")
+}
+
+/// The key expression `K` such that `pattern` meets a key derived of a key `K` meets:
+/// [`base_of_derived_key`] of a pattern, any of whose chunks may be wild. `None` for one that meets
+/// no such key; `@adv` is met by no wildcard, so a pattern that names none is such a one.
+pub fn base_of_derived_pattern(pattern: &str) -> Option<&str> {
+    let (base, added) = split_at_added(pattern)?;
+    let mut chunks = split(added, CHUNK);
+    for spells in [spells_kind, spells_zid, spells_id, spells_metadata] {
+        let chunk = chunks.next()?;
+        if chunk == EVERY {
+            break;
+        }
+        if !spells(chunk) && !crate::keyexpr_match::is_wild(chunk) {
+            return None;
+        }
+    }
+    Some(base)
+}
+
+/// The two sides of the last `@adv` chunk of `key`: the key it is made of, and what follows the
+/// chunk. `None` where either is none.
+fn split_at_added(key: &str) -> Option<(&str, &str)> {
+    let mut before = key;
+    loop {
+        let (rest, chunk) = rsplit_once(before, CHUNK)?;
+        if chunk == KE_ADV_PREFIX {
+            // `before` ends at the `@adv`.
+            return Some((rest, key.get(before.len().saturating_add(1)..)?));
+        }
+        before = rest;
+    }
+}
+
+fn spells_metadata(chunk: &str) -> bool {
+    !chunk.is_empty()
 }
 
 fn spells_zid(chunk: &str) -> bool {
@@ -105,6 +132,32 @@ mod tests {
             ("a/@adv/pub/1/7/_/@adv/pub/2e/9/_", "a/@adv/pub/1/7/_"),
         ] {
             assert_eq!(base_of_derived_key(key), Some(base), "{key}");
+        }
+    }
+
+    /// A pattern that meets a derived key answers the key expression it is made of, whichever of its
+    /// chunks are wild, and one that meets none answers none. Turned red by a reader that asks each
+    /// chunk spelled, or that takes an `@adv` whatever follows it.
+    #[test]
+    fn a_pattern_over_derived_keys_answers_what_it_is_made_of() {
+        for (declared, base) in [
+            ("a/b/@adv/pub/2e/7/_", Some("a/b")),
+            ("a/b/@adv/sub/2e/uhlc/room/left", Some("a/b")),
+            ("a/*/@adv/pub/**", Some("a/*")),
+            ("a/@adv/**", Some("a")),
+            ("**/@adv/*/2e/7/**", Some("**")),
+            ("a/@adv/*/*/*/*", Some("a")),
+            ("a/@adv/pub/2e/7", None),
+            ("a/@adv/pub", None),
+            ("a/@adv", None),
+            ("a/@adv/x/**", None),
+            ("a/@adv/pub/x/7/_", None),
+            ("a/@adv/pub/2e/x/_", None),
+            ("a/@adv/pub/2e/7/", None),
+            ("@adv/pub/2e/7/_", None),
+            ("a/**", None),
+        ] {
+            assert_eq!(base_of_derived_pattern(declared), base, "{declared}");
         }
     }
 

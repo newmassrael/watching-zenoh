@@ -4917,7 +4917,9 @@ impl<P: Storage> SubscriberPeer<P> {
         } else {
             None
         };
-        let spaces = self.mapping_spaces_over(keys, own).in_declarations();
+        let spaces = self
+            .mapping_spaces_over(keys, own)
+            .of_declarations(subs.declared_keys());
         #[cfg(feature = "shared-key-ids")]
         let spaces = spaces.or_shared(subs.key_ids_beside());
         spaces
@@ -6723,6 +6725,10 @@ pub trait LocalSubscribers {
         None
     }
 
+    /// The keys an entity a peer declares is taken on, by the gate over the session's keys
+    /// ([`KeyGate::declared_keys`]).
+    fn declared_keys(&self) -> crate::key_gate::DeclaredKeys<'static>;
+
     /// A count that moves after every registration and retirement: an answer read off the
     /// subscriptions while this read the same still holds.
     fn epoch(&self) -> u64;
@@ -6886,6 +6892,10 @@ impl<C, P: Storage, I: EntityIdSource> LocalSubscribers for SubscriberTable<C, P
     type Sink = C;
     type RowId = SubscriptionId;
     type OwnPolicy = P;
+
+    fn declared_keys(&self) -> crate::key_gate::DeclaredKeys<'static> {
+        self.key_gate.declared_keys()
+    }
 
     fn epoch(&self) -> u64 {
         self.epoch.get()

@@ -2490,14 +2490,15 @@ impl<P: Storage> RemoteTokens<P> {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 let id = peer_keyexpr_table.sourced(decl.id);
+                let declared = peer_keyexpr_table.declared_keys();
                 let resolved =
                     resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed);
                 if crate::caps::PEER_KEYS_RUN_LONGER && resolved.is_err() {
                     let named = crate::wireexpr_resolve::ViewedParts::of(&decl.keyexpr.body);
                     let named = named.named(&peer_keyexpr_table);
-                    return self.declared_long(keys, id, named, given, told);
+                    return self.declared_long(keys, id, named, declared, given, told);
                 }
-                let resolved = self.0.resolved(keys, TOKEN, resolved);
+                let resolved = self.0.resolved(keys, TOKEN, resolved, declared);
                 self.told_declared(keys, id, resolved, given, told)
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
@@ -2545,6 +2546,7 @@ impl<P: Storage> RemoteTokens<P> {
                         peer_keyexpr_table,
                         (&mut composed).into(),
                     ),
+                    peer_keyexpr_table.declared_keys(),
                 );
                 let id = peer_keyexpr_table.sourced(decl.id);
                 self.told_declared(keys, id, resolved, given, told).moved()
@@ -2572,6 +2574,7 @@ impl<P: Storage> RemoteTokens<P> {
         keys: &P::Keys,
         id: u64,
         named: Option<(&str, &str)>,
+        declared: crate::key_gate::DeclaredKeys<'_>,
         given: crate::wire_id::EntityId,
         told: &mut TokenTold<'_>,
     ) -> DeclareCame {
@@ -2583,6 +2586,7 @@ impl<P: Storage> RemoteTokens<P> {
             resolved
                 .ok_or(crate::wireexpr_resolve::KeyexprPastBound)
                 .map(Some),
+            declared,
         );
         let came = self.told_declared(keys, id, resolved, given, told);
         if let Some(long) = long {
@@ -2592,17 +2596,17 @@ impl<P: Storage> RemoteTokens<P> {
     }
 
     /// Bind the token declared under `id` on `resolved`, the key its wire expression resolved
-    /// to, or what its declaration came to when it did not (`RemoteDeclPeer::resolved`), after
+    /// to, or why its declaration is not held when it did not (`RemoteDeclPeer::resolved`), after
     /// `given`, the last entity id handed out, which its row keeps, and hand `told` its gain of the
-    /// key: `told`'s answer, nothing for a repeat or a miss, which tell nothing, and refused for one
-    /// the rows refused. Generic in no space of the frame, so every reading of a token binds it by
+    /// key: `told`'s answer, nothing for a repeat, a miss or a key outside the session's closed key
+    /// set, which tell nothing, and refused for one the rows refused. Generic in no space of the frame, so every reading of a token binds it by
     /// one body.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn told_declared(
         &mut self,
         keys: &P::Keys,
         id: u64,
-        resolved: Result<&str, DeclareCame>,
+        resolved: Result<&str, crate::declare::remote::NotHeld>,
         given: crate::wire_id::EntityId,
         told: &mut TokenTold<'_>,
     ) -> DeclareCame {
@@ -2614,10 +2618,16 @@ impl<P: Storage> RemoteTokens<P> {
         // once for every way; a repeat, which binds nothing either, refuses nothing.
         let resolved = match resolved {
             Ok(resolved) => resolved,
-            Err(came) => {
+            Err(not_held) => {
                 self.0.heard(keys, TOKEN, id);
-                self.0.miss(TOKEN);
-                return came;
+                return match not_held {
+                    crate::declare::remote::NotHeld::Missed(came) => {
+                        self.0.miss(TOKEN);
+                        came
+                    }
+                    // The first declaration of an id stands, as below.
+                    crate::declare::remote::NotHeld::OutsideSet => DeclareCame::NOTHING,
+                };
             }
         };
         let id = match self.bound_as(keys, id, resolved) {
@@ -4391,6 +4401,43 @@ mod tests {
         assert_eq!(reg.flush_peer_tokens_on_link_loss(), 1);
         assert!(sink.lock().unwrap().is_empty());
         assert_eq!(reg.peer_token_count(), 0);
+    }
+
+    /// A token on a key the session's closed key set does not meet is not held, not missed and told
+    /// to no one, and leaves the token its id named; one an advanced entity declares beside a key
+    /// of the set is held. The CONTROL is the same token under an open gate. Turned red by a token
+    /// taken without asking the set (`RemoteTokens::read_token`), or one outside it read as missed.
+    #[cfg(all(feature = "storage-profile", feature = "key-set-closed"))]
+    #[test]
+    fn a_token_outside_the_closed_set_is_neither_held_nor_missed() {
+        use crate::key_gate::{DeclaredKeys, KeyGate};
+        let keys = crate::bounded::InlineKeys;
+        let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
+        let peer: &mut RemoteTokens = decls.kind_mut();
+        let closed = KeyGate::closed(&crate::key_catalogue::tests::TABLE).declared_keys();
+        let theirs: HashMap<u64, String> = HashMap::new();
+        for (id, key, declared, news) in [
+            (1, "b/x", closed, false),
+            (2, "a/b", closed, true),
+            (2, "b/x", closed, false),
+            (3, "a/b/@adv/sub/2e/7/_", closed, true),
+            (4, "b/x", DeclaredKeys::EVERY, true),
+        ] {
+            let spaces: MappingSpaces<'_, crate::bounded::Heap> = (&theirs).into();
+            assert_eq!(
+                peer.take_token(
+                    crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
+                    &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some(key))),
+                    spaces.of_declarations(declared),
+                    false,
+                    &mut TokenNews::default()
+                ),
+                news,
+                "{id} on {key}"
+            );
+        }
+        assert_eq!(peer.count(&keys), 3, "2, 3 and the CONTROL");
+        assert!(!peer.misses());
     }
 
     /// A token taken for a caller that hands it out itself is bound as the fan binds it and its
