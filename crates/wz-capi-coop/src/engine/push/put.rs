@@ -2229,7 +2229,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 lost
             });
             #[cfg(wz_peer_puts_go_on)]
-            let sent = self.past_its_drop(droppable, sent, || asked.dropped_as_one());
+            let sent = self.past_its_drop(sent, || !droppable || asked.dropped_as_one());
             (asked.answer_or(|| self.decide_alone(put, remote)), sent)
         };
         // Where one thread sends on the dial role's one face, one take decides every put, one that
@@ -2237,7 +2237,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_one_link)]
         let (answer, sent) = self.put_on_dial(put, droppable, remote);
         #[cfg(wz_one_link)]
-        let sent = self.past_its_drop(droppable, sent, || put.by.goes_to_all_or_none());
+        let sent = self.past_its_drop(sent, || !droppable || put.by.goes_to_all_or_none());
         // A put that comes back for a link is told so, and handed to no subscriber of the session
         // before it went.
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
@@ -2462,8 +2462,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         crate::engine::room_wait::of_a_link(&Err(error)) && self.accepts_unlinked()
     }
 
-    /// What a put its links' legs came to `sent` on is answered, a `droppable` one of a peer past the
-    /// want of room of every link it reached: sent, as zenoh-pico's peer answers, which writes each peer of
+    /// What a put its links' legs came to `sent` on is answered, one of a peer that may be dropped past
+    /// the want of room of every link it reached: sent, as zenoh-pico's peer answers, which writes each peer of
     /// its transport and reads none of their writes
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), and so handed to the
@@ -2471,17 +2471,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// zenoh-pico's is of its one socket's write, and a peer under the `peer-drop-told` policy; so is
     /// the program that drives the session (`Self::program_drives`), which makes the put again and
     /// goes on with a chain its link cut.
-    /// `as_one` answers whether the put was dropped with no link of its own asked, which its caller
-    /// alone can be told of.
+    /// `told` answers whether its caller is told of the drop all the same: of a put that may not be
+    /// dropped, and of one dropped with no link of its own asked, which nothing else tells of: so is
+    /// one its groups alone were there for, as zenoh-pico's, whose send on a group answers its
+    /// transmit lock and its socket
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_transport_tx_send_n_msg(&zn->_tp._transport._multicast._common, z_msg, reliability, cong_ctrl, NULL);`).
+    /// It is asked of such a put alone, so one its links took keeps nothing for it across its sends.
     #[cfg(wz_peer_puts_go_on)]
     #[inline(always)]
     pub(in crate::engine) fn past_its_drop(
         &self,
-        droppable: bool,
         sent: Result<usize, FanoutError>,
-        as_one: impl FnOnce() -> bool,
+        told: impl FnOnce() -> bool,
     ) -> Result<usize, FanoutError> {
-        if sent != Err(FanoutError::HeldConduit) || !droppable || as_one() {
+        if sent != Err(FanoutError::HeldConduit) || told() {
             return sent;
         }
         self.goes_on_past_a_drop()
@@ -3505,7 +3509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.lost_first(&sent, &wait, reached) {
             return None;
         }
-        Some(self.past_its_drop(droppable, sent, || wait.dropped_as_one()))
+        Some(self.past_its_drop(sent, || !droppable || wait.dropped_as_one()))
     }
 
     /// Whether a put that came to `error` lost its links to the session's close: no link took it, and
@@ -3664,7 +3668,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
             self.takes.prepared.fetch_add(1, Ordering::Relaxed);
         }
-        Some(self.past_its_drop(droppable, sent, || wait.dropped_as_one()))
+        Some(self.past_its_drop(sent, || wait.may_not_drop() || wait.dropped_as_one()))
     }
 
     /// `put` sent to the session's groups as the take that last sent its filter's bare put to
@@ -4199,8 +4203,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // One that reached no link was its groups' alone to take, and is told as theirs.
         let past_a_drop = |(answer, sent)| {
-            let as_one = || wait.dropped_as_one() || reached.is_empty();
-            (answer, self.past_its_drop(droppable, sent, as_one))
+            let told = || !droppable || wait.dropped_as_one() || reached.is_empty();
+            (answer, self.past_its_drop(sent, told))
         };
         // A put addressed to a list of nodes goes on as any put does, to the faces of those
         // reached; one addressed to a set goes to the face of every node of the set under its
@@ -4612,8 +4616,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sent = self.put_by_passes(Leg::Taken(&leg), &reached, wait, send);
         let (answer, sent) = told(Answer::Through(keyexpr), wait.answer(groups.and(sent)));
         // One that reached no link was its groups' alone to take, and is told as theirs.
-        let as_one = || wait.dropped_as_one() || reached.is_empty();
-        (answer, self.past_its_drop(droppable, sent, as_one))
+        let told = || !droppable || wait.dropped_as_one() || reached.is_empty();
+        (answer, self.past_its_drop(sent, told))
     }
 
     /// Tell a buffer of shared memory the put sends how many references its legs take, under the
@@ -5337,10 +5341,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Count what a pass of a put left with no room on `no_room` lost on each of those links where
-    /// no pass follows it, `over`: a retried put's offer counts nothing, as another may, and neither
-    /// does an all-or-none put's asking for promises. A put no link took and its caller is refused is
-    /// lost on none (`SendWait::settles_refused`).
-    #[cfg(any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen")))]
+    /// no pass follows it, `over`: a retried put's offer counts nothing, as another may. A put no link
+    /// took and its caller is refused is lost on none (`SendWait::settles_refused`).
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
     #[inline(always)]
     fn given_up_for(&self, over: bool, wait: &SendWait, no_room: &DroppedOn) {
         #[cfg(wz_counts_refused)]
@@ -5403,7 +5406,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 pass?;
                 #[cfg(feature = "group")]
                 let asked = asked.and_then(|asked| {
-                    self.promise_groups(leg, (&mut verdicts, promises), asked, |on| {
+                    let to = (&mut verdicts, promises);
+                    self.promise_groups(leg, to, (asked, &mut short), |on| {
                         self.each_group_lent(groups_to, None, on)
                     })
                 });
@@ -5430,8 +5434,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
         )?;
+        #[cfg(wz_counts_refused)]
+        self.count_short_of_whole(sent.is_some(), retry, wait, &short);
         if sent.is_none() {
-            self.given_up_for(true, wait, &short);
             return Ok(None);
         }
         let sent = self.chains_to_their_end(
@@ -5454,14 +5459,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sends to none (`Self::atomic_on_faces`, `Self::atomic_on_links`), after the faces, which
     /// answered `asked`: `walk` hands each group the put reaches, asked under the hold its sends are
     /// made under (`GroupTx::promise_put`), up to the first short of room, its promise kept in
-    /// `promises`; no group is asked once a face was short. What faces and groups answered, or the
-    /// refusal that ended the asking, a group whose link was lost among them.
+    /// `promises`; no group is asked once a face was short. In `missed` the groups that did not carry
+    /// the put where their rules admit it: one short of room, and one no join of which has a link its
+    /// first JOIN left on. What faces and groups answered, or the refusal that ended the asking, a group
+    /// whose link was lost among them.
     #[cfg(all(wz_atomic_tx, feature = "group"))]
     fn promise_groups(
         &self,
         leg: &LinkLeg<'_>,
         (verdicts, promises): (&mut atomic::Verdicts, &mut atomic::Promises),
-        mut asked: Rooms,
+        (mut asked, missed): (Rooms, &mut DroppedOn),
         walk: impl FnOnce(direct::OnGroup<'_, L, C>),
     ) -> Result<Rooms, FanoutError> {
         if !self.joins_groups || asked.is_short() || self.put_went_before() {
@@ -5475,6 +5482,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             match room {
                 Ok(room) => {
+                    // The gate that refused the put is asked it no more, so the group took it in.
+                    if room != LegRoom::Granted && verdicts.ask_at(at).is_some() {
+                        missed.insert(at);
+                    }
                     asked.note(room);
                     !asked.is_short()
                 }
@@ -5486,6 +5497,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         walk(direct::OnGroup::new(&mut ask));
         refused.map_or(Ok(asked), Err)
+    }
+
+    /// Count an all-or-none put lost once on each link and group of `missed` that did not carry it,
+    /// which its asking for promises counted nowhere: `sent` to the others it reaches, or to none and
+    /// dropped. Its caller is answered of the drop as of a put sent, whether it may be dropped or not
+    /// (`atomic::unsent`), but for one that stated a `retry` and may not be dropped, which is refused
+    /// and so its caller's still (`SendWait::settles_refused`).
+    #[cfg(all(wz_atomic_tx, wz_counts_refused))]
+    fn count_short_of_whole(
+        &self,
+        sent: bool,
+        retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
+        wait: &SendWait,
+        missed: &DroppedOn,
+    ) {
+        if missed.is_empty() || !(sent || retry.is_none() || wait.settles_refused()) {
+            return;
+        }
+        #[cfg(feature = "group")]
+        self.count_on_groups(missed);
+        if !sent {
+            self.count_given_up(missed);
+        }
     }
 
     /// The groups' part of a pass of the sends made under those promises, as `pass` says: `walk`
@@ -5944,7 +5978,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 #[cfg(feature = "group")]
                 let asked = asked.and_then(|asked| {
-                    self.promise_groups(&leg, (&mut verdicts, promises), asked, |on| {
+                    let to = (&mut verdicts, promises);
+                    self.promise_groups(&leg, to, (asked, &mut short), |on| {
                         self.each_group_lent(&core.0, put.body.reach, None, on)
                     })
                 });
@@ -5988,8 +6023,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         )?;
         drop(held);
+        #[cfg(wz_counts_refused)]
+        self.count_short_of_whole(sent.is_some(), retry, wait, &short);
         if sent.is_none() {
-            self.given_up_for(true, wait, &short);
             return Ok(None);
         }
         let sent = self.chains_to_their_end(

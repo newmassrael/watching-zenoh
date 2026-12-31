@@ -7627,7 +7627,7 @@ mod kept_request_tests {
         };
         host.walk_lent(&mut LentWalk::kept(
             &query,
-            "demo/resolved",
+            &"demo/resolved",
             true,
             Priority::Data,
         ))
