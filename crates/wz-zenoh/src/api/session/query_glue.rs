@@ -1104,6 +1104,43 @@ mod answer_tests {
     }
 }
 
+#[cfg(all(test, feature = "shared-memory"))]
+mod last_call_tests {
+    use wz_session_core::link::RxBytes;
+
+    use super::*;
+
+    /// A reply whose bytes the engine reads no more leaves them to whoever else holds them, and lets
+    /// go of nothing in a storage that is no buffer of shared memory; the program is told it once.
+    /// Turned red by a let-go that takes any storage for a buffer.
+    #[test]
+    fn the_last_call_of_a_reply_lets_go_of_no_storage_but_a_buffer() {
+        for held_elsewhere in [true, false] {
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let heard = told.clone();
+            let callback = Callback::from(move |reply: Reply| {
+                let sample = reply.into_result().expect("a sample");
+                heard
+                    .lock()
+                    .expect("a test's lock")
+                    .push(sample.payload().to_bytes().into_owned());
+            });
+            let callback = reply_callback(callback, ConsolidationMode::None);
+            let bytes = RxBytes::shared(Arc::new(b"_body".to_vec()), 1..5).expect("a range of it");
+            let other = held_elsewhere.then(|| bytes.clone());
+            let reply = ReplyRef {
+                payload_shared: Some(&bytes),
+                last_call: true,
+                ..ReplyRef::new(7, "demo/a", ReplyKind::Put, bytes.as_slice())
+            };
+            callback.call(&reply);
+            assert_eq!(*told.lock().expect("a test's lock"), [b"body"]);
+            assert_eq!(bytes.as_slice(), b"body");
+            assert!(other.is_none_or(|other| other.as_slice() == b"body"));
+        }
+    }
+}
+
 #[cfg(test)]
 mod consolidation_tests {
     use zenoh_protocol::core::{ZenohIdProto, NTP64};
