@@ -718,6 +718,13 @@ def ship_mappings(sources: list[tuple[str, str]], prefixes: list[tuple[str, str]
 
 
 SHIP_ARG = "--remap-path-prefix="
+#: A map of a name onto itself, which maps nothing. Cargo names a unit, and so its directory, its library
+#: and the objects in that library, by the compiler's flags unless one of them opens with `SHIP_ARG`
+#: (cargo 0.101, `has_remap_path_prefix`): it reads no argument file, so the file's own path, which lies in
+#: the build's directory, would name them. It leaves out the arguments of a crate's own compile the same
+#: way, so they need one too (`capi_library_build.cargo_command`). A unit whose flags moved is built again
+#: all the same: cargo's fingerprint holds them all, and the file's name is the digest of its text.
+SHIP_UNNAMED = f"{SHIP_ARG}{SHIP_TO}={SHIP_TO}"
 
 
 def ship_args_text(maps: list[tuple[str, str]]) -> str:
@@ -818,7 +825,8 @@ def write_ship_args(maps: list[tuple[str, str]], directory: pathlib.Path) -> pat
 
 def ship_config_text(args_file: pathlib.Path, target: str) -> str:
     """A cargo configuration that gives every crate built for `target` the compiler flag reading
-    `args_file`. The table is the target's own, which cargo joins with the other tables of the
+    `args_file`, after the one that keeps the file's path out of the names cargo makes
+    (`SHIP_UNNAMED`). The table is the target's own, which cargo joins with the other tables of the
     target the build's configurations give; with `--target` named, no build script takes it."""
     flag = f"@{args_file}"
     if "'" in flag:
@@ -827,7 +835,7 @@ def ship_config_text(args_file: pathlib.Path, target: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", target):
         raise NormalizationError(f"{target!r} is not a target triple")
     return ("# The packaging rule of scripts/lib/build_normalization.py, named with --config.\n"
-            f"[target.{target}]\nrustflags = ['{flag}']\n")
+            f"[target.{target}]\nrustflags = ['{SHIP_UNNAMED}', '{flag}']\n")
 
 
 def write_ship_config(maps: list[tuple[str, str]], directory: pathlib.Path, target: str) -> pathlib.Path:
@@ -1285,7 +1293,7 @@ def selftest() -> int:
                len(args_files) == 1 and args_files[0].read_text(encoding="utf-8") == ship_args_text(maps)
                and ship_args_text(maps).splitlines()[0] == "--remap-path-prefix=/x=_checkout"
                and config.read_text(encoding="utf-8").endswith(
-                   f"[target.x86_64-unknown-linux-gnu]\nrustflags = ['@{args_files[0]}']\n"))
+                   f"[target.x86_64-unknown-linux-gnu]\nrustflags = ['--remap-path-prefix=_=_', '@{args_files[0]}']\n"))
         again = write_ship_config(maps, out, "x86_64-unknown-linux-gnu")
         other = write_ship_config(maps[:-1], out, "x86_64-unknown-linux-gnu")
         expect("the same list is the same file name, another list another one",
