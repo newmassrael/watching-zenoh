@@ -5178,6 +5178,9 @@ pub(crate) struct Takes {
     /// the task's lane (`path_tasks::dispatch`).
     #[cfg(all(feature = "link-dispatch", wz_owners))]
     pub(crate) dispatch_waits: core::sync::atomic::AtomicUsize,
+    /// The samples a path's dispatch task took out of its lane to hand.
+    #[cfg(feature = "link-dispatch")]
+    pub(crate) dispatched: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the read's thread, after a look that brought the one link up and
     /// before the replay's first lap: where an operation of another thread falls once the look
     /// lets go of the session's lock (`direct`).
