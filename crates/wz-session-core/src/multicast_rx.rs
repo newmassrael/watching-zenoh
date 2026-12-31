@@ -4000,11 +4000,16 @@ mod batch_walk_tests {
             join_interval_ms: 100,
             ..params(&[0x11; 4])
         };
-        // What the last of the units had the lines do.
+        // Beside the address a node is met at first, what the last of the units it says from another had
+        // its lines do.
+        const BESIDE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 7448);
         let told = |units: &[Vec<u8>]| {
             let (mut d, mut rows) = running_own();
             let mut last = Vec::new();
-            for (now_ms, unit) in (1..).zip(units) {
+            let met = join(0);
+            let units =
+                core::iter::once((BESIDE, &met)).chain(units.iter().map(|unit| (PEER, unit)));
+            for (now_ms, (src, unit)) in (1..).zip(units) {
                 let mut sink = Told::default();
                 walk_group_kept(
                     &mut TableRef::of(&mut d),
@@ -4012,7 +4017,7 @@ mod batch_walk_tests {
                     &local,
                     GroupDatagram {
                         bytes: unit,
-                        src: PEER,
+                        src,
                         now_ms,
                     },
                     GroupWalk {

@@ -65,6 +65,13 @@ impl NodeSeat {
         self.holds_was.get().then(|| self.was.get())
     }
 
+    /// The lines of the node held in doubt end at `ends_ms`, where a lease of its is known.
+    fn leases_former(&self, ends_ms: Option<u64>) {
+        if let Some(ends_ms) = ends_ms {
+            self.node.former_ends(ends_ms);
+        }
+    }
+
     fn hold_was(&self, was: Option<Numbers>) {
         self.holds_was.set(was.is_some());
         if let Some(was) = was {
@@ -534,10 +541,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 Duty::DoubtLife => {
                     anew = true;
                     seat.hold_was(before);
-                    if let Some(ends_ms) = ends_ms {
-                        seat.node.former_ends(ends_ms);
-                    }
+                    seat.leases_former(ends_ms);
                 }
+                Duty::LeaseLines => seat.leases_former(ends_ms),
                 Duty::DoubtLifeAgain => {
                     anew = true;
                     if !last {
@@ -1569,6 +1575,32 @@ mod tests {
             assert_eq!(told(d.word_unread(tag, 1_000)), [Duty::LinesUnsure]);
             assert_eq!(d.ask_due(1_000), Some(true));
         }
+    }
+
+    /// A token said from an address its node left ends with the lease of the life it may be of, where
+    /// nothing says that this one goes on, though that life was the first the node was met in and had said
+    /// nothing. Turned red by a doubt of such a life that gives no lease (`known.unproved` of
+    /// `group_member.scxml`).
+    #[test]
+    fn a_token_from_an_address_left_ends_with_a_lease() {
+        let mut d = table::<4>();
+        let first = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
+        assert_eq!(told(first.duties), [Duty::Came]);
+        let moved = joins(&mut d, (ZID_A, SRC_B), None, 0, 2_000);
+        assert_eq!(told(moved.duties), [Duty::DoubtLifeAgain, Duty::LeaseLines]);
+        let left = d.sender_at(0) | crate::wire_id::MET_ELSEWHERE_SINCE;
+        let said = TokenSaid {
+            ours: false,
+            asked: false,
+        };
+        assert_eq!(told(d.word_token(left, said, 3_000)), [Duty::StandFormer]);
+        for src in [SRC_A, SRC_B] {
+            assert!(d.refresh_by_src(src, 9_000));
+        }
+        let ends_ms = crate::dues::deadline_after(2_000, LEASE_MS);
+        assert!(walks(&mut d, ends_ms - 1).is_empty());
+        let over = walks(&mut d, ends_ms);
+        assert_eq!(over, [(false, [Duty::SweepFormer].into())]);
     }
 
     /// A node a word of was lost is asked behind the JOIN it is owed, once, and the ask ends as the node's

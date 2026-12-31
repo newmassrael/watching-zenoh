@@ -44,6 +44,7 @@ performs! {
     lines_unsure => LinesUnsure,
     doubt_life => DoubtLife,
     doubt_life_again => DoubtLifeAgain,
+    lease_lines => LeaseLines,
     keep_former => KeepFormer,
     end_life => EndLife,
     settle_lines => SettleLines,
