@@ -264,7 +264,7 @@ fn a_subscriber_by_a_declared_key_hears_past_the_keys_undeclaration() {
 fn a_publisher_names_its_key_and_its_session_and_what_it_deletes_is_told() {
     use crate::publisher::{z_publisher_delete, z_publisher_keyexpr, z_publisher_loan};
 
-    type Kinds = std::sync::Mutex<Vec<bool>>;
+    type Kinds = wz_host_sync::Mutex<Vec<bool>>;
     unsafe extern "C" fn note_kind(
         sample: *const crate::abi::z_loaned_sample_t,
         context: *mut std::ffi::c_void,
@@ -272,7 +272,7 @@ fn a_publisher_names_its_key_and_its_session_and_what_it_deletes_is_told() {
         // SAFETY: the context is a leaked `Kinds` of the test's; the sample is live for the call.
         unsafe {
             let deleted = crate::sample::z_sample_kind(sample) == crate::abi::Z_SAMPLE_KIND_DELETE;
-            (*context.cast::<Kinds>()).lock().unwrap().push(deleted);
+            (*context.cast::<Kinds>()).lock().push(deleted);
         }
     }
 
@@ -321,7 +321,7 @@ fn a_publisher_names_its_key_and_its_session_and_what_it_deletes_is_told() {
             assert_eq!(z_publisher_delete(loaned, std::ptr::null_mut()), Z_OK);
         }
         world.turns_to_rest();
-        assert_eq!(*deletes.lock().unwrap(), [true]);
+        assert_eq!(*deletes.lock(), [true]);
         undeclare_publisher(publisher);
         undeclare_subscriber(subscriber);
     });
