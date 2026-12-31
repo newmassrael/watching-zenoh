@@ -635,16 +635,16 @@ mod numbered {
     /// look through the session's own tokens for each answer (`registry::own_token_stood`).
     #[test]
     fn an_answer_reads_the_sessions_own_tokens_on_its_key_alone() {
-        const BOTH: usize = 7;
         let sim = Sim::new(0x5eed_70c4);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
             liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
             ..config
         }));
-        let tokens = usize::from(TOKENS);
+        let own = wz_session_core::caps::MAX_LOCAL_TOKENS.min(TOKENS.into());
+        let both = own / 2;
         let held = |id: usize| -> &'static str { format!("lab/alive/{id}").leak() };
-        for id in 0..tokens {
+        for id in 0..own {
             engine
                 .declare_entity_on_wire(
                     held(id),
@@ -654,21 +654,21 @@ mod numbered {
                 )
                 .expect("the engine has liveliness");
         }
-        for id in tokens - BOTH..2 * tokens - BOTH {
+        for id in own - both..2 * own - both {
             let token = u64::try_from(id).expect("a small id");
             router.send(Command::HoldToken(token, held(id)));
         }
         sim.reads_until(&engine, "the router to hold its tokens", || {
-            router.seen(|seen| seen.held == tokens)
+            router.seen(|seen| seen.held == own)
         });
 
         let before = TOKEN_ROWS_READ.get();
         let (_, leg) = ask(&engine, "lab/alive/**", 0, None);
         sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
-        assert_eq!(keys(&leg).len(), 2 * tokens - BOTH, "each key once");
+        assert_eq!(keys(&leg).len(), 2 * own - both, "each key once");
         assert_eq!(
             TOKEN_ROWS_READ.get() - before,
-            2 * tokens + BOTH,
+            2 * own + both,
             "the session's own twice, by its row and by its key, and an answer the rows on its key"
         );
     }
