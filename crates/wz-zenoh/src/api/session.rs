@@ -5336,15 +5336,18 @@ mod tests {
 
     /// What a listener that holds no dictionary hears of a dialler's puts on `lab/rig/alpha`,
     /// `lab/rig/gamma` and `lab/mark`, in that order, when the dialler's `zext/key-ids` holds a
-    /// dictionary that covers the first two and states `form` for the endpoint between them. Read
-    /// once the last key is heard, which the link carries after the two put before it.
+    /// dictionary that covers the first two and states `form` for the endpoint it dials, and whether
+    /// the second key crossed the link as its text: no entry of the dictionary, so no declaration
+    /// says it whole. Read once the last key is heard, which the link carries after the two put
+    /// before it.
     #[cfg(feature = "shared-key-ids")]
-    fn heard_under_key_ids(form: &str) -> std::collections::BTreeSet<String> {
+    fn heard_under_key_ids(form: &str) -> (std::collections::BTreeSet<String>, bool) {
         const KEYS: [&str; 3] = ["lab/rig/alpha", "lab/rig/gamma", "lab/mark"];
-        let endpoint = format!("tcp/127.0.0.1:{}", unautoselected_port());
+        let upstream = format!("127.0.0.1:{}", unautoselected_port());
+        let (endpoint, crossed) = recording_relay(upstream.clone());
         let listener = open(
             Config::from_json5(&format!(
-                r#"{{ mode: "peer", listen: {{ endpoints: ["{endpoint}"] }},
+                r#"{{ mode: "peer", listen: {{ endpoints: ["tcp/{upstream}"] }},
                       scouting: {{ multicast: {{ enabled: false }} }} }}"#
             ))
             .expect("a configuration zenoh reads"),
@@ -5398,35 +5401,74 @@ mod tests {
             );
         }
         subscriber.undeclare().wait().expect("undeclares");
+        let whole = crossed
+            .lock()
+            .unwrap()
+            .windows(KEYS[1].len())
+            .any(|bytes| bytes == KEYS[1].as_bytes());
         let heard = heard.lock().unwrap().clone();
-        heard
+        (heard, whole)
+    }
+
+    /// An endpoint whose one link is carried on to `upstream`, and what its dialler wrote on it, each
+    /// byte noted before it is carried.
+    #[cfg(feature = "shared-key-ids")]
+    fn recording_relay(upstream: String) -> (String, Arc<std::sync::Mutex<Vec<u8>>>) {
+        use std::io::{Read, Write};
+
+        let held = unautoselected_listener();
+        let endpoint = format!(
+            "tcp/{}",
+            held.local_addr().expect("a bound socket's address")
+        );
+        let crossed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let noted = crossed.clone();
+        std::thread::spawn(move || {
+            let (mut dialler, _) = held.accept().expect("the dialler's link");
+            let mut listener = std::net::TcpStream::connect(upstream).expect("the listener's end");
+            let mut answers = listener.try_clone().expect("the listener's other half");
+            let mut answered = dialler.try_clone().expect("the dialler's other half");
+            std::thread::spawn(move || std::io::copy(&mut answers, &mut answered));
+            let mut bytes = [0; 4096];
+            while let Ok(read @ 1..) = dialler.read(&mut bytes) {
+                noted.lock().unwrap().extend_from_slice(&bytes[..read]);
+                if listener.write_all(&bytes[..read]).is_err() {
+                    break;
+                }
+            }
+            let _ = listener.shutdown(std::net::Shutdown::Both);
+        });
+        (endpoint, crossed)
+    }
+
+    /// All three keys, as the set a listener that heard each holds.
+    #[cfg(feature = "shared-key-ids")]
+    fn all_three_keys() -> std::collections::BTreeSet<String> {
+        ["lab/mark", "lab/rig/alpha", "lab/rig/gamma"]
+            .map(str::to_owned)
+            .into()
     }
 
     /// Under `shared` the dialler names the two keys its member's dictionary covers by their ids,
-    /// which the listener has no dictionary to read, and the uncovered one by its text: the
-    /// listener hears that one alone. Turned red by an open that does not hand the session the
-    /// member's key ids, whose links then name every key by its declaration.
+    /// each entry declared to the listener that announced no dictionary, so it hears them, and the
+    /// key below an entry crosses the link as an id and the rest of it. Turned red by an open that
+    /// does not hand the session the member's key ids, whose links then name every key by its text.
     #[cfg(feature = "shared-key-ids")]
     #[test]
     fn the_members_key_ids_name_a_covered_key_by_its_id_on_a_shared_link() {
         assert_eq!(
             heard_under_key_ids("shared"),
-            std::collections::BTreeSet::from(["lab/mark".to_owned()]),
+            (all_three_keys(), false),
             "the covered keys went by their ids"
         );
     }
 
-    /// CONTROL: under `literal` every key goes as its text and the listener hears all three, so
-    /// the silence above is the form's and not a harness that delivers nothing.
+    /// CONTROL: under `literal` every key goes as its text, which crosses the link whole, so its
+    /// absence above is the form's.
     #[cfg(feature = "shared-key-ids")]
     #[test]
     fn the_members_literal_form_names_every_key_by_its_text() {
-        assert_eq!(
-            heard_under_key_ids("literal"),
-            ["lab/mark", "lab/rig/alpha", "lab/rig/gamma"]
-                .map(str::to_owned)
-                .into(),
-        );
+        assert_eq!(heard_under_key_ids("literal"), (all_three_keys(), true));
     }
 
     /// A node with no clock still gives a timestamp: the time of the system with the id of the
