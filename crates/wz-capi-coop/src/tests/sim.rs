@@ -9625,12 +9625,22 @@ impl TeamSession {
 
     /// End the driven read the team is armed in, as a driver its executor drops does: the world
     /// turns the seat no more, and the owners hold their faces still.
-    #[cfg(all(
-        feature = "model",
-        feature = "push",
-        feature = "local-subscriber",
-        wz_face_places,
-        wz_runtime_link_owes
+    #[cfg(any(
+        all(
+            feature = "model",
+            feature = "push",
+            feature = "local-subscriber",
+            wz_face_places,
+            wz_runtime_link_owes
+        ),
+        all(
+            feature = "ticker",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "std"
+        )
     ))]
     pub(super) fn end_driver(&self) {
         self.engine.end_driven_reader(self.run);

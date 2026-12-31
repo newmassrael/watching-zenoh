@@ -846,7 +846,8 @@ fn a_job_a_stop_takes_back_is_due_again() {
             1,
             "seed {seed:#x}: CONTROL: handed to the owner"
         );
-        SessionDrive::stop_read_task(&*listener).expect("no read of the session runs here");
+        listener.end_driver();
+        listener.take_back_from_owners();
         assert_eq!(
             runs.load(Ordering::SeqCst),
             0,
@@ -859,6 +860,74 @@ fn a_job_a_stop_takes_back_is_due_again() {
             "seed {seed:#x}: run by the read after the stop"
         );
         listener.give_owner_back(owner);
+    });
+}
+
+/// A job handed on runs once in every order of the owner's turn and the stop that takes it back, and
+/// is due again a period on. CONTROL: some order had the owner run it, and some the read after the
+/// stop. Turned red by a take back that leaves the jobs handed on with no owner to run them
+/// (`Session::take_back_owed`), or by a job's row given to two runners.
+#[cfg(all(feature = "ticker", feature = "model"))]
+#[test]
+fn a_job_taken_back_beside_its_owners_turn_runs_once() {
+    const PERIOD_MS: u64 = 200;
+    let (by_owner, by_read) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (owners, reads) = (by_owner.clone(), by_read.clone());
+    super::sim::every_schedule(move |sim| {
+        let (listener, _endpoint) = listening_team(sim, 1, ConcurrentReads::On);
+        let runs = counting(&listener, PERIOD_MS);
+        sim.turns_to_rest();
+        let mut owner = listener.take_owner();
+        sim.advance_ms(PERIOD_MS + 1);
+        sim.turn();
+        listener.end_driver();
+        let now_us = sim.clock().now_us();
+        wz_host_sync::model::scope(|threads| {
+            let turned = threads.spawn(move || {
+                owner.turn(now_us, &mut Vec::new());
+                owner
+            });
+            listener.take_back_from_owners();
+            listener.give_owner_back(turned.join());
+        });
+        match runs.load(Ordering::SeqCst) {
+            0 => reads.fetch_add(1, Ordering::SeqCst),
+            _ => owners.fetch_add(1, Ordering::SeqCst),
+        };
+        SessionDrive::read(&*listener, false).expect("the session is open");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "run once");
+        sim.advance_ms(PERIOD_MS + 1);
+        SessionDrive::read(&*listener, false).expect("the session is open");
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "due again a period on");
+    });
+    assert!(by_owner.load(Ordering::SeqCst) > 0, "CONTROL: by the owner");
+    assert!(by_read.load(Ordering::SeqCst) > 0, "CONTROL: by the read");
+}
+
+/// A job that comes due beside a turn of the owner is handed on and run with the clock standing, in
+/// every order of that turn and the seat's. Turned red by a hand whose wake an owner's turn under way
+/// spends (`OwnerPool::take_owed`). CONTROL: the job was not due before.
+#[cfg(all(feature = "ticker", feature = "model"))]
+#[test]
+fn a_job_handed_on_beside_its_owners_turn_runs_with_the_clock_standing() {
+    const PERIOD_MS: u64 = 200;
+    super::sim::every_schedule(|sim| {
+        let (listener, _endpoint) = listening_team(sim, 1, ConcurrentReads::On);
+        let runs = counting(&listener, PERIOD_MS);
+        sim.turns_to_rest();
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "CONTROL: not due before");
+        let mut owner = listener.take_owner();
+        sim.advance_ms(PERIOD_MS + 1);
+        let now_us = sim.clock().now_us();
+        wz_host_sync::model::scope(|threads| {
+            let turned = threads.spawn(move || {
+                owner.turn(now_us, &mut Vec::new());
+                owner
+            });
+            sim.turn();
+            listener.give_owner_back(turned.join());
+        });
+        sim.turns_until("the job ran", || runs.load(Ordering::SeqCst) == 1);
     });
 }
 

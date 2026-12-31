@@ -6033,7 +6033,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(any(feature = "listen", feature = "group"))]
         {
             core.engine.due_at.set(Some(core.due_inputs()));
-            lock.due.leave(core);
+            lock.due.leave(core, lock.jobs_handed());
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = (core, lock);
@@ -6058,7 +6058,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         #[cfg(any(feature = "listen", feature = "group"))]
         assert!(
-            lock.due.holds_left_by(core),
+            lock.due.holds_left_by(core, lock.jobs_handed()),
             "a let-go that read its inputs unmoved left the session's due unwritten"
         );
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -10104,6 +10104,32 @@ struct PlanInputs {
     links: u64,
     written: u64,
     subscribers: u64,
+}
+
+/// The periodic jobs the session's seat handed to an owner of the pool (`Session::give_calls`) and
+/// no thread runs yet, read off the one note of them (`owners::Owners::jobs_handed_ms`): none in a
+/// build with no owners, whose reads run the jobs themselves.
+#[derive(Clone, Copy)]
+struct JobsHanded {
+    /// The reading they are due by, 0 for none.
+    #[cfg(all(wz_owners, feature = "ticker"))]
+    due_by_ms: u64,
+}
+
+#[cfg(feature = "ticker")]
+impl JobsHanded {
+    /// When the earliest job of `tickers` not handed on is next due.
+    #[inline(always)]
+    fn next_due_ms(self, tickers: &Tickers) -> Option<u64> {
+        #[cfg(wz_owners)]
+        {
+            tickers.next_due_after(self.due_by_ms)
+        }
+        #[cfg(not(wz_owners))]
+        {
+            tickers.next_due_ms()
+        }
+    }
 }
 
 /// What the session's own due (`Timing::quiet_due_us`) is read off, as one hold leaves it: for each
@@ -17135,11 +17161,11 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// The milliseconds of `now_us`, a step's reading of the clock, when a periodic job is due
     /// by it: what the read runs its jobs against once its delivery is done.
     #[cfg(feature = "ticker")]
-    fn jobs_due_at(&self, now_us: u64) -> Option<u64>;
+    fn jobs_due_at(&self, now_us: u64, handed: JobsHanded) -> Option<u64>;
 
     /// A build without periodic jobs has none due.
     #[cfg(not(feature = "ticker"))]
-    fn jobs_due_at(&self, _now_us: u64) -> Option<u64>;
+    fn jobs_due_at(&self, _now_us: u64, _handed: JobsHanded) -> Option<u64>;
 
     /// The session's own due, in microseconds from the session's epoch, in the one form a face
     /// row's due word holds its link's (`wz_session_core::due_word`), for the word every hold
@@ -17155,9 +17181,11 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// When the session's own timers are next due: a periodic job, a port refused after the open
     /// and the router's tick, in microseconds of the session's clock, `u64::MAX` for none. Read
-    /// as they stand, for the session's word (`Self::left_due_us`).
+    /// as they stand, for the session's word (`Self::left_due_us`), but the jobs `handed` to an owner
+    /// of the pool, which are its to run: counted here, each wait of the seat's would be none for as
+    /// long as the host gives that owner no processor.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn own_timers_us(&self) -> u64;
+    fn own_timers_us(&self, handed: JobsHanded) -> u64;
 
     /// What the session's own due is read off as this hold leaves it (`DueInputs`).
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -17175,7 +17203,7 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// nothing the due depends on (a sample's dispatch, a put's decision) reads no due, as
     /// zenoh-pico's read task reads no timer of its session per message.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn left_due_us(&self) -> u64;
+    fn left_due_us(&self, handed: JobsHanded) -> u64;
 
     /// How long from `now_us`, its clock as the caller read it, the session can go unstepped before
     /// something other than input is due, in microseconds: `u64::MAX` for nothing due. What a program that steps the
@@ -17243,31 +17271,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "ticker")]
-    fn jobs_due_at(&self, now_us: u64) -> Option<u64> {
+    fn jobs_due_at(&self, now_us: u64, handed: JobsHanded) -> Option<u64> {
         let now_ms = now_us / 1000;
-        self.engine
-            .tickers
-            .next_due_ms()
+        handed
+            .next_due_ms(&self.engine.tickers)
             .is_some_and(|due_ms| due_ms <= now_ms)
             .then_some(now_ms)
     }
 
     #[cfg(not(feature = "ticker"))]
-    fn jobs_due_at(&self, _now_us: u64) -> Option<u64> {
+    fn jobs_due_at(&self, _now_us: u64, _handed: JobsHanded) -> Option<u64> {
         None
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn own_timers_us(&self) -> u64 {
+    fn own_timers_us(&self, handed: JobsHanded) -> u64 {
         let timers_us = u64::MAX;
         #[cfg(feature = "ticker")]
-        let timers_us = self
-            .engine
-            .tickers
-            .next_due_ms()
+        let timers_us = handed
+            .next_due_ms(&self.engine.tickers)
             .map_or(timers_us, |due_ms| {
                 timers_us.min(due_ms.saturating_mul(1000))
             });
+        #[cfg(not(feature = "ticker"))]
+        let _ = handed;
         // A port refused after the open is listened on again at its time; listening on it again
         // moves the links' count, which has the due read anew.
         #[cfg(feature = "listen-in-background")]
@@ -17349,8 +17376,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn left_due_us(&self) -> u64 {
-        self.quiet_due_us(self.own_timers_us())
+    fn left_due_us(&self, handed: JobsHanded) -> u64 {
+        self.quiet_due_us(self.own_timers_us(handed))
     }
 
     #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -22501,7 +22528,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let left_us = {
             let core = &mut held.0;
-            let due_us = core.engine.ledger.next_due_us().min(core.own_timers_us());
+            let timers_us = core.own_timers_us(self.jobs_handed());
+            let due_us = core.engine.ledger.next_due_us().min(timers_us);
             due_us.saturating_sub(core.now_us())
         };
         wz_runtime_coop::session_drive::wait_ms(left_us)
@@ -23808,8 +23836,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The job that ran last, and whether it goes on.
         let mut ran = None;
         loop {
+            #[cfg(wz_owners)]
+            let mut wakes = false;
             let (done, next) = match self.live() {
                 Some(mut core) => {
+                    // Handed on no more: one this thread does not come to is due as any other.
+                    #[cfg(wz_owners)]
+                    if ran.is_none() && self.owners.take_jobs() {
+                        core.0.engine.tickers.dues_read_anew();
+                    }
                     let done = ran.and_then(|(id, tick, goes_on)| {
                         let now_ms = core.0.engine.clock.now_us() / 1000;
                         let done = core.0.engine.tickers.rearm(id, tick, goes_on, now_ms);
@@ -23823,11 +23858,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     } else {
                         core.0.engine.tickers.take_next_due(started_ms)
                     };
+                    #[cfg(wz_owners)]
+                    {
+                        wakes = self.jobs_end_the_seats_wait(&core.0);
+                    }
                     (done, next)
                 }
                 // The session closed during the run: the job is its runner's to let go of.
                 None => (ran.map(|(id, tick, _)| (id, tick)), None),
             };
+            #[cfg(wz_owners)]
+            if let Some(waker) = self.reader_wake.as_ref().filter(|_| wakes) {
+                waker.wake_by_ref();
+            }
             // Let go of with no lock held: what a job holds may take the session's lock as it goes.
             // Its row stands until then, which is what a stop made on another thread waits on.
             if let Some((id, done)) = done {
@@ -23851,6 +23894,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let goes_on = self.deliveries.within(|| tick.call());
             ran = Some((id, tick, goes_on));
         }
+    }
+
+    /// Whether the seat is to be woken for a job due before its wait is over, read as an owner lets
+    /// go of the session `core`: the seat waits by the dues as they stood without the jobs handed to
+    /// this owner, for the config's bound at most, so a later due is read as that wait ends. On any
+    /// other thread the seat is the caller, which reads the dues before it waits. A runner that
+    /// keeps the hold of every link leaves the jobs to the read after its let go, and wakes none.
+    #[cfg(all(feature = "ticker", wz_owners))]
+    fn jobs_end_the_seats_wait(&self, core: &EngineState<L, C, Abi>) -> bool {
+        if !self.owner_turns_here() || self.keeps_transmit() {
+            return false;
+        }
+        let bound_us = u64::from(self.idle_wait_ms).saturating_mul(1_000);
+        self.jobs_handed()
+            .next_due_ms(&core.engine.tickers)
+            .is_some_and(|due_ms| {
+                due_ms.saturating_mul(1_000) < core.now_us().saturating_add(bound_us)
+            })
     }
 
     /// A build without periodic jobs has none due ([`Timing::jobs_due_at`]).
