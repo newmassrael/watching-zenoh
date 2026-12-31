@@ -2175,9 +2175,13 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 core::hint::cold_path();
                 let link = super::link_sets::face_link(set);
                 let aggregates = !set.tells_as_asked;
-                (set.peer.remote_mut()).mark_answer(kind, id, &|key| {
-                    (app.tables).asks_peers_for(Some(interest), kind, key, link, aggregates)
-                });
+                (set.peer.remote_mut()).mark_answer(
+                    kind,
+                    id,
+                    wz_session_core::thin_call::Consult::new(&|key: &str| {
+                        (app.tables).asks_peers_for(Some(interest), kind, key, link, aggregates)
+                    }),
+                );
             } else if set.tells_as_asked && hold_as_asked(app, set, declare, &others) {
                 came = came | DeclareCame::MOVED;
             }
@@ -2572,10 +2576,11 @@ fn hold_as_asked<Abi: EngineCallbacks>(
     };
     let link = super::link_sets::face_link(set);
     let unasked = core::cell::Cell::new(false);
-    set.peer.remote_mut().mark_answer(kind, id, &|key| {
+    let asks = |key: &str| {
         unasked.set(!app.tables.asks_peers_for(None, kind, key, link, false));
         true
-    });
+    };
+    (set.peer.remote_mut()).mark_answer(kind, id, wz_session_core::thin_call::Consult::new(&asks));
     !cfg!(feature = "router")
         && unasked.get()
         && app.let_go_answers_among(&mut set.peer, others, false)
@@ -2596,7 +2601,11 @@ fn hear_answer(set: &mut FaceRow, record: wz_session_core::driver_loop::LentDecl
     let ends = wz_session_core::declare::remote::ended_interest(declare).is_some();
     let unnumbered = wz_session_core::declare::remote::declared_id(declare) == Some(0);
     if reask.hears(named, ends, unnumbered) {
-        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
+        set.peer
+            .remote_mut()
+            .mark_unheard(wz_session_core::declare::remote::AsksKey::new(
+                &mut |_, _| false,
+            ));
     }
 }
 
@@ -3343,7 +3352,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                     app.miss_declarations_among(&mut set.peer, &others);
                     // The answer of an ask under way may be what was lost: it lets go of nothing.
                     if set.reask.first_mut().is_some_and(|reask| reask.gap()) {
-                        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
+                        set.peer.remote_mut().mark_unheard(
+                            wz_session_core::declare::remote::AsksKey::new(&mut |_, _| false),
+                        );
                     }
                 });
         }
