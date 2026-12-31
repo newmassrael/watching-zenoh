@@ -15,6 +15,9 @@
 //! nothing is the call the `z_*` function makes (it is the same body, which takes the statement
 //! as an argument).
 //!
+//! Each statement struct is the program's size (`crate::sized_in`): its `struct_size` says how much
+//! of it there is, a `_default` function writes no further than that, and a door reads no further.
+//!
 //! ## What a session whose policy is off does
 //!
 //! Each statement is a policy of the session model (`entity-link-restriction`,
@@ -27,8 +30,9 @@
 //! can hold (a retry of zero passes, a target of no bytes, more passes or milliseconds than a
 //! retry carries) is `Z_EINVAL`. Nothing stated is never refused, whatever the policy.
 //!
-//! The order: what can be judged from the statement alone (more passes or milliseconds than a
-//! retry carries) is judged first and answers `Z_EINVAL` whatever the session; then a session that
+//! The order: what can be judged from the statement alone (a `struct_size` short of the base, more
+//! passes or milliseconds than a retry carries) is judged first and answers `Z_EINVAL` whatever the
+//! session, and a byte set that names no field of this build's `WZ_CAPI_C_E_UNSUPPORTED`; then a session that
 //! is not there answers `Z_ENULL`; then the session's snapshot admits what the statement asks of
 //! its policies.
 //!
@@ -68,6 +72,7 @@ use crate::querier::z_querier_options_t;
 use crate::query::z_queryable_options_t;
 use crate::result::{ZResult, WZ_CAPI_C_E_POLICY_OFF, Z_EINVAL, Z_ENULL};
 use crate::session::session_handle;
+use crate::sized_in::{none_set, read_in, SizedIn};
 use crate::statement::QueryStatement;
 use crate::sub::z_subscriber_options_t;
 use crate::zid::{z_id_t, Z_ID_SIZE};
@@ -77,6 +82,11 @@ use crate::zid::{z_id_t, Z_ID_SIZE};
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct wz_capi_c_entity_ext_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
+    /// target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// One bit per link slot: bit `i` set allows slot `i`, numbered as `zext/links.h` states
     /// (`ZEXT_LINK_SLOT_DIAL`, `ZEXT_LINK_SLOT_LISTENER`, `ZEXT_LINK_SLOT_GROUP`). Zero allows
     /// every link, which is no restriction.
@@ -87,6 +97,11 @@ pub struct wz_capi_c_entity_ext_t {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct wz_capi_c_publish_ext_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
+    /// target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The links the publish may be sent on, as in [`wz_capi_c_entity_ext_t::link_mask`].
     pub link_mask: u64,
     /// How many further passes a publish makes when no link had room; zero states no retry. A
@@ -98,54 +113,108 @@ pub struct wz_capi_c_publish_ext_t {
     /// Non-zero states that the publish reaches every link it may use, a multicast group among
     /// them, or none of them.
     pub all_or_none: u8,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
 
 /// What a get or a querier declaration states.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct wz_capi_c_query_ext_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
+    /// target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The links the query may be asked on, as in [`wz_capi_c_entity_ext_t::link_mask`].
     pub link_mask: u64,
     /// Non-zero addresses the query to the node `target` names; `target` is read only then.
     pub has_target: u8,
     /// The identity of the node, as `z_id_t` spells it.
     pub target: z_id_t,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
 
-#[cfg(test)]
-impl wz_capi_c_entity_ext_t {
-    /// The statement of nothing, as [`wz_capi_c_entity_ext_default`] writes it.
-    const OFF: Self = Self { link_mask: 0 };
+impl Default for wz_capi_c_entity_ext_t {
+    /// The statement of nothing, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            link_mask: 0,
+        }
+    }
 }
 
-#[cfg(test)]
-impl wz_capi_c_publish_ext_t {
-    /// The statement of nothing, as [`wz_capi_c_publish_ext_default`] writes it.
-    const OFF: Self = Self {
-        link_mask: 0,
-        attempts: 0,
-        delay_ms: 0,
-        all_or_none: 0,
-    };
+impl Default for wz_capi_c_publish_ext_t {
+    /// The statement of nothing, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            link_mask: 0,
+            attempts: 0,
+            delay_ms: 0,
+            all_or_none: 0,
+            reserved: [0; 7],
+        }
+    }
 }
 
-#[cfg(test)]
-impl wz_capi_c_query_ext_t {
-    /// The statement of nothing, as [`wz_capi_c_query_ext_default`] writes it.
-    const OFF: Self = Self {
-        link_mask: 0,
-        has_target: 0,
-        target: z_id_t {
-            id: [0u8; Z_ID_SIZE],
-        },
-    };
+impl Default for wz_capi_c_query_ext_t {
+    /// The statement of nothing, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            link_mask: 0,
+            has_target: 0,
+            target: z_id_t { id: [0; Z_ID_SIZE] },
+            reserved: [0; 7],
+        }
+    }
 }
+
+crate::sized_in::sized_in!(unsafe wz_capi_c_entity_ext_t, reserved: [reserved_size]);
+
+crate::sized_in::sized_in!(unsafe wz_capi_c_publish_ext_t, reserved: [reserved_size, reserved]);
+
+crate::sized_in::sized_in!(unsafe wz_capi_c_query_ext_t, reserved: [reserved_size, reserved]);
+
+// The members lie where `wz_capi_c.h` lays them on every target, no byte of a struct is padding,
+// and each base ends with a member.
+const _: () = {
+    use core::mem::offset_of;
+    assert!(
+        offset_of!(wz_capi_c_entity_ext_t, link_mask) + 8
+            == crate::struct_bases::wz_capi_c_entity_ext_t
+    );
+    assert!(offset_of!(wz_capi_c_publish_ext_t, link_mask) == 8);
+    assert!(offset_of!(wz_capi_c_publish_ext_t, attempts) == 16);
+    assert!(offset_of!(wz_capi_c_publish_ext_t, delay_ms) == 20);
+    assert!(offset_of!(wz_capi_c_publish_ext_t, all_or_none) == 24);
+    assert!(
+        offset_of!(wz_capi_c_publish_ext_t, reserved) + 7
+            == crate::struct_bases::wz_capi_c_publish_ext_t
+    );
+    assert!(offset_of!(wz_capi_c_query_ext_t, link_mask) == 8);
+    assert!(offset_of!(wz_capi_c_query_ext_t, has_target) == 16);
+    assert!(offset_of!(wz_capi_c_query_ext_t, target) == 17);
+    assert!(
+        offset_of!(wz_capi_c_query_ext_t, reserved) + 7
+            == crate::struct_bases::wz_capi_c_query_ext_t
+    );
+};
 
 /// Write the statement of nothing into `this_`: no link restriction, the declaration of an entity
 /// as `z_declare_subscriber` and `z_declare_queryable` make it.
 ///
+/// Written no further than the `struct_size` the program set, which is kept; nothing where that is
+/// short of the base.
+///
 /// # Safety
-/// `this_` must be null or valid and writable.
+/// `this_` must be null or writable for its `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_entity_ext_default(this_: *mut wz_capi_c_entity_ext_t) {
     // SAFETY: the caller's contract.
@@ -154,13 +223,16 @@ pub unsafe extern "C" fn wz_capi_c_entity_ext_default(this_: *mut wz_capi_c_enti
 
 /// The defaults [`wz_capi_c_entity_ext_default`] writes, the statement of nothing: no link restriction.
 const ENTITY_EXT_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::defaults!(wz_capi_c_entity_ext_t);
+    crate::option_defaults::defaults!(sized wz_capi_c_entity_ext_t);
 
 /// Write the statement of nothing into `this_`: no link restriction, no retry, no all-or-none
 /// form.
 ///
+/// Written no further than the `struct_size` the program set, which is kept; nothing where that is
+/// short of the base.
+///
 /// # Safety
-/// `this_` must be null or valid and writable.
+/// `this_` must be null or writable for its `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_publish_ext_default(this_: *mut wz_capi_c_publish_ext_t) {
     // SAFETY: the caller's contract.
@@ -169,12 +241,15 @@ pub unsafe extern "C" fn wz_capi_c_publish_ext_default(this_: *mut wz_capi_c_pub
 
 /// The defaults [`wz_capi_c_publish_ext_default`] writes, the statement of nothing: no link restriction, no retry, no all-or-none form.
 const PUBLISH_EXT_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::defaults!(wz_capi_c_publish_ext_t);
+    crate::option_defaults::defaults!(sized wz_capi_c_publish_ext_t);
 
 /// Write the statement of nothing into `this_`: no link restriction and no target node.
 ///
+/// Written no further than the `struct_size` the program set, which is kept; nothing where that is
+/// short of the base.
+///
 /// # Safety
-/// `this_` must be null or valid and writable.
+/// `this_` must be null or writable for its `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_query_ext_default(this_: *mut wz_capi_c_query_ext_t) {
     // SAFETY: the caller's contract.
@@ -183,7 +258,7 @@ pub unsafe extern "C" fn wz_capi_c_query_ext_default(this_: *mut wz_capi_c_query
 
 /// The defaults [`wz_capi_c_query_ext_default`] writes, the statement of nothing: no link restriction and no target node.
 const QUERY_EXT_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::defaults!(wz_capi_c_query_ext_t);
+    crate::option_defaults::defaults!(sized wz_capi_c_query_ext_t);
 
 /// The restriction a mask states: no bit is no restriction, and a set bit allows its slot.
 fn restriction_of(mask: u64) -> Result<LinkRestriction, LinkRestrictionError> {
@@ -284,9 +359,11 @@ impl Stated for wz_capi_c_entity_ext_t {
     type Admitted = LinkRestriction;
 
     fn shape(ext: Option<&Self>) -> Result<LinkRestriction, ZResult> {
-        ext.map_or(Ok(LinkRestriction::Any), |ext| {
-            restriction_of(ext.link_mask).map_err(link_refusal)
-        })
+        let Some(ext) = ext else {
+            return Ok(LinkRestriction::Any);
+        };
+        none_set(&ext.reserved_size)?;
+        restriction_of(ext.link_mask).map_err(link_refusal)
     }
 
     fn admit(links: LinkRestriction, policy: &SessionPolicy) -> Result<LinkRestriction, ZResult> {
@@ -304,6 +381,8 @@ impl Stated for wz_capi_c_publish_ext_t {
         let Some(ext) = ext else {
             return Ok(stated);
         };
+        none_set(&ext.reserved_size)?;
+        none_set(&ext.reserved)?;
         let stated = stated.with_links(restriction_of(ext.link_mask).map_err(link_refusal)?);
         let stated = match retry_value(ext.attempts, ext.delay_ms)? {
             Some(retry) => stated.with_admission_retry(retry),
@@ -336,6 +415,8 @@ impl Stated for wz_capi_c_query_ext_t {
         let Some(ext) = ext else {
             return Ok(QueryStatement::default());
         };
+        none_set(&ext.reserved_size)?;
+        none_set(&ext.reserved)?;
         let links = restriction_of(ext.link_mask).map_err(link_refusal)?;
         // A target of no byte names no node, whatever the session: refused here.
         let target_peer = if ext.has_target != 0 {
@@ -367,18 +448,24 @@ fn admitted_by<E: Stated>(ext: Option<&E>, policy: &SessionPolicy) -> Result<E::
 }
 
 /// What `ext` states, admitted under the snapshot of the session `session` names: its shape
-/// first (`Z_EINVAL` for one that is not a statement, whatever the session), then `Z_ENULL` for a
+/// first (`Z_EINVAL` for one that is not a statement and `WZ_CAPI_C_E_UNSUPPORTED` for one that
+/// states what this build has no field for, whatever the session), then `Z_ENULL` for a
 /// session that is not there, since with no session there is no policy to admit by and the `z_*`
 /// twin answers a missing session the same, then its policies.
 ///
 /// # Safety
-/// `session` must be null or a valid loaned session, and `ext` null or a valid statement.
-unsafe fn admitted_on<E: Stated>(
+/// `session` must be null or a valid loaned session, and `ext` null or a statement of its
+/// `struct_size` readable bytes.
+unsafe fn admitted_on<E: Stated + SizedIn>(
     session: *const z_loaned_session_t,
     ext: *const E,
 ) -> Result<E::Admitted, ZResult> {
-    // SAFETY: the caller's contract for `ext`.
-    let shape = E::shape(unsafe { ext.as_ref() })?;
+    let shape = if ext.is_null() {
+        E::shape(None)?
+    } else {
+        // SAFETY: the caller's contract for `ext`.
+        E::shape(Some(&unsafe { read_in(ext) }?))?
+    };
     // SAFETY: the caller's contract for `session`.
     match unsafe { session_handle(session) } {
         Some(held) => E::admit(shape, held.session_policy()),
@@ -387,7 +474,7 @@ unsafe fn admitted_on<E: Stated>(
 }
 
 /// `z_put`, stating more than its options do (`ext`, null for nothing). See the module note for
-/// the refusals: `WZ_CAPI_C_E_POLICY_OFF` and `Z_EINVAL`. The payload and the options' owned fields
+/// the refusals: `WZ_CAPI_C_E_POLICY_OFF`, `WZ_CAPI_C_E_UNSUPPORTED` and `Z_EINVAL`. The payload and the options' owned fields
 /// are consumed on every path.
 ///
 /// # Safety
@@ -683,11 +770,13 @@ mod tests {
             // The build allows one value of a policy: there is no pair of snapshots to hand.
             return;
         }
-        let mut publish = wz_capi_c_publish_ext_t::OFF;
-        publish.link_mask = 1;
-        publish.attempts = 2;
-        publish.delay_ms = 10;
-        publish.all_or_none = 1;
+        let publish = wz_capi_c_publish_ext_t {
+            link_mask: 1,
+            attempts: 2,
+            delay_ms: 10,
+            all_or_none: 1,
+            ..Default::default()
+        };
         assert_eq!(
             super::admitted_by(Some(&publish), &on).map(|got| states(
                 &got,
@@ -701,9 +790,11 @@ mod tests {
             super::admitted_by(Some(&publish), &off).err(),
             Some(WZ_CAPI_C_E_POLICY_OFF)
         );
-        let mut query = wz_capi_c_query_ext_t::OFF;
-        query.has_target = 1;
-        query.target = some_id();
+        let query = wz_capi_c_query_ext_t {
+            has_target: 1,
+            target: some_id(),
+            ..Default::default()
+        };
         assert_eq!(
             super::admitted_by(Some(&query), &on),
             Ok(QueryStatement {
@@ -715,7 +806,10 @@ mod tests {
             super::admitted_by(Some(&query), &off),
             Err(WZ_CAPI_C_E_POLICY_OFF)
         );
-        let entity = wz_capi_c_entity_ext_t { link_mask: 0b110 };
+        let entity = wz_capi_c_entity_ext_t {
+            link_mask: 0b110,
+            ..Default::default()
+        };
         assert_eq!(
             super::admitted_by(Some(&entity), &on),
             Ok(LinkRestriction::only([1, 2]).expect("two slots"))
@@ -763,68 +857,56 @@ mod tests {
         }
     }
 
+    /// Each `_default` function writes the statement of nothing, no further than the program's
+    /// struct. Turned red by a door that writes this build's struct whatever the program's size.
     #[test]
     fn the_default_functions_write_the_statement_of_nothing() {
-        let mut entity = wz_capi_c_entity_ext_t {
-            link_mask: u64::MAX,
-        };
-        // SAFETY: a live local.
-        unsafe { wz_capi_c_entity_ext_default(&mut entity) };
-        assert_eq!(entity, wz_capi_c_entity_ext_t { link_mask: 0 });
-
-        let mut publish = wz_capi_c_publish_ext_t {
-            link_mask: u64::MAX,
-            attempts: u32::MAX,
-            delay_ms: u32::MAX,
-            all_or_none: u8::MAX,
-        };
-        // SAFETY: a live local.
-        unsafe { wz_capi_c_publish_ext_default(&mut publish) };
-        assert_eq!(
-            publish,
-            wz_capi_c_publish_ext_t {
-                link_mask: 0,
-                attempts: 0,
-                delay_ms: 0,
-                all_or_none: 0
-            }
+        use crate::sized_options::the_default_writes_no_further_than_its_size as held;
+        held(
+            ENTITY_EXT_DEFAULTS,
+            &wz_capi_c_entity_ext_t::default(),
+            |got, stated| got == stated,
+            // SAFETY: the rule hands the door null or a struct of its `struct_size` bytes.
+            |this| unsafe { wz_capi_c_entity_ext_default(this) },
         );
-
-        let mut query = wz_capi_c_query_ext_t {
-            link_mask: u64::MAX,
-            has_target: u8::MAX,
-            target: z_id_t {
-                id: [0xff; Z_ID_SIZE],
+        held(
+            PUBLISH_EXT_DEFAULTS,
+            &wz_capi_c_publish_ext_t::default(),
+            |got, stated| got == stated,
+            // SAFETY: as above.
+            |this| unsafe { wz_capi_c_publish_ext_default(this) },
+        );
+        held(
+            QUERY_EXT_DEFAULTS,
+            &wz_capi_c_query_ext_t::default(),
+            |got, stated| {
+                got.struct_size == stated.struct_size
+                    && got.link_mask == stated.link_mask
+                    && got.has_target == stated.has_target
+                    && got.target.id == stated.target.id
+                    && got.reserved == stated.reserved
             },
-        };
-        // SAFETY: a live local.
-        unsafe { wz_capi_c_query_ext_default(&mut query) };
-        assert_eq!(query.link_mask, 0);
-        assert_eq!(query.has_target, 0);
-        assert_eq!(query.target.id, [0u8; Z_ID_SIZE]);
-
-        // A null pointer is no write and no fault.
-        // SAFETY: null is allowed.
-        unsafe {
-            wz_capi_c_entity_ext_default(std::ptr::null_mut());
-            wz_capi_c_publish_ext_default(std::ptr::null_mut());
-            wz_capi_c_query_ext_default(std::ptr::null_mut());
-        }
+            // SAFETY: as above.
+            |this| unsafe { wz_capi_c_query_ext_default(this) },
+        );
     }
 
+    /// A door reads each statement no further than the program's struct, and refuses a reserved byte
+    /// that is set: the shape is judged before the session, so a session that is not there tells a
+    /// statement that was read (`Z_ENULL`) from one that was refused. Turned red by a statement read
+    /// as this build's struct whatever its size, or a reserved byte let by.
     #[test]
-    fn the_structs_have_the_layout_the_header_declares() {
-        use std::mem::{offset_of, size_of};
-        assert_eq!(size_of::<wz_capi_c_entity_ext_t>(), 8);
-        assert_eq!(size_of::<wz_capi_c_publish_ext_t>(), 24);
-        assert_eq!(offset_of!(wz_capi_c_publish_ext_t, link_mask), 0);
-        assert_eq!(offset_of!(wz_capi_c_publish_ext_t, attempts), 8);
-        assert_eq!(offset_of!(wz_capi_c_publish_ext_t, delay_ms), 12);
-        assert_eq!(offset_of!(wz_capi_c_publish_ext_t, all_or_none), 16);
-        assert_eq!(size_of::<wz_capi_c_query_ext_t>(), 32);
-        assert_eq!(offset_of!(wz_capi_c_query_ext_t, link_mask), 0);
-        assert_eq!(offset_of!(wz_capi_c_query_ext_t, has_target), 8);
-        assert_eq!(offset_of!(wz_capi_c_query_ext_t, target), 9);
+    fn a_statement_is_read_no_further_than_the_programs_struct() {
+        use crate::sized_in::the_size_rule_holds;
+        fn door<E: Stated + SizedIn>(ext: *const E) -> ZResult {
+            // SAFETY: no session, and a struct of its `struct_size` bytes.
+            unsafe { admitted_on(std::ptr::null(), ext) }
+                .err()
+                .expect("a session that is not there admits nothing")
+        }
+        the_size_rule_holds::<wz_capi_c_entity_ext_t>(&Default::default(), Z_ENULL, door);
+        the_size_rule_holds::<wz_capi_c_publish_ext_t>(&Default::default(), Z_ENULL, door);
+        the_size_rule_holds::<wz_capi_c_query_ext_t>(&Default::default(), Z_ENULL, door);
     }
 
     #[test]
@@ -915,22 +997,24 @@ mod tests {
     fn nothing_stated_is_admitted_whatever_the_policy() {
         assert_eq!(entity_links(None), Ok(LinkRestriction::Any));
         assert_eq!(
-            entity_links(Some(&wz_capi_c_entity_ext_t::OFF)),
+            entity_links(Some(&wz_capi_c_entity_ext_t::default())),
             Ok(LinkRestriction::Any)
         );
         assert_eq!(publish_statement(None).map(|got| got.statement()), Ok(None));
         assert_eq!(
-            publish_statement(Some(&wz_capi_c_publish_ext_t::OFF)).map(|got| got.statement()),
+            publish_statement(Some(&wz_capi_c_publish_ext_t::default())).map(|got| got.statement()),
             Ok(None)
         );
         assert_eq!(query_statement(None), Ok(QueryStatement::default()));
         assert_eq!(
-            query_statement(Some(&wz_capi_c_query_ext_t::OFF)),
+            query_statement(Some(&wz_capi_c_query_ext_t::default())),
             Ok(QueryStatement::default())
         );
         // A target left unstated is not read, whatever its bytes say.
-        let mut unread = wz_capi_c_query_ext_t::OFF;
-        unread.target = some_id();
+        let unread = wz_capi_c_query_ext_t {
+            target: some_id(),
+            ..Default::default()
+        };
         assert_eq!(
             query_statement(Some(&unread)),
             Ok(QueryStatement::default())
@@ -939,14 +1023,19 @@ mod tests {
 
     #[test]
     fn a_link_mask_is_admitted_only_when_the_policy_is_on() {
-        let stated = wz_capi_c_entity_ext_t { link_mask: 0b110 };
+        let stated = wz_capi_c_entity_ext_t {
+            link_mask: 0b110,
+            ..Default::default()
+        };
         decided(
             links_on(),
             LinkRestriction::only([1, 2]).expect("two slots"),
             entity_links(Some(&stated)),
         );
-        let mut publish = wz_capi_c_publish_ext_t::OFF;
-        publish.link_mask = 0b110;
+        let publish = wz_capi_c_publish_ext_t {
+            link_mask: 0b110,
+            ..Default::default()
+        };
         decided(
             links_on(),
             true,
@@ -959,8 +1048,10 @@ mod tests {
                 )
             }),
         );
-        let mut query = wz_capi_c_query_ext_t::OFF;
-        query.link_mask = 0b110;
+        let query = wz_capi_c_query_ext_t {
+            link_mask: 0b110,
+            ..Default::default()
+        };
         decided(
             links_on(),
             QueryStatement {
@@ -973,9 +1064,11 @@ mod tests {
 
     #[test]
     fn a_retry_is_admitted_only_when_the_policy_is_on_and_its_numbers_are_a_retry() {
-        let mut publish = wz_capi_c_publish_ext_t::OFF;
-        publish.attempts = 3;
-        publish.delay_ms = 20;
+        let publish = wz_capi_c_publish_ext_t {
+            attempts: 3,
+            delay_ms: 20,
+            ..Default::default()
+        };
         decided(
             retry_on(),
             true,
@@ -991,9 +1084,11 @@ mod tests {
         // Half a retry is no retry, whatever the policy: it is refused in the statement's shape,
         // as `wz_capi_c.h` says of a retry of no pass or no delay.
         for (attempts, delay_ms) in [(0, 5), (5, 0)] {
-            let mut half = wz_capi_c_publish_ext_t::OFF;
-            half.attempts = attempts;
-            half.delay_ms = delay_ms;
+            let half = wz_capi_c_publish_ext_t {
+                attempts,
+                delay_ms,
+                ..Default::default()
+            };
             assert_eq!(
                 publish_statement(Some(&half)).err(),
                 Some(Z_EINVAL),
@@ -1001,16 +1096,20 @@ mod tests {
             );
         }
         // A number past what a retry holds is no retry, whatever the policy.
-        let mut wide = wz_capi_c_publish_ext_t::OFF;
-        wide.attempts = 256;
-        wide.delay_ms = 1;
+        let wide = wz_capi_c_publish_ext_t {
+            attempts: 256,
+            delay_ms: 1,
+            ..Default::default()
+        };
         assert_eq!(publish_statement(Some(&wide)).err(), Some(Z_EINVAL));
     }
 
     #[test]
     fn all_or_none_is_admitted_only_when_the_policy_is_on() {
-        let mut publish = wz_capi_c_publish_ext_t::OFF;
-        publish.all_or_none = 1;
+        let mut publish = wz_capi_c_publish_ext_t {
+            all_or_none: 1,
+            ..Default::default()
+        };
         decided(
             atomic_on(),
             true,
@@ -1029,9 +1128,11 @@ mod tests {
 
     #[test]
     fn a_target_is_admitted_only_when_the_policy_is_on_and_names_a_node() {
-        let mut query = wz_capi_c_query_ext_t::OFF;
-        query.has_target = 1;
-        query.target = some_id();
+        let mut query = wz_capi_c_query_ext_t {
+            has_target: 1,
+            target: some_id(),
+            ..Default::default()
+        };
         decided(
             target_on(),
             QueryStatement {
@@ -1050,11 +1151,13 @@ mod tests {
 
     #[test]
     fn a_publish_stating_several_things_is_refused_when_any_policy_is_off() {
-        let mut publish = wz_capi_c_publish_ext_t::OFF;
-        publish.link_mask = 1;
-        publish.attempts = 2;
-        publish.delay_ms = 10;
-        publish.all_or_none = 1;
+        let publish = wz_capi_c_publish_ext_t {
+            link_mask: 1,
+            attempts: 2,
+            delay_ms: 10,
+            all_or_none: 1,
+            ..Default::default()
+        };
         let all_on = links_on() && retry_on() && atomic_on();
         let got = publish_statement(Some(&publish)).map(|got| {
             states(
@@ -1081,9 +1184,11 @@ mod tests {
     fn the_doors_on_no_session_answer_the_twin_whatever_is_stated() {
         let refused_or_null = |_policy_on: bool| Z_ENULL;
 
-        let mut no_retry = wz_capi_c_publish_ext_t::OFF;
-        no_retry.attempts = 256;
-        no_retry.delay_ms = 1;
+        let no_retry = wz_capi_c_publish_ext_t {
+            attempts: 256,
+            delay_ms: 1,
+            ..Default::default()
+        };
         // SAFETY: every handle is null and the statement is a local.
         unsafe {
             assert_eq!(
@@ -1098,8 +1203,10 @@ mod tests {
                 "256 passes is no retry, whatever the session"
             );
         }
-        let mut no_pass = wz_capi_c_publish_ext_t::OFF;
-        no_pass.delay_ms = 5;
+        let no_pass = wz_capi_c_publish_ext_t {
+            delay_ms: 5,
+            ..Default::default()
+        };
         // SAFETY: every handle is null and the statement is a local.
         unsafe {
             assert_eq!(
@@ -1115,14 +1222,20 @@ mod tests {
             );
         }
 
-        let mut retry = wz_capi_c_publish_ext_t::OFF;
-        retry.attempts = 2;
-        retry.delay_ms = 10;
-        let mut mask = wz_capi_c_entity_ext_t::OFF;
-        mask.link_mask = 1;
-        let mut target = wz_capi_c_query_ext_t::OFF;
-        target.has_target = 1;
-        target.target = some_id();
+        let retry = wz_capi_c_publish_ext_t {
+            attempts: 2,
+            delay_ms: 10,
+            ..Default::default()
+        };
+        let mask = wz_capi_c_entity_ext_t {
+            link_mask: 1,
+            ..Default::default()
+        };
+        let target = wz_capi_c_query_ext_t {
+            has_target: 1,
+            target: some_id(),
+            ..Default::default()
+        };
 
         // SAFETY: every handle is null, which each door answers; the owned out-parameters and the
         // moved closures are zeroed locals, which are gravestones.
@@ -1207,8 +1320,10 @@ mod tests {
                 ),
                 refused_or_null(target_on())
             );
-            let mut nobody = wz_capi_c_query_ext_t::OFF;
-            nobody.has_target = 1;
+            let nobody = wz_capi_c_query_ext_t {
+                has_target: 1,
+                ..Default::default()
+            };
             assert_eq!(
                 wz_capi_c_get_ext(
                     session,
@@ -1351,8 +1466,10 @@ mod tests {
     #[test]
     fn the_liveliness_get_door_refuses_a_statement_before_the_handles() {
         let refused_or_null = Z_ENULL;
-        let mut mask = wz_capi_c_entity_ext_t::OFF;
-        mask.link_mask = 1;
+        let mask = wz_capi_c_entity_ext_t {
+            link_mask: 1,
+            ..Default::default()
+        };
 
         // SAFETY: every handle is null, which the door answers; the moved closure is a zeroed
         // local, which is a gravestone.
@@ -1377,7 +1494,7 @@ mod tests {
                     key,
                     &mut reply,
                     std::ptr::null_mut(),
-                    &wz_capi_c_entity_ext_t::OFF
+                    &wz_capi_c_entity_ext_t::default()
                 ),
                 Z_ENULL,
                 "the default statement"

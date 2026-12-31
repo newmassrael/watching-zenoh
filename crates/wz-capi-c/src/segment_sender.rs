@@ -63,6 +63,8 @@ use crate::publisher::{put_answering, z_publisher_put_options_default, z_publish
 use crate::result::{
     publish_refusal, ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK,
 };
+use crate::sized::Out;
+use crate::sized_in::read_in;
 use crate::string::{clear_refusal, give_refusal};
 use crate::timestamp::z_timestamp_t;
 
@@ -95,10 +97,15 @@ pub struct wz_capi_c_moved_segment_sender_t {
 
 crate::abi::owned_type!(handle wz_capi_c_owned_segment_sender_t, wz_capi_c_moved_segment_sender_t);
 
-/// What one put or split did, as far as it went.
+/// What one put or split did, as far as it went, sized by the program (`crate::sized`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct wz_capi_c_segment_result_t {
+    /// The bytes of the struct the program was compiled with; what a door wrote of it after.
+    pub struct_size: usize,
+    /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
+    /// target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The transfer number the pieces carried; 0 when the message was refused
     /// before any piece.
     pub transfer: u64,
@@ -108,12 +115,58 @@ pub struct wz_capi_c_segment_result_t {
     pub sent: usize,
 }
 
-/// The options of [`wz_capi_c_segment_sender_put`].
+impl Default for wz_capi_c_segment_result_t {
+    /// Nothing sent, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            transfer: 0,
+            pieces: 0,
+            sent: 0,
+        }
+    }
+}
+
+crate::sized::sized_out!(unsafe wz_capi_c_segment_result_t);
+
+/// The options of [`wz_capi_c_segment_sender_put`], sized by the program (`crate::sized_in`).
 #[repr(C)]
 pub struct wz_capi_c_segment_put_options_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
     /// The timestamp every piece carries, BORROWED; NULL for none.
     pub timestamp: *const z_timestamp_t,
 }
+
+impl Default for wz_capi_c_segment_put_options_t {
+    /// No timestamp, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            timestamp: core::ptr::null(),
+        }
+    }
+}
+
+crate::sized_in::sized_in!(unsafe wz_capi_c_segment_put_options_t);
+
+// The members lie where `wz_capi_c.h` lays them, no byte of either struct is padding, and each base
+// ends with a member.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(wz_capi_c_segment_result_t, transfer) == 8);
+    assert!(offset_of!(wz_capi_c_segment_result_t, pieces) == 16);
+    assert!(
+        offset_of!(wz_capi_c_segment_result_t, sent) + WORD
+            == crate::struct_bases::wz_capi_c_segment_result_t
+    );
+    assert!(
+        offset_of!(wz_capi_c_segment_put_options_t, timestamp) + WORD
+            == crate::struct_bases::wz_capi_c_segment_put_options_t
+    );
+};
 
 /// The callback [`wz_capi_c_segment_sender_split`] hands each piece to. A return
 /// other than `Z_OK` stops the split, which returns it.
@@ -258,10 +311,11 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_new(
     })
 }
 
-/// Fill in the default put options: no timestamp.
+/// Fill in the default put options, no timestamp, no further than the `struct_size` the program
+/// set, which is kept; nothing where that is short of the base.
 ///
 /// # Safety
-/// `this_` null or writable.
+/// `this_` null or writable for its `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_segment_put_options_default(
     this_: *mut wz_capi_c_segment_put_options_t,
@@ -271,7 +325,7 @@ pub unsafe extern "C" fn wz_capi_c_segment_put_options_default(
 }
 
 /// The defaults [`wz_capi_c_segment_put_options_default`] writes: a null timestamp.
-const SEGMENT_PUT_DEFAULTS: Defaults = defaults!(wz_capi_c_segment_put_options_t);
+const SEGMENT_PUT_DEFAULTS: Defaults = defaults!(sized wz_capi_c_segment_put_options_t);
 
 /// Split one message with the sender behind `this_`, handing each piece to `emit`,
 /// and report it through `result` and `refusal`: the one body both doors share.
@@ -289,16 +343,21 @@ unsafe fn split_reporting(
 ) -> ZResult {
     // SAFETY: the caller's contract.
     unsafe { clear_refusal(refusal) };
-    if !result.is_null() {
+    let result = if result.is_null() {
+        None
+    } else {
         // SAFETY: the caller's contract.
-        unsafe {
-            *result = wz_capi_c_segment_result_t {
-                transfer: 0,
-                pieces: 0,
-                sent: 0,
-            }
-        };
-    }
+        match unsafe { Out::of(result) } {
+            Ok(result) => Some(result),
+            Err(code) => return code,
+        }
+    };
+    let report_to_program = |report: &wz_capi_c_segment_result_t| {
+        if let Some(result) = &result {
+            result.put(report);
+        }
+    };
+    report_to_program(&wz_capi_c_segment_result_t::default());
     // SAFETY: the caller's contract.
     let Some(sender) = (unsafe { sender_of(this_) }) else {
         return Z_ENULL;
@@ -315,6 +374,7 @@ unsafe fn split_reporting(
                 transfer,
                 pieces,
                 sent: pieces,
+                ..Default::default()
             },
         ),
         Err(SplitError::Refused(why)) => {
@@ -346,14 +406,12 @@ unsafe fn split_reporting(
                     transfer,
                     pieces,
                     sent,
+                    ..Default::default()
                 },
             )
         }
     };
-    if !result.is_null() {
-        // SAFETY: the caller's contract.
-        unsafe { *result = report };
-    }
+    report_to_program(&report);
     code
 }
 
@@ -371,6 +429,9 @@ unsafe fn split_reporting(
 /// did (the transfer number is used); the code of the first piece a peer missed
 /// that another took, every piece having been put; `Z_ENULL` for a null sender, publisher, or
 /// message with a length.
+/// Options or a result whose `struct_size` is short of the base are `Z_EINVAL`, and options with a
+/// field set that this build does not have are `WZ_CAPI_C_E_UNSUPPORTED`: nothing is put then, no
+/// number is used and `refusal` is empty.
 ///
 /// # Safety
 /// `this_` null or a valid loaned sender; `publisher` null or a valid loaned
@@ -398,7 +459,14 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_put(
             std::ptr::null()
         } else {
             // SAFETY: the caller's contract.
-            unsafe { (*options).timestamp }
+            match unsafe { read_in(options) } {
+                Ok(options) => options.timestamp,
+                Err(code) => {
+                    // SAFETY: the caller's contract.
+                    unsafe { clear_refusal(refusal) };
+                    return code;
+                }
+            }
         };
         // A piece that a peer took and another missed is no reason to stop, as the peer that took it
         // joins the message only from every piece: the first such piece's code is the answer once
@@ -460,7 +528,8 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_put(
 /// used), and `WZ_CAPI_C_E_FULL` when it was the heap that had no room for its
 /// pieces; what `emit` returned, after `result.sent` pieces, when it returned
 /// anything but `Z_OK` (the transfer number is used); `Z_ENULL` for a null sender
-/// or `emit`, or a null message with a length.
+/// or `emit`, or a null message with a length. A result whose `struct_size` is short of
+/// the base is `Z_EINVAL`: `emit` is not called, no number is used and `refusal` is empty.
 ///
 /// # Safety
 /// `this_` null or a valid loaned sender; `message` readable for `len` bytes;
@@ -689,6 +758,50 @@ mod tests {
             code
         });
         assert!(taken > 0, "the reason is told");
+    }
+
+    /// The default options are written, and what a split did is answered, no further than the
+    /// program's struct; a result refused has no piece emitted. Turned red by a door that writes
+    /// this build's struct whatever the program's size, or that splits before it reads the size.
+    #[test]
+    fn the_options_and_the_result_are_the_programs_size() {
+        unsafe extern "C" fn count(context: *mut c_void, _: *const u8, _: usize) -> ZResult {
+            // SAFETY: the test's own counter, live for the call.
+            unsafe { *context.cast::<usize>() += 1 };
+            Z_OK
+        }
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            SEGMENT_PUT_DEFAULTS,
+            &wz_capi_c_segment_put_options_t::default(),
+            |got, stated| {
+                (got.struct_size, got.timestamp) == (stated.struct_size, stated.timestamp)
+            },
+            // SAFETY: the rule hands the door null or a struct of its `struct_size` bytes.
+            |this| unsafe { wz_capi_c_segment_put_options_default(this) },
+        );
+        let (this, code) = made(PROFILE, null_mut());
+        assert_eq!(code, Z_OK);
+        let mut emitted = 0usize;
+        crate::sized::the_size_rule_holds::<wz_capi_c_segment_result_t>(Z_OK, |result| {
+            let before = emitted;
+            // SAFETY: the sender and the counter stand for the test, the message for the call, and
+            // the result holds its `struct_size` bytes.
+            let code = unsafe {
+                wz_capi_c_segment_sender_split(
+                    core::ptr::from_ref(&this).cast(),
+                    b"abcd".as_ptr(),
+                    4,
+                    2,
+                    Some(count),
+                    (&raw mut emitted).cast(),
+                    result,
+                    null_mut(),
+                )
+            };
+            assert_eq!(emitted - before, if code == Z_OK { 2 } else { 0 });
+            code
+        });
+        let_go(this);
     }
 
     unsafe extern "C" fn refuse_piece(_: *mut c_void, _: *const u8, _: usize) -> ZResult {

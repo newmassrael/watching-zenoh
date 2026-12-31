@@ -1,0 +1,12 @@
+family = "capi-c"
+summary = '''
+The thirteen structs of `wz_capi_c.h` that take their size first have no byte of padding: what was padding is a
+`reserved` member. A `reserved` member that is not zero in one a door reads is `WZ_CAPI_C_E_UNSUPPORTED`.
+The members of `wz_capi_c_lifecycle_words_t`, `wz_capi_c_lifecycle_read_t` and `wz_capi_c_identity_t`
+keep their names and types and lie in another order, one that leaves less of it to fill. A program that
+names the members needs only to be built again for this; one that fills a struct by the order of its
+members is written for the new one.
+'''
+change = "break"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a byte with no name, which no door can refuse and no later library can give a meaning, is a member that must be zero, and that three structs order their members so that they need fewest of them, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

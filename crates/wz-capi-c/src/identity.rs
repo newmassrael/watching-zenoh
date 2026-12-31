@@ -40,6 +40,7 @@ use wz_session_core::identity_provision::{
 };
 
 use crate::result::{ZResult, Z_EIO, Z_ENULL, Z_OK};
+use crate::sized::Out;
 
 /// The bytes the zid's text takes: at most 32 hex digits and its NUL.
 pub const WZ_CAPI_C_IDENTITY_ZID_MAX: usize = 33;
@@ -49,21 +50,51 @@ pub const WZ_CAPI_C_IDENTITY_ZID_MAX: usize = 33;
 /// the extension's; the node's zid is the key's and never this.
 const COMMON_NAME: &str = "zext-identity";
 
-/// An identity made or found, or why there is none.
+/// An identity made or found, or why there is none, sized by the program (`crate::sized`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct wz_capi_c_identity_t {
-    /// This call made both files; false when both were there already, or on a refusal.
-    pub made: bool,
-    /// The zid the key names, lower-case hex as `z_id_to_string` prints it and a configuration's
-    /// `id` takes it, NUL-terminated; empty on a refusal.
-    pub zid: [c_char; WZ_CAPI_C_IDENTITY_ZID_MAX],
+    /// The bytes of the struct the program was compiled with; what the door wrote of it after.
+    pub struct_size: usize,
     /// On a refusal, what it is said of: `the certificate`, `the private key` or `the identity`;
     /// NULL otherwise.
     pub file: *const c_char,
     /// On a refusal, why, in the contract's words; NULL otherwise.
     pub reason: *const c_char,
+    /// This call made both files; false when both were there already, or on a refusal.
+    pub made: bool,
+    /// The zid the key names, lower-case hex as `z_id_to_string` prints it and a configuration's
+    /// `id` takes it, NUL-terminated; empty on a refusal.
+    pub zid: [c_char; WZ_CAPI_C_IDENTITY_ZID_MAX],
+    /// Zero.
+    pub reserved: [u8; 6],
 }
+
+impl Default for wz_capi_c_identity_t {
+    /// No identity and no reason, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            file: core::ptr::null(),
+            reason: core::ptr::null(),
+            made: false,
+            zid: [0; WZ_CAPI_C_IDENTITY_ZID_MAX],
+            reserved: [0; 6],
+        }
+    }
+}
+
+crate::sized::sized_out!(unsafe wz_capi_c_identity_t);
+
+// No byte of the struct is padding, and its base ends with a member.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(wz_capi_c_identity_t, made) == 3 * size_of::<usize>());
+    assert!(offset_of!(wz_capi_c_identity_t, zid) == 3 * size_of::<usize>() + 1);
+    assert!(
+        offset_of!(wz_capi_c_identity_t, reserved) + 6 == crate::struct_bases::wz_capi_c_identity_t
+    );
+};
 
 /// Make the identity whose certificate is the file `certificate` and whose private key is the file
 /// `private_key`, both PEM, unless both are there already, and write the zid its key names into
@@ -72,25 +103,23 @@ pub struct wz_capi_c_identity_t {
 /// Returns `Z_OK` when the identity is there (`out.made` says whether this call made it), `Z_EIO`
 /// when it is not, with `out.file` and `out.reason` saying which file and why (nothing is made
 /// then, and nothing that was there is changed), and `Z_ENULL` for a NULL argument. `out` is
-/// filled from scratch.
+/// filled from scratch. A `struct_size` short of the base is `Z_EINVAL`, nothing made or written.
 ///
 /// # Safety
-/// `certificate` and `private_key` are NUL-terminated paths, `out` writable.
+/// `certificate` and `private_key` are NUL-terminated paths, `out` a struct of `struct_size`
+/// writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_identity_make(
     certificate: *const c_char,
     private_key: *const c_char,
     out: *mut wz_capi_c_identity_t,
 ) -> ZResult {
-    if out.is_null() {
-        return Z_ENULL;
-    }
-    let mut made = wz_capi_c_identity_t {
-        made: false,
-        zid: [0; WZ_CAPI_C_IDENTITY_ZID_MAX],
-        file: core::ptr::null(),
-        reason: core::ptr::null(),
+    // SAFETY: `out` is null or a struct of its `struct_size` bytes by the caller's contract.
+    let out = match unsafe { Out::of(out) } {
+        Ok(out) => out,
+        Err(code) => return code,
     };
+    let mut made = wz_capi_c_identity_t::default();
     let rc = if certificate.is_null() || private_key.is_null() {
         Z_ENULL
     } else {
@@ -113,8 +142,7 @@ pub unsafe extern "C" fn wz_capi_c_identity_make(
             }
         }
     };
-    // SAFETY: `out` is non-NULL and writable by the caller's contract.
-    unsafe { out.write(made) };
+    out.put(&made);
     rc
 }
 
@@ -293,11 +321,17 @@ mod tests {
     }
 
     fn make(cert: &CString, key: &CString) -> (ZResult, wz_capi_c_identity_t) {
-        let mut out = core::mem::MaybeUninit::<wz_capi_c_identity_t>::uninit();
-        // SAFETY: two live C strings and a writable struct.
-        let rc = unsafe { wz_capi_c_identity_make(cert.as_ptr(), key.as_ptr(), out.as_mut_ptr()) };
-        // SAFETY: the door fills `out` on every path that has an `out`.
-        (rc, unsafe { out.assume_init() })
+        // An answer's bytes from before, so that a member the door leaves is seen.
+        let mut out = wz_capi_c_identity_t {
+            file: c"before".as_ptr(),
+            reason: c"before".as_ptr(),
+            made: true,
+            zid: [1; WZ_CAPI_C_IDENTITY_ZID_MAX],
+            ..Default::default()
+        };
+        // SAFETY: two live C strings and a struct of its `struct_size` bytes.
+        let rc = unsafe { wz_capi_c_identity_make(cert.as_ptr(), key.as_ptr(), &mut out) };
+        (rc, out)
     }
 
     fn text(ptr: *const c_char) -> &'static str {
@@ -406,13 +440,37 @@ mod tests {
 
     /// A null path or a null answer is refused before anything is read or made. Turned red by a
     /// door that reads a path or writes an answer it was handed as null.
+    /// The answer is written into a struct the program sized, and a call whose struct is refused
+    /// makes no identity. Turned red by a door that makes the files before it reads the size, or
+    /// writes this build's struct whatever it is.
+    #[test]
+    fn an_answer_is_the_programs_size_and_a_refused_one_makes_nothing() {
+        let dir = Dir::new("sized");
+        let (cert, key) = (dir.c_path("me.crt"), dir.c_path("me.key"));
+        let mut short = wz_capi_c_identity_t {
+            struct_size: crate::struct_bases::wz_capi_c_identity_t - 1,
+            ..Default::default()
+        };
+        // SAFETY: two live C strings and a struct of more bytes than its `struct_size`.
+        let rc = unsafe { wz_capi_c_identity_make(cert.as_ptr(), key.as_ptr(), &mut short) };
+        assert_eq!(rc, crate::result::Z_EINVAL);
+        assert_eq!(
+            std::fs::read_dir(&dir.0).unwrap().count(),
+            0,
+            "nothing made"
+        );
+        crate::sized::the_size_rule_holds::<wz_capi_c_identity_t>(Z_OK, |out| {
+            // SAFETY: two live C strings and a struct of its `struct_size` bytes.
+            unsafe { wz_capi_c_identity_make(cert.as_ptr(), key.as_ptr(), out) }
+        });
+    }
+
     #[test]
     fn a_null_argument_is_z_enull() {
         let path = CString::new("/nonexistent/wz/me.crt").unwrap();
-        let mut out = core::mem::MaybeUninit::<wz_capi_c_identity_t>::uninit();
-        // SAFETY: NULL paths are what is tested; `out` is writable.
-        let rc =
-            unsafe { wz_capi_c_identity_make(core::ptr::null(), path.as_ptr(), out.as_mut_ptr()) };
+        let mut out = wz_capi_c_identity_t::default();
+        // SAFETY: NULL paths are what is tested; `out` is a struct of its `struct_size` bytes.
+        let rc = unsafe { wz_capi_c_identity_make(core::ptr::null(), path.as_ptr(), &mut out) };
         assert_eq!(rc, Z_ENULL);
         // SAFETY: as above, with a NULL `out`, which is not written.
         let rc =

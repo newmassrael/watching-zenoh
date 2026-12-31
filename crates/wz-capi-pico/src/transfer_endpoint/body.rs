@@ -304,7 +304,10 @@ const DECIDE_MS: u32 = 500;
 const JUDGE_MS: u32 = 500;
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
-crate::sized_in::sized_in!(unsafe zext_transfer_endpoint_options_t);
+crate::sized_in::sized_in!(unsafe zext_transfer_endpoint_options_t, reserved: [
+    reserved_size,
+    reserved,
+]);
 
 /// One receiver of a message sent: 24 bytes on every target. An element of an array, so it has no
 /// `struct_size` and never grows.

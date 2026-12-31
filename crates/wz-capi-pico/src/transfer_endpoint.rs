@@ -2212,20 +2212,13 @@ mod tests {
         // SAFETY: a null struct is the defaults.
         let read = unsafe { endpoint_options(core::ptr::null()) };
         assert_eq!(read, Ok(Options::default()));
-        crate::sized_in::the_size_rule_holds(
+        crate::sized_in::the_size_rule_holds::<zext_transfer_endpoint_options_t>(
             &zext_transfer_endpoint_options_t::default(),
             Z_OK,
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
             |at| unsafe { endpoint_options(at) }.map_or_else(|code| code, |_| Z_OK),
         );
         let defaults = zext_transfer_endpoint_options_t::default();
-        for at in 0..defaults.reserved_size.len() {
-            let mut set = defaults;
-            set.reserved_size[at] = 1;
-            // SAFETY: a live struct of this build's size.
-            let read = unsafe { endpoint_options(&set) };
-            assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED), "byte {at}");
-        }
         // A program built before `put_bytes`, `stall_ms`, `decide_ms` and `judge_ms`, or one that
         // leaves them 0, has the defaults; one built before `decides` and `judges` judges nothing.
         let unset = zext_transfer_endpoint_options_t {

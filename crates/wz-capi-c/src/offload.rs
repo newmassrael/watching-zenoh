@@ -49,6 +49,8 @@ use crate::abi::{
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
+use crate::sized::Out;
+use crate::sized_in::{none_set, read_in};
 use crate::sub::{declare_subscriber_delivered, offload_of, z_subscriber_options_t, Delivery};
 
 use wz_host_sync::{Condvar, Mutex, MutexGuard, Thread, ThreadRole};
@@ -72,18 +74,43 @@ pub const WZ_CAPI_C_OVERLOAD_REJECT: u8 = 2;
 /// `keep-latest`: the newest samples queued behind the head are taken out until it fits.
 pub const WZ_CAPI_C_OVERLOAD_KEEP_LATEST: u8 = 3;
 
-/// What an offloaded subscriber declaration states beside the zenoh-c options.
+/// What an offloaded subscriber declaration states beside the zenoh-c options, sized by the
+/// program (`crate::sized_in`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct wz_capi_c_offload_options_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
     /// One of the `WZ_CAPI_C_OVERLOAD_*` values.
     pub overload: u8,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
 
-/// A snapshot of an offloaded subscriber's lane.
+impl Default for wz_capi_c_offload_options_t {
+    /// The statement of nothing, which NULL stands for too: `reject`, an answer this lane gives in
+    /// every build, where the build's own policy may be `block`, which it cannot. In a struct of
+    /// this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            overload: WZ_CAPI_C_OVERLOAD_REJECT,
+            reserved: [0; 7],
+        }
+    }
+}
+
+crate::sized_in::sized_in!(unsafe wz_capi_c_offload_options_t, reserved: [reserved]);
+
+/// A snapshot of an offloaded subscriber's lane, sized by the program (`crate::sized`).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct wz_capi_c_offload_stats_t {
+    /// The bytes of the struct the program was compiled with; what the door wrote of it after.
+    pub struct_size: usize,
+    /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
+    /// target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Samples in the lane, the one being delivered included.
     pub queued_events: u64,
     /// The `DELIVERY_LANE_EVENTS` limit.
@@ -106,7 +133,49 @@ pub struct wz_capi_c_offload_stats_t {
     pub dropped_best_effort: u64,
     /// The answer the lane gives when it is full, as a `WZ_CAPI_C_OVERLOAD_*` value.
     pub overload: u8,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
+
+impl Default for wz_capi_c_offload_stats_t {
+    /// No sample and no lane, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            queued_events: 0,
+            event_capacity: 0,
+            pending_bytes: 0,
+            byte_capacity: 0,
+            refused_events_full: 0,
+            refused_bytes_full: 0,
+            refused_stopping: 0,
+            evicted: 0,
+            dropped_reliable: 0,
+            dropped_best_effort: 0,
+            overload: 0,
+            reserved: [0; 7],
+        }
+    }
+}
+
+crate::sized::sized_out!(unsafe wz_capi_c_offload_stats_t);
+
+// The members lie where `wz_capi_c.h` lays them, no byte of either struct is padding, and each base
+// ends with a member.
+const _: () = {
+    use core::mem::offset_of;
+    assert!(
+        offset_of!(wz_capi_c_offload_options_t, reserved) + 7
+            == crate::struct_bases::wz_capi_c_offload_options_t
+    );
+    assert!(offset_of!(wz_capi_c_offload_stats_t, queued_events) == 8);
+    assert!(offset_of!(wz_capi_c_offload_stats_t, overload) == 88);
+    assert!(
+        offset_of!(wz_capi_c_offload_stats_t, reserved) + 7
+            == crate::struct_bases::wz_capi_c_offload_stats_t
+    );
+};
 
 /// The answer a C value states under `policy`, the snapshot of the session the subscriber is
 /// declared on, or `None` for a value that names none.
@@ -288,16 +357,11 @@ impl Drop for SubscriberLane {
     }
 }
 
-/// The statement of nothing, which NULL stands for too: `reject`, an answer this lane gives in
-/// every build, where the build's own policy may be `block`, which it cannot.
-const STATED_NOTHING: wz_capi_c_offload_options_t = wz_capi_c_offload_options_t {
-    overload: WZ_CAPI_C_OVERLOAD_REJECT,
-};
-
-/// Write the statement of nothing: `reject`. NULL is no write.
+/// Write the statement of nothing, `reject`, no further than the `struct_size` the program set,
+/// which is kept; nothing where that is short of the base. NULL is no write.
 ///
 /// # Safety
-/// `this_` must be null or valid and writable.
+/// `this_` must be null or writable for its `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_offload_options_default(
     this_: *mut wz_capi_c_offload_options_t,
@@ -306,23 +370,39 @@ pub unsafe extern "C" fn wz_capi_c_offload_options_default(
     unsafe { crate::option_defaults::write_defaults(this_.cast(), OFFLOAD_DEFAULTS) };
 }
 
-/// The defaults [`wz_capi_c_offload_options_default`] writes: [`STATED_NOTHING`].
+/// The defaults [`wz_capi_c_offload_options_default`] writes: the statement of nothing.
 const OFFLOAD_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::defaults!(
-    wz_capi_c_offload_options_t,
+    sized wz_capi_c_offload_options_t,
     &[crate::option_defaults::preset!(
         wz_capi_c_offload_options_t,
-        overload: u8 = STATED_NOTHING.overload
+        overload: u8 = WZ_CAPI_C_OVERLOAD_REJECT
     )]
 );
 
+/// The `WZ_CAPI_C_OVERLOAD_*` value `offload` states, `reject` for NULL; the code of a struct this
+/// build does not take.
+///
+/// # Safety
+/// `offload` is null or holds its `struct_size` readable bytes.
+unsafe fn stated_overload(offload: *const wz_capi_c_offload_options_t) -> Result<u8, ZResult> {
+    if offload.is_null() {
+        return Ok(wz_capi_c_offload_options_t::default().overload);
+    }
+    // SAFETY: the caller's contract.
+    let stated = unsafe { read_in(offload) }?;
+    none_set(&stated.reserved)?;
+    Ok(stated.overload)
+}
+
 /// `z_declare_subscriber` whose callback runs off the receive path, behind a lane of its own, with
 /// the answer `offload` states to a full lane (NULL for the default statement, `reject`). A value
-/// that names no answer is `Z_EINVAL`; `block`, stated or asked of a session whose policy it is
+/// that names no answer and a `struct_size` short of the base are `Z_EINVAL`, a reserved byte set or
+/// a field this build does not have `WZ_CAPI_C_E_UNSUPPORTED`; `block`, stated or asked of a session whose policy it is
 /// (`WZ_CAPI_C_OVERLOAD_BUILD`), is `Z_EUNAVAILABLE`. A refused declaration leaves `subscriber` in
 /// its gravestone state and has consumed `callback`, as `z_declare_subscriber` does on every path.
 ///
 /// # Safety
-/// As `z_declare_subscriber`; `offload` must be null or a valid statement.
+/// As `z_declare_subscriber`; `offload` must be null or hold its `struct_size` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_declare_subscriber_offloaded(
     session: *const z_loaned_session_t,
@@ -333,20 +413,22 @@ pub unsafe extern "C" fn wz_capi_c_declare_subscriber_offloaded(
     offload: *const wz_capi_c_offload_options_t,
 ) -> ZResult {
     // SAFETY: the caller's contract for `offload`.
-    let stated = unsafe { offload.as_ref() }
-        .copied()
-        .unwrap_or(STATED_NOTHING)
-        .overload;
+    let stated = unsafe { stated_overload(offload) };
     // Refusals go through the declaration's own refusal path, which consumes the closure. A value
     // that names no answer is refused whatever the session; the session's own policy is read off
     // its snapshot, and a session that is not there is the declaration's `Z_ENULL`.
     // SAFETY: the caller's contract for `session`.
     let held = unsafe { session_handle(session) };
-    let (links, delivery) = match held.map(|held| overload_of(stated, held.session_policy())) {
-        Some(Some(overload)) => (Ok(LinkRestriction::Any), Delivery::Offloaded(overload)),
-        Some(None) => (Err(Z_EINVAL), Delivery::Inline),
-        None if names_an_answer(stated) => (Err(Z_ENULL), Delivery::Inline),
-        None => (Err(Z_EINVAL), Delivery::Inline),
+    let answer = stated.and_then(|stated| {
+        if !names_an_answer(stated) {
+            return Err(Z_EINVAL);
+        }
+        let policy = held.ok_or(Z_ENULL)?.session_policy();
+        overload_of(stated, policy).ok_or(Z_EINVAL)
+    });
+    let (links, delivery) = match answer {
+        Ok(overload) => (Ok(LinkRestriction::Any), Delivery::Offloaded(overload)),
+        Err(refusal) => (Err(refusal), Delivery::Inline),
     };
     // SAFETY: the caller's contract, delegated.
     unsafe {
@@ -357,11 +439,12 @@ pub unsafe extern "C" fn wz_capi_c_declare_subscriber_offloaded(
 }
 
 /// Write a snapshot of the lane of `subscriber` into `out`. `Z_ENULL` for a null argument or a
-/// subscriber that is gone, `Z_EINVAL` for one that was not declared offloaded; `out` is left as
-/// it was on either.
+/// subscriber that is gone, `Z_EINVAL` for a `struct_size` short of the base or a subscriber that was
+/// not declared offloaded; `out` is left as it was on either.
 ///
 /// # Safety
-/// `subscriber` must be null or a valid loaned subscriber; `out` null or valid and writable.
+/// `subscriber` must be null or a valid loaned subscriber; `out` null or writable for its
+/// `struct_size` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_subscriber_offload_stats(
     subscriber: *const z_loaned_subscriber_t,
@@ -376,26 +459,29 @@ pub unsafe extern "C" fn wz_capi_c_subscriber_offload_stats(
             return Z_ENULL;
         }
         // SAFETY: the caller's contract.
+        let out = match unsafe { Out::of(out) } {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
+        // SAFETY: the caller's contract.
         let Some(lane) = (unsafe { offload_of(subscriber) }) else {
             return Z_EINVAL;
         };
         let stats = lane.stats();
-        // SAFETY: the caller's contract.
-        unsafe {
-            *out = wz_capi_c_offload_stats_t {
-                queued_events: wide(stats.lane.queued_events),
-                event_capacity: wide(stats.lane.event_capacity),
-                pending_bytes: wide(stats.lane.pending_bytes),
-                byte_capacity: wide(stats.lane.byte_capacity),
-                refused_events_full: wide(stats.lane.refused.events_full),
-                refused_bytes_full: wide(stats.lane.refused.bytes_full),
-                refused_stopping: wide(stats.lane.refused.stopping),
-                evicted: wide(stats.lane.evicted),
-                dropped_reliable: wide(stats.dropped_reliable),
-                dropped_best_effort: wide(stats.dropped_best_effort),
-                overload: overload_value(lane.overload()),
-            }
-        };
+        out.put(&wz_capi_c_offload_stats_t {
+            queued_events: wide(stats.lane.queued_events),
+            event_capacity: wide(stats.lane.event_capacity),
+            pending_bytes: wide(stats.lane.pending_bytes),
+            byte_capacity: wide(stats.lane.byte_capacity),
+            refused_events_full: wide(stats.lane.refused.events_full),
+            refused_bytes_full: wide(stats.lane.refused.bytes_full),
+            refused_stopping: wide(stats.lane.refused.stopping),
+            evicted: wide(stats.lane.evicted),
+            dropped_reliable: wide(stats.dropped_reliable),
+            dropped_best_effort: wide(stats.dropped_best_effort),
+            overload: overload_value(lane.overload()),
+            ..Default::default()
+        });
         Z_OK
     })
 }
@@ -696,19 +782,38 @@ mod tests {
         }
     }
 
-    /// The default statement is `reject`, which every build takes, and NULL is no write.
+    /// The default statement is `reject`, which every build takes, written no further than the
+    /// program's struct, and NULL is no write. Turned red by a door that writes this build's struct
+    /// whatever the program's size.
     #[test]
     fn the_default_statement_is_reject() {
-        let mut options = wz_capi_c_offload_options_t { overload: 9 };
-        // SAFETY: a live local, and null.
-        unsafe {
-            wz_capi_c_offload_options_default(&mut options);
-            wz_capi_c_offload_options_default(std::ptr::null_mut());
-        }
-        assert_eq!(options.overload, WZ_CAPI_C_OVERLOAD_REJECT);
+        let nothing = wz_capi_c_offload_options_t::default();
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            OFFLOAD_DEFAULTS,
+            &nothing,
+            |got, stated| got == stated,
+            // SAFETY: the rule hands the door null or a struct of its `struct_size` bytes.
+            |this| unsafe { wz_capi_c_offload_options_default(this) },
+        );
         assert_eq!(
-            overload_of(options.overload, &SessionPolicy::defaults()),
+            overload_of(nothing.overload, &SessionPolicy::defaults()),
             Some(SubscriberOverload::Reject)
+        );
+    }
+
+    /// A statement is read no further than the program's struct, a reserved byte set is refused,
+    /// and a struct refused is refused whatever the session. Turned red by a statement read as this
+    /// build's struct whatever its size, or a reserved byte let by.
+    #[test]
+    fn a_statement_is_read_no_further_than_the_programs_struct() {
+        let declared = |offload: *const wz_capi_c_offload_options_t| {
+            // SAFETY: a struct of its `struct_size` bytes.
+            unsafe { stated_overload(offload) }.map_or_else(|code| code, |_| Z_OK)
+        };
+        crate::sized_in::the_size_rule_holds::<wz_capi_c_offload_options_t>(
+            &wz_capi_c_offload_options_t::default(),
+            Z_OK,
+            declared,
         );
     }
 

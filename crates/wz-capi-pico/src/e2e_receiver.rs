@@ -112,7 +112,7 @@ impl Default for zext_e2e_receiver_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct, which the door
 // refuses or reads as it reads a program's.
-crate::sized_in::sized_in!(unsafe zext_e2e_receiver_options_t);
+crate::sized_in::sized_in!(unsafe zext_e2e_receiver_options_t, reserved: [reserved_size, reserved]);
 
 /// What a receiver judged in no slot, by reason, written into a struct the program sized
 /// (`crate::sized`).
@@ -651,12 +651,10 @@ mod tests {
     use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
 
     /// The options are sized by the program: the default door writes no further than the program's
-    /// `struct_size` and keeps it, and the doors' reading takes this build's struct, a struct of the
-    /// base in a buffer exactly that long and a longer one with its tail zero, and refuses one
-    /// short of the base, and a longer one with a byte set past this build's. Turned red by a
-    /// default that writes the whole struct whatever its size, or a door that reads it whole.
+    /// `struct_size` and keeps it. Turned red by a default that writes the whole struct whatever
+    /// its size.
     #[test]
-    fn the_options_are_read_and_defaulted_no_further_than_their_size() {
+    fn the_options_are_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
             RECEIVER_DEFAULTS,
             &zext_e2e_receiver_options_t::default(),
@@ -664,50 +662,40 @@ mod tests {
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_e2e_receiver_options_default(at) },
         );
-        crate::sized_in::the_size_rule_holds(&zext_e2e_receiver_options_t::default(), Z_OK, |at| {
-            // SAFETY: the rule's buffers hold their `struct_size` bytes.
-            unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
-        });
     }
-    use super::*;
 
-    /// Every reserved byte this target has is refused set, before the profile is read: a profile
-    /// that is no profile answers its own refusal with the reserved bytes zero. Turned red by a
-    /// door that leaves `reserved` or `reserved_size` unread.
+    /// The door reads the options by the size rule and refuses a reserved byte set, before the
+    /// profile is read: options it takes come to a profile that is no profile. Turned red by a door
+    /// that reads them whole, or leaves `reserved` or `reserved_size` unread.
     #[test]
     #[cfg_attr(
         all(miri, wz_additional_library),
         ignore = "the door reaches a C import of the core library here, which the \
                   interpreter does not call"
     )]
-    fn a_reserved_byte_set_is_refused() {
-        let make = |options: &zext_e2e_receiver_options_t| {
-            let mut receiver = zext_owned_e2e_receiver_t {
-                handle: core::ptr::null_mut(),
-            };
-            // SAFETY: each pointer is a live local or a NUL-terminated literal; no refusal text.
-            unsafe {
-                zext_e2e_receiver_new(
-                    &mut receiver,
-                    c"not a profile".as_ptr(),
-                    core::ptr::null(),
-                    options,
-                    core::ptr::null_mut(),
-                )
-            }
-        };
-        let defaults = zext_e2e_receiver_options_t::default();
-        assert_eq!(make(&defaults), Z_ERR_CONFIG_INVALID_VALUE);
-        for at in 0..defaults.reserved_size.len() + defaults.reserved.len() {
-            let mut set = defaults;
-            if let Some(byte) = set.reserved_size.get_mut(at) {
-                *byte = 1;
-            } else {
-                set.reserved[at - defaults.reserved_size.len()] = 1;
-            }
-            assert_eq!(make(&set), crate::result::ZEXT_ERR_UNSUPPORTED, "byte {at}");
-        }
+    fn the_door_reads_the_options_no_further_than_their_size() {
+        crate::sized_in::the_size_rule_holds::<zext_e2e_receiver_options_t>(
+            &zext_e2e_receiver_options_t::default(),
+            Z_ERR_CONFIG_INVALID_VALUE,
+            |options| {
+                let mut receiver = zext_owned_e2e_receiver_t {
+                    handle: core::ptr::null_mut(),
+                };
+                // SAFETY: each pointer is a live local, a NUL-terminated literal or the rule's
+                // buffer, which holds its `struct_size` bytes; no refusal text.
+                unsafe {
+                    zext_e2e_receiver_new(
+                        &mut receiver,
+                        c"not a profile".as_ptr(),
+                        core::ptr::null(),
+                        options,
+                        core::ptr::null_mut(),
+                    )
+                }
+            },
+        );
     }
+    use super::*;
 
     /// A verdict is refused, untouched, to a struct a byte short of its own, before the receiver
     /// is read. Turned red by a write before the size is read.

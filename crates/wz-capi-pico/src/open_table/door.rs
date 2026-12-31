@@ -124,7 +124,7 @@ impl zext_open_device_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero brings nothing.
-crate::sized_in::sized_in!(unsafe zext_open_device_t);
+crate::sized_in::sized_in!(unsafe zext_open_device_t, reserved: [reserved_size, reserved]);
 
 /// `code` as an answer.
 fn answered(code: ZResult) -> Result<(), ZResult> {

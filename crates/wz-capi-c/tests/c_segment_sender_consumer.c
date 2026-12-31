@@ -18,6 +18,7 @@
  * offset, then the chunk).
  */
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -114,7 +115,11 @@ int main(void) {
 
     /* Three pieces, each byte as the profile says. */
     struct collected c = {.count = 0, .stop_at = 99};
-    wz_capi_c_segment_result_t result;
+    CHECK(sizeof(wz_capi_c_segment_result_t) == 16 + 2 * sizeof(size_t), "result");
+    CHECK(offsetof(wz_capi_c_segment_result_t, transfer) == 8, "result.transfer");
+    CHECK(offsetof(wz_capi_c_segment_result_t, pieces) == 16, "result.pieces");
+    CHECK(sizeof(wz_capi_c_segment_put_options_t) == 2 * sizeof(void *), "options");
+    wz_capi_c_segment_result_t result = {.struct_size = sizeof result};
     const uint8_t message[] = {'a', 'b', 'c', 'd', 'e', 'f', 'g'};
     rc = wz_capi_c_segment_sender_split(loaned, message, sizeof message, 3, collect, &c,
                                         &result, &refusal);
@@ -153,7 +158,14 @@ int main(void) {
     CHECK(rc == Z_OK && result.transfer == 255, "the largest number is sent");
     CHECK(wz_capi_c_segment_sender_next(loaned, &next) && next == 5, "back to the first, 5");
 
-    wz_capi_c_segment_put_options_t options;
+    result.struct_size = sizeof result - 1;
+    CHECK(wz_capi_c_segment_sender_split(loaned, message, 1, 3, collect, &last, &result, NULL) ==
+              Z_EINVAL,
+          "a result short of the base is refused");
+    CHECK(wz_capi_c_segment_sender_next(loaned, &next) && next == 5, "and uses no number");
+
+    wz_capi_c_segment_put_options_t options = {.struct_size = sizeof options};
+    options.timestamp = (const z_timestamp_t *)message;
     wz_capi_c_segment_put_options_default(&options);
     CHECK(options.timestamp == NULL, "the default stamps nothing");
     CHECK(wz_capi_c_segment_sender_put(loaned, NULL, message, sizeof message, 3, &options,

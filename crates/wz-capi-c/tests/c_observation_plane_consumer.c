@@ -46,13 +46,14 @@ static int failures = 0;
 /* ---- The layout both sides must agree on ---------------------------- */
 
 static void check_layout(void) {
-    CHECK(sizeof(wz_capi_c_event_t) == 24, "event is %zu bytes", sizeof(wz_capi_c_event_t));
-    CHECK(offsetof(wz_capi_c_event_t, kind) == 0, "kind");
-    CHECK(offsetof(wz_capi_c_event_t, level) == 1, "level");
-    CHECK(offsetof(wz_capi_c_event_t, arg_count) == 2, "arg_count");
-    CHECK(offsetof(wz_capi_c_event_t, source) == 4, "source");
-    CHECK(offsetof(wz_capi_c_event_t, sequence) == 8, "sequence");
-    CHECK(offsetof(wz_capi_c_event_t, timestamp) == 16, "timestamp");
+    CHECK(sizeof(wz_capi_c_event_t) == 32, "event is %zu bytes", sizeof(wz_capi_c_event_t));
+    CHECK(offsetof(wz_capi_c_event_t, struct_size) == 0, "event struct_size");
+    CHECK(offsetof(wz_capi_c_event_t, kind) == 8, "kind");
+    CHECK(offsetof(wz_capi_c_event_t, level) == 9, "level");
+    CHECK(offsetof(wz_capi_c_event_t, arg_count) == 10, "arg_count");
+    CHECK(offsetof(wz_capi_c_event_t, source) == 12, "source");
+    CHECK(offsetof(wz_capi_c_event_t, sequence) == 16, "sequence");
+    CHECK(offsetof(wz_capi_c_event_t, timestamp) == 24, "timestamp");
 
     /* The lane is a 64-bit host, where struct_size takes 8 bytes. */
     CHECK(sizeof(wz_capi_c_resource_reading_t) == 32, "reading is %zu bytes",
@@ -126,6 +127,11 @@ static void check_events(void) {
     for (int i = 0; i < 4096 && !found; i++) {
         wz_capi_c_event_t event;
         memset(&event, 0xAA, sizeof event);
+        event.struct_size = sizeof event - 1;
+        uint64_t before = cursor;
+        CHECK(wz_capi_c_event_read(&cursor, &event, got, 8) == Z_EINVAL && cursor == before,
+              "an event short of the base is refused and the cursor stays");
+        event.struct_size = sizeof event;
         z_result_t rc = wz_capi_c_event_read(&cursor, &event, got, 8);
         CHECK(rc == Z_OK, "a read answers Z_OK, not %d", (int)rc);
         if (event.kind == WZ_CAPI_C_EVENT_EMPTY) {

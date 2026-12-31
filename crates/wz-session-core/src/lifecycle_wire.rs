@@ -992,10 +992,9 @@ pub const READING_ZID_BYTES: usize = 2 * CREDENTIAL_ZID_BYTES + 1;
 /// carried it.
 ///
 /// Defined here, beside the reader, so that every library that reads an answer for a C caller
-/// hands out this struct and these branches: the library a participant links
-/// (`wz_capi_c_lifecycle_read`) and the one an observer links without a session
-/// (`wz_dissect_lifecycle_read`). Each library's header spells the struct under its own name;
-/// both are this layout.
+/// hands out these members and these branches: the one an observer links without a session
+/// (`wz_dissect_lifecycle_read`) this struct as it lies, and the library a participant links
+/// (`wz_capi_c_lifecycle_read`) the same members in a struct the program sizes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct AnswerReading {

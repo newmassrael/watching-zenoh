@@ -85,7 +85,27 @@ impl Default for zext_transfer_binding_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
-crate::sized_in::sized_in!(unsafe zext_transfer_binding_options_t);
+crate::sized_in::sized_in!(unsafe zext_transfer_binding_options_t, reserved: [
+    reserved_size,
+    reserved_tail,
+]);
+
+/// The options at `at`, read under the size rule: its codes, and `UNSUPPORTED` for a reserved byte
+/// set.
+///
+/// # Safety
+/// `at` is null or a struct of `struct_size` readable bytes.
+pub(super) unsafe fn binding_options(
+    at: *const zext_transfer_binding_options_t,
+) -> Result<zext_transfer_binding_options_t, ZResult> {
+    // SAFETY: the caller's.
+    let options = unsafe { read_in(at) }?;
+    let mut reserved = options.reserved_size.iter().chain(&options.reserved_tail);
+    if reserved.any(|byte| *byte != 0) {
+        return Err(UNSUPPORTED);
+    }
+    Ok(options)
+}
 
 /// The defaults [`super::zext_transfer_binding_options_default`] writes.
 pub(super) const BINDING_DEFAULTS: Defaults = defaults!(sized zext_transfer_binding_options_t);
@@ -388,7 +408,7 @@ pub(super) unsafe fn bind(
         let options = if options.is_null() {
             zext_transfer_binding_options_t::default()
         } else {
-            match read_in(options) {
+            match binding_options(options) {
                 Ok(options) => options,
                 Err(code) => {
                     if code == INVALID {
@@ -398,14 +418,6 @@ pub(super) unsafe fn bind(
                 }
             }
         };
-        if options
-            .reserved_size
-            .iter()
-            .chain(&options.reserved_tail)
-            .any(|byte| *byte != 0)
-        {
-            return UNSUPPORTED;
-        }
         let facts = match facts(session) {
             Ok(facts) => facts,
             Err(code) => return code,

@@ -162,7 +162,7 @@ impl zext_link_cause_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are an unstated cause.
 #[cfg(feature = "app-transport")]
-crate::sized_in::sized_in!(unsafe zext_link_cause_t);
+crate::sized_in::sized_in!(unsafe zext_link_cause_t, reserved: [reserved]);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 #[cfg(feature = "link-event-cause")]

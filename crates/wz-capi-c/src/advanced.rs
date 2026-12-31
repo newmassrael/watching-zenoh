@@ -106,7 +106,7 @@ use crate::result::{
     Z_EUNAVAILABLE, Z_OK,
 };
 use crate::session::{session_handle, EngineHold};
-use crate::sized::read_in;
+use crate::sized_in::read_in;
 use crate::sub::{
     let_go_placed, placed, z_subscriber_options_t, CClosure, StatePlace, SubscriberHolder,
     SUBSCRIBER_SET,
@@ -789,7 +789,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
 }
 
 /// What an advanced publisher's declaration states beside upstream's options
-/// ([`wz_capi_c_declare_advanced_publisher_ext`]), sized by the program (`crate::sized`): all
+/// ([`wz_capi_c_declare_advanced_publisher_ext`]), sized by the program (`crate::sized_in`): all
 /// zero states nothing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -805,7 +805,7 @@ pub struct wz_capi_c_advanced_publisher_ext_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero is a valid value that states nothing.
-crate::sized::sized_in!(unsafe wz_capi_c_advanced_publisher_ext_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_advanced_publisher_ext_t, reserved: [reserved]);
 
 /// `ze_declare_advanced_publisher`, stating more than its options do (`ext`, null for nothing).
 /// With `link_history_ms` above 0, each link that comes up after the declaration carries none of
@@ -840,7 +840,7 @@ pub unsafe extern "C" fn wz_capi_c_declare_advanced_publisher_ext(
 }
 
 /// The wait of each new link's gate `ext` states, `None` for none or a null `ext`: refused as
-/// `crate::sized::read_in` refuses the struct, and with `WZ_CAPI_C_E_UNSUPPORTED` for a reserved
+/// `crate::sized_in::read_in` refuses the struct, and with `WZ_CAPI_C_E_UNSUPPORTED` for a reserved
 /// byte set or, in a build without `link-history-gate`, a wait stated.
 ///
 /// # Safety
@@ -2384,16 +2384,13 @@ mod tests {
             } else {
                 assert_eq!(stated, Err(WZ_CAPI_C_E_UNSUPPORTED));
             }
-            assert_eq!(
-                link_history_of(&ext(0, [0, 1, 0, 0])),
-                Err(WZ_CAPI_C_E_UNSUPPORTED)
-            );
-            let short = wz_capi_c_advanced_publisher_ext_t {
-                struct_size: core::mem::size_of::<usize>(),
-                ..ext(500, [0; 4])
-            };
-            assert_eq!(link_history_of(&short), Err(Z_EINVAL));
         }
+        crate::sized_in::the_size_rule_holds::<wz_capi_c_advanced_publisher_ext_t>(
+            &ext(0, [0; 4]),
+            Z_OK,
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            |at| unsafe { link_history_of(at) }.err().unwrap_or(Z_OK),
+        );
     }
 
     /// The gate of each link that comes up after an advanced publisher's declaration

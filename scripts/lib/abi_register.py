@@ -174,6 +174,12 @@ a struct points to, has a row; a closure's call hands its struct on and reads no
 only a callback is given is sized by the library, so neither asks one. And each row is read by a source
 of the library, whose sources state no base another way.
 
+A door refuses a reserved byte a program set, as it refuses one past the struct it knows: a later
+revision may name a member there, and a program that sets it expects it to act. What a door does no table
+can say, so the doors are asked (reserved_findings): sized_in! names every reserved member of the struct,
+those of a struct it holds included, and a test hands a door that reads the struct to the size rule's
+check by the struct's name, which sets each of those bytes in turn.
+
 ## Approvers
 
 Who approved a change is said to every reader of the register, of the baselines and of the data a
@@ -1565,9 +1571,16 @@ STRUCT_BASES = Path("crates/wz-capi-port/src/struct_bases.rs")
 BASES_RE = re.compile(r"^struct_bases! \{\n(.*?)^\}", re.S | re.M)
 BASE_ROW = re.compile(r"(\w+): (\d+), (\d+);")
 #: What a source that states or reads a base holds one of.
-BASE_WORDS = ("sized_in!(", "sized_out!(", "struct_bases::", "SizedIn for", "SizedOut for")
+BASE_WORDS = ("sized_in!(", "sized_out!(", "struct_bases::", "SizedIn for", "SizedOut for", "pub struct zext_",
+              "pub struct wz_capi_c_", "the_size_rule_holds::<")
 BASE_READ = re.compile(r"\bsized_(?:in|out)!\(unsafe (\w+)|\bstruct_bases::(\w+)")
 BASE_BY_HAND = re.compile(r"\bunsafe impl\b[^;{]*?\bSized(?:In|Out) for (\w+)")
+READ_IN = re.compile(r"\bsized_in!\(unsafe (\w+)(?: as \w+)?(?:, reserved: \[(.*?)\])?\);", re.S)
+ATTRIBUTE = re.compile(r"#\[[^\n]*\]\s*$", re.M)
+STRUCT_OF = re.compile(r"^pub struct (\w+) \{\n(.*?)^\}", re.S | re.M)
+STRUCT_MEMBER = re.compile(r"^    (?:pub(?:\([^)]*\))? )?(\w+): (.+?),$", re.M)
+#: A door handed to the size rule's check: the struct is named, so the check is found by it.
+ASKED = re.compile(r"\bthe_size_rule_holds::<(\w+)>\(")
 LAID_OUT = re.compile(r"struct <\w+> size=(\d+) \{(struct_size@0:.*)\}")
 MEMBER = re.compile(r"(\w+)@(\d+):")
 POINTED_TO = re.compile(r"@\d+:(?:const )?(?:struct <)?(\w+)>? \*(?=;|\Z)")
@@ -1685,6 +1698,48 @@ def base_findings(family: Family, rows: dict[str, tuple[int, int]], was: dict[st
     return out
 
 
+def reserved_members(name: str, structs: dict[str, list[tuple[str, str]]]) -> list[str]:
+    """The reserved members of the struct 'name' of 'structs' (its members and their types), and those of each
+    struct it holds, by their path from it."""
+    out = []
+    for member, kind in structs.get(name, []):
+        if member.startswith("reserved"):
+            out.append(member)
+        elif re.fullmatch(r"[\w:]+", kind):  # held, not pointed to: a pointer's struct is read by its own door
+            out += [f"{member}.{inner}" for inner in reserved_members(kind.rsplit("::", 1)[-1], structs)]
+    return out
+
+
+def reserved_findings(family: Family, sources: dict[str, str]) -> list[str]:
+    """Each struct a door of 'family' reads (sized_in!) whose reserved members the macro does not name as the
+    struct has them, and each with one that no test hands a door of (section Struct bases)."""
+    listed: dict[str, set[str]] = {}
+    for text in sources.values():
+        for name, members in READ_IN.findall(text):
+            if name.startswith(family.sized):
+                listed.setdefault(name, set()).update(
+                    member for member in map(str.strip, ATTRIBUTE.sub("", members).split(",")) if member)
+    structs: dict[str, list[tuple[str, str]]] = {}
+    for text in sources.values():
+        for name, body in STRUCT_OF.findall(text):
+            structs.setdefault(name, []).extend(STRUCT_MEMBER.findall(body))
+    asked = {name for text in sources.values() for name in ASKED.findall(text)}
+    out = []
+    for name, said in sorted(listed.items()):
+        if name not in structs:
+            out.append(f"{name}: sized_in! names a struct no source of {family.name} declares")
+            continue
+        held = set(reserved_members(name, structs))
+        out += [f"{name}: its reserved member {member} is not in sized_in!'s reserved list, so no door is asked "
+                f"whether it refuses it set" for member in sorted(held - said)]
+        out += [f"{name}: sized_in! names a reserved member {member} the struct does not have"
+                for member in sorted(said - held)]
+        if held and name not in asked:
+            out.append(f"{name}: no test hands a door that reads it to the_size_rule_holds::<{name}>, so a door "
+                       "that takes a reserved byte set is not seen")
+    return out
+
+
 def approved_words(base: dict | None, register: dict, records: list[dict]) -> list[str]:
     """What each approved change this tree makes tells a reader: the summaries of 'records' that are a
     meaning's or a break's, and those of the revisions of 'register' the base's 'base' has not,
@@ -1791,6 +1846,8 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
                     findings += profile_findings(profile_values(declared, before),
                                                  profile_values(stated, str(CATALOG)), answers, said)
             if sized is not None:
+                doors = {path: read(Path(path)) or "" for path in sized.sources.get(family.name, [])}
+                findings += reserved_findings(family, doors)
                 table = read(STRUCT_BASES)
                 was = struct_bases(sized.base, "the base's table") if sized.base is not None else {}
                 if table is None and was:
@@ -1800,8 +1857,7 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
                         family, struct_bases(table, str(STRUCT_BASES)), was,
                         [json.loads(body) for path, body in held_by[family.name].items()
                          if family.baselines and path.endswith(".json")],
-                        {path: read(Path(path)) or "" for path in sized.sources.get(family.name, [])},
-                        approved_words(base, register, mine))
+                        doors, approved_words(base, register, mine))
         except Refusal as err:
             findings.append(str(err))
         findings += told_findings(register, mine, family)
@@ -3414,6 +3470,33 @@ def struct_base_arms(arm) -> None:
     by_hand = found(sources={**source, "b.rs": "unsafe impl SizedIn for zext_a_t {}\nunsafe impl SizedIn for Grown {}\n"})
     arm("struct bases: an impl written by hand is refused, and a test's own type is not",
         len(by_hand) == 1 and by_hand[0].startswith("b.rs: ") and "zext_a_t" in by_hand[0], by_hand)
+    declared = ("pub struct zext_a_t {\n    pub struct_size: usize,\n    #[cfg(feature = \"x\")]\n"
+                "    pub reserved_size: [u8; 8 - size_of::<usize>()],\n    pub held: crate::b::zext_h_t,\n"
+                "    pub at: *mut crate::b::zext_h_t,\n}\n"
+                "pub struct zext_h_t {\n    pub first: u8,\n    pub reserved: [u8; 7],\n}\n")
+    macro = "sized_in!(unsafe zext_a_t, reserved: [\n    #[cfg(feature = \"x\")]\n    reserved_size,\n    held.reserved,\n]);\n"
+    test = "the_size_rule_holds::<zext_a_t>(&full, Z_OK, door);\n"
+
+    def left(*texts: str) -> list[str]:
+        return reserved_findings(PICO, {f"{at}.rs": text for at, text in enumerate(texts)})
+
+    arm("reserved members: a list that names each, one of a struct it holds and one under a cfg, and a test pass",
+        left(declared, macro, test) == [], left(declared, macro, test))
+    short = left(declared, macro.replace("    held.reserved,\n", ""), test)
+    arm("reserved members: one of a struct it holds left out is refused",
+        len(short) == 1 and "member held.reserved is not in" in short[0], short)
+    bare = left(declared, "sized_in!(unsafe zext_a_t as zext_a_read);", test)
+    arm("reserved members: a struct read with no list is refused for each", len(bare) == 2, bare)
+    extra = left(declared.replace("    pub reserved: [u8; 7],\n", ""), macro, test)
+    arm("reserved members: a name the struct has not is refused",
+        len(extra) == 1 and "held.reserved the struct does not have" in extra[0], extra)
+    unasked = left(declared, macro, "the_size_rule_holds(&full, Z_OK, door);")
+    arm("reserved members: a struct no test names to the size rule is refused",
+        len(unasked) == 1 and "no test hands a door" in unasked[0], unasked)
+    arm("reserved members: a struct of none asks no test",
+        left("pub struct zext_a_t {\n    pub struct_size: usize,\n}\n", "sized_in!(unsafe zext_a_t);") == [])
+    unknown = left("sized_in!(unsafe zext_a_t);")
+    arm("reserved members: a struct no source declares is refused", len(unknown) == 1, unknown)
     arm("struct bases: the other library's rows are its own to judge",
         found({**held, "wz_capi_c_a_t": (1, 1)}, was={**held, "wz_capi_c_b_t": (1, 1)}) == [])
 

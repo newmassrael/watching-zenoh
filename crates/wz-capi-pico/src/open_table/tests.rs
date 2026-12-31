@@ -555,12 +555,17 @@ fn a_refused_table_leaves_no_session_and_lets_go_of_the_declarations() {
 #[test]
 fn a_device_is_read_as_far_as_its_program_sized_it() {
     let table = table(&[]);
-    crate::sized_in::the_size_rule_holds(&zext_open_device_t::NOTHING, Z_OK, |device| {
-        let mut config = Config(z_owned_config_t::null_value());
-        // SAFETY: a live table, and a device of the bytes its size says.
-        let read = unsafe { state_open(&mut config.0, table.as_ptr().cast(), HEAD_BYTES, device) };
-        read.err().unwrap_or(Z_OK)
-    });
+    crate::sized_in::the_size_rule_holds::<zext_open_device_t>(
+        &zext_open_device_t::NOTHING,
+        Z_OK,
+        |device| {
+            let mut config = Config(z_owned_config_t::null_value());
+            // SAFETY: a live table, and a device of the bytes its size says.
+            let read =
+                unsafe { state_open(&mut config.0, table.as_ptr().cast(), HEAD_BYTES, device) };
+            read.err().unwrap_or(Z_OK)
+        },
+    );
 }
 
 /// A table that waits for the program's transport is refused by an open that is handed none. Turned

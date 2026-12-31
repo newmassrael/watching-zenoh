@@ -20,7 +20,10 @@ pub use shape::{
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no entry, no
 // room, a group once).
 #[cfg(feature = "link-report")]
-crate::sized_in::sized_in!(unsafe zext_link_report_t);
+crate::sized_in::sized_in!(unsafe zext_link_report_t, reserved: [
+    reserved_size,
+    reserved_group_entries,
+]);
 
 /// What counts the sends of one get or write: a program's report a door read and found it can
 /// fill, where it lies, which holds its own counts.
@@ -446,8 +449,26 @@ mod tests {
         );
     }
 
+    /// A report is read by the rule every struct a program sizes is. Turned red by `ReportOut::of`
+    /// reading it whole, or taking a reserved byte.
+    #[test]
+    fn a_report_is_read_no_further_than_its_size() {
+        let report = report_of(core::ptr::null_mut(), 0);
+        crate::sized_in::the_size_rule_holds::<zext_link_report_t>(
+            &report,
+            crate::result::Z_OK,
+            |at| {
+                let mut held = crate::sized_in::in_its_place(at);
+                // SAFETY: a writable report of its `struct_size` bytes, with no entries.
+                unsafe { ReportOut::of(held.as_mut_ptr().cast()) }
+                    .err()
+                    .unwrap_or(crate::result::Z_OK)
+            },
+        );
+    }
+
     /// A report the door cannot fill is refused before anything is written: a NULL array with
-    /// room, a size short of the base, a reserved byte set. No room and no array counts every
+    /// room, a size short of the base. No room and no array counts every
     /// send past it. Turned red by `ReportOut::of` taking any of the refused ones.
     #[test]
     fn a_report_the_door_cannot_fill_is_refused() {
@@ -466,18 +487,6 @@ mod tests {
             "a size short of the base"
         );
         report.struct_size = core::mem::size_of::<zext_link_report_t>();
-        // A 64-bit target has no reserved byte to set.
-        if let Some(byte) = report.reserved_size.first_mut() {
-            *byte = 1;
-        }
-        if report.reserved_size.iter().any(|byte| *byte != 0) {
-            // SAFETY: as above.
-            assert_eq!(
-                unsafe { ReportOut::of(&mut report) }.err(),
-                Some(crate::result::ZEXT_ERR_UNSUPPORTED)
-            );
-            report.reserved_size = [0; 8 - core::mem::size_of::<usize>()];
-        }
         // SAFETY: as above.
         let out = unsafe { ReportOut::of(&mut report) }.expect("CONTROL: no room, no array");
         let past = out.note(None, None, LinkOutcome::Dropped);
@@ -591,12 +600,6 @@ mod tests {
         report.group_entries = ZEXT_GROUP_ENTRIES_PER_MEMBER;
         assert!(read(&mut report).expect("per member").by_member());
         report.group_entries = ZEXT_GROUP_ENTRIES_PER_MEMBER + 1;
-        assert_eq!(
-            read(&mut report).err(),
-            Some(crate::result::ZEXT_ERR_UNSUPPORTED)
-        );
-        report.group_entries = ZEXT_GROUP_ENTRIES_PER_MEMBER;
-        report.reserved_group_entries[6] = 1;
         assert_eq!(
             read(&mut report).err(),
             Some(crate::result::ZEXT_ERR_UNSUPPORTED)

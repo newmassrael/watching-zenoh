@@ -90,22 +90,27 @@ static bool wait_for(atomic_int *counter, int want) {
 }
 
 static void check_layout(void) {
-    CHECK(sizeof(wz_capi_c_offload_options_t) == 1, "options size");
-    CHECK(offsetof(wz_capi_c_offload_options_t, overload) == 0, "options overload");
+    /* The lane is a 64-bit host, where struct_size takes 8 bytes. */
+    CHECK(sizeof(wz_capi_c_offload_options_t) == 16, "options size");
+    CHECK(offsetof(wz_capi_c_offload_options_t, struct_size) == 0, "options struct_size");
+    CHECK(offsetof(wz_capi_c_offload_options_t, overload) == 8, "options overload");
+    CHECK(offsetof(wz_capi_c_offload_options_t, reserved) == 9, "options reserved");
 
-    CHECK(sizeof(wz_capi_c_offload_stats_t) == 88, "stats size %zu",
+    CHECK(sizeof(wz_capi_c_offload_stats_t) == 96, "stats size %zu",
           sizeof(wz_capi_c_offload_stats_t));
-    CHECK(offsetof(wz_capi_c_offload_stats_t, queued_events) == 0, "queued_events");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, event_capacity) == 8, "event_capacity");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, pending_bytes) == 16, "pending_bytes");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, byte_capacity) == 24, "byte_capacity");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, refused_events_full) == 32, "refused_events_full");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, refused_bytes_full) == 40, "refused_bytes_full");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, refused_stopping) == 48, "refused_stopping");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, evicted) == 56, "evicted");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, dropped_reliable) == 64, "dropped_reliable");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, dropped_best_effort) == 72, "dropped_best_effort");
-    CHECK(offsetof(wz_capi_c_offload_stats_t, overload) == 80, "overload");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, queued_events) == 8, "queued_events");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, event_capacity) == 16, "event_capacity");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, pending_bytes) == 24, "pending_bytes");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, byte_capacity) == 32, "byte_capacity");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, refused_events_full) == 40, "refused_events_full");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, refused_bytes_full) == 48, "refused_bytes_full");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, refused_stopping) == 56, "refused_stopping");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, evicted) == 64, "evicted");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, dropped_reliable) == 72, "dropped_reliable");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, dropped_best_effort) == 80, "dropped_best_effort");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, overload) == 88, "overload");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, struct_size) == 0, "struct_size");
+    CHECK(offsetof(wz_capi_c_offload_stats_t, reserved) == 89, "reserved");
 }
 
 static void check_values(void) {
@@ -116,7 +121,11 @@ static void check_values(void) {
 
     wz_capi_c_offload_options_t options;
     memset(&options, 0xa5, sizeof options);
+    options.struct_size = sizeof options;
     wz_capi_c_offload_options_default(&options);
+    CHECK(options.struct_size == sizeof options && options.reserved[0] == 0 &&
+              options.reserved[6] == 0,
+          "the default keeps the size and zeroes what is reserved");
     CHECK(options.overload == WZ_CAPI_C_OVERLOAD_REJECT, "default statement %d",
           options.overload);
     /* NULL is no write and no fault. */
@@ -136,6 +145,7 @@ static void check_null_refusals(void) {
 
     wz_capi_c_offload_stats_t stats;
     memset(&stats, 0xa5, sizeof stats);
+    stats.struct_size = sizeof stats;
     wz_capi_c_offload_stats_t untouched = stats;
     CHECK(wz_capi_c_subscriber_offload_stats(NULL, &stats) == Z_ENULL, "stats of no subscriber");
     CHECK(memcmp(&stats, &untouched, sizeof stats) == 0, "stats written on a refusal");
@@ -192,7 +202,12 @@ static void check_session(void) {
 
         wz_capi_c_offload_stats_t stats;
         memset(&stats, 0xa5, sizeof stats);
+        stats.struct_size = sizeof stats - 1;
+        CHECK(wz_capi_c_subscriber_offload_stats(z_loan(subscriber), &stats) == Z_EINVAL,
+              "stats into a struct short of the base");
+        stats.struct_size = sizeof stats;
         CHECK(wz_capi_c_subscriber_offload_stats(z_loan(subscriber), &stats) == Z_OK, "stats");
+        CHECK(stats.struct_size == sizeof stats, "the bytes written");
         CHECK(stats.overload == WZ_CAPI_C_OVERLOAD_REJECT, "stats overload %d", stats.overload);
         CHECK(stats.event_capacity >= 1, "event capacity");
         CHECK(stats.byte_capacity >= 1, "byte capacity");
@@ -210,7 +225,8 @@ static void check_session(void) {
     /* block is refused, the closure dropped once and nothing declared. */
     seen_t blocked;
     seen_init(&blocked);
-    wz_capi_c_offload_options_t block = {WZ_CAPI_C_OVERLOAD_BLOCK};
+    wz_capi_c_offload_options_t block = {.struct_size = sizeof block,
+                                         .overload = WZ_CAPI_C_OVERLOAD_BLOCK};
     z_owned_subscriber_t refused;
     memset(&refused, 0xa5, sizeof refused);
     rc = declare(loaned, &refused, "wz/c/offload/block", &blocked, &block);
@@ -222,7 +238,7 @@ static void check_session(void) {
     /* A value that names no answer. */
     seen_t invalid;
     seen_init(&invalid);
-    wz_capi_c_offload_options_t nine = {9};
+    wz_capi_c_offload_options_t nine = {.struct_size = sizeof nine, .overload = 9};
     memset(&refused, 0xa5, sizeof refused);
     rc = declare(loaned, &refused, "wz/c/offload/invalid", &invalid, &nine);
     CHECK(rc == Z_EINVAL, "an unnamed value answered %d", rc);
@@ -230,16 +246,38 @@ static void check_session(void) {
     CHECK(atomic_load(&invalid.drops) == 1, "Z_EINVAL dropped the closure %d times",
           atomic_load(&invalid.drops));
 
+    /* A statement that sets a reserved byte, and one whose struct_size was
+     * never set. */
+    wz_capi_c_offload_options_t reserved = {.struct_size = sizeof reserved,
+                                            .overload = WZ_CAPI_C_OVERLOAD_REJECT,
+                                            .reserved = {1}};
+    wz_capi_c_offload_options_t unsized_options = {.overload = WZ_CAPI_C_OVERLOAD_REJECT};
+    const struct {
+        const wz_capi_c_offload_options_t *stated;
+        z_result_t answer;
+    } not_taken[] = {{&reserved, WZ_CAPI_C_E_UNSUPPORTED}, {&unsized_options, Z_EINVAL}};
+    for (size_t i = 0; i < sizeof not_taken / sizeof not_taken[0]; i++) {
+        seen_t unread;
+        seen_init(&unread);
+        memset(&refused, 0xa5, sizeof refused);
+        rc = declare(loaned, &refused, "wz/c/offload/unread", &unread, not_taken[i].stated);
+        CHECK(rc == not_taken[i].answer, "statement %zu answered %d", i, rc);
+        CHECK(!z_internal_subscriber_check(&refused), "a subscriber left behind by a statement");
+        CHECK(atomic_load(&unread.drops) == 1, "a statement dropped the closure %d times",
+              atomic_load(&unread.drops));
+    }
+
     /* The build's policy, asked for by name: taken, or refused exactly as
      * block is when that policy is block. Which, this program cannot know. */
     seen_t asked;
     seen_init(&asked);
-    wz_capi_c_offload_options_t build = {WZ_CAPI_C_OVERLOAD_BUILD};
+    wz_capi_c_offload_options_t build = {.struct_size = sizeof build,
+                                         .overload = WZ_CAPI_C_OVERLOAD_BUILD};
     z_owned_subscriber_t by_build;
     rc = declare(loaned, &by_build, "wz/c/offload/build", &asked, &build);
     CHECK(rc == Z_OK || rc == Z_EUNAVAILABLE, "the build's policy answered %d", rc);
     if (rc == Z_OK) {
-        wz_capi_c_offload_stats_t stats;
+        wz_capi_c_offload_stats_t stats = {.struct_size = sizeof stats};
         CHECK(wz_capi_c_subscriber_offload_stats(z_loan(by_build), &stats) == Z_OK, "stats");
         CHECK(stats.overload != WZ_CAPI_C_OVERLOAD_BLOCK, "a lane that blocks");
         z_drop(z_move(by_build));
@@ -262,6 +300,7 @@ static void check_session(void) {
           "plain declare");
     wz_capi_c_offload_stats_t stats;
     memset(&stats, 0xa5, sizeof stats);
+    stats.struct_size = sizeof stats;
     wz_capi_c_offload_stats_t untouched = stats;
     CHECK(wz_capi_c_subscriber_offload_stats(z_loan(plain), &stats) == Z_EINVAL,
           "stats of a plain subscriber");

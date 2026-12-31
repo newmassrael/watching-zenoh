@@ -97,7 +97,7 @@ pub struct zext_task_attributes_t {
 
 // SAFETY: `#[repr(C)]`, its first field `struct_size`, and all-zero bytes the host's default for
 // every member. A program built before `name` sizes the struct to it, and states no name.
-crate::sized_in::sized_in!(unsafe zext_task_attributes_t);
+crate::sized_in::sized_in!(unsafe zext_task_attributes_t, reserved: [reserved_size, reserved]);
 
 /// The name `raw` holds, or `Z_EINVAL` for one with no NUL in its room or holding a byte that is
 /// not printable ASCII.
@@ -302,22 +302,21 @@ mod tests {
             name: name_room(b"wz-read"),
             ..HOST
         };
-        crate::sized_in::the_size_rule_holds(&stated, Z_OK, |at| {
+        crate::sized_in::the_size_rule_holds::<zext_task_attributes_t>(&stated, Z_OK, |at| {
             // SAFETY: the rule hands a struct of its `struct_size` readable bytes.
-            match unsafe { crate::sized_in::read_in(at) } {
-                Ok(read) => {
-                    let name = attributes_of(&read).map(|read| read.name);
-                    let whole = read.struct_size >= core::mem::size_of::<zext_task_attributes_t>();
-                    let expected = if whole {
-                        ThreadName::new(b"wz-read").expect("printable and short")
-                    } else {
-                        ThreadName::NONE
-                    };
-                    assert_eq!(name, Ok(expected), "a struct of {} bytes", read.struct_size);
-                    Z_OK
-                }
-                Err(code) => code,
-            }
+            let read = unsafe { crate::sized_in::read_in(at) }
+                .and_then(|raw| Ok((attributes_of(&raw)?.name, raw.struct_size)));
+            let (name, bytes) = match read {
+                Ok(read) => read,
+                Err(code) => return code,
+            };
+            let expected = if bytes >= core::mem::size_of::<zext_task_attributes_t>() {
+                ThreadName::new(b"wz-read").expect("printable and short")
+            } else {
+                ThreadName::NONE
+            };
+            assert_eq!(name, expected, "a struct of {bytes} bytes");
+            Z_OK
         });
     }
 
@@ -572,11 +571,10 @@ mod tests {
         }
     }
 
-    /// The door refuses a NULL session and NULL attributes before anything is kept, and keeps
-    /// the size rule of a sized struct. Turned red by a door that reads past a NULL, or past the
-    /// program's `struct_size`.
+    /// The door refuses a NULL session before anything is kept. Turned red by a door that reads past
+    /// a NULL.
     #[test]
-    fn a_null_argument_is_refused_and_the_size_rule_holds() {
+    fn a_null_session_is_refused() {
         // SAFETY: null is the case the door handles itself; the struct is this frame's.
         unsafe {
             assert_eq!(
@@ -584,11 +582,5 @@ mod tests {
                 Z_ERR_NULL
             );
         }
-        crate::sized_in::the_size_rule_holds(&HOST, Z_OK, |at| {
-            // SAFETY: the rule's buffers hold their `struct_size` bytes.
-            unsafe { crate::sized_in::read_in(at) }
-                .and_then(|raw| attributes_of(&raw))
-                .map_or_else(|code| code, |_| Z_OK)
-        });
     }
 }

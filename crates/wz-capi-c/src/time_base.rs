@@ -29,6 +29,7 @@ use crate::abi::{z_loaned_config_t, Handle};
 use crate::config::config_state;
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::sized_in::read_in;
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing. Called from
 /// whichever thread reads a session's clock, possibly several at once.
@@ -37,13 +38,28 @@ pub type wz_capi_c_time_base_now_fn = wz_node_time::time_base::NowFn;
 /// The program's `drop(context)`, run once when the time base is gone.
 pub type wz_capi_c_time_base_drop_fn = wz_node_time::time_base::DropFn;
 
-/// The calls the program supplies. `now_ns` is required; `drop` may be NULL.
+/// The calls the program supplies, sized by the program (`crate::sized_in`). `now_ns` is required;
+/// `drop` may be NULL.
 #[repr(C)]
 pub struct wz_capi_c_time_base_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
     pub context: *mut c_void,
     pub now_ns: Option<wz_capi_c_time_base_now_fn>,
     pub drop: Option<wz_capi_c_time_base_drop_fn>,
 }
+
+crate::sized_in::sized_in!(unsafe wz_capi_c_time_base_t);
+
+// The base ends with `now_ns`, and no byte of the struct is padding.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(
+        offset_of!(wz_capi_c_time_base_t, now_ns) + size_of::<usize>()
+            == crate::struct_bases::wz_capi_c_time_base_t
+    );
+    assert!(size_of::<wz_capi_c_time_base_t>() == 4 * size_of::<usize>());
+};
 
 /// An owned time base. One handle; wz-own, so there is no upstream size to pad to.
 #[repr(C)]
@@ -97,16 +113,19 @@ pub(crate) unsafe fn hold_of(
 /// `wz_capi_c_time_base_new` again, and to nothing else.
 pub type wz_capi_c_time_base_storage_t = wz_node_time::time_base::TimeBaseStorage;
 
-/// A time base over the program's calls in `time_base`, which are copied, lying in `storage`.
-/// `this_` holds the gravestone on every error.
+/// A time base over the program's calls in `time_base`, which are copied no further than its
+/// `struct_size` (`crate::sized_in::read_in`), lying in `storage`. `this_` holds the gravestone on
+/// every error.
 ///
 /// `Z_OK`; `Z_ENULL` for a null `this_`, `storage` or `time_base`, or a null `now_ns`;
-/// `Z_EINVAL` for a `storage` whose time base a hold still has.
+/// `Z_EINVAL` for a `struct_size` short of the base, or a `storage` whose time base a hold still
+/// has; `WZ_CAPI_C_E_UNSUPPORTED` for a call set that this build does not have.
 ///
 /// # Safety
 /// `this_` is writable; `storage` is null or a storage of the program's as
-/// `wz_capi_c_time_base_storage_t` states; `time_base` is null or readable; `now_ns` is safe to
-/// call with `context` from any thread for as long as the time base lives.
+/// `wz_capi_c_time_base_storage_t` states; `time_base` is null or holds `struct_size`
+/// readable bytes; `now_ns` is safe to call with `context` from any thread for as long as the time
+/// base lives.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_time_base_new(
     this_: *mut wz_capi_c_owned_time_base_t,
@@ -119,11 +138,14 @@ pub unsafe extern "C" fn wz_capi_c_time_base_new(
         }
         // SAFETY: the caller's contract.
         unsafe { *this_ = wz_capi_c_owned_time_base_t::null_value() };
-        if storage.is_null() || time_base.is_null() {
+        if storage.is_null() {
             return Z_ENULL;
         }
         // SAFETY: as above.
-        let calls = unsafe { &*time_base };
+        let calls = match unsafe { read_in(time_base) } {
+            Ok(calls) => calls,
+            Err(code) => return code,
+        };
         let Some(now_ns) = calls.now_ns else {
             return Z_ENULL;
         };
@@ -296,6 +318,7 @@ mod tests {
 
     fn calls(program: &Program) -> wz_capi_c_time_base_t {
         wz_capi_c_time_base_t {
+            struct_size: core::mem::size_of::<wz_capi_c_time_base_t>(),
             context: program as *const Program as *mut c_void,
             now_ns: Some(read),
             drop: Some(dropped),
@@ -346,6 +369,38 @@ mod tests {
             z_config_drop((&mut config as *mut z_owned_config_t).cast());
         }
         assert_eq!(program.drops.load(Ordering::SeqCst), 0);
+    }
+
+    /// The program's table is read no further than its `struct_size`: a table that ends after
+    /// `now_ns` makes a time base with no drop to run, and one refused leaves the gravestone. Turned
+    /// red by a door that reads this build's table whatever the program's size.
+    #[test]
+    fn the_table_is_read_no_further_than_its_size() {
+        let program = Program::default();
+        let mut made = 0;
+        // Each time base made is dropped before the next is, so one storage serves them in turn.
+        let storage = storage();
+        crate::sized_in::the_size_rule_holds(&calls(&program), Z_OK, |at| {
+            let mut time_base = wz_capi_c_owned_time_base_t::null_value();
+            // SAFETY: `time_base` is writable, `storage` the test's own and `at` holds its
+            // `struct_size` bytes; a live time base is dropped once.
+            unsafe {
+                let code = wz_capi_c_time_base_new(&mut time_base, storage, at);
+                let live = wz_capi_c_internal_time_base_check(&time_base);
+                assert_eq!(live, code == Z_OK);
+                if live {
+                    made += 1;
+                    wz_capi_c_time_base_drop(wz_capi_c_time_base_move(&mut time_base));
+                }
+                code
+            }
+        });
+        assert_eq!(made, 3, "the whole, the base and the zero-tailed tables");
+        assert_eq!(
+            program.drops.load(Ordering::SeqCst),
+            2,
+            "a table of the base has no drop to run"
+        );
     }
 
     /// A storage whose time base a hold still has is refused, the slot left the gravestone and

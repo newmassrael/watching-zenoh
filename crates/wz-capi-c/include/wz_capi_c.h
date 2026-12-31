@@ -111,6 +111,38 @@ extern "C" {
 int32_t wz_capi_c_abi_version(void);
 
 /* ------------------------------------------------------------------ *
+ * THE STRUCTS A PROGRAM SIZES. Each struct of this header whose first
+ * member is struct_size is the program's: the program sets struct_size to
+ * its sizeof of the struct before every call that takes one, for the
+ * library to read or to write. A later revision adds a member at the end
+ * of a struct and moves none, so a program built with an earlier header
+ * is taken as it was built:
+ *
+ *   - a struct the library reads is read no further than its struct_size,
+ *     and a member past it counts as not stated. One longer than this
+ *     library's is taken where every byte past this library's struct is
+ *     zero, and refused with WZ_CAPI_C_E_UNSUPPORTED where one is not,
+ *     as is a reserved member that is not zero: zero a struct before you
+ *     fill it, or let its _default function write it;
+ *   - a struct the library writes is written no further than its
+ *     struct_size, which the library then sets to the bytes it wrote;
+ *   - a _default function writes no further than the struct_size it is
+ *     handed, which it keeps;
+ *   - a struct_size short of the base, the members the struct had when it
+ *     took its size, is refused with Z_EINVAL and nothing is written; a
+ *     _default function writes nothing then.
+ *
+ * Until revision @abi-revision(sized-structs-c) these had no struct_size,
+ * and a program built with an earlier header must be built again:
+ * wz_capi_c_segment_result_t, wz_capi_c_segment_put_options_t,
+ * wz_capi_c_member_options_t, wz_capi_c_event_t,
+ * wz_capi_c_lifecycle_words_t, wz_capi_c_lifecycle_read_t,
+ * wz_capi_c_identity_t, wz_capi_c_entity_ext_t, wz_capi_c_publish_ext_t,
+ * wz_capi_c_query_ext_t, wz_capi_c_offload_options_t,
+ * wz_capi_c_offload_stats_t and wz_capi_c_time_base_t.
+ * ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ *
  * The layout report -- each type's footprint as this build lays it out.
  * ------------------------------------------------------------------ */
 
@@ -795,16 +827,22 @@ typedef struct wz_capi_c_moved_segment_sender_t { wz_capi_c_owned_segment_sender
 
 /* How far one put or split went: the transfer number the pieces carried
  * (0 when the message was refused), how many pieces the message was cut
- * into (0 when refused), and how many went out. */
+ * into (0 when refused), and how many went out. 32 bytes on a 64-bit
+ * target, 24 on a 32-bit one. */
 typedef struct wz_capi_c_segment_result_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t transfer;
   size_t pieces;
   size_t sent;
 } wz_capi_c_segment_result_t;
 
 /* The timestamp every piece of a put carries, BORROWED for the call;
- * NULL for none. */
+ * NULL for none. 16 bytes on a 64-bit target, 8 on a 32-bit one. */
 typedef struct wz_capi_c_segment_put_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   const z_timestamp_t *timestamp;
 } wz_capi_c_segment_put_options_t;
 
@@ -829,6 +867,7 @@ z_result_t wz_capi_c_segment_sender_new(
     const char *values_json, uint64_t first_transfer,
     wz_capi_c_segment_rollover_t rollover, z_owned_string_t *refusal);
 
+/* Write the default options, no timestamp, no further than struct_size. */
 void wz_capi_c_segment_put_options_default(
     wz_capi_c_segment_put_options_t *this_);
 
@@ -842,7 +881,10 @@ void wz_capi_c_segment_put_options_default(
  * a length. A piece one peer took and another missed does not stop the
  * message, which the peers that took it join from every piece: the code
  * of the first such piece is answered once every piece was put, with
- * `result->sent` equal to `result->pieces`. */
+ * `result->sent` equal to `result->pieces`. Options or a result whose
+ * struct_size is short of the base are Z_EINVAL, and options with a member
+ * set that this library does not have WZ_CAPI_C_E_UNSUPPORTED: nothing is
+ * put then and no number used, and `refusal` is empty. */
 z_result_t wz_capi_c_segment_sender_put(
     const wz_capi_c_loaned_segment_sender_t *this_,
     const z_loaned_publisher_t *publisher, const uint8_t *message,
@@ -1023,22 +1065,30 @@ typedef struct wz_capi_c_moved_closure_group_event_t {
 } wz_capi_c_moved_closure_group_event_t;
 
 /* zenoh-ext Member's builder. `info` is consumed by
- * wz_capi_c_member_new on every path; NULL for none. */
+ * wz_capi_c_member_new on every path but that of a struct_size short of
+ * the base; NULL for none. 40 bytes on a 64-bit target, 32 on a 32-bit
+ * one. */
 typedef struct wz_capi_c_member_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   z_moved_string_t *info;
   uint64_t lease_ms;
   float refresh_ratio;
   wz_capi_c_member_liveliness_t liveliness;
   z_priority_t priority;
+  uint32_t reserved; /* zero */
 } wz_capi_c_member_options_t;
 
 /* The defaults of upstream's Member: no info, an 18 s lease refreshed
- * at 0.75 of it, AUTO liveliness, Z_PRIORITY_DATA_HIGH. */
+ * at 0.75 of it, AUTO liveliness, Z_PRIORITY_DATA_HIGH; written no further
+ * than struct_size. */
 void wz_capi_c_member_options_default(wz_capi_c_member_options_t *this_);
 
 /* Make a member of this id; NULL options are the defaults.
  * Z_EINVAL for an id with a wildcard (upstream refuses it too), an
- * info that is not UTF-8, or an unknown liveliness. */
+ * info that is not UTF-8, an unknown liveliness, a priority outside 1 to
+ * 7, or a struct_size short of the base; WZ_CAPI_C_E_UNSUPPORTED for a
+ * reserved member that is not zero, or a member set that this library does
+ * not have. */
 z_result_t wz_capi_c_member_new(wz_capi_c_owned_member_t *this_,
                                 const z_loaned_keyexpr_t *id,
                                 wz_capi_c_member_options_t *options);
@@ -1244,7 +1294,12 @@ z_result_t wz_capi_c_clock_report(wz_capi_c_clock_event_t event);
 /* A supervised checkpoint missed its deadline; one integer, its number. */
 #define WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED 0xFF01
 
+/* One event: 32 bytes on every target. */
 typedef struct wz_capi_c_event_t {
+    size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+    uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
     uint8_t kind;
     uint8_t level;
     uint8_t arg_count; /* integers the event carries (more than fit the buffer is allowed) */
@@ -1272,7 +1327,9 @@ z_result_t wz_capi_c_event_emit(uint8_t level, uint16_t source, const uint64_t *
 /* Read the event at `*cursor` into `out`, its integers into `args` (up
  * to `args_capacity`; `args` may be NULL when that is 0). `*cursor`
  * moves past the event read or past the events lost. Z_ENULL for a
- * NULL `cursor` or `out`, or a NULL `args` with a capacity. */
+ * NULL `cursor` or `out`, or a NULL `args` with a capacity; Z_EINVAL
+ * for a struct_size short of the base, `*cursor` then where it was. Set
+ * struct_size before every read: a read sets it to the bytes it wrote. */
 z_result_t wz_capi_c_event_read(uint64_t *cursor, wz_capi_c_event_t *out, uint64_t *args,
                                 size_t args_capacity);
 /* Every event before sequence number `upto` has been read and may be
@@ -1402,12 +1459,13 @@ const char *wz_capi_c_conformance_digest(void);
  * words asks (both are checked against one list of keys), and the
  * reading is the one the node's own HOST-WZ-VERDICT line makes.
  *
- *     wz_capi_c_lifecycle_words_t w = { .verb = "close", .of = node_zid,
+ *     wz_capi_c_lifecycle_words_t w = { .struct_size = sizeof w,
+ *                                       .verb = "close", .of = node_zid,
  *                                       .about = peer_zid };
  *     char key[WZ_CAPI_C_LIFECYCLE_KEY_MAX]; const char *why = NULL;
  *     if (wz_capi_c_lifecycle_key(&w, key, sizeof key, &why) == Z_OK)
  *         ... z_get(session, key, ...), then for each reply's payload:
- *     wz_capi_c_lifecycle_read_t r;
+ *     wz_capi_c_lifecycle_read_t r = { .struct_size = sizeof r };
  *     wz_capi_c_lifecycle_read(bytes, len, &r);
  *     if (r.kind == WZ_CAPI_C_LIFECYCLE_VERDICT) ... r.verdict, r.reason */
 
@@ -1420,15 +1478,18 @@ const char *wz_capi_c_conformance_digest(void);
  * asked and `about` the zid of the peer, lower-case hex as z_id_to_string
  * prints them; `whatami` client, peer or router (NULL: client); a reset takes
  * `generation` with `has_generation` true, every other verb none; `mode` dial
- * or passive, an open's (NULL: dial). */
+ * or passive, an open's (NULL: dial). 64 bytes on a 64-bit target, 40 on a
+ * 32-bit one. */
 typedef struct wz_capi_c_lifecycle_words_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   const char *verb;
   const char *of;
   const char *about;
   const char *whatami;
-  bool has_generation;
-  uint64_t generation;
   const char *mode;
+  bool has_generation;
+  uint8_t reserved[7]; /* zero */
+  uint64_t generation;
 } wz_capi_c_lifecycle_words_t;
 
 /* Make the key `@/<of>/<whatami>/session/<verb>/<about>`, with
@@ -1437,9 +1498,11 @@ typedef struct wz_capi_c_lifecycle_words_t {
  * words make no key, `*refusal` (when not NULL) then naming why with one of
  * no-such-verb, no-such-role, no-such-mode, of-is-no-zid, about-is-no-zid,
  * reset-takes-a-generation, only-reset-takes-a-generation,
- * only-open-is-passive, or NULL for a buffer shorter than the key; Z_ENULL
- * for a NULL `words`, `verb`, `of`, `about` or `out`, or a word that is not
- * UTF-8. Nothing is written to `out` on a refusal. */
+ * only-open-is-passive, or NULL for a buffer shorter than the key and for a
+ * struct_size short of the base; Z_ENULL for a NULL `words`, `verb`, `of`,
+ * `about` or `out`, or a word that is not UTF-8; WZ_CAPI_C_E_UNSUPPORTED for a
+ * reserved byte that is not zero, or a member set that this library does not
+ * have. Nothing is written to `out` on a refusal. */
 z_result_t wz_capi_c_lifecycle_key(const wz_capi_c_lifecycle_words_t *words,
                                    char *out, size_t out_len,
                                    const char **refusal);
@@ -1460,29 +1523,31 @@ typedef int32_t wz_capi_c_lifecycle_kind_t;
  * (opening, closing, resetting, already_closed, not_found, duplicate, status,
  * refused), `reason` a refusal's sentence, byte for byte the vocabulary's
  * `verdicts.reasons`, `error` the control channel's error word. A `has_` flag
- * says whether the number beside it was in the answer: `links` on closing and
+ * says whether the number of its name was in the answer: `links` on closing and
  * resetting, `generation` on duplicate, `open` and `closing` (the node's links
  * to the peer) and `intent` on status. `zid` is the node's zid on whoami,
  * NUL-terminated, in the spelling a key and a config's `id` take (lower-case
- * hex, no leading zero, no `+`), and empty otherwise. The same struct, member
- * for member, is wz_dissect_lifecycle_answer in wz_dissect.h, filled by
- * wz_dissect_lifecycle_read: one reading, for a process that links no
- * session library. */
+ * hex, no leading zero, no `+`), and empty otherwise. The same members, at
+ * places of their own, are wz_dissect_lifecycle_answer in wz_dissect.h, filled
+ * by wz_dissect_lifecycle_read: one reading, for a process that links no
+ * session library. 96 bytes on a 64-bit target, 80 on a 32-bit one. */
 typedef struct wz_capi_c_lifecycle_read_t {
-  wz_capi_c_lifecycle_kind_t kind;
+  size_t struct_size; /* sizeof this struct, set by the program */
   const char *verdict;
   const char *reason;
   const char *error;
-  bool has_links;
-  uint32_t links;
-  bool has_generation;
   uint64_t generation;
-  bool has_held;
+  wz_capi_c_lifecycle_kind_t kind;
+  uint32_t links;
   uint32_t open;
   uint32_t closing;
+  bool has_links;
+  bool has_generation;
+  bool has_held; /* open and closing */
   bool has_intent;
   bool intent;
   char zid[33];
+  uint8_t reserved[2];
 } wz_capi_c_lifecycle_read_t;
 
 /* Read an answer a node gave: a verb's reply payload in band, or one line its
@@ -1492,7 +1557,7 @@ typedef struct wz_capi_c_lifecycle_read_t {
  * node's own spelling is read: its members in the order the node writes them
  * (`verdict` first), with no white space, so the same members in another order
  * are UNREADABLE. Z_ENULL for a NULL `out`, or a NULL `bytes` with a non-zero
- * `len`. */
+ * `len`; Z_EINVAL for a struct_size short of the base, nothing written. */
 z_result_t wz_capi_c_lifecycle_read(const uint8_t *bytes, size_t len,
                                     wz_capi_c_lifecycle_read_t *out);
 
@@ -1502,7 +1567,7 @@ z_result_t wz_capi_c_lifecycle_read(const uint8_t *bytes, size_t len,
  * over two paths: no session, no runtime. Call it once, before the first
  * session over TLS:
  *
- *     wz_capi_c_identity_t id;
+ *     wz_capi_c_identity_t id = { .struct_size = sizeof id };
  *     if (wz_capi_c_identity_make("me.crt", "me.key", &id) == Z_OK)
  *         ... the config names me.crt and me.key as
  *             transport/link/tls/connect_certificate and connect_private_key,
@@ -1525,19 +1590,23 @@ z_result_t wz_capi_c_lifecycle_read(const uint8_t *bytes, size_t len,
  * files. `zid`: lower-case hex as z_id_to_string prints it, NUL-terminated,
  * empty on a refusal. On a refusal `file` is "the certificate", "the private
  * key" or "the identity" and `reason` the contract's sentence, static strings
- * this library owns; both NULL otherwise. */
+ * this library owns; both NULL otherwise. 64 bytes on a 64-bit target, 52 on a
+ * 32-bit one. */
 typedef struct wz_capi_c_identity_t {
-  bool made;
-  char zid[WZ_CAPI_C_IDENTITY_ZID_MAX];
+  size_t struct_size; /* sizeof this struct, set by the program */
   const char *file;
   const char *reason;
+  bool made;
+  char zid[WZ_CAPI_C_IDENTITY_ZID_MAX];
+  uint8_t reserved[6];
 } wz_capi_c_identity_t;
 
 /* Make the identity whose certificate is the file `certificate` and whose
  * private key is the file `private_key`, both PEM, unless both are there, and
  * write the zid into `out`, filled from scratch. Z_OK when the identity is
  * there; Z_EIO when it is not, with `file` and `reason` (nothing is made then,
- * and nothing that was there changes); Z_ENULL for a NULL argument. */
+ * and nothing that was there changes); Z_ENULL for a NULL argument; Z_EINVAL
+ * for a struct_size short of the base, nothing made or written. */
 z_result_t wz_capi_c_identity_make(const char *certificate,
                                    const char *private_key,
                                    wz_capi_c_identity_t *out);
@@ -1573,7 +1642,9 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
  * WZ_CAPI_C_E_POLICY_OFF; the same call is taken by a build whose
  * policy is on. Z_EINVAL says the value itself is wrong whatever the
  * build: a retry of no pass, no delay, more than 255 passes or 65535
- * ms, or a target of no byte. A refused declaration leaves its
+ * ms, a target of no byte, or a struct_size short of the base.
+ * WZ_CAPI_C_E_UNSUPPORTED says the statement sets a reserved byte or a
+ * member this library does not have. A refused declaration leaves its
  * out-parameter in the gravestone state; a closure, a payload and the
  * owned fields of the options are consumed on a refusal as on a
  * success, which is what the z_* twins do on every path.
@@ -1590,8 +1661,13 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
  * WZ_CAPI_C_E_VALUE_TOO_LARGE is. */
 #define WZ_CAPI_C_E_POLICY_OFF (-102)
 
-/* What a subscriber or a queryable declaration states. */
+/* What a subscriber or a queryable declaration states: 16 bytes on every
+ * target. */
 typedef struct wz_capi_c_entity_ext_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t link_mask;
 } wz_capi_c_entity_ext_t;
 
@@ -1604,25 +1680,37 @@ typedef struct wz_capi_c_entity_ext_t {
  * whole and the node at that link's end may have received none of it: the code
  * is Z_OK, as zenoh-c's put is told of no link that failed, and Z_EGENERIC in a
  * session that states "refuse" at zext/policies/send-without-link. One lost with
- * a short publish still in its stack is not told. */
+ * a short publish still in its stack is not told. 32 bytes on every target. */
 typedef struct wz_capi_c_publish_ext_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t link_mask;
   uint32_t attempts;
   uint32_t delay_ms;
   uint8_t all_or_none;
+  uint8_t reserved[7]; /* zero */
 } wz_capi_c_publish_ext_t;
 
 /* What a get or a querier declaration states. `has_target` non-zero
  * addresses the query to the node whose identity `target` holds, as
- * z_info_zid reports it for a session; `target` is read only then. */
+ * z_info_zid reports it for a session; `target` is read only then. 40 bytes on
+ * every target. */
 typedef struct wz_capi_c_query_ext_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t link_mask;
   uint8_t has_target;
   z_id_t target;
+  uint8_t reserved[7]; /* zero */
 } wz_capi_c_query_ext_t;
 
 /* Write the statement of nothing: no link restriction, no retry, no
- * all-or-none form, no target. NULL is no write. */
+ * all-or-none form, no target; no further than struct_size. NULL is no
+ * write. */
 void wz_capi_c_entity_ext_default(wz_capi_c_entity_ext_t *this_);
 void wz_capi_c_publish_ext_default(wz_capi_c_publish_ext_t *this_);
 void wz_capi_c_query_ext_default(wz_capi_c_query_ext_t *this_);
@@ -1750,7 +1838,9 @@ z_result_t wz_capi_c_declare_advanced_publisher_ext(
  *   - WZ_CAPI_C_OVERLOAD_BUILD: the build's subscriber-overload policy,
  *     asked for by name, so Z_EUNAVAILABLE in a build whose policy is
  *     block (the default policy), for the reason above.
- * Any other value is Z_EINVAL. A refused declaration leaves
+ * Any other value is Z_EINVAL, as a struct_size short of the base is; a
+ * reserved byte that is not zero, or a member set that this library does
+ * not have, is WZ_CAPI_C_E_UNSUPPORTED. A refused declaration leaves
  * `subscriber` in its gravestone state and has consumed `callback`.
  * Undeclaring the subscriber stops the lane: a sample waiting at that
  * moment is not delivered.
@@ -1761,14 +1851,21 @@ z_result_t wz_capi_c_declare_advanced_publisher_ext(
 #define WZ_CAPI_C_OVERLOAD_REJECT 2
 #define WZ_CAPI_C_OVERLOAD_KEEP_LATEST 3
 
+/* 16 bytes on a 64-bit target, 12 on a 32-bit one. */
 typedef struct wz_capi_c_offload_options_t {
-  uint8_t overload;
+  size_t struct_size; /* sizeof this struct, set by the program */
+  uint8_t overload;    /* WZ_CAPI_C_OVERLOAD_* */
+  uint8_t reserved[7]; /* zero */
 } wz_capi_c_offload_options_t;
 
 /* A snapshot of an offloaded subscriber's lane. The dropped counts are
  * the samples lost to the lane, refused or taken out, by how they were
- * sent. */
+ * sent. 96 bytes on every target. */
 typedef struct wz_capi_c_offload_stats_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t queued_events;
   uint64_t event_capacity;
   uint64_t pending_bytes;
@@ -1780,9 +1877,11 @@ typedef struct wz_capi_c_offload_stats_t {
   uint64_t dropped_reliable;
   uint64_t dropped_best_effort;
   uint8_t overload;
+  uint8_t reserved[7];
 } wz_capi_c_offload_stats_t;
 
-/* Write WZ_CAPI_C_OVERLOAD_REJECT. NULL is no write. */
+/* Write WZ_CAPI_C_OVERLOAD_REJECT, no further than struct_size. NULL is no
+ * write. */
 void wz_capi_c_offload_options_default(wz_capi_c_offload_options_t *this_);
 
 /* z_declare_subscriber with its callback behind a lane (`offload`, NULL
@@ -1794,8 +1893,8 @@ z_result_t wz_capi_c_declare_subscriber_offloaded(
     const wz_capi_c_offload_options_t *offload);
 
 /* Write a snapshot of the lane of `subscriber`. Z_ENULL for a NULL
- * argument, Z_EINVAL for a subscriber not declared offloaded; `out` is
- * not written on either. */
+ * argument, Z_EINVAL for a subscriber not declared offloaded or a
+ * struct_size short of the base; `out` is not written on either. */
 z_result_t wz_capi_c_subscriber_offload_stats(
     const z_loaned_subscriber_t *subscriber, wz_capi_c_offload_stats_t *out);
 
@@ -1851,8 +1950,10 @@ z_result_t wz_capi_c_liveliness_get_ext(const z_loaned_session_t *session,
  * Z_EINVAL rather than run on the system's clock.
  * ------------------------------------------------------------------ */
 
-/* The calls the program supplies. now_ns is required; drop may be NULL. */
+/* The calls the program supplies. now_ns is required; drop may be NULL. 32
+ * bytes on a 64-bit target, 16 on a 32-bit one; the base ends with now_ns. */
 typedef struct wz_capi_c_time_base_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
   uint64_t (*now_ns)(void *context);
   void (*drop)(void *context);
@@ -1879,7 +1980,9 @@ typedef struct wz_capi_c_time_base_storage_t {
 /* A time base over the calls in time_base, which are copied, lying in
  * storage. this_ holds a gravestone on every error. Z_OK; Z_ENULL for a
  * NULL this_, storage or time_base, or a NULL now_ns; Z_EINVAL for a
- * storage whose time base a reference still holds. */
+ * struct_size short of now_ns, or a storage whose time base a reference
+ * still holds; WZ_CAPI_C_E_UNSUPPORTED for a call set that this library does
+ * not have. */
 z_result_t wz_capi_c_time_base_new(wz_capi_c_owned_time_base_t *this_,
                                    wz_capi_c_time_base_storage_t *storage,
                                    const wz_capi_c_time_base_t *time_base);

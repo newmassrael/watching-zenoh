@@ -179,7 +179,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are one: a subscriber of no key, its
 // closure, options and handle null, which every door refuses by name.
-crate::sized_in::sized_in!(unsafe zext_declaration_t);
+crate::sized_in::sized_in!(unsafe zext_declaration_t, reserved: [reserved_size, reserved_kind]);
 
 /// When `zext_open` opens the session's links (`ZEXT_OPEN_START_*`).
 pub type zext_open_start_t = u32;
@@ -466,11 +466,11 @@ impl CloseWay {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no declaration and the open
 // of `z_open`. The base is the struct before `start`, which a program compiled before it sized.
-crate::sized_in::sized_in!(unsafe zext_open_options_t);
+crate::sized_in::sized_in!(unsafe zext_open_options_t, reserved: [reserved_start]);
 
 // SAFETY: as above; all-zero members past the base are `z_close`'s behaviour. The base is the
 // struct before `on_failure`, which a program compiled before it sized.
-crate::sized_in::sized_in!(unsafe zext_close_options_t);
+crate::sized_in::sized_in!(unsafe zext_close_options_t, reserved: [reserved_timeout]);
 
 /// The defaults [`zext_open_options_default`] writes.
 const OPEN_DEFAULTS: crate::option_defaults::Defaults =
@@ -1833,6 +1833,28 @@ pub(crate) mod tests {
         }
     }
 
+    /// An element is read by the rule every struct a program sizes is: a member past this build's is
+    /// refused rather than left undone. The CONTROL is an element of no key, refused for that.
+    /// Turned red by an array judged at its stride alone, or a reserved byte taken.
+    #[test]
+    fn an_element_is_judged_by_its_size_and_its_reserved_bytes() {
+        let none = subscriber(
+            ZEXT_DECLARE_SUBSCRIBER,
+            core::ptr::null(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        crate::sized_in::the_size_rule_holds::<zext_declaration_t>(&none, Z_ERR_NULL, |at| {
+            let mut element = crate::sized_in::in_its_place(at);
+            // SAFETY: one element of its `struct_size` bytes, as aligned as the struct.
+            unsafe {
+                elements(element.as_mut_ptr().cast(), 1).and_then(|elements| elements.judged())
+            }
+            .err()
+            .unwrap_or(Z_OK)
+        });
+    }
+
     /// The options structs are read by their size: one short of the base is `Z_EINVAL` and one
     /// longer with a byte set past this build's is `ZEXT_ERR_UNSUPPORTED`, the open's config
     /// consumed and its session left null, nothing closed; the defaults write no further than the
@@ -1860,6 +1882,27 @@ pub(crate) mod tests {
             },
             // SAFETY: as above.
             |at| unsafe { zext_close_options_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds::<zext_open_options_t>(
+            &zext_open_options_t::DEFAULT,
+            Z_ERR_NULL,
+            |ext| {
+                // SAFETY: no session and no config, and options of their `struct_size` bytes.
+                unsafe {
+                    zext_open(
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                        core::ptr::null(),
+                        ext,
+                    )
+                }
+            },
+        );
+        crate::sized_in::the_size_rule_holds::<zext_close_options_t>(
+            &zext_close_options_t::DEFAULT,
+            Z_ERR_NULL,
+            // SAFETY: as above.
+            |ext| unsafe { zext_close(core::ptr::null_mut(), core::ptr::null(), ext) },
         );
         // A byte array, so the struct holds no padding a read past the base would meet.
         #[repr(C)]

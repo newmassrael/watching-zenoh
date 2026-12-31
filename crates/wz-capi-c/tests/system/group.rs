@@ -9,10 +9,9 @@ use wz_capi_c::abi::{z_owned_session_t, z_view_string_t};
 use wz_capi_c::group::{
     wz_capi_c_closure_member, wz_capi_c_group_drop, wz_capi_c_group_join, wz_capi_c_group_loan,
     wz_capi_c_group_view, wz_capi_c_loaned_member_t, wz_capi_c_member_id,
-    wz_capi_c_member_lease_ms, wz_capi_c_member_new, wz_capi_c_member_options_default,
-    wz_capi_c_member_options_t, wz_capi_c_moved_closure_member_t, wz_capi_c_moved_group_t,
-    wz_capi_c_moved_member_t, wz_capi_c_owned_closure_member_t, wz_capi_c_owned_group_t,
-    wz_capi_c_owned_member_t,
+    wz_capi_c_member_lease_ms, wz_capi_c_member_new, wz_capi_c_member_options_t,
+    wz_capi_c_moved_closure_member_t, wz_capi_c_moved_group_t, wz_capi_c_moved_member_t,
+    wz_capi_c_owned_closure_member_t, wz_capi_c_owned_group_t, wz_capi_c_owned_member_t,
 };
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::z_session_loan;
@@ -46,12 +45,13 @@ impl Joined {
         // SAFETY: the options, the member and the group are locals the doors write and are handed on
         // by move; the session and the keys stand for the calls.
         unsafe {
-            let mut options: wz_capi_c_member_options_t = std::mem::zeroed();
-            wz_capi_c_member_options_default(&mut options);
-            options.lease_ms = HOUR_MS;
-            options.refresh_ratio = match beacon {
-                Beacon::Often => 500.0 / HOUR_MS as f32,
-                Beacon::Never => 0.75,
+            let mut options = wz_capi_c_member_options_t {
+                lease_ms: HOUR_MS,
+                refresh_ratio: match beacon {
+                    Beacon::Often => 500.0 / HOUR_MS as f32,
+                    Beacon::Never => 0.75,
+                },
+                ..Default::default()
             };
             let mut member: wz_capi_c_owned_member_t = std::mem::zeroed();
             let made = wz_capi_c_member_new(&mut member, id.loan(), &mut options);

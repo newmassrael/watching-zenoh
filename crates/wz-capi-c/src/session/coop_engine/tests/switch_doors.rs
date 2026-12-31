@@ -215,6 +215,7 @@ fn publish_ext() -> wz_capi_c_publish_ext_t {
         attempts: u32::MAX,
         delay_ms: u32::MAX,
         all_or_none: u8::MAX,
+        ..Default::default()
     };
     // SAFETY: a live local.
     unsafe { wz_capi_c_publish_ext_default(&mut ext) };
@@ -222,8 +223,11 @@ fn publish_ext() -> wz_capi_c_publish_ext_t {
 }
 
 fn query_ext() -> wz_capi_c_query_ext_t {
-    // SAFETY: a zeroed local is overwritten by the default function.
-    let mut ext: wz_capi_c_query_ext_t = unsafe { std::mem::zeroed() };
+    let mut ext = wz_capi_c_query_ext_t {
+        link_mask: u64::MAX,
+        has_target: u8::MAX,
+        ..Default::default()
+    };
     // SAFETY: a live local.
     unsafe { wz_capi_c_query_ext_default(&mut ext) };
     ext
@@ -232,6 +236,7 @@ fn query_ext() -> wz_capi_c_query_ext_t {
 fn entity_ext() -> wz_capi_c_entity_ext_t {
     let mut ext = wz_capi_c_entity_ext_t {
         link_mask: u64::MAX,
+        ..Default::default()
     };
     // SAFETY: a live local.
     unsafe { wz_capi_c_entity_ext_default(&mut ext) };

@@ -26,20 +26,52 @@ pub(crate) unsafe trait SizedIn: Sized {
     /// The bytes of the fields every program of this struct has; a field added later lies past
     /// them. At least `struct_size` itself: `sized_in!` reads it from the table.
     const BASE: usize;
+    /// The members a program leaves zero, as `sized_in!` names them.
+    #[cfg(test)]
+    const RESERVED: &'static [Reserved];
+}
+
+/// A member of a struct that a program leaves zero, since a later revision may name a field there.
+#[cfg(test)]
+pub(crate) struct Reserved {
+    pub(crate) name: &'static str,
+    pub(crate) at: usize,
+    pub(crate) len: usize,
+}
+
+/// The bytes of the member `_member` reads: none on a target where a word fills its place.
+#[cfg(test)]
+pub(crate) const fn len_of<T, F>(_member: fn(&T) -> &F) -> usize {
+    size_of::<F>()
 }
 
 /// State that a door reads the struct named from memory the program sized, by the base its row of
 /// `crate::struct_bases` holds, with the check that a program of that base is read. The check has
-/// the struct's name, or the one after `as` where the module writes the struct too.
+/// the struct's name, or the one after `as` where the module writes the struct too. `reserved` names
+/// each member of the struct a program leaves zero, those of a struct it holds included, each with
+/// the condition the struct has it under: the doors'
+/// own check ([`the_size_rule_holds`]) sets each byte of them in turn, and
+/// `scripts/lib/abi_register.py` holds the list to the struct's.
 #[allow(unused_macros)]
 macro_rules! sized_in {
-    (unsafe $name:ident) => {
-        $crate::sized_in::sized_in!(unsafe $name as $name);
+    (unsafe $name:ident $(, reserved: [$($listed:tt)*])?) => {
+        $crate::sized_in::sized_in!(unsafe $name as $name $(, reserved: [$($listed)*])?);
     };
-    (unsafe $name:ident as $check:ident) => {
+    (unsafe $name:ident as $check:ident $(, reserved: [
+        $($(#[$when:meta])* $($part:ident).+),+ $(,)?
+    ])?) => {
         // SAFETY: the invocation's, which spells `unsafe`.
         unsafe impl $crate::sized_in::SizedIn for $name {
             const BASE: usize = $crate::struct_bases::$name;
+            #[cfg(test)]
+            const RESERVED: &'static [$crate::sized_in::Reserved] = &[$($(
+                $(#[$when])*
+                $crate::sized_in::Reserved {
+                    name: stringify!($($part).+),
+                    at: core::mem::offset_of!($name, $($part).+),
+                    len: $crate::sized_in::len_of(|this: &$name| &this.$($part).+),
+                }
+            ),+)?];
         }
         const _: () = assert!(
             core::mem::offset_of!($name, struct_size) == 0
@@ -143,17 +175,67 @@ pub(crate) unsafe fn read_judged(at: *const u8, into: *mut u8, own: usize, base:
 /// base, are taken (a read past them is a fault the sanitizer and Miri lanes see); a `struct_size`
 /// a byte under the base, and 0, answer `Z_EINVAL`; a struct longer than this build's is taken
 /// when its bytes past it are zero and answers `ZEXT_ERR_UNSUPPORTED` when one is not. `door`
-/// is called with each and answers its code, letting go of what it made.
+/// is called with each and answers its code, letting go of what it made. And `full` with any one
+/// byte of [`SizedIn::RESERVED`] set answers `ZEXT_ERR_UNSUPPORTED`, whatever else it states.
 #[cfg(test)]
 pub(crate) fn the_size_rule_holds<T: SizedIn>(
     full: &T,
     taken: ZResult,
     mut door: impl FnMut(*const T) -> ZResult,
 ) {
+    the_size_is_judged(full, taken, &mut door);
+    let mut bytes = bytes_of(full);
+    bytes[..size_of::<usize>()].copy_from_slice(&size_of::<T>().to_ne_bytes());
+    for Reserved { name, at, len } in T::RESERVED {
+        for byte in *at..at + len {
+            let mut set = bytes.clone();
+            set[byte] = 1;
+            let set = set.into_boxed_slice();
+            assert_eq!(
+                door(set.as_ptr().cast()),
+                ZEXT_ERR_UNSUPPORTED,
+                "{name} set at byte {byte} of {}",
+                core::any::type_name::<T>()
+            );
+        }
+    }
+}
+
+/// The program's struct at `at`, one of [`the_size_rule_holds`]'s, in memory as aligned as the
+/// struct and writable: for a door that reads it as a program places it, or writes into it.
+#[cfg(all(test, any(feature = "open-declared", feature = "link-report")))]
+pub(crate) fn in_its_place<T: SizedIn>(at: *const T) -> Vec<u64> {
+    const { assert!(align_of::<T>() <= align_of::<u64>()) };
+    let word = size_of::<usize>();
+    // SAFETY: the rule's buffers hold a `struct_size` and the bytes it declares.
+    unsafe {
+        let declared = at.cast::<usize>().read_unaligned().max(word);
+        let mut held = vec![0u64; declared.div_ceil(size_of::<u64>())];
+        ptr::copy_nonoverlapping(at.cast::<u8>(), held.as_mut_ptr().cast::<u8>(), declared);
+        held
+    }
+}
+
+/// The bytes of `full`, in memory of their own.
+#[cfg(test)]
+fn bytes_of<T>(full: &T) -> Vec<u8> {
     let own = size_of::<T>();
     let mut bytes = vec![0u8; own];
     // SAFETY: `bytes` holds `own` bytes, a copy of `full`'s.
     unsafe { ptr::copy_nonoverlapping(ptr::from_ref(full).cast::<u8>(), bytes.as_mut_ptr(), own) };
+    bytes
+}
+
+/// [`the_size_rule_holds`] of the sizes alone, which the reading itself is held to: a reserved
+/// member is read as any other, and refused by the door.
+#[cfg(test)]
+fn the_size_is_judged<T: SizedIn>(
+    full: &T,
+    taken: ZResult,
+    door: &mut impl FnMut(*const T) -> ZResult,
+) {
+    let own = size_of::<T>();
+    let bytes = bytes_of(full);
     let sized = |size: usize, mut bytes: Vec<u8>| {
         if let Some(word) = bytes.get_mut(..size_of::<usize>()) {
             word.copy_from_slice(&size.to_ne_bytes());
@@ -202,7 +284,7 @@ pub(crate) fn the_size_rule_holds<T: SizedIn>(
 pub(crate) fn a_struct_of_the_base_is_read<T: SizedIn>() {
     // SAFETY: all-zero bytes are a `T` (`SizedIn`).
     let full: T = unsafe { core::mem::zeroed() };
-    the_size_rule_holds(&full, Z_OK, |at| {
+    the_size_is_judged(&full, Z_OK, &mut |at| {
         // SAFETY: the rule's buffers hold their `struct_size` bytes.
         unsafe { read_in(at) }.map_or_else(|code| code, |_| Z_OK)
     });
@@ -224,6 +306,74 @@ mod tests {
     // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a `Grown`.
     unsafe impl SizedIn for Grown {
         const BASE: usize = core::mem::offset_of!(Grown, added);
+        const RESERVED: &'static [Reserved] = &[];
+    }
+
+    /// A struct with a reserved member of its own and one of a struct it holds.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Held {
+        struct_size: usize,
+        reserved: u32,
+        held: Inner,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Inner {
+        first: u8,
+        reserved: [u8; 3],
+    }
+
+    // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a `Held`.
+    unsafe impl SizedIn for Held {
+        const BASE: usize = size_of::<Held>();
+        const RESERVED: &'static [Reserved] = &[
+            Reserved {
+                name: "reserved",
+                at: core::mem::offset_of!(Held, reserved),
+                len: len_of(|this: &Held| &this.reserved),
+            },
+            Reserved {
+                name: "held.reserved",
+                at: core::mem::offset_of!(Held, held.reserved),
+                len: len_of(|this: &Held| &this.held.reserved),
+            },
+        ];
+    }
+
+    /// The check sets each reserved byte once, of the struct and of the one it holds, and nothing
+    /// else. Turned red by a walk that skips a member, or stops at its first byte.
+    #[test]
+    fn each_reserved_byte_is_set_in_turn() {
+        let mut set = Vec::new();
+        the_size_rule_holds(&Held::default(), Z_OK, |at| {
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            let read = match unsafe { read_in(at) } {
+                Ok(read) => read,
+                Err(code) => return code,
+            };
+            assert_eq!(read.held.first, 0);
+            let mut bytes = read.reserved.to_ne_bytes().to_vec();
+            bytes.extend(read.held.reserved);
+            let Some(at) = bytes.iter().position(|byte| *byte != 0) else {
+                return Z_OK;
+            };
+            set.push(at);
+            ZEXT_ERR_UNSUPPORTED
+        });
+        assert_eq!(set, (0..7).collect::<Vec<_>>());
+    }
+
+    /// A door that takes a reserved byte is told. Turned red by a check that leaves the bytes
+    /// unread, as a door that forgets them does.
+    #[test]
+    #[should_panic(expected = "reserved set at byte")]
+    fn a_door_that_takes_a_reserved_byte_is_told() {
+        the_size_rule_holds(&Held::default(), Z_OK, |at| {
+            // SAFETY: as above.
+            unsafe { read_in(at) }.map_or_else(|code| code, |_| Z_OK)
+        });
     }
 
     /// A struct of the base, in a buffer exactly that long, is read with the field past it zero;

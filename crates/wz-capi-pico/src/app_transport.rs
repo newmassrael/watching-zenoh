@@ -142,7 +142,7 @@ pub struct zext_transport_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call, no fact).
-crate::sized_in::sized_in!(unsafe zext_transport_t);
+crate::sized_in::sized_in!(unsafe zext_transport_t, reserved: [reserved]);
 
 /// What the program hands with one datagram (`zext_transport_received_meta`): the locator it came
 /// from, the address it was sent to and the interface it arrived on, each NUL-terminated or NULL.
@@ -851,7 +851,7 @@ mod tests {
             reserved: 0,
         };
         let mut taken = 0;
-        crate::sized_in::the_size_rule_holds(&full, Z_OK, |at| {
+        crate::sized_in::the_size_rule_holds::<zext_transport_t>(&full, Z_OK, |at| {
             let mut this = zext_owned_transport_t::null_value();
             // SAFETY: `this` is writable and `at` holds its `struct_size` bytes.
             let code = unsafe { made(&mut this, at) };
@@ -976,7 +976,7 @@ mod tests {
             unsafe { zext_transport_failed(loan, link, &cause) },
             ZEXT_ERR_LINK_CLOSED
         );
-        crate::sized_in::the_size_rule_holds(&cause, Z_OK, |at| {
+        crate::sized_in::the_size_rule_holds::<zext_link_cause_t>(&cause, Z_OK, |at| {
             let link = open();
             // SAFETY: a live transport; `at` holds its `struct_size` bytes.
             unsafe { zext_transport_failed(loan, link, at) }

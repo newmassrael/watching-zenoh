@@ -159,16 +159,14 @@ fn the_put_door_puts_the_pieces_of_the_split_door_with_one_timestamp() {
     let (stamp, result) = unsafe {
         let mut stamp: z_timestamp_t = std::mem::zeroed();
         assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(&*session)), Z_OK);
-        let mut options = std::mem::MaybeUninit::<wz_capi_c_segment_put_options_t>::uninit();
-        wz_capi_c_segment_put_options_default(options.as_mut_ptr());
-        let mut options = options.assume_init();
+        let mut options = wz_capi_c_segment_put_options_t {
+            timestamp: &stamp,
+            ..Default::default()
+        };
+        wz_capi_c_segment_put_options_default(&mut options);
         assert!(options.timestamp.is_null(), "the default stamps nothing");
         options.timestamp = &stamp;
-        let mut result = wz_capi_c_segment_result_t {
-            transfer: 0,
-            pieces: 0,
-            sent: 0,
-        };
+        let mut result = wz_capi_c_segment_result_t::default();
         assert_eq!(
             wz_capi_c_segment_sender_put(
                 wz_capi_c_segment_sender_loan(&putting),
@@ -194,6 +192,50 @@ fn the_put_door_puts_the_pieces_of_the_split_door_with_one_timestamp() {
     let_go(putting);
     undeclare_publisher(publisher);
     undeclare_subscriber(subscriber);
+    world.end([session]);
+}
+
+/// The put door reads its options no further than the program's struct, and a put whose options are
+/// refused puts nothing and uses no number: the messages it takes are numbered one after another.
+/// Turned red by options read as this build's struct whatever their size, or read once the message
+/// was split.
+#[test]
+fn a_put_whose_options_are_refused_uses_no_number() {
+    let (world, session) = alone();
+    let publisher = publisher_of(&session, "wz/segment-sender/sized");
+    let putting = sender();
+    let mut last = 0;
+    crate::sized_in::the_size_rule_holds(
+        &wz_capi_c_segment_put_options_t::default(),
+        Z_OK,
+        |options| {
+            let mut result = wz_capi_c_segment_result_t::default();
+            // SAFETY: every handle is a local of the test's, live for the call, as is the message;
+            // the options hold their `struct_size` bytes.
+            let code = unsafe {
+                wz_capi_c_segment_sender_put(
+                    wz_capi_c_segment_sender_loan(&putting),
+                    z_publisher_loan(&publisher),
+                    [7_u8; 4].as_ptr(),
+                    4,
+                    4,
+                    options,
+                    &mut result,
+                    std::ptr::null_mut(),
+                )
+            };
+            if code == Z_OK {
+                assert_eq!((result.transfer, result.sent), (last + 1, 1));
+                last = result.transfer;
+            } else {
+                assert_eq!((result.transfer, result.sent), (0, 0), "nothing was put");
+            }
+            code
+        },
+    );
+    assert_eq!(last, 3, "the whole, the base and the zero-tailed options");
+    let_go(putting);
+    undeclare_publisher(publisher);
     world.end([session]);
 }
 
@@ -266,11 +308,7 @@ fn a_piece_one_reader_missed(at_reader: &[(&str, &str)]) {
     world.carries_all();
     world.stop_reading(&readers[0]);
     let putting = sender();
-    let mut result = wz_capi_c_segment_result_t {
-        transfer: 0,
-        pieces: 0,
-        sent: 0,
-    };
+    let mut result = wz_capi_c_segment_result_t::default();
     // SAFETY: every handle is a local of the test's, live for the call, as are the message and the
     // result.
     let code = unsafe {
@@ -420,11 +458,7 @@ fn a_message_in_pieces_waits_once_for_a_peer_that_reads_nothing() {
     world.stop_reading(&peers[0]);
     let putting = sender();
     let message = vec![7_u8; PIECES * CHUNK];
-    let mut result = wz_capi_c_segment_result_t {
-        transfer: 0,
-        pieces: 0,
-        sent: 0,
-    };
+    let mut result = wz_capi_c_segment_result_t::default();
     let from = world.now_ms();
     // SAFETY: every handle is a local of the test's, live for the call, as are the message and the
     // result.

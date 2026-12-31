@@ -95,6 +95,7 @@ impl WorldTime {
     fn of(clock: StillClock) -> Self {
         let clock = Arc::new(clock);
         let calls = wz_capi_c_time_base_t {
+            struct_size: core::mem::size_of::<wz_capi_c_time_base_t>(),
             context: Arc::into_raw(Arc::clone(&clock)).cast_mut().cast(),
             now_ns: Some(world_now_ns),
             drop: Some(world_time_dropped),

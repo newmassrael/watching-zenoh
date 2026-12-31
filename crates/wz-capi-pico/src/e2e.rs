@@ -133,7 +133,7 @@ impl Default for zext_e2e_cell_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct: a cell that
 // states no part.
 #[cfg(any(feature = "e2e-sender", feature = "e2e-receiver"))]
-crate::sized_in::sized_in!(unsafe zext_e2e_cell_t);
+crate::sized_in::sized_in!(unsafe zext_e2e_cell_t, reserved: [reserved_size, reserved]);
 
 /// The cell values the program's struct at `cell` states, none for no struct: the sender's and
 /// the receiver's doors read a frame's cell through this one body. Refused as
@@ -424,7 +424,7 @@ mod cell_tests {
     /// whole, leaves a reserved byte unread, or takes a value whose flag is clear.
     #[test]
     fn a_cell_is_read_no_further_than_its_size_and_only_where_it_states_a_part() {
-        crate::sized_in::the_size_rule_holds(
+        crate::sized_in::the_size_rule_holds::<zext_e2e_cell_t>(
             &zext_e2e_cell_t::default(),
             crate::result::Z_OK,
             |at| {
@@ -439,19 +439,6 @@ mod cell_tests {
             "no cell states no part"
         );
         let defaults = zext_e2e_cell_t::default();
-        for at in 0..defaults.reserved_size.len() + defaults.reserved.len() {
-            let mut set = defaults;
-            if let Some(byte) = set.reserved_size.get_mut(at) {
-                *byte = 1;
-            } else {
-                set.reserved[at - defaults.reserved_size.len()] = 1;
-            }
-            assert_eq!(
-                cell_values(&set),
-                Err(crate::result::ZEXT_ERR_UNSUPPORTED),
-                "byte {at}"
-            );
-        }
         let cell = zext_e2e_cell_t {
             kind: 3,
             result: 9,

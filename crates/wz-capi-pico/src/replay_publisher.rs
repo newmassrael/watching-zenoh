@@ -289,17 +289,27 @@ impl Default for zext_replay_serve_options_t {
 }
 
 impl zext_replay_serve_options_t {
-    /// Whether every reserved byte is zero, as the program must leave it.
-    fn reserved_zero(&self) -> bool {
-        self.reserved_size
-            .iter()
-            .chain(&self.reserved_tail)
-            .all(|byte| *byte == 0)
+    /// The options at `at`, read under the size rule (`crate::sized_in`): its codes, and
+    /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
+    ///
+    /// # Safety
+    /// As `crate::sized_in::read_in`'s.
+    unsafe fn read(at: *const Self) -> Result<Self, ZResult> {
+        // SAFETY: the caller's.
+        let options = unsafe { crate::sized_in::read_in(at) }?;
+        let mut reserved = options.reserved_size.iter().chain(&options.reserved_tail);
+        if reserved.any(|byte| *byte != 0) {
+            return Err(ZEXT_ERR_UNSUPPORTED);
+        }
+        Ok(options)
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the defaults.
-crate::sized_in::sized_in!(unsafe zext_replay_serve_options_t);
+crate::sized_in::sized_in!(unsafe zext_replay_serve_options_t, reserved: [
+    reserved_size,
+    reserved_tail,
+]);
 
 /// An owned cache: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -2166,9 +2176,8 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
         let options = if options.is_null() && !shared.is_segmented() {
             None
         } else {
-            match crate::sized_in::read_in(options) {
-                Ok(options) if options.reserved_zero() => Some(options),
-                Ok(_) => return ZEXT_ERR_UNSUPPORTED,
+            match zext_replay_serve_options_t::read(options) {
+                Ok(options) => Some(options),
                 Err(code) => return code,
             }
         };
@@ -2383,24 +2392,6 @@ pub unsafe extern "C" fn zext_internal_replay_publisher_check(
 #[cfg(test)]
 mod tests {
 
-    /// Every reserved byte this target has is seen set, and the defaults' as zero, so the serving
-    /// door refuses options with one set. Turned red by a check that leaves `reserved_size` or
-    /// `reserved_tail` unread.
-    #[test]
-    fn a_reserved_byte_set_is_seen() {
-        let defaults = zext_replay_serve_options_t::default();
-        assert!(defaults.reserved_zero());
-        for at in 0..defaults.reserved_size.len() + defaults.reserved_tail.len() {
-            let mut set = defaults;
-            if let Some(byte) = set.reserved_size.get_mut(at) {
-                *byte = 1;
-            } else {
-                set.reserved_tail[at - defaults.reserved_size.len()] = 1;
-            }
-            assert!(!set.reserved_zero(), "byte {at}");
-        }
-    }
-
     /// The options are sized by the program: the default door writes no further than the program's
     /// `struct_size` and keeps it, and the doors' reading takes this build's struct, a struct of the
     /// base in a buffer exactly that long and a longer one with its tail zero, and refuses one
@@ -2429,10 +2420,14 @@ mod tests {
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_replay_serve_options_default(at) },
         );
-        crate::sized_in::the_size_rule_holds(&zext_replay_serve_options_t::default(), Z_OK, |at| {
-            // SAFETY: the rule's buffers hold their `struct_size` bytes.
-            unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
-        });
+        crate::sized_in::the_size_rule_holds::<zext_replay_serve_options_t>(
+            &zext_replay_serve_options_t::default(),
+            Z_OK,
+            |at| {
+                // SAFETY: the rule's buffers hold their `struct_size` bytes.
+                unsafe { zext_replay_serve_options_t::read(at) }.map_or_else(|code| code, |_| Z_OK)
+            },
+        );
     }
 
     /// A shape is read no further than its `struct_size`: the size of the storage it takes is
