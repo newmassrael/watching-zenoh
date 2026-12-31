@@ -7086,7 +7086,7 @@
 # `session-memory`: the pages an open writes are counted from where a session says its state ends.
 # With `e2e-supervision` and `open-declared` the functions that start a task are all asked for one
 # while the host gives no thread. That file is read in the leg `session_memory` too, whose build has
-# no pool.
+# no pool. With `listen-in-background` a port whose socket the kernel ended is bound again.
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4" = "wz-capi-pico|hook|--test-target=wz_capi_pico_system|"
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 app-transport" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-drive" = ""
@@ -7094,6 +7094,7 @@
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 e2e-supervision" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-settings" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-times" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 listen-in-background" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 log-sink" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 object-pool" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 open-declared" = ""
