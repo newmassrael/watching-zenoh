@@ -18561,8 +18561,9 @@ mod room_ask {
 
     /// A put whose frame its link let go for want of room, having said it had some, as a datagram
     /// link over a host's socket does, is no message sent: a session that tries is refused it as
-    /// `NoRoom` and sends it again, on the number after the lost frame's, and one that waits drops it
-    /// as one no room was found for, with nothing closed. Turned red by a frame let go read as lost to
+    /// `NoRoom` and sends it again, on the number no frame left with, and one that waits drops it as
+    /// one no room was found for, with nothing closed. Turned red by a number the frame let go keeps,
+    /// which the peer would read as a message it missed; by a frame let go read as lost to
     /// its link (`RouteGroup::gives_up` answering a unicast route `false`), whose put is answered as
     /// one that left.
     #[cfg(wz_unicast_lets_go)]
@@ -18581,7 +18582,7 @@ mod room_ask {
         let sent = link.sent();
         assert_eq!(sent.len(), 1, "left once");
         // The second byte of a frame is its SN while it is below 128.
-        assert_eq!(sent[0][1], 1, "on the number after the lost frame's");
+        assert_eq!(sent[0][1], 0, "on the number the frame let go did not take");
 
         let link = RoomLink::new(true);
         let actions = session(&link);

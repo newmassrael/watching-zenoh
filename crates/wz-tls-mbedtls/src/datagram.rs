@@ -1924,7 +1924,7 @@ mod tests {
     )]
     fn a_record_the_socket_had_no_room_for_is_told_its_sender() {
         let _library = library();
-        let (client, mut server, to_client, to_server) = meet();
+        let (mut client, mut server, to_client, to_server) = meet();
         let no_room = Some(DatagramLoss::NoRoom);
         let mut buf = [0u8; 2048];
 
