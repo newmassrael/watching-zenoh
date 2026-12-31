@@ -12971,7 +12971,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for PlannedRequ
 struct RequestLeg<'r, 'a> {
     send: &'r GetSend<'a>,
     /// The request's wait, which says when it is over (`SendWait::is_over`).
-    #[cfg(all(wz_request_waits, wz_owes_answers))]
+    #[cfg(wz_request_waits)]
     wait: &'r SendWait,
     /// What the get's issue does before the request waits for a link's room
     /// (`Session::hold_for_the_wait`).
@@ -13009,7 +13009,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
         }
         let fate = self.send.offer_to(actions, how, sender);
         // Nobody comes back for what the link keeps of a request its get ended before it left whole.
-        #[cfg(all(wz_request_waits, wz_owes_answers))]
+        #[cfg(wz_request_waits)]
         if fate == LegFate::NoRoom && self.wait.is_over() {
             cold_path();
             actions.give_chain(&|kept| kept == sender, 0);
@@ -24876,7 +24876,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = SendWait::of(false).of_an_ask();
         let leg = RequestLeg {
             send,
-            #[cfg(all(wz_request_waits, wz_owes_answers))]
+            #[cfg(wz_request_waits)]
             wait: &wait,
             #[cfg(wz_send_waits)]
             on_wait: &|| {
@@ -24916,7 +24916,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = SendWait::of(false).of_an_ask();
         let leg = RequestLeg {
             send,
-            #[cfg(all(wz_request_waits, wz_owes_answers))]
+            #[cfg(wz_request_waits)]
             wait: &wait,
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
@@ -25099,7 +25099,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.bound_by_the_get(send.send, wait);
         let leg = RequestLeg {
             send: send.send,
-            #[cfg(all(wz_request_waits, wz_owes_answers))]
+            #[cfg(wz_request_waits)]
             wait,
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),

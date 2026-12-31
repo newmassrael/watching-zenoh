@@ -6473,6 +6473,17 @@
 "wz-capi-coop:tests::unasked:::32102a5e queryable" = ""
 "wz-capi-coop:tests::unasked:::32102a5e std" = ""
 
+# The same in a session that carries no queryable, so nothing of it owes an answer, and waits for its
+# links' room with nothing held (`reader-never-waits`): what a get leaves on a link is its own to give up.
+"wz-capi-coop:tests::unasked:::78989818" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::78989818 -default" = ""
+"wz-capi-coop:tests::unasked:::78989818 connectivity" = ""
+"wz-capi-coop:tests::unasked:::78989818 listen" = ""
+"wz-capi-coop:tests::unasked:::78989818 push" = ""
+"wz-capi-coop:tests::unasked:::78989818 query" = ""
+"wz-capi-coop:tests::unasked:::78989818 reader-never-waits" = ""
+"wz-capi-coop:tests::unasked:::78989818 std" = ""
+
 # The same beside a read task, the faces under the session's send lock.
 "wz-capi-coop:tests::unasked:::954c16eb" = "wz-capi-coop|hook|tests::unasked::|"
 "wz-capi-coop:tests::unasked:::954c16eb -default" = ""

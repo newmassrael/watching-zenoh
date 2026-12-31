@@ -4040,12 +4040,7 @@ fn longer_than_a_ring() -> Vec<u8> {
 /// peer takes nothing keeps no more than that, where it has lanes of its own (`link-pipeline`) too.
 #[cfg(any(
     wz_owes_answers,
-    all(
-        feature = "listen",
-        feature = "push",
-        feature = "query",
-        feature = "queryable"
-    )
+    all(feature = "listen", feature = "push", feature = "query")
 ))]
 pub(crate) fn one_batch_a_lane(queue: TxQueueConf) -> TxQueueConf {
     TxQueueConf {
@@ -9721,12 +9716,7 @@ mod lost_in_a_wait;
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
 // A get of two peers whose link to one takes no request.
-#[cfg(all(
-    feature = "listen",
-    feature = "push",
-    feature = "query",
-    feature = "queryable"
-))]
+#[cfg(all(feature = "listen", feature = "push", feature = "query"))]
 mod unasked;
 // The one wait of a message that may be dropped for a peer that takes nothing or little.
 #[cfg(all(
