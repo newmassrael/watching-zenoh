@@ -3104,7 +3104,8 @@ mod under_way {
         /// A face a listener took stands, and a put each way over it is heard, all the while a port
         /// beside its own is refused after the open, waits, is listened on again and listens, which then
         /// takes a connection of its own. The face's own port is ended last: it is listened on again after
-        /// the first wait too, and the face stands. CONTROL: not listened on again before the first wait. Turned red by a refused
+        /// the first wait too, and the face stands: once the new connection's handshake is over, as the
+        /// ports are held while one runs (`AddedFaces::hold_ports_while_handshaking`). CONTROL: not listened on again before the first wait. Turned red by a refused
         /// port that ends the session it is to be listened on again for (`LinkPlan::port_refused`), or by a
         /// listen again that lets the session's faces go.
         #[cfg(feature = "listen-in-background")]
@@ -3190,7 +3191,7 @@ mod under_way {
             assert_eq!(listened(), [AT, BESIDE]);
             both_ways("the port beside listening");
 
-            program.accepted(again, "tcp/198.51.100.4:50000").unwrap();
+            let newcomer = program.accepted(again, "tcp/198.51.100.4:50000").unwrap();
             assert!(
                 !program.with(|table| table.rests()),
                 "CONTROL: the connection waits for the session"
@@ -3204,6 +3205,14 @@ mod under_way {
 
             let own = carry.port.lock().unwrap().expect("the face's own port");
             program.event(own, ProgramEvent::Closed).unwrap();
+            sides.round();
+            assert_eq!(
+                listened(),
+                [AT, BESIDE],
+                "CONTROL: no port is asked while the new connection is in its handshake"
+            );
+            program.event(newcomer, ProgramEvent::Closed).unwrap();
+            sides.round();
             sides.round();
             assert_eq!(listened(), [BESIDE], "its own port is let go of");
             both_ways("its own port gone");
