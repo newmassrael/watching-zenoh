@@ -295,7 +295,7 @@ const _: () = {
 
 impl zext_open_options_t {
     /// No declaration, in a struct of this build's size.
-    const DEFAULT: Self = Self {
+    pub(crate) const DEFAULT: Self = Self {
         struct_size: core::mem::size_of::<Self>(),
         declarations: core::ptr::null_mut(),
         count: 0,
