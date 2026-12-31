@@ -159,6 +159,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/config_verdict_rows.rs` | S8 | |
 | `crates/wz-capi-c/src/conformance.rs` | S8 | |
 | `crates/wz-capi-c/src/drive_mode.rs` | S8 | |
+| `crates/wz-capi-c/src/declared.rs` | S8 | |
 | `crates/wz-capi-c/src/e2e_sender.rs` | S8 | |
 | `crates/wz-capi-c/src/encoding.rs` | S8 | |
 | `crates/wz-capi-c/src/entity.rs` | S8 | |
@@ -203,6 +204,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/coop_engine/tests/accept_bounds.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/admin_space.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/advanced.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-c/src/session/coop_engine/tests/background.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/client_alone.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/connect_set.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/connectivity.rs` | excluded: test | Test-only file by its name. |
@@ -678,6 +680,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/advanced_block.rs` | S7 | |
 | `crates/wz-capi-pico/src/advanced_refusals.rs` | excluded: test | test-only by its declaration in `lib.rs`: the advanced doors' answers to a refused call, beside the plain doors' |
 | `crates/wz-capi-pico/src/app_transport.rs` | S12 | |
+| `crates/wz-capi-pico/src/background_entities.rs` | excluded: test | test-only by its declaration in `lib.rs`: what ends a declaration made in the background |
 | `crates/wz-capi-pico/src/bytes.rs` | S7 | |
 | `crates/wz-capi-pico/src/c_enum.rs` | S7 | |
 | `crates/wz-capi-pico/src/cache_answer_world.rs` | excluded: test | The answers of the library's history caches to a peer of the simulated world that stops reading; compiled only under `#[cfg(test)]` (`lib.rs`). |
