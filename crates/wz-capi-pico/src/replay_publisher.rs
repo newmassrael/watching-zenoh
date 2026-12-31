@@ -74,7 +74,7 @@
 use alloc::boxed::Box;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::{c_char, c_void, CStr};
-use core::mem::{size_of, ManuallyDrop};
+use core::mem::{size_of, ManuallyDrop, MaybeUninit};
 use core::ptr::{addr_of, addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
@@ -86,11 +86,11 @@ use wz_session_core::bounded::heap_box;
 use wz_session_core::kept::Shared as Counted;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
-    each_answer, Answer, AnswerLine, AnswerPlace, Arrives, CreateRefused, Dispatch, EveryFrameWent,
-    Lanes, LinedUp, Next, NextAnswer, OfLink, Owed, Phase, RecordRefused, ReplayPublisher,
-    SendKind, Shape, Waits, Within, MOST_ANSWERS,
+    each_answer, Admitted, Answer, AnswerLine, AnswerPlace, Arrives, CreateRefused, Dispatch,
+    EveryFrameWent, Lanes, LinedUp, Next, NextAnswer, OfLink, Owed, Phase, RecordRefused,
+    ReplayPublisher, SendKind, Shape, Waits, Within, MOST_ANSWERS,
 };
-use wz_session_core::try_sentence;
+use wz_session_core::{try_sentence, write_fields};
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, z_view_keyexpr_t,
@@ -327,9 +327,7 @@ pub struct zext_moved_replay_publisher_t {
 
 /// What the queryable's callback and the doors share.
 struct Shared {
-    /// The cache; `None` once the program dropped it, so a query that comes after reads nothing of
-    /// the program's storage.
-    cache: ThreadsMutex<Option<ReplayPublisher<'static>>>,
+    cache: ThreadsMutex<Cached>,
     /// The segment sender of a `segmented` answer, once the cache serves.
     segments: ThreadsMutex<Option<SegmentSender>>,
     /// The segment sender of the live sends under `segmented`, numbering its transfers apart from
@@ -373,6 +371,34 @@ struct Shared {
     /// What the session runs once a link has room to go on with its answer ([`after_room`]), one for
     /// every answer that waits.
     room: UnsafeCell<zext_after_answer_t>,
+}
+
+/// The cache, none once the program dropped it, so a query that comes after reads nothing of the
+/// program's storage. Written where it stays, which an `Option` of it could not be.
+#[repr(transparent)]
+struct Cached(ReplayPublisher<'static>);
+
+impl Cached {
+    /// The cache `admitted` makes, behind a lock no thread holds, written whole at `at`.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for a write of the lock, which is reached once this returned.
+    unsafe fn write_locked(at: *mut ThreadsMutex<Self>, admitted: Admitted<'static>) {
+        // SAFETY: the caller's; the value's place, which is that of the cache it is made of, is
+        // written before the lock is reached.
+        unsafe {
+            let value = ThreadsMutex::init_lock_at(NonNull::new_unchecked(at));
+            admitted.write_at(&mut *value.as_ptr().cast());
+        }
+    }
+
+    fn as_ref(&self) -> Option<&ReplayPublisher<'static>> {
+        self.0.stands().then_some(&self.0)
+    }
+
+    fn as_mut(&mut self) -> Option<&mut ReplayPublisher<'static>> {
+        self.0.stands().then_some(&mut self.0)
+    }
 }
 
 // SAFETY: the publisher's words are the handle of a publisher the program keeps declared while
@@ -1307,7 +1333,7 @@ impl Shared {
                 }
                 cache.standing()
             });
-            *kept = None;
+            kept.0.storage_goes_back();
             standing
         };
         let standing = if self.releasing.load(Ordering::Acquire) == thread {
@@ -1413,7 +1439,7 @@ impl Shared {
 
     /// Whether the program dropped the cache, after which nothing of its storage is read.
     fn is_gone(&self) -> bool {
-        locked(&self.cache).is_none()
+        locked(&self.cache).as_ref().is_none()
     }
 
     /// Send `frame` as the shape says, from `cut` on, each reply by `reply`.
@@ -1889,16 +1915,18 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
         };
         let made = match parts() {
             Some((links, [cache, answer, release])) => {
-                ReplayPublisher::new(cache, shape, depth_max, policy.serve_holds_sends)
+                ReplayPublisher::admit(cache, shape, depth_max, policy.serve_holds_sends)
                     .map(|cache| (links, cache, answer, release))
             }
             // Storage short of what the shape takes, or a shape whose size overflows:
             // the reason is the one the cache gives over no storage, which names a fault of the
             // shape first and writes nothing.
-            _ => match ReplayPublisher::new(&mut [], shape, depth_max, policy.serve_holds_sends) {
-                Err(why) => Err(why),
-                Ok(_) => Err(CreateRefused::StorageShort),
-            },
+            _ => {
+                match ReplayPublisher::admit(&mut [], shape, depth_max, policy.serve_holds_sends) {
+                    Err(why) => Err(why),
+                    Ok(_) => Err(CreateRefused::StorageShort),
+                }
+            }
         };
         let (links, cache, answer, release) = match made {
             Ok(made) => made,
@@ -1910,42 +1938,48 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
         let Ok(lanes) = Lanes::new(links, Lane::new) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
-        let shared = Counted::try_boxed(Shared {
-            cache: ThreadsMutex::for_threads(Some(cache)),
-            segments: ThreadsMutex::for_threads(None),
-            live_segments: ThreadsMutex::for_threads(None),
-            cuts: ThreadsMutex::for_threads(Cuts::default()),
-            shape: policy.reply_shape,
-            line: ThreadsMutex::for_threads(AnswerLine::new()),
-            turn: ThreadsMutex::for_threads(answer),
-            answering: AtomicUsize::new(0),
-            release: ThreadsMutex::for_threads(Release {
-                room: release,
-                waits: None,
-                untried: false,
-            }),
-            releasing: AtomicUsize::new(0),
-            comes_again: AtomicBool::new(false),
-            out_of_time: AtomicBool::new(false),
-            lanes,
-            // The loan's words, copied as a C program copies the struct its header declares.
-            publisher: core::ptr::read(publisher),
-            after: UnsafeCell::new(awaiting(
-                after_final,
-                ZEXT_AFTER_ANSWER_OVER | ZEXT_AFTER_ANSWER_PUTS,
-            )),
-            short: UnsafeCell::new(awaiting(
-                after_short,
-                ZEXT_AFTER_ANSWER_OVER_SHORT | ZEXT_AFTER_ANSWER_PUTS,
-            )),
-            held: UnsafeCell::new(awaiting(
-                after_turn,
-                ZEXT_AFTER_ANSWER_ROOM | ZEXT_AFTER_ANSWER_PUTS,
-            )),
-            gives_up: UnsafeCell::new(awaiting(after_giving_up, ZEXT_AFTER_ANSWER_OVER_SHORT)),
-            room: UnsafeCell::new(awaiting(after_room, ZEXT_AFTER_ANSWER_ROOM)),
-        });
-        let Ok(shared) = shared else {
+        let write = |at: &mut MaybeUninit<Shared>| {
+            write_fields!(at.as_mut_ptr(), Shared {
+                segments: ThreadsMutex::for_threads(None),
+                live_segments: ThreadsMutex::for_threads(None),
+                cuts: ThreadsMutex::for_threads(Cuts::default()),
+                shape: policy.reply_shape,
+                turn: ThreadsMutex::for_threads(answer),
+                answering: AtomicUsize::new(0),
+                release: ThreadsMutex::for_threads(Release {
+                    room: release,
+                    waits: None,
+                    untried: false,
+                }),
+                releasing: AtomicUsize::new(0),
+                comes_again: AtomicBool::new(false),
+                out_of_time: AtomicBool::new(false),
+                lanes: lanes,
+                // The loan's words, copied as a C program copies the struct its header declares.
+                publisher: core::ptr::read(publisher),
+                after: UnsafeCell::new(awaiting(
+                    after_final,
+                    ZEXT_AFTER_ANSWER_OVER | ZEXT_AFTER_ANSWER_PUTS,
+                )),
+                short: UnsafeCell::new(awaiting(
+                    after_short,
+                    ZEXT_AFTER_ANSWER_OVER_SHORT | ZEXT_AFTER_ANSWER_PUTS,
+                )),
+                held: UnsafeCell::new(awaiting(
+                    after_turn,
+                    ZEXT_AFTER_ANSWER_ROOM | ZEXT_AFTER_ANSWER_PUTS,
+                )),
+                gives_up: UnsafeCell::new(awaiting(after_giving_up, ZEXT_AFTER_ANSWER_OVER_SHORT)),
+                room: UnsafeCell::new(awaiting(after_room, ZEXT_AFTER_ANSWER_ROOM)),
+            } in_place {
+                cache => |at| Cached::write_locked(at, cache),
+                line => |at: *mut ThreadsMutex<AnswerLine<Kept>>| {
+                    let line = ThreadsMutex::init_lock_at(NonNull::new_unchecked(at));
+                    AnswerLine::<Kept>::write_at(&mut *line.as_ptr().cast());
+                },
+            })
+        };
+        let Some(shared) = Counted::try_boxed_with(write) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
         let state = Counted::as_ptr(&shared).as_ptr();

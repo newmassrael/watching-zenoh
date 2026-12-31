@@ -61,6 +61,8 @@
 //! instance and by sequence, which a statechart cannot hold; they are this sans-I/O host, and the
 //! machine says only when sends are held and when they are released.
 
+use core::mem::MaybeUninit;
+
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
@@ -465,52 +467,34 @@ pub fn each_answer(answers: u32) -> impl Iterator<Item = Answer> {
         .filter(move |answer| answers & answer.bit() != 0)
 }
 
-impl<'a> ReplayPublisher<'a> {
-    /// A cache of `shape` over `storage`, empty. `depth_max` is the `REPLAY_DEPTH_MAX` of the
-    /// session limits the cache is made under, and `holds_sends` the `replay-serve-holds-sends`
-    /// policy of that session's snapshot. What `storage` has past [`Shape::storage_bytes`] keeps, a
-    /// [`Shape::kept_cell`] each, the frames still needed or owed as the rings give them up: with as
-    /// many as the rings have cells one answer that lags behind is never cut. A refusal writes none
-    /// of `storage`.
-    pub fn new(
-        storage: &'a mut [u8],
-        shape: Shape,
-        depth_max: crate::limit_binding::Quota,
-        holds_sends: bool,
-    ) -> Result<Self, CreateRefused> {
-        if shape.depth == 0 || !depth_max.admits(shape.depth) {
-            return Err(CreateRefused::DepthOutOfRange);
-        }
-        if shape.instances == 0 {
-            return Err(CreateRefused::NoInstance);
-        }
-        if shape.frame_max == 0 || shape.frame_max >= u32::MAX as usize {
-            return Err(CreateRefused::FrameMaxOutOfRange);
-        }
-        let need = shape.storage_bytes().ok_or(CreateRefused::TooLarge)?;
-        if u32::try_from(shape.instances).is_err() {
-            return Err(CreateRefused::TooLarge);
-        }
-        let Some(area) = storage.get_mut(..need) else {
-            return Err(CreateRefused::StorageShort);
-        };
-        area.fill(0);
-        let past = storage.len().saturating_sub(need);
-        let kept_room = past.checked_div(shape.kept_cell()).unwrap_or(0);
-        let mut engine =
-            ReplayServingMachine::new(ReplayServingPolicy::new_with_checked_session_id(
-                SERVING_SESSION_ID,
-                ServingBinding {
-                    duties: DutyOutbox::default(),
-                },
-            ));
-        // W3C SCXML 3.3: enter the initial `Idle` leaf, which asks for nothing.
-        engine.initialize().unwrap_or_else(|never| match never {});
-        let _ = engine.policy().actions().duties.take();
-        Ok(Self {
+/// What a cache is made of, once nothing about it is refused any more ([`ReplayPublisher::admit`]):
+/// the cache is long, so it is written where it stays and not in a frame on its way there.
+pub struct Admitted<'a> {
+    storage: &'a mut [u8],
+    shape: Shape,
+    holds_sends: bool,
+    /// How many of the storage's bytes the shape's rings take.
+    need: usize,
+    kept_room: usize,
+}
+
+impl<'a> Admitted<'a> {
+    /// The cache, empty, written whole at `at`, its rings cleared.
+    pub fn write_at(self, at: &mut MaybeUninit<ReplayPublisher<'a>>) {
+        let Self {
             storage,
             shape,
             holds_sends,
+            need,
+            kept_room,
+        } = self;
+        if let Some(rings) = storage.get_mut(..need) {
+            rings.fill(0);
+        }
+        crate::write_fields!(at.as_mut_ptr(), ReplayPublisher {
+            storage: storage,
+            shape: shape,
+            holds_sends: holds_sends,
             holding: false,
             answers_in_progress: 0,
             unlinked: 0,
@@ -524,20 +508,104 @@ impl<'a> ReplayPublisher<'a> {
             over: 0,
             owing: 0,
             gone: 0,
-            links: [OfLink::default(); MOST_ANSWERS],
             begins: 0,
             handed: 0,
             handed_to_all: 0,
             sending: 0,
             closing: false,
-            kept_room,
+            kept_room: kept_room,
             kept: 0,
             next_seq: 0,
             counts: Counts::default(),
-            engine,
+            engine: serving_engine(),
             #[cfg(test)]
             looks: core::cell::Cell::new(0),
+        } in_place {
+            links => |links: *mut [OfLink; MOST_ANSWERS]| {
+                for place in 0..MOST_ANSWERS {
+                    // SAFETY: one of the array's places, each written once.
+                    unsafe { links.cast::<OfLink>().add(place).write(OfLink::default()) };
+                }
+            },
+        });
+    }
+}
+
+/// The engine of a cache that serves nothing yet.
+fn serving_engine() -> ReplayServingMachine<ServingBinding> {
+    let mut engine = ReplayServingMachine::new(ReplayServingPolicy::new_with_checked_session_id(
+        SERVING_SESSION_ID,
+        ServingBinding {
+            duties: DutyOutbox::default(),
+        },
+    ));
+    // W3C SCXML 3.3: enter the initial `Idle` leaf, which asks for nothing.
+    engine.initialize().unwrap_or_else(|never| match never {});
+    let _ = engine.policy().actions().duties.take();
+    engine
+}
+
+impl<'a> ReplayPublisher<'a> {
+    /// A cache of `shape` over `storage`, empty, as [`Self::admit`] judges it.
+    pub fn new(
+        storage: &'a mut [u8],
+        shape: Shape,
+        depth_max: crate::limit_binding::Quota,
+        holds_sends: bool,
+    ) -> Result<Self, CreateRefused> {
+        let admitted = Self::admit(storage, shape, depth_max, holds_sends)?;
+        let mut made = MaybeUninit::uninit();
+        admitted.write_at(&mut made);
+        // SAFETY: written whole just above.
+        Ok(unsafe { made.assume_init() })
+    }
+
+    /// What a cache of `shape` over `storage` is made of. `depth_max` is the `REPLAY_DEPTH_MAX` of
+    /// the session limits the cache is made under, and `holds_sends` the `replay-serve-holds-sends`
+    /// policy of that session's snapshot. What `storage` has past [`Shape::storage_bytes`] keeps, a
+    /// [`Shape::kept_cell`] each, the frames still needed or owed as the rings give them up: with as
+    /// many as the rings have cells one answer that lags behind is never cut. None of `storage` is
+    /// written yet, so neither does a refusal.
+    pub fn admit(
+        storage: &'a mut [u8],
+        shape: Shape,
+        depth_max: crate::limit_binding::Quota,
+        holds_sends: bool,
+    ) -> Result<Admitted<'a>, CreateRefused> {
+        if shape.depth == 0 || !depth_max.admits(shape.depth) {
+            return Err(CreateRefused::DepthOutOfRange);
+        }
+        if shape.instances == 0 {
+            return Err(CreateRefused::NoInstance);
+        }
+        if shape.frame_max == 0 || shape.frame_max >= u32::MAX as usize {
+            return Err(CreateRefused::FrameMaxOutOfRange);
+        }
+        let need = shape.storage_bytes().ok_or(CreateRefused::TooLarge)?;
+        if u32::try_from(shape.instances).is_err() {
+            return Err(CreateRefused::TooLarge);
+        }
+        let Some(past) = storage.len().checked_sub(need) else {
+            return Err(CreateRefused::StorageShort);
+        };
+        Ok(Admitted {
+            storage,
+            shape,
+            holds_sends,
+            need,
+            kept_room: past.checked_div(shape.kept_cell()).unwrap_or(0),
         })
+    }
+
+    /// Give the storage back to whoever lent it: the cache stands no more ([`Self::stands`]), and
+    /// its owner asks nothing else of it.
+    pub fn storage_goes_back(&mut self) {
+        self.storage = &mut [];
+    }
+
+    /// Whether the cache still has its storage, which is never of no bytes.
+    pub fn stands(&self) -> bool {
+        !self.storage.is_empty()
     }
 
     fn drive(&mut self, event: ReplayServingEvent) -> Duties {
@@ -1485,15 +1553,29 @@ impl<Q: Waits> Default for AnswerLine<Q> {
 
 impl<Q: Waits> AnswerLine<Q> {
     /// No answer, and no thread that sends any.
-    pub const fn new() -> Self {
-        Self {
-            rows: [const { Row::Sent }; MOST_ANSWERS],
+    pub fn new() -> Self {
+        let mut made = MaybeUninit::uninit();
+        Self::write_at(&mut made);
+        // SAFETY: written whole just above.
+        unsafe { made.assume_init() }
+    }
+
+    /// The same, written whole at `at`: the line is long, and stays where it was written.
+    pub fn write_at(at: &mut MaybeUninit<Self>) {
+        crate::write_fields!(at.as_mut_ptr(), AnswerLine {
             waiting: None,
             sending: false,
             left: 0,
             begins: 0,
             next: 0,
-        }
+        } in_place {
+            rows => |rows: *mut [Row<Q>; MOST_ANSWERS]| {
+                for place in 0..MOST_ANSWERS {
+                    // SAFETY: one of the array's places, each written once.
+                    unsafe { rows.cast::<Row<Q>>().add(place).write(Row::Sent) };
+                }
+            },
+        });
     }
 
     /// The turn to send the answers is the caller's, to go on with `most` of those that are under way.
@@ -1872,6 +1954,31 @@ mod tests {
             ReplayPublisher::new(&mut short, s, DEPTH_MAX, false).err(),
             Some(CreateRefused::StorageShort)
         );
+    }
+
+    /// What a cache is made of writes nothing of its storage until it is written, which clears the
+    /// rings, and a cache that gave its storage back stands no more. Turned red by a storage cleared
+    /// as it is judged, one left as it was found, or a cache that keeps what it gave back.
+    #[test]
+    fn a_cache_writes_its_storage_as_it_is_written_and_gives_it_back() {
+        let s = shape(1, 1, 4);
+        let mut bytes = storage_keeping(s, 1);
+        assert!(ReplayPublisher::admit(&mut bytes, s, DEPTH_MAX, false).is_ok());
+        assert!(bytes.iter().all(|byte| *byte == 0xA5), "judged alone");
+        let mut place = MaybeUninit::uninit();
+        ReplayPublisher::admit(&mut bytes, s, DEPTH_MAX, false)
+            .ok()
+            .expect("a shape its storage holds")
+            .write_at(&mut place);
+        // SAFETY: written whole just above.
+        let mut cache = unsafe { place.assume_init() };
+        assert!(cache.stands() && cache.is_empty());
+        cache.storage_goes_back();
+        assert!(!cache.stands());
+        drop(cache);
+        let (rings, past) = bytes.split_at(s.storage_bytes().unwrap());
+        assert!(rings.iter().all(|byte| *byte == 0));
+        assert!(past.iter().all(|byte| *byte == 0xA5), "past the rings");
     }
 
     #[test]

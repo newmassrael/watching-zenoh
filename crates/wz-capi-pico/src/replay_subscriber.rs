@@ -66,7 +66,8 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
-use core::mem::ManuallyDrop;
+use core::mem::{ManuallyDrop, MaybeUninit};
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use wz_app_frame::e2e_receiver::Receiver;
@@ -81,7 +82,7 @@ use wz_session_core::replay_subscriber::{
     CreateRefused, Deadlines, LiveFate, Phase, PublisherSlot, ReplaySubscriber, ReplyFate,
 };
 use wz_session_core::session_zid::ZID_MAX;
-use wz_session_core::try_sentence;
+use wz_session_core::{try_sentence, write_fields};
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_view_keyexpr_t};
 use crate::closures::{
@@ -1194,6 +1195,166 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
     unsafe { write_defaults(this_.cast(), SUBSCRIBER_DEFAULTS) };
 }
 
+/// The state of the subscriber [`zext_replay_subscriber_new`] is asked for, nothing declared of it
+/// yet, and the key its samples come on, left in `view`; what the door answers where it is refused.
+/// A frame of its own, gone before anything is declared: what is declared runs the program's calls
+/// and the session's deepest ones.
+///
+/// # Safety
+/// As for [`zext_replay_subscriber_new`].
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn undeclared(
+    this_: *mut zext_owned_replay_subscriber_t,
+    session: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    suffix: *const c_char,
+    receiver: *mut zext_moved_e2e_receiver_t,
+    callback: *mut zext_moved_closure_replay_sample_t,
+    options: *const zext_replay_subscriber_options_t,
+    view: &mut z_view_keyexpr_t,
+) -> Result<Box<Handle>, ZResult> {
+    // Both are the subscriber's from here: a refusal below drops them as it returns.
+    let receiver = take_receiver(receiver);
+    let callback = SampleClosure::take(callback);
+    if this_.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    *this_ = zext_owned_replay_subscriber_t::null_value();
+    let Some(receiver) = receiver else {
+        return Err(Z_ERR_NULL);
+    };
+    let Some(callback) = callback else {
+        return Err(Z_ERR_NULL);
+    };
+    if keyexpr.is_null() || suffix.is_null() || options.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    let facts = session_facts(session)?;
+    if facts.closed {
+        return Err(Z_ERR_SESSION_CLOSED);
+    }
+    let Some(policy) = ReplayPolicies::of(&facts) else {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    };
+    let (Some(key), Some(suffix)) = (keyexpr_text(keyexpr), utf8_arg(suffix)) else {
+        return Err(Z_EINVAL);
+    };
+    let Ok(replay_key) = try_sentence![key, suffix] else {
+        return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    };
+    // Every round asks under the replay key: a text no view holds is refused now, as the round
+    // would find it, and not left to rounds that ask nothing.
+    for text in [replay_key.as_str(), key] {
+        let made = crate::ffi::step(|| {
+            z_view_keyexpr_from_substr(view, text.as_ptr().cast::<c_char>(), text.len())
+        });
+        if made != Z_OK {
+            return Err(made);
+        }
+    }
+    let options = crate::sized_in::read_in(options)?;
+    let joiner = match policy.reply_shape {
+        ReplayReplyShape::FramePerSample => None,
+        ReplayReplyShape::Segmented => {
+            if options.segment_profile.is_null() {
+                return Err(Z_ERR_NULL);
+            }
+            let Some(profile) = utf8_arg(options.segment_profile) else {
+                return Err(Z_EINVAL);
+            };
+            match PieceJoiner::new(profile) {
+                Ok(joiner) => Some(joiner),
+                Err(why) if why.is_no_room() => return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY),
+                Err(_) => return Err(Z_ERR_CONFIG_INVALID_VALUE),
+            }
+        }
+    };
+    if options.slots.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    if options.slot_count == 0 || options.depth == 0 {
+        return Err(Z_EINVAL);
+    }
+    let live = policy.live_before_answer;
+    let held: &'static mut [u8] = match live {
+        wz_session_core::policy::ReplayLiveBeforeAnswer::Deliver => &mut [],
+        wz_session_core::policy::ReplayLiveBeforeAnswer::HoldBack => {
+            if options.held.is_null() {
+                return Err(Z_ERR_NULL);
+            }
+            core::slice::from_raw_parts_mut(options.held, options.held_len)
+        }
+    };
+    // Both are counts of the C interface, `0` for no bound, read as quotas here and nowhere
+    // else; the subscriber is bound by the tighter of the two.
+    let quota = quota_of_count(options.max_in_flight)
+        .tighter(quota_of_count(facts.querier_max_pending_queries));
+    let clock = Clock::of(options.time_base)?;
+    let rows = options.slots.cast::<PublisherSlot>();
+    for row in 0..options.slot_count {
+        rows.add(row).write(PublisherSlot::EMPTY);
+    }
+    let table: &'static mut [PublisherSlot] =
+        core::slice::from_raw_parts_mut(rows, options.slot_count);
+    let deadlines = Deadlines {
+        progress: options.progress_ms,
+        round: options.round_ms,
+    };
+    let round = match ReplaySubscriber::new(
+        table,
+        held,
+        options.held_cell,
+        deadlines,
+        quota,
+        live,
+        clock.now(),
+    ) {
+        Ok(round) => round,
+        Err(why) => return Err(create_code(why)),
+    };
+    let Some(released) = zeroed_bytes(options.held_cell) else {
+        return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
+    };
+    let state = |at: *mut State| {
+        write_fields!(at, State {
+        round: Some(round),
+        receiver: receiver,
+        stream: options.stream,
+        depth: options.depth,
+        clock: clock,
+        callback: Some(callback),
+        released: released,
+        dropped: Dropped::default(),
+        joiner: joiner,
+        next_request: 0,
+    } in_place {})
+    };
+    let write = |at: &mut MaybeUninit<Shared>| {
+        write_fields!(at.as_mut_ptr(), Shared {
+            // The loan's words, copied as a C program copies the struct its header declares.
+            session: core::ptr::read(session),
+            replay_key: replay_key,
+            get_timeout_ms: u64::from(options.round_ms),
+            told_first: ThreadsMutex::for_threads(None),
+            watch: ThreadsMutex::for_threads(Watch {
+                listener: no_listener(),
+                knows: 0,
+                over: false,
+            }),
+            losses: AtomicU32::new(0),
+        } in_place {
+            state => |at| state(ThreadsMutex::init_lock_at(NonNull::new_unchecked(at)).as_ptr()),
+        })
+    };
+    let shared = Counted::try_boxed_with(write).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    heap_box(|| Handle {
+        shared,
+        subscriber: core::mem::zeroed(),
+    })
+    .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
+}
+
 /// A replay subscriber of `keyexpr` on `session`: it subscribes to the key, watches for the
 /// publishers' queryables on the key followed by `suffix` (the program's data, NUL-terminated,
 /// appended as it is), asks each as it appears, and hands every sample to `callback`, judged by
@@ -1232,153 +1393,14 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
     options: *const zext_replay_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        // Both are the subscriber's from here: a refusal below drops them as it returns.
-        let receiver = take_receiver(receiver);
-        let callback = SampleClosure::take(callback);
-        if this_.is_null() {
-            return Z_ERR_NULL;
-        }
-        *this_ = zext_owned_replay_subscriber_t::null_value();
-        let Some(receiver) = receiver else {
-            return Z_ERR_NULL;
-        };
-        let Some(callback) = callback else {
-            return Z_ERR_NULL;
-        };
-        if keyexpr.is_null() || suffix.is_null() || options.is_null() {
-            return Z_ERR_NULL;
-        }
-        let facts = match session_facts(session) {
-            Ok(facts) => facts,
-            Err(code) => return code,
-        };
-        if facts.closed {
-            return Z_ERR_SESSION_CLOSED;
-        }
-        let Some(policy) = ReplayPolicies::of(&facts) else {
-            return ZEXT_ERR_UNSUPPORTED;
-        };
-        let (Some(key), Some(suffix)) = (keyexpr_text(keyexpr), utf8_arg(suffix)) else {
-            return Z_EINVAL;
-        };
-        let Ok(replay_key) = try_sentence![key, suffix] else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        // Every round asks under the replay key: a text no view holds is refused now, as the round
-        // would find it, and not left to rounds that ask nothing.
         let mut view: z_view_keyexpr_t = core::mem::zeroed();
-        for text in [replay_key.as_str(), key] {
-            let made = crate::ffi::step(|| {
-                z_view_keyexpr_from_substr(&mut view, text.as_ptr().cast::<c_char>(), text.len())
-            });
-            if made != Z_OK {
-                return made;
-            }
-        }
-        let options = match crate::sized_in::read_in(options) {
-            Ok(options) => options,
-            Err(code) => return code,
-        };
-        let joiner = match policy.reply_shape {
-            ReplayReplyShape::FramePerSample => None,
-            ReplayReplyShape::Segmented => {
-                if options.segment_profile.is_null() {
-                    return Z_ERR_NULL;
-                }
-                let Some(profile) = utf8_arg(options.segment_profile) else {
-                    return Z_EINVAL;
-                };
-                match PieceJoiner::new(profile) {
-                    Ok(joiner) => Some(joiner),
-                    Err(why) if why.is_no_room() => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
-                    Err(_) => return Z_ERR_CONFIG_INVALID_VALUE,
-                }
-            }
-        };
-        if options.slots.is_null() {
-            return Z_ERR_NULL;
-        }
-        if options.slot_count == 0 || options.depth == 0 {
-            return Z_EINVAL;
-        }
-        let live = policy.live_before_answer;
-        let held: &'static mut [u8] = match live {
-            wz_session_core::policy::ReplayLiveBeforeAnswer::Deliver => &mut [],
-            wz_session_core::policy::ReplayLiveBeforeAnswer::HoldBack => {
-                if options.held.is_null() {
-                    return Z_ERR_NULL;
-                }
-                core::slice::from_raw_parts_mut(options.held, options.held_len)
-            }
-        };
-        // Both are counts of the C interface, `0` for no bound, read as quotas here and nowhere
-        // else; the subscriber is bound by the tighter of the two.
-        let quota = quota_of_count(options.max_in_flight)
-            .tighter(quota_of_count(facts.querier_max_pending_queries));
-        let clock = match Clock::of(options.time_base) {
-            Ok(clock) => clock,
-            Err(code) => return code,
-        };
-        let rows = options.slots.cast::<PublisherSlot>();
-        for row in 0..options.slot_count {
-            rows.add(row).write(PublisherSlot::EMPTY);
-        }
-        let table: &'static mut [PublisherSlot] =
-            core::slice::from_raw_parts_mut(rows, options.slot_count);
-        let deadlines = Deadlines {
-            progress: options.progress_ms,
-            round: options.round_ms,
-        };
-        let round = match ReplaySubscriber::new(
-            table,
-            held,
-            options.held_cell,
-            deadlines,
-            quota,
-            live,
-            clock.now(),
-        ) {
-            Ok(round) => round,
-            Err(why) => return create_code(why),
-        };
-        let Some(released) = zeroed_bytes(options.held_cell) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        let shared = Counted::try_boxed(Shared {
-            state: ThreadsMutex::for_threads(State {
-                round: Some(round),
-                receiver,
-                stream: options.stream,
-                depth: options.depth,
-                clock,
-                callback: Some(callback),
-                released,
-                dropped: Dropped::default(),
-                joiner,
-                next_request: 0,
-            }),
-            // The loan's words, copied as a C program copies the struct its header declares.
-            session: core::ptr::read(session),
-            replay_key,
-            get_timeout_ms: u64::from(options.round_ms),
-            told_first: ThreadsMutex::for_threads(None),
-            watch: ThreadsMutex::for_threads(Watch {
-                listener: no_listener(),
-                knows: 0,
-                over: false,
-            }),
-            losses: AtomicU32::new(0),
-        });
+        let made = undeclared(
+            this_, session, keyexpr, suffix, receiver, callback, options, &mut view,
+        );
         // Its place is taken before anything is declared, which nothing is refused after.
-        let made = shared.map_err(|_| ()).and_then(|shared| {
-            heap_box(|| Handle {
-                shared,
-                subscriber: core::mem::zeroed(),
-            })
-            .map_err(|_| ())
-        });
-        let Ok(mut handle) = made else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        let mut handle = match made {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
         let Handle { shared, subscriber } = &mut *handle;
         let mut sample_closure: z_owned_closure_sample_t = core::mem::zeroed();
