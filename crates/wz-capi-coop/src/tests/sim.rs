@@ -651,12 +651,14 @@ struct NetState {
     /// The times a socket began to receive each group (`Sim::joins_of_group`).
     #[cfg(all(
         feature = "group",
-        feature = "app-transport",
+        any(
+            all(feature = "app-transport", feature = "std"),
+            all(feature = "session-counts", feature = "udp-listen")
+        ),
         feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "std",
         feature = "threads"
     ))]
     joins_of_groups: BTreeMap<SocketAddr, usize>,
@@ -4187,12 +4189,14 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
             let mut state = self.net.state();
             state.members.entry(group).or_default().insert(self.local);
             #[cfg(all(
-                feature = "app-transport",
+                any(
+                    all(feature = "app-transport", feature = "std"),
+                    all(feature = "session-counts", feature = "udp-listen")
+                ),
                 feature = "push",
                 feature = "listen",
                 feature = "query",
                 feature = "queryable",
-                feature = "std",
                 feature = "threads"
             ))]
             {
@@ -7919,12 +7923,14 @@ impl Sim {
     /// The times a member began to receive `group`, its first join and each join again.
     #[cfg(all(
         feature = "group",
-        feature = "app-transport",
+        any(
+            all(feature = "app-transport", feature = "std"),
+            all(feature = "session-counts", feature = "udp-listen")
+        ),
         feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "std",
         feature = "threads"
     ))]
     pub(super) fn joins_of_group(&self, group: SocketAddr) -> usize {

@@ -3062,15 +3062,15 @@ mod stalled_link {
             let sender = stalling_publisher(&sim, 0xbf, zenohs());
             sim.rest(&sender);
             sim.withhold_room(STAND_IN_AT);
-            for priority in [Priority::DEFAULT, Priority::Background] {
-                let filled = sender.publish_on_wire_all(
-                    "demo/stall",
-                    &WireKey::literal(),
-                    b"filled",
-                    &publish(CongestionControl::Drop).with_priority(priority),
-                );
-                assert!(filled.is_ok(), "{filled:?} (seed {seed:#x})");
-            }
+            // One, which the link takes: another would be waited for in vain, and a peer that is
+            // behind since is waited for by no message that may be dropped (`tests::drop_waits`).
+            let filled = sender.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"filled",
+                &publish(CongestionControl::Drop),
+            );
+            assert!(filled.is_ok(), "{filled:?} (seed {seed:#x})");
 
             let (first, took_us) = block_first(&sim, &sender, Priority::DEFAULT, b"first");
             assert!(first.is_ok(), "{first:?} (seed {seed:#x})");
@@ -3095,8 +3095,8 @@ mod stalled_link {
                 })
             };
             assert_eq!(
-                [&b"first"[..], b"next", b"other"].map(heard),
-                [1, 0, 1],
+                [&b"filled"[..], b"first", b"next", b"other"].map(heard),
+                [1, 1, 0, 1],
                 "what waited left and what was dropped did not (seed {seed:#x})"
             );
         });

@@ -399,7 +399,11 @@ mod tests {
     /// Why no host makes a socket by an `#iface=` that is an address of the other family: for good
     /// where an interface may be named by an address, and as a name no interface has yet otherwise.
     fn no_socket() -> LinkOpenError {
-        if cfg!(feature = "multicast-locator-keys") {
+        // Each brings the runtime's `interface-by-address`.
+        if cfg!(any(
+            feature = "multicast-locator-keys",
+            feature = "scout-survey"
+        )) {
             LinkOpenError::Unsupported
         } else {
             LinkOpenError::Refused
@@ -496,10 +500,10 @@ mod tests {
     }
 
     /// A `reth/` group reaches the raw packet sockets and a `udp/` group the host's UDP sockets.
-    /// The `reth/` interface is a name the request holds and no host has, so the kernel refuses
-    /// its open with `CAP_NET_RAW` or without, where the UDP joiner would answer `Unsupported`;
-    /// the `udp/` group's keys make no socket, a refusal only the host's UDP joiner gives, where
-    /// a composition that wraps no host groups would answer `Unsupported`.
+    /// Each names an interface the request holds and no host has, which either's sockets refuse as one
+    /// that may come: the kernel the `reth/` open, with `CAP_NET_RAW` or without, where the UDP
+    /// joiner would answer `Unsupported`, and the host's lookup the `udp/` group, where a composition
+    /// that wraps no host groups would answer `Unsupported`.
     #[cfg(all(feature = "raweth", target_os = "linux"))]
     #[test]
     fn a_reth_group_reaches_the_raw_sockets_and_a_udp_group_the_hosts() {
@@ -515,7 +519,7 @@ mod tests {
         ));
         assert!(matches!(
             joiner.join(
-                &read("udp/239.255.77.12:0#iface=::1"),
+                &read("udp/239.255.77.12:0#iface=wzabsentif0"),
                 GroupOptions::default(),
                 UNSIZED,
                 &JoinedGroup::read(None, &core::cell::Cell::new(None), [])
