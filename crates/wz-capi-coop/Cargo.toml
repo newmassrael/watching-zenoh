@@ -398,8 +398,9 @@ host-pages = ["wz-session-core/peer-row-pools"]
 # Periodic jobs on the session (`SessionApi::start_ticker`): a job run from the call that steps
 # the session once its time has come, which the advanced publisher's heartbeat is. A build that
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
-# are not in its text (the capability-cost gate measures it).
-ticker = []
+# are not in its text (the capability-cost gate measures it). What a job sends passes a link behind
+# over, so a node's router asks which faces it goes to.
+ticker = ["wz-router-core?/own-put-faces"]
 # The advanced publishers and subscribers an ABI holds (`MAX_ADVANCED_PUBLISHERS`,
 # `MAX_ADVANCED_SUBSCRIBERS`): the rows of their kinds and the bytes their caches' memory takes
 # (`ADVANCED_CACHE_BYTES`), which count the places the ABI keeps for them; and an advanced

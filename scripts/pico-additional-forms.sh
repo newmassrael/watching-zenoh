@@ -32,7 +32,7 @@
 
 set -u
 
-features="${1:-e2e-sender,e2e-receiver,replay-cache}"
+features="${1:-call-cause,e2e-sender,e2e-receiver,replay-cache,time-base}"
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$(dirname "$0")/lib/artifact-root.sh"
 wz_artifact_root_init "$PWD" || exit 2

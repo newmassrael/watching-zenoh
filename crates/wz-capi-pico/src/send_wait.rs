@@ -108,15 +108,25 @@ sized_out!(unsafe zext_send_wait_report_t);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Found {
     lost: u64,
+    not_taken: u64,
     waiting: usize,
     not_told: usize,
 }
 
+/// What the program's last report held, told to it no more.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    lost: u64,
+    /// `None` for a wait that does not ask what the receivers took.
+    not_taken: Option<u64>,
+}
+
 impl Found {
-    /// The code of a wait that ended: what was lost past `seen` before what waits still, since what
-    /// waits may get there yet and what was lost will not.
-    fn code(self, seen: u64) -> ZResult {
-        if self.lost > seen {
+    /// The code of a wait that ended: what was lost, or not taken, past `seen` before what waits
+    /// still, since what waits may get there yet and what was lost will not.
+    fn code(self, seen: Seen) -> ZResult {
+        let not_taken = seen.not_taken.is_some_and(|seen| self.not_taken > seen);
+        if self.lost > seen.lost || not_taken {
             ZEXT_ERR_SEND_LOST
         } else if self.waiting != 0 {
             ZEXT_ERR_SEND_NOT_YET
@@ -131,7 +141,7 @@ impl Found {
             struct_size: size_of::<zext_send_wait_report_t>(),
             reserved_size: [0; 8 - size_of::<usize>()],
             messages_lost: self.lost,
-            messages_not_taken: 0,
+            messages_not_taken: self.not_taken,
             receivers_waiting: count(self.waiting),
             receivers_not_told: count(self.not_told),
         }
@@ -202,7 +212,8 @@ fn written(handle: &PicoSessionHandle, timeout_ms: u32) -> Result<usize, ZResult
 /// as far as `options->level` says at every receiver it was meant for, for `options->timeout_ms` of the
 /// session's clock at most, and write what it came to to `report` when it is not NULL.
 ///
-/// `Z_OK` once all of it got there and nothing was lost past `options->messages_lost_seen`;
+/// `Z_OK` once all of it got there and nothing was lost past `options->messages_lost_seen`, nor, for
+/// `ZEXT_SEND_WAIT_TAKEN`, not taken past `options->messages_not_taken_seen`;
 /// `ZEXT_ERR_SEND_LOST` where something was; `ZEXT_ERR_SEND_NOT_YET` where the time went by first;
 /// `ZEXT_ERR_SEND_NOT_TOLD`, nothing waited for, where a receiver does not tell the level asked and
 /// `options->where_not_told` says to refuse it; `Z_ERR_NULL` for a null session or options;
@@ -237,7 +248,8 @@ pub unsafe extern "C" fn zext_session_send_wait(
             return Z_ERR_NULL;
         };
         let engine = engine_ref(handle);
-        let not_told = if options.level == ZEXT_SEND_WAIT_TAKEN {
+        let asks_taken = options.level == ZEXT_SEND_WAIT_TAKEN;
+        let not_told = if asks_taken {
             engine.receivers_known().unwrap_or(0)
         } else {
             0
@@ -252,11 +264,16 @@ pub unsafe extern "C" fn zext_session_send_wait(
             Ok(waiting) => waiting,
             Err(code) => return code,
         };
-        let seen = options.messages_lost_seen;
+        let seen = Seen {
+            lost: options.messages_lost_seen,
+            not_taken: asks_taken.then_some(options.messages_not_taken_seen),
+        };
         let found = Found {
             // Inside a call of the session's own transport the counts are behind what the frames
             // below hold: nothing new is told there.
-            lost: engine.messages_lost().unwrap_or(seen),
+            lost: engine.messages_lost().unwrap_or(seen.lost),
+            // No receiver tells this library what its program did not take.
+            not_taken: 0,
             waiting,
             not_told,
         };
@@ -350,13 +367,18 @@ mod tests {
     fn a_loss_is_told_once_and_before_what_waits() {
         let found = |lost, waiting| Found {
             lost,
+            not_taken: 0,
             waiting,
             not_told: 3,
         };
-        assert_eq!(found(2, 0).code(2), Z_OK);
-        assert_eq!(found(2, 1).code(2), ZEXT_ERR_SEND_NOT_YET);
-        assert_eq!(found(2, 0).code(1), ZEXT_ERR_SEND_LOST);
-        assert_eq!(found(2, 1).code(1), ZEXT_ERR_SEND_LOST);
+        let seen = |lost| Seen {
+            lost,
+            not_taken: None,
+        };
+        assert_eq!(found(2, 0).code(seen(2)), Z_OK);
+        assert_eq!(found(2, 1).code(seen(2)), ZEXT_ERR_SEND_NOT_YET);
+        assert_eq!(found(2, 0).code(seen(1)), ZEXT_ERR_SEND_LOST);
+        assert_eq!(found(2, 1).code(seen(1)), ZEXT_ERR_SEND_LOST);
         let report = found(2, 1).report();
         assert_eq!(
             (
@@ -368,6 +390,27 @@ mod tests {
             ),
             (size_of::<zext_send_wait_report_t>(), 2, 0, 1, 3)
         );
+    }
+
+    /// What a receiver did not take is told as a loss is, to a wait that asks for what was taken and
+    /// past what the program was told of, and stands in the report. The CONTROL is a wait that asks for
+    /// no more than what was written, which answers by the loss alone. Turned red by a door that reads
+    /// `messages_not_taken_seen` for nothing.
+    #[test]
+    fn what_was_not_taken_is_told_once_to_a_wait_that_asks_it() {
+        let found = |waiting| Found {
+            lost: 0,
+            not_taken: 4,
+            waiting,
+            not_told: 0,
+        };
+        let seen = |not_taken| Seen { lost: 0, not_taken };
+        assert_eq!(found(0).code(seen(None)), Z_OK, "CONTROL");
+        assert_eq!(found(0).code(seen(Some(4))), Z_OK);
+        assert_eq!(found(1).code(seen(Some(4))), ZEXT_ERR_SEND_NOT_YET);
+        assert_eq!(found(0).code(seen(Some(3))), ZEXT_ERR_SEND_LOST);
+        assert_eq!(found(1).code(seen(Some(3))), ZEXT_ERR_SEND_LOST);
+        assert_eq!(found(0).report().messages_not_taken, 4);
     }
 }
 
@@ -434,6 +477,7 @@ mod world_tests {
         };
         let mut report = Found {
             lost: u64::MAX,
+            not_taken: 0,
             waiting: usize::MAX,
             not_told: usize::MAX,
         }

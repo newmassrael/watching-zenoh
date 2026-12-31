@@ -2,10 +2,18 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The version of the extension interface (`crate::ext_interface`): the one the core answers, and the
-//! one the doors of the additional features are built against. Constants only, compiled into both
-//! libraries, so each is built with the version of the tree it is built from.
+//! one the doors of the additional features are built against; and the roles the doors have the core
+//! run a call in. Constants only, compiled into both libraries, so each is built with the values of
+//! the tree it is built from.
 
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 3;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 0;
+pub const ZEXT_INTERFACE_MINOR: u16 = 1;
+
+/// Role of `zext_interface_call`: the body is a call the program made.
+pub const ZEXT_INTERFACE_CALL_PROGRAM: u8 = 0;
+/// Role of `zext_interface_call`: the body is a step of the program's call.
+pub const ZEXT_INTERFACE_CALL_STEP: u8 = 1;
+/// Role of `zext_interface_call`: the body is a call whose answer is not the program's.
+pub const ZEXT_INTERFACE_CALL_ASIDE: u8 = 2;

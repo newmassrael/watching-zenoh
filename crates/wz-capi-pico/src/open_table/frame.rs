@@ -803,3 +803,45 @@ impl Out {
         Some(bytes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use super::*;
+    use crate::open_table::format_1;
+    use crate::open_table::tests::{bringing, bytes_of, stated, value, word, words, LEN};
+    use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+
+    /// Every length a table is cut to is refused, by the open that is told it and whether its head says the
+    /// whole length or the cut one, but where the cut falls between two parts, which is a table of the parts before it. Turned red by a
+    /// length read past what is there.
+    #[test]
+    fn a_table_cut_short_is_refused() {
+        let whole = bytes_of(&format_1::TABLE);
+        let mut ends = Vec::from([HEAD_BYTES]);
+        while let Some(len) = ends.last().and_then(|at| whole.get(at + 4..at + 8)) {
+            let len = u32::from_le_bytes(len.try_into().expect("four bytes")) as usize;
+            ends.push(ends[ends.len() - 1] + 8 + len);
+        }
+        assert_eq!(ends.last(), Some(&whole.len()));
+        let router = [value(c"router", b"192.0.2.1")];
+        for cut in (0..whole.len()).step_by(4) {
+            let mut bytes = whole[..cut].to_vec();
+            let short = stated(&words(bytes.clone()), &bringing(&router)).err();
+            assert_eq!(short, Some(NO_TABLE), "{cut}");
+            if cut < HEAD_BYTES {
+                continue;
+            }
+            bytes[4 * LEN..4 * LEN + 4].copy_from_slice(&word(cut as u32));
+            let read = stated(&words(bytes), &bringing(&router)).map(drop);
+            let between = ends.contains(&cut);
+            match read {
+                // The part that names the value is there or it is not.
+                Ok(()) => assert!(between, "{cut}"),
+                Err(code) if between => assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE, "{cut}"),
+                Err(code) => assert_eq!(code, NO_TABLE, "{cut}"),
+            }
+        }
+    }
+}

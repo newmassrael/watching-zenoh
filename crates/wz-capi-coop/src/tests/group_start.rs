@@ -23,7 +23,6 @@ use wz_session_core::join_decode::read_join;
 use wz_session_core::multicast_dispatch::{JOIN_AGAIN_MS, JOIN_APART_MS};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::wire_id::EntityId;
-#[cfg(feature = "interest-answer")]
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
@@ -1608,13 +1607,14 @@ fn a_token_said_behind_the_last_join_ends_with_its_life() {
     });
 }
 
-/// A node that ends without a word and is there again under its zid within its lease, with the token
-/// it held and one more, is told gone at neither, and each token alive once: it says the first by
-/// another id than before. The end of each is told once as it takes it back. Turned red by a token
-/// said by another id read as another of its key (`RemoteDeclPeer::heard_as`). Run under each seed of
-/// `SEEDS`.
+/// A node that ends without a word and starts again under its zid at its address within its lease, with
+/// the token it held and one more, has the first told gone, with the life that held it, and there
+/// again, and the other there, once each: it says the first by another id than before. The end of each
+/// is told once as it takes it back. Turned red by a life left to its lease (`GroupTx::begins`), or by a
+/// token said by another id read as another of its key (`RemoteDeclPeer::heard_as`). Run under each seed
+/// of `SEEDS`.
 #[test]
-fn a_node_that_opens_again_within_its_lease_holds_its_tokens_on() {
+fn a_node_that_opens_again_within_its_lease_has_its_tokens_told_again() {
     const JOIN_MS: u64 = 1_000;
     each_seed(|seed| {
         let turns = Turns::new(seed);
@@ -1640,12 +1640,14 @@ fn a_node_that_opens_again_within_its_lease_holds_its_tokens_on() {
             token.expect("the engine has liveliness").id
         });
         turns.for_ms(6 * JOIN_MS);
-        assert_eq!(of_each(), [[true], [true]], "past its lease");
+        let told_again = [&[true, false, true][..], &[true]];
+        assert_eq!(of_each(), told_again, "past its lease");
         for token in tokens {
             again.undeclare_entity(token);
         }
         turns.for_ms(JOIN_MS);
-        assert_eq!(of_each(), [[true, false], [true, false]], "taken back");
+        let taken_back = [&[true, false, true, false][..], &[true, false]];
+        assert_eq!(of_each(), taken_back, "taken back");
         SessionDrive::close(&*again);
         SessionDrive::close(&*members[1]);
     });
@@ -2608,12 +2610,13 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
 }
 
 /// What a node declared stands while the node does, at whichever address: one whose interface went
-/// and came back at another, or that died and came back at once under the id it had, from a port of
-/// its own or the one it had, is told of neither way, nor what its subscribers match, nor its tokens where it says them again, but
+/// and came back at another, or that died and came back at once under the id it had from a port of
+/// its own, is told of neither way, nor what its subscribers match, nor its tokens where it says them again, but
 /// for the one link that came and the one that went. What it holds no more is told gone once, as it ends its
-/// answer at the address it stands at, which it is asked for as it is met there; and one away for longer than its lease is told gone with all it
+/// answer at the address it stands at, which it is asked for as it is met there; and one away for longer than its lease,
+/// or that began again at the port it had, is told gone with all it
 /// declared, and come again. Turned red by an address whose declarations end with it
-/// (`DirectSink::retract_member`), by what went over that is not asked for again
+/// (`DirectSink::retract_member`), by a life at that port left to its lease (`GroupTx::begins`), by what went over that is not asked for again
 /// (`GroupNotes::note_handed_on`), or by an address told as a transport of its own
 /// (`GroupFace::announced_in`). Run under each seed of `SEEDS`.
 #[cfg(all(
@@ -2715,11 +2718,16 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                         .map(|(kind, _)| kind)
                         .collect();
                     assert_eq!(kinds, stands[..2 - usize::from(stays)], "{case}");
-                    let at_once = &[true, false][..2 - usize::from(holds)];
+                    let at_once: &[bool] = match (holds, stays) {
+                        (true, false) => &[true],
+                        (true, true) => &[true, false, true],
+                        (false, _) => &[true, false],
+                    };
                     assert_eq!(*told.lock().unwrap(), at_once, "at once, {case}");
                 }
                 turns.for_ms(16 * JOIN_MS);
-                let expected: &[bool] = match (holds, within) {
+                let goes_on = within && !stays;
+                let expected: &[bool] = match (holds, goes_on) {
                     (true, true) => &[true],
                     (false, _) => &[true, false],
                     (true, false) => &[true, false, true],
@@ -2727,12 +2735,11 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                 assert_eq!(*told.lock().unwrap(), expected, "{case}");
                 assert_eq!(*matches.lock().unwrap(), expected, "{case}");
                 // The new address comes before the one it left goes.
-                let changes = if within {
+                let changes = if goes_on {
                     [(true, true), (false, true), (false, false)]
                 } else {
                     [(true, true), (true, false), (true, true)]
                 };
-                let changes = &changes[..if stays { 1 } else { 3 }];
                 assert_eq!(*faces.lock().unwrap(), changes, "{case}");
                 SessionDrive::close(&*node);
                 turns.for_ms(JOIN_MS);

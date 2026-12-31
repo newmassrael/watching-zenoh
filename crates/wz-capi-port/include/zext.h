@@ -128,6 +128,12 @@
  * is free once the object's zext_*_drop has returned, and at once where the
  * call that was to make the object was refused.
  *
+ * THREADS THAT END. Two things are not supported: ending a thread from outside
+ * while it is in a call of this library (pthread_cancel, TerminateThread), and
+ * ending, in a callback or in a closure's drop, the thread it runs on
+ * (pthread_exit, ExitThread). After either, the last drop of a closure may never
+ * be called.
+ *
  * An options struct's *_default writes the library's defaults no further than
  * struct_size, leaving struct_size and the program's bytes past the library's
  * struct as they were, and writes nothing for a struct_size short of the

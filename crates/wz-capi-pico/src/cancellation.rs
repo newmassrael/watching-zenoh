@@ -183,36 +183,45 @@ fn new_token() -> Option<Strong<CancellationToken>> {
 }
 
 /// The token of a library object that asks gets of its own, which it ends together: in a box of its own
-/// whatever the build, so it takes none of the tokens a program states for itself.
+/// whatever the build, so it takes none of the tokens a program states for itself. `None` where the
+/// heap has no room for it.
 #[cfg(feature = "replay-cache")]
-pub(crate) struct OwnToken(Strong<CancellationToken>);
+fn own_token() -> Option<Strong<CancellationToken>> {
+    let make = |at: NonNull<CancellationToken>| {
+        // SAFETY: the place is the box's, valid for one token, holding none, never moved.
+        unsafe { CancellationToken::init_in(at) }
+    };
+    // SAFETY: `make` makes the whole token in the place it is handed.
+    unsafe { Strong::try_boxed_in(make) }.ok()
+}
 
+/// Write [`own_token`]'s token to `token`, for `zext_interface_cancellation_token_new`.
+///
+/// # Safety
+/// `token` must be null or valid and writable.
 #[cfg(feature = "replay-cache")]
-impl OwnToken {
-    /// One no get is asked under yet, or `None` where the heap has no room for it.
-    pub(crate) fn new() -> Option<Self> {
-        let make = |at: NonNull<CancellationToken>| {
-            // SAFETY: the place is the box's, valid for one token, holding none, never moved.
-            unsafe { CancellationToken::init_in(at) }
-        };
-        // SAFETY: `make` makes the whole token in the place it is handed.
-        unsafe { Strong::try_boxed_in(make) }.ok().map(Self)
-    }
+pub(crate) unsafe fn own_into(token: *mut z_owned_cancellation_token_t) -> ZResult {
+    made_into(token, own_token)
+}
 
-    /// `ask`, handed a moved token for the get it asks, which takes it.
-    pub(crate) fn with<R>(&self, ask: impl FnOnce(*mut z_moved_cancellation_token_t) -> R) -> R {
-        let mut handle = z_owned_cancellation_token_t {
-            handle: Strong::into_raw(self.0.clone()),
-            _cnt: core::ptr::null_mut(),
-        };
-        ask(core::ptr::from_mut(&mut handle).cast())
+/// Write what `make` makes to `token`: `Z_ERR_NULL` for no place, with nothing made, and
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY` with the handle left null where `make` has no room.
+///
+/// # Safety
+/// `token` must be null or valid and writable.
+unsafe fn made_into(
+    token: *mut z_owned_cancellation_token_t,
+    make: impl FnOnce() -> Option<Strong<CancellationToken>>,
+) -> ZResult {
+    if token.is_null() {
+        return Z_ERR_NULL;
     }
-
-    /// End every get asked under the token, and refuse each asked after. Waits for no callback of
-    /// theirs: one that runs ends its get as it returns.
-    pub(crate) fn cancel(&self) {
-        self.0.cancel_without_waiting();
-    }
+    *token = z_owned_cancellation_token_t::null_value();
+    let Some(made) = make() else {
+        return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    };
+    (*token).handle = Strong::into_raw(made);
+    Z_OK
 }
 
 /// Build a fresh, uncancelled token (pico `z_cancellation_token_new`): in the process pools in
@@ -225,24 +234,7 @@ impl OwnToken {
 pub unsafe extern "C" fn z_cancellation_token_new(
     token: *mut z_owned_cancellation_token_t,
 ) -> ZResult {
-    crate::ffi::guarded(|| {
-        if token.is_null() {
-            return Z_ERR_NULL;
-        }
-        match new_token() {
-            Some(shared) => {
-                *token = z_owned_cancellation_token_t {
-                    handle: Strong::into_raw(shared),
-                    _cnt: core::ptr::null_mut(),
-                };
-                Z_OK
-            }
-            None => {
-                *token = z_owned_cancellation_token_t::null_value();
-                Z_ERR_SYSTEM_OUT_OF_MEMORY
-            }
-        }
-    })
+    crate::ffi::guarded(|| made_into(token, new_token))
 }
 
 /// Cancel a token (pico `z_cancellation_token_cancel`).

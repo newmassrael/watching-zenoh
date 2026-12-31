@@ -9310,6 +9310,16 @@ mod group_late;
     )
 ))]
 mod group_wire;
+// The one Close a session begins in its group with, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "session-counts"
+))]
+mod group_first_close;
 // What a put no join of the group carries is counted as, in both forms of the engine's calls.
 #[cfg(all(
     feature = "group",
@@ -9925,6 +9935,8 @@ pub(crate) use sim::beside_a_retry_pause;
 #[cfg(wz_behind_waiters)]
 pub(crate) use sim::passes_in_the_world;
 pub(crate) use sim::sleeps_in_the_world;
+#[cfg(all(feature = "app-transport", feature = "group"))]
+pub(crate) use sim::waits_for_the_program;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
 // What the ids of a session's Interests cost on the wire, read off a stream's bytes.

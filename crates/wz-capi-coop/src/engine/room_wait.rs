@@ -120,7 +120,7 @@ pub(super) const fn names_one_back(sender: u64) -> bool {
 /// as there is some (`Session::until_room`), which ends its chain whatever the session's reader does:
 /// one the count or a plan's leg named. The names past those are of senders that wait for no room:
 /// the program's of a session it drives, an answer's, the router's, and those that come back.
-#[cfg(wz_place_waits)]
+#[cfg(any(wz_place_waits, all(wz_face_places, wz_send_waits, feature = "group")))]
 pub(super) fn waits_itself(sender: u64) -> bool {
     sender != 0 && sender < PROGRAM_SENDER
 }
@@ -2837,9 +2837,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send's first pass in its faces' lines, nor where a link has room now.
     ///
     /// What no wait names bounds the sleep at a look: a link that owes nothing and lacks a slot another
-    /// send holds, one told its declarations still (`untold`), the room of a group on a transport of the
-    /// program's, a send in no line, and more links than one sleep names (`NAMED_WAITS`). A group on the
-    /// system's sockets is waited for by the socket it sends by (`Self::names_group`).
+    /// send holds, one told its declarations still (`untold`), one whose stack's waits end before its room
+    /// comes (`LinkWaits::parks_for_room`), a send in no line, and more links than one sleep names
+    /// (`NAMED_WAITS`). A group is waited for by the socket it sends by, or the link of the program's it
+    /// runs over (`Self::names_group`).
     ///
     /// Whether the send looks at its links again: not where it waits for such groups alone and the sleep
     /// ended at its bound, by which the caller looks at its own dues.
@@ -2979,8 +2980,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_runtime_link_owes)]
                 let named = match self.room_named(&core.0, at, &mut held) {
                     RoomOwed::Written => return true,
-                    RoomOwed::On(room @ WaitOn::Socket(_)) => names(&mut on, LinkWait::room(room)),
-                    RoomOwed::On(_) | RoomOwed::Unnamed => false,
+                    RoomOwed::On(room) => {
+                        self.rooms.waits().parks_for_room(room)
+                            && names(&mut on, LinkWait::room(room))
+                    }
+                    RoomOwed::Unnamed => false,
                 };
                 #[cfg(not(wz_runtime_link_owes))]
                 let named = false;
@@ -3571,10 +3575,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         RESTS_READ.saturating_add(looks)
     }
 
-    /// Have `on` name the room of the group in row `at`, by the socket it sends by: whether a wait on it
-    /// ends as the group has room. Not on a transport of the program's, whose room wakes the session's
-    /// read, nor where the group's link keeps what its socket refused, which the session's next step
-    /// writes.
+    /// Have `on` name the room of the group in row `at`, by the socket it sends by or the link of the
+    /// program's it runs over: whether a wait on it ends as the group has room. Not where the stack's
+    /// waits end before that room comes (`LinkWaits::parks_for_room`), nor where the group's link keeps
+    /// what its socket refused, which the session's next step writes.
     #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
     fn names_group(&self, core: &EngineState<L, C, Abi>, at: usize, on: &mut Owing) -> bool {
         #[cfg(feature = "multicast-send-hold")]
@@ -3582,9 +3586,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let _ = core;
-        let room = self.rooms.room_of(at).filter(|&room| {
-            matches!(room, WaitOn::Socket(_)) && self.rooms.waits().waits_for_room(room)
-        });
+        let room = (self.rooms.room_of(at)).filter(|&on| self.rooms.waits().parks_for_room(on));
         room.is_some_and(|room| names(on, wz_runtime_coop::session_drive::LinkWait::room(room)))
     }
 
@@ -3658,6 +3660,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_runtime_coop::session_drive::wait_ms(left_us),
         );
         if !owing.is_empty() {
+            #[cfg(all(test, feature = "std", feature = "app-transport", feature = "group"))]
+            if super::passed_in_the_world(self.rooms.waits(), &owing, left_us).is_some() {
+                return;
+            }
             self.rooms.waits().wait(&owing, left_us);
             return;
         }
@@ -3680,7 +3686,11 @@ const HELD_READS: usize = 7;
 #[cfg(wz_holds_reads)]
 struct HeldReads<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
+    /// The session whose groups are held; a build with no group holds nothing of it.
+    #[cfg(feature = "group")]
     of: &'s Session<L, C, Abi>,
+    #[cfg(not(feature = "group"))]
+    of: core::marker::PhantomData<&'s Session<L, C, Abi>>,
     #[cfg(feature = "group")]
     groups: wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WORDS }>,
     #[cfg(wz_owners)]
@@ -3697,6 +3707,11 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 {
     /// Nothing yet, for a wait of the session `of`.
     const fn none(of: &'s Session<L, C, Abi>) -> Self {
+        #[cfg(not(feature = "group"))]
+        let of = {
+            let _ = of;
+            core::marker::PhantomData
+        };
         Self {
             of,
             #[cfg(feature = "group")]
@@ -3709,7 +3724,9 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Hold what `of` names until this goes: whether it is held. A link of the wait's own session is
     /// `HeldLinks`' to hold.
     fn hold(&mut self, of: super::direct::ReadOf<'_>) -> bool {
-        use super::direct::{ReadIn, ReadOf};
+        #[cfg(feature = "group")]
+        use super::direct::ReadIn;
+        use super::direct::ReadOf;
         match of {
             #[cfg(feature = "group")]
             ReadOf::Own(ReadIn::Group(at)) => {

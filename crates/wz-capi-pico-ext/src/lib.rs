@@ -67,10 +67,10 @@ mod result_kind;
 #[path = "../../wz-capi-port/src/struct_bases.rs"]
 mod struct_bases;
 
-// The panic guard of an export and the thread-crossing pointer, compiled here as the core compiles
-// them. Which of them a build uses is its doors' choice, so one it does not use is not a defect.
-#[allow(dead_code)]
-#[path = "../../wz-capi-pico/src/ffi/boundary.rs"]
+// The panic guard of an export, with `call-cause` told to the core's record of why a call failed,
+// and the thread-crossing pointer, compiled here as the core compiles them. Which of them a build
+// uses is its doors' choice, so one it does not use is not a defect.
+#[allow(dead_code, unused_imports)]
 mod ffi;
 
 // What the doors' machines read of the core through the extension interface: the runtime's rows

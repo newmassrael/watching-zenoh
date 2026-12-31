@@ -21,6 +21,14 @@ pub(crate) fn hash(seed: u64, bytes: &[u8]) -> u64 {
         .fold(FNV_OFFSET ^ seed, |fnv, byte| fnv_byte(fnv, *byte)))
 }
 
+/// [`hash`] in a body of its own, for a caller off the way of a value: the unrolled loop is in the image
+/// once for all of them.
+#[cold]
+#[inline(never)]
+pub(crate) fn hash_apart(seed: u64, bytes: &[u8]) -> u64 {
+    hash(seed, bytes)
+}
+
 /// What a list of numbered keys adds up to in the digest a node announces of it.
 ///
 /// Each entry is hashed apart, its id with its key, and the words are summed: a hash of the set of

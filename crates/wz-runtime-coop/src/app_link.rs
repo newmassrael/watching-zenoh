@@ -165,13 +165,18 @@ mod wait_parked {
     /// ([`Waits::wake_beside`]), so a wake reads in one load whether anything waits on it.
     const BESIDE: u32 = 1 << 31;
 
+    /// The bit of the same word that says the bell of the sends that wait was rung since a wait last
+    /// took it ([`Waits::take_rung`]). It lies there as a ring is rare, so its locked instruction costs
+    /// no wake, and takes no memory of its own.
+    const RUNG: u32 = 1 << 30;
+
     /// The count of a link's wakes and the threads that sleep until it moves. A wake that finds no
     /// waiter counted raises the count and takes no lock; one that finds a waiter takes the lock
     /// the waiters sleep under, so a waiter between its count and its sleep has gone to sleep
     /// before the notification, and notifies them.
     struct Gate<O: Orders = ()> {
         wakes: AtomicU32,
-        /// The waiters counted, in the bits below [`BESIDE`], and that bit.
+        /// The waiters counted, in the bits below [`RUNG`], that bit and [`BESIDE`].
         waiting: AtomicU32,
         lock: Mutex<(), RawLock>,
         changed: Condvar<RawLock>,
@@ -200,7 +205,7 @@ mod wait_parked {
         fn wake(&self) -> u32 {
             self.wakes.fetch_add(1, O::COUNT);
             let waiting = self.waiting.load(O::LOOK);
-            if waiting & !BESIDE != 0 {
+            if waiting & !(BESIDE | RUNG) != 0 {
                 drop(self.lock.lock());
                 self.changed.notify_all();
             }
@@ -247,6 +252,18 @@ mod wait_parked {
             // What a wake that reads the mark wakes is read under the lock of the wake beside,
             // which the naming took and let go of before it: the mark orders nothing of its own.
             self.waiting.fetch_or(BESIDE, Ordering::Relaxed);
+        }
+
+        /// Mark the bell rung, for the wake that follows: a waiter that finds the wake counted finds
+        /// the mark.
+        fn ring(&self) {
+            self.waiting.fetch_or(RUNG, Ordering::Release);
+        }
+
+        /// Whether the bell was rung since the last take, which makes it quiet.
+        fn take_rung(&self) -> bool {
+            self.waiting.load(Ordering::Acquire) & RUNG != 0
+                && self.waiting.fetch_and(!RUNG, Ordering::AcqRel) & RUNG != 0
         }
     }
 
@@ -307,7 +324,8 @@ mod wait_parked {
     /// The table of a wake's wakers: each holds a count of the wake, as `Arc`'s waker holds its
     /// value, so a waker the program keeps past the session keeps the wake and the memory it lies
     /// in. The stack's waker is a word of the same wake with [`STACK_BIT`] set, which marks the
-    /// wake woken before it wakes the waiters: one table, and one body of each call, for both.
+    /// wake woken before it wakes the waiters, and the bell's one with [`BELL_BIT`] set, which marks
+    /// it rung: one table, and one body of each call, for the three.
     const WAKER: RawWakerVTable =
         RawWakerVTable::new(clone_word, wake_word, wake_word_by_ref, let_go);
 
@@ -315,17 +333,17 @@ mod wait_parked {
     /// aligned past it.
     const STACK_BIT: usize = 1;
 
-    const _: () = assert!(core::mem::align_of::<LinkWake>() > STACK_BIT);
+    /// The bit of a waker's word that makes it the bell's, clear in every wake's place as well.
+    const BELL_BIT: usize = 2;
 
-    /// A waker of `wake`, the stack's where `stack`, which takes the count `wake` is.
-    fn waker_of(wake: Shared<LinkWake>, stack: bool) -> Waker {
+    const _: () = assert!(core::mem::align_of::<LinkWake>() > STACK_BIT | BELL_BIT);
+
+    /// A waker of `wake`, the stack's or the bell's where `kind` is that bit and the links' where it
+    /// is none, which takes the count `wake` is.
+    fn waker_of(wake: Shared<LinkWake>, kind: usize) -> Waker {
         let at = Shared::into_raw(wake).as_ptr().cast_const().cast::<()>();
-        let word = if stack {
-            at.map_addr(|addr| addr | STACK_BIT)
-        } else {
-            at
-        };
-        // SAFETY: the word is a wake's place, its stack bit aside, with a count of it handed over,
+        let word = at.map_addr(|addr| addr | kind);
+        // SAFETY: the word is a wake's place, the bits of its kind aside, with a count of it handed over,
         // which each call of the table reads as such and gives back once.
         unsafe { Waker::from_raw(RawWaker::new(word, &WAKER)) }
     }
@@ -335,8 +353,8 @@ mod wait_parked {
     /// # Safety
     /// `word` is a word [`waker_of`] made, whose count is still held.
     unsafe fn wake_at(word: *const ()) -> NonNull<LinkWake> {
-        let at = word.map_addr(|addr| addr & !STACK_BIT);
-        // SAFETY: the caller's: the word is a wake's place, which is not null, its stack bit cleared.
+        let at = word.map_addr(|addr| addr & !(STACK_BIT | BELL_BIT));
+        // SAFETY: the caller's: the word is a wake's place, which is not null, those bits cleared.
         unsafe { NonNull::new_unchecked(at.cast_mut().cast::<LinkWake>()) }
     }
 
@@ -355,6 +373,9 @@ mod wait_parked {
         let wake = unsafe { wake_at(word).as_ref() };
         if word.addr() & STACK_BIT != 0 {
             wake.woken.store(true, Ordering::Release);
+        }
+        if word.addr() & BELL_BIT != 0 {
+            wake.gate.ring();
         }
         wake.wake();
     }
@@ -477,7 +498,7 @@ mod wait_parked {
 
         /// Wait on `wake` from now on.
         fn keep(&mut self, wake: Shared<LinkWake>) {
-            self.waker = Some(waker_of(wake, false));
+            self.waker = Some(waker_of(wake, 0));
         }
 
         /// The waker of the wake lent, and the wake it names.
@@ -501,10 +522,25 @@ mod wait_parked {
         /// The stack's wake of these: a waker of its own, made when asked, that ends a wait on
         /// them from any thread, and is taken by the wait that finds it ([`Self::take_woken`]).
         pub(super) fn stack_waker(&self) -> Option<Waker> {
+            self.another(STACK_BIT)
+        }
+
+        /// The bell of these: as [`Self::stack_waker`], taken by [`Self::take_rung`] alone.
+        pub(super) fn bell_waker(&self) -> Option<Waker> {
+            self.another(BELL_BIT)
+        }
+
+        /// A waker of `kind` of the wake lent, with a count of its own.
+        fn another(&self, kind: usize) -> Option<Waker> {
             self.waker.as_ref().map(|waker| {
-                // SAFETY: the held waker's count holds the wake while the stack's takes its own.
-                waker_of(unsafe { Shared::another_of(wake_at(waker.data())) }, true)
+                // SAFETY: the held waker's count holds the wake while this one takes its own.
+                waker_of(unsafe { Shared::another_of(wake_at(waker.data())) }, kind)
             })
+        }
+
+        /// Whether the bell was rung since a wait last took it; taking it makes it quiet.
+        pub(super) fn take_rung(&self) -> bool {
+            self.lent().is_some_and(|(_, wake)| wake.gate.take_rung())
         }
 
         /// Whether the stack's wake was woken since a wait last took it; taking it makes it quiet.
@@ -905,6 +941,16 @@ mod wait_turns {
 
         /// Never woken: an image makes no wake.
         pub(super) fn take_woken(&self) -> bool {
+            false
+        }
+
+        /// No bell, as no wake.
+        pub(super) fn bell_waker(&self) -> Option<Waker> {
+            None
+        }
+
+        /// Never rung: an image makes no bell.
+        pub(super) fn take_rung(&self) -> bool {
             false
         }
 
@@ -1503,8 +1549,18 @@ impl AppWaits {
     fn marked(&self, wait: LinkWait) -> bool {
         match wait.on {
             WaitOn::AppLink(handle) => self.transport.marked(handle),
-            WaitOn::Wake(_) => self.wake.take_woken(),
+            WaitOn::Wake(which) => self.taken(which),
             WaitOn::Socket(_) | WaitOn::Event(_) => false,
+        }
+    }
+
+    /// Whether the wake `which` names, the session's or its sends' bell, was woken: taken by the wait
+    /// that asks, which leaves the other as it is.
+    fn taken(&self, which: usize) -> bool {
+        if which == BELL {
+            self.wake.take_rung()
+        } else {
+            self.wake.take_woken()
         }
     }
 
@@ -1544,7 +1600,7 @@ impl AppWaits {
     ) -> bool {
         let handle = match wait.on {
             WaitOn::AppLink(handle) => handle,
-            WaitOn::Wake(_) => return self.wake.take_woken(),
+            WaitOn::Wake(which) => return self.taken(which),
             // A socket or an event is not this transport's: [`LinkWaits::wait`] bounds the wait at
             // a look.
             WaitOn::Socket(_) | WaitOn::Event(_) => return false,
@@ -1611,6 +1667,10 @@ impl Look for AnyReady<'_> {
             .with(|table| on.iter().any(|wait| waits.ready(table, *wait, waker)))
     }
 }
+
+/// What a wait names the session's wake by, and what it names its sends' bell by.
+const WAKE: usize = 0;
+const BELL: usize = 1;
 
 impl LinkWaits for AppWaits {
     type Wake = StackWake;
@@ -1706,9 +1766,25 @@ impl LinkWaits for AppWaits {
     fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
         let waker = self.wake.stack_waker();
         Ok(waker.map(|waker| StackWake {
-            on: WaitOn::Wake(0),
+            on: WaitOn::Wake(WAKE),
             waker,
         }))
+    }
+
+    // A mark of its own on the transport's one wake, as every wait on its links parks there: the
+    // sends that wait beside the session's reader take no wake of the reader's.
+    fn bell(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+        let waker = self.wake.bell_waker();
+        Ok(waker.map(|waker| StackWake {
+            on: WaitOn::Wake(BELL),
+            waker,
+        }))
+    }
+
+    // The program's word that a link takes bytes again wakes every wait on it. An image parks no
+    // wait, and one of a session the program drives is a look.
+    fn parks_for_room(&self, on: WaitOn) -> bool {
+        cfg!(any(unix, windows)) && !self.looks && matches!(on, WaitOn::AppLink(_))
     }
 
     // Every wait on the transport's links hands the table the one waker of the transport's wake,
@@ -7316,6 +7392,52 @@ mod tests {
                 });
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"kept,next");
             });
+        }
+
+        /// A send's sleep on the room of a link the program blocked, beside its bell, ends as the
+        /// program takes bytes again, and as the bell is rung, with none of its hour gone in any
+        /// schedule. The bell is that sleep's alone: a wait of the session's reader takes the
+        /// session's wake and leaves the bell, and the sleep the other way round. Turned red by a
+        /// writable that wakes no such wait, by a bell that marks nothing, and by one mark for both.
+        #[test]
+        fn a_sends_sleep_ends_as_the_program_takes_bytes_again_or_its_bell_is_rung() {
+            const HOUR_US: u64 = 3_600_000_000;
+            for rings in [false, true] {
+                check(move || {
+                    let (script, transport) = transport();
+                    *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+                    let waits = AppWaits::new(transport.clone());
+                    let stream =
+                        AppStreamSocket::dial(&session(&transport, 4), &waits, PEER).unwrap();
+                    let handle = stream.held.handle;
+                    assert_eq!(stream.write(b"ab"), Ok(0), "CONTROL: blocked");
+                    let room = LinkWait::room(WaitOn::AppLink(handle));
+                    assert!(waits.parks_for_room(room.on));
+                    let wake = waits.wake().unwrap().expect("a wake of the heap");
+                    let bell = waits.bell().unwrap().expect("a bell of the heap");
+                    let rung = LinkWait::input(bell.on);
+                    let woken = LinkWait::input(wake.on);
+                    wake.waker.wake_by_ref();
+                    let mut on = [room, rung];
+                    assert_eq!(waits.wait_ready(&mut on, 0), 0, "the reader's wake");
+                    assert_eq!(waits.wait_ready(&mut [woken], 0), 1, "left to the reader");
+                    let spent = spent_ms(|| {
+                        scope(|threads| {
+                            threads.spawn(|| match rings {
+                                true => bell.waker.wake_by_ref(),
+                                false => transport.event(handle, ProgramEvent::Writable).unwrap(),
+                            });
+                            assert_eq!(waits.wait_ready(&mut on, HOUR_US), 1);
+                        });
+                    });
+                    assert_eq!(spent, 0, "rings: {rings}");
+                    assert_eq!(on[0], if rings { rung } else { room }, "rings: {rings}");
+                    bell.waker.wake_by_ref();
+                    assert_eq!(waits.wait_ready(&mut [woken], 0), 0, "the sends' bell");
+                    assert_eq!(waits.wait_ready(&mut [rung], 0), 1, "left to the sends");
+                    assert_eq!(waits.wait_ready(&mut [rung], 0), 0, "taken once");
+                });
+            }
         }
 
         /// The count of the datagrams lost stays at the most it holds, and starts anew once taken.

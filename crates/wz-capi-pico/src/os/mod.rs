@@ -68,7 +68,6 @@ fn micros_of(unit: Unit, count: usize) -> u64 {
     (count as u64).saturating_mul(per_unit)
 }
 
-/// What the calls on a mutex, a condvar and a task are answered.
 #[cfg(feature = "multi-thread")]
 pub(crate) mod answers;
 

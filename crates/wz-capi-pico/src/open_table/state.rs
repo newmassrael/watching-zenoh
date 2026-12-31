@@ -398,3 +398,39 @@ fn peer_slots_of(
         unsafe { core::slice::from_raw_parts(rows.as_ptr().cast::<PeerSlotRow>(), rows.len()) };
     crate::peer_slots::admitted(rows)
 }
+
+#[cfg(all(test, feature = "peer-slots", feature = "key-set-closed"))]
+mod tests {
+    use super::*;
+    use crate::open_table::door::zext_open_device_t;
+    use crate::open_table::tests::{
+        counted, joined, key_set, part, peer_slot, refusal, stated, table,
+    };
+
+    /// The rows a config lends are the table's own bytes, which outlive the session, and no copy: the
+    /// slots of its peers and the arrays of its key set. Turned red by either copied, which would be
+    /// memory no reader counts, or by an array found at another place of the row.
+    #[test]
+    fn a_config_borrows_a_tables_rows_where_they_lie() {
+        let peer = peer_slot();
+        let table = table(&[
+            part(18, &[key_set()]),
+            part(19, &[joined(&[counted(&peer)])]),
+        ]);
+        let config = stated(&table, &zext_open_device_t::NOTHING).expect("both are taken");
+        let within = |at: *const u8| table.as_ptr_range().contains(&at.cast());
+        let state = config.state();
+        let [slot] = state.peer_slots else {
+            panic!("one peer's row: {:?}", state.peer_slots);
+        };
+        assert_eq!((slot.zid, slot.zid_len, slot.slot), ([0xa1; 16], 16, 3));
+        assert!(within(core::ptr::from_ref(slot).cast()));
+        let (text, ends, _, _, entities) = state.key_set.as_ref().expect("a key set").arrays();
+        assert_eq!((text, ends), ("lab/ks/outlab/ks/pub", [10, 20].as_slice()));
+        assert!(within(text.as_ptr()) && within(ends.as_ptr().cast()));
+        assert!(within(entities.as_ptr().cast()));
+        // Rows of no whole row are no table.
+        let short = joined(&[counted(&peer[..20])]);
+        assert_eq!(refusal(&[part(19, &[short])]), NO_TABLE);
+    }
+}

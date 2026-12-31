@@ -220,14 +220,7 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     any(
         feature = "router",
         feature = "local-queryable",
-        all(
-            feature = "push",
-            feature = "listen",
-            any(
-                feature = "lease-beside-read",
-                all(feature = "close-tells-peers", feature = "query")
-            )
-        )
+        all(feature = "push", feature = "listen", feature = "lease-beside-read")
     )
 ))]
 pub(super) fn drawn_schedules(test: impl Fn(&Sim) + Sync + Send + 'static) {
@@ -327,7 +320,7 @@ fn search_owners() {
 fn in_a_world(test: impl Fn(&Sim) + Sync + Send + 'static) -> impl Fn() + Sync + Send + 'static {
     use wz_host_test_support::seeds::SEEDS;
 
-    move || test(&Sim::new(SEEDS[0]))
+    move || test(&Sim::searched(SEEDS[0]))
 }
 
 /// The search of [`every_schedule`], or its drawn sample alone where not `bounded`.
@@ -639,6 +632,29 @@ pub(super) struct DialCount {
     pub(super) after_made: usize,
 }
 
+/// The datagrams a host's sockets refuse (`Sim::refuse_datagrams_of`): of those longer than `past`
+/// bytes, `times` past the first `after`, each for the host's number `errno`.
+#[cfg(any(
+    all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ),
+    all(
+        feature = "query",
+        feature = "declaration-refusal-excludes",
+        not(wz_told_at_once)
+    )
+))]
+struct Refusals {
+    past: usize,
+    after: usize,
+    times: usize,
+    errno: i32,
+}
+
 /// A socket that sends to a multicast group: the group, and what a full one still takes. A
 /// datagram it has no room for is refused at once, as a host's non-blocking send is.
 #[cfg(feature = "group")]
@@ -715,6 +731,17 @@ struct NetState {
     /// again at (`Sim::fill_group_for`).
     #[cfg(feature = "group")]
     full_groups: BTreeMap<SocketAddr, u64>,
+    /// The group whose senders' sockets fill once they took so many datagrams more, and for how
+    /// long they then are full, in microseconds (`Sim::fill_group_behind`).
+    #[cfg(all(
+        feature = "group",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ))]
+    fills_behind: Option<(SocketAddr, usize, u64)>,
     /// The hosts whose datagram sockets have no room for a datagram, each with the time of the clock
     /// they have room again at (`Sim::fill_datagrams_for`).
     #[cfg(feature = "push")]
@@ -776,8 +803,8 @@ struct NetState {
     full_stack: Option<FullStack>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
-    /// The hosts whose sockets refuse their next datagram longer than a length, each with that
-    /// length and the host's number for the refusal (`Sim::refuse_next_datagram_of`).
+    /// The hosts whose sockets refuse datagrams, each with those it refuses
+    /// (`Sim::refuse_next_datagram_of`, `Sim::refuse_datagrams_of`).
     #[cfg(any(
         all(
             feature = "push",
@@ -792,7 +819,7 @@ struct NetState {
             not(wz_told_at_once)
         )
     ))]
-    refused: BTreeMap<IpAddr, (usize, i32)>,
+    refused: BTreeMap<IpAddr, Refusals>,
     /// Each datagram sent since `Sim::time_datagrams`: the clock when it was sent, where to, and
     /// its first byte, the header of the transport message it begins with.
     #[cfg(feature = "fragment-pacing")]
@@ -2676,6 +2703,31 @@ pub(crate) fn passes_in_the_world(us: u64) -> bool {
     slept
 }
 
+/// A wait of `us` for what `ready` asks of the program's transport, on this thread's world: what was
+/// set beside a wait for room runs in it (`Sim::beside_withheld_room`), and it spends the rest of its
+/// bound of the clock where that brought nothing. Whether what it waits for came; `None`, nothing done,
+/// on a thread of no world, whose wait is the transport's own.
+#[cfg(all(feature = "app-transport", feature = "group"))]
+pub(crate) fn waits_for_the_program(us: u64, ready: &dyn Fn() -> bool) -> Option<bool> {
+    if !WORLD.with(|world| world.live.get()) {
+        return None;
+    }
+    if us == 0 || ready() {
+        return Some(ready());
+    }
+    WORLD.with(|world| world.asked(us, 1));
+    let net = WORLD.with(World::net);
+    let shown_us = || net.state().clock.shown_us();
+    let from_us = shown_us();
+    run_beside_withheld_room();
+    give_way_in_a_wait();
+    if !ready() {
+        sleeps_in_the_world(0);
+        net.spend_us(us.saturating_sub(shown_us().saturating_sub(from_us)));
+    }
+    Some(ready())
+}
+
 /// Step `engine` once, waiting at most `most_ms`, or read it as its own reader does where the test asked
 /// for that (`Sim::reads_for_itself`).
 fn step<L: CoopLinks + 'static>(
@@ -4404,6 +4456,22 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
         uncounted(|| {
             let mut state = self.net.state();
             *state.sent_to_groups.entry(sender.group).or_default() += 1;
+            #[cfg(all(
+                feature = "group",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                any(feature = "threads", feature = "link-facts"),
+                feature = "udp-listen"
+            ))]
+            if let Some((group, takes, us)) = state.fills_behind.filter(|at| at.0 == sender.group) {
+                let left = takes - 1;
+                state.fills_behind = (left > 0).then_some((group, left, us));
+                if left == 0 {
+                    let until = state.clock.now_us().saturating_add(us);
+                    state.full_groups.insert(group, until);
+                }
+            }
         });
         true
     }
@@ -4446,10 +4514,18 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         {
             let mut state = self.net.state();
             let host = self.local.ip();
-            let refused = state.refused.get(&host).copied();
-            if let Some((_, errno)) = refused.filter(|(past, _)| bytes.len() > *past) {
-                state.refused.remove(&host);
-                return Err(SocketRefused::Host(errno));
+            let refused = state.refused.get_mut(&host);
+            if let Some(refused) = refused.filter(|refused| bytes.len() > refused.past) {
+                if refused.after > 0 {
+                    refused.after -= 1;
+                } else {
+                    let errno = refused.errno;
+                    refused.times -= 1;
+                    if refused.times == 0 {
+                        state.refused.remove(&host);
+                    }
+                    return Err(SocketRefused::Host(errno));
+                }
             }
         }
         #[cfg(feature = "push")]
@@ -5718,6 +5794,8 @@ pub(super) struct Sim {
     net: Net,
     clock: SetClock,
     seed: u64,
+    /// What the sessions it opens reserve their arenas from.
+    memory: crate::arena::AnyMemory,
 }
 
 impl Sim {
@@ -5764,10 +5842,41 @@ impl Sim {
         drop(handed);
         #[cfg(all(wz_owners, feature = "driven-reader"))]
         drop(WORLD.with(|world| world.owners_made.take()));
+        // What a refused send before this world was noted by, which no door took: a build of one thread
+        // keeps it across the tests, each on a thread of its own.
+        #[cfg(feature = "call-cause")]
+        {
+            wz_session_core::write_failure::forget();
+            let _ = wz_session_core::write_failure::refusal();
+        }
         let net = Net::default();
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();
-        Self { net, clock, seed }
+        Self {
+            net,
+            clock,
+            seed,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
+        }
+    }
+
+    /// [`Self::new`] of a run of a search, whose sessions' arenas are the system's fresh pages, as a
+    /// host ABI's are (`crate::arena::HostPages`): an open writes the rows it uses alone, where
+    /// over the allocator's bytes it writes those of every link the build admits, in each of a
+    /// search's hundreds of runs.
+    #[cfg(all(feature = "threads", feature = "model"))]
+    fn searched(seed: u64) -> Self {
+        let mut sim = Self::new(seed);
+        sim.memory = crate::arena::AnyMemory::of(&crate::arena::HostPages);
+        sim
+    }
+
+    /// What a session of the world is laid out over.
+    fn storage(&self) -> crate::arena::OpenStorage<crate::arena::NoRegions> {
+        crate::arena::OpenStorage {
+            memory: self.memory,
+            plan: crate::arena::PlanFrom::config(),
+        }
     }
 
     /// Have each stand-in made from here on hold `ids`, as its handshake announces: a node of the
@@ -5890,10 +5999,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -5917,10 +6023,7 @@ impl Sim {
             config,
             policy,
             key_ids,
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -5988,10 +6091,7 @@ impl Sim {
     {
         opening(&config);
         use crate::open_source::OpenSource;
-        let storage = crate::arena::OpenStorage {
-            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-            plan: crate::arena::PlanFrom::config(),
-        };
+        let storage = self.storage();
         let engine = config
             .open_with(|input| {
                 Session::assemble(
@@ -6099,10 +6199,7 @@ impl Sim {
     {
         opening(&config);
         use crate::open_source::OpenSource;
-        let storage = crate::arena::OpenStorage {
-            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-            plan: crate::arena::PlanFrom::config(),
-        };
+        let storage = self.storage();
         let engine = config
             .open_with(|input| {
                 Session::assemble(
@@ -6189,10 +6286,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )?;
         opened_on(&engine, SESSION_HOST);
         Ok(engine)
@@ -6235,10 +6329,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -6341,10 +6432,7 @@ impl Sim {
             config,
             policy,
             key_ids,
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .inspect(|engine| opened_on(engine, host))
     }
@@ -7945,7 +8033,41 @@ impl Sim {
         )
     ))]
     pub(super) fn refuse_next_datagram_of(&self, host: IpAddr, past: usize, errno: i32) {
-        self.net.state().refused.insert(host, (past, errno));
+        self.refuse_datagrams_of(host, past, (0, 1), errno);
+    }
+
+    /// Of the datagrams longer than `past` bytes the sockets of `host` send, the first `after` go and
+    /// the next `times`, one at least, are refused for `errno`, as [`Self::refuse_next_datagram_of`]
+    /// refuses one: a socket whose send buffer has room for so many and fills there.
+    #[cfg(any(
+        all(
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            any(feature = "threads", feature = "link-facts"),
+            feature = "udp-listen"
+        ),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
+    ))]
+    pub(super) fn refuse_datagrams_of(
+        &self,
+        host: IpAddr,
+        past: usize,
+        (after, times): (usize, usize),
+        errno: i32,
+    ) {
+        assert!(times > 0, "a refusal is one datagram's at least");
+        let refusals = Refusals {
+            past,
+            after,
+            times,
+            errno,
+        };
+        self.net.state().refused.insert(host, refusals);
     }
 
     /// Whether a refusal [`Self::refuse_next_datagram_of`] set for `host` still waits for its
@@ -8046,6 +8168,24 @@ impl Sim {
                 let ours = sender.from == SESSION_HOST;
                 sender.fits = if ours { fits } else { usize::MAX };
             });
+    }
+
+    /// The sockets that send to `group` take `datagrams` more and have then no room for `us` of the
+    /// world's clock ([`Self::fill_group_for`]), as a host's whose send buffer holds so many.
+    #[cfg(all(
+        feature = "group",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ))]
+    pub(super) fn fill_group_behind(&self, group: SocketAddr, datagrams: usize, us: u64) {
+        if datagrams == 0 {
+            self.fill_group_for(group, us);
+        } else {
+            self.net.state().fills_behind = Some((group, datagrams, us));
+        }
     }
 
     /// [`Self::fill_group_for`], until the group is given its room back.
@@ -8398,6 +8538,18 @@ impl Sim {
                         wz_face_places
                     )
                 )
+            ),
+            // A put beside a group, in every form that keeps one for the groups
+            // (`tests::host_app::puts_beside_a_group`).
+            all(
+                unix,
+                feature = "app-transport",
+                feature = "group",
+                feature = "multicast-beside-unicast",
+                feature = "prepared-group-puts",
+                feature = "push",
+                feature = "threads",
+                wz_prepared_puts
             )
         )
     ))]

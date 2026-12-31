@@ -147,6 +147,17 @@ static inline int bench_wait_members(const z_loaned_session_t *session, unsigned
     }
 }
 
+// Waits until standard input has a line or has ended, the session at work meanwhile: a library of one thread accepts
+// and answers its peer only in the program's spins, so one that listens and waited in the read alone would refuse
+// every dial made before the line came. One that reads its links on tasks of its own waits in the read that follows.
+static inline void bench_work_until_line(const z_loaned_session_t *session) {
+#if Z_FEATURE_MULTI_THREAD == 1
+    (void)session;
+#else
+    while (!bench_end_line_due()) (void)zp_spin_once(session);
+#endif
+}
+
 // On a group, waits for a member heard, the process at the other end of the run, and says so:
 //
 //   <program>: heard a member of the group <ms> ms after the start of the program
@@ -241,7 +252,8 @@ static inline int bench_wait_status(const z_loaned_session_t *session, const z_l
 #elif Z_FEATURE_MATCHING == 1
 
 // A library of one thread reads its link only when the program spins it, so the wait spins the session and
-// reads the status between spins, up to the bound on CLOCK_MONOTONIC.
+// reads the status between spins, up to the bound on CLOCK_MONOTONIC. A spin that found nothing to do is
+// followed by a rest, so what the wait executes is a few looks and not as many as the host had time for.
 static inline int bench_wait_status(const z_loaned_session_t *session, const z_loaned_publisher_t *publisher,
                                     unsigned bound_s) {
     struct timespec now;
@@ -252,7 +264,10 @@ static inline int bench_wait_status(const z_loaned_session_t *session, const z_l
         if (z_publisher_get_matching_status(publisher, &status) == 0 && status.matching) return BENCH_MATCHED;
         clock_gettime(CLOCK_MONOTONIC, &now);
         if (now.tv_sec >= until) return BENCH_UNMATCHED;
-        (void)zp_spin_once(session);
+        if (!zp_spin_once(session)) {
+            const struct timespec rest = {0, 10000000L};
+            nanosleep(&rest, NULL);
+        }
     }
 }
 

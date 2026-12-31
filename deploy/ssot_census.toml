@@ -1564,15 +1564,16 @@ why = "one compound name in 3 crates, 0 member(s) in common"
 [[type_twin]]
 key = "name:LetGo"
 count = 2
-bytes = 381
+bytes = 208
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["interest"]
+allow = "two concepts named alike: the types share no member"
 sites = [
-  "crates/wz-capi-port/src/lib.rs:240",
-  "crates/wz-runtime-tokio/src/session/matching_listener.rs:186",
+  "crates/wz-capi-coop/src/engine/group.rs:4037",
+  "crates/wz-capi-port/src/lib.rs:256",
 ]
-source = "crates/wz-capi-port/src/lib.rs"
+source = ""
 register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
@@ -5815,6 +5816,84 @@ source = ""
 register = []
 why = "one compound name in 3 crates, 0 member(s) in common: the window as each engine waits it"
 
+[[type_twin]]
+key = "name:CoopGroup"
+count = 2
+bytes = 394
+allow = "two concepts named alike: the types share no member"
+sites = [
+  "crates/wz-ap-demo/src/sessions_driver/port.rs:962",
+  "crates/wz-capi-coop/src/engine/router_role.rs:559",
+]
+source = ""
+register = []
+why = "one compound name in 2 crates, 0 member(s) in common"
+
+[[type_twin]]
+key = "name:IpLocator"
+count = 2
+bytes = 463
+allow = "two facts: the protocol and the resolved end a link is opened to, and a locator's text read into the host and the options its spans state, before any host is looked up"
+sites = [
+  "crates/wz-runtime-coop/src/session_drive.rs:2333",
+  "crates/wz-session-core/src/locator.rs:734",
+]
+source = ""
+register = []
+why = "one compound name in 2 crates, 1 member(s) in common"
+
+[[type_twin]]
+key = "name:OneSocket"
+count = 2
+bytes = 297
+allow = "two concepts named alike: the types share no member"
+sites = [
+  "crates/wz-runtime-coop/src/erased_socket.rs:336",
+  "crates/wz-runtime-posix/src/multicast.rs:1030",
+]
+source = ""
+register = []
+why = "one compound name in 2 crates, 0 member(s) in common"
+
+[[type_twin]]
+key = "name:OwnSends"
+count = 2
+bytes = 295
+allow = "two concepts named alike: the types share no member"
+sites = [
+  "crates/wz-router-core/src/router_forward/local_publish.rs:149",
+  "crates/wz-session-core/src/group_step.rs:76",
+]
+source = ""
+register = []
+why = "one compound name in 2 crates, 0 member(s) in common"
+
+[[type_twin]]
+key = "name:SenderRow"
+count = 2
+bytes = 276
+allow = "two concepts named alike: the types share no member"
+sites = [
+  "crates/wz-app-schema/src/message_catalog_table.rs:68",
+  "crates/wz-session-core/src/receiver_ledger.rs:314",
+]
+source = ""
+register = []
+why = "one compound name in 2 crates, 0 member(s) in common"
+
+[[type_twin]]
+key = "name:zext_publisher_put_options_t"
+count = 2
+bytes = 618
+allow = "the additional library states the core's struct as a C program reads it from the header, linking no Rust of the core; the core's test of the view holds the two equal"
+sites = [
+  "crates/wz-capi-pico-ext/src/core_view.rs:732",
+  "crates/wz-capi-pico/src/publication.rs:457",
+]
+source = "crates/wz-capi-pico/src/publication.rs"
+register = []
+why = "one compound name in 2 crates, 2 member(s) in common"
+
 # ---- second_form ----
 #
 # Red and kept, with the commits that made them:
@@ -9165,6 +9244,110 @@ source = "crates/wz-session-core/src/reply_stage.rs"
 register = []
 why = "3 field(s) copied by whole: a reply's parts, and the three the wire's form may state otherwise"
 
+[[second_form]]
+key = "form:wz-capi-c::advanced::TakenPut~wz-ext-pubsub::advanced_publisher::AdvancedPutOptions"
+count = 2
+bytes = 2038
+allow = "an owner and its loan: the values taken out of a C program's options, and the options the publisher reads them by for one call"
+sites = [
+  "crates/wz-capi-c/src/advanced.rs:1047",
+  "crates/wz-ext-pubsub/src/advanced_publisher.rs:113",
+]
+source = "crates/wz-capi-c/src/advanced.rs"
+register = []
+why = "3 field(s) copied by lent"
+
+[[second_form]]
+key = "form:wz-capi-pico::config::ConfigState~wz-capi-pico::session::JudgedOpen"
+count = 2
+bytes = 2813
+allow = "two facts: what a program stated, which its doors may change, and what one open runs on, judged once and changed by nothing after"
+sites = [
+  "crates/wz-capi-pico/src/config.rs:1498",
+  "crates/wz-capi-pico/src/session.rs:1808",
+]
+source = "crates/wz-capi-pico/src/config.rs"
+register = []
+why = "9 field(s) copied by of"
+
+[[second_form]]
+key = "form:wz-capi-pico::get::MovedAt~wz-capi-pico::get::MovedParts"
+count = 2
+bytes = 218
+allow = "two facts: where a program's options hold each value, and the values taken out of there, which leaves those places empty"
+sites = [
+  "crates/wz-capi-pico/src/get.rs:1218",
+  "crates/wz-capi-pico/src/get.rs:1454",
+]
+source = "crates/wz-capi-pico/src/get.rs"
+register = []
+why = "4 field(s) copied by taken"
+
+[[second_form]]
+key = "form:wz-capi-pico::publication::WriteMembers~wz-capi-pico::publication::zext_publisher_put_options_t"
+count = 2
+bytes = 939
+allow = "the C ABI struct of one verb, of the size its program was compiled with, and the one form the structs of all the verbs are read into, where a member a verb has not is its zero"
+sites = [
+  "crates/wz-capi-pico/src/publication.rs:457",
+  "crates/wz-capi-pico/src/publication.rs:792",
+]
+source = "crates/wz-capi-pico/src/publication.rs"
+register = []
+why = "10 field(s) copied by members"
+
+[[second_form]]
+key = "form:wz-session-core::receiver_ledger::SenderRow~wz-session-core::receiver_ledger::said::Report"
+count = 2
+bytes = 369
+allow = "two facts: the counts a receiver keeps of a sender, which go on, and the message that told the sender of them at one moment"
+sites = [
+  "crates/wz-session-core/src/receiver_ledger.rs:314",
+  "crates/wz-session-core/src/receiver_ledger/said.rs:45",
+]
+source = "crates/wz-session-core/src/receiver_ledger.rs"
+register = []
+why = "3 field(s) copied by says"
+
+[[second_form]]
+key = "form:wz-session-core::row_pool::LentRows~wz-session-core::row_pool::LentRowsRef"
+count = 2
+bytes = 221
+allow = "the exclusive and the shared borrow of one table, as `&mut` and `&` are: the second is made of the first for a read and no longer than it"
+sites = [
+  "crates/wz-session-core/src/row_pool.rs:2010",
+  "crates/wz-session-core/src/row_pool.rs:2211",
+]
+source = "crates/wz-session-core/src/row_pool.rs"
+register = []
+why = "3 field(s) copied by least_id"
+
+[[second_form]]
+key = "form:wz-session-core::send_lane::Laid~wz-session-core::send_lane::Writer"
+count = 2
+bytes = 371
+allow = "two facts: the place a layer fills, and the writer's turn of the lane, which stands where the writer comes to next and not where that place lies"
+sites = [
+  "crates/wz-session-core/src/send_lane.rs:565",
+  "crates/wz-session-core/src/send_lane.rs:629",
+]
+source = "crates/wz-session-core/src/send_lane.rs"
+register = []
+why = "3 field(s) copied by publish"
+
+[[second_form]]
+key = "form:wz-storage-volumes::dynamic_volume::Calls~wz-volume-abi::VolumeTable"
+count = 2
+bytes = 693
+allow = "the volume ABI table is the boundary form, where any call may be null, and the calls are what the host holds once it found each it needs there"
+sites = [
+  "crates/wz-storage-volumes/src/dynamic_volume.rs:61",
+  "crates/wz-volume-abi/src/lib.rs:130",
+]
+source = "crates/wz-volume-abi/src/lib.rs"
+register = []
+why = "7 field(s) copied by of"
+
 # ---- value_table ----
 
 [[value_table]]
@@ -10447,17 +10630,19 @@ why = "one list of codes, 3 or more of one name and value, in 2 places"
 
 [[value_table]]
 key = "table:crates/wz-capi-pico/src/log_sink.rs#ZEXT_LOG_LEVEL"
-count = 2
-bytes = 213
+count = 3
+bytes = 306
 linked = { api = 0, client = 0, peer = 0 }
 images = []
+allow = "codes of two contracts that happen to agree, the C header's levels and the library ABI's, each frozen by programs built apart; the core numbers its own as the header does, and a test of log_sink.rs holds the two equal"
 sites = [
-  "crates/wz-capi-pico/src/log_sink.rs:59",
-  "crates/wz-session-core/src/diag.rs:74",
+  "crates/wz-capi-pico/src/log_sink.rs:54",
+  "crates/wz-library-abi/src/lib.rs:158",
+  "crates/wz-session-core/src/diag.rs:123",
 ]
 source = "crates/wz-session-core/src/diag.rs"
 register = []
-why = "one list of codes, 5 or more of one name and value, in 2 places"
+why = "one list of codes, 5 or more of one name and value, in 3 places"
 
 [[value_table]]
 key = "table:crates/wz-capi-pico/src/query_values.rs#Z_QUERY_TARGET"

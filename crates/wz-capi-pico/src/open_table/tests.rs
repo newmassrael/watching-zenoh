@@ -6,7 +6,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::door::{state_open, table_at, zext_open_device_t, zext_open_from, zext_open_table_t};
+use super::door::{state_open, zext_open_device_t, zext_open_from, zext_open_table_t};
 use super::format_1;
 use super::frame::{BOUND, FORMAT, HEAD_BYTES, NO_TABLE, OWN_DIGEST};
 use super::values::zext_open_value_t;
@@ -17,18 +17,18 @@ use crate::open_declared::tests::{counted_closure, subscriber};
 use crate::open_declared::{zext_open_options_t, ZEXT_DECLARE_SUBSCRIBER};
 use crate::prelude::*;
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
 };
 use crate::session::z_owned_session_t;
 use crate::zid::z_id_t;
 
 /// The bytes of a number.
-fn word(number: u32) -> Vec<u8> {
+pub(super) fn word(number: u32) -> Vec<u8> {
     number.to_le_bytes().to_vec()
 }
 
 /// `raw` behind its length, padded to a multiple of 4.
-fn counted(raw: &[u8]) -> Vec<u8> {
+pub(super) fn counted(raw: &[u8]) -> Vec<u8> {
     let mut bytes = word(u32::try_from(raw.len()).expect("a short field"));
     bytes.extend_from_slice(raw);
     bytes.resize(bytes.len().next_multiple_of(4), 0);
@@ -40,17 +40,17 @@ fn text(text: &str) -> Vec<u8> {
 }
 
 /// A row, or a part's body of rows.
-fn joined(pieces: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn joined(pieces: &[Vec<u8>]) -> Vec<u8> {
     counted(&pieces.concat())
 }
 
 /// The part `number` of `rows`, marked as one that may not be passed over.
-fn part(number: u32, rows: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn part(number: u32, rows: &[Vec<u8>]) -> Vec<u8> {
     [word(number | 1 << 16), joined(rows)].concat()
 }
 
 /// A table of `parts`, its head stating `format`, `digest` and `flags`, at a multiple of 4.
-fn table_as(format: u32, digest: [u8; 32], flags: u32, parts: &[Vec<u8>]) -> Vec<u32> {
+pub(super) fn table_as(format: u32, digest: [u8; 32], flags: u32, parts: &[Vec<u8>]) -> Vec<u32> {
     let parts = parts.concat();
     let len = u32::try_from(HEAD_BYTES + parts.len()).expect("a short table");
     let head = [
@@ -68,32 +68,29 @@ fn table_as(format: u32, digest: [u8; 32], flags: u32, parts: &[Vec<u8>]) -> Vec
 }
 
 /// The words of the head `table_as` writes.
-const SIZE: usize = 0;
-const SIZE_PAST: usize = 1;
-const LAYOUT: usize = 2;
-const LEN: usize = 3;
-const FLAGS: usize = 4;
-const RESERVED: usize = 13;
+pub(super) const LAYOUT: usize = 2;
+pub(super) const LEN: usize = 3;
+pub(super) const FLAGS: usize = 4;
 
-fn table(parts: &[Vec<u8>]) -> Vec<u32> {
+pub(super) fn table(parts: &[Vec<u8>]) -> Vec<u32> {
     table_as(1, OWN_DIGEST, 0, parts)
 }
 
 /// `bytes`, a multiple of 4 of them, at a multiple of 4.
-fn words(bytes: Vec<u8>) -> Vec<u32> {
+pub(super) fn words(bytes: Vec<u8>) -> Vec<u32> {
     let (words, left) = bytes.as_chunks::<4>();
     assert!(left.is_empty());
     words.iter().map(|word| u32::from_ne_bytes(*word)).collect()
 }
 
-fn bytes_of(table: &[u32]) -> Vec<u8> {
+pub(super) fn bytes_of(table: &[u32]) -> Vec<u8> {
     table.iter().flat_map(|word| word.to_ne_bytes()).collect()
 }
 
 /// The stored tables, each of the layout one library wrote.
 const KEPT: [(u32, &[u32]); 1] = [(1, &format_1::TABLE)];
 
-fn value(name: &'static core::ffi::CStr, text: &[u8]) -> zext_open_value_t {
+pub(super) fn value(name: &'static core::ffi::CStr, text: &[u8]) -> zext_open_value_t {
     zext_open_value_t {
         name: name.as_ptr(),
         data: text.as_ptr().cast(),
@@ -102,7 +99,7 @@ fn value(name: &'static core::ffi::CStr, text: &[u8]) -> zext_open_value_t {
 }
 
 /// A device that brings `values`.
-fn bringing(values: &[zext_open_value_t]) -> zext_open_device_t {
+pub(super) fn bringing(values: &[zext_open_value_t]) -> zext_open_device_t {
     zext_open_device_t {
         values: values.as_ptr(),
         value_count: values.len(),
@@ -112,7 +109,7 @@ fn bringing(values: &[zext_open_value_t]) -> zext_open_device_t {
 
 /// The config `table` and `device` state, or the code they are refused with. The table outlives what
 /// a test reads of the config.
-fn stated(table: &[u32], device: &zext_open_device_t) -> Result<Config, ZResult> {
+pub(super) fn stated(table: &[u32], device: &zext_open_device_t) -> Result<Config, ZResult> {
     let mut config = Config(z_owned_config_t::null_value());
     // SAFETY: as many bytes, which outlive the config's use; what the device points to is the test's.
     unsafe {
@@ -127,7 +124,7 @@ fn stated(table: &[u32], device: &zext_open_device_t) -> Result<Config, ZResult>
 }
 
 /// The code a table of `parts` is refused with.
-fn refusal(parts: &[Vec<u8>]) -> ZResult {
+pub(super) fn refusal(parts: &[Vec<u8>]) -> ZResult {
     stated(&table(parts), &zext_open_device_t::NOTHING)
         .err()
         .expect("a table that is refused")
@@ -160,128 +157,6 @@ fn a_table_of_every_layout_there_was_is_read_as_its_maker_stated_it() {
         assert_eq!(policies.document_waits().before_drop_us, Some(500_000));
         assert_eq!(policies.document_waits().before_close_us, None);
     }
-}
-
-/// Every length a table is cut to is refused, by the open that is told it and whether its head says the
-/// whole length or the cut one, but where the cut falls between two parts, which is a table of the parts before it. Turned red by a
-/// length read past what is there.
-#[test]
-fn a_table_cut_short_is_refused() {
-    let whole = bytes_of(&format_1::TABLE);
-    let mut ends = Vec::from([HEAD_BYTES]);
-    while let Some(len) = ends.last().and_then(|at| whole.get(at + 4..at + 8)) {
-        let len = u32::from_le_bytes(len.try_into().expect("four bytes")) as usize;
-        ends.push(ends[ends.len() - 1] + 8 + len);
-    }
-    assert_eq!(ends.last(), Some(&whole.len()));
-    let router = [value(c"router", b"192.0.2.1")];
-    for cut in (0..whole.len()).step_by(4) {
-        let mut bytes = whole[..cut].to_vec();
-        let short = stated(&words(bytes.clone()), &bringing(&router)).err();
-        assert_eq!(short, Some(NO_TABLE), "{cut}");
-        if cut < HEAD_BYTES {
-            continue;
-        }
-        bytes[4 * LEN..4 * LEN + 4].copy_from_slice(&word(cut as u32));
-        let read = stated(&words(bytes), &bringing(&router)).map(drop);
-        let between = ends.contains(&cut);
-        match read {
-            // The part that names the value is there or it is not.
-            Ok(()) => assert!(between, "{cut}"),
-            Err(code) if between => assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE, "{cut}"),
-            Err(code) => assert_eq!(code, NO_TABLE, "{cut}"),
-        }
-    }
-}
-
-/// A length that is not the table's is refused with no byte past it read, one no object has among
-/// them. Turned red by a table read as far as its head says.
-#[test]
-fn a_length_that_is_not_the_tables_is_refused() {
-    let whole = core::mem::size_of_val(&format_1::TABLE);
-    let read = |len: usize| {
-        // SAFETY: as many bytes of a table, or fewer. The length no object has is refused unread, and
-        // so is every other for what it is.
-        unsafe { table_at(format_1::TABLE.as_ptr().cast(), len) }.err()
-    };
-    assert_eq!(read(whole), None, "CONTROL");
-    for len in [
-        0,
-        1,
-        4,
-        15,
-        HEAD_BYTES - 1,
-        HEAD_BYTES,
-        whole - 4,
-        whole - 1,
-    ] {
-        assert_eq!(read(len), Some(NO_TABLE), "{len}");
-    }
-    assert_eq!(read(usize::MAX), Some(NO_TABLE));
-    assert_eq!(read(usize::MAX - 3), Some(NO_TABLE));
-    let mut longer = format_1::TABLE.to_vec();
-    longer.push(0);
-    let read = stated(&longer, &bringing(&[value(c"router", b"192.0.2.1")]));
-    assert_eq!(read.err(), Some(NO_TABLE), "a word past the table");
-}
-
-/// A head that is none, one at no multiple of 4 and one of a later library are each refused by the
-/// code the header names, before anything of the table is read. Turned red by a later layout read as
-/// this one's, or by an address taken as it is.
-#[test]
-fn a_head_this_library_does_not_read_is_refused() {
-    let read = |table: &[u32]| stated(table, &zext_open_device_t::NOTHING).err();
-    let with = |at: usize, number: u32| {
-        let mut table = table(&[]);
-        table[at] = number.to_le();
-        table
-    };
-    assert_eq!(
-        read(&table(&[])),
-        None,
-        "CONTROL: a table that states nothing"
-    );
-    assert_eq!(read(&with(LAYOUT, 0)), Some(Z_EINVAL), "the layout 0");
-    assert_eq!(read(&with(LAYOUT, FORMAT + 1)), Some(ZEXT_ERR_UNSUPPORTED));
-    assert_eq!(
-        read(&with(SIZE, 52)),
-        Some(Z_EINVAL),
-        "a head short of this one"
-    );
-    assert_eq!(
-        read(&with(SIZE, 54)),
-        Some(Z_EINVAL),
-        "a head of no whole words"
-    );
-    assert_eq!(
-        read(&with(SIZE, 60)),
-        Some(Z_EINVAL),
-        "no room for the head"
-    );
-    for (at, says) in [
-        (SIZE_PAST, "the bytes the size leaves on a 32-bit target"),
-        (FLAGS, "a flag"),
-        (RESERVED, "a reserved byte"),
-    ] {
-        assert_eq!(
-            read(&with(at, 1 << 7)),
-            Some(ZEXT_ERR_UNSUPPORTED),
-            "{says}"
-        );
-    }
-    // A later head, longer: what it says past this one's is none or is refused.
-    for (more, answer) in [(0, None), (1, Some(ZEXT_ERR_UNSUPPORTED))] {
-        let mut longer = table(&[]);
-        longer.push(more);
-        longer[SIZE] = 60u32.to_le();
-        longer[LEN] = 60u32.to_le();
-        assert_eq!(read(&longer), answer);
-    }
-    let shifted = words([[0; 2].as_slice(), &bytes_of(&table(&[])), &[0; 2]].concat());
-    let at = shifted.as_ptr().cast::<u8>().wrapping_add(2);
-    // SAFETY: the bytes of a table, at no multiple of 4.
-    let read = unsafe { table_at(at.cast(), HEAD_BYTES) };
-    assert_eq!(read.err(), Some(Z_EINVAL));
 }
 
 /// A part of a later library is refused where it is marked so and passed over where it is not, and a
@@ -471,7 +346,7 @@ fn a_value_wiped_after_the_call_stands_in_the_config() {
 
 /// The row of two keys, the second a publisher's (`crate::key_set::tests`).
 #[cfg(feature = "key-set-closed")]
-fn key_set() -> Vec<u8> {
+pub(super) fn key_set() -> Vec<u8> {
     let numbered = |numbers: &[u32]| -> Vec<u8> {
         counted(
             &numbers
@@ -500,36 +375,8 @@ fn key_set() -> Vec<u8> {
 
 /// The bytes of one peer's slot.
 #[cfg(feature = "peer-slots")]
-fn peer_slot() -> Vec<u8> {
+pub(super) fn peer_slot() -> Vec<u8> {
     [[0xa1; 16].as_slice(), &[16, 35, 0, 0, 0, 0, 0, 0]].concat()
-}
-
-/// The rows a config lends are the table's own bytes, which outlive the session, and no copy: the
-/// slots of its peers and the arrays of its key set. Turned red by either copied, which would be
-/// memory no reader counts, or by an array found at another place of the row.
-#[cfg(all(feature = "peer-slots", feature = "key-set-closed"))]
-#[test]
-fn a_config_borrows_a_tables_rows_where_they_lie() {
-    let peer = peer_slot();
-    let table = table(&[
-        part(18, &[key_set()]),
-        part(19, &[joined(&[counted(&peer)])]),
-    ]);
-    let config = stated(&table, &zext_open_device_t::NOTHING).expect("both are taken");
-    let within = |at: *const u8| table.as_ptr_range().contains(&at.cast());
-    let state = config.state();
-    let [slot] = state.peer_slots else {
-        panic!("one peer's row: {:?}", state.peer_slots);
-    };
-    assert_eq!((slot.zid, slot.zid_len, slot.slot), ([0xa1; 16], 16, 35));
-    assert!(within(core::ptr::from_ref(slot).cast()));
-    let (text, ends, _, _, entities) = state.key_set.as_ref().expect("a key set").arrays();
-    assert_eq!((text, ends), ("lab/ks/outlab/ks/pub", [10, 20].as_slice()));
-    assert!(within(text.as_ptr()) && within(ends.as_ptr().cast()));
-    assert!(within(entities.as_ptr().cast()));
-    // Rows of no whole row are no table.
-    let short = joined(&[counted(&peer[..20])]);
-    assert_eq!(refusal(&[part(19, &[short])]), NO_TABLE);
 }
 
 /// The door refuses what it may not open with its session left null and lets go of the declarations it
@@ -597,7 +444,10 @@ fn a_refused_open_from_a_table_is_told_once() {
                 assert_eq!(refused, code);
                 let mut cause: crate::call_cause::zext_call_cause_t = core::mem::zeroed();
                 cause.struct_size = core::mem::size_of_val(&cause);
-                assert_eq!(crate::call_cause::zext_call_get_cause(&mut cause), Z_OK);
+                assert_eq!(
+                    crate::call_cause::zext_call_get_cause(&mut cause),
+                    crate::result::Z_OK
+                );
                 cause
             };
             assert_eq!((cause.serial, cause.result), (1, code));
@@ -606,44 +456,6 @@ fn a_refused_open_from_a_table_is_told_once() {
             }
         });
     }
-}
-
-/// The device is read as every struct a program sizes. Turned red by a member read past the size the
-/// program states.
-#[test]
-fn a_device_is_read_as_far_as_its_program_sized_it() {
-    let table = table(&[]);
-    crate::sized_in::the_size_rule_holds::<zext_open_device_t>(
-        &zext_open_device_t::NOTHING,
-        Z_OK,
-        |device| {
-            let mut config = Config(z_owned_config_t::null_value());
-            // SAFETY: a live table, and a device of the bytes its size says.
-            let read =
-                unsafe { state_open(&mut config.0, table.as_ptr().cast(), HEAD_BYTES, device) };
-            read.err().unwrap_or(Z_OK)
-        },
-    );
-}
-
-/// The options of the open are read as every struct a program sizes, whether the table is one the open
-/// takes or refuses: that one's own code is the answer then, whatever the options. No session is asked
-/// for, so an open that takes both goes no further. Turned red by options read whole, whatever their
-/// size.
-#[test]
-fn the_options_of_an_open_from_a_table_are_read_as_far_as_their_program_sized_them() {
-    let later = table_as(FORMAT + 1, OWN_DIGEST, 0, &[]);
-    let from = |table: &[u32], ext: *const zext_open_options_t| {
-        let (none, at) = (core::ptr::null(), table.as_ptr().cast());
-        let len = core::mem::size_of_val(table);
-        // SAFETY: a table of as many bytes, and options of the bytes their size says.
-        unsafe { zext_open_from(core::ptr::null_mut(), at, len, none, core::ptr::null(), ext) }
-    };
-    let taken = table(&[]);
-    crate::sized_in::the_size_rule_holds(&zext_open_options_t::DEFAULT, Z_ERR_NULL, |ext| {
-        assert_eq!(from(&later, ext), ZEXT_ERR_UNSUPPORTED);
-        from(&taken, ext)
-    });
 }
 
 /// A table that waits for the program's transport is refused by an open that is handed none. Turned
@@ -666,6 +478,7 @@ mod made {
     };
     use crate::open_table::frame::{Out, Part};
     use crate::open_table::write::{table_of, write_config};
+    use crate::result::Z_OK;
 
     /// The first word of a head's digest.
     const DIGEST: usize = 5;

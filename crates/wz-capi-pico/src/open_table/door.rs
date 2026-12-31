@@ -400,3 +400,144 @@ pub unsafe extern "C" fn zext_open_table_to_text(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config_policy::tests::Config;
+    use crate::open_table::format_1;
+    use crate::open_table::frame::{FORMAT, OWN_DIGEST};
+    use crate::open_table::tests::{
+        bringing, bytes_of, stated, table, table_as, value, words, FLAGS, LAYOUT, LEN,
+    };
+    use crate::result::Z_OK;
+
+    /// The other words of a head.
+    const SIZE: usize = 0;
+    const SIZE_PAST: usize = 1;
+    const RESERVED: usize = 13;
+
+    /// A length that is not the table's is refused with no byte past it read, one no object has among
+    /// them. Turned red by a table read as far as its head says.
+    #[test]
+    fn a_length_that_is_not_the_tables_is_refused() {
+        let whole = core::mem::size_of_val(&format_1::TABLE);
+        let read = |len: usize| {
+            // SAFETY: as many bytes of a table, or fewer. The length no object has is refused unread, and
+            // so is every other for what it is.
+            unsafe { table_at(format_1::TABLE.as_ptr().cast(), len) }.err()
+        };
+        assert_eq!(read(whole), None, "CONTROL");
+        for len in [
+            0,
+            1,
+            4,
+            15,
+            HEAD_BYTES - 1,
+            HEAD_BYTES,
+            whole - 4,
+            whole - 1,
+        ] {
+            assert_eq!(read(len), Some(NO_TABLE), "{len}");
+        }
+        assert_eq!(read(usize::MAX), Some(NO_TABLE));
+        assert_eq!(read(usize::MAX - 3), Some(NO_TABLE));
+        let mut longer = format_1::TABLE.to_vec();
+        longer.push(0);
+        let read = stated(&longer, &bringing(&[value(c"router", b"192.0.2.1")]));
+        assert_eq!(read.err(), Some(NO_TABLE), "a word past the table");
+    }
+
+    /// A head that is none, one at no multiple of 4 and one of a later library are each refused by the
+    /// code the header names, before anything of the table is read. Turned red by a later layout read as
+    /// this one's, or by an address taken as it is.
+    #[test]
+    fn a_head_this_library_does_not_read_is_refused() {
+        let read = |table: &[u32]| stated(table, &zext_open_device_t::NOTHING).err();
+        let with = |at: usize, number: u32| {
+            let mut table = table(&[]);
+            table[at] = number.to_le();
+            table
+        };
+        assert_eq!(
+            read(&table(&[])),
+            None,
+            "CONTROL: a table that states nothing"
+        );
+        assert_eq!(read(&with(LAYOUT, 0)), Some(Z_EINVAL), "the layout 0");
+        assert_eq!(read(&with(LAYOUT, FORMAT + 1)), Some(ZEXT_ERR_UNSUPPORTED));
+        assert_eq!(
+            read(&with(SIZE, 52)),
+            Some(Z_EINVAL),
+            "a head short of this one"
+        );
+        assert_eq!(
+            read(&with(SIZE, 54)),
+            Some(Z_EINVAL),
+            "a head of no whole words"
+        );
+        assert_eq!(
+            read(&with(SIZE, 60)),
+            Some(Z_EINVAL),
+            "no room for the head"
+        );
+        for (at, says) in [
+            (SIZE_PAST, "the bytes the size leaves on a 32-bit target"),
+            (FLAGS, "a flag"),
+            (RESERVED, "a reserved byte"),
+        ] {
+            assert_eq!(
+                read(&with(at, 1 << 7)),
+                Some(ZEXT_ERR_UNSUPPORTED),
+                "{says}"
+            );
+        }
+        // A later head, longer: what it says past this one's is none or is refused.
+        for (more, answer) in [(0, None), (1, Some(ZEXT_ERR_UNSUPPORTED))] {
+            let mut longer = table(&[]);
+            longer.push(more);
+            longer[SIZE] = 60u32.to_le();
+            longer[LEN] = 60u32.to_le();
+            assert_eq!(read(&longer), answer);
+        }
+        let shifted = words([[0; 2].as_slice(), &bytes_of(&table(&[])), &[0; 2]].concat());
+        let at = shifted.as_ptr().cast::<u8>().wrapping_add(2);
+        // SAFETY: the bytes of a table, at no multiple of 4.
+        let read = unsafe { table_at(at.cast(), HEAD_BYTES) };
+        assert_eq!(read.err(), Some(Z_EINVAL));
+    }
+
+    /// The device is read as every struct a program sizes. Turned red by a member read past the size the
+    /// program states.
+    #[test]
+    fn a_device_is_read_as_far_as_its_program_sized_it() {
+        let table = table(&[]);
+        crate::sized_in::the_size_rule_holds(&zext_open_device_t::NOTHING, Z_OK, |device| {
+            let mut config = Config(z_owned_config_t::null_value());
+            // SAFETY: a live table, and a device of the bytes its size says.
+            let read =
+                unsafe { state_open(&mut config.0, table.as_ptr().cast(), HEAD_BYTES, device) };
+            read.err().unwrap_or(Z_OK)
+        });
+    }
+
+    /// The options of the open are read as every struct a program sizes, whether the table is one the open
+    /// takes or refuses: that one's own code is the answer then, whatever the options. No session is asked
+    /// for, so an open that takes both goes no further. Turned red by options read whole, whatever their
+    /// size.
+    #[test]
+    fn the_options_of_an_open_from_a_table_are_read_as_far_as_their_program_sized_them() {
+        let later = table_as(FORMAT + 1, OWN_DIGEST, 0, &[]);
+        let from = |table: &[u32], ext: *const zext_open_options_t| {
+            let (none, at) = (core::ptr::null(), table.as_ptr().cast());
+            let len = core::mem::size_of_val(table);
+            // SAFETY: a table of as many bytes, and options of the bytes their size says.
+            unsafe { zext_open_from(core::ptr::null_mut(), at, len, none, core::ptr::null(), ext) }
+        };
+        let taken = table(&[]);
+        crate::sized_in::the_size_rule_holds(&zext_open_options_t::DEFAULT, Z_ERR_NULL, |ext| {
+            assert_eq!(from(&later, ext), ZEXT_ERR_UNSUPPORTED);
+            from(&taken, ext)
+        });
+    }
+}

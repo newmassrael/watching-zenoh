@@ -229,16 +229,15 @@ where
     // One queued Put on the reliable channel; the pull-seam yields it once.
     let mut pending = multicast_tx_offer_put_literal(KEYEXPR, &payload);
 
-    // The bounded round trip: the peer JOIN, the Put's fragments, their reassembly.
+    // The bounded round trip: the peer JOIN, the Put's fragments, their reassembly. The departure
+    // is handed the same sink and the same seam: the step is compiled for the types it is handed.
     let mut seen = Observed::default();
+    let mut on_event = |event: IterationEvent<'_, '_>| seen.observe(event);
+    let mut next_tx = || pending.take();
     on_stage(MulticastStage::RoundTrip);
-    let outcome: MulticastOutcome = {
-        let mut on_event = |event: IterationEvent<'_, '_>| seen.observe(event);
-        let mut next_tx = || pending.take();
-        loop {
-            if let Some(outcome) = pump.step(&mut on_event, &mut next_tx, None) {
-                break outcome;
-            }
+    let outcome: MulticastOutcome = loop {
+        if let Some(outcome) = pump.step(&mut on_event, &mut next_tx, None) {
+            break outcome;
         }
     };
     let active_peers = pump.dispatcher().active_peers();
@@ -250,8 +249,6 @@ where
     // The departure: the SAME pump asked to stop. The stop is polled before the
     // iteration budget, so it is answered on the step it is first asked on.
     on_stage(MulticastStage::Departure);
-    let mut on_event = |_event: IterationEvent<'_, '_>| {};
-    let mut next_tx = || None;
     let mut stop = || true;
     let departure = loop {
         if let Some(outcome) = pump.step(&mut on_event, &mut next_tx, Some(&mut stop)) {

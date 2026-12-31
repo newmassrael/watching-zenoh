@@ -5180,7 +5180,7 @@ impl<P: Storage> SubscriberPeer<P> {
     ) -> Option<u64> {
         self.naming
             .aliases_ref(keys)
-            .least(ids, &mut |_| true)
+            .least(ids, |_| true)
             .map(|(id, _)| id)
     }
 

@@ -12865,8 +12865,9 @@ The session's JOIN says which list it holds. A member shows that it holds the
 list by saying it in its own, or, where its JOIN says none, by naming a key by a
 number of the list that it did not declare, where the session heard all it said
 reliably before that: from its first message on, or since it ended an answer to
-the session's ask for the keys it numbers. A member met later, or one something of
-was lost, may have declared the number unheard, and the group is named keys whole
+the session's ask for the keys it numbers. A member whose first JOIN heard states a
+next reliable number other than 0, whenever it came, or one something of was
+lost, may have declared the number unheard, and the group is named keys whole
 until then. It shows that it does not by saying
 another list, by declaring a key of its own, or by declaring something on a key
 of the list with the key whole, and that wins over what it showed before, until
@@ -12885,8 +12886,9 @@ number of a member that says another list is read.
 The value says nothing of how the session reads: with either, one that holds a
 list reads by it a number of a member whose JOIN says none, until the member
 declares a key by such a number or takes one back. Where a message of the member
-was lost before it named a key by a number, or it stood before the session joined,
-the number may be of a declaration that was not heard. Only `shared`, here or as
+was lost before it named a key by a number, or its first JOIN heard states a next
+reliable number other than 0, the number may be of a declaration that was not
+heard. Only `shared`, here or as
 the group's key-wire-form, or a statement that the node holds the list, has it
 read all the same; without either, what the member says by such a number is
 dropped and counted until it ended an answer to the session's ask for the keys it

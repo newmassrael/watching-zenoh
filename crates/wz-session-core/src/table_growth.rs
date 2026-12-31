@@ -176,16 +176,24 @@ impl<T, const N: usize> InlineRows<T, N> {
         self.0.get_mut(at)
     }
 
+    // A table of no fixed row lays its rows out elsewhere: that is its kind and no capacity of it, so
+    // its walks hold no loop over these.
     /// The rows, in index order.
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = &T> {
-        rows_of(&self.0).iter()
+        let rows = if N == 0 { &[] } else { rows_of(&self.0) };
+        rows.iter()
     }
 
     /// The rows, in index order, to change.
     #[inline]
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        rows_of_mut(&mut self.0).iter_mut()
+        let rows = if N == 0 {
+            &mut []
+        } else {
+            rows_of_mut(&mut self.0)
+        };
+        rows.iter_mut()
     }
 }
 
@@ -622,6 +630,31 @@ mod spare_tests {
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
+
+    /// A walk of a table's inline rows reads every one of them, to read and to change, and of a table
+    /// that lays none out inline none. Turned red by a walk that reads no row of a table that has some.
+    #[test]
+    fn a_walk_of_the_inline_rows_reads_each_of_them() {
+        fn walked<const N: usize>() -> (usize, u32) {
+            let mut place = MaybeUninit::<InlineRows<u32, N>>::uninit();
+            let mut next = 0;
+            // SAFETY: every row is written by the closure, so the table is whole behind it.
+            let mut rows = unsafe {
+                InlineRows::init_in(&mut place, |row| {
+                    next += 1;
+                    row.write(next);
+                });
+                place.assume_init()
+            };
+            for row in rows.iter_mut() {
+                *row *= 10;
+            }
+            (rows.iter().count(), rows.iter().sum())
+        }
+        assert_eq!(walked::<3>(), (3, 60));
+        assert_eq!(walked::<1>(), (1, 10));
+        assert_eq!(walked::<0>(), (0, 0));
+    }
 
     /// A table that does not grow keeps no index and is told to scan; one that grows answers by
     /// key, through admission, departure and reset.
