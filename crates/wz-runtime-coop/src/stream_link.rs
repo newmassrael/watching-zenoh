@@ -2594,7 +2594,9 @@ pub struct StreamFlow<P: PlacedSockets, C: CellFlag = Cell<bool>> {
     /// A datagram socket's failure is kept here only where it ends the link, a receive that says so
     /// or a send after which the socket sends no more, and its link's loss is read from it
     /// (`Self::lost`).
-    error: FirstError<SocketFault>,
+    /// Beside it what the link's sends found of its stream's room, where a send writes its frame
+    /// whole (`tx_half::RoomFound`).
+    error: FlowError,
     /// What the link keeps of the flow it is: a stream's framing, end and close, or a datagram
     /// socket's peer.
     kind: FlowKind<P, C>,
@@ -2632,7 +2634,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             size_of::<ErasedSocket<P, C, AnySide>>(),
             size_of::<RxHalf<C>>(),
             size_of::<TxHalf<C>>(),
-            size_of::<FirstError<SocketFault>>(),
+            size_of::<FlowError>(),
             state,
             #[cfg(feature = "transport-lowlatency")]
             size_of::<C>(),
@@ -3445,11 +3447,10 @@ mod tx_half {
             not(feature = "keeps-rest")
         ))]
         locks: crate::lockset::Lockset,
-        /// What the last frame written to the stream found of its room, and a question of room since:
-        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`], [`WAITS`] while one of them waits and
-        /// [`ENDED_A_WAIT`] once the link ended in such a wait; and, beside it, [`REST_LEFT`].
-        #[cfg(not(feature = "keeps-rest"))]
-        full: AtomicU8,
+        /// What is left of the session's close, which a send that waits in the link gives up by
+        /// (`wz_session_core::close_time`): lent as the link is placed.
+        #[cfg(wz_close_time)]
+        pub(super) close_time: wz_session_core::close_time::CloseTimeSeat,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
         /// of the row that holds the link, lent as the link is placed, counted up under a hold and
         /// down by a permit's drop, which may be on any thread and after the link went
@@ -3458,30 +3459,117 @@ mod tx_half {
         promises: wz_session_core::promise_word::PromiseSeat,
     }
 
-    /// The stream took the last frame, or said since that it has room (`TxHalf::full`).
+    /// The stream took the last frame, or said since that it has room (`RoomFound`).
     #[cfg(not(feature = "keeps-rest"))]
     const HAD_ROOM: u8 = 0;
 
-    /// The stream was found full by the last frame written to it (`TxHalf::full`).
+    /// The stream was found full by the last frame written to it (`RoomFound`).
     #[cfg(not(feature = "keeps-rest"))]
     const MET_FULL: u8 = 1;
 
-    /// The stream took nothing for a whole wait (`TxHalf::full`).
+    /// The stream took nothing for a whole wait (`RoomFound`).
     #[cfg(not(feature = "keeps-rest"))]
     const WAIT_SPENT: u8 = 2;
 
-    /// A sender waits for the stream's room now (`TxHalf::full`).
+    /// A sender waits for the stream's room now (`RoomFound`).
     #[cfg(not(feature = "keeps-rest"))]
     const WAITS: u8 = 3;
 
-    /// The link ended as a sender waited for the stream's room (`TxHalf::full`).
+    /// The link ended as a sender waited for the stream's room (`RoomFound`).
     #[cfg(not(feature = "keeps-rest"))]
     const ENDED_A_WAIT: u8 = 4;
 
     /// The rest of a frame the stream took in part leads the ring, beside any of the others
-    /// (`TxHalf::full`).
+    /// (`RoomFound`).
     #[cfg(not(feature = "keeps-rest"))]
     const REST_LEFT: u8 = 1 << 3;
+
+    /// What the last frame written to a link's stream found of its room, and a question of room since:
+    /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`], [`WAITS`] while one of them waits and
+    /// [`ENDED_A_WAIT`] once the link ended in such a wait; and, beside it, [`REST_LEFT`]. Kept
+    /// beside the state of the link's first failure, whose word leaves room for it.
+    #[cfg(not(feature = "keeps-rest"))]
+    pub(super) struct RoomFound(AtomicU8);
+
+    #[cfg(not(feature = "keeps-rest"))]
+    impl RoomFound {
+        /// Of a stream no frame was written to.
+        pub(super) const fn new() -> Self {
+            Self(AtomicU8::new(HAD_ROOM))
+        }
+
+        /// Whether the last frame found the stream full, and no one has found it room since: what a
+        /// question of room asks the stream for, as a stream that took the last frame whole had room.
+        pub(super) fn met_full(&self) -> bool {
+            self.found() != HAD_ROOM
+        }
+
+        /// What was found of the stream's room, whether a rest is left aside.
+        fn found(&self) -> u8 {
+            self.0.load(Ordering::Relaxed) & !REST_LEFT
+        }
+
+        /// Note `found` of the stream's room, whether a rest is left as it was: under the hold of
+        /// the link's send half, whose holder alone writes the word.
+        fn note_found(&self, found: u8) {
+            let rest = self.0.load(Ordering::Relaxed) & REST_LEFT;
+            self.0.store(rest | found, Ordering::Relaxed);
+        }
+
+        /// Whether the rest of a frame the stream took in part leads the ring
+        /// ([`Self::note_rest`]).
+        pub(super) fn rest_left(&self) -> bool {
+            self.0.load(Ordering::Relaxed) & REST_LEFT != 0
+        }
+
+        /// Note whether a write left the rest of its frame in the ring.
+        pub(super) fn note_rest(&self, left: bool) {
+            let rest = if left { REST_LEFT } else { 0 };
+            self.0.store(rest | self.found(), Ordering::Relaxed);
+        }
+
+        /// Whether the stream took nothing for the whole of a write's wait, and no byte since: no one
+        /// waits for it again until it takes one.
+        pub(super) fn wait_spent(&self) -> bool {
+            self.found() == WAIT_SPENT
+        }
+
+        /// Note a whole wait spent on the stream in vain ([`Self::wait_spent`]).
+        pub(super) fn note_spent(&self) {
+            self.note_found(WAIT_SPENT);
+        }
+
+        /// Note that a sender waits for the stream's room from here ([`Self::waits`]), until what
+        /// it found is noted.
+        pub(super) fn note_waits(&self) {
+            self.note_found(WAITS);
+        }
+
+        /// Whether a sender waits for the stream's room now.
+        pub(super) fn waits(&self) -> bool {
+            self.found() == WAITS
+        }
+
+        /// Note that the link ended as a sender waited for its stream's room.
+        #[cold]
+        pub(super) fn note_ended_a_wait(&self) {
+            self.note_found(ENDED_A_WAIT);
+        }
+
+        /// Whether the link ended so since this was last asked ([`Self::note_ended_a_wait`]).
+        pub(super) fn ended_a_wait(&self) -> bool {
+            let ended = self.found() == ENDED_A_WAIT;
+            if ended {
+                self.note_full(true);
+            }
+            ended
+        }
+
+        /// Note whether the stream was found full ([`Self::met_full`]).
+        pub(super) fn note_full(&self, full: bool) {
+            self.note_found(if full { MET_FULL } else { HAD_ROOM });
+        }
+    }
 
     /// A hold of the half stands (`TxHalf::word`).
     #[cfg(feature = "keeps-rest")]
@@ -3593,8 +3681,8 @@ mod tx_half {
                     not(feature = "keeps-rest")
                 ))]
                 locks: crate::lockset::Lockset::new(),
-                #[cfg(not(feature = "keeps-rest"))]
-                full: AtomicU8::new(HAD_ROOM),
+                #[cfg(wz_close_time)]
+                close_time: wz_session_core::close_time::CloseTimeSeat::empty(),
                 #[cfg(wz_room_promises)]
                 promises: wz_session_core::promise_word::PromiseSeat::empty(),
             }
@@ -3747,90 +3835,6 @@ mod tx_half {
             self.locks.start_over();
         }
 
-        /// Whether the last frame found the stream full, and no one has found it room since: what a
-        /// question of room asks the stream for, as a stream that took the last frame whole had room.
-        #[cfg(not(feature = "keeps-rest"))]
-        pub(super) fn met_full(&self) -> bool {
-            self.found() != HAD_ROOM
-        }
-
-        /// What was found of the stream's room, whether a rest is left aside.
-        #[cfg(not(feature = "keeps-rest"))]
-        fn found(&self) -> u8 {
-            self.full.load(Ordering::Relaxed) & !REST_LEFT
-        }
-
-        /// Note `found` of the stream's room, whether a rest is left as it was: under the hold of
-        /// the half, whose holder alone writes the word.
-        #[cfg(not(feature = "keeps-rest"))]
-        fn note_found(&self, found: u8) {
-            let rest = self.full.load(Ordering::Relaxed) & REST_LEFT;
-            self.full.store(rest | found, Ordering::Relaxed);
-        }
-
-        /// Whether the rest of a frame the stream took in part leads the ring
-        /// ([`Self::note_rest`]).
-        #[cfg(not(feature = "keeps-rest"))]
-        pub(super) fn rest_left(&self) -> bool {
-            self.full.load(Ordering::Relaxed) & REST_LEFT != 0
-        }
-
-        /// Note whether a write left the rest of its frame in the ring.
-        #[cfg(not(feature = "keeps-rest"))]
-        pub(super) fn note_rest(&self, left: bool) {
-            let rest = if left { REST_LEFT } else { 0 };
-            self.full.store(rest | self.found(), Ordering::Relaxed);
-        }
-
-        /// Whether the stream took nothing for the whole of a write's wait, and no byte since: no one
-        /// waits for it again until it takes one.
-        #[cfg(not(feature = "keeps-rest"))]
-        pub(super) fn wait_spent(&self) -> bool {
-            self.found() == WAIT_SPENT
-        }
-
-        /// Note a whole wait spent on the stream in vain ([`Self::wait_spent`]).
-        #[cfg(not(feature = "keeps-rest"))]
-        pub(super) fn note_spent(&self) {
-            self.note_found(WAIT_SPENT);
-        }
-
-        /// Note that a sender waits for the stream's room from here ([`Self::waits`]), until what
-        /// it found is noted.
-        #[cfg(not(feature = "keeps-rest"))]
-        pub(super) fn note_waits(&self) {
-            self.note_found(WAITS);
-        }
-
-        /// Whether a sender waits for the stream's room now.
-        #[cfg(not(feature = "keeps-rest"))]
-        pub(super) fn waits(&self) -> bool {
-            self.found() == WAITS
-        }
-
-        /// Note that the link ended as a sender waited for its stream's room.
-        #[cfg(not(feature = "keeps-rest"))]
-        #[cold]
-        pub(super) fn note_ended_a_wait(&self) {
-            self.note_found(ENDED_A_WAIT);
-        }
-
-        /// Whether the link ended so since this was last asked ([`Self::note_ended_a_wait`]).
-        #[cfg(not(feature = "keeps-rest"))]
-        pub(super) fn ended_a_wait(&self) -> bool {
-            let ended = self.found() == ENDED_A_WAIT;
-            if ended {
-                self.note_full(true);
-            }
-            ended
-        }
-
-        /// Note whether the stream was found full ([`Self::met_full`]).
-        #[cfg(not(feature = "keeps-rest"))]
-        pub(super) fn note_full(&self, full: bool) {
-            self.note_found(if full { MET_FULL } else { HAD_ROOM });
-        }
-
         /// Drop what the ring holds published, unwritten, and take what was dropped so since this
         /// was last asked: of a link that writes nothing more, asked with no hold of the half.
         #[cfg(all(feature = "link-loss-count", not(feature = "keeps-rest")))]
@@ -3973,18 +3977,58 @@ const WRITING_ERROR: u8 = 1;
 /// A [`FirstError`] that holds its failure.
 const HELD_ERROR: u8 = 2;
 
-/// The first failure a link's socket reported, written once by whichever reach met it (a receive
-/// or a send, which may be two threads) and read once it is whole.
-struct FirstError<E> {
+/// What a link keeps of its socket's first failure (`StreamFlow::error`).
+#[cfg(feature = "keeps-rest")]
+type FlowError = FirstError<SocketFault>;
+#[cfg(not(feature = "keeps-rest"))]
+type FlowError = FirstError<SocketFault, StateBesideRoom>;
+
+/// The state of a link's first failure, and in the room it leaves in its word what the link's sends
+/// found of their stream's.
+#[cfg(not(feature = "keeps-rest"))]
+struct StateBesideRoom {
     state: AtomicU8,
+    room: tx_half::RoomFound,
+}
+
+#[cfg(not(feature = "keeps-rest"))]
+impl StateBesideRoom {
+    /// No failure, and a stream no frame was written to.
+    const fn new() -> Self {
+        Self {
+            state: AtomicU8::new(NO_ERROR),
+            room: tx_half::RoomFound::new(),
+        }
+    }
+}
+
+#[cfg(not(feature = "keeps-rest"))]
+impl core::borrow::Borrow<AtomicU8> for StateBesideRoom {
+    fn borrow(&self) -> &AtomicU8 {
+        &self.state
+    }
+}
+
+/// The first failure a link's socket reported, written once by whichever reach met it (a receive
+/// or a send, which may be two threads) and read once it is whole. Its state is a byte, held alone or
+/// in `S` beside what its owner keeps in the rest of the word.
+struct FirstError<E, S = AtomicU8> {
+    state: S,
     error: core::cell::UnsafeCell<MaybeUninit<E>>,
 }
 
 impl<E: Copy> FirstError<E> {
     /// No failure yet.
     const fn none() -> Self {
+        Self::stating(AtomicU8::new(NO_ERROR))
+    }
+}
+
+impl<E: Copy, S: core::borrow::Borrow<AtomicU8>> FirstError<E, S> {
+    /// No failure yet, as `state` says.
+    const fn stating(state: S) -> Self {
         Self {
-            state: AtomicU8::new(NO_ERROR),
+            state,
             error: core::cell::UnsafeCell::new(MaybeUninit::uninit()),
         }
     }
@@ -3993,8 +4037,8 @@ impl<E: Copy> FirstError<E> {
     /// here, one body for all of them.
     #[inline(never)]
     fn set(&self, error: E) {
-        if self
-            .state
+        let state: &AtomicU8 = self.state.borrow();
+        if state
             .compare_exchange(
                 NO_ERROR,
                 WRITING_ERROR,
@@ -4006,13 +4050,13 @@ impl<E: Copy> FirstError<E> {
             // SAFETY: the exchange made this call the one writer, and no reader reads the failure
             // before the store below says it is whole.
             unsafe { (*self.error.get()).write(error) };
-            self.state.store(HELD_ERROR, Ordering::Release);
+            state.store(HELD_ERROR, Ordering::Release);
         }
     }
 
     /// Whether a failure is kept, whole.
     fn held(&self) -> bool {
-        self.state.load(Ordering::Acquire) == HELD_ERROR
+        self.state.borrow().load(Ordering::Acquire) == HELD_ERROR
     }
 
     /// The failure kept, once it is whole.
@@ -4285,7 +4329,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 aside: Cell::new(false),
             });
             core::ptr::addr_of_mut!((*at).tx).write(TxHalf::new(tx));
+            #[cfg(feature = "keeps-rest")]
             core::ptr::addr_of_mut!((*at).error).write(FirstError::none());
+            #[cfg(not(feature = "keeps-rest"))]
+            core::ptr::addr_of_mut!((*at).error).write(FirstError::stating(StateBesideRoom::new()));
             #[cfg(feature = "transport-lowlatency")]
             core::ptr::addr_of_mut!((*at).lean).write(<C as FlagCell>::new(false));
             #[cfg(feature = "link-interfaces")]
@@ -5584,12 +5631,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// is dropped unwritten. The failure is kept and REPORTED, not swallowed, as the link's cause
     /// once its receive has read what the stream still holds (`Self::receive`).
     fn fail(&self, tx: &TxHold<'_, C>, error: SocketFault) {
-        // The session learns the link's end from its next read: the write that met it is answered
-        // before.
-        #[cfg(feature = "call-cause")]
-        if let Some(lost) = error.lost {
-            wz_session_core::write_failure::send_refused(lost.link_cause());
-        }
         self.error.set(error);
         self.discard(tx);
     }
@@ -5647,9 +5688,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
 
-    // The room is the link's own answer (`Self::room_for`), waited for within `wait`: a branch and
-    // a call, inlined in the body's entry and in `Self::wait_for_room_for`, its callers.
-    #[inline(always)]
+    // The room is the link's own answer (`Self::room_for`), waited for within `wait`. Out of line: the
+    // slot that answer may lend, which none of its callers asks for, lies in this frame and under
+    // no send.
+    #[inline(never)]
     pub(crate) fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         if let Some(peer) = self.datagram() {
             return self.datagram_room(peer, wait);
@@ -5696,6 +5738,39 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         } else {
             self.room_for(false, TxLane::of(priority), wait).0
         }
+    }
+
+    // Where the sends of the link read what is left of the session's close. A link of one thread is
+    // lent none that a close beside a send of it could write.
+    #[cfg(wz_close_time)]
+    pub(crate) fn lend_close_time(&self, word: wz_session_core::close_time::CloseTimeLend) {
+        if StreamState::<C>::TOLD_BESIDE {
+            self.tx.close_time.lend(word);
+        }
+    }
+
+    /// The next turn of a wait for the link's room that may go on for `left_us`: all of it, or as long
+    /// as it may be before what is left of the session's close is read
+    /// (`CloseTimeSeat::turn_us`).
+    #[inline(always)]
+    fn turn_us(&self, left_us: u64) -> u64 {
+        #[cfg(wz_close_time)]
+        if StreamState::<C>::TOLD_BESIDE {
+            return self.tx.close_time.turn_us(left_us);
+        }
+        left_us
+    }
+
+    /// Take a turn of `waited_us` off what is left of the session's close, and say whether nothing is
+    /// (`CloseTimeSeat::spent`): never of a link of one thread.
+    #[inline(always)]
+    fn close_over(&self, waited_us: u64) -> bool {
+        #[cfg(wz_close_time)]
+        if StreamState::<C>::TOLD_BESIDE {
+            return self.tx.close_time.spent(waited_us);
+        }
+        let _ = waited_us;
+        false
     }
 
     // The word of the row that holds the link, which counts the room the link promises: a permit may
@@ -5850,7 +5925,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Whether the link ended as a send waited in it ([`BoxedLinkDriver::ended_a_wait`]).
     #[cfg(wz_waits_in_call)]
     pub(crate) fn ended_a_wait(&self) -> bool {
-        self.tx.ended_a_wait()
+        #[cfg(feature = "keeps-rest")]
+        let half = &self.tx;
+        #[cfg(not(feature = "keeps-rest"))]
+        let half = self.found();
+        half.ended_a_wait()
     }
 
     /// Whether a frame handed over waits in the ring behind one the session still writes. A
@@ -6275,8 +6354,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 }
                 bound_us = bound_us.min(left_us);
             }
-            stack_us = stack_us.saturating_add(self.stream_socket().wait_writable(bound_us).1);
+            let waited_us = self.stream_socket().wait_writable(self.turn_us(bound_us)).1;
+            stack_us = stack_us.saturating_add(waited_us);
             clock.waited(CloseClock::TICK_US);
+            // The sends that waited as the session's close stood had their part of its time.
+            if self.close_over(waited_us) {
+                break self.close_turn(CLOSE_ENDED - 1);
+            }
         };
         // Ended, or the peer's to end, which the link's reader reads (`Self::read_out_turn`) by a
         // clock of its own, so it is left the rest of the close's time. Told to
@@ -6473,7 +6557,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let unwritten = self.discard(&tx);
         // A wait for room alone, which is shorter than the limit, ends past it.
         let limit = now_us <= CLOSE_OVER_US;
-        let left = if shaped && lives && limit && !self.error.held() {
+        // Asked of the stream only where it is told: to the log, or to who counts what links lose.
+        let told = cfg!(feature = "link-loss-count") || wz_session_core::diag::WRITES;
+        let left = if told && shaped && lives && limit && !self.error.held() {
             self.unacknowledged(undelivered)
         } else {
             Unacknowledged::NONE
@@ -7340,6 +7426,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     pub(crate) fn lost(&self) -> Option<LostCause> {
         match self.stream() {
+            // A write told how the connection failed once the receive had read the bare end says
+            // more of it.
+            #[cfg(feature = "call-cause")]
+            Some(state) => state.lost.get().map(|end| {
+                self.error
+                    .get()
+                    .map(|first| first.cause())
+                    .filter(|met| {
+                        let ended = end.link_cause();
+                        ended.met_by_a_send(met.link_cause()) != ended
+                    })
+                    .unwrap_or(end)
+            }),
+            #[cfg(not(feature = "call-cause"))]
             Some(state) => state.lost.get(),
             // A datagram link is lost where its socket's failure ends it
             // (`DatagramSocket::lost_cause_of`): asked once a step finds nothing to receive, so
@@ -11777,6 +11877,32 @@ mod tests {
         assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
     }
 
+    /// A link whose receive read the bare end of its stream while a write beside it was told that the
+    /// connection was reset is lost for the reset, whichever of the two is kept first: a host tells a
+    /// reset once, to whichever call asks first. A write that found the pipe broken says nothing of
+    /// why, so the end stands. Turned red by a link told by its first end alone, or by its write's
+    /// failure whatever it says (`StreamFlow::lost`).
+    #[cfg(all(feature = "call-cause", target_os = "linux"))]
+    #[test]
+    fn a_link_that_read_a_bare_end_is_lost_for_the_reset_its_write_met() {
+        const EPIPE: i32 = 32;
+        let reset = LostCause::OsError(BROKEN_NUMBER);
+        for (met, told) in [
+            (reset, reset),
+            (LostCause::OsError(EPIPE), LostCause::PeerClosed),
+        ] {
+            let link = link();
+            link.end(LostCause::PeerClosed);
+            assert_eq!(link.lost(), Some(LostCause::PeerClosed), "CONTROL");
+            link.error.set(SocketFault {
+                lost: Some(met),
+                lost_datagram: None,
+            });
+            assert_eq!(link.lost(), Some(told), "{met:?}");
+            assert_eq!(link.failed_for(), told.link_cause(), "{met:?}");
+        }
+    }
+
     /// A link that failed a write and then reads why its peer ended the secure channel is lost for
     /// that, over a stream read into its buffer: the peer refuses this end and closes behind its
     /// alert, which the write that finds it closed does not read. The CONTROL is a read that fails as
@@ -13351,6 +13477,42 @@ mod tests {
             link.peer_gone();
             assert_eq!(link.pipe().shutdowns.get(), 0, "no send waits");
             assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
+        }
+
+        /// A send that waits in its link as a close of its session begins gives up once nothing is
+        /// left of the close, the turn the close began in taken off it whole, and the link ends as
+        /// one whose close gave up on its peer. CONTROL: beside no close it waits its whole wait, a
+        /// look at a time, and the link stands. Turned red by a wait made in one turn, or by one the
+        /// close is not told of.
+        #[cfg(wz_close_time)]
+        #[test]
+        fn a_send_that_waits_in_its_link_ends_with_the_time_of_the_close_beside_it() {
+            use wz_session_core::close_time::{CloseTime, CloseTimeLend};
+            const LOOK_US: u64 = CloseTime::LOOK_US;
+            for closes in [false, true] {
+                let word = std::rc::Rc::new(CloseTime::new());
+                let link = shaped(5 * LOOK_US / 2);
+                // SAFETY: the word is dropped after the link's last wait.
+                link.lend_close_time(unsafe { CloseTimeLend::new(&word) });
+                if closes {
+                    let begun = std::rc::Rc::clone(&word);
+                    *link.pipe().beside_wait.borrow_mut() =
+                        Some(std::boxed::Box::new(move || begun.begin(LOOK_US + 7)));
+                }
+                let sent = send_lent(&link, b"first", Some(0));
+                let waits = link.pipe().room_waits.borrow().clone();
+                if !closes {
+                    assert_eq!(waits, [LOOK_US, LOOK_US, LOOK_US / 2], "CONTROL");
+                    assert_eq!(sent, LinkSendOutcome::Dropped(LinkDropCause::NoRoom));
+                    assert!(!link.unwritable(), "CONTROL: the link stands");
+                    continue;
+                }
+                assert_eq!(waits, [LOOK_US, 7]);
+                assert_eq!(word.left_us(), Some(0));
+                assert_eq!(sent, LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
+                let why = link.error.get().map(SocketFault::cause);
+                assert_eq!(why, Some(LostCause::CloseExpired));
+            }
         }
 
         /// A send that waits on the thread that reads its link reads it ahead: input that is no

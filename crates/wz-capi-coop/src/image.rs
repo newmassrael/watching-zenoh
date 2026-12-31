@@ -128,9 +128,11 @@ impl WaitingSlots {
             .saturating_add(self.stride.saturating_mul(self.room))
     }
 
-    /// The lowest byte of `runs`, in whatever order they are named: `None` where none waits.
-    fn lowest<const RUNS: usize>(runs: [Option<Self>; RUNS]) -> Option<usize> {
-        runs.into_iter().flatten().map(|run| run.at).min()
+    /// The first byte of `run`, past every byte there is where none waits, so the least of several
+    /// is the first of those that do.
+    // Not of the runs themselves in an array: a walk of them copies it whole.
+    fn first(run: Option<Self>) -> usize {
+        run.map_or(usize::MAX, |run| run.at)
     }
 }
 
@@ -169,14 +171,19 @@ impl BlockWaits {
         let replies = None::<WaitingSlots>;
         // Where the first of the links' stores and the ABI's places that wait starts, past every slot.
         let places = self.tail.places;
-        let places_at = WaitingSlots::lowest([replies, places.subscribers, places.publishers])
-            .into_iter()
-            .chain(places.cache.map(|cache| cache.at))
-            .min()
-            .map_or(rows_at, |first| at.saturating_add(first));
+        let first = WaitingSlots::first(replies)
+            .min(WaitingSlots::first(places.subscribers))
+            .min(WaitingSlots::first(places.publishers))
+            .min(places.cache.map_or(usize::MAX, |cache| cache.at));
+        // The rows lie past them all, so none that waits leaves the walk to those.
+        let places_at = at.saturating_add(first).min(rows_at);
         // The pages under the lowest slot, which the head's is one of.
-        let under = WaitingSlots::lowest([self.tail.apart, self.tail.pools, self.tail.receive])
-            .and_then(|lowest| at.saturating_add(lowest).checked_next_multiple_of(PAGE))
+        let lowest = WaitingSlots::first(self.tail.apart)
+            .min(WaitingSlots::first(self.tail.pools))
+            .min(WaitingSlots::first(self.tail.receive));
+        let under = at
+            .saturating_add(lowest)
+            .checked_next_multiple_of(PAGE)
             .map_or(places_at, |under| under.min(places_at));
         // SAFETY: the caller's: the bytes lie in the block, the slots under its rows.
         unsafe {

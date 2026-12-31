@@ -158,11 +158,8 @@ pub(super) struct Answer {
 /// Where a reply of one answer is written: by the engine, where the answer's record says
 /// ([`Answer::at`], read off the row for the reply): onto that place's link, into the link's
 /// transmit slot under the session's lock, to the session's own get, or to the router that handed the
-/// session the query. Nothing is staged outside the link's own open frame, where zenoh-pico's `z_query_reply` sends its reply at the call
-/// (`vendor/zenoh-pico/src/net/primitives.c` @
-/// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
-/// so a query is answered with no buffer of its replies and as many replies as its queryable makes;
-/// the payload bound the session states (`MAX_REPLY_PAYLOAD_BYTES`) still refuses a longer one.
+/// session the query. Nothing is staged outside the link's own open frame, so a query is answered
+/// with no buffer of its replies and as many replies as its queryable makes; the payload bound the session states (`MAX_REPLY_PAYLOAD_BYTES`) still refuses a longer one.
 /// The query's Final follows when its hold is let go of ([`Session::answer`]). The first reply
 /// of a call holds the link's replies in that frame, through the record's `raised`, so the rest
 /// and the Final leave with it in one send at the end of the turn. Each reply is built by the

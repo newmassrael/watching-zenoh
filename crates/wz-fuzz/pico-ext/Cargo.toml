@@ -198,6 +198,7 @@ default = [
     "entity-link-rules",
     "listen-set",
     "session-counts",
+    "send-wait",
 ]
 os-host = ["wz-capi-pico/os-host"]
 peer = ["wz-capi-pico/peer"]
@@ -367,6 +368,7 @@ link-capacity = ["wz-capi-pico/link-capacity"]
 entity-link-rules = ["wz-capi-pico/entity-link-rules"]
 listen-set = ["wz-capi-pico/listen-set"]
 session-counts = ["wz-capi-pico/session-counts"]
+send-wait = ["wz-capi-pico/send-wait"]
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
@@ -386,6 +388,7 @@ link-write-filter = "use: A session with a slow link beside a fast one keeps the
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 entity-link-rules = "use: A program of several links says of each entity whether its link and its peer are two conditions or one, and which of its links it hears."
 listen-set = "upstream: zenoh binds every endpoint of listen/endpoints (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`)"
+send-wait = "use: A program learns that what it sent went out, or that some of it was lost, before it stops or goes on, in place of a pause it guessed."
 session-counts = "use: A program reads what its session lost and let go of since it opened in one call, however many of its links ended on the way."
 
 [dependencies]

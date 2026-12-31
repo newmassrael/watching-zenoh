@@ -1523,12 +1523,6 @@ fn put_riding(
     )
 }
 
-/// The messages the links of `session` lost.
-#[cfg(feature = "link-facts")]
-fn lost_on_links(session: &IpEngine) -> u64 {
-    wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
-}
-
 /// While the hub's face to C has no room, every put B sends reaches D, and none waits for C: the
 /// router writes each leg to C without waiting and holds what C's link has no room for. Once C's
 /// link has room again, what was held reaches C, in the order B sent it: the hub's read writes
@@ -3787,6 +3781,12 @@ mod routed_queries {
         });
     }
 
+    /// The messages the links of `session` lost.
+    #[cfg(feature = "link-facts")]
+    fn lost_on_links(session: &IpEngine) -> u64 {
+        wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
+    }
+
     /// What the routing session puts or asks is lost once on C's full link where D's took it, or where
     /// it may be dropped, and on none where its caller is refused it, whoever sends it to a face: the
     /// session what the router hands back, or the router itself. The CONTROL is each of them once C
@@ -3883,8 +3883,8 @@ mod routed_queries {
     #[cfg(wz_asks_again)]
     #[test]
     fn a_columns_get_the_router_asks_stands_until_the_face_it_did_not_ask_has_room() {
-        use crate::tests::unasked::{a_column, ended, of_a_column};
-        use wz_capi_port::{Comers, GetOutcome, NextNode};
+        use crate::tests::unasked::{a_column, ended, left, named, of_a_column};
+        use wz_capi_port::{GetOutcome, LegLeft};
 
         let scene = |seed: u64, lost: bool| {
             let case = format!("seed {seed:#x}, lost {lost}");
@@ -3908,7 +3908,6 @@ mod routed_queries {
             world.sim.turns_to_rest();
             world.fill();
             while put_riding(&world.hub, KEY, b"", CongestionControl::Block).is_ok() {}
-            let since = world.hub.nodes_came();
             assert_eq!(of_a_column(&world.hub, &column, tag, 600_000), Ok(1));
             for _ in 0..50 {
                 world.sim.turn();
@@ -3931,15 +3930,8 @@ mod routed_queries {
                 return;
             }
             assert_eq!(ended(tag), Some(GetOutcome::UNASKED), "{case}");
-            // Named where a get may be asked of one node (`Session::node_after`).
-            let c = config_zid(0xc3).filter(|_| cfg!(feature = "get-to-peer"));
-            assert!(
-                matches!(
-                    world.hub.node_after(since, Comers::Roomed),
-                    NextNode::Came { node, .. } if node == c
-                ),
-                "{case}: C is to be asked again"
-            );
+            // C is to be asked again.
+            assert_eq!(left(tag), [LegLeft::Unasked(named(0xc3))], "{case}");
         };
         each_seed(|seed| {
             scene(seed, false);

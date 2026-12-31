@@ -282,6 +282,7 @@ impl ArenaBytes {
 
     /// Put the row of a peer's declaration that keeps the key here first in the key's list. Nothing
     /// where the key is in no row of the pool.
+    #[cfg(feature = "codec-declare")]
     pub(super) fn join(&self, posting: Posting) {
         if let Some(name) = self.store().declared_at(self) {
             self.join_as(name, posting);

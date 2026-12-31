@@ -20,11 +20,10 @@
 //! buffer still holds.
 //!
 //! The link is reached through [`PlaceWire`], which its holder implements over the link and the
-//! host's wait (zenoh-pico's `_z_link_send_wbuf`). A link with no room for the batch is waited on
-//! until it takes it, no longer than the message's sender may wait, where zenoh-pico's send blocks
-//! on its socket for good, or, under the `multicast-send-hold` policy, keeps it in the buffer and
-//! answers the message sent; while it is kept a message waits for room within
-//! its own wait, and is dropped as congested past it. A link's place keeps the batch its link
+//! host's wait. A link with no room for the batch is waited on until it takes it, no longer than
+//! the message's sender may wait, or, under the `multicast-send-hold` policy, kept in the buffer and
+//! the message answered sent; while it is kept a message waits for room within its own wait, and is
+//! dropped as congested past it. A link's place keeps the batch its link
 //! cannot begin yet, as a stream link still writing the rest of an earlier frame cannot. The bytes the batch is written into are
 //! lent by the place's [`BatchLend`], one batch at a time: a buffer the place holds itself
 //! ([`OwnBatch`]), or bytes its link lends.
@@ -1932,8 +1931,9 @@ impl PlaceState {
     /// gap for what its sender was told of (RFC 3758, section 4.1: what is given up before it is
     /// numbered never takes a number).
     ///
-    /// With it goes what the peer holds of a chain on the channel. A number one past the lane's next
-    /// is the one left out before the end of a chain that was cut (`Self::tell_end`).
+    /// With it goes what the peer holds of a chain on the channel. A frame's number is its lane's
+    /// next, as nothing else takes one while the batch holds it. Only a fragment's may be one past
+    /// it, the one left out before the end of a chain that was cut (`Self::tell_end`).
     #[inline(always)]
     fn left<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
         &mut self,
@@ -1941,16 +1941,44 @@ impl PlaceState {
         head: FrameHead,
     ) {
         let Lane { priority, reliable } = head.lane;
-        io.sns.take(priority, reliable, head.sn);
         #[cfg(all(
             feature = "transport-fragmentation",
             any(feature = "transport-tx-lend", feature = "alloc"),
             wz_data_send
         ))]
-        match head.leaves {
-            Leaves::AsItWas => {}
-            Leaves::Part => self.broken |= io.sns.channel(priority, reliable),
-            Leaves::Nothing => self.broken &= !io.sns.channel(priority, reliable),
+        if head.leaves != Leaves::AsItWas {
+            io.sns.take(priority, reliable, head.sn);
+            let channel = io.sns.channel(priority, reliable);
+            if head.leaves == Leaves::Part {
+                self.broken |= channel;
+            } else {
+                self.broken &= !channel;
+            }
+            return;
+        }
+        let ring = io.sns.ring();
+        let sn = io.sns.mint_on(priority, reliable, ring);
+        debug_assert_eq!(sn, head.sn, "a frame takes its lane's next number");
+    }
+
+    /// The link did not take `len` bytes offered it, as `offered` says: a failed send is told to the
+    /// push or the flush that made it, the bytes are given up, and a claim still on them ends.
+    // Out of line: a batch its link took, which nearly every one is, is settled past one test of
+    // what the link answered.
+    #[cold]
+    #[inline(never)]
+    fn stayed<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+        offered: PlaceOffer,
+        len: usize,
+    ) {
+        if matches!(offered, PlaceOffer::Failed | PlaceOffer::Closed) {
+            self.lose(io);
+        }
+        io.wire.gave_up(len);
+        if offered == PlaceOffer::Full {
+            io.lend.release(io.wire);
         }
     }
 
@@ -1965,12 +1993,6 @@ impl PlaceState {
         offered: PlaceOffer,
         own: u32,
     ) {
-        if matches!(offered, PlaceOffer::Failed | PlaceOffer::Closed) {
-            self.lose(io);
-        }
-        if let Some(head) = self.head.filter(|_| offered == PlaceOffer::Sent) {
-            self.left(io, head);
-        }
         #[cfg(wz_place_loss)]
         {
             let messages = core::mem::take(&mut self.messages);
@@ -1979,11 +2001,12 @@ impl PlaceState {
         }
         #[cfg(not(wz_place_loss))]
         let _ = own;
-        if offered != PlaceOffer::Sent {
-            io.wire.gave_up(self.len);
-        }
-        if offered == PlaceOffer::Full {
-            io.lend.release(io.wire);
+        if offered == PlaceOffer::Sent {
+            if let Some(head) = self.head {
+                self.left(io, head);
+            }
+        } else {
+            self.stayed(io, offered, self.len);
         }
         self.claimed = false;
         self.len = 0;
@@ -2424,7 +2447,7 @@ impl PlaceState {
     /// answers as a batch's (`Self::send_batch`).
     #[cfg(wz_whole_frames)]
     #[inline(always)]
-    fn handed_whole<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+    fn handed_whole<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
         head: FrameHead,
@@ -2450,10 +2473,7 @@ impl PlaceState {
         if offered == PlaceOffer::Sent {
             self.left(io, head);
         } else {
-            if !given_up {
-                self.lose(io);
-            }
-            io.wire.gave_up(len);
+            self.stayed(io, offered, len);
         }
         given_up
     }

@@ -531,53 +531,66 @@ impl<'a> ShownEndpoint<'a> {
     }
 
     /// The text cut into its stretches: the one reading of which part of an endpoint is a secret.
-    #[inline(always)]
-    fn pieces(self) -> impl Iterator<Item = ShownPiece<'a>> {
-        let mut left = Some(self.0);
-        let mut first = true;
-        core::iter::from_fn(move || {
-            let mut rest = left?;
-            let piece = rest.find(['?', '#', ';']).unwrap_or(rest.len());
-            let piece = &rest[..piece];
-            // Where in `rest` what is not shown begins.
-            let hidden = match piece.split_once('=') {
-                // The address, whose `=` is its own.
-                Some((name, _)) if first && name.contains('/') => None,
-                Some((name, value)) => match shows_the_value_of(name.trim()) {
-                    Some(true) => None,
-                    // The `=` of a base64 text's padding names nothing.
-                    None if value.bytes().all(|byte| byte == b'=') => Some(0),
-                    None if is_no_key(name.trim()) => Some(0),
-                    Some(false) | None => Some(name.len().saturating_add(1)),
-                },
-                None if first || piece.is_empty() || shows_the_value_of(piece).is_some() => None,
-                None => Some(0),
-            };
-            first = false;
-            let mut name = "";
-            let hidden = hidden.map(|from| {
-                let (before, value) = rest.split_at(from);
-                let (value, after) = value.split_at(value.find(';').unwrap_or(value.len()));
-                name = before;
-                rest = after;
-                value
-            });
-            let after = match rest.find(['?', '#', ';']) {
-                Some(at) => {
-                    let (shown, after) = rest.split_at(at.saturating_add(1));
-                    left = Some(after);
-                    shown
-                }
-                None => {
-                    left = None;
-                    rest
-                }
-            };
-            Some(ShownPiece {
-                name,
-                hidden,
-                after,
-            })
+    fn pieces(self) -> ShownPieces<'a> {
+        ShownPieces {
+            left: Some(self.0),
+            first: true,
+        }
+    }
+}
+
+/// The stretches of an endpoint's text not read yet.
+struct ShownPieces<'a> {
+    left: Option<&'a str>,
+    /// Whether the next is the text's first.
+    first: bool,
+}
+
+impl<'a> Iterator for ShownPieces<'a> {
+    type Item = ShownPiece<'a>;
+
+    fn next(&mut self) -> Option<ShownPiece<'a>> {
+        let first = core::mem::replace(&mut self.first, false);
+        let mut rest = self.left?;
+        let piece = rest.find(['?', '#', ';']).unwrap_or(rest.len());
+        let piece = &rest[..piece];
+        // Where in `rest` what is not shown begins.
+        let hidden = match piece.split_once('=') {
+            // The address, whose `=` is its own.
+            Some((name, _)) if first && name.contains('/') => None,
+            Some((name, value)) => match shows_the_value_of(name.trim()) {
+                Some(true) => None,
+                // The `=` of a base64 text's padding names nothing.
+                None if value.bytes().all(|byte| byte == b'=') => Some(0),
+                None if is_no_key(name.trim()) => Some(0),
+                Some(false) | None => Some(name.len().saturating_add(1)),
+            },
+            None if first || piece.is_empty() || shows_the_value_of(piece).is_some() => None,
+            None => Some(0),
+        };
+        let mut name = "";
+        let hidden = hidden.map(|from| {
+            let (before, value) = rest.split_at(from);
+            let (value, after) = value.split_at(value.find(';').unwrap_or(value.len()));
+            name = before;
+            rest = after;
+            value
+        });
+        let after = match rest.find(['?', '#', ';']) {
+            Some(at) => {
+                let (shown, after) = rest.split_at(at.saturating_add(1));
+                self.left = Some(after);
+                shown
+            }
+            None => {
+                self.left = None;
+                rest
+            }
+        };
+        Some(ShownPiece {
+            name,
+            hidden,
+            after,
         })
     }
 }

@@ -231,6 +231,118 @@ fn an_accepted_face_outlives_the_port_it_came_in_on() {
     });
 }
 
+/// A face a listener took on its own TCP port stands, dialled once, and a put each way over it is
+/// heard, all the while a port beside its own, held by another socket at the open, is refused, waited
+/// for and tried again, and once it is listened on; the port listened on then takes a client of its
+/// own. A port that takes connections listens, and one that listened and breaks is never listened on
+/// again ([`an_accepted_face_outlives_the_port_it_came_in_on`]), so no face stands on a port being
+/// listened on again. CONTROL: the port beside is listened on only once its holder went. Turned red by
+/// a refused port that ends the session it is to be listened on again for
+/// (`LinkPlan::port_refused`), or by a listen again that lets the session's faces go.
+#[cfg(feature = "listen-in-background")]
+#[test]
+fn an_accepted_face_stands_while_a_tcp_port_beside_its_own_is_listened_on_again() {
+    use wz_runtime_coop::stream_link::StreamDial;
+    use wz_session_core::policy::ListenInBackground;
+
+    const BESIDE: SocketAddr = SocketAddr::new(SESSION_HOST, 7448);
+    const NEWCOMER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let holder = super::sim::SimTcpDial::on(SESSION_HOST)
+            .listen(BESIDE)
+            .unwrap_or_else(|_| panic!("the port is free"));
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                persistence: crate::OpenPersistence {
+                    listen: wz_session_core::link_life::OpenRetry::Endless,
+                    listen_required: false,
+                    ..crate::OpenPersistence::default()
+                },
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
+            })
+            .listen(vec![format!("tcp/{LISTENER_AT}"), format!("tcp/{BESIDE}")]);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_listen_in_background(ListenInBackground::On)
+            .expect("a build carrying listen-in-background admits it");
+        let listener = sim.open_handed_under(SESSION_HOST, config, policy);
+        let listener_heard = hearing(&listener);
+        let client = dialling(&sim);
+        let client_heard = hearing(&client);
+        sim.turns_until("the client's link to come up", || {
+            both_up(&listener, &client)
+        });
+        sim.turns_to_rest();
+        let both_ways = |when: &str| {
+            let was = [&listener_heard, &client_heard].map(|heard| heard_of(heard).len());
+            assert_eq!(put(&listener, b"down"), Ok(()), "seed {seed:#x}: {when}");
+            assert_eq!(put(&client, b"up"), Ok(()), "seed {seed:#x}: {when}");
+            sim.turns_to_rest();
+            assert_eq!(
+                [&listener_heard, &client_heard].map(|heard| heard_of(heard).len()),
+                was.map(|was| was + 1),
+                "seed {seed:#x}: {when}: a put each way"
+            );
+        };
+        let ports = || crate::tests::listened(&listener).len();
+        assert_eq!(
+            ports(),
+            1,
+            "CONTROL: seed {seed:#x}: the port beside is held"
+        );
+        both_ways("the port beside refused");
+        for _ in 0..3 {
+            // No wait of the pace is longer, so a try is made in each.
+            let until = now_ms(&sim) + 1_000;
+            sim.turns_with_time(100, "a wait of the port beside to pass", || {
+                now_ms(&sim) >= until
+            });
+            assert_eq!(ports(), 1, "CONTROL: seed {seed:#x}: still held");
+            both_ways("the port beside tried again");
+        }
+        drop(holder);
+        sim.turns_with_time(100, "the port beside to be listened on", || ports() == 2);
+        assert!(
+            both_up(&listener, &client),
+            "seed {seed:#x}: the face stands"
+        );
+        both_ways("the port beside listening");
+        assert_eq!(
+            sim.dialled(DIALLER_HOST, LISTENER_AT),
+            DialCount {
+                begun: 1,
+                made: 1,
+                after_made: 0
+            },
+            "seed {seed:#x}: the link was never dialled again"
+        );
+        let newcomer = client_config()
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc2),
+                ..asks
+            })
+            .dial(vec![format!("tcp/{BESIDE}")]);
+        let newcomer = sim.open_handed(NEWCOMER_HOST, newcomer);
+        let newcomer_heard = hearing(&newcomer);
+        sim.turns_until("the newcomer's link to come up", || {
+            listener.faces_up() == 2 && newcomer.faces_up() == 1
+        });
+        sim.turns_to_rest();
+        both_ways("beside the newcomer");
+        assert_eq!(
+            heard_of(&newcomer_heard),
+            [b"down".to_vec()],
+            "seed {seed:#x}: the newcomer hears the listener's put"
+        );
+    });
+}
+
 /// A client whose established link reads a batch that does not decode (a `Frame` with no head)
 /// writes one Close on it, as the last batch of that link, lets the link go and dials it again at
 /// once, as its reconnect says; the link dialled again writes no Close, and over three leases on

@@ -434,6 +434,12 @@ mod tests {
             expose: row.exposes(),
             callback: Some(row.into_callback()),
             held: wz_session_core::reply_hold::HeldLentChain::none(),
+            #[cfg(feature = "advanced")]
+            asked: Default::default(),
+            #[cfg(feature = "advanced")]
+            unasked: Default::default(),
+            #[cfg(all(feature = "advanced", feature = "group"))]
+            members: Default::default(),
             more: false,
         }
     }

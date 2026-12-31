@@ -3,7 +3,8 @@
 
 //! Why a declaration was refused, in one shape from the tables that refuse it to the C ABI that
 //! answers its code: the cause ([`Refusal`]), the step that refused it ([`DeclareRefusal`]), and
-//! the statement of a call an engine carries out none of ([`StatementNotHonoured`]).
+//! the statement of a call an engine carries out none of ([`StatementNotHonoured`]); and what an
+//! undeclaration came to ([`Retraction`]).
 //!
 //! A declaration answers `Result<Id, Refusal>` across the port, so no value of an id means
 //! "refused": an id is live whatever its number, and an engine is free to hand out any number,
@@ -321,6 +322,41 @@ impl core::fmt::Display for StatementNotHonoured {
 }
 
 impl core::error::Error for StatementNotHonoured {}
+
+/// What an undeclaration found of the entity it was asked to retract, or of the key it was asked to
+/// let go of, which an ABI answers its caller with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retraction {
+    /// The entity stood, and this undeclaration ended it.
+    Retracted,
+    /// The entity stood and this undeclaration ended it, but the one link of a client's session
+    /// took no retraction of it: refused, ended, or with no room within the wait of a message that
+    /// may not be dropped. Its peer may hold it still, as zenoh-pico's undeclaration whose send
+    /// fails takes the entity out and answers the failure
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
+    Unsent,
+    /// A close of the session had ended it, or came before a peer was told that this undeclaration
+    /// did: the call returns as one that ended it does, once its last call has returned and its
+    /// callback has been let go of.
+    Closed,
+    /// The session holds no such entity on an open session: one already retracted, or never
+    /// declared.
+    Unknown,
+}
+
+impl Retraction {
+    /// The answer of an undeclaration that ended the entity (`ended`), or found none of it: on a
+    /// session `closed` says is closed, one a close let go of ([`Self::Closed`]).
+    pub fn found(ended: bool, closed: impl FnOnce() -> bool) -> Self {
+        if ended {
+            Self::Retracted
+        } else if closed() {
+            Self::Closed
+        } else {
+            Self::Unknown
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

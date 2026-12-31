@@ -138,7 +138,8 @@ where
     ) -> Option<Runs<'s, L, C, Abi>> {
         let (first, begun) = way.told_through(&mut held.0, at);
         fan.told_through(first);
-        begun.then(|| Runs {
+        // None is said to in a build whose reads are one at a time, whose caller then keeps none.
+        (cfg!(wz_leaders) && begun).then(|| Runs {
             session: self,
             at,
             in_group: way.in_group(),

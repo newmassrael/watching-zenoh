@@ -251,7 +251,7 @@ pub(super) struct SendWait {
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
     unmet: core::cell::Cell<usize>,
     /// What the passes say of their legs.
-    #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+    #[cfg(wz_legs_said)]
     says: LegsSaid,
     /// The faces whose links refused the message while it goes on to others past this wait, which
     /// are judged once it is over ([`Session::judged_at_its_end`]): `None` where each is judged as
@@ -480,7 +480,7 @@ enum Missed {
 }
 
 /// What the passes of a message's wait say of its legs.
-#[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+#[cfg(wz_legs_said)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LegsSaid {
     /// What became of each, of a put.
@@ -548,7 +548,7 @@ impl SendWait {
             noted: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             unmet: core::cell::Cell::new(0),
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+            #[cfg(wz_legs_said)]
             says: LegsSaid::OfAPut,
             #[cfg(wz_judges_later)]
             refused: core::cell::Cell::new(None),
@@ -608,7 +608,7 @@ impl SendWait {
     ))]
     pub(super) fn of_an_ask(self) -> Self {
         Self {
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+            #[cfg(wz_legs_said)]
             says: LegsSaid::OfAnAsk,
             ..self
         }
@@ -659,7 +659,7 @@ impl SendWait {
     ))]
     pub(super) fn says_no_leg(self) -> Self {
         Self {
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
+            #[cfg(wz_legs_said)]
             says: LegsSaid::Nothing,
             ..self
         }
@@ -1020,10 +1020,11 @@ impl SendWait {
         self.lost.get() == Some(true)
     }
 
-    /// Whether a link the message waited on, or the session, is gone, whatever the session answers.
+    /// Whether a link the message waited on, or the session, is gone with no link having taken the
+    /// message, whatever the session answers.
     #[cfg(all(feature = "publish-targets", wz_promises))]
     pub(super) fn gone(&self) -> bool {
-        self.lost.get().is_some()
+        self.lost.get().is_some() && !self.took.get()
     }
 
     /// A pass of the message is made to `legs` faces, those it waited on: each says what became of
@@ -1097,6 +1098,12 @@ impl SendWait {
         if fate == LegFate::Took {
             self.took.set(true);
         }
+    }
+
+    /// Whether the message may not be dropped, as its sender said of it.
+    #[cfg(all(feature = "push", wz_send_lock, wz_peer_puts_go_on))]
+    pub(super) fn may_not_drop(&self) -> bool {
+        self.owes
     }
 
     /// Whether every link the message is sent on is owed it: one that may not be dropped, nor is
@@ -1175,6 +1182,23 @@ impl SendWait {
         let lost = self.lost();
         #[cfg(not(wz_waits_find_lost))]
         let lost = false;
+        // Most messages fail on no link, and nothing of the rest is read for one of them.
+        if outcome.is_ok() && !lost && self.missed.get() == Missed::None {
+            return outcome;
+        }
+        self.answer_short(outcome, lost)
+    }
+
+    /// [`Self::answer`] of a message some link did not take, `lost` saying whether one it waited on
+    /// is gone.
+    #[cfg(all(feature = "push", not(wz_dial_alone)))]
+    #[cold]
+    #[inline(never)]
+    fn answer_short(
+        &self,
+        outcome: Result<usize, FanoutError>,
+        lost: bool,
+    ) -> Result<usize, FanoutError> {
         if self.took.get() {
             let missed = self.missed.get();
             if missed == Missed::Stands || self.misses(outcome.err()) {
@@ -1184,12 +1208,8 @@ impl SendWait {
                 return Err(FanoutError::LostInPart);
             }
         }
-        // Most messages fail on no link, and nothing below is of one of them.
-        if outcome.is_ok() {
-            if lost {
-                return Err(FanoutError::LinkLost);
-            }
-            return outcome;
+        if lost && outcome.is_ok() {
+            return Err(FanoutError::LinkLost);
         }
         folded(self.took.get(), outcome)
     }
@@ -1261,6 +1281,8 @@ pub(super) struct GroupsSent {
     /// (`Self::dropped_where`).
     #[cfg(wz_write_reports)]
     dropped: bool,
+    /// Whether no join of one group's row carried the put, and nothing said so (`Self::MISSED`).
+    missed: bool,
 }
 
 #[cfg(feature = "group")]
@@ -1271,6 +1293,15 @@ impl GroupsSent {
         took: false,
         #[cfg(wz_write_reports)]
         dropped: false,
+        missed: false,
+    };
+
+    /// One group's row no join carried the put on, whose caller is told nothing of it: none stands,
+    /// or its first JOIN is yet to leave. The pass that finds it counts it lost once it let go of the
+    /// row (`Session::count_missed_on`).
+    pub(super) const MISSED: Self = Self {
+        missed: true,
+        ..Self::NONE
     };
 
     /// One group's row's send of the put: what it came to, and whether the group took it.
@@ -1278,9 +1309,13 @@ impl GroupsSent {
         Self {
             outcome,
             took,
-            #[cfg(wz_write_reports)]
-            dropped: false,
+            ..Self::NONE
         }
+    }
+
+    /// Whether no join of the row's group carried the put (`Self::MISSED`).
+    pub(super) const fn is_missed(&self) -> bool {
+        self.missed
     }
 
     /// This row's send, which the group `dropped` for want of room or not, whatever it answers its
@@ -1469,7 +1504,10 @@ impl Spending {
 
 /// Count a message dropped on the face at place `at` before its link was asked for room, on that
 /// link, a group's or a face's: whether the place holds one.
-#[cfg(all(feature = "link-facts", any(wz_behind_waiters, wz_face_writes)))]
+#[cfg(all(
+    feature = "link-facts",
+    any(wz_behind_waiters, wz_face_writes, feature = "group")
+))]
 pub(super) fn count_dropped_in<L, C, Abi>(core: &super::EngineState<L, C, Abi>, at: usize) -> bool
 where
     L: CoopLinks + 'static,
@@ -1478,13 +1516,28 @@ where
 {
     #[cfg(feature = "group")]
     if let Some(group) = super::group_at(&core.faces, at) {
-        group.count_dropped();
-        return true;
+        return group.count_dropped();
     }
     core.faces
         .face(at)
         .and_then(|face| face.link.placed())
         .is_some_and(wz_runtime_coop::faces::LinkCounts::count_lost)
+}
+
+/// Count lost a put the group at place `at` did not carry: on the link of the join that stands
+/// there, else among what the session's links that went had lost.
+#[cfg(all(feature = "link-facts", feature = "group"))]
+#[cold]
+#[inline(never)]
+pub(super) fn count_missed_in<L, C, Abi>(core: &super::EngineState<L, C, Abi>, at: usize)
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    if !count_dropped_in(core, at) {
+        core.engine.transport.links.retire_lost(1);
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -1856,7 +1909,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait.refused.set(Some(kept));
             return;
         }
-        if refused.is_empty() || self.keeps_refused(wait.settles_refused()) {
+        if !self.keeps_refused(wait.settles_refused()) {
+            self.count_refused_on(refused);
+        }
+    }
+
+    /// Count one message lost on each link of `refused`, which its sender does not keep.
+    #[cfg(wz_counts_refused)]
+    pub(super) fn count_refused_on(&self, refused: &DroppedOn) {
+        if refused.is_empty() {
             return;
         }
         let Some(core) = self.live() else {
@@ -2092,8 +2153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waited on, one at least: the one place not of `no_room`, or each such place whose link is
     /// gone, or says that it takes no more, where others of them took the message or refused it; and
     /// one unknown where none does. The sends of the pass noted `told` of them as they failed: those
-    /// are counted already, whichever they were. What the stack said of the thread's own send is of
-    /// the one place, where it is one.
+    /// are counted already, whichever they were.
     #[cfg(all(feature = "push", feature = "call-cause", wz_waits_find_lost))]
     #[cold]
     #[inline(never)]
@@ -2109,8 +2169,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let alone = next(from).is_none();
-        // Read whichever is told, so a later write does not meet this one's.
-        let said = wz_session_core::write_failure::refusal().filter(|_| alone);
         let mut unsaid = told == 0;
         let unknown = cause_of_unsent(FanoutError::LinkLost);
         loop {
@@ -2121,9 +2179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let lost = self.lost_at(at);
             if went || lost.is_some() {
                 if told == 0 {
-                    let ended = lost.unwrap_or(unknown);
-                    let met = said.map_or(ended, |said| ended.met_by_a_send(said));
-                    self.note_link_at(at, met);
+                    self.note_link_at(at, lost.unwrap_or(unknown));
                     unsaid = false;
                 } else {
                     told = told.saturating_sub(1);
@@ -2543,6 +2599,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.engine.transport.links.retire_lost(1);
         if let Some(face) = core.engine.transport.links.face_mut(&mut core.faces, at) {
             face.lost = face.lost.saturating_add(1);
+        }
+    }
+
+    /// [`count_missed_in`] under a hold of its own. A run that puts again comes back to no group it
+    /// missed, so its put is counted as any other.
+    #[cfg(all(
+        feature = "link-facts",
+        feature = "group",
+        any(wz_face_places, wz_send_lock)
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn count_missed_on(&self, at: usize) {
+        if let Some(core) = self.live() {
+            count_missed_in(&core.0, at);
         }
     }
 

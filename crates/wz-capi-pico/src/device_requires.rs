@@ -432,7 +432,7 @@ mod tests {
         let listening = |listens: &[&str]| {
             let mut cfg = config(&[]);
             let values = listens.iter().map(|listen| (Z_CONFIG_LISTEN_KEY, *listen));
-            assert_eq!(cfg.entries.insert_each(values), crate::result::Z_OK);
+            assert_eq!(cfg.entries.insert_each(&values), crate::result::Z_OK);
             requirement_of(&cfg)
         };
         let alone = listening(&["tcp/192.0.2.1:7447"]).expect("one address");
