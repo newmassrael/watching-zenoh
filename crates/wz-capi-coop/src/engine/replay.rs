@@ -2107,9 +2107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(row) = reach.next_told(tables, &mut from, ToldPasses::EVERY, &mut said) else {
                 return;
             };
-            if row.table == DeclaredTable::LivelinessSubscribers {
-                tables.unsettle(at, row);
-            } else if said.is_some_and(|change| groups_hold(&change)) {
+            if said.is_some_and(|change| groups_hold(&change)) {
                 tables.settle_owed(at, Owed::Declared(row));
             }
         }
@@ -4180,14 +4178,9 @@ pub(super) fn tell_group_ends<Abi: EngineCallbacks>(
             tables.owes_nothing(at);
             return true;
         };
-        // A group is told the end of what it was asked alone, a write filter's or a liveliness
-        // subscriber's, which the row's table says.
+        // A group is told the end of what a write filter asked it alone, which the row's table says.
         if let Some(Delta::InterestEnds { groups, .. }) = &mut said {
-            *groups = Some(if row.table == DeclaredTable::Interests {
-                super::group::Asked::Filter
-            } else {
-                super::group::Asked::Liveliness
-            });
+            *groups = row.table == DeclaredTable::Interests;
         }
         if said.is_some_and(|end| !tell(&end)) {
             tables.owe_face(at);
@@ -6570,13 +6563,13 @@ mod tests {
             super::super::retraction_of(DeclaredTable::LivelinessSubscribers, 9, none),
             Some(Delta::InterestEnds { id: 9, .. })
         ));
-        // It ends on the links, which it asked, and on the groups, as their tokens' ask.
+        // It ends on the links alone, as the groups were asked for what stood, which has no end.
         #[cfg(feature = "group")]
         assert!(matches!(
             super::super::retraction_of(DeclaredTable::LivelinessSubscribers, 9, none),
             Some(Delta::InterestEnds {
                 links: true,
-                groups: Some(super::super::group::Asked::Liveliness),
+                groups: false,
                 ..
             })
         ));
@@ -6682,7 +6675,7 @@ mod tests {
         let ends = |links| Delta::InterestEnds {
             id: 4,
             links,
-            groups: Some(super::super::group::Asked::Filter),
+            groups: true,
         };
         assert!(
             ends(true).tells_links(),
@@ -6715,7 +6708,7 @@ mod tests {
     #[cfg(all(wz_plans, feature = "group"))]
     #[test]
     fn a_plans_entry_tells_the_groups_what_the_change_told_them() {
-        use super::super::group::{Asked, FilterAsk, Gone as GroupGone};
+        use super::super::group::{FilterAsk, Gone as GroupGone};
         use super::super::plan::PlanRoom;
         use wz_session_control::Wire;
         use wz_session_core::session_tables::{FilterInterest, InterestKind, Plane};
@@ -6768,7 +6761,7 @@ mod tests {
             &Delta::InterestEnds {
                 id: 9,
                 links: false,
-                groups: Some(Asked::Filter),
+                groups: true,
             },
         )
         .expect("an end takes no text");
@@ -6816,7 +6809,7 @@ mod tests {
         match told_back(&ends, plan) {
             Delta::InterestEnds { id, links, groups } => {
                 assert_eq!((id, links), (9, false), "an end the links were not asked");
-                assert_eq!(groups, Some(Asked::Filter), "the groups are told its end");
+                assert!(groups, "the groups are told its end");
             }
             _ => panic!("an end reads back as an end"),
         }
