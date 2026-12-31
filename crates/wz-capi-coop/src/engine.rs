@@ -35632,7 +35632,7 @@ mod port_wake_tests {
                 owners.0.load(Ordering::SeqCst),
             )
         };
-        let wake = StackWake {
+        let wake = wz_runtime_coop::session_drive::StackWake {
             on: WaitOn::Wake(0),
             waker: seat.clone().into(),
         };
