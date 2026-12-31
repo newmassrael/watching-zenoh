@@ -376,6 +376,10 @@ crate = "wz-tls-record"
 on = ["wz-capture"]
 
 [[peer]]
+crate = "wz-volume-abi"
+on = ["wz-library-abi"]
+
+[[peer]]
 crate = "zenoh"
 on = [
   "zenoh-buffers",

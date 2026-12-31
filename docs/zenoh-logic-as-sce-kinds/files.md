@@ -2054,6 +2054,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-storage-host/src/replication/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-host/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-volumes/src/dynamic_volume.rs` | S5 | |
+| `crates/wz-storage-volumes/src/dynamic_volume/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-volumes/src/lib.rs` | S5 | |
 | `crates/wz-storage-volumes/src/volume_build.rs` | S5 | |
 | `crates/wz-storage-volumes/src/volume_build/tests.rs` | excluded: test | Test-only file by its name. |

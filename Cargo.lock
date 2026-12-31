@@ -5988,10 +5988,11 @@ dependencies = [
 name = "wz-storage-volumes"
 version = "0.1.0"
 dependencies = [
- "libloading",
  "log",
  "tempfile",
  "wz-codegen-build",
+ "wz-library-abi",
+ "wz-library-host",
  "wz-session-core",
  "wz-storage",
  "wz-storage-filesystem",

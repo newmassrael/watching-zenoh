@@ -10,17 +10,10 @@
 //!
 //! ## Why it is durable
 //!
-//! The host keeps an in-memory read mirror over any backend, because the in-tree
-//! `StorageBackend::get` returns a BORROWED value and a store that deserialised
-//! on every read could not satisfy that borrow. A consequence is that a volatile
-//! volume's proof is weak: every read inside one process is answered by the
-//! host's mirror, so "the host called through the table of calls" and "the host answered
-//! itself" look identical.
-//!
-//! Surviving a PROCESS restart is not like that. Only the `.so` can supply a
-//! value the previous process stored, and it can only reach the new host through
-//! `store_entries`. So this volume writes one file per key under the root the
-//! host opens it with, and the witness discriminates on the restart.
+//! The host answers reads from a copy it keeps of what a volume holds, so within one process a read
+//! says nothing of the volume. A value stored by a process that has ended is told by the volume
+//! alone, through `store_entries`: this volume writes a file for each key under the directory it is
+//! opened over, and a test reads them back after a restart, or looks at the files themselves.
 //!
 //! ## Format
 //!
@@ -33,14 +26,6 @@
 //! Each file is a little-endian record of the fields
 //! [`wz_volume_abi::StoredEntry`] carries. Writes go to a temp file and are
 //! renamed into place, so a reader never observes a half-written value.
-//!
-//! ## Observability, out of band
-//!
-//! [`wz_volume_example_puts`] and [`wz_volume_example_creates`] are exported
-//! counters that are deliberately NOT in the table of calls. A test that read them
-//! THROUGH the table of calls would be asking the mechanism under test to vouch for
-//! itself; resolving a separate symbol makes the count evidence about the table of calls
-//! rather than evidence from it.
 
 #[cfg(test)]
 use wz_test_panics as _;
@@ -49,18 +34,12 @@ use std::ffi::c_int;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use wz_library_abi::{read_sized, Entry, HostTable, Instance, Line, Sink, Text, ERR, LOG_INFO, OK};
 use wz_volume_abi::{
     StoreConfig, StoredEntry, VolumeCapability, VolumeTable, DELETED, HISTORY_LATEST, INSERTED,
     PERSISTENCE_DURABLE, REPLACED,
 };
-
-/// Times `store_put` completed a write. Read via [`wz_volume_example_puts`].
-static PUTS: AtomicU32 = AtomicU32::new(0);
-/// Times `create_store` handed back a live store.
-static CREATES: AtomicU32 = AtomicU32::new(0);
 
 /// One open volume: the directory its stores live under. The host may open several of one library.
 struct Volume {
@@ -310,7 +289,6 @@ unsafe extern "C" fn create_store(
         // SAFETY: this call's sink.
         return unsafe { refuse(why, &format!("{} cannot be made: {error}", dir.display())) };
     }
-    CREATES.fetch_add(1, Ordering::SeqCst);
     // SAFETY: `out` is the host's place for the instance.
     unsafe { out.write(Box::into_raw(Box::new(Store { dir })).cast()) };
     OK
@@ -369,7 +347,6 @@ unsafe extern "C" fn store_put(store: Instance, entry: *const StoredEntry) -> c_
     if write_atomically(&path, &encode(&entry, &value)).is_err() {
         return ERR;
     }
-    PUTS.fetch_add(1, Ordering::SeqCst);
     if existed {
         REPLACED
     } else {
@@ -470,24 +447,4 @@ static ENTRY: Entry<VolumeTable> = Entry::new(&TABLE);
 #[no_mangle]
 pub extern "C" fn wz_volume_entry() -> *const Entry<VolumeTable> {
     &ENTRY
-}
-
-/// Out-of-band witness: how many values this volume has written.
-///
-/// Deliberately NOT part of the table of calls — see the module doc.
-///
-/// # Safety
-/// Reads a `static` atomic; safe to call from any thread at any time.
-#[no_mangle]
-pub unsafe extern "C" fn wz_volume_example_puts() -> u32 {
-    PUTS.load(Ordering::SeqCst)
-}
-
-/// Out-of-band witness: how many stores this volume has created.
-///
-/// # Safety
-/// As [`wz_volume_example_puts`].
-#[no_mangle]
-pub unsafe extern "C" fn wz_volume_example_creates() -> u32 {
-    CREATES.load(Ordering::SeqCst)
 }
