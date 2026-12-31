@@ -17,45 +17,16 @@ use wz_session_core_test_support as fx;
 use super::super::super::get::remote_get;
 use super::super::super::sim::Beside;
 use super::super::super::warnings;
+use super::by_a_number::{
+    asked, by_number, dialled_a_silent, hears, passes, says, silent_at, taken, Samples, NUMBER,
+};
 use super::*;
-
-/// The number a stand-in gives a key of its own, in no dictionary of a session here.
-const NUMBER: ExprId = 7;
 
 /// How long an ask for a key waits for its answer at the defaults.
 const ANSWER_MS: u64 = 1_000;
 
 /// Past every ask of a peer that answers none.
 const LONG_MS: u64 = 3 * ROUTER_LEASE_MS;
-
-/// The payload of a sample and the key it came on.
-type Samples = Arc<Mutex<Vec<(String, u8)>>>;
-
-/// A subscriber of `engine` on `demo/**`, and what it is handed.
-fn hears(engine: &IpEngine) -> Samples {
-    let heard = Samples::default();
-    let into = Arc::clone(&heard);
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    let said = (sample.keyexpr.to_owned(), sample.payload[0]);
-                    into.lock().unwrap().push(said);
-                }),
-            ),
-        )
-        .expect("the session declares the subscriber");
-    heard
-}
-
-/// What `heard` holds, taken out of it.
-fn taken(heard: &Samples) -> Vec<(String, u8)> {
-    core::mem::take(&mut *heard.lock().unwrap())
-}
 
 /// Two sessions of this library with one link over datagrams, both turned by the world.
 struct Two {
@@ -396,38 +367,6 @@ fn what_is_declared_or_asked_by_a_lost_number_is_known_after_the_ask() {
     });
 }
 
-/// A stand-in's messages that name their key by [`NUMBER`], of each kind that does.
-fn by_number(kind: &str) -> NetworkMessage {
-    let key = wz_session_core::wire_key::WireKey::from_parts(NUMBER, None).expect("an id");
-    let declare = |declare| NetworkMessage::Declare(Box::new(fx::stamped(declare)));
-    match kind {
-        "push" => NetworkMessage::Push(Box::new(
-            wz_session_core::push_build::build_push_aliased(NUMBER, None, &[1]).expect("a put"),
-        )),
-        "request" => NetworkMessage::Request(Box::new(
-            wz_session_core::request_build::build_request_query(9, key).expect("a query"),
-        )),
-        "subscriber" => declare(fx::declare(fx::decl_subscriber(1, NUMBER, None))),
-        "queryable" => declare(fx::declare(fx::decl_queryable(1, NUMBER, None))),
-        _ => declare(fx::declare(fx::decl_token(1, NUMBER, None))),
-    }
-}
-
-/// `peer`, which answers no Interest, sends `message`.
-fn says(sim: &Sim, engine: &IpEngine, peer: &StandIn, message: NetworkMessage) {
-    peer.send(Command::Say(Box::new(message)));
-    sim.rest(engine);
-}
-
-/// The clock moves by `ms`, the world resting after each step of it.
-fn passes(sim: &Sim, engine: &IpEngine, ms: u64) {
-    const STEP_MS: u64 = 250;
-    for _ in 0..ms / STEP_MS {
-        sim.advance_ms(STEP_MS);
-        sim.rest(engine);
-    }
-}
-
 /// Each message let go of for a number nobody said the key of is counted once, whatever its kind and
 /// however often the number is named, whether or not anything of the session would have heard it, and
 /// in no other count of what the session let go of; it is no message the session lost on its way out,
@@ -475,36 +414,6 @@ fn each_message_of_a_number_nobody_said_is_counted_once() {
         assert_eq!(counts(&engine), (7, 0), "its link gone (seed {seed:#x})");
         SessionDrive::close(&*engine);
     });
-}
-
-/// How often `peer` was asked for the key of `number`.
-fn asked(peer: &StandIn, number: ExprId) -> usize {
-    peer.seen(|seen| {
-        let ids = seen.interest_ids.iter();
-        ids.filter(|id| **id == key_ask(number)).count()
-    })
-}
-
-/// A session that dialled the peer of [`STAND_IN_AT`] as `whatami`, the peer answering no Interest.
-fn dialled_a_silent(
-    sim: &Sim,
-    gap: ReliableGapReconnect,
-    whatami: WhatAmI,
-) -> (EngineHold<IpEngine>, StandIn) {
-    let peer = silent_at(sim);
-    let config = client_config()
-        .with(|config| crate::CoopConfig { whatami, ..config })
-        .dial(vec![format!("udp/{STAND_IN_AT}")]);
-    let engine = sim.open_ip_under(config, policy_of(gap));
-    sim.rest(&engine);
-    (engine, peer)
-}
-
-/// The peer [`dialled_a_silent`] dials.
-fn silent_at(sim: &Sim) -> StandIn {
-    let peer = sim.stand_in_announcing(STAND_IN_AT, 0xc1, WhatAmI::Peer, CatchAll::None);
-    peer.send(Command::MuteInterests);
-    peer
 }
 
 /// A peer that answers no ask for a key, as zenoh-pico answers none, keeps its link whichever end

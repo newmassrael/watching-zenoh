@@ -512,7 +512,8 @@ choice WZ_POLICY_RELIABLE_GAP_RECONNECT
 	  message named and no declaration did, and once it answered whole, what it did not say again is taken as undeclared and it
 	  is read by what it declares, as before. An ask it does not answer is made again
 	  after twice the wait, up to the lease, and not after four at that pace; a router
-	  or a client is not asked. There the peer is read as above while the link
+	  or a client is not asked, and a build without the lost-declarations-asked
+	  capability asks nobody. There the peer is read as above while the link
 	  stands. An answer that names a key by a number the peer never said the key of
 	  over the link does not count as whole, as zenoh says a key it numbered once: the link is
 	  closed for a new one, over which the peer says its keys again, and the node that

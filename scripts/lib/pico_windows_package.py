@@ -837,7 +837,8 @@ THREAD_WORDS = {True: capi_headers.MULTI_THREADED, False: capi_headers.SINGLE_TH
 # implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
 # same samples in the same order with each and without it, nor has `face-send-places`, which changes
 # when a send waits for another and not what it sends, nor `prepared-group-puts`, whose puts go to
-# the same groups as a take sends them.
+# the same groups as a take sends them; `lost-declarations-asked` has none because it mends a judged
+# defect of zenoh-pico's, so every build has it but the one compared with zenoh-pico's own.
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
 # so its rows read what the twin's do. Section 9.1 names each behaviour the package leaves out, and
@@ -872,7 +873,7 @@ RELEASE_BEHAVIOURS = (
     "group-key-form", "group-link-once", "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
     "keep-alive-after-send", "lease-beside-read",
-    "listen-in-background", "multicast-loopback", "multicast-send-hold",
+    "listen-in-background", "lost-declarations-asked", "multicast-loopback", "multicast-send-hold",
     "prepared-group-puts",
     "push-runs", "query-replies-with-final",
     "reader-never-waits", "reassembly-router", "rx-key-plans",

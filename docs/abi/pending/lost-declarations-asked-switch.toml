@@ -1,0 +1,9 @@
+summary = '''
+That a session asks its peer for the key of a number whose declaration the link lost, and says the key of
+a number of its own a peer asks for, is a capability of the library, `lost-declarations-asked`: with it,
+and it is on in a build that names nothing, both are as before. Without it nothing is asked and nothing
+of the kind answered, as in zenoh-pico: what names the lost number is dropped and counted, by a session
+that counts, while the link stands.
+'''
+change = "addition"
+adds = ["lost-declarations-asked"]
