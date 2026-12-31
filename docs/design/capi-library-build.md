@@ -85,9 +85,16 @@ the flag named by the list's digest, are what they were.
 
 The list is a few thousand flags (734 source files in the wz crates of the graph, 126 generated,
 the SCE runtime and the registry packages), past what one environment variable carries on Linux
-(128 KiB a string). The generator writes them into an argument file and passes the compiler one
-flag, `@<target dir>/wz-ship-remap-<sha256 of the list>.args`; the content in the name makes cargo
-rebuild when the list changes, which it would not notice in the file. The flag reaches every crate
+(128 KiB a string). The generator writes them into an argument file and passes the compiler the
+flag `@<target dir>/wz-ship-remap-<sha256 of the list>.args`; the content in the name makes cargo
+rebuild when the list changes, which it would not notice in the file. Before it goes a map that maps
+nothing (`build_normalization.SHIP_UNNAMED`): cargo names a unit, its directory and the objects of its
+library by the flags unless one of them is a path map, and it reads no argument file, so the file's
+path named the objects by the build's directory, a Windows link copied the names into the symbols,
+and the DLL's identity, a digest of the symbols, followed the directory. The arguments of the
+library's own compile (the link's outputs, its map and its order) take the same map
+(`capi_library_build.cargo_command`). Cargo's fingerprint holds the flags whole, so a build by another
+list is made again; `build_path_independence.py --check` holds both. The flag reaches every crate
 of the library through a configuration file the generator writes beside it
 (`target.'cfg(all())'.rustflags`, joined by cargo with the tables of `capi-nostd.toml`; with
 `--target` it does not reach the build scripts, which are not in the library), or, in the size gate, after the
