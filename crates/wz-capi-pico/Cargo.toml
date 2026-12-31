@@ -2370,6 +2370,11 @@ pinning-lock = [
 name = "log_sink"
 required-features = ["log-sink"]
 
+# The pools released beside that log: a process of its own, as whether they can be is the process's.
+[[test]]
+name = "log_sink_pools"
+required-features = ["log-sink", "object-pool"]
+
 # In a simulation of the model checker, whose clock the supervisor reads (`model`).
 [[test]]
 name = "supervision_doors"
