@@ -19648,6 +19648,7 @@ mod tests {
         /// write exactly when the last drain began before the last write left owed. Turned red by a
         /// count of the writes moved by a load and a store (a lost write), or a drain that stores
         /// what it reads as it ends.
+        #[cfg(wz_link_owes)]
         #[test]
         fn two_writers_of_a_link_end_with_its_last_owed_write_kept() {
             check(|| {
