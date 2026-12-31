@@ -8232,9 +8232,8 @@ impl<
 /// written, no Final follows, and what the answer left out is told as declarations that answer no
 /// Interest (`GroupTx::owe_declarations`). A full socket cuts no answer of zenoh-pico's, whose
 /// send waits for it (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
-/// `return (size_t)sendto(sock._fd, ptr, len, 0, rep._iptcp->ai_addr, rep._iptcp->ai_addrlen);`), as
-/// none is cut here where the group's socket waits: one is where the link keeps what its socket
-/// refuses (`multicast-send-hold`) or the program's transport refuses it.
+/// `return (size_t)sendto(sock._fd, ptr, len, 0, rep._iptcp->ai_addr, rep._iptcp->ai_addrlen);`) and
+/// holds the read it is sent from with it, for good on an interface that takes nothing.
 const RESUMES_ANSWERS: bool = cfg!(feature = "group-answer-resume");
 
 /// Whether a group's row keeps a member's answer past the call that began it: to go on with it

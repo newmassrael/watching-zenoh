@@ -39,6 +39,10 @@ impl StreamSocket for Pipe {
     type Error = core::convert::Infallible;
     type Carried = crate::erased_socket::Present;
 
+    fn lost_cause_of(error: &core::convert::Infallible) -> wz_session_core::link::LostCause {
+        match *error {}
+    }
+
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
             proto: LinkProto::Tcp,

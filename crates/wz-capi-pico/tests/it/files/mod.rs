@@ -63,6 +63,7 @@ mod mutual_dial;
 mod noncanon_keys_refused;
 mod open_declared_sessions;
 mod open_in_turn;
+mod open_table_sessions;
 mod payload_release;
 mod pico_defaults_on_the_wire;
 mod placed_channel_doors;

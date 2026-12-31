@@ -373,14 +373,22 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         })
     }
 
+    /// How long a frame sent with no message's own wait to go by waits for the socket's room at
+    /// most: a blocking message's, as zenoh-pico flushes its batch
+    /// (`vendor/zenoh-pico/src/api/api.c` @
+    /// `return _z_send_n_batch(session, Z_CONGESTION_CONTROL_BLOCK);`).
+    fn flush_wait_us(&self) -> u64 {
+        self.params.tx_queue.wait_before_close_us
+    }
+
     /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close, its
-    /// KeepAlive), to the socket now, behind what the batch holds, without waiting on it and
-    /// keeping nothing of it: whether the socket took it. Not while another sender is inside the
+    /// KeepAlive), to the socket now, behind what the batch holds, without waiting for room for it
+    /// and keeping nothing of it: whether the socket took it. Not while another sender is inside the
     /// send place. In every profile, as the keep-alive tick that sends through it is.
     // One body for the Close and the KeepAlive, each sent from a body of its own.
     #[inline(never)]
     pub fn send_unframed(&self, datagram: &[u8]) -> bool {
-        self.with_place(|place, wire| place.send_unframed(wire, datagram))
+        self.with_place(|place, wire| place.send_unframed(wire, datagram, self.flush_wait_us()))
             .unwrap_or(false)
     }
 
@@ -438,7 +446,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// Close the batch window and send what the batch holds (zenoh-pico `zp_batch_stop`).
     #[cfg(feature = "transport-batching")]
     pub fn batch_stop(&self) {
-        let _ = self.with_place(|place, wire| place.batch_stop(wire));
+        let _ = self.with_place(|place, wire| place.batch_stop(wire, self.flush_wait_us()));
     }
 
     /// Whether a JOIN of the group left through this state: its holder's beacon, or one sent
@@ -475,13 +483,13 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         let left = self.with_place(|place, wire| {
             // What the batch holds leaves ahead of the JOIN, which states the numbers past it; a
             // socket that still refuses what the place keeps has no room for the JOIN either.
-            place.flush(wire);
+            place.flush(wire, self.flush_wait_us());
             if place.holds() {
                 return false;
             }
             let mut beacon = [0u8; JOIN_WRITTEN_MAX_BYTES];
             self.encode_join(place, &mut beacon)
-                .is_some_and(|join| place.send_unframed(wire, join))
+                .is_some_and(|join| place.send_unframed(wire, join, 0))
         });
         let left = left.unwrap_or(false);
         if left {
@@ -622,7 +630,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             // more was written into (`io/zenoh-transport/src/common/pipeline.rs` @
             // `fn try_pull_deep(&mut self) -> Pull {`).
             if open_outside_window(place) {
-                place.flush(wire);
+                place.flush(wire, self.flush_wait_us());
             }
             #[cfg(feature = "multicast-send-hold")]
             {
@@ -668,7 +676,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     pub fn write_join(&self, send: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         let mut beacon = [0u8; JOIN_WRITTEN_MAX_BYTES];
         let len = self.with_place(|place, wire| {
-            place.flush(wire);
+            place.flush(wire, self.flush_wait_us());
             self.encode_join(place, &mut beacon).map(<[u8]>::len)
         });
         let Some(join) = len.flatten().and_then(|len| beacon.get(..len)) else {
@@ -736,7 +744,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// `zp_batch_flush`).
     #[cfg(feature = "transport-batching")]
     pub fn batch_flush(&self) {
-        let _ = self.with_place(|place, wire| place.flush(wire));
+        let _ = self.with_place(|place, wire| place.flush(wire, self.flush_wait_us()));
     }
 
     /// The counters the group's sends are counted into, which its receives are counted into too.
@@ -792,6 +800,11 @@ impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
 
     fn ended(&self) -> bool {
         self.wire.ended()
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    fn paced_due_us(&self) -> Option<u64> {
+        self.wire.paced_due_us()
     }
 
     fn gave_up(&self, bytes: usize) {

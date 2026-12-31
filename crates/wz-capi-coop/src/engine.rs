@@ -16954,22 +16954,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "group")]
     fn wake_left_to_groups(&self) -> Option<wz_runtime_coop::session_drive::LinkWait> {
+        #[cfg(feature = "time-base")]
+        if self.holds.time.is_some() {
+            return None;
+        }
+        // Nor a read that left something to the holder of a group's place, which wakes it.
+        #[cfg(wz_read_leaves)]
+        if (groups_of(&self.faces).joins()).any(GroupFace::read_left) {
+            return None;
+        }
+        // Nor a node's: its router leaves so what other threads put on its groups.
+        #[cfg(all(wz_read_leaves, feature = "router"))]
+        if self.engine.config.node.is_some() || self.engine.config.node_at_south.is_some() {
+            return None;
+        }
         #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
         {
-            #[cfg(feature = "time-base")]
-            if self.holds.time.is_some() {
-                return None;
-            }
-            // Nor a read that left something to the holder of a group's place, which wakes it.
-            #[cfg(wz_read_leaves)]
-            if (groups_of(&self.faces).joins()).any(GroupFace::read_left) {
-                return None;
-            }
-            // Nor a node's: its router leaves so what other threads put on its groups.
-            #[cfg(all(wz_read_leaves, feature = "router"))]
-            if self.engine.config.node.is_some() || self.engine.config.node_at_south.is_some() {
-                return None;
-            }
             self.engine
                 .wake
                 .as_ref()
@@ -17332,9 +17332,10 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause);
 
     /// Say in the log what the links and the groups that were let go of were answered as sent for and
-    /// never sent, and whether a close gave up on a peer that lived and had not read to the end, which
-    /// no count tells, since it was last said: nothing where there is neither. The one line a close says of
-    /// it, and each link that ends under a session that stands. The record is kept, not handed on.
+    /// never sent, and what of the rest the host of a peer that lived had not acknowledged as a close
+    /// gave up on it, since it was last said (`CloseLeft`): nothing where there is neither. The one line a
+    /// close says of it, and each link that ends under a session that stands. The record is kept, not
+    /// handed on.
     #[cfg(feature = "link-facts")]
     fn say_never_left(&mut self);
 
@@ -17629,37 +17630,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for group in groups_of(&self.faces).joins() {
             left.add(group.take_never_left());
         }
-        let wz_session_core::link::NeverLeft {
-            messages,
-            bytes,
-            unread,
-        } = left;
-        if messages == 0 && !unread {
-            return;
-        }
-        let limit_us = match wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 {
-            0 => self.engine.config.tx_queue.wait_before_close_us,
-            linger_us => linger_us,
+        let left = wz_session_core::link::CloseLeft {
+            never_left: left.messages,
+            of: "messages",
+            bytes: left.bytes,
+            unacknowledged: left.unacknowledged,
+            limit_us: match wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 {
+                0 => self.engine.config.tx_queue.wait_before_close_us,
+                linger_us => linger_us,
+            },
         };
-        let line = core::fmt::from_fn(|f| {
-            if messages != 0 {
-                write!(
-                    f,
-                    "{messages} messages of {bytes} bytes, taken to be sent, never left: \
-                     their link ended first{}",
-                    if unread { "; " } else { "" }
-                )?;
-            }
-            if unread {
-                write!(
-                    f,
-                    "the peer did not read to the end within {} ms: what it had not read may be lost",
-                    limit_us / 1_000
-                )?;
-            }
-            Ok(())
-        });
-        wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{line}");
+        if !left.is_none() {
+            wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{left}");
+        }
     }
 
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause) {
@@ -27889,14 +27872,73 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     #[inline(never)]
     fn answer_own_get(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
-        let Some(mut core) = self.live() else {
+        let Some(core) = self.live() else {
             return Err(ReplyError::NoRoom);
         };
         Self::reply_fits(&core.0, parts)?;
         // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
         // a buffer of shared memory as its page, as it keeps the owned projection's.
         let reply = wz_session_core::reply::LocalReplyView::new(*parts);
-        let reply = reply.record();
+        self.hand_own_reply(core, &reply);
+        Ok(())
+    }
+
+    /// [`Self::answer_own_get`] of a reply whose payload is `buffer`, which its maker gave
+    /// (`ReplyOut::send_buffer`): the get is handed the page as its one holder. `None`, the buffer left
+    /// where it is, for a reply another place is written, or one this session refuses, which is lent the
+    /// buffer as any other is.
+    #[cfg(all(
+        feature = "queryable",
+        feature = "local-queryable",
+        feature = "transport-shm"
+    ))]
+    #[inline(never)]
+    fn give_own_get(
+        &self,
+        answer: &query::Answer,
+        parts: &ReplyParts<'_>,
+        buffer: &mut Option<wz_session_core::extshm::ShmSendHandle>,
+    ) -> Option<Result<(), ReplyError>> {
+        if answer.generation != query::LOCAL_QUERY || buffer.is_none() {
+            return None;
+        }
+        #[cfg(feature = "app-transport")]
+        if answer.in_transport {
+            return None;
+        }
+        #[cfg(feature = "replay-cache")]
+        if answer.short {
+            return None;
+        }
+        // What the row knows the reply by, read while the buffer is still here: its bytes are the
+        // getter's once it is given (`Self::judge_reply`).
+        let print =
+            (answer.refused).then(|| parts.over(buffer.as_ref(), |own| self.reply_print(own)));
+        let core = self.live()?;
+        parts
+            .over(buffer.as_ref(), |own| Self::reply_fits(&core.0, own))
+            .ok()?;
+        let reply = wz_session_core::reply::LocalReplyView::given(*parts, buffer.take()?);
+        self.hand_own_reply(core, &reply);
+        if let Some(print) = print {
+            self.plane
+                .with_holds(|holds| holds.reply_went(answer.generation, answer.rid, print));
+        }
+        Some(Ok(()))
+    }
+
+    /// Hand the reply `view` holds to the session's own get it answers, admitted under `core`, which is
+    /// let go of before the get's callback runs.
+    // In the frame of each way a reply reaches the session's own get.
+    #[cfg(all(feature = "queryable", feature = "local-queryable"))]
+    #[inline(always)]
+    fn hand_own_reply(
+        &self,
+        mut core: LiveCore<'_, L, C, Abi>,
+        view: &wz_session_core::reply::LocalReplyView<'_>,
+    ) {
+        // The view is read by no one after the call.
+        let reply = view.record().in_its_last_call();
         // Completed before the admission, as a peer's reply is (`Self::hand_reply`).
         #[cfg(feature = "pubsub-ts-stack")]
         let arrived = core.0.hand().arrived_stack(&reply);
@@ -27912,7 +27954,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // itself, as one inside a delivery does.
             self.call_get(pinned::GetHand::Reply(&reply, call));
         }
-        Ok(())
     }
 
     /// Hand the session's own get `rid`, whose answer fell short of a reply, the Err that says so, of

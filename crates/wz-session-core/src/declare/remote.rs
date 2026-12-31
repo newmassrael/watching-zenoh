@@ -3153,7 +3153,7 @@ mod tests {
         peer.limit_to(DeclKind::Subscriber, limits.max_remote_decls_held());
         let keys = &<Profile as Storage>::Keys::default();
         let long = "k".repeat(crate::caps::MAX_KEYEXPR_BYTES);
-        let mut ids: HashMap<crate::wire_id::ExprId, String> = HashMap::new();
+        let mut ids: HashMap<u64, String> = HashMap::new();
         ids.insert(1, "home/".to_string());
         for (id, by_id, key) in [
             (1, 0, "home/a"),

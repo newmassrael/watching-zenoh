@@ -2782,7 +2782,7 @@ fn judge_drive(cfg: &ConfigState, reading: &mut OpenReading<'_, '_>) -> Result<(
 }
 
 /// [`read_open_in`] for a caller that opens nothing of its answer.
-#[cfg(any(test, feature = "device-requires"))]
+#[cfg(any(test, feature = "device-requires", feature = "open-table-tool"))]
 pub(crate) fn read_open<'r, 'cfg>(
     cfg: &'cfg ConfigState,
     open: &'r Result<OpenConfig<'cfg>, ZResult>,
@@ -7789,7 +7789,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         listed,
     );
     let endpoints = unicast_endpoints(&reading.endpoints.dials, &reading.endpoints.listens, groups);
-    let judged = endpoints.judge(wz_capi_coop::open_source::TextBatch::of(
+    let texts = endpoints.judge(wz_capi_coop::open_source::TextBatch::of(
         pico_unicast_batch(limits),
     ));
     let write_config = |at: *mut CoopConfig| {
@@ -7898,7 +7898,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             scout_answer: None,
             // The judge of the end-to-end protection the config's document states.
             #[cfg(feature = "config-e2e")]
-            sample_judge,
+            sample_judge: sample_judge,
             // zenoh-pico judges no sample it receives.
             #[cfg(not(feature = "config-e2e"))]
             sample_judge: None,
@@ -7929,7 +7929,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         ahead,
         // Under the session limits the config states, which the engine's tables are held to, where
         // the reading stated them: the open writes them once, into the session.
-        ..wz_capi_coop::open_source::OpenInput::judged(config, limits, endpoints, judged)
+        ..wz_capi_coop::open_source::OpenInput::judged(config, limits, endpoints, texts)
     }))
 }
 

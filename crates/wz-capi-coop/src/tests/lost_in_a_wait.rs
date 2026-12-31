@@ -674,6 +674,57 @@ fn a_declaration_while_a_new_dial_goes_unanswered_tells_the_last_links_end() {
     });
 }
 
+/// A message whose wait for its link's room was spent behind declarations the link is owed goes on no
+/// later link, and the session's next message of that kind goes on the link its dial made anew: what
+/// a plan's write gave up leaves nothing in its slot, which the next operation takes. The CONTROLs
+/// are that the first message waited and came back with the declarations owed still, and that
+/// nothing was cut before the second. Turned red by a leg kept once its writer comes back with it no
+/// more (`plan::ComesBack`), which holds the next message for a link that is gone.
+#[cfg(all(wz_plans, not(wz_told_at_once)))]
+#[test]
+fn a_message_after_one_its_link_never_had_room_for_goes_on_the_next_link() {
+    /// A KeepAlive on a stream: its length in two bytes, and its header.
+    const KEEP_ALIVE: usize = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
+        sim.withhold_room(STAND_IN_AT);
+        let owes = (0..FILL).any(|one| {
+            let _ = engine.declare_entity_on_wire(
+                &format!("demo/own/{one}"),
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(|_| {})),
+            );
+            engine.told_owes(0)
+        });
+        assert!(owes, "CONTROL: a declaration owed, seed {seed:#x}");
+        let began = sim.clock().now_us();
+        engine.send_keep_alive().expect("the session is open");
+        let waited = sim.clock().now_us().saturating_sub(began);
+        assert_ne!(waited, 0, "CONTROL: it waited, seed {seed:#x}");
+        assert!(engine.told_owes(0), "CONTROL: seed {seed:#x}");
+        router.freeze();
+        leave_stream_beside(STAND_IN_AT, Leaves::Reset);
+        sim.reads_until(&engine, "the session to know of the end", || {
+            engine.faces_up() == 0
+        });
+        sim.give_room(STAND_IN_AT);
+        let _again = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        sim.steps_with_time(&engine, 10, "the next link", || engine.faces_up() == 1);
+        sim.rest(&engine);
+        assert!(sim.cut_writes().is_empty(), "CONTROL: seed {seed:#x}");
+        sim.cut_the_next_write(STAND_IN_AT, KEEP_ALIVE);
+        engine.send_keep_alive().expect("the session is open");
+        assert_eq!(
+            sim.cut_writes(),
+            [(KEEP_ALIVE, KEEP_ALIVE)],
+            "seed {seed:#x}"
+        );
+        sim.give_room(STAND_IN_AT);
+    });
+}
+
 /// Every way a peer leaves.
 const LEAVES: [Leaves; 4] = [
     Leaves::Close,

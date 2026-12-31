@@ -17,6 +17,7 @@ include!(concat!(env!("OUT_DIR"), "/conformance_digest.rs"));
 /// The conformance digest of this build: `sha256:` and 64 lowercase hex digits, NUL-terminated,
 /// static for the life of the program. In a build with the `conformance-digest` capability, which a
 /// build that names nothing has and the zenoh-pico preset leaves out.
+#[cfg(feature = "conformance-digest")]
 #[no_mangle]
 pub extern "C" fn zext_conformance_digest() -> *const core::ffi::c_char {
     CONFORMANCE_DIGEST.as_ptr()
@@ -42,6 +43,7 @@ mod tests {
         assert!(!STATED_FEATURES.is_empty());
     }
 
+    #[cfg(feature = "conformance-digest")]
     #[test]
     fn the_door_hands_out_the_digest() {
         // SAFETY: the door returns a pointer to a static NUL-terminated string.

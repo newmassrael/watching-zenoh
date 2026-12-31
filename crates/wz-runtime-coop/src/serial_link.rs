@@ -17,6 +17,7 @@ use core::fmt::Debug;
 use crate::session_drive::SerialLocator;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
+use wz_session_core::link::LostCause;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 mod framing;
@@ -34,6 +35,10 @@ pub trait SerialDevice: Sized {
     /// Why a call failed, as the platform reports it. `Copy`, because a link keeps the last
     /// failure for the deploy to report.
     type Error: Copy + Debug;
+
+    /// What a link ended by `error` lost its link for
+    /// ([`crate::stream_link::StreamSocket::lost_cause_of`]).
+    fn lost_cause_of(error: &Self::Error) -> LostCause;
 
     /// Write `bytes`, in order, as far as the line takes them now, without waiting: how many it
     /// took, `0` when its output has no room.

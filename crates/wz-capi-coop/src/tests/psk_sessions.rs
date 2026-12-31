@@ -102,7 +102,9 @@ fn open_under(
             own(TlsRole::Dial, config.dials()),
             own(TlsRole::Listen, config.listens()),
         ]
-        .concat(),
+        .into_iter()
+        .flatten()
+        .collect(),
         ..SessionTls::default()
     };
     let streams = HostTls::from_session(SimTcpDial::on(host), &tls, 10_000, &sim.clock())
