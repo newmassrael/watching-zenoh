@@ -1697,8 +1697,8 @@ impl KnownWalk {
     }
 
     /// Read into the walk the next of the session's own tokens the snapshot `get`, asked under the
-    /// Interest id `asked`, was not handed yet, from where its row says, on the key the row keeps, or on
-    /// `key`, its issue's, where it keeps none: whether there was one.
+    /// Interest id `asked`, was not handed yet, from where its row says, on the key the row keeps: whether
+    /// there was one.
     #[cfg(wz_own_snapshot)]
     pub(super) fn step_own<Abi: EngineCallbacks>(
         &mut self,
@@ -1707,12 +1707,11 @@ impl KnownWalk {
         keys: &LentKeys,
         get: PendingGetHandle,
         asked: wz_session_core::wire_id::EntityId,
-        key: Option<&str>,
     ) -> bool {
-        let Some((row, gate)) = app
+        let Some((row, key)) = app
             .tables
             .kept_pending_get(get)
-            .and_then(|row| Some((row.own_tokens_ahead()?, row.gate().or(key)?)))
+            .and_then(|row| Some((row.own_tokens_ahead()?, row.asked_key()?)))
         else {
             self.let_go(keys);
             return false;
@@ -1724,10 +1723,54 @@ impl KnownWalk {
             keys_once: true,
             given: asked,
             ..KnownTokens::of_faces(
-                AskedKey::new(gate),
+                AskedKey::new(key),
                 wz_session_core::link_restriction::RowLinks::ANY,
             )
         };
+        self.step(app, faces, keys, known)
+    }
+
+    /// Read into the walk, past the session's own tokens, the next token on the key the row of the
+    /// snapshot `get`, asked under the Interest id `asked`, keeps that the peers of the faces at `places`
+    /// declared: whether there was one. One the session's own tokens were handed to is handed no key
+    /// again, and of the tokens that stood as it was asked.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn step_peers<Abi: EngineCallbacks>(
+        &mut self,
+        app: &App<Abi>,
+        faces: &impl FaceSets,
+        keys: &LentKeys,
+        (asked, get): (wz_session_core::wire_id::EntityId, PendingGetHandle),
+        places: &LinkLegs,
+    ) -> bool {
+        let Some((row, key)) = app
+            .tables
+            .kept_pending_get(get)
+            .and_then(|row| Some((row, row.asked_key()?)))
+        else {
+            self.let_go(keys);
+            return false;
+        };
+        let known = KnownTokens {
+            places: Some(places),
+            ..KnownTokens::of_faces(
+                AskedKey::new(key),
+                wz_session_core::link_restriction::RowLinks::ANY,
+            )
+        };
+        #[cfg(wz_own_snapshot)]
+        let known = if row.own_tokens_handed() {
+            KnownTokens {
+                own: true,
+                keys_once: true,
+                given: asked,
+                ..known
+            }
+        } else {
+            known
+        };
+        #[cfg(not(wz_own_snapshot))]
+        let _ = (row, asked);
         self.step(app, faces, keys, known)
     }
 
