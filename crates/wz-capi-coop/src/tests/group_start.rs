@@ -372,7 +372,8 @@ fn an_ask_made_again_takes_no_join_ahead() {
             let mut joins = Vec::new();
             for _ in 0..4 * lease_ms / WINDOW_MS {
                 let before = network.beacons_of(1);
-                hand_in(&network, 1, STOCK, &beacon(STOCK));
+                // One that sent something before it was met, which is asked for.
+                hand_in(&network, 1, STOCK, &join_at(STOCK, 5));
                 turns.for_ms(WINDOW_MS);
                 joins.push(network.beacons_of(1) - before);
             }

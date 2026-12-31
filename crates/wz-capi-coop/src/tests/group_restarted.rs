@@ -1047,6 +1047,41 @@ fn a_get_is_owed_one_end_by_a_node_that_went_to_another_address() {
     }
 }
 
+/// A node a session met first of all, which said something by then that was not heard, came behind the
+/// session where that stood in its group for a lease: a node that stood before it says a JOIN within one
+/// or is let go of. So it is asked for its tokens, and what it said as it came is told to a subscriber
+/// that asked for no history. One met within the lease may have stood before, and what it holds is told to
+/// none that asked for none. Turned red by a lease counted from the first node met
+/// (`MulticastDispatcher::stood_before`).
+#[test]
+fn a_token_lost_of_a_node_that_comes_to_a_session_long_alone_is_told() {
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for (alone_ms, told_soon) in [(lease_ms / 2, false), (3 * lease_ms, true)] {
+            let mut world = Hears::opens_deaf(lease_ms).watches(false);
+            world.passes(alone_ms);
+            let mut node = Node {
+                at: OLD_AT,
+                next: 1,
+                holds: Some((1, OLD)),
+            };
+            assert_eq!(world.takes_told(), [], "CONTROL: alone");
+            world.goes_on(&mut node, lease_ms, 2 * lease_ms, Deaf::For(0));
+            assert!(node.next > 1, "CONTROL: it is asked for what it declared");
+            let told = world.takes_told();
+            let right = match &told[..] {
+                [(at, Put, _)] => told_soon && *at <= SOON_MS,
+                told => told.is_empty() && !told_soon,
+            };
+            if !right {
+                wrong.push(format!("{lease_ms}, alone for {alone_ms}: {told:?}"));
+            }
+            SessionDrive::close(&*world.session);
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
 /// A token a node declares while the session's own link is down, or brings nothing in, is told soon
 /// after the link is back, beside the one it held before, told gone meanwhile and there again. No word
 /// of the node's own names it from then on, so the group is asked for the tokens that stand
@@ -1133,7 +1168,8 @@ fn a_token_declared_as_the_link_was_cut_is_told_beside_a_node_of_a_list() {
 
             let joins = world.network.joins_of(1);
             if down {
-                world.network.cut_off(1);
+                world.network.cut_off.lock().unwrap().push(1);
+                world.network.cut(1);
             }
             world.passes(CUT_MS);
             world.network.cut_off.lock().unwrap().clear();

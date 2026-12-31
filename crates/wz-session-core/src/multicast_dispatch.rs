@@ -2587,7 +2587,7 @@ pub struct MulticastDispatcher<
     /// The JOIN the session owes the members it met, and what became of its asks of them.
     owes_join: JoinDebt,
     /// The last instant a member met is held to have stood before this session joined
-    /// (`Self::stood_before`), 0 before the session met one.
+    /// (`Self::stood_before`), 0 before the session's first JOIN left or it met one.
     stood_until_ms: u64,
     /// When the beat after the last ask is over, half of which before it a JOIN counts towards the
     /// next ([`NodeDebt::PAUSE_OF_LEASE`]).
@@ -4843,16 +4843,23 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether a member met at `now_ms` is held to have stood in the group before this session joined:
-    /// one met within the group's lease of the first, in which a member that stands says a JOIN or
-    /// is let go of. A node that joined within it as well is asked for what it says of itself, which
-    /// is told once.
+    /// one met within the group's lease of the JOIN the session opened with, in which a member that
+    /// stands says one or is let go of. A node that joined within it as well is told of as one that
+    /// stood: its tokens to none that asked for no history.
     fn stood_before(&mut self, now_ms: u64) -> bool {
-        if self.stood_until_ms == 0 {
-            self.stood_until_ms = crate::dues::deadline_after(now_ms, self.config.lease_ms);
+        self.stands_from(now_ms);
+        if self.forgotten == 0 && self.peers.iter().all(|peer| peer.rx.zid().is_none()) {
             // Its JOIN is an answer to the ask made as this session joined, or as near to it.
             self.asks_from_ms = pause_after(now_ms, &self.config);
         }
         now_ms <= self.stood_until_ms
+    }
+
+    /// The session stands in its group from `now_ms` on at the latest.
+    fn stands_from(&mut self, now_ms: u64) {
+        if self.stood_until_ms == 0 {
+            self.stood_until_ms = crate::dues::deadline_after(now_ms, self.config.lease_ms);
+        }
     }
 
     /// Whether what the member at row `row` says in answer to an Interest is news to every row:
@@ -5094,6 +5101,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The session's JOIN left by `now_ms`, and whether to every member met by now (`to_all`), or
     /// one was met since that may not have heard it.
     pub fn note_joined(&mut self, now_ms: u64, to_all: bool) {
+        self.stands_from(now_ms);
         self.owes_join.left(now_ms, to_all);
         self.note_ask_due(now_ms);
     }

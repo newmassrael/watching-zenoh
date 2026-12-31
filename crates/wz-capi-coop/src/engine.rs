@@ -28092,6 +28092,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 let owed = owed
                                     && only
                                         .is_none_or(|node| rows.admit_answers_only_of(get, node));
+                                // Asked on a wider key where one datagram holds no ask that names its own, so it is
+                                // narrowed to that.
+                                #[cfg(feature = "liveliness-get")]
+                                let owed = owed && {
+                                    let tx = place.as_mut().and_then(|place| place.tx());
+                                    let whole = request.is_some()
+                                        || tx.is_none_or(|tx| tx.asks_whole(keyexpr));
+                                    whole || rows.admit_answers_only_on(get, keyexpr)
+                                };
                                 // The key as the session may send it, as a link is sent it (`GetSend::abi`).
                                 let literal = WireKey::literal();
                                 let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
