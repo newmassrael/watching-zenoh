@@ -578,8 +578,10 @@ fn a_group_nothing_is_lost_in_is_asked_for_no_tokens() {
                 member.holds_key(0, true);
             }
             member.puts(0, Channel::Reliable, true);
+            let mut answered = false;
             for turn in 1..=200 {
-                member.answers(|| !loses || turn > 20);
+                let arrives = !loses || answered;
+                answered |= member.answers(|| arrives) != 0;
                 world.turns.for_ms(50);
                 if turn % 10 == 0 {
                     member.puts(0, Channel::Reliable, true);
