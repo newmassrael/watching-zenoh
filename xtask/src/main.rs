@@ -272,10 +272,11 @@ const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
 ///                      take_generation, capacity_quotient, capacity_liveness_bound,
 ///                      capacity_service_bound, capacity_lateness_limit,
 ///                      capacity_cost_with_margin, capacity_calibrated_emission,
-///                      judge_second_link, link_rival (algorithms);
+///                      judge_second_link, link_rival, member_life (algorithms);
 ///                      reset_peer_schema, take_generation_duplicate
 ///                      (event-schemas); take_generation_kind, put_outcome,
-///                      second_link, link_state, link_rival_verdict (enums);
+///                      second_link, link_state, link_rival_verdict,
+///                      member_life_verdict (enums);
 ///                      take_generation_result (union)
 ///   wz-keyexpr-match : key_facts, the keyexpr matcher (algorithms); key_facts_schema,
 ///                      keyexpr_step_schema, keyexpr_tail_schema (event-schemas)
@@ -398,6 +399,9 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
         // what a link of a node's link book says of another being admitted.
         "judge_second_link",
         "link_rival",
+        // A group's members (`multicast_dispatch`): whether one goes on in the life it was heard
+        // in last.
+        "member_life",
     ];
     // One set, as the C11 lane generates them: the generator reads which of these call which,
     // and hints `#[inline]` only on the leaves no other document of the set calls
@@ -427,7 +431,13 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
     // SCE's standard library at the pin.
     codegen.emit_enum("take_generation_kind", &algorithms, &sc_out);
     // The answers of the link rules above and the states of a link in a node's link book.
-    for stem in ["second_link", "link_state", "link_rival_verdict"] {
+    // The last is what `member_life` answers.
+    for stem in [
+        "second_link",
+        "link_state",
+        "link_rival_verdict",
+        "member_life_verdict",
+    ] {
         codegen.emit_enum(stem, &algorithms, &sc_out);
     }
     codegen.emit_union("take_generation_result", &algorithms, &sc_out);

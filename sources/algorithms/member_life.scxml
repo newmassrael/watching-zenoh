@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Whether a member of a multicast group goes on in the life it was heard in last, by the sequence
+  numbers of its reliable channel, which every declaration goes on: from a JOIN, by the number the
+  JOIN states next; from a frame of a member that was doubted, by the frame's own.
+
+    sent    the number stated: the next one the member sends, or the frame's own
+    heard   the last number heard of the member at the address this one came from
+    stated  the number the last JOIN of the member stated next there
+    ring    the mask of the ring the group's numbers go round on
+
+  The caller asks for the row it keeps of the member's zid at that address. A member with no such
+  row, or a row that heard no number, is unknown, and is not asked about here.
+
+    - One past the last number heard is the same life with nothing missed. A member that repeats
+      its JOIN and sends nothing states that number each time.
+    - Further on by no more than `near`, the numbers between were sent and not heard.
+    - Behind what was heard, but past what the member's last JOIN stated, is a JOIN that arrived
+      after frames sent later: the same life, which misses nothing by it. One that states no more
+      than the JOIN before it is not so read: a node that begins again counts from 0
+      (`vendor/zenoh-pico/src/transport/multicast/transport.c` @ `initial_sn_tx`), behind what
+      its former life sent.
+    - Any other is unknown. The number 0 is no case of its own: a live member comes back to it once
+      round the ring, and a JOIN that states it may arrive late.
+
+  `near` is one frame each millisecond of a silence of six leases of ten seconds, as long as a row
+  is kept, and half the ring where that is less, past which ahead cannot be told from behind.
+  Another life that begins at any number falls within it once in 4096 on a ring of 28 bits, and is
+  read as the same: what it said is put right by the member's next whole answer.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="member_life"
+       version="1.0">
+  <sce:import kind="enum" src="member_life_verdict.scxml" as="Verdict"/>
+  <sce:signature>
+    <sce:param name="sent" type="uint32"/>
+    <sce:param name="heard" type="uint32"/>
+    <sce:param name="stated" type="uint32"/>
+    <sce:param name="ring" type="uint32"/>
+    <sce:return type="enum:Verdict"/>
+  </sce:signature>
+  <sce:body>
+    <sce:var name="near" type="uint32" init="ring &gt;&gt; 1"/>
+    <sce:if cond="near &gt; 65536">
+      <sce:assign target="near" expr="65536"/>
+    </sce:if>
+    <sce:var name="ahead" type="uint32" init="wrappingSub(sent, heard) &amp; ring"/>
+    <sce:if cond="ahead === 1">
+      <sce:return expr="Verdict.same"/>
+    </sce:if>
+    <sce:if cond="ahead !== 0 &amp;&amp; ahead &lt;= near">
+      <sce:return expr="Verdict.same_missed"/>
+    </sce:if>
+    <sce:var name="behind" type="uint32" init="wrappingSub(heard, sent) &amp; ring"/>
+    <sce:var name="since" type="uint32" init="wrappingSub(sent, stated) &amp; ring"/>
+    <sce:if cond="behind &lt;= near &amp;&amp; since !== 0 &amp;&amp; since &lt;= near">
+      <sce:return expr="Verdict.same"/>
+    </sce:if>
+    <sce:return expr="Verdict.unknown"/>
+  </sce:body>
+</scxml>
