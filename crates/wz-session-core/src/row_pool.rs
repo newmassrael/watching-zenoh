@@ -88,7 +88,8 @@
 //! takes nothing another peer was kept, and leaves some of the shared rows whatever it declares. In
 //! the one table of a group each member is a peer of its own by that rule, so what one declares
 //! leaves some to the others, and one alone in the group to those that join later. A pool of a session
-//! of one link, whose peer no other comes beside, holds none back. Tables of several kinds whose rows
+//! of one link, whose peer no other comes beside, holds none back, and a build whose pools have one
+//! table each has no such count. Tables of several kinds whose rows
 //! are laid out alike lie in one pool, whose rows none of them then holds back from the others.
 //!
 //! # Refusal
@@ -149,9 +150,19 @@ const INDEXES: bool = cfg!(test)
     || crate::caps::MAX_REMOTE_DECLS > WALKED_ROWS as usize
     || crate::caps::MAX_PEER_KEYEXPR_ALIASES > WALKED_ROWS as usize;
 
+/// Whether a pool of this build lends its rows to more than one table, of another peer or of another
+/// kind of declaration: the one table of a pool has every row of it.
+const TABLES_BESIDE: bool = cfg!(any(
+    test,
+    wz_many_faces,
+    feature = "declare-queryable",
+    feature = "liveliness-token"
+));
+
 /// Whether a peer may hold more rows in one table of this build, keyed or a sequence, than the pool
-/// keeps for it.
-const SHARES: bool = INDEXES || crate::caps::MAX_INBOUND_SUB_INTERESTS > OWN_ROWS;
+/// keeps for it, beside another table that is kept its own.
+const SHARES: bool =
+    TABLES_BESIDE && (INDEXES || crate::caps::MAX_INBOUND_SUB_INTERESTS > OWN_ROWS);
 
 /// The `first` of a table that holds no row. A head names its first row by the row's index plus
 /// one, so a table of no rows is all zero bytes.

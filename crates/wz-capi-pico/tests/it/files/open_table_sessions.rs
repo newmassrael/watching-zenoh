@@ -315,8 +315,8 @@ fn a_session_of_a_wide_documents_table_sends_what_one_of_it_sends() {
 /// that reads its table past its close.
 #[test]
 fn a_link_lost_is_dialled_again_where_the_device_said_at_the_open() {
-    const ELSEWHERE: &CStr = c"tcp/203.0.1.1:7447";
     let _program = crate::programs::admit();
+    const ELSEWHERE: &CStr = c"tcp/203.0.1.1:7447";
     let (world, streams, entropy) = (World::new(), Streams::new(), Counted::new());
     let mut listening = stated(c"{ mode: \"peer\" }");
     entropy.rule(&mut listening);

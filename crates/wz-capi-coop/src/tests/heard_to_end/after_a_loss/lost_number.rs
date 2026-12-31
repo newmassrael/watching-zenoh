@@ -628,7 +628,7 @@ fn a_declaration_that_comes_late_is_read() {
 }
 
 /// Nothing but a key is read of a frame that comes late: a value in one is lost, as it was, and so is a
-/// subscriber, which no filter is told of. Turned red by a late frame read whole (`tell_late_key`).
+/// subscriber, which no filter is told of. Turned red by a late frame read whole (`takes_late_key`).
 #[test]
 fn a_late_frame_brings_its_keys_alone() {
     each_seed(|seed| {

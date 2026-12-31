@@ -4102,6 +4102,16 @@
 "wz-capi-coop:tests::held_puts:::44be52f9 std" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 threads" = ""
 
+# The puts nodes keep for their links in the form of a `threads` image with no host lock (`wz_one_lock`),
+# whose droppable put that finds the session held is handed to its next holder.
+"wz-capi-coop:tests::held_puts:::c817ffe7" = "wz-capi-coop|hook|tests::held_puts::|"
+"wz-capi-coop:tests::held_puts:::c817ffe7 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::held_puts:::c817ffe7 listen" = ""
+"wz-capi-coop:tests::held_puts:::c817ffe7 query" = ""
+"wz-capi-coop:tests::held_puts:::c817ffe7 queryable" = ""
+"wz-capi-coop:tests::held_puts:::c817ffe7 replay-cache" = ""
+"wz-capi-coop:tests::held_puts:::c817ffe7 transport-stats" = ""
+
 # A run's put of a buffer of shared memory (`transport-shm`), handed to a subscriber of the session
 # that puts in its callback.
 "wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:f6cfb84d" = "wz-capi-coop|hook|tests::held_puts::a_put_of_an_own_subscriber|"
@@ -7090,6 +7100,13 @@
 "wz-capi-pico:--test-target=it:a33780ce transport-link-ws" = ""
 "wz-capi-pico:--test-target=it:a33780ce unstable-api" = ""
 
+# What a dialled `udp/` link asks the host for, counted at the host's calls: a build whose sessions
+# choose how many threads read (`concurrent-reads`), dialling a listener of its own.
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2" = "wz-capi-pico|hook|--test-target=wz_capi_pico_dialled_datagram_reads|"
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2 concurrent-reads" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2 config-policy" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_dialled_datagram_reads:7b8262b2 udp-listen" = ""
+
 # The target `system`, whose tests' subject is the host itself, whole: its files, its harness and
 # the port it takes, in the build of the leg `link_settings::` below, whose door one file reads, with
 # `session-memory`: the pages an open writes are counted from where a session says its state ends.
@@ -7606,6 +7623,21 @@
 "wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_own_row:194af306 link-set-reads" = ""
 "wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_own_row:194af306 session-step" = ""
 "wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_own_row:194af306 time-base" = ""
+
+# An advanced publisher and subscriber on sessions of the simulated world over a closed key set that
+# states their own key alone (`key-set-closed`), and what a closed peer hears of their parts.
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78" = "wz-capi-pico|hook|advanced::tests::closed_set::|"
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 advanced" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 app-transport" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 config-drive" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 config-limits" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 config-policy" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 connectivity" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 entity-link-table" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 key-set-closed" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 link-set-reads" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 session-step" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 time-base" = ""
 
 # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
 # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
@@ -8368,6 +8400,7 @@
 "wz-capi-pico:files::endpoint_door:::8c942636 app-transport" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 call-cause" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 config-drive" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 listen-in-background" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 object-pool" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 session-step" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 time-base" = ""

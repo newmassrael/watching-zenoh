@@ -237,6 +237,17 @@ impl core::ops::BitOr for DeclareCame {
     }
 }
 
+/// Why the rows hold nothing of a declaration by its key alone ([`RemoteDeclPeer::resolved`]).
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NotHeld {
+    /// The key could not be read: the rows miss the declaration, which came to this.
+    Missed(DeclareCame),
+    /// The session's closed key set has no key the declaration meets
+    /// ([`crate::key_gate::DeclaredKeys::admits`]): the rows miss nothing.
+    OutsideSet,
+}
+
 /// A kind a [`RemoteDeclTable`] dispatches ([`DeclKind::tabled`]): what the peer side keeps for
 /// those kinds alone is reached by it ([`ByTabled`]).
 #[cfg(feature = "storage-profile")]
@@ -1278,23 +1289,26 @@ impl<P: Storage> RemoteDeclPeer<P> {
         answered
     }
 
-    /// The key a declaration of `kind` resolved to, or else what the declaration came to: unknown
-    /// for one of a key not yet known, or refused for one past the bound of a composed key, which is
-    /// counted with the rows' refusals as a keyexpr longer than a row's text is. Either is the
-    /// caller's to mark missed.
+    /// The key a declaration of `kind` resolved to, where `declared` admits it, or else what became
+    /// of the declaration: missed, its key not yet known or past the bound of a composed key, which
+    /// is counted with the rows' refusals as a keyexpr longer than a row's text is; or outside the
+    /// session's closed key set. A miss is the caller's to mark.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(super) fn resolved<'k, E>(
         &mut self,
         keys: &P::Keys,
         kind: DeclKind,
         resolution: Result<Option<&'k str>, E>,
-    ) -> Result<&'k str, DeclareCame> {
+        declared: crate::key_gate::DeclaredKeys<'_>,
+    ) -> Result<&'k str, NotHeld> {
         match resolution {
-            Ok(resolved) => resolved.ok_or(DeclareCame::UNKNOWN_NUMBER),
+            Ok(Some(resolved)) if declared.admits(resolved) => Ok(resolved),
+            Ok(Some(_)) => Err(NotHeld::OutsideSet),
+            Ok(None) => Err(NotHeld::Missed(DeclareCame::UNKNOWN_NUMBER)),
             Err(_) => {
                 core::hint::cold_path();
                 self.count_refused(keys, kind);
-                Err(DeclareCame::REFUSED)
+                Err(NotHeld::Missed(DeclareCame::REFUSED))
             }
         }
     }
@@ -2302,10 +2316,15 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let id = peer_keyexpr_table.sourced(id);
         let mut composed = KeyexprBuf::new();
         let resolution = resolve_wireexpr_into(wire, peer_keyexpr_table, (&mut composed).into());
-        let resolved = match peer.resolved(keys, kind, resolution) {
+        let declared = peer_keyexpr_table.declared_keys();
+        let resolved = match peer.resolved(keys, kind, resolution, declared) {
             Ok(resolved) => resolved,
-            Err(came) => {
+            Err(NotHeld::Missed(came)) => {
                 self.missed(kind, peer, keys, local_matching, None, came);
+                return;
+            }
+            Err(NotHeld::OutsideSet) => {
+                self.outside_set(kind, peer, keys, id, Reads::every(local_matching));
                 return;
             }
         };
@@ -2383,12 +2402,14 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
         let id = peer_keyexpr_table.sourced(id);
         let resolution = resolve_wireexpr_viewed(wire, peer_keyexpr_table, out);
-        let resolved = match peer.resolved(keys, kind, resolution) {
+        let declared = peer_keyexpr_table.declared_keys();
+        let resolved = match peer.resolved(keys, kind, resolution, declared) {
             Ok(resolved) => resolved,
-            Err(came) => {
+            Err(NotHeld::Missed(came)) => {
                 peer.heard(keys, kind, id);
                 return self.missed(kind, peer, keys, reads.local, None, came);
             }
+            Err(NotHeld::OutsideSet) => return self.outside_set(kind, peer, keys, id, reads),
         };
         self.apply_declared(
             kind,
@@ -2427,6 +2448,25 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         #[cfg(not(feature = "session-matching"))]
         let _ = (keys, local_matching);
         came | DeclareCame::MOVED
+    }
+
+    /// The peer declared `id` on a key outside the session's closed key set: the rows take none of it
+    /// and miss nothing, as it reaches no entity of the session's. An id they hold on another key is
+    /// let go of, as the declaration of any other key would replace it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    fn outside_set<Q: Storage>(
+        &mut self,
+        kind: DeclKind,
+        peer: &mut RemoteDeclPeer<Q>,
+        keys: &Q::Keys,
+        id: u64,
+        reads: Reads<'_>,
+    ) -> DeclareCame {
+        if peer.rows(keys, kind).find(id).is_none() {
+            return DeclareCame::NOTHING;
+        }
+        DeclareCame::moving(self.apply_undeclared(kind, peer, keys, id, reads))
     }
 
     /// Read the peer's rows of `kind` as missing a declaration nothing was read of, as one the
@@ -4312,31 +4352,137 @@ mod tests {
         own: &HashMap<crate::wire_id::ExprId, String>,
     ) -> DeclareCame {
         let theirs: HashMap<u64, String> = HashMap::new();
-        let keys = <Profile as Storage>::Keys::default();
-        let body = DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
-            id,
-            keyexpr: WireexprView {
+        dispatch_on_ours(
+            table,
+            peer,
+            (DeclKind::Subscriber, id, mapping),
+            MappingSpaces::with_own(&theirs, own),
+            Watches::new(KeyMeets::new(&|_, _| Meeting::NONE), FilterMoves::UNCOUNTED),
+            true,
+        )
+    }
+
+    /// The peer's declaration of an entity, its kind and id, on the `M=0` id given beside them, read
+    /// over `spaces`: as the in-place receive lends it, or as an owned record, whose dispatch
+    /// answers nothing.
+    fn dispatch_on_ours(
+        table: &mut Table,
+        peer: &mut RemoteDeclPeer<Profile>,
+        (kind, id, mapping): (DeclKind, u64, crate::wire_id::ExprId),
+        spaces: MappingSpaces<'_, crate::bounded::Heap>,
+        watches: Watches<'_>,
+        lent: bool,
+    ) -> DeclareCame {
+        let keys = &<Profile as Storage>::Keys::default();
+        let local = LocalMatch::new(&|_| false);
+        if lent {
+            let keyexpr = WireexprView {
                 body: WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
                     id: mapping,
                     suffix_len: Default::default(),
                     suffix: Default::default(),
                 }),
-            },
-            ..Default::default()
-        });
-        table.dispatch_declare_view_with_local(
-            DeclKind::Subscriber,
-            peer,
-            &keys,
-            &body,
-            None,
-            MappingSpaces::with_own(&theirs, own),
-            Reads {
-                local: LocalMatch::new(&|_| false),
-                watches: Watches::new(KeyMeets::new(&|_, _| Meeting::NONE), FilterMoves::UNCOUNTED),
-            },
-            (&mut KeyexprBuf::new()).into(),
-        )
+            };
+            let body = match kind {
+                DeclKind::Subscriber => {
+                    DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                        id,
+                        keyexpr,
+                        ..Default::default()
+                    })
+                }
+                DeclKind::Queryable => DeclareVariant::CodecZenohDeclQueryable(DeclQueryableView {
+                    id,
+                    keyexpr,
+                    ..Default::default()
+                }),
+                DeclKind::Token => unreachable!("a token is declared to another table"),
+            };
+            return table.dispatch_declare_view_with_local(
+                kind,
+                peer,
+                keys,
+                &body,
+                None,
+                spaces,
+                Reads { local, watches },
+                (&mut KeyexprBuf::new()).into(),
+            );
+        }
+        let body = match kind {
+            DeclKind::Subscriber => DeclareOwnedVariant::CodecZenohDeclSubscriber(
+                decl_subscriber_nonlocal(id, mapping, None),
+            ),
+            DeclKind::Queryable => DeclareOwnedVariant::CodecZenohDeclQueryable(
+                decl_queryable_nonlocal(id, mapping, None),
+            ),
+            DeclKind::Token => unreachable!("a token is declared to another table"),
+        };
+        table.dispatch_declare_with_local(kind, peer, keys, &body, spaces, local);
+        DeclareCame::NOTHING
+    }
+
+    /// What a peer declares on a key the session's closed key set does not meet is not held, not
+    /// refused and not missed, of either kind and in either form; an id held on a key of the set
+    /// that is declared anew outside it is let go of; and what meets a key of the set, an advanced
+    /// entity's part among them, is held. The CONTROL is the same declaration under an open gate,
+    /// which is held. Turned red by a declaration taken without asking the set
+    /// (`RemoteDeclPeer::resolved`), one outside it read as missed, or a row left under an id its
+    /// peer moved.
+    #[cfg(all(feature = "storage-profile", feature = "key-set-closed"))]
+    #[test]
+    fn a_declaration_outside_the_closed_set_is_neither_held_nor_missed() {
+        use crate::key_gate::{DeclaredKeys, KeyGate};
+        const OUTSIDE: crate::wire_id::ExprId = 1;
+        const OF_THE_SET: crate::wire_id::ExprId = 2;
+        const PART: crate::wire_id::ExprId = 3;
+        let own: HashMap<crate::wire_id::ExprId, String> = [
+            (OUTSIDE, "b/x"),
+            (OF_THE_SET, "a/b"),
+            (PART, "a/b/@adv/pub/2e/7/_"),
+        ]
+        .map(|(id, key)| (id, key.to_string()))
+        .into_iter()
+        .collect();
+        let theirs: HashMap<u64, String> = HashMap::new();
+        let keys = &<Profile as Storage>::Keys::default();
+        let closed = KeyGate::closed(&crate::key_catalogue::tests::TABLE).declared_keys();
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
+            for lent in [true, false] {
+                let case = (kind, lent);
+                let mut table = Table::default();
+                let mut peer = RemoteDeclPeer::<Profile>::default();
+                let mut declare = |peer: &mut _, id, mapping, declared: DeclaredKeys<'_>| {
+                    let spaces = MappingSpaces::with_own(&theirs, &own).of_declarations(declared);
+                    let entity = (kind, id, mapping);
+                    dispatch_on_ours(&mut table, peer, entity, spaces, Watches::every(), lent)
+                };
+                let held = |peer: &RemoteDeclPeer<Profile>| -> Vec<u64> {
+                    peer.iter_declared_info(keys, kind)
+                        .map(|(id, ..)| id)
+                        .collect()
+                };
+                assert_eq!(
+                    declare(&mut peer, 1, OUTSIDE, closed),
+                    DeclareCame::NOTHING,
+                    "{case:?}"
+                );
+                assert!(held(&peer).is_empty(), "{case:?}");
+                declare(&mut peer, 2, OF_THE_SET, closed);
+                declare(&mut peer, 3, PART, closed);
+                assert_eq!(held(&peer), [2, 3], "{case:?}");
+                let came = declare(&mut peer, 2, OUTSIDE, closed);
+                assert_eq!(came.moved(), lent, "{case:?}: the row it held moved");
+                assert_eq!(held(&peer), [3], "{case:?}: the id names another key");
+                assert_eq!(
+                    (peer.refusals(keys, kind), peer.misses(kind)),
+                    (0, false),
+                    "{case:?}"
+                );
+                declare(&mut peer, 4, OUTSIDE, DeclaredKeys::EVERY);
+                assert_eq!(held(&peer), [3, 4], "CONTROL {case:?}");
+            }
+        }
     }
 
     /// A declaration the peer's rows refuse past their quota leaves them missing it: until they
@@ -4468,13 +4614,14 @@ mod tests {
         let keys = <Profile as Storage>::Keys::default();
         let mut peer = RemoteDeclPeer::<Profile>::default();
         let sub = DeclKind::Subscriber;
+        let every = crate::key_gate::DeclaredKeys::EVERY;
         assert_eq!(
-            peer.resolved(&keys, sub, Ok::<_, ()>(Some("a/b"))),
+            peer.resolved(&keys, sub, Ok::<_, ()>(Some("a/b")), every),
             Ok("a/b")
         );
         assert_eq!(
-            peer.resolved(&keys, sub, Ok::<_, ()>(None)),
-            Err(DeclareCame::UNKNOWN_NUMBER)
+            peer.resolved(&keys, sub, Ok::<_, ()>(None), every),
+            Err(NotHeld::Missed(DeclareCame::UNKNOWN_NUMBER))
         );
         assert_eq!(
             peer.refusals(&keys, sub),
@@ -4482,8 +4629,8 @@ mod tests {
             "CONTROL: a key and a key not yet known refuse nothing"
         );
         assert_eq!(
-            peer.resolved(&keys, sub, Err::<Option<&str>, _>(())),
-            Err(DeclareCame::REFUSED)
+            peer.resolved(&keys, sub, Err::<Option<&str>, _>(()), every),
+            Err(NotHeld::Missed(DeclareCame::REFUSED))
         );
         assert_eq!(
             (
@@ -4582,58 +4729,15 @@ mod tests {
             .expect("no quota is stated on this table");
         let mut peer = RemoteDeclPeer::<Profile>::default();
         let keys = <Profile as Storage>::Keys::default();
-        if lent {
-            let keyexpr = WireexprView {
-                body: WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
-                    id: 7,
-                    suffix_len: Default::default(),
-                    suffix: Default::default(),
-                }),
-            };
-            let body = match kind {
-                DeclKind::Subscriber => {
-                    DeclareVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
-                        id: 1,
-                        keyexpr,
-                        ..Default::default()
-                    })
-                }
-                DeclKind::Queryable => DeclareVariant::CodecZenohDeclQueryable(DeclQueryableView {
-                    id: 1,
-                    keyexpr,
-                    ..Default::default()
-                }),
-                DeclKind::Token => unreachable!("a token is declared to another table"),
-            };
-            table.dispatch_declare_view_with_local(
-                kind,
-                &mut peer,
-                &keys,
-                &body,
-                None,
-                spaces,
-                Reads::every(LocalMatch::new(&|_| false)),
-                (&mut KeyexprBuf::new()).into(),
-            );
-        } else {
-            let body = match kind {
-                DeclKind::Subscriber => DeclareOwnedVariant::CodecZenohDeclSubscriber(
-                    decl_subscriber_nonlocal(1, 7, None),
-                ),
-                DeclKind::Queryable => DeclareOwnedVariant::CodecZenohDeclQueryable(
-                    decl_queryable_nonlocal(1, 7, None),
-                ),
-                DeclKind::Token => unreachable!("a token is declared to another table"),
-            };
-            table.dispatch_declare_with_local(
-                kind,
-                &mut peer,
-                &keys,
-                &body,
-                spaces,
-                LocalMatch::new(&|_| false),
-            );
-        }
+        let entity = (kind, 1, 7);
+        dispatch_on_ours(
+            &mut table,
+            &mut peer,
+            entity,
+            spaces,
+            Watches::every(),
+            lent,
+        );
         let rows = peer
             .iter_declared_info(&keys, kind)
             .map(|(id, key, _)| (id, key.to_string()))

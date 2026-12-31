@@ -10377,7 +10377,7 @@ mod facts_lock {
     /// admitted, from the level the facts hold then, in the admission's one hold: none before,
     /// the level's once an OpenAck is admitted, kept when the facts' level moves after it, and
     /// none again after a reopen. Turned red by a seed that leaves the rule unwritten
-    /// (`seed_rx_sn`), or a reopen that leaves it standing (`reset_for_reopen`).
+    /// (`take_peer_open`), or a reopen that leaves it standing (`reset_for_reopen`).
     #[cfg(all(feature = "codec-open-body", feature = "reassembly"))]
     #[test]
     fn the_fragment_rule_is_written_when_the_open_is_admitted() {
