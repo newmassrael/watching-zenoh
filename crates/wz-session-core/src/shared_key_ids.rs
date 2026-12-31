@@ -1287,17 +1287,10 @@ pub struct GroupForms {
     /// it ([`crate::peer_list`]).
     pub names: bool,
     /// Whether the deployment vouches, by a form of the group, that its members share the list: one that
-    /// says none is read by it past what a loss may have hidden ([`crate::peer_list::PeerList::is_read`]).
+    /// says none is told what it may ask for by the list alone
+    /// (`MulticastDispatcher::shares_list`). What one says is read on no such word
+    /// ([`crate::peer_list::PeerList::is_read`]).
     pub vouched: bool,
-}
-
-#[cfg(feature = "group-key-form")]
-impl GroupForms {
-    /// Whether what a member that says no list says is heard for what it shows of it: by a session that
-    /// names keys to it by the list, and by one that reads it by the list on no word of the deployment.
-    pub fn listens(self) -> bool {
-        self.names || !self.vouched
-    }
 }
 
 #[cfg(feature = "group-key-form")]

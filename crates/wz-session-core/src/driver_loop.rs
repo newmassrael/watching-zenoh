@@ -4644,6 +4644,10 @@ pub(crate) struct ChainFace<'a> {
         feature = "storage-profile"
     ))]
     aliases: Option<&'a core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>>,
+    /// Reads the records of the rejoined message for what they show of the list of keys the session
+    /// names its group's by, ahead of what they are handed to (`crate::multicast_rx::hear_what_shows`).
+    #[cfg(wz_hears_lists)]
+    hears: Option<&'a dyn Fn(&[u8]) -> bool>,
     // The lifetime of the columns, held where the build borrows none of them.
     _columns: core::marker::PhantomData<&'a mut ()>,
 }
@@ -4718,8 +4722,16 @@ impl<'a> ChainFace<'a> {
                 feature = "storage-profile"
             ))]
             aliases: None,
+            #[cfg(wz_hears_lists)]
+            hears: None,
             _columns: core::marker::PhantomData,
         }
+    }
+
+    /// The same face, its rejoined message read by `hears` first.
+    #[cfg(wz_hears_lists)]
+    pub(crate) fn with_hears(self, hears: Option<&'a dyn Fn(&[u8]) -> bool>) -> Self {
+        Self { hears, ..self }
     }
 
     /// The same face, each record's member alias read in `aliases` (`LentWalk::with_aliases`).
@@ -4982,8 +4994,14 @@ fn walk_rejoined_records<F: EventSink + ?Sized>(
             feature = "storage-profile"
         ))]
         aliases,
+        #[cfg(wz_hears_lists)]
+        hears,
         ..
     } = face;
+    #[cfg(wz_hears_lists)]
+    if hears.is_some_and(|hears| hears(bytes)) {
+        sink.event(IterationEvent::MulticastKeysInFull);
+    }
     if let Some(sender) = source {
         sink.event(IterationEvent::MulticastSource(sender));
     }

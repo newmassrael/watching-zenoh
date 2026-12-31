@@ -2749,7 +2749,8 @@ impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> TableRef<'t, M
         any(
             feature = "routing-namespace",
             feature = "multicast-declarations",
-            feature = "multicast-ingress-gate"
+            feature = "multicast-ingress-gate",
+            all(wz_hears_lists, feature = "reassembly")
         ),
         feature = "codec-frame",
         feature = "codec-join",
@@ -3360,7 +3361,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// The tag of the member in row `peer_idx` ([`Self::sender_at`]), under which the walk hands
-    /// its records: `None` where the group's members are not kept apart.
+    /// its records, which came on its reliable channel or not (`reliable`): `None` where the group's
+    /// members are not kept apart.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -3369,18 +3371,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn member_sender(&self, peer_idx: usize) -> Option<u64> {
+    pub(crate) fn member_sender(&self, peer_idx: usize, reliable: bool) -> Option<u64> {
         let sender = self.config.scope_members.then(|| self.sender_at(peer_idx));
         // A member whose numbers are not read in the session's list says so beside its tag, which
         // every reader of its keys is handed.
         #[cfg(feature = "group-key-form")]
-        if let (Some(list), Some(slot)) = (&self.key_list, self.peers.get(peer_idx)) {
-            // A build that hears nothing of what its members show cannot tell a loss that matters.
-            let vouched = list.forms().vouched || cfg!(not(wz_hears_lists));
-            if !slot.list.is_read(vouched) {
+        if let Some(slot) = (self.key_list.as_ref()).and_then(|_| self.peers.get(peer_idx)) {
+            // A build that hears nothing of what its members show reads those alone that say the list
+            // or are stated to hold it.
+            if !slot.list.is_read(reliable && cfg!(wz_hears_lists)) {
                 return sender.map(|sender| sender | crate::wire_id::HOLDS_NO_LIST);
             }
         }
+        #[cfg(not(feature = "group-key-form"))]
+        let _ = reliable;
         sender
     }
 
@@ -3441,9 +3445,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
     ) -> bool {
         use crate::peer_list::Evidence;
-        let Some((list, slot)) = (self.key_list.as_ref().zip(self.peers.get(row)))
-            .filter(|(list, slot)| list.forms().listens() || slot.list.is_stated())
-        else {
+        let Some((list, slot)) = self.key_list.as_ref().zip(self.peers.get(row)) else {
             return false;
         };
         let facts = crate::judged::JudgedFacts::of_record(record);
@@ -3482,9 +3484,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(wz_hears_lists)]
     #[inline]
     pub(crate) fn awaits_shown(&self, row: usize) -> bool {
-        (self.key_list.as_ref().zip(self.peers.get(row))).is_some_and(|(list, slot)| {
-            (list.forms().listens() || slot.list.is_stated()) && slot.list.awaits()
-        })
+        (self.key_list.as_ref())
+            .and_then(|_| self.peers.get(row))
+            .is_some_and(|slot| slot.list.awaits())
     }
 
     /// Whether the group is named keys by the numbers of the session's list from the step at `now_ms`
@@ -5358,7 +5360,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// it is heard to say them all (`PeerList::is_doubted`).
     pub fn asks_keyexprs(&self) -> bool {
         #[cfg(wz_hears_lists)]
-        let asks = (self.key_list.as_ref()).is_some_and(|list| list.forms().listens())
+        let asks = self.key_list.is_some()
             && (self.peers.iter()).any(|peer| peer.stands() && peer.list.is_doubted());
         #[cfg(not(wz_hears_lists))]
         let asks = false;
@@ -5458,7 +5460,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let mut owes = slot.list.owes_dropped();
         slot.list.heard_whole();
         // The keys are the node's, wherever it answers: one that numbers none itself does at no address.
-        let read = slot.list.is_read(false);
+        let read = slot.list.is_read(true);
         if let Some(zid) = slot.rx.zid().filter(|_| debt.many && read) {
             let others = self.addresses_of(zid).filter_map(|at| self.peers.get(at));
             for peer in others.filter(|peer| peer.list.is_doubted()) {
@@ -5564,8 +5566,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if let Some((slot, src)) = first.and_then(|slot| Some((slot, slot.src?))) {
             crate::diag_warn!(
                 "group member {src}: node {} sends by a number it names a key by in this node's list \
-                 or in its own, and which is not known, as something it said was lost: what it sends \
-                 so is dropped and counted until it says its keys. A node that holds this node's list \
+                 or in its own, and nothing it said shows which: what it sends so is dropped and \
+                 counted until it answers with the keys it numbers. A node that holds this node's list \
                  is read all along where zext/key-ids/holders states it (told once)",
                 crate::diag::PeerId(slot.rx.zid().map(SessionZid::as_slice))
             );
@@ -6371,7 +6373,9 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    let sender = dispatcher.get(on_event.hold()).member_sender(peer_idx);
+    let sender = dispatcher
+        .get(on_event.hold())
+        .member_sender(peer_idx, reliable);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
     // owed to the sender of a datagram on a group: the error is not reported. A member's chain is
     // read whole, so no record buffer is kept for it across fragments.
@@ -6402,9 +6406,19 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     #[cfg(any(
         feature = "routing-namespace",
         feature = "multicast-declarations",
-        feature = "multicast-ingress-gate"
+        feature = "multicast-ingress-gate",
+        wz_hears_lists
     ))]
     let rows = unsafe { dispatcher.across_records() };
+    // What a whole message of a member shows of its keys is heard first, as a `Frame`'s records are.
+    #[cfg(wz_hears_lists)]
+    let hears = |records: &[u8]| {
+        crate::multicast_rx::hear_what_shows(rows, peer_idx, records, (reliable, sn, priority))
+    };
+    #[cfg(wz_hears_lists)]
+    let awaits = reliable && rows.awaits_shown(peer_idx);
+    #[cfg(wz_hears_lists)]
+    let face = face.with_hears(awaits.then_some(&hears as &dyn Fn(&[u8]) -> bool));
     // The member's declarations and namespace, and its aliases, ask of each record of the chain as
     // of a `Frame`'s.
     #[cfg(feature = "multicast-declarations")]

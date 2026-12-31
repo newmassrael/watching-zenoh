@@ -1069,8 +1069,9 @@ where
         &mut counted,
     );
     #[cfg(all(feature = "alloc", feature = "codec-declare",))]
-    let walk = walk
-        .with_member(peer_idx.and_then(|row| dispatcher.get(on_event.hold()).member_sender(row)));
+    let walk = walk.with_member(
+        peer_idx.and_then(|row| dispatcher.get(on_event.hold()).member_sender(row, reliable)),
+    );
     // SAFETY: the walk holds the sink's lock again after each record one of these is asked of, so
     // it is held as the next is asked, and as they are let go of.
     #[cfg(any(
@@ -1109,14 +1110,14 @@ where
     on_event.walk_lent(&mut walk)
 }
 
-/// Read `records`, those of a frame at `place` the member in row `row` of `table` sent, for what they
+/// Read `records`, those of a frame or a rejoined message at `place` the member in row `row` of `table` sent, for what they
 /// show of the list of keys the session names its group's by (`MulticastDispatcher::hear_shown`), as
 /// far as they decode. They are handed to no one here. Whether the group is to be named every key in
 /// full by them.
 #[cfg(wz_hears_lists)]
 #[cold]
 #[inline(never)]
-fn hear_what_shows<Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
+pub(crate) fn hear_what_shows<Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     table: &MulticastDispatcher<MAX_PEERS, Grow, W>,
     row: usize,
     records: &[u8],
