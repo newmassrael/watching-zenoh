@@ -351,11 +351,13 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_tx_coalesce");
     }
-    // The listening host's tests (`tests::listen_host`) are built where the build listens, gets,
-    // answers gets, puts and runs threads of its own. Stated once here: the bodies those tests
-    // alone read follow it, so none is built in a form that builds no reader of it.
+    // The listening host's tests (`tests::listen_host`) are built where the build is a host's
+    // (`std`), as every test of the crate is, and listens, gets, answers gets, puts and runs threads
+    // of its own. Stated once here: the bodies those tests alone read follow it, so none is built in
+    // a form that builds no reader of it.
     println!("cargo:rustc-check-cfg=cfg(wz_host_listen_tests)");
     if [
+        "CARGO_FEATURE_STD",
         "CARGO_FEATURE_LISTEN",
         "CARGO_FEATURE_QUERY",
         "CARGO_FEATURE_QUERYABLE",
