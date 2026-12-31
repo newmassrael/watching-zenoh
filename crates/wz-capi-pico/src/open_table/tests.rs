@@ -486,13 +486,13 @@ fn key_set() -> Vec<u8> {
         numbered(&[0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]),
         numbered(&[0]),
         counted(&[
-            crate::entity_kind::ZEXT_ENTITY_PUBLISHER,
-            0,
-            0,
-            0,
             1,
             0,
             0,
+            0,
+            0,
+            0,
+            crate::entity_kind::ZEXT_ENTITY_PUBLISHER,
             0,
         ]),
     ])
