@@ -365,13 +365,13 @@ fn settled_end(code: ZResult) -> Option<zext_get_end_t> {
 #[cfg(feature = "get-options")]
 pub(crate) fn end_code(end: wz_capi_port::GetOutcome) -> zext_get_end_t {
     match end {
+        wz_capi_port::GetOutcome::Short(short) if short.has(wz_capi_port::ShortOf::TIMED_OUT) => {
+            ZEXT_GET_TIMED_OUT
+        }
         // The program is told what cut a get short by the error reply before its end.
-        wz_capi_port::GetOutcome::Answered
-        | wz_capi_port::GetOutcome::Cut
-        | wz_capi_port::GetOutcome::Unasked
-        | wz_capi_port::GetOutcome::Holed
-        | wz_capi_port::GetOutcome::HoledEarlier => ZEXT_GET_ANSWERED,
-        wz_capi_port::GetOutcome::TimedOut => ZEXT_GET_TIMED_OUT,
+        wz_capi_port::GetOutcome::Answered | wz_capi_port::GetOutcome::Short(_) => {
+            ZEXT_GET_ANSWERED
+        }
         wz_capi_port::GetOutcome::Cancelled => ZEXT_GET_CANCELLED,
         wz_capi_port::GetOutcome::Closed => ZEXT_GET_CLOSED,
         wz_capi_port::GetOutcome::Refused => ZEXT_GET_REFUSED,
@@ -1076,7 +1076,14 @@ mod tests {
             )
         };
         for (marks, told) in [
-            (&[GetOutcome::TimedOut][..], ZEXT_GET_TIMED_OUT),
+            (&[GetOutcome::TIMED_OUT][..], ZEXT_GET_TIMED_OUT),
+            (
+                &[GetOutcome::Short(
+                    wz_capi_port::ShortOf::TIMED_OUT.with(wz_capi_port::ShortOf::CUT),
+                )],
+                ZEXT_GET_TIMED_OUT,
+            ),
+            (&[GetOutcome::CUT], ZEXT_GET_ANSWERED),
             (&[GetOutcome::Answered][..], ZEXT_GET_ANSWERED),
             (&[][..], ZEXT_GET_CLOSED),
         ] {
@@ -1445,7 +1452,7 @@ mod tests {
         let seen = Seen::leaked();
         let mut held: Option<crate::session::Reply> = None;
         let code = ask(&engine, seen, None, &mut |_, callback| {
-            callback.note_end(GetOutcome::TimedOut);
+            callback.note_end(GetOutcome::TIMED_OUT);
             held = Some(callback);
             Ok(1)
         });

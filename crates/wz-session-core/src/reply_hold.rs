@@ -968,10 +968,27 @@ unsafe fn free_chain<P: Storage>(rows: &RowsAt<P>, chain: HeldChain) {
 /// set lends it its rows by on the lent and the region policies and nothing elsewhere.
 pub struct HeldReplies<P: Storage = Profile> {
     rows: HeldColumn<P>,
-    refused: u32,
+    /// How many replies were not held, counted to the last a `u16` holds: with `served_to` the four
+    /// bytes a count alone would take.
+    refused: u16,
+    /// One past the row of the get whose waiting reply was taken last ([`Self::served_to`]).
+    served_to: u16,
     /// The rows past the table, in a build that may have them.
     apart: [RowsPastTable<P>; APART as usize],
 }
+
+/// Whether a hold on `P` takes no more room than its rows and one count of four bytes: which get is
+/// served next is kept in none of its own.
+const fn serves_in_no_room<P: Storage>() -> bool {
+    type Counted<P> = (HeldColumn<P>, u32, [RowsPastTable<P>; APART as usize]);
+    core::mem::size_of::<HeldReplies<P>>() <= core::mem::size_of::<Counted<P>>()
+        && core::mem::align_of::<HeldReplies<P>>() <= core::mem::align_of::<Counted<P>>()
+}
+
+const _: () = assert!(
+    serves_in_no_room::<Profile>() && serves_in_no_room::<crate::bounded::Region>(),
+    "the turns of the gets take a session no room"
+);
 
 /// A hold's rows past its table.
 struct RowsPastTable<P: Storage> {
@@ -999,6 +1016,7 @@ impl<P: Storage> Default for HeldReplies<P> {
         Self {
             rows: VecColumn::empty(),
             refused: 0,
+            served_to: 0,
             apart: [const {
                 RowsPastTable {
                     at: RowsApartAt(None),
@@ -1027,9 +1045,21 @@ impl<P: crate::bounded::Described> HeldReplies<P> {
 }
 
 impl<P: Storage> HeldReplies<P> {
-    /// How many replies were not held for want of room.
-    pub fn refused(&self) -> u32 {
+    /// How many replies were not held for want of room, `u16::MAX` for as many or more.
+    pub fn refused(&self) -> u16 {
         self.refused
+    }
+
+    /// The first row of the gets' table to look at for replies that wait: one past the get served
+    /// last, so the gets are served by turns.
+    pub(crate) fn served_to(&self) -> usize {
+        usize::from(self.served_to)
+    }
+
+    /// The get before the row `to` is served.
+    pub(crate) fn serve_to(&mut self, to: usize) {
+        // A row's number has sixteen bits: past them the turns begin again.
+        self.served_to = u16::try_from(to).unwrap_or(0);
     }
 
     /// Hold at most `most` replies: fewer than the build's `MAX_PENDING_REPLIES` where the session
@@ -1152,7 +1182,7 @@ where
 /// reached through where the lend says the rows lie, never through the hold.
 pub struct HeldView<'h, P: Storage> {
     rows: <HeldColumn<P> as VecColumn<HeldReply<P>>>::Lent<'h>,
-    refused: &'h mut u32,
+    refused: &'h mut u16,
     apart: &'h mut [RowsPastTable<P>; APART as usize],
     /// The session's keys, in whose arena the rows past the table and the longer replies lie.
     keys: &'h P::Keys,

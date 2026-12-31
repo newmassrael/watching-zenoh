@@ -416,6 +416,16 @@ impl<P: Storage> PeerTables<P> {
             queries: &mut self.queries,
         }
     }
+
+    /// Say at which place of its session's table of faces this face lies, before its peer declares
+    /// anything: what a row on a key's list names the face by (`tokens_on`). Nothing in a build whose
+    /// keys keep no list.
+    pub fn set_place(&mut self, at: usize) {
+        #[cfg(feature = "peer-row-pools")]
+        self.remote.set_place(at);
+        #[cfg(not(feature = "peer-row-pools"))]
+        let _ = at;
+    }
 }
 
 #[cfg(feature = "link-sets")]
@@ -908,6 +918,16 @@ impl PeerSpaces {
         self.slots.get(slot.index())
     }
 
+    /// Where the keys of the rows the peers' declarations take lie.
+    pub(crate) fn declared_keys(&self) -> Option<crate::key_arena::postings::KeysAt> {
+        const KEY_AT: usize =
+            DeclarationKind::VALUE_AT + crate::id_map::PeerDeclaration::<Lent>::KEY_AT;
+        let (first, step, rows) = self.slot(PeerSlot::Declarations)?.rows_at()?;
+        // SAFETY: a row of the pool is a `DeclarationKind`'s (`peer_shape`), its key `KEY_AT` bytes into
+        // it, in the block its slots lie in.
+        Some(unsafe { crate::key_arena::postings::KeysAt::over(first.add(KEY_AT), step, rows) })
+    }
+
     /// What the pool of `slot` holds now; nothing for a slot the build keeps none of.
     fn counts_of(&self, slot: PeerSlot) -> crate::slot_map::ChainCounts {
         self.slot(slot).map(SlotSpace::counts).unwrap_or_default()
@@ -922,6 +942,55 @@ impl PeerSpaces {
             interests: self.counts_of(PeerSlot::Interests),
         }
     }
+}
+
+/// A row of a liveliness token, as the list of its key names it ([`tokens_on`]).
+#[cfg(feature = "peer-row-pools")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenRow {
+    /// The session's own, at this place of its table of entities.
+    Own(usize),
+    /// A peer's.
+    Peer {
+        /// The place of the face whose peer declared it ([`PeerTables::set_place`]).
+        face: usize,
+        /// The id its rows hold it under.
+        id: u64,
+        /// Whether it was told gone: its row stands for no token that is alive.
+        gone: bool,
+    },
+}
+
+/// The rows of the tokens that say `key`, in no order: the peers' of every face of the session whose
+/// keys `keys` makes, and its own.
+///
+/// # Safety
+/// No row of the session's tables is written, or let go of, while the rows are read.
+#[cfg(feature = "peer-row-pools")]
+pub unsafe fn tokens_on(
+    keys: &crate::key_arena::LentKeys,
+    key: &str,
+) -> impl Iterator<Item = TokenRow> {
+    use crate::key_arena::postings::PostingKind;
+    let space = crate::row_pool::lent_space::<DeclarationKind>(keys, PeerSlot::Declarations);
+    // SAFETY: the caller's.
+    let rows = keys.space().map(|keys| unsafe { keys.rows_on(key) });
+    rows.into_iter()
+        .flatten()
+        .filter_map(move |(name, posting)| {
+            let PostingKind::Token = posting.kind;
+            let (own, at) = name.place()?;
+            if own {
+                return Some(TokenRow::Own(usize::from(at)));
+            }
+            // SAFETY: a list names rows that stand, which the caller keeps as they are.
+            let (id, row) = unsafe { space.at(at) }?;
+            Some(TokenRow::Peer {
+                face: usize::from(posting.face),
+                id,
+                gone: row.said.is_gone(),
+            })
+        })
 }
 
 /// What each pool a session lent its peers' rows in holds now ([`peer_pool_counts`]).
@@ -3070,6 +3139,196 @@ mod lent_tests {
         assert_eq!(said(&mut table, undeclare(4)), 0);
         assert_eq!(told.lock().unwrap()[2..], [('+', 4), ('-', 4)]);
         assert_eq!(space.counts().used, 0, "every key given back");
+    }
+
+    /// The rows a key's list names are those a walk of every row finds on it, whatever the peers of two
+    /// faces declared, took back, numbered anew or lost before, in every order of so many of those, and a
+    /// token says alone that it is on its key as one row is. Turned red by a row that does not join its
+    /// key's list, leaves it late or takes another along, or is named by another face or id.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "declare-token",
+        feature = "peer-row-pools"
+    ))]
+    #[test]
+    fn a_keys_list_names_the_rows_a_walk_of_them_all_finds_on_it() {
+        use crate::declare::liveliness_subscriber::TokenNews;
+        use crate::declare::remote::DeclKind;
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use std::collections::BTreeMap;
+        use wz_session_core_test_support::{decl_token, undecl_token};
+
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Declare(u64, usize),
+            TakeBack(u64),
+            Rename(u64, u64),
+            Lose,
+        }
+        const KEYS: [&str; 2] = ["demo/a", "demo/b"];
+        const FACES: [usize; 2] = [0, 7];
+        const DEEP: u32 = 4;
+        let mut steps = std::vec::Vec::new();
+        for id in [1, 2] {
+            for key in 0..KEYS.len() {
+                steps.push(Step::Declare(id, key));
+            }
+            steps.push(Step::TakeBack(id));
+        }
+        steps.extend([Step::Rename(1, 3), Step::Lose]);
+
+        let space = keys(1024);
+        pools(16, space);
+        let keys = LentKeys::from(space);
+        let mut faces = FACES.map(|place| {
+            let limits = SessionLimits::defaults();
+            let mut face = PeerTables::<Lent>::lent(&mut arena(1 << 16), space, rows(1), &limits)
+                .expect("the arena has the rows");
+            face.set_place(place);
+            face
+        });
+        let mut held: [BTreeMap<u64, usize>; 2] = Default::default();
+        let take = |face: &mut PeerTables<Lent>, body: &DeclareOwnedVariant| {
+            let PeerTablesMut {
+                subscribers,
+                remote,
+                ..
+            } = face.views_mut();
+            let spaces = subscribers.into_shared().mapping_spaces();
+            let mut news = TokenNews::default();
+            remote
+                .into_tokens()
+                .take_token(body, spaces, false, &mut news);
+        };
+        let run = |faces: &mut [PeerTables<Lent>; 2],
+                   held: &mut [BTreeMap<u64, usize>; 2],
+                   at: usize,
+                   step: Step| {
+            let (face, held) = (&mut faces[at], &mut held[at]);
+            match step {
+                Step::Declare(id, key) => {
+                    let token = decl_token(id, 0, Some(KEYS[key]));
+                    take(face, &DeclareOwnedVariant::CodecZenohDeclToken(token));
+                    held.entry(id).or_insert(key);
+                }
+                Step::TakeBack(id) => {
+                    take(
+                        face,
+                        &DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(id)),
+                    );
+                    held.remove(&id);
+                }
+                Step::Rename(id, now) => {
+                    if held.contains_key(&id) && !held.contains_key(&now) {
+                        face.remote_mut().rename(DeclKind::Token, id, now);
+                        let key = held.remove(&id).expect("it is held");
+                        held.insert(now, key);
+                    }
+                }
+                Step::Lose => {
+                    let mut news = TokenNews::default();
+                    while face.tokens_mut().take_lost(&mut news) {}
+                    held.clear();
+                }
+            }
+        };
+        let turns = steps.len() * FACES.len();
+        for order in 0..turns.pow(DEEP) {
+            let mut left = order;
+            for _ in 0..DEEP {
+                let (step, at) = (steps[left % turns / 2], left % 2);
+                left /= turns;
+                run(&mut faces, &mut held, at, step);
+                for (key, text) in KEYS.iter().enumerate() {
+                    let mut walked: std::vec::Vec<(usize, u64)> = std::vec::Vec::new();
+                    for (place, held) in FACES.iter().zip(&held) {
+                        let on_key = held.iter().filter(|(_, on)| **on == key);
+                        walked.extend(on_key.map(|(id, _)| (*place, *id)));
+                    }
+                    // SAFETY: no row changes while the list is read.
+                    let mut listed: std::vec::Vec<(usize, u64)> = unsafe { tokens_on(&keys, text) }
+                        .map(|row| match row {
+                            TokenRow::Peer {
+                                face,
+                                id,
+                                gone: false,
+                            } => (face, id),
+                            other => panic!("order {order}: {other:?}"),
+                        })
+                        .collect();
+                    listed.sort_unstable();
+                    assert_eq!(listed, walked, "order {order}, after {step:?} on {text}");
+                    for (face, held) in faces.iter().zip(&held) {
+                        for (id, _) in held.iter().filter(|(_, on)| **on == key) {
+                            assert_eq!(face.tokens().said_alone(*id), walked.len() == 1);
+                        }
+                    }
+                }
+            }
+            for at in 0..FACES.len() {
+                run(&mut faces, &mut held, at, Step::Lose);
+            }
+            assert_eq!(
+                space.counts().used,
+                0,
+                "order {order}: every key given back"
+            );
+        }
+    }
+
+    /// The rows of a peer whose tables are let go of whole leave the lists of their keys, which another
+    /// face's rows are on still. Turned red by a reset or a drop that leaves a row named.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "declare-token",
+        feature = "peer-row-pools"
+    ))]
+    #[test]
+    fn a_peer_let_go_of_whole_leaves_its_keys_lists() {
+        use crate::declare::liveliness_subscriber::TokenNews;
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use wz_session_core_test_support::decl_token;
+
+        let space = keys(1024);
+        pools(16, space);
+        let keys = LentKeys::from(space);
+        let mut faces = [0, 1, 2].map(|place| {
+            let limits = SessionLimits::defaults();
+            let mut face = PeerTables::<Lent>::lent(&mut arena(1 << 16), space, rows(1), &limits)
+                .expect("the arena has the rows");
+            face.set_place(place);
+            let PeerTablesMut {
+                subscribers,
+                remote,
+                ..
+            } = face.views_mut();
+            let body = DeclareOwnedVariant::CodecZenohDeclToken(decl_token(4, 0, Some("demo/a")));
+            let spaces = subscribers.into_shared().mapping_spaces();
+            let mut news = TokenNews::default();
+            assert!(remote
+                .into_tokens()
+                .take_token(&body, spaces, false, &mut news));
+            Some(face)
+        });
+        let listed = || {
+            // SAFETY: no row changes while the list is read.
+            unsafe { tokens_on(&keys, "demo/a") }
+                .filter_map(|row| match row {
+                    TokenRow::Peer { face, .. } => Some(face),
+                    TokenRow::Own(_) => None,
+                })
+                .collect::<std::vec::Vec<usize>>()
+        };
+        assert_eq!(listed(), [2, 1, 0]);
+        faces[1] = None;
+        assert_eq!(listed(), [2, 0]);
+        assert!(!faces[0].as_ref().expect("held").tokens().said_alone(4));
+        faces[2] = None;
+        assert_eq!(listed(), [0]);
+        assert!(faces[0].as_ref().expect("held").tokens().said_alone(4));
+        faces[0] = None;
+        assert!(listed().is_empty());
+        assert_eq!(space.counts().used, 0);
     }
 
     fn lent(rows: PeerRows) -> PeerTables<Lent> {

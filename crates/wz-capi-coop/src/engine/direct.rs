@@ -4796,16 +4796,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if !numbered && !group.notes.stands_beside(sender) {
             return false;
         }
-        #[cfg(feature = "liveliness")]
-        let again = group.notes.says_tokens_again(sender);
         let named = super::registry::name_entity(
             &mut core.app,
             &mut core.faces,
             at,
             declare,
             group.notes.is_met_last(sender),
-            #[cfg(feature = "liveliness")]
-            again,
         );
         if named.asks {
             group.notes.note_owed(sender);
@@ -4826,7 +4822,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The Declare of a token a member says by the id of another it held: it started again, and counts
     /// its ids anew. The one held is told gone now, unless another says its key, or, where `declare`
-    /// answers an ask, kept until the answer ends (`Self::let_go_unsaid`), as it may say that one
+    /// names the ask it answers, kept until the answer ends (`Self::let_go_unsaid`), as it may say that one
     /// too, by another id. Then `declare` is taken as any other (`Self::declare_token`), whose answer
     /// this is.
     #[cfg(all(feature = "group", feature = "liveliness"))]
@@ -4847,10 +4843,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             group.notes.note_owed(sender);
         }
         let named = declare.view().interest_id.as_option().copied();
-        let again =
-            (self.group.as_ref()).is_some_and(|group| group.notes.says_tokens_again(sender));
         let mut moved = false;
-        if again || wz_session_core::extbound::answers_current_interest(named) {
+        if wz_session_core::extbound::answers_current_interest(named) {
             if let Some(place) = core.0.faces.get_mut(self.records.face.at()) {
                 place.row.peer.tokens_mut().set_aside(id);
             }
@@ -11055,6 +11049,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     marks.set_rests(true);
                 }
             }
+            #[cfg(wz_leaves_answers)]
+            addr_of_mut!((*at).words.line).write(wz_session_core::answer_line::LinePlace::new());
             #[cfg(any(wz_face_places, wz_send_lock))]
             addr_of_mut!((*at).words.up_from_take).write(AtomicU64::new(0));
             #[cfg(any(wz_kept_reports, feature = "call-cause"))]
@@ -11976,6 +11972,10 @@ pub(super) struct DirectWords<
     /// once its link has room, and by a send made after a take, which writes it first. How the
     /// session of its link ends is told in it too (`DirectEnd`).
     owes: owed::OwesMark,
+    /// The place of the row's link in the line of those whose reads stopped before a message there is
+    /// no room for (`left`): written under the session's lock, and out of the line as the link goes.
+    #[cfg(wz_leaves_answers)]
+    line: wz_session_core::answer_line::LinePlace,
     /// The number of the first take of a publish that can have found up the link the face's place
     /// holds now: one past the takes drawn when the place was given it (`Session::faces_reached`).
     /// A publish sends its leg to the face only where its own take reached the face and is this
@@ -12859,6 +12859,8 @@ fn print_the_fields_of_a_face_row() {
     fields.push(("last_reading", offset_of!(Row, words.last_reading)));
     #[cfg(all(wz_read_leaves, feature = "router"))]
     fields.push(("routed_held", offset_of!(Row, words.routed_held)));
+    #[cfg(wz_leaves_answers)]
+    fields.push(("line", offset_of!(Row, words.line)));
     #[cfg(any(wz_face_places, wz_send_lock))]
     fields.push(("up_from_take", offset_of!(Row, words.up_from_take)));
     #[cfg(any(wz_kept_reports, feature = "call-cause"))]
@@ -13681,6 +13683,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .takes
             .links_lost_by_lives
             .fetch_add(1, Ordering::Relaxed);
+        // One that no step found over, as by a close, may stand in the line still.
+        #[cfg(wz_leaves_answers)]
+        self.engine.leave_line(state, self.face);
         // The lost link's chains end with it.
         self.slot.rx_mut().end_link_chains();
         // The router retires a face it holds after this look, with the link gone: what the link
@@ -16235,7 +16240,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if read.waits_for_buffer {
             set.let_go(on);
             (owned.on, owned.room) = (None, false);
-            // One behind a get's call is told to read on (`Self::read_left_links`): it is turned
+            // One behind a get's call is told to read on (`Self::tell_line`): it is turned
             // meanwhile only for the rest of a write its stack had no room for.
             #[cfg(wz_leaves_answers)]
             if face.words.owes.word().behind() {
@@ -18525,7 +18530,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the end of any other time leaves a link where its answer waits still.
         #[cfg(all(wz_leaves_answers, wz_owners))]
         if calls.gets_ended {
-            self.read_left_links();
+            self.tell_left();
         }
         #[cfg(wz_owners)]
         let calls = self.owe_calls(calls);
@@ -23047,6 +23052,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if ended {
             cold_path();
             face.words.owes.end_link();
+            #[cfg(wz_leaves_answers)]
+            self.leave_line_over(face);
         }
         self.settle_pump(face, due_us);
         // The read waits for the link's room no more, and an answer may have come to wait for it since the
@@ -25462,7 +25469,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the link of the face at place `at` takes a request now, asked with nothing of the
     /// session held. None of one that keeps a chain, behind which nothing leaves, nor of a face
-    /// another send holds, whose holder wakes the reader as it lets go.
+    /// another send holds, whose holder wakes the reader as it lets go, nor of a link whose stack
+    /// failed a write: it stands until its reader reads its end, which is its loss.
     #[cfg(wz_asks_again)]
     #[cold]
     #[inline(never)]
@@ -25502,7 +25510,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let priority = wz_session_core::qos::Priority::DEFAULT;
-        session.actions.takes_message_now(true, priority)
+        if !session.actions.takes_message_now(true, priority) {
+            return false;
+        }
+        // Asked for room, a link that failed answers that it has some, for the send to report its end.
+        #[cfg(wz_runtime_link_owes)]
+        {
+            (send.as_ref())
+                .and_then(|send| send.link())
+                .is_some_and(|link| link.write_owed_now().is_ok())
+        }
+        #[cfg(not(wz_runtime_link_owes))]
+        {
+            true
+        }
     }
 
     /// Have `face`, whose step just armed its pump, stepped again at once where a put waits for its
@@ -32238,7 +32259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn send_places_are_free(&self) -> bool {
         // As [`Self::send_place_is_free`] marks its look.
-        let _under = crate::form::rank_tried(HoldRank::SendLock);
+        let _under = crate::form::rank_lent(HoldRank::SendLock, self);
         self.direct.iter().all(|face| {
             let tried = face.site.try_lend_under(PlaceKey::unlocked(), |_| ());
             !matches!(tried, Lend::Held)
@@ -32256,7 +32277,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key = PlaceKey::unlocked();
         // Marked as a hold of the send lock, which the place is taken under where the faces share
         // it: no send runs beside this look.
-        let _under = crate::form::rank_tried(HoldRank::SendLock);
+        let _under = crate::form::rank_lent(HoldRank::SendLock, self);
         !matches!(
             self.first_row().site.try_lend_under(key, |_| ()),
             Lend::Held

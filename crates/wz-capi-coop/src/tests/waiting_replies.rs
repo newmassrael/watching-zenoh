@@ -17,7 +17,7 @@ use super::sim::{
     beside_the_next_withheld_room, each_seed, room_again, room_for_one_write, IpEngine, Sim,
     StandIn, STAND_IN_AT,
 };
-use super::{config_zid, CatchAll, Command, ROUTER_ZID};
+use super::{config_zid, one_batch_a_lane, CatchAll, Command, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
 /// The sessions' wait for room.
@@ -131,7 +131,7 @@ fn answering_in(
                 },
                 tx_queue: waits(TxQueueConf {
                     expiry_keeps_session: true,
-                    ..config.tx_queue
+                    ..one_batch_a_lane(config.tx_queue)
                 }),
                 ..config
             })
@@ -893,7 +893,7 @@ fn a_reply_held_for_a_dialled_link_that_ends_is_lost_in_its_lives() {
                     tx_queue: TxQueueConf {
                         expiry_keeps_session: true,
                         wait_before_close_us: WAIT_US,
-                        ..config.tx_queue
+                        ..one_batch_a_lane(config.tx_queue)
                     },
                     ..config
                 })
@@ -1728,7 +1728,7 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
                     tx_queue: TxQueueConf {
                         wait_before_close_us: WAIT_US,
                         expiry_keeps_session: true,
-                        ..config.tx_queue
+                        ..one_batch_a_lane(config.tx_queue)
                     },
                     ..config
                 })

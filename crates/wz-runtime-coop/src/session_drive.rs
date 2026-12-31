@@ -487,53 +487,89 @@ pub trait InputStore {
     fn give(&self, room: &mut [u8]) -> (usize, bool);
 }
 
-/// A test's store of one link's input, of `most` bytes, each unit kept apart one of its own.
+/// A test's store of one link's input, of `most` bytes, each unit kept apart one of its own. It holds
+/// what it keeps in itself, as the links it is read into are tested without a heap too.
 #[cfg(all(test, wz_link_owes))]
 pub(crate) struct KeptInput {
-    pub(crate) units: core::cell::RefCell<alloc::collections::VecDeque<alloc::vec::Vec<u8>>>,
+    kept: core::cell::RefCell<KeptUnits>,
     most: usize,
+}
+
+/// What a [`KeptInput`] keeps: the bytes of its units in the order they came, and how long each is.
+#[cfg(all(test, wz_link_owes))]
+struct KeptUnits {
+    bytes: [u8; KeptInput::MOST_BYTES],
+    lengths: [usize; KeptInput::MOST_UNITS],
+    units: usize,
 }
 
 #[cfg(all(test, wz_link_owes))]
 impl KeptInput {
+    /// The most bytes a test's store may be made of.
+    const MOST_BYTES: usize = 1 << 12;
+    /// The most units a test may have kept at once: one more ends the test.
+    const MOST_UNITS: usize = 64;
+
     pub(crate) fn of(most: usize) -> Self {
+        assert!(most <= Self::MOST_BYTES, "a store of {most} bytes");
         Self {
-            units: core::cell::RefCell::default(),
+            kept: core::cell::RefCell::new(KeptUnits {
+                bytes: [0; Self::MOST_BYTES],
+                lengths: [0; Self::MOST_UNITS],
+                units: 0,
+            }),
             most,
         }
+    }
+
+    /// How many units are kept.
+    #[cfg(feature = "keeps-rest")]
+    pub(crate) fn units(&self) -> usize {
+        self.kept.borrow().units
     }
 }
 
 #[cfg(all(test, wz_link_owes))]
 impl InputStore for KeptInput {
     fn keep(&self, least: usize, _apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool {
-        let mut units = self.units.borrow_mut();
-        let kept: usize = units.iter().map(alloc::vec::Vec::len).sum();
-        let left = self.most.saturating_sub(kept);
-        if left < least {
+        let mut kept = self.kept.borrow_mut();
+        let KeptUnits {
+            bytes,
+            lengths,
+            units,
+        } = &mut *kept;
+        let held: usize = lengths[..*units].iter().sum();
+        let room = &mut bytes[held..self.most];
+        if room.len() < least {
             return false;
         }
-        let mut room = alloc::vec![0; left];
-        let got = read(&mut room);
-        room.truncate(got);
-        if !room.is_empty() {
-            units.push_back(room);
+        let got = read(room);
+        if got != 0 {
+            lengths[*units] = got;
+            *units += 1;
         }
         true
     }
 
     fn give(&self, room: &mut [u8]) -> (usize, bool) {
-        let mut units = self.units.borrow_mut();
-        let Some(first) = units.front_mut() else {
+        let mut kept = self.kept.borrow_mut();
+        let KeptUnits {
+            bytes,
+            lengths,
+            units,
+        } = &mut *kept;
+        if *units == 0 {
             return (0, false);
-        };
-        let gave = first.len().min(room.len());
-        room[..gave].copy_from_slice(&first[..gave]);
-        first.drain(..gave);
-        if first.is_empty() {
-            units.pop_front();
         }
-        (gave, !units.is_empty())
+        let gave = lengths[0].min(room.len());
+        room[..gave].copy_from_slice(&bytes[..gave]);
+        bytes.copy_within(gave.., 0);
+        lengths[0] -= gave;
+        if lengths[0] == 0 {
+            lengths.copy_within(1.., 0);
+            *units -= 1;
+        }
+        (gave, *units != 0)
     }
 }
 

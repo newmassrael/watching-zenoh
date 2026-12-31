@@ -213,24 +213,45 @@ pub(crate) type StateLock<T> = <CoopForm as LockForm>::Lock<T>;
 ))]
 pub(crate) type StateGuard<'a, T> = <CoopForm as LockForm>::Guard<'a, T>;
 
-/// The mark of a take of a lock of the form at `rank` that waits for its holder
-/// ([`HoldRank`]): checked before the wait and kept where other threads call in, whose takes
-/// wait; nothing where one thread makes every call, whose takes never wait.
+/// Fail a debug build that is to wait for a lock of the form at `rank` under one of a later rank
+/// ([`RankHeld::check_wait`]), where other threads call in.
+#[cfg(feature = "threads")]
 #[inline]
-pub(crate) fn rank_waited(rank: HoldRank) -> RankHeld {
+pub(crate) fn check_wait(rank: HoldRank) {
     if <CoopForm as ThreadForm>::OTHER_THREADS {
-        RankHeld::waited(rank)
+        RankHeld::check_wait(rank);
+    }
+}
+
+/// The mark of a take of `lock`, a lock of the form at `rank` ([`HoldRank`]), that waits for its
+/// holder: checked before the wait and kept where other threads call in, whose takes wait; nothing
+/// where one thread makes every call, whose takes never wait.
+#[inline]
+pub(crate) fn rank_waited<T: ?Sized>(rank: HoldRank, lock: &T) -> RankHeld {
+    if <CoopForm as ThreadForm>::OTHER_THREADS {
+        RankHeld::waited(rank, lock)
     } else {
         RankHeld::none()
     }
 }
 
-/// The mark of a take of a lock of the form at `rank` that waited for nothing, as
+/// The mark of a take of `lock`, a lock of the form at `rank`, that waited for nothing, as
 /// [`rank_waited`] marks one that waits, checked against nothing.
 #[inline]
-pub(crate) fn rank_tried(rank: HoldRank) -> RankHeld {
+pub(crate) fn rank_tried<T: ?Sized>(rank: HoldRank, lock: &T) -> RankHeld {
     if <CoopForm as ThreadForm>::OTHER_THREADS {
-        RankHeld::tried(rank)
+        RankHeld::tried(rank, lock)
+    } else {
+        RankHeld::none()
+    }
+}
+
+/// The mark of a lend of `cell`, whose lock of the form at `rank` is not taken
+/// ([`RankHeld::lent`]), kept where [`rank_tried`] keeps one.
+#[inline]
+pub(crate) fn rank_lent<T: ?Sized>(rank: HoldRank, cell: &T) -> RankHeld {
+    if <CoopForm as ThreadForm>::OTHER_THREADS {
+        RankHeld::lent(rank, cell)
     } else {
         RankHeld::none()
     }
@@ -280,7 +301,7 @@ pub(crate) fn lock_ranked<'a, T: 'a>(
     lock: &'a StateLock<T>,
     rank: HoldRank,
 ) -> RankedGuard<StateGuard<'a, T>> {
-    let rank = rank_waited(rank).naming(lock);
+    let rank = rank_waited(rank, lock);
     RankedGuard {
         guard: <CoopForm as LockForm>::lock(lock),
         _rank: rank,
@@ -309,7 +330,7 @@ pub(crate) fn try_lock_ranked<'a, T: 'a>(
     let guard = <CoopForm as LockForm>::try_lock(lock)?;
     Some(RankedGuard {
         guard,
-        _rank: rank_tried(rank).naming(lock),
+        _rank: rank_tried(rank, lock),
     })
 }
 
@@ -322,8 +343,8 @@ pub(crate) type LentGuarded<'a, T> = RankedGuard<StateGuard<'a, T>>;
 pub(crate) type LentGuarded<'a, T> = RankedGuard<&'a mut T>;
 
 /// The value of `lock`, lent with no take of the lock to a caller whose own guard keeps every
-/// other holder out. A debug build tries the lock and fails where another holds it; the mark of
-/// that hold names no lock, so the lockset check asks the caller's own guard of every take.
+/// other holder out. A debug build tries the lock and fails where another holds it; the hold is
+/// marked as a lend ([`rank_lent`]), so the lockset check asks the caller's own guard of every take.
 ///
 /// # Safety
 /// No other hold or lend of the value lives while this one does, and each before and after it is
@@ -343,14 +364,14 @@ pub(crate) unsafe fn lend_guarded<'a, T: 'a>(
         RankedGuard {
             // A test built without debug assertions waits for the holder instead of failing.
             guard: held.unwrap_or_else(|| <CoopForm as LockForm>::lock(lock)),
-            _rank: rank_tried(rank),
+            _rank: rank_lent(rank, lock),
         }
     }
     #[cfg(not(any(test, debug_assertions)))]
     RankedGuard {
         // SAFETY: the caller's contract: the value has no other holder while this lend lives.
         guard: unsafe { &mut *<CoopForm as LockForm>::data_ptr(lock) },
-        _rank: rank_tried(rank),
+        _rank: rank_lent(rank, lock),
     }
 }
 
@@ -554,16 +575,25 @@ mod tests {
 
     /// A value lent under its caller's own guard is reached and written, and the lock is free again
     /// once the lend ends; one lent beside a holder fails at once. Turned red by a lend that waits
-    /// for the holder, or that reaches the value beside it (`super::lend_guarded`).
+    /// for the holder, that reaches the value beside it or that does not say where it lies
+    /// (`super::lend_guarded`).
     #[cfg(all(feature = "threads", feature = "std", debug_assertions))]
     #[test]
     fn a_value_is_lent_under_its_callers_guard_and_never_beside_a_holder() {
         use super::{lend_guarded, try_lock_ranked, PlacedLock};
         use std::panic::{catch_unwind, AssertUnwindSafe};
-        use wz_runtime_coop::sync::HoldRank;
+        use wz_runtime_coop::sync::{HoldRank, RankHeld};
         let slot = PlacedLock::new(0_u32);
-        // SAFETY: this thread alone reaches the lock, which no hold or lend is made of meanwhile.
-        *unsafe { lend_guarded(&slot, HoldRank::ReadSlot) } = 7;
+        {
+            // SAFETY: this thread alone reaches the lock, which no hold or lend is made of
+            // meanwhile.
+            let mut lent = unsafe { lend_guarded(&slot, HoldRank::ReadSlot) };
+            *lent = 7;
+            let mut held = std::vec::Vec::new();
+            let named = RankHeld::each_lock_held(|at| held.push(at));
+            let at = core::ptr::from_ref(&*slot) as usize;
+            assert_eq!((named, held), (true, std::vec![at]), "whose the lend is");
+        }
         let held = try_lock_ranked(&slot, HoldRank::ReadSlot).expect("the lend is over");
         assert_eq!(*held, 7, "what the lend wrote");
         let beside = catch_unwind(AssertUnwindSafe(|| {
