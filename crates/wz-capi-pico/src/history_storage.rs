@@ -245,7 +245,8 @@ pub(crate) struct HistoryStorage {
 /// The bytes `storage` lends: `None` when its `bytes` is null and every other member zero, and
 /// `Z_EINVAL` when one is not, with no release run, since nothing was lent. Once `bytes` is
 /// not null, its release runs on every refusal here and later: `Z_EINVAL` for an overflow this
-/// build does not name, or fewer bytes than one record takes. Either way
+/// build does not name, or fewer bytes than `least`, what the history they are lent for takes to
+/// keep one record. Either way
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set.
 ///
 /// # Safety
@@ -256,6 +257,7 @@ pub(crate) struct HistoryStorage {
 #[inline(never)]
 pub(crate) unsafe fn take(
     storage: &zext_history_storage_t,
+    least: Option<usize>,
 ) -> Result<Option<HistoryStorage>, ZResult> {
     let reserved_set = storage.reserved != [0; 7];
     // SAFETY: the caller's.
@@ -284,7 +286,7 @@ pub(crate) unsafe fn take(
         _ => return Err(Z_EINVAL),
     };
     let lent = lent.aligned(ZEXT_HISTORY_STORAGE_ALIGN).ok_or(Z_EINVAL)?;
-    if lent_span_bytes(1, 0).is_none_or(|least| lent.span().len() < least) {
+    if least.is_none_or(|least| lent.span().len() < least) {
         return Err(Z_EINVAL);
     }
     Ok(Some(HistoryStorage {
@@ -306,6 +308,7 @@ pub(crate) unsafe fn take(
 unsafe fn lent_by<T: crate::sized_in::SizedIn>(
     ext: *const T,
     storage: impl FnOnce(&T) -> zext_history_storage_t,
+    least: Option<usize>,
 ) -> Result<Option<HistoryStorage>, ZResult> {
     if ext.is_null() {
         return Ok(None);
@@ -313,7 +316,7 @@ unsafe fn lent_by<T: crate::sized_in::SizedIn>(
     // SAFETY: the caller's.
     let ext = unsafe { crate::sized_in::read_in(ext) }?;
     // SAFETY: the caller's.
-    unsafe { take(&storage(&ext)) }
+    unsafe { take(&storage(&ext), least) }
 }
 
 /// The defaults [`zext_advanced_publisher_options_default`] writes.
@@ -403,7 +406,7 @@ pub unsafe extern "C" fn zext_declare_advanced_publisher(
         let read = unsafe { publisher_ext(ext) };
         // SAFETY: the caller's.
         #[cfg(not(feature = "link-history-gate"))]
-        let read = unsafe { lent_by(ext, |ext| ext.storage) };
+        let read = unsafe { lent_by(ext, |ext| ext.storage, lent_span_bytes(1, 0)) };
         let read = match read {
             Ok(read) => read,
             Err(code) => {
@@ -456,7 +459,7 @@ unsafe fn publisher_ext(
     // SAFETY: the caller's.
     let ext = unsafe { crate::sized_in::read_in(ext) }?;
     // SAFETY: the caller's.
-    let storage = unsafe { take(&ext.storage) }?;
+    let storage = unsafe { take(&ext.storage, lent_span_bytes(1, 0)) }?;
     if ext.reserved_link_history != [0; 4] {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
@@ -541,7 +544,7 @@ pub unsafe extern "C" fn zext_declare_advanced_subscriber(
         let read = unsafe { subscriber_ext(ext) };
         // SAFETY: the caller's.
         #[cfg(not(feature = "link-history-gate"))]
-        let read = unsafe { lent_by(ext, |ext| ext.storage) };
+        let read = unsafe { lent_by(ext, |ext| ext.storage, hold_back_bytes(1, 0)) };
         let read = match read {
             Ok(read) => read,
             Err(code) => {
@@ -596,7 +599,7 @@ unsafe fn subscriber_ext(
     // SAFETY: the caller's.
     let ext = unsafe { crate::sized_in::read_in(ext) }?;
     // SAFETY: the caller's.
-    let storage = unsafe { take(&ext.storage) }?;
+    let storage = unsafe { take(&ext.storage, hold_back_bytes(1, 0)) }?;
     let link_history = match ext.link_history {
         0 => false,
         1 => true,
@@ -726,7 +729,9 @@ mod tests {
         assert!(least() <= 512, "the bytes below hold one sample");
         let whole = storage(&mut words, 0, 512, ZEXT_HISTORY_REFUSE_NEW, &released);
         // SAFETY: the bundle and its bytes are live.
-        let taken = unsafe { take(&whole) }.expect("taken").expect("lent");
+        let taken = unsafe { take(&whole, lent_span_bytes(1, 0)) }
+            .expect("taken")
+            .expect("lent");
         assert_eq!(
             taken.lent.span().len(),
             512 - (ZEXT_HISTORY_STORAGE_ALIGN - 1)
@@ -746,7 +751,11 @@ mod tests {
         ];
         for (at, (bundle, code)) in refused.iter().enumerate() {
             // SAFETY: as above.
-            assert_eq!(unsafe { take(bundle) }.err(), Some(*code), "refusal {at}");
+            assert_eq!(
+                unsafe { take(bundle, lent_span_bytes(1, 0)) }.err(),
+                Some(*code),
+                "refusal {at}"
+            );
             assert_eq!(
                 released.0.load(Ordering::SeqCst),
                 2 + at,
@@ -757,7 +766,9 @@ mod tests {
             let anywhere = storage(&mut words, from, least(), 0, &released);
             let before = released.0.load(Ordering::SeqCst);
             // SAFETY: as above.
-            let taken = unsafe { take(&anywhere) }.expect("taken").expect("lent");
+            let taken = unsafe { take(&anywhere, lent_span_bytes(1, 0)) }
+                .expect("taken")
+                .expect("lent");
             let start = taken.lent.span().cast::<u8>().as_ptr() as usize;
             assert!(start.is_multiple_of(ZEXT_HISTORY_STORAGE_ALIGN), "{from}");
             assert_eq!(
@@ -779,7 +790,7 @@ mod tests {
     fn null_bytes_lend_nothing_and_refuse_any_other_member_unreleased() {
         // SAFETY: a bundle of no bytes.
         assert!(matches!(
-            unsafe { take(&zext_history_storage_t::NONE) },
+            unsafe { take(&zext_history_storage_t::NONE, lent_span_bytes(1, 0)) },
             Ok(None)
         ));
         let released = Released(AtomicUsize::new(0));
@@ -799,14 +810,18 @@ mod tests {
         ];
         for (at, bundle) in set.iter().enumerate() {
             // SAFETY: bundles of no bytes.
-            assert_eq!(unsafe { take(bundle) }.err(), Some(Z_EINVAL), "member {at}");
+            assert_eq!(
+                unsafe { take(bundle, lent_span_bytes(1, 0)) }.err(),
+                Some(Z_EINVAL),
+                "member {at}"
+            );
         }
         let reserved = zext_history_storage_t {
             reserved: [0, 0, 0, 1, 0, 0, 0],
             ..zext_history_storage_t::NONE
         };
         // SAFETY: a bundle of no bytes.
-        let refused = unsafe { take(&reserved) }.err();
+        let refused = unsafe { take(&reserved, lent_span_bytes(1, 0)) }.err();
         assert_eq!(refused, Some(crate::result::ZEXT_ERR_UNSUPPORTED));
         assert_eq!(released.0.load(Ordering::SeqCst), 0);
     }
@@ -826,7 +841,7 @@ mod tests {
         let mut taken = 0;
         crate::sized_in::the_size_rule_holds(&whole, Z_OK, |at| {
             // SAFETY: the rule's buffers hold their `struct_size` bytes, and `words` is live.
-            match unsafe { lent_by(at, |ext| ext.storage) } {
+            match unsafe { lent_by(at, |ext| ext.storage, lent_span_bytes(1, 0)) } {
                 Ok(Some(storage)) => {
                     taken += 1;
                     drop(storage);
@@ -840,7 +855,7 @@ mod tests {
         let none: *const zext_advanced_subscriber_options_t = core::ptr::null();
         // SAFETY: null options are the case under test.
         assert!(matches!(
-            unsafe { lent_by(none, |ext| ext.storage) },
+            unsafe { lent_by(none, |ext| ext.storage, lent_span_bytes(1, 0)) },
             Ok(None)
         ));
     }
@@ -946,7 +961,8 @@ mod tests {
         let read = |ext: &WithGate| {
             let at = core::ptr::from_ref(ext).cast::<zext_advanced_subscriber_options_t>();
             // SAFETY: `at` holds its `struct_size` readable bytes and lends none.
-            unsafe { lent_by(at, |ext| ext.storage) }.map(|storage| storage.is_none())
+            unsafe { lent_by(at, |ext| ext.storage, lent_span_bytes(1, 0)) }
+                .map(|storage| storage.is_none())
         };
         assert_eq!(read(&program(1)), Err(ZEXT_ERR_UNSUPPORTED));
         assert_eq!(read(&program(0)), Ok(true));
@@ -1035,7 +1051,8 @@ mod tests {
         let read = |ext: &WithGate| {
             let at = core::ptr::from_ref(ext).cast::<zext_advanced_publisher_options_t>();
             // SAFETY: `at` holds its `struct_size` readable bytes and lends none.
-            unsafe { lent_by(at, |ext| ext.storage) }.map(|storage| storage.is_none())
+            unsafe { lent_by(at, |ext| ext.storage, lent_span_bytes(1, 0)) }
+                .map(|storage| storage.is_none())
         };
         assert_eq!(read(&program(500)), Err(ZEXT_ERR_UNSUPPORTED));
         assert_eq!(read(&program(0)), Ok(true));
@@ -1084,7 +1101,12 @@ mod tests {
         );
         // SAFETY: the defaults lend no bytes.
         assert!(matches!(
-            unsafe { take(&zext_advanced_publisher_options_t::DEFAULT.storage) },
+            unsafe {
+                take(
+                    &zext_advanced_publisher_options_t::DEFAULT.storage,
+                    lent_span_bytes(1, 0),
+                )
+            },
             Ok(None)
         ));
     }
