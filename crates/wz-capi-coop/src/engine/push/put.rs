@@ -683,6 +683,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    #[cfg(wz_write_reports)]
+    fn dropped_at(&mut self, at: usize) {
+        if let Some(report) = self.legs.leg.report() {
+            report.settle(at, link_report::LinkOutcome::Dropped);
+        }
+    }
+
     #[cfg(wz_drops_whole)]
     fn dropped_as_one(&mut self) {
         self.legs.wait.drop_as_one();

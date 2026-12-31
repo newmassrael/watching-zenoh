@@ -43,7 +43,14 @@ pub(in crate::engine) struct PlaceKey<'h, W = Tries>(PhantomData<(&'h (), W)>);
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct Tries;
 
-/// Of a [`PlaceKey`] whose take waits for whatever holds the place now.
+/// Of a [`PlaceKey`] whose take waits for whatever holds the place now. Named in the forms that have a
+/// door which takes such a key ([`RowSite::lend_told_under`], [`RowSite::hold_send_under`]).
+#[cfg(any(
+    wz_lends_actions,
+    wz_owes_answers,
+    feature = "group",
+    feature = "app-transport"
+))]
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct Waits;
 
@@ -81,6 +88,12 @@ pub(in crate::engine) enum Waiter {
 
 impl<'h> PlaceKey<'h> {
     /// The key of a take that waits, made by `_who`.
+    #[cfg(any(
+        wz_lends_actions,
+        wz_owes_answers,
+        feature = "group",
+        feature = "app-transport"
+    ))]
     #[inline(always)]
     pub(in crate::engine) fn waiting(self, _who: Waiter) -> PlaceKey<'h, Waits> {
         PlaceKey(PhantomData)

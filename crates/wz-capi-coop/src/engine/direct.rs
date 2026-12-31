@@ -117,9 +117,11 @@ use wz_runtime_coop::faces::PortsFound;
 #[cfg(wz_place_waits)]
 use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(
+    not(wz_one_lock),
     wz_transmit_hold,
     wz_face_writes,
     feature = "group",
+    feature = "app-transport",
     wz_owes_answers,
     not(any(feature = "listen", wz_send_lock))
 ))]
@@ -454,6 +456,11 @@ pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink, P: ?Size
     #[inline(always)]
     fn no_link(&mut self, _at: usize) {}
 
+    /// The publish is dropped on the face at place `at`, behind another send there. Nothing by
+    /// default: its sender is told by what the walk answers.
+    #[inline(always)]
+    fn dropped_at(&mut self, _at: usize) {}
+
     /// The publish is judged on all of its faces together, and dropped on one of them was dropped on
     /// every one. Nothing by default: its sender is told by what the walk answers.
     #[inline(always)]
@@ -557,12 +564,14 @@ fn places_below(left: usize) -> u64 {
     }
 }
 
-pub(super) use row_site::{PlaceKey, RowSite};
 #[allow(
     unused_imports,
     reason = "a form with one thread and no group waits for no place"
 )]
-pub(super) use row_site::{Waiter, Waits};
+pub(super) use row_site::Waiter;
+#[cfg(any(feature = "group", wz_lends_actions))]
+use row_site::Waits;
+pub(super) use row_site::{PlaceKey, RowSite};
 
 #[cfg(feature = "queryable")]
 use wz_session_core::driver_loop::{AskPlace, AskRoom};
@@ -28867,6 +28876,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_behind_waiters)]
         if self.dropped_behind(&mut walk.behind, at) {
+            leg.dropped_at(at);
             return None;
         }
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
@@ -28882,6 +28892,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Err(told) => {
                 let dropped = self.dropped_on_face(at, told);
+                leg.dropped_at(at);
                 if walk.whole {
                     leg.dropped_as_one();
                     return Some(dropped);

@@ -137,6 +137,12 @@ unsafe fn advanced_with(
     publisher
 }
 
+/// Have the next session `world` opens told of each put its links had no room for (`peer-drop-told`),
+/// which a peer's goes on past otherwise.
+fn told_of_drops_next_open(world: &World) {
+    crate::redial_world::policies_next_open(world, &[(c"peer-drop-told", c"on")]);
+}
+
 /// Put the `at`th sample of `bytes` bytes by `publisher`, what came of it answered: it is kept whomever
 /// it reached.
 unsafe fn put_on(
