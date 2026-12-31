@@ -7076,19 +7076,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.send_close_bytes(reason, self.close_scope_is_session(), by.message());
     }
 
-    /// What this session asks the peer of this link ahead of its Close, to learn that the peer read
-    /// all it was sent (`close-confirm`): `None` where it asks nothing. It asks a peer that dialled
+    /// Whether this session asks the peer of this link, ahead of its Close, whether it read all it was
+    /// sent (`close-confirm`), read alike by whoever writes the link and by its reader. It asks a peer that dialled
     /// it over a stream, whose program may keep its socket past its session, and so never end the
     /// stream, as zenoh-pico's does (`vendor/zenoh-pico/src/transport/peer.c` @
     /// `if (src->_owns_socket) {`); not a router or a client, whose link is its session's, nor one
     /// whose ids or batches are of another size or form than the question's.
-    ///
-    /// Made of what the session holds, alike however often it is asked for once the link was told
-    /// its end ([`Self::tell_link_end`]): the link that kept the question for want of room, and the
-    /// read that hears its answer, are handed the same.
     #[cfg(wz_close_asks)]
     #[inline(never)]
-    pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+    fn asks_at_end(&self) -> bool {
         use crate::policy::CloseConfirm;
         /// A peer's role as its INIT says it ([`Self::peer_whatami_wire`]).
         const PEER: u8 = 1;
@@ -7102,20 +7098,49 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let asks = asks && !self.is_lowlatency();
         #[cfg(feature = "transport-compression")]
         let asks = asks && !self.is_compression();
-        if !asks {
-            return None;
-        }
+        asks
+    }
+
+    /// What this session asks the peer of this link ahead of its Close, to learn that the peer read
+    /// all it was sent: `None` where it asks nothing (`Self::asks_at_end`).
+    ///
+    /// For a caller that holds the link's send place, whose count its number is read of: alike
+    /// however often it is asked for once the link was told its end ([`Self::tell_link_end`]), so a
+    /// link that kept the question for want of room is handed the same. Whoever holds no place hears
+    /// the answer by [`Self::answer_awaited`].
+    #[cfg(wz_close_asks)]
+    #[inline(never)]
+    pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+        let answer = self.answer_awaited()?;
         let mask = self.negotiated_sn_mask();
         let sn = self
             .tx
             .next_number(crate::qos::Priority::DEFAULT, true, mask);
-        crate::close_confirm::CloseQuestion::of(&self.params.zid, sn)
+        Some(crate::close_confirm::CloseQuestion::of(answer, sn))
     }
 
     /// [`Self::end_question`] of a build that asks none.
     #[cfg(not(wz_close_asks))]
     #[inline(always)]
     pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+        None
+    }
+
+    /// What the peer of this link answers what this session asked it by ([`Self::end_question`]):
+    /// made of nothing a send on the link moves, so the link's reader asks for it with no send place
+    /// held.
+    #[cfg(wz_close_asks)]
+    pub fn answer_awaited(&self) -> Option<crate::close_confirm::CloseAnswer> {
+        if !self.asks_at_end() {
+            return None;
+        }
+        crate::close_confirm::CloseAnswer::of(&self.params.zid)
+    }
+
+    /// [`Self::answer_awaited`] of a build that asks none.
+    #[cfg(not(wz_close_asks))]
+    #[inline(always)]
+    pub fn answer_awaited(&self) -> Option<crate::close_confirm::CloseAnswer> {
         None
     }
 

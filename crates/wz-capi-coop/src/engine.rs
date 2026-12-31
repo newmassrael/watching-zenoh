@@ -4277,6 +4277,35 @@ impl Standing {
     }
 }
 
+/// The end of the one close that released the session, which every other close of it waits for with no
+/// end of time (`Session::close_again`): said as this is dropped, so on each way out of that close, the
+/// unwind of a panic of the program's inside it among them. One that unwinds before it raised
+/// [`Standing::RELEASED`] leaves the session released all the same, as it left the rest of it.
+#[cfg(feature = "threads")]
+struct EndsForTheOthers<
+    's,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(&'s Session<L, C, Abi>);
+
+#[cfg(feature = "threads")]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
+    for EndsForTheOthers<'_, L, C, Abi>
+{
+    #[inline(always)]
+    fn drop(&mut self) {
+        let stage = self.0.standing.stage();
+        if stage < Standing::RELEASED + Standing::ENDED {
+            self.0.raise(
+                stage
+                    .max(Standing::RELEASED)
+                    .saturating_add(Standing::ENDED),
+            );
+        }
+    }
+}
+
 /// What stands for the count of a drop under way (`Session::under_way`) in a build of one thread.
 #[cfg(not(feature = "threads"))]
 struct NotCounted;
@@ -11519,6 +11548,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
 
     fn end_question(&self) -> Option<wz_session_core::close_confirm::CloseQuestion> {
         self.actions.end_question()
+    }
+
+    fn answer_awaited(&self) -> Option<wz_session_core::close_confirm::CloseAnswer> {
+        self.actions.answer_awaited()
     }
 
     #[cfg(feature = "app-transport")]
@@ -33113,6 +33146,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return;
         }
+        // From here on every other close waits for this one (`Self::close_again`).
+        #[cfg(feature = "threads")]
+        let ends = EndsForTheOthers(self);
         #[cfg(wz_reads_out_beside)]
         self.reading_out.set_open(false);
         // No handle reaches the session from here on: a key, a query or a token kept past the
@@ -33275,11 +33311,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A close beside this one returns from here on, and its program may let go of the session.
         #[cfg(feature = "threads")]
-        self.raise(if over {
-            Standing::OVER
-        } else {
-            self.standing.stage().saturating_add(Standing::ENDED)
-        });
+        {
+            if over {
+                self.raise(Standing::OVER);
+            }
+            drop(ends);
+        }
     }
 
     /// The watches of the peers' declarations end with the session, which its close released: each
@@ -33377,6 +33414,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn is_released(&self) -> bool {
         self.standing.released()
+    }
+
+    /// Whether the close that released the session ended (`Standing::ENDED`).
+    #[cfg(all(
+        test,
+        feature = "model",
+        feature = "listen",
+        feature = "push",
+        feature = "threads"
+    ))]
+    pub(crate) fn close_ended(&self) -> bool {
+        self.standing.ended()
     }
 
     /// A close of a session another close of it closed or is closing, from outside the session's own
