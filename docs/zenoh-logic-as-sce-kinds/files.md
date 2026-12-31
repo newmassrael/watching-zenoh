@@ -310,6 +310,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/image_layout.rs` | excluded: test | A test-only measurement of the image's parts, built under `cfg(test)` alone. |
 | `crates/wz-capi-coop/src/engine/ingress.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/keep_alive_judge.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/laid.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/leader_seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/lease_task.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/lease_turn.rs` | S7 | |
@@ -527,14 +528,17 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group/stock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/closing.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/laid.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/one_limit.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/owed.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/own_sends.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/program_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/program_wait/held.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/refused.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/send_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/turns.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/untold.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_first_close.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_held.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_pace.rs` | excluded: test | Test-only file by its name. |

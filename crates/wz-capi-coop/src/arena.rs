@@ -532,7 +532,7 @@ pub enum ArenaPart {
     GossipHeard,
     GossipOwed,
     GossipDials,
-    /// The seats of the changes of the faces' held untold ([`SessionRows::face_seats`]).
+    /// The seats of the changes of the faces' held untold ([`LaidPlan::face_seats`]).
     FaceSeats,
     LinkCells,
     /// The records of the ABI's tables of places ([`ArenaPlan::holding_places`]), one for each
@@ -728,7 +728,10 @@ impl ArenaPart {
             Self::PeerRowDirectory => (c"peer row directory", c""),
             Self::KeptRecords => (c"kept records", c""),
             #[cfg(wz_replies_by_link)]
-            Self::UnsentReplies => (c"unsent replies", c"MAX_FACES + 1, MAX_REPLY_PAYLOAD_BYTES"),
+            Self::UnsentReplies => (
+                c"unsent replies",
+                c"MAX_FACES + 1 + groups, MAX_REPLY_PAYLOAD_BYTES",
+            ),
             #[cfg(wz_links_lent)]
             Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
@@ -2447,7 +2450,7 @@ impl TransportRows {
 
     /// The groups the plan counts, whose faces lie right past the dial role's place
     /// ([`places_of`]): none in a build that joins none.
-    #[cfg(wz_replies_by_link)]
+    #[cfg(feature = "connectivity")]
     pub(crate) const fn groups_counted(&self) -> usize {
         #[cfg(feature = "group")]
         return self.group_rows();
@@ -2520,16 +2523,12 @@ pub struct SessionRows {
     /// gossip.
     #[cfg(wz_gossip_rows)]
     gossip: GossipRowCounts<Count>,
-    /// Where the plan laid the kept Requests' place out, and past it the stores of the unsent replies
-    /// ([`Self::reply_stores_at`]).
-    #[cfg(wz_owes_answers)]
-    kept_at: At,
-    /// Where it laid the gossip's rows out: its nodes', its faces', then the span it owes in.
-    #[cfg(wz_gossip_rows)]
-    gossip_at: At,
-    /// Where it laid the seats of the faces' changes out, and how many ([`Self::face_seats`]).
-    #[cfg(feature = "connectivity")]
-    seats: (At, Count),
+    /// Where the plan laid out what the session keeps past its peers' pools, each row right past the
+    /// one before it, so one place says all of theirs: the kept Requests' ([`Self::kept_at`]), the
+    /// stores of the unsent replies ([`Self::reply_stores_at`]), the seats of the faces' changes
+    /// ([`LaidPlan::face_seats`]) and the gossip's rows ([`LaidPlan::gossip_at`]).
+    #[cfg(any(wz_owes_answers, wz_gossip_rows, feature = "connectivity"))]
+    rest_at: At,
     /// Where it laid the directory of the peers' pools out, their heads after it.
     #[cfg(wz_peer_pools)]
     directory_at: At,
@@ -2563,12 +2562,8 @@ impl SessionRows {
             faces: Count::NONE,
             owed_bytes: Count::NONE,
         },
-        #[cfg(wz_owes_answers)]
-        kept_at: At::START,
-        #[cfg(wz_gossip_rows)]
-        gossip_at: At::START,
-        #[cfg(feature = "connectivity")]
-        seats: (At::START, Count::NONE),
+        #[cfg(any(wz_owes_answers, wz_gossip_rows, feature = "connectivity"))]
+        rest_at: At::START,
         #[cfg(wz_peer_pools)]
         directory_at: At::START,
         #[cfg(wz_peer_pools)]
@@ -2580,37 +2575,14 @@ impl SessionRows {
     /// Where the plan laid the kept Requests' place out.
     #[cfg(wz_owes_answers)]
     pub(crate) const fn kept_at(&self) -> At {
-        self.kept_at
+        self.rest_at
     }
 
     /// Where the plan laid the stores of the unsent replies out, [`LaidPlan::reply_stores`] of them:
     /// right past the kept Requests' place.
     #[cfg(wz_replies_by_link)]
     pub(crate) const fn reply_stores_at(&self) -> At {
-        self.kept_at.past(self.kept_bytes())
-    }
-
-    /// Where the plan laid the gossip's rows out.
-    #[cfg(wz_gossip_rows)]
-    pub(crate) const fn gossip_at(&self) -> At {
-        self.gossip_at
-    }
-
-    /// The seats of the queue the faces' plane holds the changes untold in, made in `laid` where
-    /// the plan laid them out: as many as the session's places of faces and groups fill
-    /// (`told::face_seats`), so the queue is never full. Nothing is written there before a change
-    /// is held, which one is only while the program watches the faces.
-    #[cfg(feature = "connectivity")]
-    pub(crate) fn face_seats(&self, laid: &Laid) -> wz_session_core::face_plane::SeatCells {
-        use wz_session_core::face_plane::{Seat, SeatCells};
-        let (at, seats) = self.seats;
-        let seats = seats.get();
-        let bytes = seats.saturating_mul(core::mem::size_of::<Seat>());
-        let cells = NonNull::slice_from_raw_parts(laid.span(at, bytes).cast(), seats);
-        // SAFETY: the plan laid the span out for the seats alone, on an arena's alignment, which is
-        // a seat's; it is the arena's, which the session's image holds past the plane they are lent
-        // to, and nothing else is lent of it.
-        unsafe { SeatCells::lent(cells) }
+        self.kept_at().past(self.kept_bytes())
     }
 
     /// Where the plan laid the directory of the peers' pools out.
@@ -3348,14 +3320,71 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         self.face_sets() == 1
     }
 
-    /// The stores of unsent replies the arena lends, one for each set of face tables but its groups'
-    /// (`engine::owed::LinkStores`): a group drops the reply its socket refuses, and holds none.
+    /// The stores of unsent replies the arena lends, one for each set of face tables
+    /// (`engine::owed::LinkStores`).
     #[cfg(wz_replies_by_link)]
     pub(crate) const fn reply_stores(&self) -> usize {
-        self.session
-            .face_sets
-            .get()
-            .saturating_sub(self.transport.groups_counted())
+        self.session.face_sets.get()
+    }
+
+    /// Where the plan laid the seats of the faces' changes out: right past the stores of the unsent
+    /// replies, or what of the run a build without them lays out before them
+    /// (`SessionRows::rest_at`).
+    #[cfg(any(wz_gossip_rows, feature = "connectivity"))]
+    const fn seats_at(&self) -> At {
+        let at = self.session.rest_at;
+        #[cfg(wz_owes_answers)]
+        let at = at.past(self.session.kept_bytes());
+        #[cfg(wz_replies_by_link)]
+        let at = at.past_rows(self.reply_stores(), crate::engine::REPLY_STORE_BYTES);
+        at
+    }
+
+    /// How many seats the faces' changes take: as many as the session's places of faces and groups
+    /// fill (`told::face_seats`), so their queue is never full.
+    #[cfg(feature = "connectivity")]
+    const fn seats(&self) -> usize {
+        crate::engine::told::face_seats(
+            self.session.face_sets.get(),
+            self.transport.groups_counted(),
+        )
+    }
+
+    /// The seats of the queue the faces' plane holds the changes untold in ([`Self::seats`]), made in
+    /// `laid` where the plan laid them out. Nothing is written there before a change is held, which one
+    /// is only while the program watches the faces.
+    #[cfg(feature = "connectivity")]
+    pub(crate) fn face_seats(&self, laid: &Laid) -> wz_session_core::face_plane::SeatCells {
+        use wz_session_core::face_plane::{Seat, SeatCells};
+        let seats = self.seats();
+        let bytes = seats.saturating_mul(core::mem::size_of::<Seat>());
+        let cells = NonNull::slice_from_raw_parts(laid.span(self.seats_at(), bytes).cast(), seats);
+        // SAFETY: the plan laid the span out for the seats alone, on an arena's alignment, which is
+        // a seat's; it is the arena's, which the session's image holds past the plane they are lent
+        // to, and nothing else is lent of it.
+        unsafe { SeatCells::lent(cells) }
+    }
+
+    /// Where the plan laid the gossip's rows out, right past the seats: its nodes', its faces', then
+    /// the span it owes in.
+    #[cfg(wz_gossip_rows)]
+    pub(crate) const fn gossip_at(&self) -> At {
+        let at = self.seats_at();
+        #[cfg(feature = "connectivity")]
+        let at = at.past_rows(
+            self.seats(),
+            core::mem::size_of::<wz_session_core::face_plane::Seat>(),
+        );
+        at
+    }
+
+    /// Where the body's next row lies: the arena's first byte once the body is past the bits an
+    /// offset has, which no open of such a plan reads.
+    const fn body_end(&self) -> At {
+        match self.body {
+            PAST => At::START,
+            sum => At::after(sum, true),
+        }
     }
 
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
@@ -3931,27 +3960,32 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
         #[cfg(feature = "queryable")]
         self.lent_asked(held_queries_limit(limits));
+        // From here on the rows `SessionRows::rest_at` names, in the order it names them.
+        #[cfg(any(wz_owes_answers, wz_gossip_rows, feature = "connectivity"))]
+        {
+            self.laid.session.rest_at = self.laid.body_end();
+        }
         // What the session keeps in the lines of its links while they owe answers: streams' alone, whose peer
         // makes room only by reading what this session reads on for.
         #[cfg(wz_owes_answers)]
         if shape.streams {
             self.laid.session.keeps_requests = true;
-            self.laid.session.kept_at =
-                self.put(ArenaPart::KeptRecords, 1, crate::engine::KEPT_RECORD_BYTES);
+            self.put(ArenaPart::KeptRecords, 1, self.laid.session.kept_bytes());
         }
-        // The replies a link has no room for, a store for each place a link may take: only their
-        // addresses, until a link takes nothing.
+        // The replies a link has no room for and the puts laid for it, a store for each place of the faces:
+        // only their addresses, until one is held.
         #[cfg(wz_replies_by_link)]
-        {
-            let stores_at = self.put(
-                ArenaPart::UnsentReplies,
-                self.laid.reply_stores(),
-                crate::engine::REPLY_STORE_BYTES,
-            );
-            if !self.laid.session.keeps_requests {
-                self.laid.session.kept_at = stores_at;
-            }
-        }
+        self.put(
+            ArenaPart::UnsentReplies,
+            self.laid.reply_stores(),
+            crate::engine::REPLY_STORE_BYTES,
+        );
+        #[cfg(feature = "connectivity")]
+        self.put(
+            ArenaPart::FaceSeats,
+            self.laid.seats(),
+            core::mem::size_of::<wz_session_core::face_plane::Seat>(),
+        );
         // The rows of the gossip of a session that may gossip, where it is held in rows: its
         // nodes, a row for each face that is a link's (the dial role's and each one beside it),
         // the ring of what it heard, and the span it owes in.
@@ -3995,23 +4029,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             ];
             // By name, so that a row of the array no line lays out is an unused binding.
             let [nodes, held, heard, owed, dials] = rows;
-            self.laid.session.gossip_at = self.put(nodes.name, nodes.count, nodes.entry_bytes);
+            self.put(nodes.name, nodes.count, nodes.entry_bytes);
             self.put(held.name, held.count, held.entry_bytes);
             self.put(heard.name, heard.count, heard.entry_bytes);
             self.put(owed.name, owed.count, owed.entry_bytes);
             self.put(dials.name, dials.count, dials.entry_bytes);
-        }
-        #[cfg(feature = "connectivity")]
-        {
-            let seats = crate::engine::told::face_seats(
-                places_of(faces, shape.groups),
-                group_rows(shape.groups),
-            );
-            let bytes = core::mem::size_of::<wz_session_core::face_plane::Seat>();
-            self.laid.session.seats = (
-                self.put(ArenaPart::FaceSeats, seats, bytes),
-                self.held(seats),
-            );
         }
         // The waits the session's read makes at once, held in the image where it holds the
         // tables, so the read gathers each wait into rows the open took nothing of the heap for.
@@ -4279,10 +4301,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if PlacesMeet::of(rows, kinds).is_some() {
             self.lay_room(ArenaPart::AbiPlaceRoom);
         }
-        self.laid.places.kept_places_at = match self.laid.body {
-            PAST => At::START,
-            sum => At::after(sum, true),
-        };
+        self.laid.places.kept_places_at = self.laid.body_end();
         self.lay_places_run(rows, kinds, false);
     }
 
@@ -8492,6 +8511,52 @@ mod tests {
             *sum = sum.checked_add(row.span()?)?;
         }
         None
+    }
+
+    /// The rows past the peers' pools lie where the one place the plan keeps of them says, each past
+    /// the bytes of those before it: a dial's, a peer's that gossips over streams and one's of
+    /// datagrams alone, which keeps no Request. Turned red by a row put among them that their places do
+    /// not count, or by one counted that the plan does not lay out.
+    #[cfg(any(wz_owes_answers, wz_gossip_rows, feature = "connectivity"))]
+    #[test]
+    fn the_rows_past_the_pools_lie_where_the_first_of_them_says() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let limits = SessionLimits::defaults();
+        let dial = PlanShape::dial_only(1, 2048, &policy);
+        for shape in [
+            dial,
+            PlanShape {
+                #[cfg(wz_gossip_rows)]
+                gossips: true,
+                ..dial
+            },
+            PlanShape {
+                streams: false,
+                ..dial
+            },
+        ] {
+            let plan = ArenaPlan::planned(shape, &limits).expect("the build lays a dial out");
+            let mut laid = 0;
+            let mut lies = |part, at: At| {
+                let Some(found) = offset_of(&plan, part) else {
+                    return;
+                };
+                assert_eq!(at, found, "{part:?} of {shape:?}");
+                laid += 1;
+            };
+            #[cfg(wz_owes_answers)]
+            lies(ArenaPart::KeptRecords, plan.session().kept_at());
+            #[cfg(wz_replies_by_link)]
+            lies(ArenaPart::UnsentReplies, plan.session().reply_stores_at());
+            #[cfg(feature = "connectivity")]
+            lies(ArenaPart::FaceSeats, plan.seats_at());
+            #[cfg(wz_gossip_rows)]
+            lies(ArenaPart::GossipNodes, plan.gossip_at());
+            assert!(
+                laid > 0 || cfg!(not(any(wz_replies_by_link, feature = "connectivity"))),
+                "CONTROL: the plan lays one of them out: {shape:?}"
+            );
+        }
     }
 
     /// The bytes of the engine's rows the tests below place, and how far into a page they end.

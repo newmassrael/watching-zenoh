@@ -327,7 +327,7 @@ fn written_for_two_puts(sim: &Sim) -> [Vec<u8>; 2] {
 /// Between two nodes of one dictionary a put under `shared` is one frame of one message, its key
 /// named by the dictionary's id, alone or with the rest of the key: nothing goes ahead of it, and
 /// nothing of the key's text the id says goes with it. Turned red by a link that names keys as
-/// `declared` to a peer that announced its dictionary (`LinkKeys::form`).
+/// `declared` to a peer that announced its dictionary (`LinkKeys::naming`).
 #[test]
 #[cfg(feature = "push")]
 fn a_put_between_two_nodes_of_one_dictionary_is_one_message_by_the_id() {
@@ -410,7 +410,7 @@ fn heard_between(
 /// the other's handshake that it holds another dictionary, and both name and read as `declared`
 /// from there on, which each link's log says once. The CONTROL is the two of one dictionary, whose
 /// logs say nothing. Turned red by a link that keeps its form past the peer's word
-/// (`LinkKeys::form`), or by an id of the other's read in this node's (`LinkKeys::reads_by_ids`).
+/// (`LinkKeys::naming`), or by an id of the other's read in this node's (`LinkKeys::reads_by_ids`).
 #[test]
 #[cfg(feature = "push")]
 fn two_nodes_of_two_dictionaries_hear_every_put_on_its_own_key() {
@@ -783,7 +783,7 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
 mod shared_get_allocations {
     use std::sync::atomic::AtomicUsize;
 
-    use wz_session_core::shared_key_ids::{key_wire, KeyWire};
+    use wz_session_core::shared_key_ids::{key_wire, KeyNaming, KeyWire};
 
     use super::super::get::{count_end, ignore_reply};
     use super::super::redial_heap::{counted, FIRST_MESSAGE_BLOCKS};
@@ -805,7 +805,7 @@ mod shared_get_allocations {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             assert_eq!(
-                key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", 0, false),
+                key_wire(KeyNaming::Shared, &dictionary(), "lab/q/x", 0, false),
                 KeyWire::Shared {
                     id: 43,
                     suffix: Some("/x")

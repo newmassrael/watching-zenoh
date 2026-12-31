@@ -146,7 +146,8 @@ fn view_parameters<'f>(query: &QueryView<'f>) -> Option<&'f [u8]> {
 /// not the view. The key is held as the parts its wireexpr carries, an id and a suffix, and read
 /// through the peer's and our own spaces where the Request is dispatched, so nothing here borrows a
 /// table that a declaration may write in between.
-#[derive(Clone)]
+#[cfg_attr(feature = "pubsub-ts-stack", derive(Clone))]
+#[cfg_attr(not(feature = "pubsub-ts-stack"), derive(Clone, Copy))]
 pub(crate) struct RequestAsk<'f> {
     /// The bytes the Request occupies in its frame, which it is read from again for its owned
     /// projection ([`Self::read_again`]) and kept from.
@@ -243,9 +244,14 @@ impl<'f> RequestAsk<'f> {
     /// The Request, its key said whole as `key`.
     #[cfg(wz_asked_requests)]
     pub(crate) fn under(&self, key: &'f str) -> Self {
+        // An ask that holds a stack of its own is no value to copy whole.
+        #[cfg(feature = "pubsub-ts-stack")]
+        let said = self.clone();
+        #[cfg(not(feature = "pubsub-ts-stack"))]
+        let said = *self;
         Self {
             key: ViewedParts::whole(key),
-            ..self.clone()
+            ..said
         }
     }
 

@@ -179,14 +179,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             #[cfg(wz_beats_wait)]
-            if beat.as_ref().is_some_and(|goes| !goes.contains(at)) {
-                return false;
-            }
+            let beats = beat.as_ref().is_none_or(|goes| goes.contains(at));
+            #[cfg(not(wz_beats_wait))]
+            let beats = true;
             #[cfg(feature = "link-history-gate")]
             if let Some(gate) = way.gate {
-                return self.gate_admits(gate, at);
+                return beats && self.gate_admits(gate, at);
             }
-            true
+            beats
         };
         #[cfg(any(feature = "link-history-gate", wz_put_narrows))]
         let asks = false;

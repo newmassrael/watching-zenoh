@@ -754,6 +754,8 @@ impl RawAddr {
     /// The address Winsock wrote, or `None` for a family other than the two. The flow label is
     /// left out, as the POSIX half leaves it: a link compares its peer by address, port and
     /// scope.
+    // Out of line: every call that reads an address ends here, one body for all of them.
+    #[inline(never)]
     pub(crate) fn to_socket_addr(&self) -> Option<SocketAddr> {
         let len = usize::try_from(self.len).unwrap_or(0);
         match self.storage.ss_family {
@@ -790,6 +792,8 @@ impl RawAddr {
 
 /// The address a `getsockname` or `getpeername` of `socket` reports: the code when the call
 /// fails, `WSAEAFNOSUPPORT` when it names a family other than the two.
+// Out of line: a dialled and an accepted stream each ask both ends once, as they open.
+#[inline(never)]
 pub(crate) fn name_of(
     socket: winsock::SOCKET,
     call: unsafe extern "system" fn(winsock::SOCKET, *mut winsock::SOCKADDR, *mut i32) -> i32,

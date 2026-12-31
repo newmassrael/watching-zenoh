@@ -231,8 +231,10 @@ fn the_declarations_of_an_open_that_returned_leave_together() {
 /// link stands, and its peer is told them all on it once the socket takes a datagram again, each
 /// once. The one frame is lost as the stack refuses it, whatever its code, once the
 /// router opened the link and before the session read that it did, so the declarations were each
-/// answered as taken before it left. The CONTROLs are the link not up when the refusal is set, the
-/// refusal met by the replay, and the router told nothing by it. Turned red by a replay that counts
+/// answered as taken before it left. A frame refused for want of room is lost only in a build whose
+/// links keep none (`SESSION_KEEPS_REFUSED`): another keeps it, and the link's next step sends it.
+/// The CONTROLs are the link not up when the refusal is set, the refusal met by the replay, and the
+/// router told nothing by a frame that was lost. Turned red by a replay that counts
 /// what a lost frame held as told (`Reach::scatter`), or by one that reads the loss as its link's
 /// refusal (`lost_alone`).
 #[cfg(all(
@@ -243,8 +245,11 @@ fn the_declarations_of_an_open_that_returned_leave_together() {
 #[test]
 fn a_replay_whose_datagram_is_lost_is_told_again_on_its_link() {
     use super::sim::SESSION_HOST;
-    /// ENOBUFS, EMSGSIZE and EPERM, as Linux numbers them.
-    const REFUSALS: [i32; 3] = [105, 90, 1];
+    use wz_session_core::link::SESSION_KEEPS_REFUSED;
+    /// ENOBUFS, as Linux numbers it: the one of the refusals that is a want of room.
+    const NO_ROOM: i32 = 105;
+    /// It, EMSGSIZE and EPERM.
+    const REFUSALS: [i32; 3] = [NO_ROOM, 90, 1];
     for errno in REFUSALS {
         each_seed(|seed| {
             let sim = Sim::new(seed);
@@ -274,7 +279,9 @@ fn a_replay_whose_datagram_is_lost_is_told_again_on_its_link() {
                 let _ = router.establishes_unread();
                 told(&router).2.len()
             };
-            assert_eq!(told_of(), 0, "CONTROL: seed {seed:#x}: the replay was lost");
+            if !(SESSION_KEEPS_REFUSED && errno == NO_ROOM) {
+                assert_eq!(told_of(), 0, "CONTROL: seed {seed:#x}: the replay was lost");
+            }
             sim.steps_with_time(&engine, 1, "the router to be told", || told_of() == 3);
             assert_eq!(
                 (engine.faces_up(), engine.excluded_faces()),

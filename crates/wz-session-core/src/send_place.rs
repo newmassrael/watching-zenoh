@@ -1630,7 +1630,12 @@ impl PlaceState {
     /// Whether the link failed a batch since the last reading.
     #[inline(always)]
     fn take_lost(&mut self) -> bool {
-        core::mem::take(&mut self.lost)
+        // A push whose batch went out writes nothing here.
+        let lost = self.lost;
+        if lost {
+            self.lost = false;
+        }
+        lost
     }
 
     /// The link failed a batch: recorded for the push or the flush that sent it where `io`'s wire
@@ -1644,13 +1649,7 @@ impl PlaceState {
 
     /// Forget what the batch holds.
     fn lose_batch(&mut self) {
-        self.claimed = false;
-        self.len = 0;
-        self.holds = Holds::Nothing;
-        #[cfg(wz_place_keeps)]
-        {
-            self.held = false;
-        }
+        self.emptied();
         #[cfg(all(
             feature = "tx-fragment-credit",
             wz_place_keeps,
@@ -1847,6 +1846,11 @@ impl PlaceState {
                 false => 0,
             };
         };
+        // A build that counts no loss settles a frame that went out in as few steps.
+        if cfg!(wz_place_loss) && offered == PlaceOffer::Sent && self.holds == Holds::Frame {
+            self.frame_sent(io);
+            return false;
+        }
         let given_up = offered != PlaceOffer::Sent && self.gives_up(io, offered, own);
         self.settle(io, offered, if given_up { 0 } else { own });
         given_up
@@ -1974,6 +1978,35 @@ impl PlaceState {
         }
     }
 
+    /// The link took the batch, which is a frame, as nearly every one is: `Self::settle` of it. No
+    /// message is lost with it, and none of a chain is told: the record of the batch's fragment is
+    /// taken as its frame opens (`Self::opened`).
+    #[inline(always)]
+    fn frame_sent<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W, S>,
+    ) {
+        #[cfg(wz_place_loss)]
+        {
+            debug_assert_eq!(self.loss.chain.0 & ChainLoss::FRAGMENT, 0);
+            self.messages = 0;
+        }
+        Self::frame_left(io, self.lane);
+        self.emptied();
+    }
+
+    /// The batch holds nothing.
+    #[inline(always)]
+    fn emptied(&mut self) {
+        self.claimed = false;
+        self.len = 0;
+        self.holds = Holds::Nothing;
+        #[cfg(wz_place_keeps)]
+        {
+            self.held = false;
+        }
+    }
+
     /// A frame of `lane` takes the lane's next number.
     #[inline(always)]
     fn frame_left<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
@@ -2053,13 +2086,7 @@ impl PlaceState {
         } else {
             self.stayed(io, offered, self.len);
         }
-        self.claimed = false;
-        self.len = 0;
-        self.holds = Holds::Nothing;
-        #[cfg(wz_place_keeps)]
-        {
-            self.held = false;
-        }
+        self.emptied();
     }
 }
 

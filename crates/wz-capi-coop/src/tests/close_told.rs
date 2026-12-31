@@ -42,7 +42,6 @@ use super::sim::{every_schedule, IpEngine, Sim, STAND_IN_AT};
 use super::{CatchAll, ROUTER_ZID};
 use crate::engine::EngineHold;
 
-/// What each call beside the close is told, against what the peer heard of it.
 #[cfg(all(
     feature = "declare",
     feature = "interest-answer",
@@ -223,16 +222,11 @@ fn a_close_beside_one_that_panicked_ends() {
     }
 }
 
-/// The close of a session that asks a peer which dialled it what it read (`close-confirm`), beside a
-/// put of another thread: the read that hears the answer reads nothing a send moves, so the close ends
-/// at the answer, with its Close read. The peer keeps its socket past its session, as zenoh-pico's
-/// does, so no end of its stream ends the close in the answer's place. Turned red, in a build that
-/// checks what each value is taken under (`wz_runtime_coop::sync::OwnerHeld`), by a reader that makes
-/// the question whole (`SessionLinkActions::end_question`), whose number is read of the send half with
-/// no place held.
+/// The close of a session that asks a peer which dialled it what it read (`close-confirm`), beside
+/// `beside` of another thread, ends at the answer, with its Close read. The peer keeps its socket past
+/// its session, as zenoh-pico's does, so no end of its stream ends the close in the answer's place.
 #[cfg(all(feature = "close-tells-peers", feature = "query"))]
-#[test]
-fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
+fn asked_beside(beside: fn(&IpEngine)) {
     use std::cell::Cell;
     use std::net::SocketAddr;
     use std::rc::Rc;
@@ -281,7 +275,7 @@ fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
             super::sim::turn_beside();
         });
         scope(|threads| {
-            let other = threads.spawn(|| put(&engine));
+            let other = threads.spawn(|| beside(&engine));
             SessionDrive::close(&*engine);
             other.join();
         });
@@ -289,6 +283,26 @@ fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
         assert!(peer.read_a_close(), "the peer read the session's Close");
         let waited_ms = waited_ms.get();
         assert!(waited_ms < HEARD_WITHIN_MS, "heard after {waited_ms} ms");
+    });
+}
+
+/// Beside a put: the read that hears the answer reads nothing a send moves. Turned red, in a build that
+/// checks what each value is taken under (`wz_runtime_coop::sync::OwnerHeld`), by a reader that makes
+/// the question whole (`SessionLinkActions::end_question`), whose number is read of the send half with
+/// no place held.
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
+#[test]
+fn a_close_that_asks_its_peer_beside_a_put_is_told_to_it() {
+    asked_beside(put);
+}
+
+/// Beside a step of the read: no turn of either thread passes over the answer. Turned red by a link
+/// whose reader's turns are not told that its session asked (`StreamState::was_asked`).
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
+#[test]
+fn a_close_that_asks_its_peer_beside_a_step_hears_the_answer() {
+    asked_beside(|engine| {
+        let _ = SessionDrive::step_once(engine, 0);
     });
 }
 

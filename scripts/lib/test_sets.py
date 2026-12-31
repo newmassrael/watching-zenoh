@@ -1899,7 +1899,10 @@ _MOD_NAMED = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9
 _MOD_FILE = re.compile(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
 _PATH_WORD = re.compile(r"\bpath\s*=")
 _PATH_NAMED = re.compile(r'path\s*=\s*"([^"\n]+)"')
-RECORDS_AT = (":(glob)deploy/test-sets/*.txt", ":(glob)deploy/test-sets/pending/*.txt")
+RECORDS_DIR = "deploy/test-sets"
+#: The directories a record or a pending file stands in: `pending/gone` holds what went.
+RECORDS_IN = frozenset({RECORDS_DIR, f"{RECORDS_DIR}/pending"})
+_RECORDED_ROW = re.compile(r'^"(.+)" = ""$', re.MULTILINE)
 REMOVED_FILE = row_table.REASONS
 RUST_SOURCES = "crates/*.rs"
 
@@ -2064,14 +2067,22 @@ def held_by(places: TestPlaces, files: Iterable[str]) -> Held:
     return Held(frozenset(tests), tuple(makers))
 
 
-def recorded_rows(tree: _Tree, patterns: list[str]) -> set[tuple[str, str]]:
-    """(layer, name) of each record's or pending row that holds one of `patterns`."""
-    out = set()
-    for path, line in tree.grep(patterns, list(RECORDS_AT)):
-        m = re.fullmatch(r'"(.+)" = ""', line)
-        if m:
-            out.add((path.rpartition("/")[2].partition(".")[0], m.group(1).partition(SEP)[2]))
-    return out
+def recorded_rows(tree: _Tree, asked: Callable[[str], bool]) -> set[tuple[str, str]]:
+    """(layer, name) of each record's or pending row whose name is `asked` for: the rows are read once and each
+    name is looked up. What a release takes away is thousands of names, and a search of every line for every
+    one of them costs their product."""
+    paths = [p for p in tree.listed(RECORDS_DIR) if p.endswith(".txt") and posixpath.dirname(p) in RECORDS_IN]
+    return {(posixpath.basename(path).partition(".")[0], name)
+            for path, text in tree.texts(paths).items() for row in _RECORDED_ROW.finditer(text)
+            if asked(name := row.group(1).partition(SEP)[2])}
+
+
+def leads_of(name: str) -> Iterable[str]:
+    """What a maker's lead could be of `name`: its package and target, and each module after them."""
+    at = name.find("|", name.find("|") + 1) + 1
+    while at > 0:
+        yield name[:at]
+        at = name.find("::", at) + 2 if name.find("::", at) >= 0 else 0
 
 
 def moved_files(was: TestPlaces, now: TestPlaces, changed: list[str]) -> set[str]:
@@ -2095,11 +2106,13 @@ def dropped(before: _Tree, after: _Tree, changed: list[str]) -> tuple[list[tuple
     if lost:
         holds = held_by(now, files | now.could_hold(lost))
         lost = held.tests - holds.tests
-    rows = {row for row in recorded_rows(after, [f'{SEP}{name}" = ""' for name in sorted(lost)]) if row[1] in lost}
     remade = {path for path in files if was.text(path).macros != now.text(path).macros}
     macros = held_by(was, remade)
-    made = {row for row in recorded_rows(after, sorted({SEP + lead for lead, _, _ in macros.makers}))
-            if row[1] not in held.tests | holds.tests and macros.makes(row[1]) and not holds.makes(row[1])}
+    leads = {lead for lead, _, _ in macros.makers}
+    recorded = recorded_rows(after, lambda name: name in lost or not leads.isdisjoint(leads_of(name)))
+    rows = {row for row in recorded if row[1] in lost}
+    made = {row for row in recorded - rows if row[1] not in held.tests and row[1] not in holds.tests
+            and macros.makes(row[1]) and not holds.makes(row[1])}
     text = after.texts([REMOVED_FILE]).get(REMOVED_FILE)
     table = {} if text is None else {row.key: row.value for row in row_table.parse(text).rows}
     said = {layer: removed_names(table, layer) for layer, _ in rows | made}
@@ -3651,10 +3664,10 @@ def selftest() -> int:
             return {p: self.files[p] for p in paths if p in self.files}
 
         def grep(self, patterns: list[str], where: list[str], fixed: bool = True) -> list[tuple[str, str]]:
-            at = "deploy/test-sets/" if fixed else "crates/"
-            return [(path, line) for path, text in self.files.items() if path.startswith(at) and path != REMOVED_FILE
-                    for line in text.splitlines()
-                    if (any(p in line for p in patterns) if fixed else re.search(r'path\s*=\s*"[^"]*\.rs"', line))]
+            # Red when what the records hold is searched for name by name again.
+            assert not fixed, patterns
+            return [(path, line) for path, text in self.files.items() if path.startswith("crates/")
+                    for line in text.splitlines() if re.search(r'path\s*=\s*"[^"]*\.rs"', line)]
 
     def fns(*names: str) -> str:
         return "".join(f"    #[test]\n    fn {name}() {{}}\n" for name in names)
@@ -3854,7 +3867,7 @@ def selftest() -> int:
         there = held_by(TestPlaces(real), drawn)
         text = real.texts([REMOVED_FILE]).get(REMOVED_FILE)
         let_go = {row.key for row in row_table.parse(text).rows} if text else set()
-        rows_there = {row for row in recorded_rows(real, [SEP + in_c, SEP + in_pool, SEP + in_gate])
+        rows_there = {row for row in recorded_rows(real, lambda name: name.startswith((in_c, in_pool, in_gate)))
                       if f"{row[0]}{SEP}{row[1]}" not in let_go}
         lost_there = sorted(r for r in rows_there if r[1] not in there.tests and not there.makes(r[1]))
         expect("the real files hold what the records say ran of them", bool(rows_there) and not lost_there, lost_there)

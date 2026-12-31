@@ -9,7 +9,7 @@
 // It uses only the zenoh-pico C API the upstream examples use, so the SAME source is built once against
 // zenoh-pico and once against libwz_capi_pico (scripts/pico-compare.sh nodrop).
 //
-//   count_sub -m peer -l ENDPOINT [-k KEY] [-L SECONDS] [-N COUNT] [-a START|- -t SECONDS -g MS [-D COUNT]]
+//   count_sub -m peer -l ENDPOINT [-k KEY] [-L SECONDS] [-N COUNT] [-a START|- -t SECONDS -g MS [-D COUNT]] [-T NAME]
 //
 // -N COUNT is how many subscribers it declares on KEY before it says it is ready (1); with 0 it declares none,
 // a peer that tells the other session nothing, for a cell that measures the open alone (pico-compare.sh
@@ -37,6 +37,9 @@
 // session takes a peer's close after everything the peer sent before it, so what it counted is what reached it.
 // Its last line is `count_sub received=<n>`.
 //
+// With -T NAME (BENCH_PROGRAM_TRANSPORT only) its links go over the program's transport, program_transport.h, under
+// NAME.
+//
 // With -a START (an instant on CLOCK_MONOTONIC, in nanoseconds) it counts a window for
 // scripts/pico-compare.sh subprofile (scripts/host-bench/bench_window.h): it calls bench_window_open() at
 // START less -g MS and bench_window_close() at START + -t SECONDS plus -g MS, and the line adds
@@ -46,6 +49,7 @@
 // Against a library of one thread (Z_FEATURE_MULTI_THREAD 0, the form a build of one task takes) no
 // task reads for the program, so the subscriber spins its session until its end itself, with no sleep
 // between spins, as upstream's single-threaded examples drive theirs; a sleep would cap the rate it reads.
+#define _GNU_SOURCE
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -56,6 +60,9 @@
 
 #include "bench_api.h"
 #include "bench_window.h"
+#ifdef BENCH_PROGRAM_TRANSPORT
+#include "program_transport.h"
+#endif
 
 #if Z_FEATURE_SUBSCRIPTION == 1
 
@@ -142,7 +149,7 @@ static int declare_burst(const z_loaned_session_t *session, const z_loaned_keyex
 static int usage(void) {
     fprintf(stderr,
             "usage: count_sub -m peer -l ENDPOINT [-k KEY] [-L SECONDS] [-N COUNT] "
-            "[-a START|- -t SECONDS -g MS [-D COUNT]]\n");
+            "[-a START|- -t SECONDS -g MS [-D COUNT]] [-T NAME]\n");
     return 2;
 }
 
@@ -157,11 +164,12 @@ int main(int argc, char **argv) {
     unsigned guard_ms = 0;
     unsigned long subscribers = 1;
     unsigned long burst = 0;
+    const char *transport_name = NULL;
 
     z_owned_config_t config;
     z_config_default(&config);
     int opt;
-    while ((opt = getopt(argc, argv, "k:l:m:L:a:t:g:N:D:")) != -1) {
+    while ((opt = getopt(argc, argv, "k:l:m:L:a:t:g:N:D:T:")) != -1) {
         switch (opt) {
             case 'k':
                 keyexpr = optarg;
@@ -199,6 +207,9 @@ int main(int argc, char **argv) {
             case 'D':
                 burst = strtoul(optarg, NULL, 10);
                 break;
+            case 'T':
+                transport_name = optarg;
+                break;
             default:
                 return usage();
         }
@@ -206,6 +217,17 @@ int main(int argc, char **argv) {
     if (burst != 0 && start_ns == 0 && !start_on_input) return usage();
 
     atomic_store_explicit(&received, 0, memory_order_relaxed);
+    if (transport_name != NULL) {
+#ifdef BENCH_PROGRAM_TRANSPORT
+        if (pt_attach(&config, transport_name, PT_ROLE_LINKS) != 0) {
+            printf("count_sub: unable to attach the program's transport\n");
+            return 1;
+        }
+#else
+        printf("count_sub: -T needs a build with BENCH_PROGRAM_TRANSPORT (wz only)\n");
+        return 1;
+#endif
+    }
     z_owned_session_t s;
     if (z_open(&s, z_move(config), NULL) < 0) {
         printf("count_sub: unable to open the session\n");
@@ -316,6 +338,9 @@ int main(int argc, char **argv) {
         z_drop(z_move(declared));
     }
     z_drop(z_move(s));
+#ifdef BENCH_PROGRAM_TRANSPORT
+    if (transport_name != NULL) pt_let_go();
+#endif
     return 0;
 }
 

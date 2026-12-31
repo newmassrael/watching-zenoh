@@ -17,8 +17,9 @@
  * none of these functions; zext_interface_session_facts also what reads it,
  * the query plane or a transfer endpoint's binding to a session,
  * zext_interface_declare_history_queryable,
- * zext_interface_after_answer and
- * zext_interface_tell_subscriber_first the replay cache, the
+ * zext_interface_after_answer,
+ * zext_interface_tell_subscriber_first and
+ * zext_interface_cancellation_token_new the replay cache, the
  * zext_interface_time_base_* functions the time base, and
  * zext_interface_call the record of why a call failed.
  *
@@ -472,6 +473,20 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_after_answer(
     const z_loaned_query_t *query, zext_after_answer_t *after);
 #endif
 
+/* A fresh cancellation token for the gets a function of the additional
+ * features asks of its own, as z_cancellation_token_new makes one, but none of
+ * the tokens the program's pools state for itself (cancellation_tokens of
+ * zext_object_pool_counts_t). The functions of the drop-in API clone it, move
+ * it into a get's options, cancel it and drop it.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL token; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the
+ * library's heap has no room for it, with token the null state. Since revision
+ * @abi-revision(apart-doors-end-their-gets). */
+#if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_cancellation_token_new(z_owned_cancellation_token_t *token);
+#endif
+
 /* Tells every link of the subscriber's session that is up, and that the
  * subscriber's links admit, the subscriber's declaration ahead of whatever
  * else the link is owed, where it is not told it yet: a session that paces
@@ -548,6 +563,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_queryable_options_t *options);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_tell_subscriber_first_t)(
     const z_loaned_subscriber_t *subscriber);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_cancellation_token_new_t)(
+    z_owned_cancellation_token_t *token);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_after_answer_t)(
     const z_loaned_query_t *query, zext_after_answer_t *after);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_hold_t)(
