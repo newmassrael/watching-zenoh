@@ -956,10 +956,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// The node of the tag `sender` said a token: `ours` where it was in answer to the last ask this session
-    /// made, `heard` where the key it is on was.
-    pub fn word_token(&self, sender: u64, ours: bool, heard: bool, now_ms: u64) -> NodeDuties {
+    /// made.
+    pub fn word_token(&self, sender: u64, ours: bool, now_ms: u64) -> NodeDuties {
         self.given(sender, now_ms, |node| {
-            node.process_word_token_with(GroupMemberWordTokenRef { ours, heard });
+            node.process_word_token_with(GroupMemberWordTokenRef { ours, heard: false });
         })
     }
 
@@ -1253,7 +1253,7 @@ mod tests {
         assert!(!d.takes_ask(asked_ms, &own), "asked just now");
         assert!(d.asking() && !d.ends_ask(), "it has its time to answer");
 
-        let token = d.word_token(tag, true, true, asked_ms);
+        let token = d.word_token(tag, true, asked_ms);
         assert_eq!(told(token), [Duty::StandLine]);
         let end = d.answer_end(tag, WHOLE, asked_ms);
         assert_eq!(told(end), [Duty::SweepUnsure]);
