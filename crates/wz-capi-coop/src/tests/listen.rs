@@ -3386,6 +3386,82 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
     });
 }
 
+/// A flush and a stop of the window of a `udp/` link whose datagram the stack refuses answer as the put
+/// in it alone does, of a client and of the session it dialled, whose droppable puts go on past what
+/// their links drop: that window is then written, and what it held counted lost all the same. The
+/// CONTROLs are the put alone, and that each refusal met a datagram. Turned red by a window whose
+/// answer is not its puts' (`BatchSteps::note`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "session-counts",
+    feature = "udp-listen",
+    any(feature = "threads", feature = "link-facts")
+))]
+#[test]
+fn a_window_the_stack_refuses_a_udp_link_answers_as_the_put_in_it() {
+    use wz_capi_port::BatchStep;
+    use wz_session_core::qos::CongestionControl::{self, Block, Drop};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+        });
+        let client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
+        let _up = hearing(&listener, "demo/up/**");
+        let _down = hearing(&client, "demo/down/**");
+        sim.turns_to_rest();
+        for (from, sender, key) in [
+            (host(3), &client, "demo/up/x"),
+            (SESSION_HOST, &listener, "demo/down/x"),
+        ] {
+            let put = |congestion: CongestionControl| {
+                sender.publish_on_wire_all(
+                    key,
+                    &WireKey::literal(),
+                    b"refused",
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(congestion),
+                )
+            };
+            let lost = || {
+                sender
+                    .session_counts()
+                    .map_or(0, |counts| counts.messages_lost)
+            };
+            // ENOBUFS says the socket has no room now, EPERM and ENETUNREACH lose the datagram.
+            for (errno, left) in [(105, true), (1, false), (101, false)] {
+                for congestion in [Drop, Block] {
+                    for step in [BatchStep::Flush, BatchStep::Stop] {
+                        let case = format!("{key}: errno {errno}, {congestion:?}, {step:?}");
+                        sim.refuse_next_datagram_of(from, 0, errno);
+                        let alone = put(congestion);
+                        assert!(!sim.owes_a_refusal(from), "CONTROL: {case}");
+                        assert_eq!(sender.batch_all(BatchStep::Start), 1, "CONTROL: {case}");
+                        assert_eq!(
+                            put(congestion),
+                            Ok(0),
+                            "CONTROL: the window holds it, {case}"
+                        );
+                        let before = lost();
+                        sim.refuse_next_datagram_of(from, 0, errno);
+                        let stepped = sender.batch_step(step);
+                        assert!(!sim.owes_a_refusal(from), "CONTROL: {case}");
+                        assert_eq!(stepped.written, alone.is_ok(), "{alone:?}, {case}");
+                        assert_eq!(lost() - before, u64::from(!left), "{case}");
+                        assert!(sender.batch_step(BatchStep::Stop).written, "{case}");
+                        sim.turns_to_rest();
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// The datagram that carries the first declarations of a session that listens on `udp/` to the
 /// client that dialled it is refused by the stack, whatever its code: the link stands
 /// at both ends, and the client is told the declarations on it all the same. The CONTROLs are that

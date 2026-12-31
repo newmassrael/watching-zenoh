@@ -556,6 +556,68 @@ fn a_groups_end_says_what_its_window_held() {
     });
 }
 
+/// A flush and a stop of a group's window whose datagram the host refuses answer as the put in it alone
+/// does: written where the host had no room for one send, and not written where it lost the datagram,
+/// what the window held being counted lost once and told by that answer alone. The CONTROLs are the put
+/// alone, and that each refusal met a datagram. Turned red by a group whose window answers nothing of
+/// what its link lost (`GroupTx::batch`), or by a loss the next send answers again.
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "session-counts",
+    feature = "udp-listen",
+    any(feature = "threads", feature = "link-facts")
+))]
+#[test]
+fn a_groups_window_the_host_refuses_answers_as_the_put_in_it() {
+    use wz_capi_port::{BatchStep, SessionApi};
+    use CongestionControl::{Block, Drop};
+
+    /// EAGAIN and ENOBUFS, as Linux numbers them, which say the socket has no room now, and
+    /// ENETUNREACH, EPERM and EMSGSIZE, which lose the datagram.
+    const REFUSALS: [(i32, bool); 5] = [
+        (11, true),
+        (105, true),
+        (101, false),
+        (1, false),
+        (90, false),
+    ];
+
+    each_seed(|seed| {
+        let (sim, member) = open_filling(seed, |_| {});
+        for _ in 0..8 {
+            let _ = SessionDrive::step_once(&*member, 0);
+        }
+        let lost = || SessionApi::session_counts(&*member).map_or(0, |counts| counts.messages_lost);
+        let refused = |errno| sim.refuse_next_datagram_of(SESSION_HOST, 0, errno);
+        for (errno, left) in REFUSALS {
+            for congestion in [Drop, Block] {
+                for step in [BatchStep::Flush, BatchStep::Stop] {
+                    let case = format!("errno {errno}, {congestion:?}, {step:?}, seed {seed:#x}");
+                    refused(errno);
+                    let (alone, _) = answer_with(&sim, &member, congestion);
+                    assert_eq!(alone.is_ok(), left, "CONTROL: {alone:?}, {case}");
+                    assert_eq!(member.batch_all(BatchStep::Start), 1, "CONTROL: {case}");
+                    let put = answer_with(&sim, &member, congestion);
+                    assert_eq!(put, (Ok(0), 0), "CONTROL: the window holds it, {case}");
+                    let before = lost();
+                    refused(errno);
+                    assert_eq!(member.batch_step(step).written, left, "{case}");
+                    assert!(!sim.owes_a_refusal(SESSION_HOST), "CONTROL: {case}");
+                    assert_eq!(lost() - before, u64::from(!left), "{case}");
+                    let stopped = member.batch_step(BatchStep::Stop);
+                    assert!(stopped.written, "told once, {case}");
+                    let (next, _) = answer_with(&sim, &member, congestion);
+                    assert_eq!(next, Ok(0), "told once, {case}");
+                    assert_eq!(lost() - before, u64::from(!left), "{case}");
+                }
+            }
+        }
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A window of a group whose socket is full waits as a link's does: a put that may be dropped is
 /// dropped alone behind the batch of one that may not, and the stop waits until the socket has room, and
 /// every put answered as sent leaves. Turned red by a group's batch given up at its socket's first
