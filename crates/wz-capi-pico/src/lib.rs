@@ -932,6 +932,9 @@ pub mod qos;
 pub mod querier;
 #[cfg(feature = "queryable")]
 pub mod query;
+// Of the doors compiled into this library alone, which line up the queries they keep.
+#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+mod query_line;
 // The replay cache, the publisher's ring and answer and the subscriber's asking and order: wz
 // doors (`zext.h`) of the unstable surface, over the models of `wz-session-core`.
 #[cfg(test)]
