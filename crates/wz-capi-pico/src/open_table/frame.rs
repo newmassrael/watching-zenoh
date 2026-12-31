@@ -691,7 +691,7 @@ impl Out {
     /// The bytes of one field.
     fn raw(&mut self, raw: &[u8]) {
         self.push(raw);
-        while self.bytes.len() % 4 != 0 && !self.full {
+        while !self.bytes.len().is_multiple_of(4) && !self.full {
             self.push(&[0]);
         }
     }
