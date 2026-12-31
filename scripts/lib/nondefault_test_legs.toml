@@ -12195,6 +12195,13 @@
 "wz-session-core:after_answer::tests:::397137e2 model" = ""
 "wz-session-core:after_answer::tests:::397137e2 replay-cache" = ""
 
+# The word a session's calls, stages and what is left to it are written in by several threads at once,
+# and the marks of the links' rows, under the model checker's every schedule (`model`), which makes
+# each word the checker's.
+"wz-session-core:app_link_table:::05cd1126" = "wz-session-core|hook|app_link_table::|"
+"wz-session-core:app_link_table:::05cd1126 app-link" = ""
+"wz-session-core:app_link_table:::05cd1126 model" = ""
+
 # The table where a link's end is told by the kinds that fit it (`call-cause`), with a place of a
 # stream's storage lent: a commit or a send past what was handed out is told as this side's finding.
 "wz-session-core:app_link_table:::10617039" = "wz-session-core|hook|app_link_table::|"
