@@ -681,12 +681,12 @@ pub use wz_admin::adminspace;
 /// the bridge's crate states as well, as the plugin of its session's node (`wz_rest::admin`).
 #[cfg(feature = "adminspace-plugins-handlers")]
 pub fn compiled_plugins() -> Vec<wz_admin::adminspace::AdminPlugin> {
-    use wz_admin::adminspace::{AdminPlugin, AdminPluginState};
+    use wz_admin::adminspace::{AdminPlugin, PluginState};
 
     compiled_plugin_ids()
         .into_iter()
         .map(|id| {
-            AdminPlugin::wz_static(id, id, Some(PLUGIN_VERSION), AdminPluginState::Loaded)
+            AdminPlugin::wz_static(id, id, Some(PLUGIN_VERSION), PluginState::Loaded)
                 .with_long_version(PLUGIN_LONG_VERSION)
         })
         .collect()
@@ -754,7 +754,7 @@ fn compiled_plugin_ids() -> Vec<&'static str> {
 /// `Volume::create_storage` one did.)
 #[cfg(feature = "adminspace-config-hotreload")]
 pub fn compiled_plugins_dyn(storage_started: bool) -> Vec<wz_admin::adminspace::AdminPlugin> {
-    use wz_admin::adminspace::AdminPluginState;
+    use wz_admin::adminspace::PluginState;
 
     // The SAME membership [`compiled_plugins`] reports, with the one subsystem this
     // builder is told about promoted. `rest` is not promoted here and must not be:
@@ -765,7 +765,7 @@ pub fn compiled_plugins_dyn(storage_started: bool) -> Vec<wz_admin::adminspace::
     let mut plugins = compiled_plugins();
     if storage_started {
         if let Some(sm) = plugins.iter_mut().find(|p| p.id == "storage_manager") {
-            sm.state = AdminPluginState::Started;
+            sm.state = PluginState::Started;
         }
     }
     plugins
@@ -774,7 +774,7 @@ pub fn compiled_plugins_dyn(storage_started: bool) -> Vec<wz_admin::adminspace::
 #[cfg(all(test, feature = "adminspace-plugins-handlers"))]
 mod compiled_plugins_tests {
     use super::compiled_plugins;
-    use wz_admin::adminspace::{AdminPluginState, WZ_STATIC_PLUGIN_PATH};
+    use wz_admin::adminspace::{PluginState, WZ_STATIC_PLUGIN_PATH};
 
     /// What THIS compilation's features say the registry must hold — read from
     /// `cfg!` HERE rather than from the function under test, so the two can
@@ -835,7 +835,7 @@ mod compiled_plugins_tests {
             );
             assert_eq!(
                 p.state,
-                AdminPluginState::Loaded,
+                PluginState::Loaded,
                 "{}: compiled in is not running",
                 p.id
             );
@@ -859,9 +859,9 @@ mod compiled_plugins_tests {
         assert_eq!(ids, expected_ids(), "promotion does not change membership");
         for p in &plugins {
             let expected = if p.id == "storage_manager" {
-                AdminPluginState::Started
+                PluginState::Started
             } else {
-                AdminPluginState::Loaded
+                PluginState::Loaded
             };
             assert_eq!(p.state, expected, "{}", p.id);
         }
