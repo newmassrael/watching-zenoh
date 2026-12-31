@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A session over `udp/` to one peer whose socket has no room for a datagram, as one whose send
+//! buffer is full until the network card drains it. The socket answers a send at once, so what
+//! waits for its room is the put, within the wait of its own class and no longer, where zenoh-pico's
+//! waits in its socket for as long as the interface takes nothing. The socket is the simulated
+//! world's (`tests::sim`), so a wait spends the world's clock alone and its length is read off it.
+//! Each test runs under every seed. A build whose session keeps the batch its socket refused answers
+//! the put that made it as sent and has the next one wait, so each test puts until one waited.
+
+use wz_capi_port::{FanoutError, SessionDrive, WireKey};
+use wz_runtime_coop::session_drive::LOOK_US;
+use wz_runtime_coop::ClockSource;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::CongestionControl;
+use wz_session_core::session_init_params::TxQueueConf;
+
+use super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST};
+use super::CatchAll;
+use crate::{CoopConfig, EngineHold};
+
+/// What a droppable put waits for room, at most, in microseconds.
+const DROP_WAIT: u64 = 20_000;
+/// What a blocking put waits for room, at most, in microseconds: well inside the session's lease.
+const CLOSE_WAIT: u64 = 300_000;
+/// What the looks a wait for room is made of may add to it, in microseconds.
+const LOOKS: u64 = 2 * LOOK_US;
+/// The most puts made before one waits, as the module says.
+const PUTS: u8 = 4;
+
+/// A client rested on its link to a stand-in, its waits for room the two above, kept past an expiry.
+fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
+    let router = sim.stand_in(CatchAll::Held);
+    let client = sim.open_ip(sim.config().with(|config| CoopConfig {
+        tx_queue: TxQueueConf {
+            wait_before_drop_us: DROP_WAIT,
+            wait_before_close_us: CLOSE_WAIT,
+            no_progress_us: None,
+            expiry_keeps_session: true,
+            batching: false,
+            ..config.tx_queue
+        },
+        ..config
+    }));
+    sim.rest(&client);
+    // Each look of a wait takes its time of the clock, as a host's does.
+    sim.spend_idle_waits();
+    (router, client)
+}
+
+/// Put the byte `value` on `client` as `congestion` says: its answer, and how long it took on the
+/// world's clock.
+fn put(
+    sim: &Sim,
+    client: &IpEngine,
+    value: u8,
+    congestion: CongestionControl,
+) -> (Result<usize, FanoutError>, u64) {
+    let clock = sim.clock();
+    let began_us = clock.now_us();
+    let answer = client.publish_on_wire_all(
+        "demo/full",
+        &WireKey::literal(),
+        &[value],
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(congestion),
+    );
+    (answer, clock.now_us() - began_us)
+}
+
+/// The puts `router` heard, each by its byte.
+fn heard(router: &StandIn) -> Vec<u8> {
+    router.seen(|seen| {
+        seen.samples
+            .iter()
+            .filter_map(|(_, value)| value.first().copied())
+            .collect()
+    })
+}
+
+/// A put whose link's socket is full waits until the socket takes it, droppable or not, where that
+/// comes within its class's wait, and every put reaches the peer once, in order. The socket has room
+/// again at half that wait. Turned red by a datagram lost at the socket's first refusal, with its
+/// put answered as sent (`StreamFlow::sent_with_room`), or by a put that returns past the room.
+#[test]
+fn a_put_on_a_full_datagram_socket_waits_until_the_socket_takes_it() {
+    for (congestion, full_us) in [
+        (CongestionControl::Drop, DROP_WAIT / 2),
+        (CongestionControl::Block, CLOSE_WAIT / 2),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (router, client) = opened(&sim);
+            sim.fill_datagrams_for(SESSION_HOST, full_us);
+            let mut waited = None;
+            let mut sent = Vec::new();
+            for value in 1..=PUTS {
+                let (answer, took_us) = put(&sim, &client, value, congestion);
+                assert_eq!(answer, Ok(0), "{congestion:?} {value}, seed {seed:#x}");
+                sent.push(value);
+                if took_us > 0 {
+                    waited = Some(took_us);
+                    break;
+                }
+            }
+            let took_us = waited.expect("CONTROL: a put waited");
+            assert!(
+                (full_us..full_us + LOOKS).contains(&took_us),
+                "{congestion:?} returned as the socket had room, in {took_us} us"
+            );
+            sim.rest(&client);
+            assert_eq!(heard(&router), sent, "{congestion:?}, seed {seed:#x}");
+            SessionDrive::close(&*client);
+        });
+    }
+}
+
+/// A put whose link's socket takes nothing for as long as it is asked ends with its class's wait,
+/// told as a drop is or as an expiry is; the session stands, and the next put leaves once its socket
+/// has room, with nothing of the one refused. Turned red by a put that waits in its socket, which
+/// never returns here, by one whose wait another than its class's bounds, by one answered as sent,
+/// or by a refused put the link sends after all.
+#[test]
+fn a_put_on_a_datagram_socket_that_takes_nothing_ends_with_its_own_wait() {
+    for (congestion, wait_us, told) in [
+        (CongestionControl::Drop, DROP_WAIT, FanoutError::HeldConduit),
+        (CongestionControl::Block, CLOSE_WAIT, FanoutError::Expired),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (router, client) = opened(&sim);
+            sim.fill_datagrams_of(SESSION_HOST);
+            let mut sent = Vec::new();
+            let mut refused = None;
+            for value in 1..=PUTS {
+                match put(&sim, &client, value, congestion) {
+                    (Ok(_), took_us) => {
+                        assert_eq!(took_us, 0, "a put answered as sent waited for nothing");
+                        sent.push(value);
+                    }
+                    (Err(refusal), took_us) => {
+                        refused = Some((refusal, took_us));
+                        break;
+                    }
+                }
+            }
+            let (refusal, took_us) = refused.expect("a put was refused");
+            assert_eq!(refusal, told, "{congestion:?}, seed {seed:#x}");
+            assert!(
+                (wait_us..wait_us + LOOKS).contains(&took_us),
+                "{congestion:?} waited {took_us} us"
+            );
+            assert!(
+                !SessionDrive::is_closed(&*client),
+                "{congestion:?}: the session is open"
+            );
+            assert!(heard(&router).is_empty(), "CONTROL: nothing left");
+
+            sim.drain_datagrams_of(SESSION_HOST);
+            let after = PUTS + 1;
+            assert_eq!(put(&sim, &client, after, congestion).0, Ok(0), "the next");
+            sent.push(after);
+            sim.rest(&client);
+            assert_eq!(heard(&router), sent, "{congestion:?}, seed {seed:#x}");
+            SessionDrive::close(&*client);
+        });
+    }
+}

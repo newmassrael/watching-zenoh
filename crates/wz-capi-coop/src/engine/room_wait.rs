@@ -3199,6 +3199,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.seat.sits_here() || self.deliveries.delivers_here()
     }
 
+    /// The most waits a send makes while links alone hold it `wait_us`: one after each reading of what
+    /// their peers took, and one more for each look at the KeepAlives, which ends a wait where it falls,
+    /// the first due as the wait begins.
+    #[cfg(all(
+        test,
+        feature = "push",
+        feature = "listen",
+        feature = "group",
+        feature = "multicast-beside-unicast",
+        wz_face_places,
+        wz_peer_progress
+    ))]
+    pub(crate) fn most_waits(wait_us: u64) -> u64 {
+        #[cfg(wz_keeps_between)]
+        let looks = {
+            let units = u64::from(super::direct::SessionDue::<L, C, Abi>::KEEP_LOOK);
+            wait_us.div_euclid(units << 10).saturating_add(1)
+        };
+        #[cfg(not(wz_keeps_between))]
+        let looks = {
+            let _ = wait_us;
+            0
+        };
+        RESTS_READ.saturating_add(looks)
+    }
+
     /// Whether a send that waits for room on `waited` waits for a group's. No wait of the stack names
     /// it: a group's socket refuses what it has no room for, and the frames its link keeps are written
     /// at the session's next step, so the send looks each millisecond. One that waits for links alone

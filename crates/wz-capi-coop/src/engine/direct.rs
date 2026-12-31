@@ -6781,7 +6781,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     /// link that came up since the last look is reached within them, well inside any lease a
     /// callback leaves room for.
     #[cfg(wz_keeps_between)]
-    const KEEP_LOOK: u16 = 256;
+    pub(super) const KEEP_LOOK: u16 = 256;
 
     /// The next look at the links' KeepAlives lies in what the count of the links leaves free
     /// before the pointer behind it, so the session is no larger for it.

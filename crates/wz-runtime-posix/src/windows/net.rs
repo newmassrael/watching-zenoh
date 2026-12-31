@@ -8,13 +8,14 @@
 //! `stream_link::StreamFlow`. Nothing here allocates: the socket is a handle, the address it is
 //! bound to and the wait its blocking reads are bounded by.
 //!
-//! Winsock has no `MSG_DONTWAIT`, so a read of a socket that blocks, which must not wait, asks
-//! `WSAPoll` first and reads only what it reports; a socket made non-blocking (the sockets of a
-//! group are) is read at once, `WSAEWOULDBLOCK` being nothing queued, as the stream seam reads.
-//! The bounded read of the drive loop is the same poll with the wait the link armed. On the heap
-//! profile a socket a session's waits hold keeps one overlapped receive standing on the session's
-//! completion port instead ([`DatagramSocket::COMPLETES_INTO_BUFFER`]): into the buffer its link
-//! owns, or of no bytes behind a read in the call.
+//! Winsock has no `MSG_DONTWAIT` and bounds no send of a socket that blocks, so every socket is
+//! made non-blocking as it is opened: a send that finds no room says `WSAEWOULDBLOCK`, which its
+//! link waits for as long as its sender may, and a read is made at once, `WSAEWOULDBLOCK` being
+//! nothing queued, as the stream seam reads. The bounded read of the drive loop is a `WSAPoll` with
+//! the wait the link armed, then that read. On the heap profile a socket a session's waits hold keeps
+//! one overlapped receive standing on the session's completion port instead
+//! ([`DatagramSocket::COMPLETES_INTO_BUFFER`]): into the buffer its link owns, or of no bytes behind
+//! a read in the call.
 //!
 //! Two answers of Winsock differ from a POSIX stack's and are made the same here: a datagram longer
 //! than the buffer is the buffer's length and not an error, and the report of an unreachable port a
@@ -23,7 +24,7 @@
 
 use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::datagram_loss::DatagramLoss;
@@ -45,9 +46,6 @@ use super::{
 pub struct WindowsUdpSocket {
     socket: ws::SOCKET,
     wait_ms: AtomicI32,
-    /// Whether every call of the socket returns at once (`make_nonblocking`): set before the
-    /// socket is handed to another thread.
-    nonblocking: AtomicBool,
     /// The receive the socket keeps standing while a session's waits hold it.
     posted: super::Standing,
     /// The `WSARecvMsg` of the socket's provider as a word, once the destination of each
@@ -109,9 +107,9 @@ impl WindowsUdpSocket {
         Self::open(at, false)
     }
 
-    /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` first, which is what lets a group's
-    /// receiver bind the port another member on this host already holds. Windows has no
-    /// `SO_REUSEPORT`: its `SO_REUSEADDR` is both, as zenoh-pico's Windows group listener sets it
+    /// A socket bound to `at`, no call of which waits; `shared` sets `SO_REUSEADDR` first, which is
+    /// what lets a group's receiver bind the port another member on this host already holds. Windows
+    /// has no `SO_REUSEPORT`: its `SO_REUSEADDR` is both, as zenoh-pico's Windows group listener sets it
     /// alone (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_windows.c` @
     /// `SOL_SOCKET, SO_REUSEADDR`).
     fn open(at: SocketAddr, shared: bool) -> Result<Self, WindowsNetError> {
@@ -120,12 +118,12 @@ impl WindowsUdpSocket {
         let this = Self {
             socket,
             wait_ms: AtomicI32::new(SERVICE_WAIT_MS),
-            nonblocking: AtomicBool::new(false),
             posted: super::Standing::datagram(socket),
             #[cfg(feature = "host-multicast")]
             recv_msg: core::sync::atomic::AtomicUsize::new(0),
             source: None,
         };
+        super::set_nonblocking(socket).map_err(WindowsNetError::NonBlocking)?;
         ignore_unreachable_reports(socket).map_err(WindowsNetError::ResetReport)?;
         if shared {
             set_flag(socket, ws::SOL_SOCKET, ws::SO_REUSEADDR)
@@ -250,15 +248,6 @@ impl WindowsUdpSocket {
         };
         set_option(self.socket, level, name, &u32::from(hops))
             .map_err(WindowsNetError::MulticastOption)
-    }
-
-    /// Make every call of this socket return at once (`ioctlsocket(FIONBIO)`): a send that finds
-    /// no room fails with `WSAEWOULDBLOCK` rather than wait for it, and a read that finds nothing
-    /// queued says so with no poll before it.
-    pub(crate) fn make_nonblocking(&self) -> Result<(), WindowsNetError> {
-        super::set_nonblocking(self.socket).map_err(WindowsNetError::NonBlocking)?;
-        self.nonblocking.store(true, Ordering::Relaxed);
-        Ok(())
     }
 
     /// Ask Winsock for a receive buffer of `bytes` bytes, its answer passed over.
@@ -419,16 +408,12 @@ impl WindowsUdpSocket {
             }
             return self.receive_to_now(buf, true);
         }
-        self.posted.read_in_call(right, || {
-            if !self.nonblocking.load(Ordering::Relaxed) && !poll_readable(self.socket, 0) {
-                return Ok(None);
-            }
-            self.receive_to_now(buf, false)
-        })
+        self.posted
+            .read_in_call(right, || self.receive_to_now(buf, false))
     }
 
     /// One read of a datagram with what Winsock's control messages say of where it was sent,
-    /// made once the socket has reported input or on a socket that does not block.
+    /// made at once.
     fn receive_to_now(
         &self,
         buf: &mut [u8],
@@ -562,11 +547,6 @@ impl DatagramSocket for WindowsUdpSocket {
         crate::hold_for(timeout_us)
     }
 
-    #[cfg(any(
-        feature = "host-multicast",
-        feature = "multicast-send-hold",
-        feature = "room-promises"
-    ))]
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         crate::measured(|| {
             super::poll_writable(
@@ -577,7 +557,6 @@ impl DatagramSocket for WindowsUdpSocket {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        #[cfg(feature = "multicast-send-hold")]
         fn send_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
         }
@@ -610,20 +589,14 @@ impl DatagramSocket for WindowsUdpSocket {
         self.posted.read_in_call(right, || self.receive(buf))
     }
 
-    // A socket that does not block is read at once and answers `WSAEWOULDBLOCK` when nothing is
-    // queued: one call for each datagram, where a poll before the read made two. One that blocks
-    // is asked first, so the read does not wait.
+    // Read at once, `WSAEWOULDBLOCK` being nothing queued: one call for each datagram, where a poll
+    // before the read would make two.
     fn try_recv_by(
         &self,
         right: wz_runtime_coop::read_right::ReadRight<'_>,
         buf: &mut [u8],
     ) -> Result<Option<Received>, WindowsNetError> {
-        self.posted.read_in_call(right, || {
-            if !self.nonblocking.load(Ordering::Relaxed) && !poll_readable(self.socket, 0) {
-                return Ok(None);
-            }
-            self.receive(buf)
-        })
+        self.posted.read_in_call(right, || self.receive(buf))
     }
 
     const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
@@ -854,33 +827,13 @@ mod tests {
         assert_eq!(socket.recv_waiting(&mut buf), Ok(None));
     }
 
-    /// A socket that blocks is asked before its read, so a read that must not wait does not.
-    /// Turned red by a `try_recv` that reads a socket that blocks with no poll first.
+    /// Every socket is opened non-blocking, a unicast link's as a group's: nothing queued and a
+    /// queued datagram are each one `recvfrom`, with no poll before it. Turned red by a `try_recv`
+    /// that polls, or, the first read then waiting for good, by a socket opened to block
+    /// (`WindowsUdpSocket::open`), whose send would wait in Winsock with nothing to bound it.
     #[test]
-    fn a_blocking_socket_is_asked_before_a_read_that_must_not_wait() {
-        let mut socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
-        let mut buf = [0u8; 16];
-        let polls = super::super::readable_polls();
-        assert_eq!(
-            socket.try_recv(&mut buf),
-            Ok(None),
-            "nothing queued, and no wait"
-        );
-        assert_eq!(
-            super::super::readable_polls(),
-            polls + 1,
-            "the read of a socket that blocks polls first"
-        );
-    }
-
-    /// A socket made non-blocking is read at once: nothing queued and a queued datagram are each
-    /// one `recvfrom`, with no poll before it. Turned red by a `try_recv` that polls a socket that
-    /// does not block.
-    #[cfg(feature = "host-multicast")]
-    #[test]
-    fn a_socket_made_non_blocking_is_read_with_no_poll_before_it() {
+    fn every_socket_is_read_with_no_poll_before_it() {
         let (a, mut b) = pair();
-        b.make_nonblocking().expect("non-blocking");
         let mut buf = [0u8; 16];
         let polls = super::super::readable_polls();
         assert_eq!(b.try_recv(&mut buf), Ok(None), "nothing queued yet");
@@ -917,11 +870,9 @@ mod tests {
     /// A receive that waits waits in a poll: the receive timeout is the poll's alone, the option is
     /// left unarmed, and a non-blocking socket stays so. Turned red by a `set_receive_timeout` that
     /// arms `SO_RCVTIMEO`, or a `recv_waiting` that waits in its `recvfrom` (no poll is made).
-    #[cfg(feature = "host-multicast")]
     #[test]
     fn a_receive_that_waits_waits_in_a_poll() {
         let (_a, mut b) = pair();
-        b.make_nonblocking().expect("non-blocking");
         assert!(b.set_receive_timeout(30));
         assert_eq!(
             option(&b, ws::SOL_SOCKET, ws::SO_RCVTIMEO),
@@ -1025,8 +976,8 @@ mod tests {
         assert_eq!(option(&socket, ws::IPPROTO_IP, ws::IP_MULTICAST_IF), 0);
     }
 
-    /// A scouting window's IPv4 asker is bound to the address it is handed, leaves by it, writes to
-    /// the group and does not block, whatever index its interface has; a group of the other family is
+    /// A scouting window's IPv4 asker is bound to the address it is handed, leaves by it and writes
+    /// to the group, whatever index its interface has; a group of the other family is
     /// refused. No datagram is sent, so the loopback is enough. Turned red by an asker bound to the
     /// wildcard, one left on the routing's interface, one that hands the system the interface's index
     /// in the place of its address, or one made for an IPv6 group.
@@ -1049,10 +1000,6 @@ mod tests {
         assert_eq!(
             option(&asker.socket, ws::IPPROTO_IP, ws::IP_MULTICAST_IF),
             u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets())
-        );
-        assert!(
-            asker.socket.nonblocking.load(Ordering::Relaxed),
-            "an asker does not block"
         );
         assert!(matches!(
             bind_scout_asker::<WindowsUdpSocket>(
