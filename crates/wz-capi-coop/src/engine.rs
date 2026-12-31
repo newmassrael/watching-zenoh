@@ -16231,9 +16231,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             group_at(&self.faces, at).filter(|group| group.declarations().answers_interests())
         {
             let mut held = tables(&self.app).tokens().iter();
-            if held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())) {
-                push.say_tokens();
-            }
+            push.say_tokens(
+                held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())),
+            );
         }
     }
 
