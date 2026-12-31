@@ -388,6 +388,30 @@ fn what_a_node_says_again_as_it_joins_again_is_counted() {
     }
 }
 
+/// No word said again hides the end of what it says. A node's token is lost, its count tells of it at its
+/// next JOIN and the answer brings it; the node joins again and says it again, which either side counts;
+/// and it takes it back, which is lost: its count tells of that too, so it is asked once more and the
+/// token is told gone. Were the word said again counted where it is heard alone, the counts would be the
+/// same and the end hidden until the node's next word. Turned red by that count
+/// (`MulticastDispatcher::change_heard`), or by an answer that names its ask counted as a change.
+#[test]
+fn a_token_said_again_hides_no_end_of_it_that_is_lost() {
+    let (mut world, mut node) = settled_one(true);
+    node.declares(&world, (2, NEW), false);
+    let asked = goes_on(&mut world, &mut node, LEASE_MS);
+    assert_eq!(asked.len(), 1, "the count tells of it: {asked:?}");
+    assert_eq!(kinds(&world.takes_told()), [(Put, NEW)]);
+    node.beacons(&world);
+    for held in node.holds.clone() {
+        node.says_again(&world, held, true);
+    }
+    node.takes_back(&world, 2, false);
+    let asked = goes_on(&mut world, &mut node, LEASE_MS);
+    assert_eq!(asked.len(), 1, "and of its end: {asked:?}");
+    assert_eq!(kinds(&world.takes_told()), [(Delete, NEW)]);
+    SessionDrive::close(&*world.session);
+}
+
 /// What a node declared or took back while it had no link to say it by took no number, and its count
 /// tells of it all the same: the JOIN it is back with is asked about, once. No number shows that of a
 /// node that says no count, so no scene of one is held here. Turned red by a count read only where a
