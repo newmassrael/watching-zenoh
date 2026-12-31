@@ -89,6 +89,8 @@ struct_bases! {
     zext_open_options_t: 24, 12;
     zext_path_tasks_t: 24, 24;
     zext_publisher_capacity_t: 24, 20;
+    // The put's struct in the library, and one of its own in the header.
+    zext_publisher_delete_options_t: 48, 32;
     zext_publisher_metadata_t: 48, 28;
     zext_publisher_options_t: 24, 24;
     zext_publisher_put_options_t: 48, 32;

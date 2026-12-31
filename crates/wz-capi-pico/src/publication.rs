@@ -501,6 +501,12 @@ pub struct zext_publisher_put_options_t {
 #[cfg(any(feature = "publication-options", feature = "publish-retry"))]
 pub type zext_publisher_delete_options_t = zext_publisher_put_options_t;
 
+// The header declares the two apart, each with its own base, and one type is read by one.
+const _: () = assert!(
+    crate::struct_bases::zext_publisher_delete_options_t
+        == crate::struct_bases::zext_publisher_put_options_t
+);
+
 /// The QoS members of a struct a program sized, as the bytes it holds them in: the values of
 /// zenoh-pico's enums, and a byte for a `bool`.
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
