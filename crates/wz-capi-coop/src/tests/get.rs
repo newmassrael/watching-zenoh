@@ -3557,7 +3557,7 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
 }
 
 /// What a get whose callback is told its end saw ([`ReplyCallback::raw_told`]): the last end its
-/// engine noted, as `GetOutcome as usize + 1` (`0` for none), how many ends were noted, whether
+/// engine noted, as one past `GetOutcome::code` (`0` for none), how many ends were noted, whether
 /// one came after the callback's drop, and the drops.
 #[derive(Default)]
 pub(super) struct Told {
@@ -3569,10 +3569,11 @@ pub(super) struct Told {
 
 impl Told {
     pub(super) fn end(&self) -> Option<wz_capi_port::GetOutcome> {
-        use wz_capi_port::GetOutcome::{Answered, Cancelled, Closed, Refused, TimedOut};
-        [Answered, TimedOut, Cancelled, Closed, Refused]
+        use wz_capi_port::GetOutcome;
+        use GetOutcome::{Answered, Cancelled, Closed, Refused};
+        [Answered, GetOutcome::TIMED_OUT, Cancelled, Closed, Refused]
             .into_iter()
-            .find(|end| *end as usize + 1 == self.end.load(Ordering::SeqCst))
+            .find(|end| usize::from(end.code()) + 1 == self.end.load(Ordering::SeqCst))
     }
 
     pub(super) fn dropped(&self) -> bool {
@@ -3593,7 +3594,8 @@ unsafe fn told_end(context: *mut core::ffi::c_void, end: wz_capi_port::GetOutcom
     if told.dropped.load(Ordering::SeqCst) != 0 {
         told.after_drop.fetch_add(1, Ordering::SeqCst);
     }
-    told.end.store(end as usize + 1, Ordering::SeqCst);
+    told.end
+        .store(usize::from(end.code()) + 1, Ordering::SeqCst);
     told.ends.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -3738,7 +3740,7 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
         let (issued, timed_out) = ask_told(&engine, "demo/g/silent", &opts, None);
         assert_eq!(issued, Ok(1));
         sim.steps_with_time(&engine, 10, "the deadline", || timed_out.dropped());
-        assert_eq!(timed_out.end(), Some(GetOutcome::TimedOut));
+        assert_eq!(timed_out.end(), Some(GetOutcome::TIMED_OUT));
 
         let token = CancellationToken::new().expect("a token place is free");
         let (issued, cancelled) = ask_told(&engine, "demo/g/silent", &remote_get(), under(&token));

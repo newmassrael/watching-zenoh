@@ -757,7 +757,7 @@ fn gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to() {
         });
         assert_eq!(
             told.end(),
-            Some(wz_capi_port::GetOutcome::TimedOut),
+            Some(wz_capi_port::GetOutcome::TIMED_OUT),
             "get {n} timed out"
         );
         assert_eq!(told.ends(), 1, "get {n} told its end once");

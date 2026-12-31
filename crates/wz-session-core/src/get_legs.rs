@@ -390,6 +390,19 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// the get's while it does.
     fn owes(&self, at: usize) -> bool;
 
+    /// Whether one of the faces whose bit `links` sets owes the get a Final.
+    #[cfg(feature = "reply-loss-marks")]
+    fn owes_one_of(&self, links: &[u64]) -> bool {
+        let mut from = 0;
+        while let Some(at) = first_bit_from(links, from) {
+            if self.owes(at) {
+                return true;
+            }
+            from = at.saturating_add(1);
+        }
+        false
+    }
+
     /// The places the column has.
     const PLACES: usize;
 

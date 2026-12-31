@@ -148,6 +148,17 @@ pub(crate) const PASSED_AND_HANDED: (usize, usize) = if cfg!(feature = "transpor
     (1, 0)
 };
 
+/// [`PASSED_AND_HANDED`] over a link that may lose a declaration: a build that asks again for what a
+/// link lost hands each, as one may ask for the key of a lost declaration, and a build that asks for
+/// nothing passes it as over any other link.
+#[cfg(wz_initial_final)]
+pub(crate) const PASSED_AND_HANDED_LOSSY: (usize, usize) =
+    if wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED {
+        (0, 1)
+    } else {
+        PASSED_AND_HANDED
+    };
+
 /// The TLS block of both ends of a test's secure link (`tls/`, `quic/`): the roots of an
 /// authority, and the chain and key of a server it issued for 127.0.0.1, named
 /// [`SERVER_COMMON_NAME`], which a dial of that address checks.

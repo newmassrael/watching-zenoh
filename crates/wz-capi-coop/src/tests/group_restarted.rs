@@ -1267,6 +1267,56 @@ mod at_addresses {
         assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
     }
 
+    /// What a node said at the address it left comes late whole, its declaration, said unasked or in the
+    /// answer to an ask it had there, and then its retraction: neither ends what it said since at the one it
+    /// was met at last, the node is asked, and its answer tells. The CONTROL is what was declared, told once
+    /// of both addresses. Turned red by a retraction that may be late and ends what lies at its own address
+    /// (`DirectSink::names_none`), where a late declaration moved it.
+    #[test]
+    fn a_life_that_comes_late_whole_ends_nothing_said_since() {
+        let mut wrong = Vec::new();
+        for kind in KINDS {
+            for (id, named) in NAMES {
+                for (holds, asked) in [
+                    (true, None),
+                    (false, None),
+                    (true, Some(1)),
+                    (false, Some(1)),
+                ] {
+                    let case = format!(
+                        "{kind:?} {id}, key named {named}, still held {holds}, in answer to {asked:?}"
+                    );
+                    let mut world = opens(kind);
+                    let mut left = met(&world, OLD_AT, None);
+                    let mut node = met(&world, NEW_AT, Some((id, OLD)));
+                    sends(&world, &mut node, |sn| says(sn, kind, (id, OLD), None));
+                    stands(&mut world, &mut node, kind, 2 * BEAT_MS);
+                    let told = world.takes_told();
+                    assert!(
+                        matches!(&told[..], [(_, Put, key)] if key == OLD),
+                        "CONTROL: {case}: {told:?}"
+                    );
+                    let key = named.then_some(OLD);
+                    sends(&world, &mut left, |sn| says(sn, kind, (id, OLD), asked));
+                    sends(&world, &mut left, |sn| unsays(sn, kind, id, key));
+                    node.holds = node.holds.filter(|_| holds);
+                    let asked = stands(&mut world, &mut node, kind, 3 * BEAT_MS);
+                    let told = world.takes_told();
+                    let right = if holds {
+                        told.is_empty()
+                    } else {
+                        matches!(&told[..], [(_, Delete, key)] if key == OLD)
+                    };
+                    if asked == 0 || !right {
+                        wrong.push(format!("{case}: asked {asked} times: {told:?}"));
+                    }
+                    SessionDrive::close(&*world.session);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    }
+
     /// What a node takes back at the address it was met at last ends at once whichever of its addresses
     /// it said it at, by its number or by its key, said again there or not, and so does what it said there
     /// before it began again. A token taken back by a number no word of it said there is left to an answer,
