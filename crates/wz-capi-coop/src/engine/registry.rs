@@ -253,7 +253,7 @@ fn routed_get_of<Abi: EngineCallbacks>(
 /// a Final: what a token or a DeclFinal of that face answers. `None` for an id that names no
 /// pending snapshot, or one that face was not asked.
 #[cfg(feature = "liveliness-get")]
-pub(super) fn snapshot_asked_of<Abi: EngineCallbacks>(
+fn snapshot_asked_of<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     interest_id: wz_session_core::wire_id::InterestId,
     at: usize,
@@ -262,6 +262,34 @@ pub(super) fn snapshot_asked_of<Abi: EngineCallbacks>(
     let get = tables.snapshot_get(interest_id)?;
     let row = tables.kept_pending_get(get)?;
     row.owed().owes(at).then_some(get)
+}
+
+/// The get a message of the face at place `at` answers by `answered`, whose request id is the get's own,
+/// with what the get is. `None` for an id that names none, and for an Interest of no snapshot that face
+/// was asked (`snapshot_asked_of`).
+// Out of line: the parts of an answer that are lost or on their way read it as the answer itself does.
+#[cfg(feature = "query")]
+#[inline(never)]
+pub(super) fn get_answered<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    answered: wz_session_core::network_message::Answered,
+    at: usize,
+) -> Option<(PendingGetHandle, wz_session_core::session_tables::GetKind)> {
+    use wz_session_core::network_message::Answered;
+    use wz_session_core::session_tables::GetKind;
+    match answered {
+        Answered::Request(rid) => {
+            let get = wz_session_core::session_tables::get_of_request(rid)?;
+            Some((get, GetKind::Query))
+        }
+        #[cfg(feature = "liveliness-get")]
+        Answered::Interest(id) => Some((snapshot_asked_of(tables, id, at)?, GetKind::Snapshot)),
+        #[cfg(not(feature = "liveliness-get"))]
+        Answered::Interest(_) => {
+            let _ = (tables, at);
+            None
+        }
+    }
 }
 
 /// What builds each face's set where its record lies as the face is made, and how many places the

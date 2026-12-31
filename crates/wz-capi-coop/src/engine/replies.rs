@@ -452,20 +452,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         true
     }
-}
 
-/// End the call `taken` keeps, if it does, and take it out: how it ended.
-#[cfg(all(feature = "liveliness-get", wz_leaves_answers))]
-pub(super) fn kept_call_ended<Abi: EngineCallbacks>(
-    taken: &mut Option<registry::Reserved<Abi>>,
-) -> Option<CallEnd> {
-    match taken.take() {
-        Some(wz_session_core::session_tables::Reserved::Call(call)) => {
-            Some(GetCall::<Abi>::new(call).end())
-        }
-        place => {
-            *taken = place;
-            None
+    /// End the call `taken` carries once the tokens it was kept for are handed (`Self::hand_tokens`), if it
+    /// does: what waited for it meanwhile is handed here, or, where `walked`, is the next of the walk of
+    /// what waits that the tokens were handed in.
+    #[cfg(all(feature = "liveliness-get", wz_leaves_answers))]
+    #[inline(never)]
+    pub(super) fn end_kept_call(&self, taken: Option<registry::Reserved<Abi>>, walked: bool) {
+        if let Some(wz_session_core::session_tables::Reserved::Call(call)) = taken {
+            let end = GetCall::<Abi>::new(call).end();
+            if !walked || !matches!(end, CallEnd::Again) {
+                self.get_call_ended(end);
+            }
         }
     }
 }

@@ -702,7 +702,7 @@ impl Standing {
     /// The node stood at another address as it was met here, and did not begin again here since.
     const BESIDE: u8 = 1;
     /// The life the node was in before at this address is over, which the host has yet to act on
-    /// ([`MulticastDispatcher::next_overdue`]).
+    /// ([`TokenAct::EndFormer`]).
     const OVER: u8 = 1 << 1;
     /// Of a node that stands at more than one address: it was met here last, or began again here since.
     /// What it says at any other may be of a life before ([`MulticastDispatcher::is_met_last`]).
@@ -711,7 +711,7 @@ impl Standing {
     /// is in, or one of a life before that came late ([`MulticastDispatcher::note_doubt`]).
     const DOUBTS: u8 = 1 << 3;
     /// It goes on here since, so that word was of the life it is in, which the host has yet to act on
-    /// ([`MulticastDispatcher::next_settled`]).
+    /// ([`TokenAct::TakeBack`]).
     const SETTLED: u8 = 1 << 4;
     /// The node began here, by a JOIN that stated that it had sent nothing, and each thing it said since
     /// was heard: it says its own tokens as it opens, so none of them is unheard
@@ -891,7 +891,7 @@ impl NodeDebt {
     /// Beside them: the group is asked at the JOIN heard last.
     const NOW: u8 = 1 << 4;
     /// The node had all of its beats, which the host has yet to act on
-    /// ([`MulticastDispatcher::next_overdue`]).
+    /// ([`TokenAct::EndFormer`]).
     const OVER: u8 = 1 << 5;
     /// The bit of a node read as one that began again by a JOIN that states
     /// just what the one before it did. A node that sent nothing between the two and whose second came
@@ -1377,6 +1377,22 @@ impl NodeDebt {
     }
 }
 
+/// What is done with the tokens a member is held to declare apart from its own words of them
+/// ([`MulticastDispatcher::next_due`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenAct {
+    /// Those its loss told gone are told again behind the words kept for its JOIN: it goes on in that life
+    /// past what this node did not hear.
+    TellAgain,
+    /// Those it took back at an address by a word that might have been late end, as its node went on there
+    /// since ([`MulticastDispatcher::note_doubt`]): due once.
+    TakeBack,
+    /// Those it is held to say under no name of its own end, as its node did not answer in the time it had,
+    /// or a life of it is over at this address, unless it may have gone on all the while
+    /// ([`MulticastDispatcher::doubted_at`]): due once.
+    EndFormer,
+}
+
 /// Which of the tokens a member holds the end of its answer is the end of
 /// ([`MulticastDispatcher::told_tokens`]): one it did not say in it, it holds no more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1559,7 +1575,7 @@ const ASK_APART_OF_MEMBER_MS: u64 = 10;
 /// that ends no answer has each other member say what it declares again at every ask. What a node
 /// that did not answer in the time it had said in a life or at an address that is over ends then,
 /// and what its loss told gone in a life that goes on is told there again
-/// ([`MulticastDispatcher::next_overdue`]).
+/// ([`TokenAct::EndFormer`]).
 struct AskAgain(AtomicU8);
 
 impl AskAgain {
@@ -1750,7 +1766,7 @@ impl NextAsk {
     const MADE: u8 = 1 << 4;
     const MADES: u8 = 0b111 << 4;
     /// The next is this session's own, whatever the others ask
-    /// ([`MulticastDispatcher::note_anothers_answered`]).
+    /// ([`MulticastDispatcher::note_answered`]).
     const OWN: u8 = 1 << 7;
     /// How many pauses there are before the longest, a beat.
     const PAUSES: u8 = 5;
@@ -4899,7 +4915,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// taken as this session's own, whose answers end what the members owe it as theirs do
     /// ([`Self::note_asked`]). Where one is wanted, or the last is long enough ago that a beat of the
     /// lease has the next made soon: an ask whose answers are on their way is not given up for it, nor
-    /// is one that is to end what another's could not ([`Self::note_anothers_answered`]). One that is
+    /// is one that is to end what another's could not ([`Self::note_answered`]). One that is
     /// not for `tokens` is none of this session's where it owes some ([`Self::owes_tokens`]), and none is
     /// where a member's numbers go unread by a loss ([`Self::asks_keyexprs`]): its answer may have begun
     /// ahead of the ask as this session heard it, with a declaration it lost.
@@ -4927,12 +4943,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.peers.iter().any(|peer| peer.debt.owes_tokens())
     }
 
-    /// The first row from `from` on of a member whose tokens its loss told gone are told again behind
-    /// the words kept for its JOIN: it goes on in that life past what this node did not hear.
-    pub fn next_held_back(&self, from: usize) -> Option<usize> {
+    /// The first row from `from` on of a member that stands and whose tokens `act` is due of.
+    #[cold]
+    pub fn next_due(&self, from: usize, act: TokenAct) -> Option<usize> {
+        let due = |peer: &PeerSlot<W>| match act {
+            TokenAct::TellAgain => self.debt_of(peer).is_held_back(),
+            TokenAct::TakeBack => peer.standing.takes(Standing::SETTLED),
+            TokenAct::EndFormer => {
+                peer.standing.takes_over() || self.debt_of(peer).is(NodeDebt::OVER)
+            }
+        };
         let mut rows = self.peers.iter().enumerate().skip(from);
-        rows.find(|(_, peer)| peer.stands() && self.debt_of(peer).is_held_back())
-            .map(|(row, _)| row)
+        rows.find_map(|(row, peer)| (peer.stands() && due(peer)).then_some(row))
     }
 
     /// Whether the member at row `row` may have taken back what it is held to declare where this node
@@ -5217,6 +5239,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// The asks by the lease end where no node is waited for.
+    #[cold]
+    #[inline(never)]
     fn ends_beats_of_none(&self) {
         if self.asks_by_lease() && !self.waits() {
             self.owes_join.again.ends();
@@ -5267,7 +5291,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.members.saturating_sub(usize::from(self.besides))
     }
 
-    /// Whether a node asked for what it declares had till now to answer ([`Self::next_overdue`]):
+    /// Whether a node asked for what it declares had till now to answer ([`TokenAct::EndFormer`]):
     /// `None` where none had, and else whether the group is to be asked now as well. Told once.
     pub fn takes_overdue(&self) -> Option<bool> {
         self.owes_join.again.ends_beats()
@@ -5278,34 +5302,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.owes_join.again.left() != 0
     }
 
-    /// The first row from `row` on of a node that did not answer in the time it had, or of the address
-    /// a life of it is over at, told once: what it is held to say there under no name of its own ends,
-    /// unless it may have gone on all the while ([`Self::doubted_at`]).
-    pub fn next_overdue(&self, row: usize) -> Option<usize> {
-        let mut rows = self.peers.iter().enumerate().skip(row);
-        let over = |peer: &PeerSlot<W>| {
-            peer.stands() && (peer.standing.takes_over() || self.debt_of(peer).is(NodeDebt::OVER))
-        };
-        rows.find_map(|(at, peer)| over(peer).then_some(at))
-    }
-
     /// The node that stands at row `row`, which it was not met at last ([`Self::is_met_last`]), took back a
     /// token it had said there. Its next JOIN there that goes on settles that the word was of the life it is
-    /// in ([`Self::next_settled`]); nothing does where the address ends first, or a life begins there anew.
+    /// in ([`TokenAct::TakeBack`]); nothing does where the address ends first, or a life begins there anew.
     #[cold]
     pub fn note_doubt(&self, row: usize) {
         if let Some(peer) = self.standing_at(row) {
             peer.standing.has(Standing::DOUBTS);
         }
-    }
-
-    /// The first row from `row` on of an address whose node went on there since it took back a token by a
-    /// word that might have been late ([`Self::note_doubt`]), told once.
-    #[cold]
-    pub fn next_settled(&self, row: usize) -> Option<usize> {
-        let mut rows = self.peers.iter().enumerate().skip(row);
-        let settled = |peer: &PeerSlot<W>| peer.stands() && peer.standing.takes(Standing::SETTLED);
-        rows.find_map(|(at, peer)| settled(peer).then_some(at))
     }
 
     /// Whether the member at row `row` may have gone on where it is read as one that began again
@@ -5428,10 +5432,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// asked. Of any other member none is, whose tokens are held as they were heard: its answer ends
     /// alike whether it holds one or took it back.
     pub fn told_tokens(&self, row: usize) -> TokensTold {
-        match self.debt_at(row) {
-            Some(debt) if debt.told_tokens() => TokensTold::Every,
-            Some(debt) if self.asked_tokens() && debt.says_tokens() => TokensTold::Asked,
-            _ => TokensTold::Unknown,
+        self.debt_at(row)
+            .map_or(TokensTold::Unknown, |debt| self.tokens_told_of(debt))
+    }
+
+    /// [`Self::told_tokens`] of the member whose node's debt is `debt`.
+    fn tokens_told_of(&self, debt: &NodeDebt) -> TokensTold {
+        if debt.told_tokens() {
+            TokensTold::Every
+        } else if self.asked_tokens() && debt.says_tokens() {
+            TokensTold::Asked
+        } else {
+            TokensTold::Unknown
         }
     }
 
@@ -5457,9 +5469,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ///
     /// Whatever of it was lost, one that ended its answer with its keys said each number it gave: where
     /// what it said by a number of the session's list was dropped until then, it is owed again.
-    pub fn note_answered(&self, row: usize) -> bool {
+    ///
+    /// `left` is given where the last ask was another member's ([`Self::takes_anothers`]), whose answer may
+    /// have begun ahead of this session's hearing the ask, so what it left out may stand yet: where `left`,
+    /// whether it left out any of what was asked for that the member is held to declare, it ends nothing,
+    /// and this session asks next by itself.
+    pub fn note_answered(&self, row: usize, left: Option<impl FnOnce() -> bool>) -> bool {
         #[cfg(feature = "group-key-form")]
-        if self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_KEYEXPRS != 0 {
+        if left.is_none() && self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_KEYEXPRS != 0 {
             let dropped = (self.standing_at(row)).is_some_and(|slot| slot.list.owes_dropped());
             if self.note_keys_told(row) && dropped {
                 if let Some(debt) = self.debt_at(row) {
@@ -5468,7 +5485,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 return false;
             }
         }
-        self.answered(row, || self.lost_tokens(row))
+        let Some(peer) = self.standing_at(row) else {
+            return false;
+        };
+        let debt = self.debt_of(peer);
+        let told = self.tokens_told_of(debt) != TokensTold::Unknown;
+        let whole = debt.answered((self.asked_tokens(), told), || {
+            let lost = debt.lost_tokens();
+            left.map_or(lost, |left| {
+                let left = lost || left();
+                if left {
+                    (self.owes_join.next).has(NextAsk::WANTED | NextAsk::OWN, true);
+                }
+                left
+            })
+        });
+        if whole {
+            self.lives_answered(peer, debt);
+            self.ends_beats_of_none();
+        }
+        whole
     }
 
     /// The member at row `row` ended its answer to an ask of this session's for the keys the members
@@ -5489,44 +5525,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         told
     }
 
-    fn lost_tokens(&self, row: usize) -> bool {
-        self.debt_at(row).is_some_and(NodeDebt::lost_tokens)
-    }
-
-    /// As [`Self::note_answered`], where the last ask was another member's
-    /// ([`Self::takes_anothers`]). Its answer may have begun ahead of this session's hearing the ask,
-    /// so what it left out may stand yet: where `left`, whether it left out any of what was asked for
-    /// that the member is held to declare, it ends nothing, and this session asks next by itself.
-    pub fn note_anothers_answered(&self, row: usize, left: impl FnOnce() -> bool) -> bool {
-        self.answered(row, || {
-            let left = self.lost_tokens(row) || left();
-            if left {
-                (self.owes_join.next).has(NextAsk::WANTED | NextAsk::OWN, true);
-            }
-            left
-        })
-    }
-
-    fn answered(&self, row: usize, left: impl FnOnce() -> bool) -> bool {
-        let debt = self.debt_at(row);
-        let asked = self.asked_tokens();
-        let told = self.told_tokens(row) != TokensTold::Unknown;
-        let whole = debt.is_some_and(|debt| debt.answered((asked, told), left));
-        if whole {
-            self.lives_answered(row);
-            self.ends_beats_of_none();
-        }
-        whole
-    }
-
-    /// The node that stands at row `row` was heard to its end: what it said in a life before, at any of
-    /// its addresses, is over by that, and not where it may be the life it is in
-    /// ([`Self::doubted_at`]).
-    fn lives_answered(&self, row: usize) {
-        let Some(peer) = self.standing_at(row) else {
-            return;
-        };
-        let debt = self.debt_of(peer);
+    /// The node of the member that stands in `peer`, whose debt is `debt`, was heard to its end: what it
+    /// said in a life before, at any of its addresses, is over by that, and not where it may be the life it
+    /// is in ([`Self::doubted_at`]).
+    fn lives_answered(&self, peer: &PeerSlot<W>, debt: &NodeDebt) {
         if debt.is_doubted() {
             return;
         }
@@ -5814,7 +5816,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// The life the node of `slot` was in before at its address is over, which the host is told
-    /// ([`Self::next_overdue`]).
+    /// ([`TokenAct::EndFormer`]).
     fn former_over(&self, slot: &PeerSlot<W>) {
         slot.standing.former_over();
         self.owes_join.again.is_over();
@@ -6980,6 +6982,9 @@ mod tests {
     const SRC_B: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 2);
     const SRC_C: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 3);
 
+    /// The last ask was this session's own ([`MulticastDispatcher::note_answered`]).
+    const OWN: Option<fn() -> bool> = None;
+
     const NO_LINK_DUTY: MulticastLinkDuties = MulticastLinkDuties {
         open: false,
         release: false,
@@ -7149,18 +7154,21 @@ mod tests {
         d.wants_ask();
         assert!(!d.takes_anothers(100_000, true), "it may have begun before");
         d.note_asked(false);
-        assert!(d.note_answered(0), "CONTROL: what it declares is whole");
+        assert!(
+            d.note_answered(0, OWN),
+            "CONTROL: what it declares is whole"
+        );
         assert!(!reads(&d) && d.asks_keyexprs(), "it was asked for no key");
 
         let d = doubted();
         d.note_asked(false);
         d.note_keyexprs_asked(false);
         loses(&d, SRC_A, 3);
-        assert!(!d.note_answered(0));
+        assert!(!d.note_answered(0, OWN));
         assert!(!reads(&d), "its answer may have begun with a key");
         d.note_asked(false);
         d.note_keyexprs_asked(false);
-        assert!(d.note_answered(0));
+        assert!(d.note_answered(0, OWN));
         assert!(reads(&d) && !d.asks_keyexprs());
 
         let d = doubted();
@@ -7172,10 +7180,13 @@ mod tests {
         d.note_keyexprs_asked(false);
         d.note_dropped(0);
         assert!(!d.asks_returned(), "it is asked already");
-        assert!(!d.note_answered(0), "what it said by number was dropped");
+        assert!(
+            !d.note_answered(0, OWN),
+            "what it said by number was dropped"
+        );
         assert!(reads(&d), "and is read from here on");
         d.note_asked(false);
-        assert!(d.note_answered(0));
+        assert!(d.note_answered(0, OWN));
 
         // One met late that nothing was lost of is asked for its keys alone first.
         let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
@@ -7191,7 +7202,10 @@ mod tests {
         d.note_asked(false);
         d.note_keyexprs_asked(false);
         assert!(d.asks_keys_ahead(), "it is yet to answer");
-        assert!(!d.note_answered(0), "what it said by number was dropped");
+        assert!(
+            !d.note_answered(0, OWN),
+            "what it said by number was dropped"
+        );
         assert!(!d.asks_keyexprs() && !d.asks_keys_ahead());
 
         let d = doubted();
@@ -7201,12 +7215,12 @@ mod tests {
         assert!(d.asked_keys_ahead() && !reads(&d));
         assert!(d.note_keys_told(0) && reads(&d), "by the ask ahead");
         assert!(!d.note_keys_told(0), "once");
-        assert!(d.note_answered(0), "the ask behind it says the rest");
+        assert!(d.note_answered(0, OWN), "the ask behind it says the rest");
 
         let d = doubted();
         d.note_asked(false);
         d.note_keyexprs_asked(true);
-        assert!(d.note_answered(0));
+        assert!(d.note_answered(0, OWN));
         assert!(!reads(&d), "the ask behind it names no key");
 
         let mut d = doubted();
@@ -7227,7 +7241,7 @@ mod tests {
         d.note_keyexprs_asked(false);
         let row = d.peers.get(0).expect("its row");
         row.list.hears(Evidence::Declared);
-        assert!(d.note_answered(0), "it says what it declares");
+        assert!(d.note_answered(0, OWN), "it says what it declares");
         assert!(!reads(&d) && !d.asks_keyexprs(), "for its life");
     }
 
@@ -9523,7 +9537,7 @@ mod tests {
         assert!(d.returned_at(row) && d.says_tokens_again(row));
         d.note_asked(false);
         assert!(d.says_tokens_again(row), "it has yet to answer");
-        assert!(d.note_answered(row), "CONTROL: the whole of it");
+        assert!(d.note_answered(row, OWN), "CONTROL: the whole of it");
         assert!(!d.says_tokens_again(row), "its answer is over");
     }
 
@@ -9644,7 +9658,7 @@ mod tests {
             d.note_asked(false);
             if stands {
                 d.ingest_join(ZID_A, SRC_A, said, 0);
-                assert!(d.note_answered(0), "CONTROL: {case}");
+                assert!(d.note_answered(0, OWN), "CONTROL: {case}");
                 assert!(d.ends_ask(), "CONTROL: {case}");
                 d.note_ask_ended();
                 d.note_history_asked(0, asks);
@@ -9652,7 +9666,7 @@ mod tests {
                 d.note_history_asked(0, asks);
                 assert!(!d.asked_tokens(), "none of the group's ask, {case}");
                 d.ingest_join(ZID_A, SRC_A, said, 0);
-                assert!(d.note_answered(0), "CONTROL: {case}");
+                assert!(d.note_answered(0, OWN), "CONTROL: {case}");
             }
             for _ in 0..ended {
                 d.note_history_answered(0);
@@ -9664,7 +9678,7 @@ mod tests {
             assert_eq!(asked.len(), usize::from(again), "{asked:?}, {case}");
             assert_eq!(d.owes_tokens(), again, "till it is answered, {case}");
             assert!(!d.news_at(0), "{case}");
-            assert_eq!(d.note_answered(0), again, "{case}");
+            assert_eq!(d.note_answered(0, OWN), again, "{case}");
             assert!(!d.owes_tokens(), "{case}");
             let more = asks_for(&mut d, &mut now_ms, 4 * LEASE_MS, 3);
             assert!(more.is_empty(), "{more:?}, {case}");
@@ -9683,13 +9697,13 @@ mod tests {
         assert!(!d.takes_anothers(0, false), "nothing is owed");
         assert_eq!(d.sweep(100_000), 1, "its lease ran out");
         d.ingest_join(ZID_A, SRC_A, sn0(), 100_000);
-        assert!(!d.note_answered(0), "of an ask made ahead of it");
+        assert!(!d.note_answered(0, OWN), "of an ask made ahead of it");
         assert!(d.asks_returned() && !d.owes_tokens());
         assert!(d.takes_anothers(100_001, false));
         d.note_asked(false);
         assert!(!d.asks_returned(), "none of its own");
         assert!(!d.takes_ask(100_002, &ZID_B));
-        assert!(d.note_answered(0), "CONTROL: the whole of it");
+        assert!(d.note_answered(0, OWN), "CONTROL: the whole of it");
         assert!(
             !d.takes_anothers(100_003, false),
             "nothing is owed any more"
@@ -9711,7 +9725,7 @@ mod tests {
             d.ingest_join(ZID_A, SRC_A, sn0(), 100_000);
             assert!(d.takes_anothers(100_001, false), "CONTROL: wanted");
             d.note_asked(false);
-            assert_eq!(d.note_anothers_answered(0, || left), !left);
+            assert_eq!(d.note_answered(0, Some(|| left)), !left);
             assert_eq!(d.asks_returned(), left);
             if !left {
                 assert!(
@@ -9732,7 +9746,7 @@ mod tests {
                 "CONTROL: owed still"
             );
             d.note_asked(false);
-            assert!(d.note_answered(0), "the whole of it");
+            assert!(d.note_answered(0, OWN), "the whole of it");
         }
     }
 
@@ -9797,13 +9811,13 @@ mod tests {
         let gap = Some(RxAdmit::Gap { missing: 1 });
         d.note_asked(false);
         assert_eq!(heard(&d, true, 1), gap, "a frame before it was lost");
-        assert!(!d.note_answered(0), "no whole answer");
+        assert!(!d.note_answered(0, OWN), "no whole answer");
         let again = asks_for(&mut d, &mut now_ms, 5_000 / 8 + 2, 2);
         assert_eq!(again.len(), 1, "asked for once more, a beat later");
         assert!(!d.ends_ask(), "its answer is waited for");
         assert_eq!(heard(&d, false, 1), gap, "none of the reliable ones");
         assert_eq!(heard(&d, true, 2), Some(RxAdmit::Accept));
-        assert!(d.note_answered(0), "the whole of it");
+        assert!(d.note_answered(0, OWN), "the whole of it");
         let more = asks_for(&mut d, &mut now_ms, 256_000, 3);
         assert!(more.is_empty(), "and heard whole then: {more:?}");
         assert!(d.ends_ask(), "the ask is to be ended");
@@ -10395,7 +10409,7 @@ mod tests {
             );
             assert_eq!(join(next, 3_000), (false, restated, false), "{case}");
             d.note_asked(false);
-            assert_eq!(d.note_answered(0), restated, "{case}");
+            assert_eq!(d.note_answered(0, OWN), restated, "{case}");
             assert!(!d.owes_tokens(), "{case}");
         }
     }
@@ -10588,11 +10602,11 @@ mod tests {
                 "asked again till answered, {case}"
             );
             if owes && goes_on && cfg!(feature = "liveliness-subscriber") {
-                assert!(!d.note_answered(row), "it reads no such ask, {case}");
+                assert!(!d.note_answered(row, OWN), "it reads no such ask, {case}");
                 assert!(d.owes_tokens(), "{case}");
                 d.note_asked(true);
             }
-            assert!(d.note_answered(row), "{case}");
+            assert!(d.note_answered(row, OWN), "{case}");
             let owed = (d.asks_tokens_again(), d.owes_tokens());
             assert_eq!(owed, (false, false), "answered, {case}");
         }
@@ -10648,12 +10662,15 @@ mod tests {
                 // Its answer comes behind the beat that has it asked again.
                 d.peers[0].debt.asked_in_vain();
             }
-            assert!(!d.note_answered(0), "it reads no such ask, {beat}");
+            assert!(!d.note_answered(0, OWN), "it reads no such ask, {beat}");
             assert_eq!(d.told_tokens(0), TokensTold::Unknown, "{beat}");
             assert!(d.owes_tokens(), "{beat}");
             assert!(!d.says_tokens_again(0), "its answer is over, {beat}");
             d.note_asked(true);
-            assert!(d.note_answered(0), "the whole of it, as it stands, {beat}");
+            assert!(
+                d.note_answered(0, OWN),
+                "the whole of it, as it stands, {beat}"
+            );
             assert!(!d.asks_tokens_again() && !d.owes_tokens(), "{beat}");
         }
 
@@ -10661,16 +10678,16 @@ mod tests {
         d.note_tokens_told(0);
         assert_eq!(d.told_tokens(0), TokensTold::Every);
         assert!(!d.says_tokens_again(0));
-        assert!(d.note_answered(0), "the whole of it");
+        assert!(d.note_answered(0, OWN), "the whole of it");
         assert_eq!(d.told_tokens(0), TokensTold::Every);
         assert!(!d.asks_tokens_again());
 
         for anothers in [false, true] {
             asks_again(&mut d);
             let whole = if anothers {
-                d.note_anothers_answered(0, || false)
+                d.note_answered(0, Some(|| false))
             } else {
-                d.note_answered(0)
+                d.note_answered(0, OWN)
             };
             assert!(!whole, "it reads the ask, anothers {anothers}");
             assert!(d.asks_tokens_again());
@@ -10678,7 +10695,7 @@ mod tests {
             d.note_asked(false);
             d.note_tokens_asked();
             d.note_tokens_told(0);
-            assert!(d.note_answered(0), "CONTROL: anothers {anothers}");
+            assert!(d.note_answered(0, OWN), "CONTROL: anothers {anothers}");
         }
         d.note_tokens_told(1);
         assert_eq!(d.told_tokens(1), TokensTold::Unknown, "none stands there");
@@ -10834,7 +10851,11 @@ mod tests {
             let mut d = running_dispatcher::<2>(5_000);
             let _ = d.ingest_join(ZID_A, SRC_A, at(0), 0);
             let _ = d.ingest_join(ZID_A, SRC_A, at(3), 1_000);
-            assert_eq!(d.next_held_back(0), None, "CONTROL: it stands, {case}");
+            assert_eq!(
+                d.next_due(0, TokenAct::TellAgain),
+                None,
+                "CONTROL: it stands, {case}"
+            );
             assert!(d.may_have_said_at(0), "CONTROL: a loss, {case}");
             if says {
                 d.note_said_in_answer(0);
@@ -10843,20 +10864,32 @@ mod tests {
                 d.note_asked(false);
                 d.note_tokens_asked();
                 d.note_tokens_told(0);
-                assert!(d.note_answered(0), "CONTROL: {case}");
+                assert!(d.note_answered(0, OWN), "CONTROL: {case}");
                 assert!(!d.may_have_said_at(0), "answered, {case}");
             }
             assert_eq!(d.sweep(100_000), 1, "CONTROL: its lease ran out, {case}");
-            assert_eq!(d.next_held_back(0), None, "none stands, {case}");
+            assert_eq!(
+                d.next_due(0, TokenAct::TellAgain),
+                None,
+                "none stands, {case}"
+            );
             let _ = d.ingest_join(ZID_A, SRC_A, at(states), 100_000);
-            assert_eq!(d.next_held_back(0), held.then_some(0), "{case}");
-            assert_eq!(d.next_held_back(1), None, "past it, {case}");
+            assert_eq!(
+                d.next_due(0, TokenAct::TellAgain),
+                held.then_some(0),
+                "{case}"
+            );
+            assert_eq!(d.next_due(1, TokenAct::TellAgain), None, "past it, {case}");
             if held {
                 d.note_asked(false);
                 d.note_tokens_asked();
                 d.note_tokens_told(0);
-                assert!(d.note_answered(0), "CONTROL: {case}");
-                assert_eq!(d.next_held_back(0), None, "it answered, {case}");
+                assert!(d.note_answered(0, OWN), "CONTROL: {case}");
+                assert_eq!(
+                    d.next_due(0, TokenAct::TellAgain),
+                    None,
+                    "it answered, {case}"
+                );
             }
         }
     }
@@ -10879,7 +10912,7 @@ mod tests {
             assert!(d.asks_tokens_again(), "CONTROL: {states}");
             d.note_asked(false);
             d.note_tokens_asked();
-            assert_eq!(d.note_answered(0), leaps, "{states}");
+            assert_eq!(d.note_answered(0, OWN), leaps, "{states}");
             assert_eq!(d.owes_tokens(), !leaps, "{states}");
         }
     }
@@ -10906,13 +10939,13 @@ mod tests {
             assert!(d.first_lapse_ms() <= ends_ms, "{case}");
             if answers {
                 d.note_asked(false);
-                assert!(d.note_answered(0), "CONTROL: {case}");
+                assert!(d.note_answered(0, OWN), "CONTROL: {case}");
             }
             assert_eq!(d.sweep(ends_ms - 1), 0, "it goes on, {case}");
-            assert_eq!(d.next_overdue(0), None, "CONTROL: {case}");
+            assert_eq!(d.next_due(0, TokenAct::EndFormer), None, "CONTROL: {case}");
             assert_eq!(d.sweep(ends_ms + 1), 0, "it goes on, {case}");
             let over = (!answers).then_some(0);
-            assert_eq!(d.next_overdue(0), over, "{case}");
+            assert_eq!(d.next_due(0, TokenAct::EndFormer), over, "{case}");
             assert_eq!(d.takes_overdue().is_some(), !answers, "{case}");
             assert_eq!(d.takes_overdue(), None, "told once, {case}");
         }
@@ -10961,14 +10994,14 @@ mod tests {
             d.ingest_join(ZID_A, SRC_A, gapped, 100_000),
             JoinOutcome::Admitted
         );
-        assert!(!d.note_answered(0), "of an ask made ahead of it");
+        assert!(!d.note_answered(0, OWN), "of an ask made ahead of it");
         d.note_asked(true);
         assert!(d.asking() && d.asked_tokens());
         d.note_unread(0);
-        assert!(!d.note_answered(0), "something of it was lost");
+        assert!(!d.note_answered(0, OWN), "something of it was lost");
         assert!(d.asks_tokens_again(), "by a member that answers");
         d.note_asked(true);
-        assert!(d.note_answered(0), "CONTROL: the whole of it");
+        assert!(d.note_answered(0, OWN), "CONTROL: the whole of it");
         assert!(!d.asks_tokens_again());
         d.note_ask_ended();
         assert!(!d.asking() && !d.asked_tokens());
@@ -11013,15 +11046,15 @@ mod tests {
         assert!(d.news_at(0) && !d.returned_at(0));
         d.note_asked(false);
         assert_eq!(heard(&d, true, 3), Some(RxAdmit::Accept));
-        assert!(d.note_answered(0));
+        assert!(d.note_answered(0, OWN));
         assert!(!join(&mut d, 4));
         assert!(join(&mut d, 5), "the JOIN alone says so");
         d.note_asked(false);
-        assert!(d.note_answered(0));
+        assert!(d.note_answered(0, OWN));
         assert_eq!(heard(&d, true, 6), gap);
         d.note_asked(false);
         assert!(!join(&mut d, 7), "asked with another");
-        assert!(d.note_answered(0));
+        assert!(d.note_answered(0, OWN));
     }
 
     /// A declaration by the number of a key nobody said is one lost: a member nothing is owed of is
@@ -11044,9 +11077,9 @@ mod tests {
         assert!(join(&mut d, 2_000));
         d.note_asked(false);
         d.note_unread(0);
-        assert!(!d.note_answered(0), "no whole answer");
+        assert!(!d.note_answered(0, OWN), "no whole answer");
         d.note_asked(false);
-        assert!(d.note_answered(0), "CONTROL: a whole one");
+        assert!(d.note_answered(0, OWN), "CONTROL: a whole one");
         d.note_unread(1);
         assert!(!join(&mut d, 10_000), "no member stands in that row");
     }
@@ -11064,7 +11097,7 @@ mod tests {
                 d.note_asked(false);
             }
             assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 1), JoinOutcome::Admitted);
-            assert_eq!(d.note_answered(0), asked, "CONTROL: that one's");
+            assert_eq!(d.note_answered(0, OWN), asked, "CONTROL: that one's");
             assert_eq!(
                 d.ingest_join(ZID_A, SRC_A, sn0(), at),
                 JoinOutcome::Admitted
@@ -11119,7 +11152,7 @@ mod tests {
                 }
                 Then::LostInAnswer => {
                     d.note_unread(0);
-                    assert!(!d.note_answered(0));
+                    assert!(!d.note_answered(0, OWN));
                     assert!(!d.news_at(0), "CONTROL");
                     let _ = join(&mut d, 1, true);
                 }
@@ -11172,7 +11205,7 @@ mod tests {
             assert!(d.asks_returned() && !d.owes_tokens());
             d.note_asked(false);
             if answers {
-                assert!(d.note_answered(1));
+                assert!(d.note_answered(1, OWN));
             }
             assert_eq!(d.sweep(lease_ms + 1), 1, "at its own lease");
             assert_eq!((d.row_of(SRC_A), d.row_of(SRC_B)), (None, Some(1)));
@@ -11189,10 +11222,10 @@ mod tests {
                 Some(false),
                 "an ask alone waits for it"
             );
-            assert!(!d.note_answered(1), "of an ask ahead of it");
+            assert!(!d.note_answered(1, OWN), "of an ask ahead of it");
             assert!(!d.note_owed(1), "asked for already");
             d.note_asked(false);
-            assert!(d.note_answered(1), "of the ask made for it");
+            assert!(d.note_answered(1, OWN), "of the ask made for it");
             assert!(d.note_owed(1) && !d.owes_tokens());
             assert_eq!(d.sweep(4 * lease_ms), 1, "CONTROL: its last address");
             assert_eq!(d.heir_of(&zid), None, "CONTROL: it stands nowhere");
@@ -11215,7 +11248,7 @@ mod tests {
             let mut d = running_dispatcher::<3>(lease_ms);
             let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 0);
             let _ = d.ingest_join(ZID_A, SRC_B, sn0(), met_ms);
-            assert_eq!(d.next_overdue(0), None, "CONTROL");
+            assert_eq!(d.next_due(0, TokenAct::EndFormer), None, "CONTROL");
             if let Some(src) = again {
                 let _ = d.ingest_join(ZID_A, src, sn0(), met_ms + 100);
             }
@@ -11263,7 +11296,7 @@ mod tests {
             assert!(d.close_by_src(src), "it says it goes");
         }
         assert!(owed(&d), "what it owed was its own");
-        assert!(d.note_answered(second), "it is paid");
+        assert!(d.note_answered(second, OWN), "it is paid");
         assert!(!owed(&d));
     }
 
@@ -11291,10 +11324,10 @@ mod tests {
         }
         let ends_ms = HEARD_MS + sn0().lease_ms + 1;
         assert_eq!(d.sweep(ends_ms - 1), 0, "CONTROL: both stand");
-        assert_eq!(d.next_overdue(0), None, "CONTROL");
+        assert_eq!(d.next_due(0, TokenAct::EndFormer), None, "CONTROL");
         assert_eq!(d.sweep(ends_ms + 1), 0, "CONTROL: both stand");
-        assert_eq!(d.next_overdue(0), Some(again));
-        assert_eq!(d.next_overdue(0), None, "told once");
+        assert_eq!(d.next_due(0, TokenAct::EndFormer), Some(again));
+        assert_eq!(d.next_due(0, TokenAct::EndFormer), None, "told once");
     }
 
     /// What a node showed of what it reads stands of it at every address, as the life it is in is one,
@@ -11629,31 +11662,39 @@ mod tests {
             let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_000);
             let first = d.row_of(SRC_A).expect("it stands there");
             let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_100);
-            let told = (d.next_settled(0), d.takes_overdue());
+            let told = (d.next_due(0, TokenAct::TakeBack), d.takes_overdue());
             assert_eq!(told, (None, None), "CONTROL");
             d.note_doubt(first);
             (d, first)
         };
         let (mut d, first) = stands();
         let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_200);
-        let told = (d.next_settled(0), d.takes_overdue());
+        let told = (d.next_due(0, TokenAct::TakeBack), d.takes_overdue());
         assert_eq!(told, (None, None), "at the other");
         let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_300);
         assert!(d.takes_overdue().is_some(), "the host is told");
-        assert_eq!(d.next_settled(0), Some(first));
-        assert_eq!(d.next_settled(0), None, "told once");
+        assert_eq!(d.next_due(0, TokenAct::TakeBack), Some(first));
+        assert_eq!(d.next_due(0, TokenAct::TakeBack), None, "told once");
         let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_400);
-        assert_eq!(d.next_settled(0), None, "nothing is in doubt");
+        assert_eq!(
+            d.next_due(0, TokenAct::TakeBack),
+            None,
+            "nothing is in doubt"
+        );
         let (mut d, _) = stands();
         for next in [0, 1] {
             let _ = d.ingest_join(ZID_A, SRC_A, at(next), 1_200);
-            assert_eq!(d.next_settled(0), None, "another life, {next}");
+            assert_eq!(
+                d.next_due(0, TokenAct::TakeBack),
+                None,
+                "another life, {next}"
+            );
         }
         let (mut d, _) = stands();
         let _ = d.ingest_join(ZID_A, SRC_B, at(0), lease_ms);
         assert_eq!(d.sweep(lease_ms + 1_101), 1, "the first ends");
         let _ = d.ingest_join(ZID_A, SRC_A, at(4), lease_ms + 1_200);
-        assert_eq!(d.next_settled(0), None, "it was let go of");
+        assert_eq!(d.next_due(0, TokenAct::TakeBack), None, "it was let go of");
     }
 
     /// What a node says is of the life it is in at the address it was met at last, or began again at since,
@@ -11735,7 +11776,7 @@ mod tests {
                         // The life begun again twice left the beats of its first time to run.
                         assert_eq!(asks_too, before.len() == 3, "{before:?}, {asks:?}");
                         let ends = before.last() != Some(&0);
-                        assert_eq!(d.next_overdue(0), Some(0), "{before:?}");
+                        assert_eq!(d.next_due(0, TokenAct::EndFormer), Some(0), "{before:?}");
                         assert_eq!(d.doubted_at(0), !ends);
                         return (asks, Some(now_ms - from));
                     }
@@ -11743,7 +11784,7 @@ mod tests {
                     d.note_asked(false);
                     asks.push(now_ms - from);
                     if answers_at == Some(asks.len()) {
-                        assert!(d.note_answered(0));
+                        assert!(d.note_answered(0, OWN));
                     }
                 }
             }
@@ -11816,7 +11857,8 @@ mod tests {
                 }
                 keep_alive(&d, now_ms);
                 assert_eq!(d.sweep_with(now_ms, |_| {}, |_| {}), 0, "it stands");
-                let over = d.takes_overdue().is_some() && d.next_overdue(0) == Some(0);
+                let over =
+                    d.takes_overdue().is_some() && d.next_due(0, TokenAct::EndFormer) == Some(0);
                 if over && !d.doubted_at(0) {
                     over_ms = over_ms.or(Some(now_ms));
                 }
@@ -11855,7 +11897,9 @@ mod tests {
             }
             d.note_joined(now_ms, true);
             if d.takes_overdue().is_some() {
-                let row = d.next_overdue(0).expect("the row it is over at");
+                let row = d
+                    .next_due(0, TokenAct::EndFormer)
+                    .expect("the row it is over at");
                 assert!(d.doubted_at(row), "CONTROL: at {now_ms}");
                 overs[told] = row;
                 told += 1;
@@ -11867,7 +11911,7 @@ mod tests {
         let _ = d.admit_member_head(SRC_A, frame_head(true, 0), 6 * LEASE_MS);
         assert!(!d.doubted_at(rows[0]), "the frame shows it");
         assert!(d.takes_overdue().is_some(), "the host is told");
-        assert_eq!(d.next_overdue(0), Some(rows[0]));
+        assert_eq!(d.next_due(0, TokenAct::EndFormer), Some(rows[0]));
     }
 
     /// A full table hears a node at the address it was met at last, the one it was heard from least
