@@ -728,13 +728,6 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.iter(keys)
     }
 
-    /// Whether a row is held under `id`, whatever it says.
-    #[cfg(feature = "storage-profile")]
-    pub fn names(self, id: u64) -> bool {
-        let (table, keys) = self.parts();
-        table.tokens(keys).find(id).is_some()
-    }
-
     /// Whether a token of the group's member tagged `sender` that was told gone with it waits for the
     /// member's word yet (`Self::forget_let_go`).
     #[cfg(all(
@@ -931,20 +924,6 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
         table
             .0
             .set_aside(keys, TOKEN, id, crate::wire_id::entity_sender(id));
-    }
-
-    /// Hold the token `id` of a group's member under `now`, the name its node gives it now, which no row
-    /// is held under, or under none where `now` is a `0` of that member's.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn rename(&mut self, id: u64, now: u64) {
-        let (table, keys) = self.parts();
-        if cfg!(feature = "sourced-tokens") && super::remote::names_none(now) {
-            // Its node says it by its key, by which its Declare finds it among that address's.
-            let to = crate::wire_id::entity_sender(now);
-            table.0.set_aside(keys, TOKEN, id, to);
-            return;
-        }
-        table.0.rename(keys, TOKEN, id, now, false);
     }
 
     /// `dispatch_declare_view_historical` for a caller that hands the token to the
@@ -4809,7 +4788,8 @@ mod tests {
             tokens == MANY || tokens == caps::INLINE_REMOTE_DECLS as u64,
             "the table takes them all, or fills its rows: {tokens}"
         );
-        for apart in [1, 2, 100, 1 << 40] {
+        // The farthest apart: each of another member of a group, under a number that is not 0.
+        for apart in [1, 2, 100, (1 << 32) + 1] {
             let ids: Vec<u64> = (1..=tokens).map(|nth| nth * apart).collect();
             let few = if tokens == MANY {
                 (tokens * 6 + 16 * 16) as usize

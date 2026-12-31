@@ -32,7 +32,6 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-#[cfg(feature = "switch-doors")]
 use std::sync::atomic::Ordering;
 
 #[cfg(feature = "switch-doors")]

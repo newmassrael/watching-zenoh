@@ -154,7 +154,7 @@ mod table {
             let mode = ROLES
                 .into_iter()
                 .find(|mode| u32::from(mode.to_api()) == role);
-            let flag = Some(value == 1).filter(|_| value <= 1 && role == 0);
+            let flag = (value <= 1 && role == 0).then_some(value == 1);
             match (key, mode) {
                 (ENABLED, None) => self.enabled = Some(flag.ok_or_else(refused)?),
                 (MULTIHOP, None) => self.multihop = Some(flag.ok_or_else(refused)?),

@@ -3470,8 +3470,9 @@ mod tests {
 
     /// A write reads no route where no link was there to take it, none noted or each gone before it
     /// took it, and no subscriber of the session's own did, whether or not it hands a report of its
-    /// links beside its own. The CONTROLS: a link that took it, one with no room and the session's own
-    /// subscriber. Turned red by such a write read as sent.
+    /// links beside its own; and one whose links had no room is dropped, though the engine answers it
+    /// sent. The CONTROLS: a link that took it and the session's own subscriber. Turned red by such a
+    /// write read as sent.
     #[cfg(feature = "publication-fallback")]
     #[test]
     fn a_write_no_link_was_there_for_reads_no_route() {
@@ -3524,7 +3525,8 @@ mod tests {
             assert_eq!(outcome(&[], Ok(0)), ZEXT_SEND_NO_ROUTE);
             assert_eq!(outcome(&[NoRoute], Ok(0)), ZEXT_SEND_NO_ROUTE);
             assert_eq!(outcome(&[NoRoute, Sent], Ok(0)), ZEXT_SEND_SENT);
-            assert_eq!(outcome(&[Dropped], Ok(0)), ZEXT_SEND_SENT);
+            assert_eq!(outcome(&[Dropped], Ok(0)), ZEXT_SEND_DROPPED);
+            assert_eq!(outcome(&[NoRoute, Dropped], Ok(0)), ZEXT_SEND_DROPPED);
             assert_eq!(outcome(&[], Ok(1)), ZEXT_SEND_SENT, "its own took it");
         }
     }

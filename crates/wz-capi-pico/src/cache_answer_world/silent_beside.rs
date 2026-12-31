@@ -342,6 +342,7 @@ unsafe fn wrong_beside(
         &world,
         &[(c"local-subscriber", c"on"), (c"local-queryable", c"on")],
     );
+    told_of_drops_next_open(&world);
     let own = world.listening();
     world.peer_next_open();
     let other = world.dialling();
@@ -354,6 +355,7 @@ unsafe fn wrong_beside(
     let later = matches!(whose, Puts::OwnLater | Puts::ElsewhereLater);
     let third = elsewhere.then(|| {
         world.peer_next_open();
+        told_of_drops_next_open(&world);
         world.dialling()
     });
     let of = third.as_ref().unwrap_or(&own);
@@ -688,6 +690,7 @@ unsafe fn heard_past_a_full_link(stands: bool) -> (Vec<usize>, usize, u64) {
     /// More puts than a link that nobody reads has room for.
     const FILL_AT_MOST: usize = 10_000;
     let world = World::moving(STEP_MS);
+    told_of_drops_next_open(&world);
     let own = world.listening();
     world.peer_next_open();
     let other = world.dialling();

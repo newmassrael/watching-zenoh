@@ -118,18 +118,19 @@ pub struct AdvancedPutOptions<'a> {
     /// on the wire, so there is no delete-side counterpart.
     pub attachment: Option<Cow<'a, [u8]>>,
     /// The caller's timestamp, which the sample is sent and kept with in place of the
-    /// publisher's stamp; `None` for the publisher's.
-    pub timestamp: Option<TimestampHint>,
+    /// publisher's stamp; `None` for the publisher's. Lent alone: the sample takes a copy of its
+    /// own as it is stamped.
+    pub timestamp: Option<&'a TimestampHint>,
 }
 
 impl<'a> AdvancedPutOptions<'a> {
-    /// The options of a put whose caller keeps its encoding and its attachment, where it has them,
-    /// for as long as the put runs, and states `timestamp`, the publisher's stamp where it is
+    /// The options of a put whose caller keeps its encoding, its attachment and its `timestamp`,
+    /// where it has them, for as long as the put runs: the publisher's stamp where `timestamp` is
     /// `None`.
     pub fn lent(
         encoding: Option<EncodingRef<'a>>,
         attachment: Option<&'a [u8]>,
-        timestamp: Option<TimestampHint>,
+        timestamp: Option<&'a TimestampHint>,
     ) -> Self {
         Self {
             encoding: encoding.map(CarriedEncoding::Lent),
@@ -162,8 +163,9 @@ impl<'a> AdvancedPutOptions<'a> {
         self
     }
 
-    /// Set the caller's timestamp, which replaces the publisher's stamp.
-    pub fn with_timestamp(mut self, timestamp: TimestampHint) -> Self {
+    /// Set the caller's timestamp, which replaces the publisher's stamp, read where its holder keeps
+    /// it for as long as the put runs.
+    pub fn with_timestamp(mut self, timestamp: &'a TimestampHint) -> Self {
         self.timestamp = Some(timestamp);
         self
     }
@@ -833,7 +835,6 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
         other_zid: put
             .options
             .timestamp
-            .as_ref()
             .map(TimestampHint::zid_prefix)
             .filter(|zid| *zid != stamps.zid)
             .map_or(0, <[u8]>::len),
@@ -886,7 +887,7 @@ fn stamp_sample<'a>(
     // The caller's timestamp replaces the publisher's stamp where its host handed one, and then
     // no time is asked of the clock. A session's zid is at most sixteen bytes, which is all a
     // timestamp refuses.
-    let timestamp = match &put.options.timestamp {
+    let timestamp = match put.options.timestamp {
         Some(given) => given.clone(),
         None => TimestampHint::new(time()?, stamps.zid).ok_or(PublishError::ExceedsCapacity)?,
     };
@@ -997,7 +998,7 @@ impl PublisherBlock {
     pub fn delete_at(
         &self,
         hlc: impl ProposesStamp,
-        timestamp: Option<TimestampHint>,
+        timestamp: Option<&TimestampHint>,
         send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
     ) -> Result<usize, PublishError> {
         let options = AdvancedPutOptions {
