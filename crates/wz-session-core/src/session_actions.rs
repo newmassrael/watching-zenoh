@@ -11415,7 +11415,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::is_init_repeated`]).
     #[cfg(feature = "codec-frame")]
     pub(crate) fn note_init(&self, init: &[u8]) {
-        let hash = crate::text_hash::hash(0, init);
+        let hash = crate::text_hash::hash_apart(0, init);
         self.with_facts(|f| f.handshake.peer_said = PeerSaid::Init { hash, again: false });
     }
 
@@ -11423,7 +11423,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// a link that may bring a message twice. Its peer said nothing new by it.
     #[cfg(feature = "codec-frame")]
     pub(crate) fn is_init_repeated(&self, init: &[u8]) -> bool {
-        let hash = crate::text_hash::hash(0, init);
+        let hash = crate::text_hash::hash_apart(0, init);
         !self.link.brings_each_once()
             && self.with_facts(|f| matches!(f.handshake.peer_said, PeerSaid::Init { hash: took, .. } if took == hash))
     }

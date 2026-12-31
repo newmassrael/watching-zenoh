@@ -423,10 +423,10 @@ pub(super) const ROOM: usize = if cfg!(feature = "replay-cache") {
 const PUTS: usize = if LOOKS_AGAIN { LATE << 2 } else { 0 };
 /// Whether the build has what waits for a look at a face's room and is no answer.
 #[cfg(wz_owes_answers)]
-const LOOKS_AGAIN: bool = cfg!(any(feature = "replay-cache", wz_asks_again));
+const LOOKS_AGAIN: bool = cfg!(wz_looks_again);
 /// The bit of a face's mark set beside [`PUTS`] where the put waits for a look alone, its link's room
 /// being none it lacked: no wait for that room brings the look. Set and taken with that one.
-#[cfg(all(wz_owes_answers, any(feature = "replay-cache", wz_asks_again)))]
+#[cfg(wz_looks_again)]
 const AT_ONCE: usize = PUTS << 1;
 /// Where the bit past the debts' lies ([`AMID`]).
 #[cfg(wz_owes_answers)]
@@ -745,7 +745,7 @@ impl Debts {
 
     /// Whether a put, or a column's get, waited for the face's room to come again
     /// ([`OwedAnswers::ask_puts`]).
-    #[cfg(all(wz_owes_answers, any(feature = "replay-cache", wz_asks_again)))]
+    #[cfg(wz_looks_again)]
     #[inline(always)]
     pub(super) fn puts_wait(self) -> bool {
         self.0 & PUTS != 0
@@ -760,7 +760,7 @@ impl Debts {
     }
 
     /// Whether such a put waits for the look alone ([`AT_ONCE`]).
-    #[cfg(all(wz_owes_answers, any(feature = "replay-cache", wz_asks_again)))]
+    #[cfg(wz_looks_again)]
     #[inline(always)]
     pub(super) fn puts_at_once(self) -> bool {
         self.0 & AT_ONCE != 0
@@ -1660,21 +1660,24 @@ impl OwedAnswers {
 
     /// Mark `mark`'s face as one a put, or a column's get, waits for to come again, for a look alone
     /// where `at_once`, counted as the answers' bits are.
-    #[cfg(any(feature = "replay-cache", wz_asks_again))]
+    #[cfg(wz_looks_again)]
     pub(super) fn ask_puts(&self, mark: &OwesMark, at_once: bool) {
         let bits = if at_once { PUTS | AT_ONCE } else { PUTS };
         self.marking(|| mark.note(bits));
     }
 
-    /// Take the mark [`Self::ask_puts`] set: the face was looked at, or its link went.
-    #[cfg(any(feature = "replay-cache", wz_asks_again))]
-    pub(super) fn take_puts(&self, mark: &OwesMark) {
-        if mark.word().puts_wait() {
-            let was = mark.take(PUTS | AT_ONCE);
-            if was & PUTS != 0 {
-                self.unmarked(was, PUTS);
-            }
+    /// Take the mark [`Self::ask_puts`] set: the face was looked at, or its link went. Whether it was
+    /// set.
+    #[cfg(wz_looks_again)]
+    pub(super) fn take_puts(&self, mark: &OwesMark) -> bool {
+        if !mark.word().puts_wait() {
+            return false;
         }
+        let was = mark.take(PUTS | AT_ONCE);
+        if was & PUTS != 0 {
+            self.unmarked(was, PUTS);
+        }
+        was & PUTS != 0
     }
 
     /// Whether any face is marked as owing: what a look for one asks first.
@@ -2263,7 +2266,7 @@ mod tests {
     /// and owes nothing for it: its Requests are dispatched and no answer's room is asked. Turned red
     /// by a put taken for an answer owed, by a mark a second take counts back again, or by one that
     /// goes with a Final of the face.
-    #[cfg(any(feature = "replay-cache", wz_asks_again))]
+    #[cfg(wz_looks_again)]
     #[test]
     fn a_face_a_put_waits_for_is_looked_for_and_owes_nothing() {
         let owed = store();

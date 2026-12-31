@@ -540,6 +540,14 @@ mod registry;
     feature = "std",
     feature = "listen",
     feature = "push",
+    feature = "liveliness-get"
+))]
+pub(crate) use registry::NODES_READ;
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "listen",
+    feature = "push",
     feature = "declare",
     feature = "query",
     feature = "queryable",
@@ -720,14 +728,27 @@ type JobMoves = wz_session_core::periodic_jobs::MoveCount;
 type JobMoves = wz_session_core::periodic_jobs::NoMoves;
 /// The session's periodic jobs ([`wz_capi_port::Tickers::start_ticker`]), a relation of its state.
 #[cfg(feature = "ticker")]
-type Tickers =
-    wz_session_core::periodic_jobs::PeriodicJobs<Tick, JobHold, JobMoves, table_rows::RowsHeld>;
+type Tickers = wz_session_core::periodic_jobs::PeriodicJobs<
+    Tick,
+    JobHold,
+    JobMoves,
+    table_rows::RowsHeld,
+    JOB_LINKS,
+>;
 /// Their rows, which the open hands their maker.
 #[cfg(feature = "ticker")]
 type TickerRows = table_rows::UnmadeRows<
-    wz_session_core::periodic_jobs::JobRow<Tick, JobHold>,
+    wz_session_core::periodic_jobs::JobRow<Tick, JobHold, JOB_LINKS>,
     { caps::MAX_TICKERS },
 >;
+/// The words of a job's set of the links it owes, sixteen links each: every one the session holds, and
+/// none where a job's put is any other (`direct::beats`).
+#[cfg(feature = "ticker")]
+const JOB_LINKS: usize = if cfg!(wz_beats_wait) {
+    crate::arena::MAX_FACE_SETS.div_ceil(16)
+} else {
+    0
+};
 use wz_session_core::replay_pacing::ReplayPacing;
 
 #[cfg(any(
@@ -4019,6 +4040,10 @@ pub struct Session<
     /// word. Set and cleared under the session's lock.
     #[cfg(wz_asks_again)]
     unasked: AtomicBool,
+    /// Whether a periodic job may owe a link its word (`direct::beats`), so a put and a look read one word to
+    /// know that none does. Written under the session's lock.
+    #[cfg(wz_beats_wait)]
+    beats_owed: AtomicBool,
     /// Whether a row of the faces' table owes the parts of a link it lost to the send place of
     /// another row's face (`direct::Session::pay_joined`), so the session reads one word to know
     /// whether any does. Written under the session's lock.
@@ -7366,6 +7391,10 @@ impl<W: LinkWaits> LinkRooms<W> {
         } else {
             bound_us.min(wz_runtime_coop::session_drive::LOOK_US)
         };
+        #[cfg(all(test, feature = "std", feature = "app-transport", feature = "group"))]
+        let found = passed_in_the_world(&self.waits, on, bound_us)
+            .unwrap_or_else(|| self.waits.wait_ready(on, bound_us) != 0);
+        #[cfg(not(all(test, feature = "std", feature = "app-transport", feature = "group")))]
         let found = self.waits.wait_ready(on, bound_us) != 0;
         let mut rooms = lock(&self.rooms);
         rooms.in_stack = rooms.in_stack.saturating_sub(1);
@@ -10928,6 +10957,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// whose session ended, whose tokens stand until its loss is told.
     #[cfg(any(all(feature = "liveliness", wz_counts_others), feature = "group"))]
     fn peer_at(faces: &FaceTable<Self>, at: usize) -> Option<SessionZid> {
+        #[cfg(all(test, feature = "std", any(wz_counts_others, wz_own_snapshot)))]
+        registry::NODES_READ.set(registry::NODES_READ.get() + 1);
         let face = faces.face(at)?;
         Self::came_up(face)?;
         face.facts.get()?.peer
@@ -11731,6 +11762,21 @@ fn sleep_idle(us: u64) {
         return;
     }
     sleep_us(us);
+}
+
+/// A wait of `us` on `on` that names a link of the program's, made in a simulated world, whose clock
+/// the program's own waits move not at all: whether what it names came. `None`, nothing done, where it
+/// names none and outside such a world, where the stack makes the wait.
+#[cfg(all(test, feature = "std", feature = "app-transport", feature = "group"))]
+fn passed_in_the_world<W: LinkWaits + ?Sized>(
+    waits: &W,
+    on: &[wz_runtime_coop::session_drive::LinkWait],
+    us: u64,
+) -> Option<bool> {
+    on.iter()
+        .any(|wait| matches!(wait.on, WaitOn::AppLink(_)))
+        .then(|| crate::tests::waits_for_the_program(us, &|| waits.any_ready(on)))
+        .flatten()
 }
 
 /// One of the session's own entities whose callback the program registered, as a row of the
@@ -21384,6 +21430,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).waits_owed).write(AtomicBool::new(false));
             #[cfg(wz_asks_again)]
             addr_of_mut!((*at).unasked).write(AtomicBool::new(false));
+            #[cfg(wz_beats_wait)]
+            addr_of_mut!((*at).beats_owed).write(AtomicBool::new(false));
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
             #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -21623,6 +21671,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     waits_owed: _,
                 #[cfg(wz_asks_again)]
                     unasked: _,
+                #[cfg(wz_beats_wait)]
+                    beats_owed: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
                 #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -24179,6 +24229,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         loop {
             #[cfg(wz_owners)]
             let mut wakes = false;
+            #[cfg(wz_beats_wait)]
+            let mut marked = false;
             let (done, next) = match self.live() {
                 Some(mut core) => {
                     // Handed on no more: one this thread does not come to is due as any other.
@@ -24186,18 +24238,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if ran.is_none() && self.owners.take_jobs() {
                         core.0.engine.tickers.dues_read_anew();
                     }
+                    #[cfg(wz_beats_wait)]
+                    let ran_one = ran.is_some();
                     let done = ran.and_then(|(id, tick, goes_on)| {
                         let now_ms = core.0.engine.clock.now_us() / 1000;
                         let done = core.0.engine.tickers.rearm(id, tick, goes_on, now_ms);
                         done.map(|done| (id, done))
                     });
+                    #[cfg(wz_beats_wait)]
+                    if ran_one && self.beats_owed.load(Ordering::Acquire) {
+                        marked = self.mark_for_beats(&core.0);
+                    }
                     // A job that kept the hold of every link leaves the jobs still due to the read
                     // after its let go: one of the session's own writes on the links
                     // (`direct::Session::goes_on`).
                     let next = if self.keeps_transmit() {
                         None
                     } else {
-                        core.0.engine.tickers.take_next_due(started_ms)
+                        (core.0.engine.tickers).take_next_due(started_ms, seat::this_thread())
                     };
                     #[cfg(wz_owners)]
                     {
@@ -24211,6 +24269,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_owners)]
             if let Some(waker) = self.reader_wake.as_ref().filter(|_| wakes) {
                 waker.wake_by_ref();
+            }
+            #[cfg(wz_beats_wait)]
+            if marked {
+                self.wake_for_beats();
             }
             // Let go of with no lock held: what a job holds may take the session's lock as it goes.
             // Its row stands until then, which is what a stop made on another thread waits on.
@@ -25657,7 +25719,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut cursor = 0;
         loop {
             let tables = tables_mut(&mut core.0.app);
-            let Some(mut taken) = tables.take_get(picked, &mut cursor, &mut ending) else {
+            // Written here by the take: the get's callback runs over this frame, so no second place of
+            // the value may lie in it.
+            let mut place = core::mem::MaybeUninit::uninit();
+            let into = wz_session_core::placed::ValuePlace::new(&mut place);
+            let Some(mut taken) = tables.take_get(picked, &mut cursor, &mut ending, into) else {
                 break;
             };
             let joined = ending.joined.take();
@@ -25709,7 +25775,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // that holds a reply fills its rows.
             // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
             // the session does, and the hand-out read them for the last time.
-            unsafe { taken.held.give_back() };
+            unsafe {
+                core::mem::replace(
+                    &mut taken.held,
+                    wz_session_core::reply_hold::HeldLentChain::none(),
+                )
+                .give_back()
+            };
             if let Some(under_way) = under_way {
                 self.over(under_way);
             }

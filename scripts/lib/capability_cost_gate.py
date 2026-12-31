@@ -336,11 +336,9 @@ SHIP_PROFILE = "ship"
 # The configuration of the library without `std` (`crates/.cargo/capi-nostd.toml`), which a case
 # composes with the profile of the same name.
 NOSTD_CONFIG = ".cargo/capi-nostd.toml"
-# The code generation flags that file gives an x86 or x64 library on any host: no innermost loop's
-# head aligned with no-ops, and no function past 2 bytes (docs/c-abi-migration/arch-win-ext.md, steps
-# W1 and W2).
-NOSTD_ALIGNMENTS = ("llvm-args=-x86-experimental-pref-innermost-loop-alignment=0",
-                    "llvm-args=-align-all-functions=1")
+# The code generation flag that file gives an x86 or x64 library on any host: no innermost loop's
+# head aligned with no-ops (docs/c-abi-migration/arch-win-ext.md, step W1).
+NOSTD_LOOP_ALIGNMENT = "llvm-args=-x86-experimental-pref-innermost-loop-alignment=0"
 # The crate a C program links for a case's ABI crate, and the name that crate's manifest gives its
 # dependency on the ABI: the pico ABI is an rlib (`wz-capi-pico`), and its C library is
 # `wz-capi-pico-lib`, which takes the ABI's capabilities through its dependency `abi`. A case names
@@ -722,6 +720,8 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     RETRACT_AT: Removed("pico-client-coop-nostd", r"\bfn\s+retract_at\b"),
     FAN_OUT: Removed("pico-api-coop-nostd", r"\bfn\s+fan_out\b",
                      within="crates/wz-capi-coop/src/engine/replay.rs"),
+    # The session core's key arena names a row by the key its entity declared under the last of the
+    # three names, so the definition is read in the engine's crate alone.
     TELL_LAP: Removed("pico-client-coop-nostd",
                       r"\bfn\s+(?:tell_lap|tell_in_one_lap|declared_at)\b",
                       within="crates/wz-capi-coop/src"),
@@ -4517,11 +4517,10 @@ def cmd_selftest() -> int:
     expect("a file merged that cannot be read is refused by its name",
            refused_by.startswith("crates/x.toml: ") and "`build`" in refused_by)
     nostd = (CRATES / NOSTD_CONFIG).read_text(encoding="utf-8")
-    alignments = [word for flag in NOSTD_ALIGNMENTS for word in ("-C", flag)]
     expect("the configuration without std drops the unwind tables on a POSIX host only, aborts on "
-           "every target, and pads neither an innermost loop nor a function of an x86 or x64 library",
+           "every target, and aligns no innermost loop of an x86 or x64 library",
            config_rustflags(nostd, "x86_64-unknown-linux-gnu", linux_gnu)
-           == ["-C", "force-unwind-tables=no", "-C", "panic=abort", *alignments]
+           == ["-C", "force-unwind-tables=no", "-C", "panic=abort", "-C", NOSTD_LOOP_ALIGNMENT]
            and config_rustflags(nostd, "aarch64-unknown-linux-gnu", linux_arm64)
            == ["-C", "force-unwind-tables=no", "-C", "panic=abort"]
            and config_linker(nostd, "x86_64-unknown-linux-gnu") is None)
@@ -4529,7 +4528,7 @@ def cmd_selftest() -> int:
            "with Control Flow Guard",
            all(config_rustflags(nostd, t, cfg)
                == ["-C", "linker-flavor=lld-link", "-C", "control-flow-guard=checks",
-                   "-C", "panic=abort", *alignments]
+                   "-C", "panic=abort", "-C", NOSTD_LOOP_ALIGNMENT]
                and config_linker(nostd, t) == "rust-lld"
                for t, cfg in ((win, windows_msvc), ("i686-pc-windows-msvc", windows_msvc_x86))))
 
@@ -4872,8 +4871,8 @@ def cmd_selftest() -> int:
            / "libwz_capi_pico.so"
            and "force-unwind-tables=no"
            in bare_build.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")
-           and set(NOSTD_ALIGNMENTS)
-           <= set(bare_build.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f"))
+           and NOSTD_LOOP_ALIGNMENT
+           in bare_build.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")
            and discards_unwind_tables(bare_build.link_args)
            and PACKED_RELOCS_LINK in bare_build.link_args
            and not any(k.endswith("_LINKER") for k in bare_build.env))
@@ -4889,8 +4888,8 @@ def cmd_selftest() -> int:
            win_build.env[target_linker_env(win)] == "rust-lld"
            and "linker-flavor=lld-link"
            in win_build.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")
-           and set(NOSTD_ALIGNMENTS)
-           <= set(win_build.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f"))
+           and NOSTD_LOOP_ALIGNMENT
+           in win_build.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")
            and "force-unwind-tables=no"
            not in win_build.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f"))
     gnu_linker = target_linker_env("x86_64-unknown-linux-gnu")

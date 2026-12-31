@@ -321,6 +321,9 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_replies_paced)");
     println!("cargo:rustc-check-cfg=cfg(wz_asks_again)");
+    println!("cargo:rustc-check-cfg=cfg(wz_beats_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_looks_again)");
+    println!("cargo:rustc-check-cfg=cfg(wz_put_narrows)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_on)");
@@ -877,8 +880,25 @@ fn main() {
     let owes_answers = queryables && !in_place;
     // A subscriber's column is told once a link that had no room for its get has some, by the marks
     // the reader's look at what it owes a link walks (`src/engine/unasked.rs`).
-    if owes_answers && queries && set("CARGO_FEATURE_ADVANCED") {
+    let asks_again = owes_answers && queries && set("CARGO_FEATURE_ADVANCED");
+    if asks_again {
         println!("cargo:rustc-cfg=wz_asks_again");
+    }
+    // What a periodic job puts stands back from a link that owes its stack a write, by the same marks
+    // (`src/engine/direct/beats.rs`), where a link of the runtime may be left owing one.
+    let beats_wait =
+        owes_answers && pushes && set("CARGO_FEATURE_TICKER") && stated(LINK_OWES) == Some(true);
+    if beats_wait {
+        println!("cargo:rustc-cfg=wz_beats_wait");
+    }
+    let replays = owes_answers && set("CARGO_FEATURE_REPLAY_CACHE");
+    // The marks a face is looked at again by (`owed::OwedAnswers::ask_puts`).
+    if replays || asks_again || beats_wait {
+        println!("cargo:rustc-cfg=wz_looks_again");
+    }
+    // A put may go to fewer faces than it reaches (`Session::put_goes_to`).
+    if replays || beats_wait {
+        println!("cargo:rustc-cfg=wz_put_narrows");
     }
     // Such an answer goes on in the turns of a session whose replays are paced, where its maker is told
     // to come back for the rest (`Session::waits_its_turn`).

@@ -1126,7 +1126,7 @@ fn asking(hub: &IpEngine, key: &str, what: wz_capi_port::GetOf<'_>) -> Answered 
     struct End(Answered);
     impl Drop for End {
         fn drop(&mut self) {
-            self.0.lock().unwrap().1 = true;
+            self.0.lock().1 = true;
         }
     }
     let answered = Answered::default();
@@ -1135,7 +1135,7 @@ fn asking(hub: &IpEngine, key: &str, what: wz_capi_port::GetOf<'_>) -> Answered 
         &wz_capi_port::GetOrder::plain(key, &WireKey::literal(), what),
         None,
         wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
-            let mut answered = end.0.lock().unwrap();
+            let mut answered = end.0.lock();
             answered.0.push(reply.keyexpr.to_owned());
         }),
     )
@@ -1240,12 +1240,12 @@ fn a_query_out_is_answered_as_the_first_client_comes(config: impl Fn() -> crate:
         sim.turns_until("A to hold the query", || asked().is_some());
         let _c = client_beside(&sim, at);
         sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
-        assert_eq!(*get.lock().unwrap(), (vec![], false), "CONTROL: not yet");
+        assert_eq!(*get.lock(), (vec![], false), "CONTROL: not yet");
         let rid = asked().expect("A holds the query");
         a.send(Command::ReplyBatch(rid, "demo/asked", 1));
         a.send(Command::EndReplies(rid));
-        sim.turns_until("the get to end", || get.lock().unwrap().1);
-        assert_eq!(get.lock().unwrap().0, ["demo/asked"], "answered once");
+        sim.turns_until("the get to end", || get.lock().1);
+        assert_eq!(get.lock().0, ["demo/asked"], "answered once");
     });
 }
 
@@ -1265,10 +1265,10 @@ fn a_liveliness_get_out_as_the_first_client_comes_is_answered_and_ends() {
         let get = asking(&hub, "demo/alive/**", wz_capi_port::GetOf::tokens(60_000));
         let _c = client_beside(&sim, at);
         sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
-        assert_eq!(*get.lock().unwrap(), (vec![], false), "CONTROL: not yet");
+        assert_eq!(*get.lock(), (vec![], false), "CONTROL: not yet");
         a.thaw();
-        sim.turns_until("the get to end", || get.lock().unwrap().1);
-        assert_eq!(get.lock().unwrap().0, ["demo/alive/a"], "answered once");
+        sim.turns_until("the get to end", || get.lock().1);
+        assert_eq!(get.lock().0, ["demo/alive/a"], "answered once");
     });
 }
 

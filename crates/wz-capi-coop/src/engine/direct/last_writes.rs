@@ -337,14 +337,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Rest between two looks for the room of the groups that wait for it, `us` at most where a link is
     /// owed something too, and else for all that is left of the close's wait: how long the rest was
-    /// bounded at. A group whose room no wait of the stack names here is looked at each `us`: one on a
-    /// transport of the program's, whose room wakes the session's read. The link of each socket named is
-    /// held until the rest ends: a close made by another thread may take the group apart meanwhile.
+    /// bounded at. A group whose room no wait of the stack lasts until (`LinkWaits::parks_for_room`)
+    /// is looked at each `us`. The link of each socket named is held until the rest ends: a close made
+    /// by another thread may take the group apart meanwhile.
     #[cfg(feature = "group")]
     #[cold]
     #[inline(never)]
     fn rest_for_groups(&self, wait: &mut LinksWait, us: u64) -> u64 {
-        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
+        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
         use wz_session_core::bounded::{BoundedVec, Static};
         /// The most groups one rest waits for: with more, each rest is a look.
         const MOST: usize = 4;
@@ -363,9 +363,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     continue;
                 }
                 match self.rooms.room_of(group.at()) {
-                    Some(on @ WaitOn::Socket(_))
-                        if self.rooms.waits().waits_for_room(on) && holds(group.at()) =>
-                    {
+                    Some(on) if self.rooms.waits().parks_for_room(on) && holds(group.at()) => {
                         named &= rooms.push(LinkWait::room(on)).is_ok();
                     }
                     _ => {
@@ -385,6 +383,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             us
         };
+        #[cfg(all(test, feature = "std", feature = "app-transport", feature = "group"))]
+        if let Some(came) = super::super::passed_in_the_world(self.rooms.waits(), &rooms, us) {
+            wait.room_came = came || asks;
+            return us;
+        }
         wait.room_came = self.rooms.waits().wait_ready(&mut rooms, us) != 0 || asks;
         us
     }

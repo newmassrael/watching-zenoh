@@ -87,6 +87,14 @@ struct Hang {
     high: bool,
 }
 
+/// What a search of the tree for a text came to: the block that keeps it and where that hangs, or
+/// [`NIL`] and where one would.
+#[derive(Clone, Copy)]
+struct Sought {
+    at: u32,
+    hang: Hang,
+}
+
 impl Hang {
     const ROOT: Self = Self {
         under: NIL,
@@ -273,8 +281,9 @@ impl KeyStore {
     pub(super) fn index_far(&self, at: u32) {
         let text = self.text(at, held_len(self.word(at, SIZE)));
         // No block holds the text: one is made only of a text a search found in none.
-        if let Err(hang) = self.seek_far(text) {
-            self.set_kid(hang, at);
+        let sought = self.seek_far(text);
+        if sought.at == NIL {
+            self.set_kid(sought.hang, at);
         }
     }
 
@@ -307,30 +316,23 @@ impl KeyStore {
     #[inline]
     pub(super) fn kept_far(&self, text: &[u8]) -> Option<u32> {
         self.far()?;
-        self.hung_far(text)
-    }
-
-    /// [`Self::kept_far`] of an arena with far blocks.
-    #[cold]
-    #[inline(never)]
-    fn hung_far(&self, text: &[u8]) -> Option<u32> {
-        self.seek_far(text).ok().map(|(at, _)| at)
+        let at = self.seek_far(text).at;
+        (at != NIL).then_some(at)
     }
 
     /// Where `text` lies in the tree and where its block hangs, or where one would.
-    fn seek_far(&self, text: &[u8]) -> Result<(u32, Hang), Hang> {
+    // Out of line: a search, a block hung and one taken out each ask it.
+    #[cold]
+    #[inline(never)]
+    fn seek_far(&self, text: &[u8]) -> Sought {
         // The arena's place moves the hash, so no peer knows of two texts that they hang apart.
         let seed = self.blocks.as_ptr() as usize as u64;
-        let mut bits = crate::text_hash::hash(seed, text);
+        let mut bits = crate::text_hash::hash_apart(seed, text);
         let mut hang = Hang::ROOT;
         loop {
             let at = self.kid(hang);
-            if at == NIL {
-                return Err(hang);
-            }
-            let word = self.word(at, SIZE);
-            if self.text(at, held_len(word)) == text {
-                return Ok((at, hang));
+            if at == NIL || self.text(at, held_len(self.word(at, SIZE))) == text {
+                return Sought { at, hang };
             }
             hang = Hang {
                 under: at,
@@ -344,10 +346,11 @@ impl KeyStore {
     /// none under it stands in its place, as every block under a place shares the bits that lead
     /// there.
     fn unhang_far(&self, at: u32, len: u32) {
-        let Ok((_, hang)) = self.seek_far(self.text(at, len)) else {
+        let Sought { at: found, hang } = self.seek_far(self.text(at, len));
+        if found == NIL {
             debug_assert!(false, "a far text hangs in the tree");
             return;
-        };
+        }
         let sides = |under| [false, true].map(|high| Hang { under, high });
         let (mut stands, mut from) = (at, hang);
         while let Some(under) = sides(stands)

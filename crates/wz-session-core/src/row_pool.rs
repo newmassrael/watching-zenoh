@@ -508,12 +508,14 @@ impl RawRows {
         id: u64,
         change: impl FnOnce(u16) -> (u16, u16),
     ) -> u16 {
-        let Some(member) = entity_member(id) else {
-            return change(0).0;
-        };
+        let member = entity_member(id);
         // SAFETY: the caller's.
-        let held = unsafe { Self::hung_of(links, first, member) };
+        let held = member.map_or(0, |member| unsafe { Self::hung_of(links, first, member) });
+        // Called in one place, so its body is written where it is called.
         let (first, held) = change(held);
+        let Some(member) = member else {
+            return first;
+        };
         // SAFETY: the caller's.
         if let [Some(least), Some(next)] = unsafe { Self::two_least(links, first, member) } {
             let [low, high] = held.to_le_bytes();

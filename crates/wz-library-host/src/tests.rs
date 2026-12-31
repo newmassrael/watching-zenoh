@@ -123,7 +123,7 @@ static TABLE: Kind = Kind {
 static ENTRY: Entry<Kind> = Entry::new(&TABLE);
 
 /// The library whose entry function answers `entry`. This program stands for the loaded file.
-fn judged(entry: *const Entry<Kind>) -> Result<Opened<Kind>, OpenError> {
+fn judged(entry: *const Entry<Kind>) -> Result<Opened<Kind>, LibraryOpenError> {
     keep_the_log();
     let this = libloading::os::unix::Library::this();
     // SAFETY: null, or an entry of a test that outlives the library's use.
@@ -352,13 +352,13 @@ fn a_level_the_host_does_not_know_is_an_info() {
 )]
 fn a_file_with_no_entry_is_told_by_its_path_and_symbol() {
     let absent = Opened::<Kind>::open("/nonexistent/libkind.so", b"wz_kind_entry\0").unwrap_err();
-    assert!(matches!(absent, OpenError::Load { .. }));
+    assert!(matches!(absent, LibraryOpenError::Load { .. }));
     assert!(absent.to_string().starts_with("/nonexistent/libkind.so "));
     let this = libloading::os::unix::Library::this();
     let path = PathBuf::from("this program");
     let entryless =
         Opened::<Kind>::from_library(this.into(), path, b"wz_kind_entry\0").unwrap_err();
-    assert!(matches!(entryless, OpenError::NoEntry { .. }));
+    assert!(matches!(entryless, LibraryOpenError::NoEntry { .. }));
     assert!(entryless
         .to_string()
         .starts_with("this program exports no `wz_kind_entry`: "));

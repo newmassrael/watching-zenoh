@@ -1374,8 +1374,8 @@ fn answers(frames: &[Vec<u8>]) -> Vec<String> {
 }
 
 /// What the node's own session is told from now, in the words of [`answers`].
-fn heard_by_the_node(fwd: &RouterForwarder) -> Arc<std::sync::Mutex<Vec<String>>> {
-    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+fn heard_by_the_node(fwd: &RouterForwarder) -> Arc<Mutex<Vec<String>>> {
+    let heard = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&heard);
     fwd.attach_local_face(Arc::new(move |event| {
         let word = match event {
@@ -1383,7 +1383,7 @@ fn heard_by_the_node(fwd: &RouterForwarder) -> Arc<std::sync::Mutex<Vec<String>>
             LocalFaceEvent::ReplyFinal { request_id } => format!("Final {request_id}"),
             other => panic!("not of a query: {other:?}"),
         };
-        kept.lock().unwrap().push(word);
+        kept.lock().push(word);
     }));
     heard
 }
@@ -1443,7 +1443,7 @@ fn a_local_query_is_told_at_once_of_a_link_that_never_took_it() {
         if !beside {
             told.push("Final 77");
         }
-        assert_eq!(*heard.lock().unwrap(), told);
+        assert_eq!(*heard.lock(), told);
         assert_eq!(fwd.pending_len(), usize::from(beside));
     }
 }
@@ -1473,11 +1473,11 @@ fn the_maker_of_the_sends_lets_go_of_the_branches_no_link_took() {
     let faces = faces.take();
     assert_eq!(faces, [FaceId(1)]);
     assert_eq!(fwd.pending_len(), 1);
-    assert!(heard.lock().unwrap().is_empty());
+    assert!(heard.lock().is_empty());
     fwd.let_go_of_unsent(78, |_| true);
     assert_eq!(fwd.pending_len(), 1, "another query's");
     fwd.let_go_of_unsent(77, |face| faces.contains(&face));
-    assert_eq!(*heard.lock().unwrap(), ["Final 77"]);
+    assert_eq!(*heard.lock(), ["Final 77"]);
     assert_eq!(fwd.pending_len(), 0);
 }
 
