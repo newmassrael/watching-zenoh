@@ -30837,9 +30837,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let kept = self.kept_before(again, || group.kept_chain_sent(sender));
         #[cfg(wz_peer_progress)]
         let before = again.map(|_| group.counted());
-        let sent = group.named(sender, || {
-            self.group_leg_held(group, row, at, legs.put, ask)
-        });
+        // Neither the put nor the JOIN that goes ahead of it is offered a socket that is full yet: a
+        // pass of a wait asks it for room alone.
+        let full = ask == RoomAsk::Tries
+            && (again.is_some() || group.waits_for_room())
+            && !self.group_has_room(at, group.program_link());
+        let sent = if full {
+            #[cfg(wz_read_leaves)]
+            if group.read_left() {
+                self.pay_what_the_read_left(at, group);
+            }
+            None
+        } else {
+            group.named(sender, || {
+                self.group_leg_held(group, row, at, legs.put, ask)
+            })
+        };
         #[cfg(wz_peer_progress)]
         if before.is_some() || sent.is_none() {
             group.put_waits(before, sent.is_none());
@@ -30933,13 +30946,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_read_leaves)]
         if group.read_left() {
             self.pay_what_the_read_left(at, group);
-        }
-        // Nor the JOIN that goes ahead of it: a pass of a wait asks a full socket for room alone.
-        if ask == RoomAsk::Tries
-            && group.waits_for_room()
-            && !self.group_has_room(at, group.program_link())
-        {
-            return None;
         }
         self.publish_on_group(group, row, put, ask)
     }
