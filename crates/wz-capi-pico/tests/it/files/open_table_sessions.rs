@@ -24,6 +24,7 @@
 
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use wz_capi_pico::config_policy::zext_config_apply_document;
 use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
@@ -33,16 +34,17 @@ use wz_capi_pico::entropy::{
 };
 use wz_capi_pico::open_table::door::{
     zext_open_device_t, zext_open_from, zext_open_table_from_config, zext_open_table_t,
+    zext_open_value_t,
 };
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_config_default, z_config_drop, z_config_loan,
-    z_config_loan_mut, z_owned_bytes_t, z_owned_config_t, z_owned_slice_t, z_put, z_session_loan,
-    z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, ZResult, Z_OK,
+    z_config_loan_mut, z_config_move, z_owned_bytes_t, z_owned_config_t, z_owned_slice_t, z_put,
+    z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move,
+    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, ZResult, Z_OK,
 };
 
 use crate::streams::Streams;
-use crate::world::World;
+use crate::world::{Node, World};
 
 /// A width of sequence numbers that is not the default, which the InitSyn states: what the document
 /// says is seen on the wire.
@@ -50,6 +52,18 @@ const STATED: &CStr = cr#"{ mode: "client", connect: { endpoints: ["tcp/192.0.2.
     zext: { policies: { "sn-resolution": "bits-16" } } }"#;
 /// The same but for the width.
 const UNSAID: &CStr = cr#"{ mode: "client", connect: { endpoints: ["tcp/192.0.2.1:7447"] } }"#;
+
+/// A document that states something of most a session is opened with, the key it puts to numbered in a
+/// dictionary among it.
+#[cfg(feature = "group-key-form")]
+const WIDE: &CStr = cr#"{ mode: "client", connect: { endpoints: ["tcp/192.0.2.1:7447"] },
+    transport: { link: { tx: { queue: { congestion_control: {
+        drop: { wait_before_drop: 5000 }, block: { wait_before_close: 900000 } } } } } },
+    zext: { policies: { "sn-resolution": "bits-16", "send-without-link": "refuse" },
+        limits: { MAX_SUBSCRIPTIONS: 1 },
+        "key-ids": { dictionary: [ { id: 9, key: "lab/table" }, { id: 4, key: "lab/other" } ],
+            links: [ { locator: "tcp/192.0.2.1:7447", form: "shared" } ],
+            holders: [ "a1" ] } } }"#;
 
 /// Bytes no two draws of one source share, the same in every run.
 unsafe extern "C" fn counted_fill(context: *mut c_void, buf: *mut u8, len: usize) -> ZResult {
@@ -146,11 +160,62 @@ enum Door {
     Table,
 }
 
+/// A session of `world` opened from `table` by `zext_open_from` with a device that brings a transport of
+/// `streams`, the world's time, random bytes of `entropy` and `values`. What the device is made of is
+/// written over once the call returned, `values` among it.
+fn dial_from(
+    world: &World,
+    streams: &Arc<Streams>,
+    entropy: &Counted,
+    table: &[u32],
+    values: &mut [zext_open_value_t],
+) -> Result<Node, ZResult> {
+    let session = streams.next_session();
+    // SAFETY: a config of this frame, which carries the transport and the world's time to the open and
+    // is let go of before it; what the device points to is live for the call, and the table for longer
+    // than the session.
+    unsafe {
+        let mut config: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut config), Z_OK);
+        streams.carry(&mut config);
+        let mut device: zext_open_device_t = std::mem::zeroed();
+        device.struct_size = std::mem::size_of::<zext_open_device_t>();
+        device.transport = streams.loan(session).cast();
+        device.time_base = world.time_base().cast();
+        device.entropy = zext_entropy_loan(&entropy.0).cast();
+        device.values = values.as_ptr();
+        device.value_count = values.len();
+        let opened = world.open_through(&mut config, |session, moved| {
+            z_config_drop(moved);
+            zext_open_from(
+                session,
+                table.as_ptr().cast::<zext_open_table_t>(),
+                std::mem::size_of_val(table),
+                &device,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        });
+        device = std::mem::zeroed();
+        std::hint::black_box(&mut device);
+        for value in values {
+            *value = std::mem::zeroed();
+            std::hint::black_box(value);
+        }
+        opened
+    }
+}
+
 /// What a session opened from `document` by `door` sends, send by send, from its InitSyn to the close
 /// behind the value it puts.
 fn sent(document: &CStr, door: Door) -> Vec<Vec<u8>> {
+    sent_to(c"{ mode: \"peer\" }", document, door)
+}
+
+/// [`sent`] to a listener of the document `listening`.
+fn sent_to(listening: &CStr, document: &CStr, door: Door) -> Vec<Vec<u8>> {
     let (world, streams, entropy) = (World::new(), Streams::new(), Counted::new());
-    let mut listening = stated(c"{ mode: \"peer\" }");
+    let mut listening = stated(listening);
     entropy.rule(&mut listening);
     // SAFETY: a live config, which the open consumes.
     let listener = unsafe { streams.open_listening(&world, &mut listening) };
@@ -158,6 +223,8 @@ fn sent(document: &CStr, door: Door) -> Vec<Vec<u8>> {
     let session = streams.next_session();
     streams.record_next();
     let mut config = stated(document);
+    // Outlives the session opened from it.
+    let table;
     let dialler = match door {
         Door::Config => {
             entropy.rule(&mut config);
@@ -168,28 +235,11 @@ fn sent(document: &CStr, door: Door) -> Vec<Vec<u8>> {
             }
         }
         Door::Table => {
-            let table = table_of(&config);
-            // SAFETY: a live config, which is let go of before the open: the table alone states what
-            // it said, and the device brings the rest, each of it live for the call.
-            unsafe {
-                streams.carry(&mut config);
-                let mut device: zext_open_device_t = std::mem::zeroed();
-                device.struct_size = std::mem::size_of::<zext_open_device_t>();
-                device.transport = streams.loan(session).cast();
-                device.time_base = world.time_base().cast();
-                device.entropy = zext_entropy_loan(&entropy.0).cast();
-                world.open_through(&mut config, |session, moved| {
-                    z_config_drop(moved);
-                    zext_open_from(
-                        session,
-                        table.as_ptr().cast::<zext_open_table_t>(),
-                        std::mem::size_of_val(&*table),
-                        &device,
-                        std::ptr::null(),
-                        std::ptr::null(),
-                    )
-                })
-            }
+            table = table_of(&config);
+            // SAFETY: a live config, which is let go of before the open: the table alone states what it
+            // said.
+            unsafe { z_config_drop(z_config_move(&mut config)) };
+            dial_from(&world, &streams, &entropy, &table, &mut [])
         }
     }
     .expect("the dialler opens");
@@ -233,4 +283,90 @@ fn a_session_of_a_table_sends_what_one_of_its_config_sends() {
     assert_ne!(sent(UNSAID, Door::Config), config, "CONTROL");
     assert_eq!(sent(STATED, Door::Table), config);
     assert_eq!(sent(UNSAID, Door::Table), sent(UNSAID, Door::Config));
+}
+
+/// The same of a document that numbers its keys, names the nodes that hold the numbers and states
+/// waits, limits and policies: a session of its table sends what one of it sends. The CONTROL is that
+/// the numbers are seen on the wire. Turned red by a row of the dictionary or a link's key form the
+/// table drops.
+#[cfg(feature = "group-key-form")]
+#[test]
+fn a_session_of_a_wide_documents_table_sends_what_one_of_it_sends() {
+    let _program = crate::programs::admit();
+    // Numbers a key by the same dictionary, or none is sent by its number.
+    let listening = cr#"{ mode: "peer", zext: { "key-ids": { dictionary: [
+        { id: 9, key: "lab/table" }, { id: 4, key: "lab/other" } ] } } }"#;
+    let config = sent_to(listening, WIDE, Door::Config);
+    let named = |sends: &[Vec<u8>]| {
+        let key = b"lab/table".as_slice();
+        sends
+            .iter()
+            .any(|sent| sent.windows(key.len()).any(|at| at == key))
+    };
+    assert!(named(&sent(STATED, Door::Config)), "CONTROL: a key's text");
+    assert!(!named(&config), "CONTROL: a key's number: {config:?}");
+    assert_eq!(sent_to(listening, WIDE, Door::Table), config);
+}
+
+/// What the device brings is read during the call alone, and the table until the session is closed:
+/// with the address and all that led to it written over once the call returned, a session whose link is
+/// lost dials the address it was opened with; and with the table written over once the session is
+/// closed, the sessions left run on. Turned red by a session that keeps where a value lay, or by one
+/// that reads its table past its close.
+#[test]
+fn a_link_lost_is_dialled_again_where_the_device_said_at_the_open() {
+    const ELSEWHERE: &CStr = c"tcp/203.0.1.1:7447";
+    let _program = crate::programs::admit();
+    let (world, streams, entropy) = (World::new(), Streams::new(), Counted::new());
+    let mut listening = stated(c"{ mode: \"peer\" }");
+    entropy.rule(&mut listening);
+    // SAFETY: a live config, which the open consumes.
+    let listener = unsafe { streams.open_listening(&world, &mut listening) };
+
+    let mut left =
+        stated(cr#"{ mode: "client", connect: { endpoints: ["tcp/${device:listener}:7447"] } }"#);
+    let mut table = table_of(&left);
+    // SAFETY: a live config, let go of once.
+    unsafe { z_config_drop(z_config_move(&mut left)) };
+    let (mut name, mut address) = (*b"listener\0", *b"192.0.2.1");
+    let session = streams.next_session();
+    let mut values = [zext_open_value_t {
+        name: name.as_ptr().cast(),
+        data: address.as_ptr().cast(),
+        len: address.len(),
+    }];
+    let dialler = dial_from(&world, &streams, &entropy, &table, &mut values).expect("it dials");
+    name = *b"nowhere\0\0";
+    address = *b"203.0.1.1";
+    std::hint::black_box((&mut name, &mut address));
+
+    let up = || world.faces_up(&dialler) == 1 && world.faces_up(&listener) == 1;
+    world.until("both to hold their link", up);
+    let dials = |at: &CStr| streams.dials(session, at).len();
+    assert_eq!((dials(Streams::LOCATOR), dials(ELSEWHERE)), (1, 0));
+    streams.lose();
+    world.until("the link to be dialled again", || {
+        dials(Streams::LOCATOR) == 2
+    });
+    world.until("both to hold it again", up);
+    assert_eq!((dials(Streams::LOCATOR), dials(ELSEWHERE)), (2, 0));
+
+    world.close(dialler);
+    table.fill(u32::MAX);
+    std::hint::black_box(&mut table);
+    let again = entropy_dialler(&world, &streams, &entropy);
+    world.until("another to hold its link", || world.faces_up(&again) == 1);
+    world.close(again);
+    world.close(listener);
+}
+
+/// A session of `world` opened from a config, as the one before it was from a table.
+fn entropy_dialler(world: &World, streams: &Arc<Streams>, entropy: &Counted) -> Node {
+    let mut config = stated(UNSAID);
+    entropy.rule(&mut config);
+    // SAFETY: a live config, which the open consumes.
+    unsafe {
+        streams.carry(&mut config);
+        world.open(&mut config).expect("the dialler opens")
+    }
 }
