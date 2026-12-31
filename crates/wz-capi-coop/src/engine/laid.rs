@@ -420,6 +420,7 @@ mod tests {
     /// Take the first put: the byte it is made of and its length, every byte of it that one.
     fn take(ring: &LaidPuts) -> Option<(u8, usize)> {
         let first = ring.first()?;
+        assert!(first.put().to.is_of(1), "the link it was laid for");
         let bytes = first.bytes();
         let byte = *bytes.first()?;
         assert!(bytes.iter().all(|of| *of == byte), "one put's bytes alone");
