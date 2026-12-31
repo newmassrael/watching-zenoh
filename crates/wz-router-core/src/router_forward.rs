@@ -18536,6 +18536,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.reads_on()
     }
 
+    fn takes_ends(&mut self) -> bool {
+        self.host.takes_ends()
+    }
+
+    fn ends_alone(&self) -> bool {
+        self.host.ends_alone()
+    }
+
     // `judges` keeps its default: the router judges a record where it routes it, by the keys it
     // read of the face's peer and ending what it refuses for whoever asked. The host never sees
     // those declarations, so a key the peer named by id is one its rules cannot resolve.

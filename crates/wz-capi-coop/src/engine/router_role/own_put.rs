@@ -19,6 +19,18 @@ use wz_router_core::router_forward::OwnPutTo;
 use wz_router_core::router_forward::{OwedPush, OwnSends, PublishSends};
 use wz_session_core::session_actions::{EgressAsk, Probed, RoomAsk};
 
+/// How a put of the session's own goes to the faces through its router, past what its options say.
+pub(in crate::engine) struct OwnWay {
+    /// Whether it may be dropped, as its session judged it (`Session::drops_put`).
+    pub(in crate::engine) droppable: bool,
+    /// The one node it is addressed to, by its options or by its publisher's row.
+    #[cfg(feature = "publish-target")]
+    pub(in crate::engine) node: Option<SessionZid>,
+    /// The gates of a publisher whose history gates its links.
+    #[cfg(feature = "link-history-gate")]
+    pub(in crate::engine) gate: Option<GatedBy>,
+}
+
 /// A Push of the session's put that the router made for one face, until it left there or its wait is
 /// spent.
 struct OwedLeg<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
@@ -43,25 +55,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
     /// so the router is asked for the faces alone. Answered as
     /// the session's own legs answer it (`Self::routed_answer`), and refused when the router cannot
-    /// build it. A put addressed to one node, by its options or by its publisher's row (`node`),
-    /// is sent to that node's face alone, where that node declared its key, and one of a publisher
-    /// whose history gates its links (`gate`) to the faces its gates admit alone. One made for one
-    /// link, made again for those that had no room, or left to a node that stands for a link goes to
-    /// the faces it would by the session's own legs (`Self::goes_to`), of those the router picks. One
-    /// whose caller asks what became of its sends has each face it is sent to noted in that report, as
-    /// the session's own legs note it: its router offers it to each face apart, and makes no send of
-    /// it, as of one that may be dropped where the program drives the session
-    /// (`Self::program_drives`).
+    /// build it. A put addressed to one node (`OwnWay::node`) is sent to that node's face alone, where
+    /// that node declared its key, and one of a publisher whose history gates its links
+    /// (`OwnWay::gate`) to the faces its gates admit alone. One made for one link, made again for those
+    /// that had no room, or left to a node that stands for a link goes to the faces it would by the
+    /// session's own legs (`Self::goes_to`), of those the router picks. One whose caller asks what
+    /// became of its sends has each face it is sent to noted in that report, as the session's own legs
+    /// note it: its router offers it to each face apart, and makes no send of it, as of one that may be
+    /// dropped where the program drives the session (`Self::program_drives`).
     pub(in crate::engine) fn route_own_put(
         &self,
         router: &CoopRouter<L, C, Abi>,
         keyexpr: &str,
         put: &PutOn<'_>,
         opts: &wz_session_core::publish_options::PublishOptions,
-        droppable: bool,
-        #[cfg(feature = "publish-target")] node: Option<SessionZid>,
-        #[cfg(feature = "link-history-gate")] gate: Option<GatedBy>,
+        way: &OwnWay,
     ) -> Result<usize, FanoutError> {
+        let droppable = way.droppable;
         let wait = SendWait::of(droppable).carrying(put.carries());
         #[cfg(wz_link_pipeline)]
         wait.goes_first(put.by.block_first());
@@ -156,7 +166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asks = asks || named.is_some();
         let own = OwnSends {
             #[cfg(feature = "publish-target")]
-            to: node.as_ref().map(SessionZid::as_slice),
+            to: way.node.as_ref().map(SessionZid::as_slice),
             #[cfg(not(feature = "publish-target"))]
             to: None,
             #[cfg(any(

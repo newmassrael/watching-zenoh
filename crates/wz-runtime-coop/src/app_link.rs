@@ -128,7 +128,7 @@ use wait_turns as wait;
 /// (`wz_session_core::app_transport`).
 #[cfg(any(unix, windows))]
 mod wait_parked {
-    use crate::atomic::{AtomicU32, Ordering};
+    use crate::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
     use crate::kept::Shared;
     use crate::session_drive::WakePlace;
     use core::alloc::Layout;
@@ -250,31 +250,31 @@ mod wait_parked {
         }
     }
 
-    /// In [`LinkWake::marks`], that the stack's wake was woken since a wait last took it.
-    const WOKEN: u32 = 1;
-    /// In [`LinkWake::marks`], that the wake beside was written since the wait over it last ended
-    /// ([`Waits::beside_waited`]).
-    const BESIDE_WRITTEN: u32 = 2;
-    /// One datagram a link lost, above the two marks.
-    const NOT_MADE: u32 = 4;
-
     /// The count of the wakes a link has had and its waiters ([`Gate`]), the wake of another
-    /// stack's that each of these wakes as well ([`Waits::wake_beside`]), and one word of the two
-    /// wakes' marks and, above them, of the datagrams the links lost since they were last asked:
-    /// here as the wake is what every link of a session, and the session, hold in common. Each
-    /// change of the word is a read and a write in one, so none undoes another's.
+    /// stack's that each of these wakes as well ([`Waits::wake_beside`]), the marks of the two
+    /// wakes, and the datagrams the links lost since they were last asked: here as the wake is what
+    /// every link of a session, and the session, hold in common. The two marks and the count lie
+    /// apart: a mark in one word with them could be raised by a locked instruction alone, and the
+    /// stack's is raised by every wake of it.
     struct LinkWake {
         gate: Gate,
-        marks: AtomicU32,
         beside: Mutex<Option<Waker>, RawLock>,
+        /// The stack's wake was woken since a wait last took it.
+        woken: AtomicBool,
+        /// The wake beside was written since the wait over it last ended ([`Waits::beside_waited`]).
+        beside_written: AtomicBool,
+        /// The datagrams lost, held at the most it counts.
+        not_made: AtomicU16,
     }
 
     impl LinkWake {
         fn new() -> Self {
             Self {
                 gate: Gate::new(),
-                marks: AtomicU32::new(0),
                 beside: Mutex::const_new(RawLock::new(), None),
+                woken: AtomicBool::new(false),
+                beside_written: AtomicBool::new(false),
+                not_made: AtomicU16::new(0),
             }
         }
 
@@ -295,7 +295,7 @@ mod wait_parked {
             // Written whether it stands or not: one left out still publishes what its caller marked
             // before it to the wait's own write in `Waits::beside_waited`. Made before the lock, so
             // a wake that finds the wake beside written takes none.
-            if self.marks.fetch_or(BESIDE_WRITTEN, Ordering::AcqRel) & BESIDE_WRITTEN != 0 {
+            if self.beside_written.swap(true, Ordering::AcqRel) {
                 return;
             }
             if let Some(beside) = self.beside.lock().as_ref() {
@@ -354,7 +354,7 @@ mod wait_parked {
         // SAFETY: the waker's count holds the wake for this call.
         let wake = unsafe { wake_at(word).as_ref() };
         if word.addr() & STACK_BIT != 0 {
-            wake.marks.fetch_or(WOKEN, Ordering::Release);
+            wake.woken.store(true, Ordering::Release);
         }
         wake.wake();
     }
@@ -509,9 +509,8 @@ mod wait_parked {
 
         /// Whether the stack's wake was woken since a wait last took it; taking it makes it quiet.
         pub(super) fn take_woken(&self) -> bool {
-            self.lent().is_some_and(|(_, wake)| {
-                wake.marks.fetch_and(!WOKEN, Ordering::AcqRel) & WOKEN != 0
-            })
+            self.lent()
+                .is_some_and(|(_, wake)| wake.woken.swap(false, Ordering::AcqRel))
         }
 
         /// Wait for the stack's wake, for at most `within_ms` of the host's time: `false` once that
@@ -550,27 +549,40 @@ mod wait_parked {
         /// finds; lowered after the look, it would be lost.
         pub(super) fn beside_waited(&self) {
             if let Some((_, wake)) = self.lent() {
-                wake.marks.fetch_and(!BESIDE_WRITTEN, Ordering::AcqRel);
+                wake.beside_written.swap(false, Ordering::AcqRel);
             }
         }
 
         /// Count a datagram a link of these lost.
         #[cold]
         pub(super) fn count_not_made(&self) {
-            if let Some((_, wake)) = self.lent() {
-                wake.marks.fetch_add(NOT_MADE, Ordering::Relaxed);
+            let Some((_, wake)) = self.lent() else {
+                return;
+            };
+            let mut lost = wake.not_made.load(Ordering::Relaxed);
+            // Held at the most it counts: a count that wrapped would tell of none.
+            while let Some(counted) = lost.checked_add(1) {
+                match wake.not_made.compare_exchange_weak(
+                    lost,
+                    counted,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return,
+                    Err(now) => lost = now,
+                }
             }
         }
 
-        /// The datagrams lost since the last take, counted anew from here.
+        /// The datagrams lost since the last take, counted anew from here, and no more than the
+        /// count holds.
         pub(super) fn take_not_made(&self) -> u32 {
             self.lent().map_or(0, |(_, wake)| {
-                // A program that lost none pays a read: the word is written by every wake.
-                if wake.marks.load(Ordering::Relaxed) < NOT_MADE {
+                // A program that lost none pays a read.
+                if wake.not_made.load(Ordering::Relaxed) == 0 {
                     return 0;
                 }
-                let marks = WOKEN | BESIDE_WRITTEN;
-                wake.marks.fetch_and(marks, Ordering::Relaxed) / NOT_MADE
+                u32::from(wake.not_made.swap(0, Ordering::Relaxed))
             })
         }
 
@@ -578,7 +590,7 @@ mod wait_parked {
         #[cfg(all(test, feature = "model", feature = "link-settings"))]
         pub(super) fn beside_marked(&self) -> bool {
             self.lent()
-                .is_some_and(|(_, wake)| wake.marks.load(Ordering::SeqCst) & BESIDE_WRITTEN != 0)
+                .is_some_and(|(_, wake)| wake.beside_written.load(Ordering::SeqCst))
         }
 
         /// Wait up to `timeout_ms` while `look` answers that what it looks for is pending, handing
@@ -7301,6 +7313,19 @@ mod tests {
                 });
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"kept,next");
             });
+        }
+
+        /// The count of the datagrams lost stays at the most it holds, and starts anew once taken.
+        /// Turned red by a count that wraps (`Waits::count_not_made`), which tells of none lost.
+        #[test]
+        fn the_datagrams_lost_are_counted_to_the_most_the_count_holds() {
+            let waits = AppWaits::new(bindable().1);
+            for _ in 0..=u16::MAX {
+                waits.wake.count_not_made();
+            }
+            assert_eq!(waits.take_sends_not_made(), u32::from(u16::MAX));
+            waits.wake.count_not_made();
+            assert_eq!(waits.take_sends_not_made(), 1, "CONTROL");
         }
 
         /// In a session driven on the test's thread, a datagram offered on another thread is not

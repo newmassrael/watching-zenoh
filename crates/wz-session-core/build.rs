@@ -446,18 +446,29 @@ fn main() {
         println!("cargo:rustc-cfg=wz_chain_to_end");
     }
 
+    // Whether a session holds faces beside its dial, whose peers' rows lie in its pools: one that
+    // accepts a link or joins a group. What each of its rows keeps a place for
+    // (`session_tables::told::ROW_FACES`). A session of its dial alone may keep its peer's rows in
+    // pools too, and keeps no place for a face it never holds.
+    println!("cargo:rustc-check-cfg=cfg(wz_many_faces)");
+    let many_faces = on("CARGO_FEATURE_PEER_ROW_POOLS")
+        && (on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT") || on("CARGO_FEATURE_SESSION_MULTICAST"));
+    if many_faces {
+        println!("cargo:rustc-cfg=wz_many_faces");
+    }
+
     // Whether a session's owner may hold back the messages past one frame until its peer was told
     // the end of the declarations of a new link (`SessionLinkActions::hold_chains`): one that
     // keeps what a peer was told and tells some peer that end, and whose sends come back for what
-    // found no room, the peers it tells the links of a session of several
-    // (`peer-row-pools`) or one whose Interest it answers.
+    // found no room, the peers it tells the links of a session of several (`wz_many_faces`) or one
+    // whose Interest it answers.
     println!("cargo:rustc-check-cfg=cfg(wz_chain_hold)");
     if data_send
         && unicast_runtime_items
         && on("CARGO_FEATURE_TX_KEPT_CHAIN")
         && on("CARGO_FEATURE_TOLD_ROWS")
         && on("CARGO_FEATURE_TRANSPORT_FRAGMENTATION")
-        && (on("CARGO_FEATURE_PEER_ROW_POOLS") || on("CARGO_FEATURE_INTEREST_ANSWER"))
+        && (many_faces || on("CARGO_FEATURE_INTEREST_ANSWER"))
     {
         println!("cargo:rustc-cfg=wz_chain_hold");
     }

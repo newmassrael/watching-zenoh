@@ -700,20 +700,30 @@ impl SampleMarshal {
         lies: *const SampleRef<'static>,
         sample: &SampleRef<'static>,
     ) -> Self {
-        let mut marshal = Self::over(lies, sample.keyexpr, true);
-        marshal.held = Held::OfReply;
+        let mut views = MaybeUninit::<Views>::uninit();
+        let mut bound = 0;
         if let Some((packed_id, schema)) = sample.encoding {
-            let mut views = MaybeUninit::<Views>::uninit();
             // SAFETY: the views are this frame's, read where the marshal will lie; the schema's bytes
             // are the image's.
             unsafe {
                 let read_at = UnsafeCell::raw_get(&raw const (*at).views).cast::<Views>();
                 Views::write_encoding(views.as_mut_ptr(), read_at, packed_id, schema);
             }
-            marshal.views = UnsafeCell::new(views);
-            marshal.bound = AtomicU8::new(View::Encoding as u8);
+            bound = View::Encoding as u8;
         }
-        marshal
+        // Made whole at once: with the model checker the word of the claim has a drop, which no
+        // constant function may run, and a word written over is dropped.
+        Self {
+            sample: lies,
+            loaned_keyexpr: z_loaned_keyexpr_t::borrowed(
+                sample.keyexpr.as_ptr(),
+                sample.keyexpr.len(),
+            ),
+            shows_timestamp: true,
+            held: Held::OfReply,
+            bound: AtomicU8::new(bound),
+            views: UnsafeCell::new(views),
+        }
     }
 
     /// The loaned view of the encoding of a marshal made with it written ([`Self::standing`]), which

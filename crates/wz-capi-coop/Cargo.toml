@@ -389,8 +389,11 @@ host-sys = [
 # last session closed, where zenoh-pico's program holds none. A page holds the rows of many opens.
 # A host's: an image maps no pages, and its rows are the heap's or its static table's. The host's
 # pages may also give a session's block before its config is read (`Session::take_ahead`), so the
-# open reads the config into the session and holds no copy of it in a frame.
-host-pages = []
+# open reads the config into the session and holds no copy of it in a frame. What a peer writes by
+# its own choice lies in the session's pools (`peer-row-pools`) in every such build, one of the dial
+# role's face alone too: a row no peer took is an address, so its peer is held to the bounds the open
+# was given and not to the few rows a face's own tables hold.
+host-pages = ["wz-session-core/peer-row-pools"]
 # Periodic jobs on the session (`SessionApi::start_ticker`): a job run from the call that steps
 # the session once its time has come, which the advanced publisher's heartbeat is. A build that
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
