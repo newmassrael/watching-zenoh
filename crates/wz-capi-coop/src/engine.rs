@@ -7405,7 +7405,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// or a ring since the caller read `seen`; a look at a time where nothing names it, and where no
     /// ring wakes the wait at the link's end. What is left of `left_us`, on the clock of `links`, or by
     /// the sleep's bound where that is not read.
-    #[cfg(wz_waits_beside)]
+    #[cfg(wz_sleeps_on_link)]
     pub(crate) fn sleep_on(
         &self,
         links: &impl LinkHolds,
@@ -7882,7 +7882,7 @@ impl<W: LinkWaits> LinkRooms<W> {
 /// Whether the system gives the value `on` names a wait by to another socket once what it names is
 /// closed: such a one is named under a hold of its link (`HeldLinks`), or asked under the lock its end
 /// takes first. A link of the program's transport and a wake are named by values given once.
-#[cfg(wz_waits_beside)]
+#[cfg(wz_sleeps_on_link)]
 pub(crate) const fn is_given_again(on: WaitOn) -> bool {
     matches!(on, WaitOn::Socket(_) | WaitOn::Event(_))
 }
@@ -8013,7 +8013,7 @@ const fn held_wait_us(
 /// no other thread sends, the looks of a send that waits for its links' room
 /// (`Session::look_for_room`, `Session::passes_until_room`).
 #[cfg(any(
-    all(wz_waits_beside, not(wz_behind_waiters)),
+    all(wz_sleeps_on_link, not(wz_behind_waiters)),
     all(wz_send_waits, not(any(wz_one_link, wz_behind_waiters)))
 ))]
 fn wait_owed<W: LinkWaits + ?Sized>(waits: &W, on: Option<WaitOn>, left_us: u64) {
@@ -32732,7 +32732,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// takes now: its socket, held by `held` from this look, made under the session's lock, to the
     /// wait's end, so the socket a sleep names is that link's until then. `Unnamed` where the socket
     /// cannot be held.
-    #[cfg(all(wz_waits_beside, wz_runtime_link_owes))]
+    #[cfg(all(feature = "threads", wz_window_waits))]
     fn room_named(
         &self,
         core: &EngineState<L, C, Abi>,

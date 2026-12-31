@@ -233,6 +233,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_waits_beside)");
+    println!("cargo:rustc-check-cfg=cfg(wz_sleeps_on_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_rows_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_carries)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
@@ -998,8 +999,12 @@ fn main() {
     // A send waits for its link's room with nothing of the session held while another thread may take
     // the link apart: it names the link's socket under a hold of the link (`HeldLinks`), as a send and a
     // close name the socket a full group sends by.
-    let waits_beside =
-        threads && (window_waits || (pushes && held_waits) || set("CARGO_FEATURE_GROUP"));
+    let sleeps_on_link = threads && (window_waits || (pushes && held_waits));
+    // Such a wait on the room of one link (`LinkRooms::sleep_on`).
+    if sleeps_on_link {
+        println!("cargo:rustc-cfg=wz_sleeps_on_link");
+    }
+    let waits_beside = sleeps_on_link || (threads && set("CARGO_FEATURE_GROUP"));
     if waits_beside {
         println!("cargo:rustc-cfg=wz_waits_beside");
     }
