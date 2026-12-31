@@ -3219,26 +3219,30 @@ fn a_subscriber_is_named_by_its_engines_session_zid() {
     assert_eq!(declared.id().zid(), &ZID[..]);
 }
 
-/// A subscriber whose shared part the heap has no room for is refused as that, and the callback it
-/// was handed is let go of with the refusal. Turned red by a declaration that answers the heap's
-/// refusal by ending the program, or that keeps the callback past it.
+/// A subscriber whose shared part, or whose span to hold samples back in, the heap has no room for is
+/// refused as that, and the callback it was handed is let go of with the refusal. Turned red by a
+/// declaration that answers the heap's refusal by ending the program, or that keeps the callback
+/// past it.
 #[test]
 fn a_subscriber_the_heap_has_no_room_for_is_refused() {
     let script = Script::new(1);
     let engine = engine(&script);
     let held = Arc::new(());
-    let in_callback = Arc::clone(&held);
     let shared = core::alloc::Layout::new::<super::Shared<Arc<wz_capi_port::PortEngine>>>();
-    let refused = crate::test_alloc::refusing(shared, || {
-        EngineSubscriber::declare(
-            &engine,
-            "demo/data",
-            AdvancedSubscriberOptions::new(),
-            move |_| assert!(Arc::strong_count(&in_callback) > 0),
-        )
-    });
-    assert_eq!(refused.err(), Some(HostError::NoRoom));
-    assert_eq!(Arc::strong_count(&held), 1, "the callback was let go of");
+    let span = core::alloc::Layout::new::<super::PendingSpan>();
+    for block in [shared, span] {
+        let in_callback = Arc::clone(&held);
+        let refused = crate::test_alloc::refusing(block, || {
+            EngineSubscriber::declare(
+                &engine,
+                "demo/data",
+                AdvancedSubscriberOptions::new(),
+                move |_| assert!(Arc::strong_count(&in_callback) > 0),
+            )
+        });
+        assert_eq!(refused.err(), Some(HostError::NoRoom), "{block:?}");
+        assert_eq!(Arc::strong_count(&held), 1, "the callback was let go of");
+    }
     let declared = EngineSubscriber::declare(
         &engine,
         "demo/data",
@@ -3246,6 +3250,50 @@ fn a_subscriber_the_heap_has_no_room_for_is_refused() {
         |_| {},
     );
     assert!(declared.is_ok(), "CONTROL: a heap with room declares it");
+}
+
+/// A subscriber made in a core its host lent, with no memory to hold samples back in beside it, is
+/// refused where the heap has no room for that, and its core goes back once with its callback let go
+/// of. Turned red by a refusal that ends the program, or that keeps the core.
+#[test]
+fn a_lent_core_goes_back_where_the_heap_has_no_room_to_hold_back_in() {
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let script = Script::new(1);
+    let engine = engine(&script);
+    let held = Arc::new(());
+    let in_callback = Arc::clone(&held);
+    // SAFETY: `core` is free and outlives the declaration; `given` outlives the give-back.
+    let lent = unsafe {
+        LentCore::new(
+            core::ptr::NonNull::from(&mut core),
+            count_given_back,
+            given_back_into(&given),
+        )
+    };
+    let callbacks = Callbacks {
+        on_sample: OnSample::boxed(Box::new(move |_: Delivery<'_>| {
+            assert!(Arc::strong_count(&in_callback) > 0)
+        })),
+        scope: None,
+    };
+    let mut place = core::mem::MaybeUninit::<EngineSubscriber>::uninit();
+    let span = core::alloc::Layout::new::<super::PendingSpan>();
+    let refused = crate::test_alloc::refusing(span, || {
+        EngineSubscriber::declare_in(
+            &mut place,
+            &engine,
+            "demo/data",
+            &AdvancedSubscriberOptions::new(),
+            &Literal,
+            callbacks,
+            lent,
+        )
+        .map(|_| ())
+    });
+    assert_eq!(refused, Err(HostError::NoRoom));
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core went back once");
+    assert_eq!(Arc::strong_count(&held), 1, "the callback was let go of");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3269,7 +3317,7 @@ fn shared_on_key(
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
 ) -> &'static super::Shared<Arc<wz_capi_port::PortEngine>> {
-    let hold_back = super::HoldBack::heap().expect("the heap has room for a span");
+    let hold_back = super::HoldBack::heap().expect("the test's heap has room");
     shared_holding_back_in(script, delivered, base, hold_back)
 }
 
@@ -4861,7 +4909,8 @@ fn a_second_get_a_full_link_did_not_take_is_asked_again_as_the_second() {
             format!("demo/data/@adv/*/{}/**", publisher_hex()),
             node(0x02),
         );
-        assert_eq!(script.asked_of(1), [again.clone()], "CONTROL: the second");
+        let second = std::slice::from_ref(&again);
+        assert_eq!(script.asked_of(1), second, "CONTROL: the second");
         script.node_has_room(0x02);
         if beside {
             script.node_comes(0x04);
@@ -6041,7 +6090,7 @@ fn lent_callbacks_take_no_memory_and_are_let_go_once() {
     let during = allocations() - before;
     assert_eq!(during, 0, "lent callbacks allocate nothing");
     // The machine's own span is its box, not the callbacks'.
-    let mut state = State::delivering_to(on_sample, misses);
+    let mut state = State::delivering_to(on_sample, misses).expect("the test's heap has room");
 
     let r = Arc::clone(&registered);
     let second = state.miss_handlers().register(Box::new(move |miss: Miss| {
@@ -7813,10 +7862,10 @@ fn a_sample_callback_reads_the_losses_before_its_sample() {
 }
 
 /// A program that reads the count of losses from inside its miss listener reads what was lost before
-/// the hole it is told: the history asked of a node the session's opening came to later counts one as it
-/// runs out of its time, and the hole told tells what it left out, so the sample after it reads that one taken back. Turned red by a
-/// listener called before the count is written (`tell_miss`), or by one taken back in a walk that never
-/// wrote it.
+/// the hole it is told: the history asked of a node the session's opening came to later began to come
+/// and counts one as it runs out of its time, asked again too, and the hole told tells what it left out,
+/// so the sample after it reads that one taken back. Turned red by a listener called before the count is
+/// written (`tell_miss`), or by one taken back in a walk that never wrote it.
 #[test]
 fn a_miss_listener_reads_the_losses_before_its_hole() {
     let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
@@ -7829,15 +7878,50 @@ fn a_miss_listener_reads_the_losses_before_its_hole() {
         script.came.fetch_add(1, Ordering::SeqCst);
         tell_room(script, false);
         assert_eq!(script.get_count(), 2, "CONTROL: the node is asked");
+        script.reply(1, 0, &reply(0, 10));
         script.callback(0)(&sample(2, 12).record());
         assert_eq!(*read.lock().unwrap(), [(Some(10), 0)], "CONTROL: held");
-        script.time_comes(get_timeout());
+        for asked in 1..=2 {
+            script.time_comes(asked * get_timeout());
+        }
         assert_eq!(
             *read.lock().unwrap(),
             [(Some(10), 0), (None, 1), (Some(12), 0)]
         );
         assert_eq!(losses.load(Ordering::SeqCst), 0, "the hole told tells it");
     });
+}
+
+/// A source that goes on already waits for no history of a later node that has not begun to come, with
+/// no recovery asked for: a live sample past a hole goes on at once, the hole told before it, as
+/// upstream's does (`zenoh-ext/src/advanced_subscriber.rs` @
+/// `"Sample missed: missed {} samples from {:?}.",`). Once that history comes, one past a hole waits
+/// for it, and goes on after what fills it. Turned red by a wait for a get that brought nothing, or by
+/// none for one that brings (`SourceState::waits`).
+#[test]
+fn a_source_that_goes_on_waits_for_a_later_history_once_it_comes() {
+    let script = Script::new(1);
+    script.opens.store(true, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let (_subscriber, delivered, misses) = recording(&script, options);
+    script.answer_leg(0, 0);
+    script.callback(0)(&sample(0, 10).record());
+    script.opening.lock().unwrap().push((2, None));
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 2, "CONTROL: the node is asked");
+
+    script.callback(0)(&sample(2, 12).record());
+    assert_eq!(*delivered.lock().unwrap(), [10, 12], "it has not begun");
+    assert_eq!(misses.lock().unwrap().len(), 1, "the hole is told");
+
+    script.reply(1, 0, &reply(2, 12));
+    script.callback(0)(&sample(4, 14).record());
+    assert_eq!(*delivered.lock().unwrap(), [10, 12], "held for what comes");
+    script.reply(1, 0, &reply(3, 13));
+    assert_eq!(*delivered.lock().unwrap(), [10, 12, 13, 14]);
+    script.answer_leg(1, 0);
+    assert_eq!(misses.lock().unwrap().len(), 1, "no hole more");
 }
 
 /// A hole kept from before a history came short, told to the listener declared after, says nothing of

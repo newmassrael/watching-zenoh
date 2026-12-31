@@ -35,7 +35,8 @@ pub(crate) struct ReportOut {
     /// The sends noted, with a program's report or without one.
     #[cfg(feature = "publication-fallback")]
     made: core::cell::Cell<usize>,
-    /// The sends noted or settled as those of a link that was gone, which is the last said of one.
+    /// The sends noted or settled as those of a link that was gone: each is told its end once
+    /// (`LinkReport::settle`), so none is counted twice or taken back.
     #[cfg(feature = "publication-fallback")]
     gone: core::cell::Cell<usize>,
     /// Whether a link that was there took a send or refused it for more than want of room, or neither

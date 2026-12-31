@@ -71,6 +71,11 @@ fn recording_miss_handlers(sink: Arc<Mutex<Vec<Miss>>>) -> MissHandlers {
     handlers
 }
 
+/// [`State::new`] where the heap has room for it.
+fn made(on_sample: Box<dyn FnMut(Delivery<'_>) + Send>, miss_handlers: MissHandlers) -> State {
+    State::new(on_sample, miss_handlers).expect("the test's heap has room")
+}
+
 /// A machine configured the way a host configures one: `retransmission` says whether a forward
 /// gap buffers and asks, `global_pending_queries` how many history gets are in flight at the
 /// start, `max_history_depth` the ceiling of the pending buffers. The history arguments are
@@ -83,8 +88,7 @@ fn machine(
     global_pending_queries: usize,
     max_history_depth: usize,
 ) -> State {
-    let state =
-        State::new(owned_samples(on_sample), miss_handlers).with_retransmission(retransmission);
+    let state = made(owned_samples(on_sample), miss_handlers).with_retransmission(retransmission);
     #[cfg(feature = "advanced-history")]
     let state = state.with_history(global_pending_queries, max_history_depth);
     #[cfg(not(feature = "advanced-history"))]
@@ -294,11 +298,11 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
     let d = Arc::clone(&delivered);
     // Declared before the state's place, so they stand until the state is dropped.
-    let span = zero_span();
+    let mut span = zero_span();
     let mut share = Box::new(None);
     // SAFETY: the span is the test's, zero, reached by nothing but the share, and both stand while
     // the state does.
-    let held = unsafe { held_over(PendingSpan::at(span.at()), &mut share) };
+    let held = unsafe { held_over(span_in(&mut span), &mut share) };
     let mut place = Box::<State>::new_zeroed();
     // SAFETY: the hold-back is the test's, reached by nothing but the state, and stands while it
     // does.
@@ -379,10 +383,31 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
 
 /// A span of the build's for a hold-back, zero.
 #[cfg(feature = "advanced-recovery")]
-fn zero_span() -> crate::advanced_subscriber::held::Leaked<PendingSpan> {
+fn zero_span() -> Block<PendingSpan> {
     // SAFETY: zeroes are a span.
-    unsafe { crate::advanced_subscriber::held::Leaked::zeroed(|_| ()) }
-        .expect("the heap has room for a span")
+    unsafe { Block::try_zeroed() }.expect("the test's heap has room")
+}
+
+/// Where the span `kept` holds lies.
+#[cfg(feature = "advanced-recovery")]
+fn span_in(kept: &mut Block<PendingSpan>) -> core::ptr::NonNull<[u8]> {
+    PendingSpan::at(core::ptr::NonNull::from(&mut **kept))
+}
+
+/// A machine whose hold-back the heap has no room for is none, and lets go of the callback it was
+/// handed. Turned red by a machine that ends the program there, or that is made with nothing to
+/// hold samples back in.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_machine_the_heap_has_no_room_for_is_none() {
+    let held = Arc::new(());
+    let in_callback = Arc::clone(&held);
+    let on_sample = owned_samples(move |_| assert!(Arc::strong_count(&in_callback) > 0));
+    let own = core::alloc::Layout::new::<OwnHold>();
+    let refused =
+        crate::test_alloc::refusing(own, || State::new(on_sample, MissHandlers::default()));
+    assert!(refused.is_none());
+    assert_eq!(Arc::strong_count(&held), 1, "the callback was let go of");
 }
 
 /// The periodic requests `state` hands, in the order it hands them.
@@ -1556,7 +1581,7 @@ fn from_the_share(state: &State, record: &[(usize, u8)]) -> Vec<(bool, u8)> {
 #[test]
 fn a_live_sample_delivered_as_it_arrives_is_lent_not_copied() {
     let record = Arc::new(Mutex::new(Vec::new()));
-    let mut state = State::new(lent_recording(Arc::clone(&record)), MissHandlers::default());
+    let mut state = made(lent_recording(Arc::clone(&record)), MissHandlers::default());
     let samples = [
         Sample::new_put("demo/data", vec![0xA0]),
         sequenced(0, 0xA1),
@@ -1575,7 +1600,7 @@ fn a_live_sample_delivered_as_it_arrives_is_lent_not_copied() {
 #[test]
 fn a_sample_the_machine_held_is_handed_on_lent_from_its_ring() {
     let record = Arc::new(Mutex::new(Vec::new()));
-    let mut state = State::new(lent_recording(Arc::clone(&record)), MissHandlers::default())
+    let mut state = made(lent_recording(Arc::clone(&record)), MissHandlers::default())
         .with_history(1, usize::MAX);
     assert!(state
         .handle_live(&sequenced(0, 0xB0).record(), NOW)
@@ -1594,7 +1619,7 @@ fn a_sample_the_machine_held_is_handed_on_lent_from_its_ring() {
 #[test]
 fn a_recovered_sample_handed_on_at_once_is_lent() {
     let record = Arc::new(Mutex::new(Vec::new()));
-    let mut state = State::new(lent_recording(Arc::clone(&record)), MissHandlers::default());
+    let mut state = made(lent_recording(Arc::clone(&record)), MissHandlers::default());
     let sample = sequenced(0, 0xC0);
     assert!(state.handle_recovered(&sample.record(), NOW).is_none());
     assert_eq!(*record.lock().unwrap(), [lies(&sample)]);
@@ -1718,7 +1743,7 @@ fn a_gap_sample_the_ring_has_no_room_for_goes_on_after_what_is_held() {
 #[test]
 fn a_new_source_and_the_samples_it_holds_back_take_no_memory() {
     let record = Arc::new(Mutex::new(Vec::with_capacity(8)));
-    let mut state = State::new(lent_recording(Arc::clone(&record)), MissHandlers::default())
+    let mut state = made(lent_recording(Arc::clone(&record)), MissHandlers::default())
         .with_retransmission(true);
     let samples: Vec<Sample> = [0u32, 2, 3, 1]
         .iter()
@@ -1749,7 +1774,7 @@ fn a_new_source_and_the_samples_it_holds_back_take_no_memory() {
 #[test]
 fn a_timestamped_sample_held_for_the_history_takes_no_memory() {
     let record = Arc::new(Mutex::new(Vec::with_capacity(8)));
-    let mut state = State::new(lent_recording(Arc::clone(&record)), MissHandlers::default())
+    let mut state = made(lent_recording(Arc::clone(&record)), MissHandlers::default())
         .with_history(1, usize::MAX);
     let late = timestamped(300, 0xC3);
     let early = timestamped(100, 0xC1);
@@ -1771,7 +1796,7 @@ fn a_timestamped_sample_held_for_the_history_takes_no_memory() {
 #[cfg(feature = "std")]
 #[test]
 fn a_state_lock_its_holder_panicked_in_is_taken_again() {
-    let lock = StateLock::new(State::new(owned_samples(|_| {}), MissHandlers::default()));
+    let lock = StateLock::new(made(owned_samples(|_| {}), MissHandlers::default()));
     drop(lock_state(&lock));
     let holder = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
         let _guard = lock_state(&lock);
@@ -1866,14 +1891,14 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
 #[cfg(feature = "advanced-recovery")]
 #[test]
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
-    let span = zero_span();
+    let mut span = zero_span();
     let mut share = None;
     let mut on_job: OnJob = None;
     let source = SourceKey::Sequenced(src(&[0x02], 7));
     let mut drained = source_at(Some(4));
     // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back, which the share
     // and the span outlive.
-    let held = unsafe { held_over(PendingSpan::at(span.at()), &mut share) };
+    let held = unsafe { held_over(span_in(&mut span), &mut share) };
     let mut out = Outlet {
         _of: core::marker::PhantomData,
         held,
@@ -3524,8 +3549,8 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
-    let inline = zero_span();
-    let span = PendingSpan::at(inline.at());
+    let mut inline = zero_span();
+    let span = span_in(&mut inline);
     let built = caps::ADVANCED_SUBSCRIBER_PENDING_BYTES;
     assert_eq!(Some(span.len()), span_aligned(built));
     let zid = [6; 16];
@@ -3675,7 +3700,7 @@ fn a_plain_subscribers_gap_across_the_wrap_is_a_hole_of_its_size() {
     handlers.register(Box::new(move |miss: Miss| {
         m.lock().unwrap().push(miss.nb())
     }));
-    let mut state = State::new(
+    let mut state = made(
         owned_samples(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
         handlers,
     );
@@ -3749,7 +3774,7 @@ fn telling() -> (State, Told<u8>, Told<u32>) {
     handlers.register(Box::new(move |miss: Miss| {
         m.lock().unwrap().push(miss.nb())
     }));
-    let state = State::new(
+    let state = made(
         owned_samples(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
         handlers,
     );

@@ -742,7 +742,6 @@ impl KeySpace {
         Some(LongKey::of_text(ArenaBytes {
             store: self.store,
             at,
-            len: len as u32,
         }))
     }
 
@@ -884,7 +883,6 @@ impl KeySpace {
             return Ok(ArenaBytes {
                 store: self.store,
                 at: NIL,
-                len: 0,
             });
         }
         let store = self.store();
@@ -921,7 +919,6 @@ impl KeySpace {
         Ok(ArenaBytes {
             store: self.store,
             at,
-            len: len as u32,
         })
     }
 
@@ -1122,8 +1119,8 @@ impl<'a> KeysLocked<'a> {
                     .wrapping_sub(BLOCK_HEADER) as u32
             }
         };
-        // SAFETY: the place and length the key's `into_raw` gave, found again from its text.
-        unsafe { self.adopt(at, len as u32) }
+        // SAFETY: the place the key's `into_raw` gave, found again from its text.
+        unsafe { self.adopt(at) }
     }
 
     /// `text` for a holder outside the arena's rows: the block the arena keeps it in already, one
@@ -1500,16 +1497,22 @@ impl KeyMaker<KeyRef> for LentKeys {
     }
 }
 
-/// Bytes a row holds in its session's key arena: where their block lies and how many there are,
-/// read as bytes ([`Self::as_bytes`]); a clone shares the block, which is given back when the
-/// last of them is dropped. The one holding of a block: a key is a view of it ([`KeyRef`]), and
+/// Bytes a row holds in its session's key arena: where their block lies, whose header says how many
+/// there are and no holder says again, read as bytes ([`Self::as_bytes`]); a clone shares the
+/// block, which is given back when the last of them is dropped. The one holding of a block: a key is a view of it ([`KeyRef`]), and
 /// bytes no one reads as text (an entity's schema) are held as they are.
 pub struct ArenaBytes {
     store: NonNull<KeyStore>,
     /// The block, or [`NIL`] for no bytes, which take none.
     at: u32,
-    len: u32,
 }
+
+const _: () = assert!(
+    core::mem::size_of::<KeyRef>()
+        == (core::mem::size_of::<usize>() + core::mem::size_of::<u32>())
+            .next_multiple_of(core::mem::align_of::<usize>()),
+    "a row's key says more than where its block lies"
+);
 
 impl ArenaBytes {
     /// The bytes, where their block holds them. Out of line: every reader of a key's text reads it
@@ -1520,9 +1523,19 @@ impl ArenaBytes {
             return &[];
         }
         // SAFETY: bytes with a block point at a store that outlives them (`KeySpace::over`), and
-        // their block holds the `len` bytes they were made from, which nothing writes while a
-        // holder lives.
-        unsafe { self.store.as_ref().text(self.at, self.len) }
+        // their block holds as many bytes as its header says, the ones they were made from, which
+        // nothing writes while a holder lives.
+        let store = unsafe { self.store.as_ref() };
+        store.text(self.at, held_len(store.word(self.at, SIZE)))
+    }
+
+    /// How many bytes there are, as their block says.
+    fn len(&self) -> u32 {
+        if self.at == NIL {
+            return 0;
+        }
+        // SAFETY: as `as_bytes`.
+        held_len(unsafe { self.store.as_ref() }.word(self.at, SIZE))
     }
 
     /// The bytes of the block held, header included; none for no bytes.
@@ -1536,7 +1549,7 @@ impl ArenaBytes {
 
     /// Where the block lies and how many bytes it holds, taking no count.
     pub fn parts(&self) -> (u32, u32) {
-        (self.at, self.len)
+        (self.at, self.len())
     }
 
     /// How many of the block's holders are rows of tokens ([`TOKENS`]); as many as the word
@@ -1581,8 +1594,7 @@ impl ArenaBytes {
     /// The block's place and the length, still one of the block's holders, which nothing counts
     /// while it is apart ([`KeyRef::into_raw`]).
     fn into_raw(self) -> (u32, u32) {
-        let this = core::mem::ManuallyDrop::new(self);
-        (this.at, this.len)
+        core::mem::ManuallyDrop::new(self).parts()
     }
 
     /// Let go of the block now and hold none in its place ([`KeyRef::let_go`]).
@@ -1590,7 +1602,6 @@ impl ArenaBytes {
         *self = Self {
             store: self.store,
             at: NIL,
-            len: 0,
         };
     }
 }
@@ -1608,7 +1619,6 @@ impl Clone for ArenaBytes {
         Self {
             store: self.store,
             at: self.at,
-            len: self.len,
         }
     }
 }
@@ -1662,7 +1672,7 @@ impl ByteBacking for ArenaBytes {
             let blocks = self.store.as_ref().blocks;
             NonNull::new_unchecked(blocks.as_ptr().add(self.at as usize).add(BLOCK_HEADER))
         };
-        NonNull::slice_from_raw_parts(start, self.len as usize)
+        NonNull::slice_from_raw_parts(start, self.len() as usize)
     }
 }
 
@@ -1773,7 +1783,6 @@ mod interned {
                 return Some(KeyRef(ArenaBytes {
                     store: self.store,
                     at: NIL,
-                    len: 0,
                 }));
             }
             let store = self.store();
@@ -1808,23 +1817,21 @@ mod interned {
                 if (word >> KIND_SHIFT) as usize == sought
                     && store.text(at, held) == text.as_bytes()
                 {
-                    return Some(self.one_more(at, held));
+                    return Some(self.one_more(at));
                 }
                 at = at.wrapping_add(held_bytes(word));
             }
             let at = store.kept_far(text.as_bytes())?;
-            // No text is past a block's length word, as none longer is kept.
-            Some(self.one_more(at, text.len() as u32))
+            Some(self.one_more(at))
         }
 
-        /// The key of the held block at `at`, whose text is `len` bytes, one holder more.
-        fn one_more(&self, at: u32, len: u32) -> KeyRef {
+        /// The key of the held block at `at`, one holder more.
+        fn one_more(&self, at: u32) -> KeyRef {
             let store = self.store();
             store.set_word(at, LINK, store.word(at, LINK).saturating_add(HOLDER));
             KeyRef(ArenaBytes {
                 store: self.store,
                 at,
-                len,
             })
         }
     }
@@ -1834,13 +1841,12 @@ mod interned {
         /// under the hold this proves.
         ///
         /// # Safety
-        /// `at` and `len` are what `into_raw` gave for a key of this arena, whose holder they still
-        /// are, and are not used again.
-        pub unsafe fn adopt(&self, at: u32, len: u32) -> KeyRef {
+        /// `at` is the place `into_raw` gave for a key of this arena, whose holder it still is, and
+        /// is not used again.
+        pub unsafe fn adopt(&self, at: u32) -> KeyRef {
             KeyRef(ArenaBytes {
                 store: self.keys.store,
                 at,
-                len,
             })
         }
     }
@@ -3079,12 +3085,12 @@ mod tests {
     #[test]
     fn a_key_kept_apart_is_adopted_back_as_its_holder() {
         let keys = keys_of(128);
-        let (at, len) = keys.key("demo/raw").expect("room").into_raw();
+        let (at, _) = keys.key("demo/raw").expect("room").into_raw();
         assert!(keys.counts().used > 0, "the raw parts hold the block");
         // SAFETY: no lock guards the arena, which the test holds alone.
         let locked = unsafe { KeysLocked::vouched(&keys) };
         // SAFETY: the parts are the raw form of a key of this arena, adopted once.
-        let key = unsafe { locked.adopt(at, len) };
+        let key = unsafe { locked.adopt(at) };
         assert_eq!(key.as_str(), "demo/raw");
         drop(key);
         assert_eq!(keys.counts().used, 0);
@@ -3144,7 +3150,7 @@ mod tests {
         // SAFETY: no lock guards the arena, which the test holds alone.
         let locked = unsafe { KeysLocked::vouched(&keys) };
         // SAFETY: the parts are the holder's, adopted once.
-        drop(unsafe { locked.adopt(at, len) });
+        drop(unsafe { locked.adopt(at) });
         assert_eq!(keys.counts().used, 0, "the last holder gave the block back");
         let (at, len) = keys.key("").expect("the empty key").hold_apart();
         // SAFETY: the empty key holds no block, and reads as itself.
@@ -3168,7 +3174,7 @@ mod tests {
             .shared("demo/locked")
             .expect("the block that keeps it");
         assert_eq!(keys.counts().used, block, "the second ask shares the block");
-        let (at, len) = apart.into_raw();
+        let (at, _) = apart.into_raw();
         drop(row);
         assert_eq!(
             keys.counts().used,
@@ -3176,7 +3182,7 @@ mod tests {
             "the key held apart keeps the block"
         );
         // SAFETY: the parts are the raw form of a key of this arena, adopted once.
-        let adopted = unsafe { locked.adopt(at, len) };
+        let adopted = unsafe { locked.adopt(at) };
         assert_eq!(adopted.as_str(), "demo/locked");
         drop(adopted);
         assert_eq!(keys.counts().used, 0, "the adopted holder was the last");
