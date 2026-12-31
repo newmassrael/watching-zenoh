@@ -46,7 +46,7 @@ named only as a build-dependency.
 | 2 | `foundation` | runtime-free | `wz-codecs`, `wz-keyexpr-match`, `wz-runtime-core`, `wz-abi-stamp`, `wz-heap`, `wz-command-seal`, `wz-quic`, `wz-switchboard-schema`, `wz-workload`, `wz-tls-pem`, `wz-library-abi`, `wz-plugin-abi`, `wz-volume-abi`, `wz-platform`, `zenoh-result` |
 | 3 | `core` | runtime-free | `wz-session-core` |
 | 4 | `service` | runtime-free | `wz-session-control`, `wz-app-schema`, `wz-app-frame`, `wz-node-time`, `wz-ext-pubsub`, `wz-routing-graph`, `wz-access-control`, `wz-router-core`, `wz-auth`, `wz-admin`, `wz-storage`, `wz-capture`, `wz-tls-record`, `wz-statechart-bridge`, `wz-open-plan`, `wz-capi-port` |
-| 5 | `host` | runtime-free | `wz-shm-host`, `wz-host-net`, `wz-packet-socket`, `wz-storage-filesystem`, `wz-storage-volumes` |
+| 5 | `host` | runtime-free | `wz-shm-host`, `wz-host-net`, `wz-packet-socket`, `wz-library-host`, `wz-storage-filesystem`, `wz-storage-volumes` |
 | 6 | `runtime` |  | `wz-runtime-coop` |
 | 7 | `driver` |  | `wz-runtime-posix`, `wz-runtime-zephyr`, `wz-runtime-freertos`, `wz-tls-rustls`, `wz-tls-mbedtls`, `wz-link-quic`, `wz-link-lwip`, `wz-driver-tokio`, `wz-eth-mac-lan9118`, `wz-eth-mac-cyt4bf`, `wz-oa-tc6`, `wz-eth-lan865x`, `wz-spi-scb`, `wz-mcu-clock`, `wz-mcu-stack` |
 | 8 | `engine` |  | `wz-session-mcu`, `wz-session-lwip`, `wz-capi-coop`, `wz-runtime-tokio` |

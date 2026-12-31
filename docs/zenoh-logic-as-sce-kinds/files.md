@@ -1015,6 +1015,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-keyexpr-match/src/tests/benches/mod.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-library-abi/src/lib.rs` | S10 | |
 | `crates/wz-library-abi/src/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-library-host/src/lib.rs` | S10 | |
+| `crates/wz-library-host/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-link-cause/src/lib.rs` | S9 | |
 | `crates/wz-link-lwip/src/datagram.rs` | S9 | |
 | `crates/wz-link-lwip/src/ethernet.rs` | S9 | |

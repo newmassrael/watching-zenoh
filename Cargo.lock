@@ -5351,6 +5351,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-library-host"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "tracing",
+ "wz-library-abi",
+ "wz-test-panics",
+]
+
+[[package]]
 name = "wz-link-cause"
 version = "0.1.0"
 dependencies = [
