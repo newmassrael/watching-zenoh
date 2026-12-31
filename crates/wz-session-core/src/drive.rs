@@ -1631,7 +1631,7 @@ impl RequestStay {
     /// Whether a stop anywhere in a datagram of `len` bytes has a place here. One of none is read to
     /// its end.
     fn holds(len: usize) -> bool {
-        len < u16::MAX as usize - 1
+        len < usize::from(u16::MAX).saturating_sub(1)
     }
 
     fn is_some(self) -> bool {
@@ -2884,8 +2884,9 @@ fn end_by<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?
 /// decode is read no further.
 ///
 /// `late` is the frame's head where a key it declares may be news
-/// ([`SessionLinkActions::brings_late_keys`]): `on_event` is told each such declaration
-/// ([`EventSink::late_key`](crate::driver_loop::EventSink::late_key)), and of no other record.
+/// ([`SessionLinkActions::brings_late_keys`]): `on_event` is handed each such declaration
+/// it takes ([`EventSink::takes_late_key`](crate::driver_loop::EventSink::takes_late_key)), and no
+/// other record.
 // Out of line: no Frame of the traffic is dropped, and the walk it makes is as large as the one that
 // reads a Frame.
 #[cfg(feature = "codec-frame")]

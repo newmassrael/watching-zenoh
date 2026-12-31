@@ -634,7 +634,6 @@ fn the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members() {
     let mut filtered = host::UdpSocket::bind(LOOPBACK_V6).expect("a filtered socket");
     let hears = Hears {
         group: IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x4321)),
-        joins: &[],
         on: None,
         own: Some(own.local()),
     };

@@ -779,15 +779,16 @@ impl Replay {
         };
     }
 
-    /// Whether the replay waits for the time of its next turn with nothing to tell before it: a
-    /// face such a replay is under way on is owed nothing until then.
+    /// Whether the replay waits for the time of its next turn, still to come at `now_ms`, with nothing
+    /// to tell before it: a face such a replay is under way on is owed nothing until then. A turn that
+    /// is due is owed, the first of a replay just begun among them, whoever writes the face first.
     #[cfg(not(wz_told_at_once))]
-    fn waits_its_turn(&self) -> bool {
+    fn waits_its_turn(&self, now_ms: impl FnOnce() -> u64) -> bool {
         #[cfg(wz_tells_ahead)]
         if self.ahead != Ahead::Nothing {
             return false;
         }
-        self.next_turn_ms().is_some()
+        self.next_turn_ms().is_some_and(|due_ms| now_ms() < due_ms)
     }
 
     /// Whether the peer was told the row at place `at`, or is to be told it as it is made: not a
@@ -1270,6 +1271,11 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// offered at once (`GroupFace::tell_held`). What is left stays its row's next walk's.
     #[cfg(all(feature = "group", not(wz_told_at_once)))]
     fn tell_groups_held(&mut self);
+
+    /// Count lost what each group was never told of the declarations and of its ends, as the session
+    /// closes (`GroupFace::count_untold`): what they come to.
+    #[cfg(all(feature = "group", feature = "link-facts"))]
+    fn count_untold_groups(&mut self) -> wz_session_core::link::NeverLeft;
 
     /// Owe the peer of each face the declaration `declared` names again: how many faces that are
     /// up its links admit, which the one writer of what a face is owed writes it to. Refused for a
@@ -2131,6 +2137,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 group.tell_now(key, |tx| group.tell_held(tx, tables));
             }
         }
+    }
+
+    #[cfg(all(feature = "group", feature = "link-facts"))]
+    fn count_untold_groups(&mut self) -> wz_session_core::link::NeverLeft {
+        let tables = super::tables_mut(&mut self.app);
+        let mut left = wz_session_core::link::NeverLeft::default();
+        for group in crate::engine::groups_of(&self.faces).joins() {
+            // SAFETY: the session's lock is held for as long as its state is lent, past this try.
+            let key = unsafe { super::direct::PlaceKey::held() };
+            left.add(group.count_untold(tables, key));
+        }
+        left
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -3243,6 +3261,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "router"))]
         let routed = false;
         let mut owing = super::ToldFaces::NONE;
+        let mut now_ms = None;
         let mut from = 0;
         while let Some(at) = super::tables(&self.app).next_owing_face(from) {
             if at >= places {
@@ -3251,7 +3270,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             from = at.saturating_add(1);
             let place = self.faces.face(at);
             if self.owes_changes(at) {
-                let waits = place.is_none_or(|place| place.replay.waits_its_turn());
+                let now_ms = || *now_ms.get_or_insert_with(|| self.engine.now_us() / 1000);
+                let waits = place.is_none_or(|place| place.replay.waits_its_turn(now_ms));
                 // A topology list waits for no turn of the replay's.
                 #[cfg(feature = "gossip")]
                 let waits = waits && !super::gossip::owes_list_at(self, at);
@@ -6400,7 +6420,7 @@ mod tests {
     /// asked twice being one; and a refusal, the replay's end and the link's leave nothing ahead.
     /// CONTROL: with nothing ahead the replay waits for its turn. Turned red by an arm of
     /// `Replay::put_ahead` that forgets a row or lifts the pace, a `Replay::waits_its_turn` that
-    /// leaves the row to the turn, or an end that keeps it.
+    /// leaves the row to the turn or holds a turn that is due, or an end that keeps it.
     #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
     #[test]
     fn a_row_told_ahead_waits_for_no_turn_and_a_second_takes_the_rest_with_it() {
@@ -6411,17 +6431,19 @@ mod tests {
         let pacing = ReplayPacing::new(1, 10);
         let mut replay = Replay::default();
         replay.start(0);
+        assert!(!replay.waits_its_turn(|| 0), "the first turn is owed");
         replay.goes_on(true, 0, pacing);
         assert_eq!(
-            replay.waits_its_turn(),
+            replay.waits_its_turn(|| 5),
             Replay::TIMED,
             "CONTROL: nothing ahead"
         );
+        assert!(!replay.waits_its_turn(|| 10), "a turn that came is owed");
         let between = replay.budget(5, pacing);
         replay.put_ahead(row(1), true);
         replay.put_ahead(row(1), true);
         assert_eq!(replay.ahead, Ahead::Row(row(1)));
-        assert!(!replay.waits_its_turn(), "owed at once");
+        assert!(!replay.waits_its_turn(|| 5), "owed at once");
         assert_eq!(replay.budget(5, pacing), between, "the rest in its turn");
         replay.put_ahead(row(2), true);
         assert_eq!(replay.ahead, Ahead::Row(row(1)), "the second in its turn");

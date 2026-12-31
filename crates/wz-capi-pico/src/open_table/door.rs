@@ -11,7 +11,8 @@ use core::ffi::c_void;
 
 use super::frame::{Table, ASKS_TRANSPORT, DIGEST_AT, FLAGS_AT, HEAD_BYTES, NO_TABLE};
 use super::taken;
-use super::values::{zext_open_value_t, Values};
+pub use super::values::zext_open_value_t;
+use super::values::Values;
 use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::open_declared::{forgo_open, zext_open, zext_open_options_t};
@@ -302,6 +303,7 @@ pub unsafe extern "C" fn zext_open_from(
     ext: *const zext_open_options_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
+        let _told = crate::ffi::HandsOn;
         let mut config = z_owned_config_t::null_value();
         let stated = state_open(&mut config, table, len, device);
         let config = core::ptr::from_mut(&mut config).cast::<z_moved_config_t>();
@@ -335,6 +337,7 @@ pub unsafe extern "C" fn zext_open_table_from_config(
     flags: zext_open_table_flags_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
+        let _told = crate::ffi::HandsOn;
         if table.is_null() {
             return Z_ERR_NULL;
         }
@@ -372,6 +375,7 @@ pub unsafe extern "C" fn zext_open_table_to_text(
     len: usize,
 ) -> ZResult {
     crate::ffi::guarded(|| {
+        let _told = crate::ffi::HandsOn;
         if text.is_null() {
             return Z_ERR_NULL;
         }

@@ -26,7 +26,6 @@ wz-capi-c	crates/wz-capi-c/src/advanced.rs	1	error: public documentation for `ze
 wz-capi-c	crates/wz-capi-c/src/advanced.rs	2	error: redundant explicit link target: explicit target is redundant
 wz-capi-c	crates/wz-capi-c/src/bytes.rs	1	error: public documentation for `z_bytes_get_contiguous_view` links to private item `BytesState`: this item is private
 wz-capi-c	crates/wz-capi-c/src/cancellation.rs	1	error: public documentation for `cancellation` links to private item `take_moved_cancellation_token`: this item is private
-wz-capi-c	crates/wz-capi-c/src/matching.rs	1	error: public documentation for `ze_advanced_publisher_declare_background_matching_listener` links to private item `MatchingHold`: this item is private
 wz-capi-c	crates/wz-capi-c/src/matching.rs	1	error: unresolved link to `z_querier_get_matching_status`: no item named `z_querier_get_matching_status` in scope
 wz-capi-c	crates/wz-capi-c/src/query.rs	1	error: unresolved link to `z_sample_source_info`: no item named `z_sample_source_info` in scope
 wz-capi-c	crates/wz-capi-c/src/session.rs	1	error: public documentation for `zc_get_last_error` links to private item `crate::ffi`: this item is private

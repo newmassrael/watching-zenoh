@@ -13,6 +13,8 @@ use std::net::{IpAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{ScoutAsk, SessionDrive};
+#[cfg(target_os = "linux")]
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_runtime_posix::host;
 use wz_session_core::ext_admit::ScoutingExtRule;
 use wz_session_core::policy::MulticastLoopback;
@@ -48,9 +50,14 @@ fn group() -> (IpAddr, u16) {
 
 /// The open of a peer that listens on loopback and answers the Scouts of `group` heard on
 /// `interface`.
-fn open_answering(
+fn open_answering(group: (IpAddr, u16), interface: &str) -> Result<EngineHold<Engine>, OpenError> {
+    open_answering_on(group, Some(interface))
+}
+
+/// [`open_answering`] on the interfaces the host's list gives where `interface` names none.
+fn open_answering_on(
     (group, port): (IpAddr, u16),
-    interface: &str,
+    interface: Option<&str>,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let config = client_config()
         .with(|config| CoopConfig {
@@ -62,7 +69,7 @@ fn open_answering(
             scout_answer: Some(ScoutAnswerAsk {
                 group,
                 port,
-                interface: Some(String::from(interface)),
+                interface: interface.map(String::from),
                 ttl: None,
             }),
             ..asks
@@ -103,7 +110,17 @@ impl Drop for Stepped {
 /// What a survey of `group` asking for `what` by the loopback interface heard from the
 /// answering session for `budget_ms`: its role and its locators, `None` when it heard nothing of
 /// it. The survey ends at the first Hello of it.
-fn heard((group, port): (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(WhatAmI, Vec<String>)> {
+fn heard(group: (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(WhatAmI, Vec<String>)> {
+    heard_on("127.0.0.1", group, what, budget_ms)
+}
+
+/// [`heard`], asked by `interface`.
+fn heard_on(
+    interface: &str,
+    (group, port): (IpAddr, u16),
+    what: u8,
+    budget_ms: u64,
+) -> Option<(WhatAmI, Vec<String>)> {
     let answering = config_zid(ANSWERING).expect("a zid");
     let ask = ScoutAsk {
         group,
@@ -118,7 +135,7 @@ fn heard((group, port): (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(What
         multicast_interfaces: false,
     };
     let sockets = AskSockets {
-        interface: Some("127.0.0.1"),
+        interface: Some(interface),
         of_locator: OfLocator::NO,
         ttl: None,
         loopback: MulticastLoopback::On,
@@ -306,6 +323,40 @@ fn a_scout_sent_to_the_hosts_address_and_not_the_group_is_not_answered() {
         "CONTROL: a survey of the group hears the peer: {:?}",
         session.counts()
     );
+}
+
+/// A peer is found on an IPv6 group of a link's own scope, on the interface its config names and,
+/// where it names none, on the host's first; `wzbare0` holds an address of that scope alone. The
+/// CONTROL is a group of a wider scope. Turned red by a group's socket bound without the zone of an
+/// interface, whose open the host refuses, and by one given the zone of another than the named.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_peer_is_found_on_a_group_of_a_links_own_scope() {
+    if enter_network(
+        "scouting-interfaces",
+        &libtest_name!(a_peer_is_found_on_a_group_of_a_links_own_scope),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let (_, port) = group();
+    for (scope, named, asked) in [
+        (0xff05, Some("wzhost0"), "wzhost0"),
+        (0xff02, Some("wzhost0"), "wzhost0"),
+        (0xff02, Some("wzbare0"), "wzbare0"),
+        (0xff02, None, "wzhost0"),
+    ] {
+        let group = (IpAddr::from([scope, 0, 0, 0, 0, 0, 0x77, 0x30]), port);
+        let case = format!("{group:?} named {named:?}");
+        let opened = open_answering_on(group, named);
+        let session = Stepped::new(opened.unwrap_or_else(|e| panic!("{case}: {e:?}")));
+        assert!(
+            heard_on(asked, group, ASKS_PEER, 5_000).is_some(),
+            "{case}: asked by {asked}: {:?}",
+            session.counts()
+        );
+    }
 }
 
 /// A session asked to answer on an interface this host does not hold opens nothing: the group's

@@ -139,9 +139,10 @@ impl PeerPorts<PeerKey> for LoopPorts<'_> {
 
     fn retry_wait_ms(&mut self, key: &PeerKey) -> u64 {
         let overrides = match key {
-            PeerKey::Endpoint(endpoint) => {
-                self.endpoints.get(endpoint).and_then(MeshDialTarget::retry)
-            }
+            PeerKey::Endpoint(endpoint) => self
+                .endpoints
+                .get(endpoint)
+                .and_then(|target| target.locator.retry()),
             PeerKey::Node(_) => None,
         };
         self.retry.next_ms(key, overrides)

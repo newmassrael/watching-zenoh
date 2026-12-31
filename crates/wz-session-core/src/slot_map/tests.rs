@@ -2239,7 +2239,7 @@ fn a_chain_table_steps_down_among_other_tables_slots() {
     for at in 0..4_u16 {
         assert_eq!(chain.take(None), Some(at));
         let place = rows + (3 - usize::from(at)) * STEP + MARK_BYTES;
-        assert_eq!(chain.row(at, ROW).as_ptr() as usize, place, "row {at}");
+        assert_eq!(chain.links().row(at).as_ptr() as usize, place, "row {at}");
     }
     assert_eq!(chain.take(None), None, "its four rows are all it has");
     let (strides, []) = memory[CHAIN_HEAD_BYTES / 16..].as_chunks::<{ STEP / 16 }>() else {
@@ -2266,20 +2266,20 @@ fn a_run_noted_at_a_chains_row_goes_with_the_row() {
         ChainSlots::over(head, first, slot_stride(ROW) as i32, 2)
     };
     let (first, second) = (chain.take(None).unwrap(), chain.take(None).unwrap());
-    chain.set_next(first, Some(second));
-    // SAFETY: the slot is held whenever this is asked.
-    let run = |at| unsafe { chain.run(at) };
+    // Asked anew each time: a slot may have been made since.
+    let run = |at| chain.links().run(at);
+    chain.links().set_next(first, Some(second));
     assert_eq!(run(first), 0, "taken with none");
-    chain.set_run(first, 7);
+    chain.links().set_run(first, 7);
     assert_eq!((run(first), run(second)), (7, 0));
     assert_eq!(
-        (chain.next(first), chain.next(second)),
+        (chain.links().next(first), chain.links().next(second)),
         (Some(second), None)
     );
     // SAFETY: the row is held, holds no item, and no chain links to it.
     unsafe { chain.release(first, false) };
     assert_eq!(chain.take(None), Some(first), "the one free slot");
-    assert_eq!((run(first), chain.next(first)), (0, None));
+    assert_eq!((run(first), chain.links().next(first)), (0, None));
 }
 
 /// A chain table that holds no row hands its slots out from the first again, in order, whatever

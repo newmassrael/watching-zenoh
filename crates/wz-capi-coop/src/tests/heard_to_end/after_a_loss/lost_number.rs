@@ -6,7 +6,10 @@
 //! that only came late. A peer that answers no such ask keeps its link, and what it sends on the key is
 //! dropped and told of.
 
-use wz_capi_port::{GetOf, GetOrder, KeyHold, ListenerAsk, LivelinessSink, ReplyCallback};
+use wz_capi_port::{GetOf, GetOrder, KeyHold, ReplyCallback};
+#[cfg(feature = "interest-answer")]
+use wz_capi_port::{ListenerAsk, LivelinessSink};
+#[cfg(feature = "interest-answer")]
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::reask::key_ask;
@@ -625,7 +628,7 @@ fn a_declaration_that_comes_late_is_read() {
 }
 
 /// Nothing but a key is read of a frame that comes late: a value in one is lost, as it was, and so is a
-/// subscriber, which no filter is told of. Turned red by a late frame read whole (`tell_late_key`).
+/// subscriber, which no filter is told of. Turned red by a late frame read whole (`takes_late_key`).
 #[test]
 fn a_late_frame_brings_its_keys_alone() {
     each_seed(|seed| {
