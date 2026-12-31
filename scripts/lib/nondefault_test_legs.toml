@@ -3808,18 +3808,11 @@
 "wz-capi-coop:tests::group_congested::program_wait::what_the_session_says:8712f286 queryable" = ""
 
 # The wait for what a session sent on a group whose socket is full (`send-wait`).
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e" = "wz-capi-coop|hook|tests::group_congested::send_wait::|"
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e -default" = ""
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e app-transport" = ""
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e group" = ""
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e liveliness" = ""
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e multicast-beside-unicast" = ""
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e multicast-send-hold" = ""
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e push" = ""
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e query" = ""
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e send-wait" = ""
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e std" = ""
-"wz-capi-coop:tests::group_congested::send_wait:::5d26c51e transport-stats" = ""
+"wz-capi-coop:tests::group_congested::send_wait:::0ee7e077" = "wz-capi-coop|hook|tests::group_congested::send_wait::|"
+"wz-capi-coop:tests::group_congested::send_wait:::0ee7e077 group" = ""
+"wz-capi-coop:tests::group_congested::send_wait:::0ee7e077 liveliness" = ""
+"wz-capi-coop:tests::group_congested::send_wait:::0ee7e077 query" = ""
+"wz-capi-coop:tests::group_congested::send_wait:::0ee7e077 send-wait" = ""
 
 # A droppable put behind one that waits in the line of a full group for its room, where the line
 # moves on under it on two threads, searched (`model`).
