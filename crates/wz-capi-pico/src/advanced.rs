@@ -2289,9 +2289,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_advanced_subscriber_losses_t);
 
 /// The samples an advanced subscriber lost that no miss listener was told of yet: a sample of no
 /// source (a timestamped source's, or one with neither) that it had no room to hold back and no cache

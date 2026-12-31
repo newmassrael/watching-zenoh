@@ -162,15 +162,11 @@ impl zext_link_cause_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are an unstated cause.
 #[cfg(feature = "app-transport")]
-unsafe impl crate::sized_in::SizedIn for zext_link_cause_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_link_cause_t);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 #[cfg(feature = "link-event-cause")]
-unsafe impl crate::sized::SizedOut for zext_link_cause_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_link_cause_t as zext_link_cause_written);
 
 /// wz's link event: pico's event, which the value owns, and why its link left, unstated for a
 /// link that came. A loaned event points at one; an owned event holds one on the heap.

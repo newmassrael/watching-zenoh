@@ -14,7 +14,6 @@
 
 use core::alloc::Layout;
 use core::ffi::c_void;
-use core::mem::size_of;
 use core::ptr::NonNull;
 
 use crate::lent::Lent;
@@ -24,7 +23,7 @@ use wz_platform::sync::ThreadsLock;
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_OK};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized_in::read_in;
 
 /// An area of the library's memory, a `ZEXT_MEMORY_*`.
 pub type zext_memory_area_t = u8;
@@ -68,9 +67,7 @@ pub struct zext_memory_t {
 }
 
 // SAFETY: `#[repr(C)]` with `struct_size` first; every other field zero is its absent value.
-unsafe impl SizedIn for zext_memory_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_memory_t);
 
 /// What a program provided for an area.
 #[derive(Clone, Copy)]

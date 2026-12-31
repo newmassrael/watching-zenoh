@@ -224,10 +224,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
-unsafe impl crate::sized_in::SizedIn for zext_link_settings_t {
-    // A program built before the batch, lease and pace hands the struct up to its origin.
-    const BASE: usize = core::mem::offset_of!(zext_link_settings_t, batch_size);
-}
+crate::sized_in::sized_in!(unsafe zext_link_settings_t);
 
 /// The width a code names: `None` for the session's, an `Err` for a code no constant names.
 fn width_of(code: zext_sn_resolution_t) -> Result<Option<SnResolution>, ZResult> {
@@ -571,9 +568,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
 // The base is the struct before `dispatch_events`, which a program compiled before it hands.
-unsafe impl crate::sized_in::SizedIn for zext_path_tasks_t {
-    const BASE: usize = core::mem::offset_of!(zext_path_tasks_t, dispatch_events);
-}
+crate::sized_in::sized_in!(unsafe zext_path_tasks_t);
 
 /// The tasks the program's struct asks, every member checked: a flag of 0 or 1, an overload a
 /// constant names, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, and for a task

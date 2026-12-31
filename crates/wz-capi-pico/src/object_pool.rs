@@ -69,7 +69,7 @@ use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// How many size classes the pools are reported by, the largest slot of the smallest 16 bytes and
 /// each one's twice the one before's, up to 16 KiB.
@@ -220,7 +220,7 @@ pub struct zext_object_pool_counts_t {
 
 /// The bytes of the counts every program states, `struct_size` to `encodings`: the struct as it was
 /// when it took its size, so a `struct_size` under it is no struct of this door.
-const COUNTS_BASE_BYTES: usize = offset_of!(zext_object_pool_counts_t, gets);
+const COUNTS_BASE_BYTES: usize = crate::struct_bases::zext_object_pool_counts_t;
 
 /// The bytes of one count of the struct: a word of the host.
 const WORD_BYTES: usize = size_of::<usize>();
@@ -330,9 +330,7 @@ impl Default for zext_object_pool_class_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_object_pool_class_t {
-    const BASE: usize = core::mem::offset_of!(Self, committed_bytes);
-}
+crate::sized::sized_out!(unsafe zext_object_pool_class_t);
 
 /// The pool of one kind of object, or the payload arena in bytes, alone, as
 /// `zext_object_pool_get_kind` reports it, into a struct the program sized (`crate::sized`).
@@ -383,9 +381,7 @@ impl Default for zext_object_pool_kind_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_object_pool_kind_t {
-    const BASE: usize = core::mem::offset_of!(Self, committed_bytes);
-}
+crate::sized::sized_out!(unsafe zext_object_pool_kind_t);
 
 /// The code a door answers for counts that make no pools.
 fn code_of(unplanned: Unplanned) -> ZResult {

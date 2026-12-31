@@ -25,7 +25,7 @@ use crate::ffi::guarded;
 use crate::open_purpose::OpenOf;
 use crate::process_pool::{Held, HELD};
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The violations a plan holds the words of; it counts every one.
 pub const ZEXT_CONFIG_PLAN_VIOLATIONS: usize = 10;
@@ -86,9 +86,7 @@ pub struct zext_config_plan_t {
 }
 
 // SAFETY: `#[repr(C)]` with `struct_size` first.
-unsafe impl SizedOut for zext_config_plan_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_config_plan_t);
 
 impl zext_config_plan_t {
     const NONE: Self = Self {

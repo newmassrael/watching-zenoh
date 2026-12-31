@@ -45,7 +45,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::refusal_slot::{refuse_document, refuse_told};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// What one frame did.
 pub type zext_transfer_outcome_t = u8;
@@ -158,9 +158,7 @@ impl Default for zext_transfer_shape_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct, which the door
 // refuses as it refuses a program's.
-unsafe impl crate::sized_in::SizedIn for zext_transfer_shape_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_shape_t);
 
 /// How a receiver lets an open transfer go, sized by the program (`crate::sized_options`); 0 states
 /// no limit.
@@ -195,9 +193,7 @@ impl Default for zext_transfer_receiver_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
-unsafe impl crate::sized_in::SizedIn for zext_transfer_receiver_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_receiver_options_t);
 
 /// The answer to one frame, as C reads it, written into a struct the program sized
 /// (`crate::sized`). A number that does not apply is 0.
@@ -275,9 +271,7 @@ impl Default for zext_transfer_receipt_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_receipt_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_transfer_receipt_t);
 
 /// What a receiver has done since it was made, across its streams, written into a struct the
 /// program sized (`crate::sized`). Each count stops at its largest value.
@@ -321,9 +315,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_counts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_transfer_counts_t);
 
 /// One transfer completed or let go, as the closure reads it: 56 bytes on a 64-bit target, 40 on
 /// a 32-bit one. Sized by its first field, as every struct a callback is handed is.

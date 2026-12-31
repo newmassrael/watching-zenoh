@@ -168,9 +168,7 @@ impl Default for zext_declaration_listener_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (every key).
-unsafe impl crate::sized_in::SizedIn for zext_declaration_listener_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_declaration_listener_options_t);
 
 /// The key the options `options` narrow a listener to (null options: every key), borrowed for as
 /// long as the program lends it: `Z_EINVAL` for a key that is not UTF-8, and the size rule's

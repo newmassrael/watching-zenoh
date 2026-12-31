@@ -21,7 +21,7 @@ use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use wz_capi_port::{ChangeRefusal, EntitySettings, SessionApi, SettingsChange};
 use wz_session_core::locality::Locality;
 
@@ -61,19 +61,12 @@ pub struct zext_entity_settings_t {
     pub reserved: [u8; 2],
 }
 
-/// The bytes every program's settings have: the whole of this struct.
-const SETTINGS_BASE: usize = core::mem::size_of::<zext_entity_settings_t>();
-
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_entity_settings_t {
-    const BASE: usize = SETTINGS_BASE;
-}
+crate::sized::sized_out!(unsafe zext_entity_settings_t as zext_entity_settings_written);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: nothing
 // stated.
-unsafe impl crate::sized_in::SizedIn for zext_entity_settings_t {
-    const BASE: usize = SETTINGS_BASE;
-}
+crate::sized_in::sized_in!(unsafe zext_entity_settings_t);
 
 /// What a kind of entity has of the settings, which its doors read and change it by.
 #[derive(Clone, Copy, Debug)]
@@ -693,7 +686,7 @@ mod tests {
                 Z_EINVAL
             );
             let mut short = remote;
-            short.struct_size = SETTINGS_BASE - 1;
+            short.struct_size = crate::struct_bases::zext_entity_settings_t - 1;
             assert_eq!(zext_subscriber_set_settings(sub, &short), Z_EINVAL);
 
             let mut read = stating(0);

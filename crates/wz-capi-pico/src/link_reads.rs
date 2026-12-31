@@ -34,7 +34,7 @@ use crate::result::Z_ERR_SESSION_CLOSED;
 use crate::result::{ZResult, Z_OK};
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::session::EngineHold;
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::write_filter::FilterOn;
 
@@ -89,9 +89,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 #[cfg(feature = "matching-links")]
-unsafe impl SizedOut for zext_matching_links_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_matching_links_t);
 
 /// The body of the two matching-links doors: `out` judged first, then the entity's filter, then
 /// the engine's answer.
@@ -213,9 +211,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 #[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
-unsafe impl SizedOut for zext_entity_links_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_entity_links_t);
 
 /// What an entity's set is read off: the session's record of its row (a subscriber, a liveliness
 /// subscriber, a queryable, a token), or the record of its write filter, which keeps the set every

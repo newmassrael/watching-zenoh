@@ -22,7 +22,7 @@ use crate::ffi::guarded;
 use crate::handle_word::{adopt_in, behind, bytes_arg, free_held, locked, utf8_arg};
 use crate::option_defaults::write_defaults;
 use crate::result::ZResult;
-use crate::sized::{read_in, Out, SizedIn, SizedOut};
+use crate::sized::{read_in, Out};
 use crate::string::{clear_refusal, tell_refusal, write_refusal};
 use crate::zid::z_id_t;
 

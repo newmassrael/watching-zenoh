@@ -47,7 +47,7 @@ use super::port::{
 };
 use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, tell_refusal, utf8_arg,
-    write_refusal, z_owned_string_t, zid_of, Binding, SizedIn, State,
+    write_refusal, z_owned_string_t, zid_of, Binding, State,
 };
 use crate::option_defaults::{defaults, Defaults};
 
@@ -85,9 +85,7 @@ impl Default for zext_transfer_binding_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
-unsafe impl SizedIn for zext_transfer_binding_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_binding_options_t);
 
 /// The defaults [`super::zext_transfer_binding_options_default`] writes.
 pub(super) const BINDING_DEFAULTS: Defaults = defaults!(sized zext_transfer_binding_options_t);

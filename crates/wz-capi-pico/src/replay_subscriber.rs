@@ -129,7 +129,7 @@ use crate::result::{
     Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::z_loaned_session_t;
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
 // The peer a get is addressed to is the zenoh id the watch named, in the layout of `z_id_t`.
@@ -290,9 +290,7 @@ impl Default for zext_replay_subscriber_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no table, no
 // time base), which the door refuses or reads as it reads a program's.
-unsafe impl crate::sized_in::SizedIn for zext_replay_subscriber_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_replay_subscriber_options_t);
 
 /// What a subscriber counted, written into a struct the program sized (`crate::sized`).
 #[repr(C)]
@@ -388,9 +386,7 @@ impl Default for zext_replay_subscriber_counts_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The whole struct: a shorter one is of a program that
 // reads other counts where the causes lie.
-unsafe impl SizedOut for zext_replay_subscriber_counts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_replay_subscriber_counts_t);
 
 /// An owned subscriber: the handle in its one word, null for the gravestone.
 #[repr(C)]

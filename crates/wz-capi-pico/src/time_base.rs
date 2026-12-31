@@ -58,10 +58,7 @@ pub struct zext_time_base_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call).
-unsafe impl crate::sized_in::SizedIn for zext_time_base_t {
-    /// The table up to its required call, `now_ns`: `drop` may be absent.
-    const BASE: usize = core::mem::offset_of!(zext_time_base_t, drop);
-}
+crate::sized_in::sized_in!(unsafe zext_time_base_t);
 
 /// The bytes of a time base's storage, which the program gives `zext_time_base_new`.
 pub const ZEXT_TIME_BASE_STORAGE_SIZE: usize = wz_node_time::time_base::TIME_BASE_STORAGE_BYTES;

@@ -40,7 +40,7 @@ use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
     Z_RES_CHANNEL_NODATA,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// What became of one sample (`zext_instance_key_t::status`).
 pub type zext_instance_key_status_t = u8;
@@ -112,9 +112,7 @@ impl Default for zext_instance_keyer_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the defaults.
-unsafe impl crate::sized_in::SizedIn for zext_instance_keyer_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_instance_keyer_options_t);
 
 /// What became of one sample, as C reads it, written into a struct the program sized
 /// (`crate::sized`).
@@ -221,14 +219,10 @@ impl Default for zext_instance_keyer_counts_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_instance_keyer_counts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_instance_keyer_counts_t);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_instance_key_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_instance_key_t);
 
 /// The program's storage of the last values.
 struct CallerStorage {

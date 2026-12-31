@@ -25,7 +25,7 @@ use wz_codecs::encoding_ids::{ENCODING_ID_DEFAULT, ENCODING_NAMES};
 
 use crate::encoding::{id_and_schema, split_of, z_loaned_encoding_t, Split};
 use crate::result::{ZResult, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// An encoding's parts, as the door writes them into the program's struct.
 #[repr(C)]
@@ -71,9 +71,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first; the struct took its size when it was made, and the text
 // members were added past it.
-unsafe impl SizedOut for zext_encoding_parts_t {
-    const BASE: usize = core::mem::offset_of!(Self, text_mime);
-}
+crate::sized::sized_out!(unsafe zext_encoding_parts_t);
 
 /// A run of bytes as the door writes it: its start and length, null and 0 when empty.
 fn run(bytes: &[u8]) -> (*const u8, usize) {

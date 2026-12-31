@@ -20,9 +20,7 @@ pub use shape::{
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no entry, no
 // room, a group once).
 #[cfg(feature = "link-report")]
-unsafe impl crate::sized_in::SizedIn for zext_link_report_t {
-    const BASE: usize = core::mem::offset_of!(zext_link_report_t, group_entries);
-}
+crate::sized_in::sized_in!(unsafe zext_link_report_t);
 
 /// What counts the sends of one get or write: a program's report a door read and found it can
 /// fill, where it lies, which holds its own counts.
@@ -460,7 +458,7 @@ mod tests {
             Some(crate::result::Z_EINVAL)
         );
         report.capacity = 0;
-        report.struct_size = <zext_link_report_t as crate::sized_in::SizedIn>::BASE - 1;
+        report.struct_size = crate::struct_bases::zext_link_report_t - 1;
         // SAFETY: as above.
         assert_eq!(
             unsafe { ReportOut::of(&mut report) }.err(),
@@ -684,7 +682,6 @@ mod tests {
     /// report without `reserved_size` on a 32-bit target, a member moved, or tail padding.
     #[test]
     fn the_entry_and_the_report_have_the_layout_the_header_declares() {
-        use crate::sized_in::SizedIn;
         use core::mem::{align_of, offset_of, size_of};
         assert_eq!(offset_of!(zext_link_outcome_t, slot), 0);
         assert_eq!(offset_of!(zext_link_outcome_t, outcome), 1);
@@ -707,7 +704,7 @@ mod tests {
         );
         assert_eq!(size_of::<zext_link_report_t>(), 16 + 4 * word);
         assert_eq!(
-            <zext_link_report_t as SizedIn>::BASE,
+            crate::struct_bases::zext_link_report_t,
             8 + 4 * word,
             "a program built before group_entries hands the struct up to it"
         );

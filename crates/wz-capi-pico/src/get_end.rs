@@ -271,9 +271,7 @@ impl Default for zext_get_options_t {
     feature = "get-to-peer",
     feature = "switch-doors"
 ))]
-unsafe impl crate::sized_in::SizedIn for zext_get_options_t {
-    const BASE: usize = core::mem::offset_of!(Self, report);
-}
+crate::sized_in::sized_in!(unsafe zext_get_options_t);
 
 /// The wz options of `zext_liveliness_get`, read under the size rule (`crate::sized_in`); every
 /// member's zero is its default.
@@ -315,9 +313,7 @@ impl Default for zext_liveliness_get_options_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no `ended`, no
 // destination, no fallback, no set).
 #[cfg(all(feature = "get-options", feature = "liveliness-get"))]
-unsafe impl crate::sized_in::SizedIn for zext_liveliness_get_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_liveliness_get_options_t);
 
 #[cfg(any(
     feature = "get-options",
@@ -806,12 +802,11 @@ mod members {
     /// `reserved_report` (a hole after the report).
     #[test]
     fn the_options_hold_the_report_last_where_the_earlier_struct_ended() {
-        use crate::sized_in::SizedIn;
         use core::mem::{offset_of, size_of};
         let pointer = size_of::<usize>();
         let report = offset_of!(zext_get_options_t, report);
         assert_eq!(report, 24 + 2 * pointer);
-        assert_eq!(<zext_get_options_t as SizedIn>::BASE, report);
+        assert_eq!(crate::struct_bases::zext_get_options_t, report);
         assert_eq!(
             offset_of!(zext_get_options_t, reserved_report),
             report + pointer

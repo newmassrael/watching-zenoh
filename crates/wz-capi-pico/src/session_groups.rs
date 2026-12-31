@@ -86,9 +86,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
-unsafe impl crate::sized_in::SizedIn for zext_group_options_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_group_options_t);
 
 /// The least batch a row may state: a Join and a frame's header fit with room for a message.
 pub(crate) const MIN_GROUP_BATCH: u16 = 64;

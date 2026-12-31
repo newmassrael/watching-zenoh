@@ -30,7 +30,7 @@
 use crate::result::{
     ZResult, ZEXT_ERR_PROCESS_NOT_OPEN, ZEXT_ERR_PROCESS_RELEASED, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use wz_node_time::observation::events::{self, LogRefusal, Read};
 
 /// The code of a refusal of the log: its state's by name, a full log's `Z_ERR_OVERFLOW`.
@@ -131,9 +131,7 @@ impl Default for zext_event_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_event_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_event_t);
 
 /// Write an event: `args` is `arg_count` integers (null when it is 0), of which the log keeps as
 /// many as the build's `EVENT_RECORD_ARGS`. The time is the clock's now: the clocks the program

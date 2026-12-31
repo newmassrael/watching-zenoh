@@ -21,7 +21,7 @@ use crate::result::{
     ZResult, ZEXT_ERR_READ_TASK_RUNS, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::{session_handle, z_loaned_session_t};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use core::hint::cold_path;
 use wz_capi_port::StepRefused;
 
@@ -89,9 +89,7 @@ impl Default for zext_session_step_report_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_session_step_report_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_session_step_report_t);
 
 /// Step `session` once on the calling thread, waiting for input at most `timeout_ms`
 /// milliseconds (0: only what is ready now; the session's own wait of a quiet link bounds it as
@@ -294,7 +292,7 @@ mod tests {
         assert_eq!(offset_of!(zext_session_step_report_t, reserved), word + 14);
         assert_eq!(size_of::<zext_session_step_report_t>(), word + 16);
         assert_eq!(
-            <zext_session_step_report_t as SizedOut>::BASE,
+            crate::struct_bases::zext_session_step_report_t,
             size_of::<zext_session_step_report_t>()
         );
     }

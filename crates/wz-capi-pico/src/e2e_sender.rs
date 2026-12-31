@@ -100,9 +100,7 @@ impl Default for zext_e2e_sender_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no stream, the
 // refusing rollover, no cache), which the door refuses or reads as it reads a program's.
-unsafe impl crate::sized_in::SizedIn for zext_e2e_sender_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_e2e_sender_options_t);
 
 /// The handle word of a loaned sender.
 fn word(this_: *const zext_loaned_e2e_sender_t) -> *const *mut c_void {

@@ -37,8 +37,8 @@ use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK, Z_RES_CHANNEL_CLOSED,
     Z_RES_CHANNEL_NODATA,
 };
-use crate::sized::{Out, SizedOut};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized::Out;
+use crate::sized_in::read_in;
 
 /// What a channel with every place held does with the next element.
 pub type zext_channel_full_t = u8;
@@ -110,9 +110,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero bytes a value (a capacity of 0, which a door
 // refuses, the refusing policy, no bound in bytes and the largest element).
-unsafe impl SizedIn for zext_channel_options_t {
-    const BASE: usize = offset_of!(zext_channel_options_t, max_bytes);
-}
+crate::sized_in::sized_in!(unsafe zext_channel_options_t);
 
 /// What a channel has done, written by `zext_channel_*_get_counts` (`crate::sized`).
 #[repr(C)]
@@ -159,9 +157,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]` and `struct_size` first.
-unsafe impl SizedOut for zext_channel_counts_t {
-    const BASE: usize = offset_of!(zext_channel_counts_t, held_bytes);
-}
+crate::sized::sized_out!(unsafe zext_channel_counts_t);
 
 /// The kind of element a channel holds, as its doors and its stored state name it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1959,11 +1955,11 @@ mod tests {
     #[test]
     fn a_program_sized_before_the_byte_members_reads_and_is_read_as_before() {
         assert_eq!(
-            <zext_channel_options_t as SizedIn>::BASE,
+            crate::struct_bases::zext_channel_options_t,
             offset_of!(zext_channel_options_t, max_bytes)
         );
         assert_eq!(
-            <zext_channel_counts_t as SizedOut>::BASE,
+            crate::struct_bases::zext_channel_counts_t,
             offset_of!(zext_channel_counts_t, held_bytes)
         );
         let held = wz_session_core::sink::SampleRef::new(

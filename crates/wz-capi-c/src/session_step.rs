@@ -19,7 +19,7 @@ use crate::abi::z_loaned_session_t;
 use crate::result::{
     ZResult, WZ_CAPI_C_E_READ_TASK_RUNS, WZ_CAPI_C_E_UNSUPPORTED, Z_ENULL, Z_ESESSION_CLOSED, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The result code of a step: `Z_OK`, or why the session was not stepped.
 pub(crate) fn result_of(stepped: Result<(), StepRefused>) -> ZResult {
@@ -74,9 +74,7 @@ impl Default for wz_capi_c_session_step_report_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for wz_capi_c_session_step_report_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe wz_capi_c_session_step_report_t);
 
 /// Step `session` once on the calling thread, waiting for input at most `timeout_ms`
 /// milliseconds (0: only what is ready now; the session's own wait of a quiet link bounds it as

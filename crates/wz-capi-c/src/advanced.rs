@@ -106,7 +106,7 @@ use crate::result::{
     Z_EUNAVAILABLE, Z_OK,
 };
 use crate::session::{session_handle, EngineHold};
-use crate::sized::{read_in, SizedIn};
+use crate::sized::read_in;
 use crate::sub::{
     let_go_placed, placed, z_subscriber_options_t, CClosure, StatePlace, SubscriberHolder,
     SUBSCRIBER_SET,
@@ -805,9 +805,7 @@ pub struct wz_capi_c_advanced_publisher_ext_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero is a valid value that states nothing.
-unsafe impl SizedIn for wz_capi_c_advanced_publisher_ext_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_in!(unsafe wz_capi_c_advanced_publisher_ext_t);
 
 /// `ze_declare_advanced_publisher`, stating more than its options do (`ext`, null for nothing).
 /// With `link_history_ms` above 0, each link that comes up after the declaration carries none of

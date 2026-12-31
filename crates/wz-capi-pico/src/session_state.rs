@@ -13,7 +13,7 @@
 
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 use crate::session::{session_handle, z_loaned_session_t};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 use wz_capi_coop::SessionPhase;
 
 /// Where a session is in its life (`ZEXT_SESSION_*`).
@@ -90,9 +90,7 @@ const _: () = {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
 // before any of its fields.
-unsafe impl SizedOut for zext_session_state_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_session_state_t);
 
 /// Write where `session` is in its life into `out`, as it stands now, with no callback.
 ///

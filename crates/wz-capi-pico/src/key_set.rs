@@ -26,7 +26,7 @@ use crate::abi::z_loaned_config_t;
 use crate::config::{stating, ConfigState};
 use crate::entity_kind::zext_entity_kind_t;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized_in::read_in;
 
 /// One entity of a key set: its kind (`ZEXT_ENTITY_*`), the set of links it is declared on and the
 /// key it is declared on, the key's place in the sorted key table.
@@ -87,9 +87,7 @@ pub struct zext_key_set_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero is a set of no key: null arrays of no
 // element.
-unsafe impl SizedIn for zext_key_set_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_key_set_t);
 
 /// The `count` elements `at` points to, borrowed for as long as the program keeps them:
 /// `Z_ERR_NULL` for a null array of some elements, `Z_EINVAL` for one not aligned for them.

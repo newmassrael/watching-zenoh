@@ -11,7 +11,6 @@
 //! so the program may drop its own hold with a receive still out.
 
 use core::ffi::c_void;
-use core::mem::size_of;
 
 use wz_session_core::app_link_table::LentPlace;
 use wz_session_core::app_transport::{AppTransport, TransportHold};
@@ -19,8 +18,8 @@ use wz_session_core::app_transport::{AppTransport, TransportHold};
 use crate::app_transport::{refusal_code, transport_of, zext_link_t, zext_loaned_transport_t};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
-use crate::sized::{Out, SizedOut};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized::Out;
+use crate::sized_in::read_in;
 
 /// A place of the session's that the program's stack receives into. `struct_size` is the program's
 /// `sizeof` of the struct (`crate::sized`). `data` and `len` are where the stack writes and the
@@ -39,14 +38,10 @@ pub struct zext_receive_place_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the place that names none.
-unsafe impl SizedIn for zext_receive_place_t {
-    const BASE: usize = size_of::<zext_receive_place_t>();
-}
+crate::sized_in::sized_in!(unsafe zext_receive_place_t);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_receive_place_t {
-    const BASE: usize = size_of::<zext_receive_place_t>();
-}
+crate::sized::sized_out!(unsafe zext_receive_place_t as zext_receive_place_written);
 
 impl zext_receive_place_t {
     /// The place `lent` on `link`, whose hold of the transport is the word `hold`.

@@ -141,10 +141,7 @@ pub struct zext_transport_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call, no fact).
-unsafe impl crate::sized_in::SizedIn for zext_transport_t {
-    /// The table up to its last required call, `close`: `drained` and `drop` may be absent.
-    const BASE: usize = core::mem::offset_of!(zext_transport_t, drained);
-}
+crate::sized_in::sized_in!(unsafe zext_transport_t);
 
 /// What the program hands with one datagram (`zext_transport_received_meta`): the locator it came
 /// from, the address it was sent to and the interface it arrived on, each NUL-terminated or NULL.
@@ -161,10 +158,7 @@ pub struct zext_datagram_meta_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a NULL
 // string).
-unsafe impl crate::sized_in::SizedIn for zext_datagram_meta_t {
-    /// The struct up to `source`, which a group's datagram requires.
-    const BASE: usize = core::mem::offset_of!(zext_datagram_meta_t, destination);
-}
+crate::sized_in::sized_in!(unsafe zext_datagram_meta_t);
 
 /// The bytes of a transport's storage, which the program gives `zext_transport_new`: this ABI's own
 /// number, past what a transport takes, since a program is compiled with it and the door is told no
@@ -977,9 +971,8 @@ mod tests {
     /// The table's base ends after its last required call.
     #[test]
     fn the_tables_base_ends_after_close() {
-        use crate::sized_in::SizedIn;
         assert_eq!(
-            zext_transport_t::BASE,
+            crate::struct_bases::zext_transport_t,
             core::mem::offset_of!(zext_transport_t, close)
                 + core::mem::size_of::<Option<zext_transport_close_fn>>()
         );

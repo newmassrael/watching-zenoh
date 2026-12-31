@@ -21,9 +21,38 @@ use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL};
 /// The implementor is `#[repr(C)]` and its first field is `struct_size: usize`.
 pub(crate) unsafe trait SizedOut: Copy {
     /// The bytes of the fields every program of this struct has: its size when it took
-    /// `struct_size`. A field added later lies past them, and leaves this as it is.
+    /// `struct_size`, or as far as its row says. A field added later lies past them, and leaves
+    /// this as it is: `sized_out!` reads it from the table.
     const BASE: usize;
 }
+
+/// State that a door writes the struct named into memory the program sized, by the base its row of
+/// `crate::struct_bases` holds, with the check that a program of that base is written. The check
+/// has the struct's name, or the one after `as` where the module reads the struct too.
+#[allow(unused_macros)]
+macro_rules! sized_out {
+    (unsafe $name:ident) => {
+        $crate::sized::sized_out!(unsafe $name as $name);
+    };
+    (unsafe $name:ident as $check:ident) => {
+        // SAFETY: the invocation's, which spells `unsafe`.
+        unsafe impl $crate::sized::SizedOut for $name {
+            const BASE: usize = $crate::struct_bases::$name;
+        }
+        const _: () = assert!(
+            core::mem::offset_of!($name, struct_size) == 0
+                && $crate::struct_bases::$name >= core::mem::size_of::<usize>()
+                && $crate::struct_bases::$name <= core::mem::size_of::<$name>()
+        );
+        #[cfg(test)]
+        #[test]
+        fn $check() {
+            $crate::sized::a_struct_of_the_base_is_taken::<$name>();
+        }
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use sized_out;
 
 /// The program's struct a door writes, its `struct_size` read and found long enough.
 pub(crate) struct Out<T> {
@@ -121,6 +150,24 @@ impl<T: SizedOut> Out<T> {
             self.at.cast::<usize>().write_unaligned(self.room);
         }
     }
+}
+
+/// What `sized_out!` checks of each struct: one a program built at the base hands, in memory exactly
+/// that long, is written as far as it goes, and one a byte shorter is refused untouched.
+#[cfg(test)]
+pub(crate) fn a_struct_of_the_base_is_taken<T: SizedOut>() {
+    let mut held = vec![0u8; T::BASE].into_boxed_slice();
+    held[..size_of::<usize>()].copy_from_slice(&T::BASE.to_ne_bytes());
+    // SAFETY: `held` is `struct_size` bytes, its first word that size.
+    let out = unsafe { Out::of(held.as_mut_ptr().cast::<T>()) };
+    assert_eq!(out.map(|out| out.room), Ok(T::BASE));
+    a_short_struct_is_refused_untouched::<T, _>(
+        |at| {
+            // SAFETY: `at` is a live struct of this build's size.
+            unsafe { Out::of(at) }.map_or_else(|code| code, |_| 0)
+        },
+        Z_EINVAL,
+    );
 }
 
 /// The check every door of a sized struct has: one handed a `struct_size` a byte short of the
@@ -268,13 +315,7 @@ mod tests {
     /// refused as null. Turned red by a door that writes before it reads the size.
     #[test]
     fn a_struct_short_of_the_base_is_refused() {
-        a_short_struct_is_refused_untouched::<Grown, _>(
-            |at| {
-                // SAFETY: `at` is a live struct of this build's size.
-                unsafe { Out::of(at) }.map_or_else(|code| code, |_| 0)
-            },
-            Z_EINVAL,
-        );
+        a_struct_of_the_base_is_taken::<Grown>();
         let mut empty = Grown {
             struct_size: 0,
             first: 1,

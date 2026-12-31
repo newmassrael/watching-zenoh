@@ -293,7 +293,7 @@ mod option_defaults;
 mod sized_options;
 #[cfg(feature = "transfer-endpoint")]
 mod sized_in {
-    pub(crate) use crate::sized::SizedIn;
+    pub(crate) use crate::sized::{sized_in, SizedIn};
 }
 pub mod platform;
 pub mod publisher;
@@ -422,6 +422,14 @@ mod heap_after_open;
     all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
 ))]
 mod sized;
+// The base of each of them, the port's table, by the path the door files the pico ABI shares name.
+#[cfg(any(
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "transfer-endpoint",
+    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+))]
+use wz_capi_port::struct_bases;
 // R311y573 — zenoh-ext's DEPRECATED standalone families
 // (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH
 // behind `#if defined(Z_FEATURE_UNSTABLE_API)` (`zenoh_commons.h:6083,6101,

@@ -43,7 +43,7 @@ use wz_session_core::session_memory::{MemoryRow, MemoryTotal};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{session_handle, z_loaned_session_t, PicoSessionHandle};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The most memory a session holds, as `zext_session_get_memory` reports it, into a struct the
 /// program sized (`crate::sized`).
@@ -234,14 +234,10 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_session_memory_t {
-    const BASE: usize = core::mem::offset_of!(Self, committed_bytes);
-}
+crate::sized::sized_out!(unsafe zext_session_memory_t);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_session_memory_row_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_session_memory_row_t);
 
 /// `row` as the C door hands it over.
 fn row_of(row: &MemoryRow) -> zext_session_memory_row_t {

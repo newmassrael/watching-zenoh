@@ -38,9 +38,47 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL};
 ))]
 pub(crate) unsafe trait SizedIn: Sized {
     /// The bytes of the fields every program of this struct has; a field added later lies past
-    /// them. At least `struct_size` itself.
+    /// them. At least `struct_size` itself: `sized_in!` reads it from the table.
     const BASE: usize;
 }
+
+/// State that a door reads the struct named from memory the program sized, by the base its row of
+/// `crate::struct_bases` holds, with the check that a program of that base is read. The check has
+/// the struct's name, or the one after `as` where the module writes the struct too.
+#[cfg(any(
+    feature = "app-transport",
+    feature = "transfer-endpoint",
+    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+))]
+#[allow(unused_macros)]
+macro_rules! sized_in {
+    (unsafe $name:ident) => {
+        $crate::sized::sized_in!(unsafe $name as $name);
+    };
+    (unsafe $name:ident as $check:ident) => {
+        // SAFETY: the invocation's, which spells `unsafe`.
+        unsafe impl $crate::sized::SizedIn for $name {
+            const BASE: usize = $crate::struct_bases::$name;
+        }
+        const _: () = assert!(
+            core::mem::offset_of!($name, struct_size) == 0
+                && $crate::struct_bases::$name >= core::mem::size_of::<usize>()
+                && $crate::struct_bases::$name <= core::mem::size_of::<$name>()
+        );
+        #[cfg(test)]
+        #[test]
+        fn $check() {
+            $crate::sized::a_struct_of_the_base_is_read::<$name>();
+        }
+    };
+}
+#[cfg(any(
+    feature = "app-transport",
+    feature = "transfer-endpoint",
+    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+))]
+#[allow(unused_imports)]
+pub(crate) use sized_in;
 
 /// The program's struct at `at`, read no further than its `struct_size` into a struct of this
 /// build's layout whose fields past it are zero: `Z_ENULL` for a null `at`, `Z_EINVAL` for a
@@ -95,9 +133,40 @@ pub(crate) unsafe fn read_in<T: SizedIn>(at: *const T) -> Result<T, ZResult> {
 #[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
 pub(crate) unsafe trait SizedOut: Copy {
     /// The bytes of the fields every program of this struct has: its size when it took
-    /// `struct_size`. A field added later lies past them, and leaves this as it is.
+    /// `struct_size`, or as far as its row says. A field added later lies past them, and leaves
+    /// this as it is: `sized_out!` reads it from the table.
     const BASE: usize;
 }
+
+/// State that a door writes the struct named into memory the program sized, by the base its row of
+/// `crate::struct_bases` holds, with the check that a program of that base is written. The check
+/// has the struct's name, or the one after `as` where the module reads the struct too.
+#[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
+#[allow(unused_macros)]
+macro_rules! sized_out {
+    (unsafe $name:ident) => {
+        $crate::sized::sized_out!(unsafe $name as $name);
+    };
+    (unsafe $name:ident as $check:ident) => {
+        // SAFETY: the invocation's, which spells `unsafe`.
+        unsafe impl $crate::sized::SizedOut for $name {
+            const BASE: usize = $crate::struct_bases::$name;
+        }
+        const _: () = assert!(
+            core::mem::offset_of!($name, struct_size) == 0
+                && $crate::struct_bases::$name >= core::mem::size_of::<usize>()
+                && $crate::struct_bases::$name <= core::mem::size_of::<$name>()
+        );
+        #[cfg(test)]
+        #[test]
+        fn $check() {
+            $crate::sized::a_struct_of_the_base_is_taken::<$name>();
+        }
+    };
+}
+#[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
+#[allow(unused_imports)]
+pub(crate) use sized_out;
 
 /// The program's struct a door writes, its `struct_size` read and found long enough.
 #[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
@@ -143,6 +212,38 @@ impl<T: SizedOut> Out<T> {
             );
             self.at.cast::<usize>().write_unaligned(self.room);
         }
+    }
+}
+
+/// What `sized_in!` checks of each struct: all-zero bytes of the base, in memory exactly that long,
+/// are read, and a struct a byte shorter is refused.
+#[cfg(test)]
+#[cfg(any(
+    feature = "app-transport",
+    feature = "transfer-endpoint",
+    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+))]
+pub(crate) fn a_struct_of_the_base_is_read<T: SizedIn>() {
+    let mut held = vec![0u8; T::BASE].into_boxed_slice();
+    for (size, taken) in [(T::BASE, Ok(())), (T::BASE - 1, Err(Z_EINVAL))] {
+        held[..size_of::<usize>()].copy_from_slice(&size.to_ne_bytes());
+        // SAFETY: `held` is no shorter than `struct_size`, its first word.
+        let read = unsafe { read_in(held.as_ptr().cast::<T>()) };
+        assert_eq!(read.map(|_| ()), taken, "a struct_size of {size}");
+    }
+}
+
+/// What `sized_out!` checks of each struct: one a program built at the base hands, in memory exactly
+/// that long, is written as far as it goes, and one a byte shorter is refused.
+#[cfg(test)]
+#[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
+pub(crate) fn a_struct_of_the_base_is_taken<T: SizedOut>() {
+    let mut held = vec![0u8; T::BASE].into_boxed_slice();
+    for (size, taken) in [(T::BASE, Ok(T::BASE)), (T::BASE - 1, Err(Z_EINVAL))] {
+        held[..size_of::<usize>()].copy_from_slice(&size.to_ne_bytes());
+        // SAFETY: `held` is no shorter than `struct_size`, its first word.
+        let out = unsafe { Out::of(held.as_mut_ptr().cast::<T>()) };
+        assert_eq!(out.map(|out| out.room), taken, "a struct_size of {size}");
     }
 }
 
@@ -234,6 +335,7 @@ mod tests {
             read(&bytes_of(whole + 8, whole + 8, 1)),
             Err(WZ_CAPI_C_E_UNSUPPORTED)
         );
+        a_struct_of_the_base_is_read::<Grown>();
         assert_eq!(read(&bytes_of(BASE - 1, whole, 0)), Err(Z_EINVAL));
         assert_eq!(read(&bytes_of(0, whole, 0)), Err(Z_EINVAL));
         // SAFETY: a null pointer is the case under test.
@@ -267,6 +369,7 @@ mod tests {
                 added: 0xA5A5
             }
         );
+        a_struct_of_the_base_is_taken::<Grown>();
         let mut short = Grown {
             struct_size: BASE - 1,
             first: 1,

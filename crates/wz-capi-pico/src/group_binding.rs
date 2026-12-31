@@ -23,7 +23,7 @@ use wz_session_core::group_locator::{
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The family of a link's address (`ZEXT_LINK_ADDRESS_*`).
 pub type zext_link_address_family_t = u8;
@@ -116,9 +116,7 @@ pub struct zext_group_binding_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_group_binding_t {
-    const BASE: usize = size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_group_binding_t);
 
 /// The code the door answers a refusal of the reader with: a key the build does not read
 /// (`bind=`, `ttl=`, `dscp=` without `multicast-locator-keys`), which a reading by zenoh's rule

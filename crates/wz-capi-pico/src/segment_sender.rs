@@ -54,7 +54,7 @@ use crate::pubsub::{
 };
 use crate::refusal_slot::{clear_refusal, refuse_document, tell_refusal};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// What a sender does after the message that carried the largest transfer number its field holds.
 pub type zext_segment_rollover_t = u8;
@@ -124,9 +124,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_segment_result_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_segment_result_t);
 
 /// The program's result struct, or none when it passed null: `Z_EINVAL` for one whose
 /// `struct_size` is short of the struct.
@@ -162,9 +160,7 @@ impl Default for zext_segment_put_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and a null timestamp is the absent one.
-unsafe impl crate::sized_in::SizedIn for zext_segment_put_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_segment_put_options_t);
 
 /// What [`zext_segment_sender_split`] hands each piece to, with the caller's context last, as a
 /// visitor takes it. A return other than `Z_OK` stops the split, which returns it. The piece is

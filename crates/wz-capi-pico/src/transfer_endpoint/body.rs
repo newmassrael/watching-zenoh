@@ -9,8 +9,7 @@
 //!
 //! What is the ABI's own the door module gives this file by name: the codes it answers
 //! (`super::codes`), the refusal slot (`clear_refusal`, `tell_refusal`, `write_refusal`), the
-//! reader and the writer of a struct the program sizes (`read_in`, `SizedIn`, `Out`,
-//! `SizedOut`), the panic guard (`guarded`), the handle word (`adopt_in`, `behind`, `locked`, `bytes_arg`,
+//! reader and the writer of a struct the program sizes (`read_in`, `Out`), the panic guard (`guarded`), the handle word (`adopt_in`, `behind`, `locked`, `bytes_arg`,
 //! `utf8_arg`), the zenoh id (`z_id_t`), the string a refusal is written in (`z_owned_string_t`)
 //! and what binds an endpoint to a session (`Bound`, a `Binding`). The types and numbers below
 //! carry the pico ABI's C names; the zenoh-c ABI's header gives the same layouts and values its own.
@@ -38,7 +37,7 @@ use super::codes::{
 };
 use super::{
     adopt_in, behind, bytes_arg, clear_refusal, guarded, locked, read_in, tell_refusal, utf8_arg,
-    write_refusal, z_id_t, z_owned_string_t, Bound, Out, SizedIn, SizedOut,
+    write_refusal, z_id_t, z_owned_string_t, Bound, Out,
 };
 use crate::option_defaults::{defaults, preset, Defaults};
 
@@ -187,9 +186,7 @@ impl Default for zext_transfer_endpoint_shape_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
-unsafe impl SizedIn for zext_transfer_endpoint_shape_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_endpoint_shape_t);
 
 /// How an endpoint conducts its transfers, sized by the program (`read_in`): 104
 /// bytes on every target, with no padding.
@@ -311,10 +308,7 @@ const DECIDE_MS: u32 = 500;
 const JUDGE_MS: u32 = 500;
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
-unsafe impl SizedIn for zext_transfer_endpoint_options_t {
-    // `put_bytes` and what follows it came later.
-    const BASE: usize = core::mem::offset_of!(Self, put_bytes);
-}
+crate::sized_in::sized_in!(unsafe zext_transfer_endpoint_options_t);
 
 /// One receiver of a message sent: 24 bytes on every target. An element of an array, so it has no
 /// `struct_size` and never grows.
@@ -390,9 +384,7 @@ impl Default for zext_transfer_put_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_put_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_transfer_put_t);
 
 /// What came of a message, written into a struct the program sized (`Out`): 112 bytes
 /// on a 64-bit target, 104 on a 32-bit one, with no padding. A number that does not apply is 0.
@@ -533,14 +525,10 @@ impl Default for zext_transfer_endpoint_counts_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_endpoint_counts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_transfer_endpoint_counts_t);
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_transfer_endpoint_event_t {
-    const BASE: usize = core::mem::offset_of!(Self, key);
-}
+crate::sized::sized_out!(unsafe zext_transfer_endpoint_event_t);
 
 impl zext_transfer_endpoint_event_t {
     /// Say the numbers of `offer`, with the bits of those a message said.

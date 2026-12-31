@@ -12,7 +12,7 @@
 use crate::entity_handle::{entity_of, EntityHandle};
 pub use crate::link_slots::zext_link_set_t;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// A liveliness token's phase, as `zext_liveliness_token_get_state` writes it. A later release may add
 /// a phase: a program reads one it does not know as not `ZEXT_TOKEN_ACTIVE`.
@@ -65,9 +65,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_liveliness_token_state_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_liveliness_token_state_t);
 
 /// A state of nothing told, its reserved bytes zero, which a door's answer is built on.
 const UNTOLD: zext_liveliness_token_state_t = zext_liveliness_token_state_t {

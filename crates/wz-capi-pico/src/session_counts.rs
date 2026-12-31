@@ -15,7 +15,7 @@
 
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 pub use wz_capi_port::SessionCounts;
 
 /// What a session counted since it opened (`zext_session_get_counts`), each count saturating.
@@ -67,9 +67,7 @@ const _: () = {
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_session_counts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_session_counts_t);
 
 /// Write what `session` counted since it opened into `out`, as it stands now, with no callback:
 /// nothing is sent and nothing waits.

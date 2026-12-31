@@ -27,7 +27,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::refusal_slot::refuse_document;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// How a receiver's streams are chosen.
 pub type zext_e2e_keying_t = u8;
@@ -112,9 +112,7 @@ impl Default for zext_e2e_receiver_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct, which the door
 // refuses or reads as it reads a program's.
-unsafe impl crate::sized_in::SizedIn for zext_e2e_receiver_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_e2e_receiver_options_t);
 
 /// What a receiver judged in no slot, by reason, written into a struct the program sized
 /// (`crate::sized`).
@@ -154,9 +152,7 @@ impl Default for zext_e2e_receiver_counts_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_e2e_receiver_counts_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized::sized_out!(unsafe zext_e2e_receiver_counts_t);
 
 /// The most sender slots a receiver keeps: what the process's runtime lends one under the build's
 /// `E2E_SENDER_SLOTS`, read as the receiver is made, after which the process's limits are taken.

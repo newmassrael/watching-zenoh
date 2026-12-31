@@ -206,22 +206,12 @@ const _: () = {
 // gated. A program built before the gate ends its struct where `link_history_ms` begins, and asks
 // none.
 #[cfg(feature = "advanced-lent-storage")]
-unsafe impl crate::sized_in::SizedIn for zext_advanced_publisher_options_t {
-    #[cfg(feature = "link-history-gate")]
-    const BASE: usize = core::mem::offset_of!(Self, link_history_ms);
-    #[cfg(not(feature = "link-history-gate"))]
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_advanced_publisher_options_t);
 
 // SAFETY: as above; a zero `link_history` gates no link. A program built before the gate ends its
 // struct where `link_history` begins, and asks none.
 #[cfg(feature = "advanced-lent-storage")]
-unsafe impl crate::sized_in::SizedIn for zext_advanced_subscriber_options_t {
-    #[cfg(feature = "link-history-gate")]
-    const BASE: usize = core::mem::offset_of!(Self, link_history);
-    #[cfg(not(feature = "link-history-gate"))]
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_advanced_subscriber_options_t);
 
 /// Bytes a program lent, read from its storage bundle and checked, and what gives them back.
 #[cfg(feature = "advanced-lent-storage")]
@@ -893,7 +883,7 @@ mod tests {
         );
 
         let older = zext_advanced_subscriber_options_t {
-            struct_size: <zext_advanced_subscriber_options_t as crate::sized_in::SizedIn>::BASE,
+            struct_size: crate::struct_bases::zext_advanced_subscriber_options_t,
             storage: zext_history_storage_t::NONE,
             ..gated
         };
@@ -982,7 +972,7 @@ mod tests {
         );
 
         let older = zext_advanced_publisher_options_t {
-            struct_size: <zext_advanced_publisher_options_t as crate::sized_in::SizedIn>::BASE,
+            struct_size: crate::struct_bases::zext_advanced_publisher_options_t,
             storage: zext_history_storage_t::NONE,
             ..gated
         };

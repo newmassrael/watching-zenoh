@@ -127,7 +127,7 @@ use crate::result::{
     Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::z_loaned_session_t;
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// What a frame a publisher puts is.
 pub type zext_replay_kind_t = u8;
@@ -180,9 +180,7 @@ pub struct zext_replay_shape_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid shape, which the doors
 // refuse as one of no depth.
-unsafe impl crate::sized_in::SizedIn for zext_replay_shape_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_replay_shape_t);
 
 /// What a cache counted, written into a struct the program sized (`crate::sized`).
 #[repr(C)]
@@ -235,9 +233,7 @@ impl Default for zext_replay_publisher_counts_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for zext_replay_publisher_counts_t {
-    const BASE: usize = core::mem::offset_of!(Self, answers_short);
-}
+crate::sized::sized_out!(unsafe zext_replay_publisher_counts_t);
 
 /// How a cache serves, under `replay-reply-shape = segmented`: the segment profile and the
 /// program's values of its fields (NUL-terminated JSON, BORROWED for the call), the transfer
@@ -303,9 +299,7 @@ impl zext_replay_serve_options_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the defaults.
-unsafe impl crate::sized_in::SizedIn for zext_replay_serve_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
-}
+crate::sized_in::sized_in!(unsafe zext_replay_serve_options_t);
 
 /// An owned cache: the handle in its one word, null for the gravestone.
 #[repr(C)]
