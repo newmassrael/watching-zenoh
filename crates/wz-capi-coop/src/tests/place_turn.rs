@@ -490,8 +490,8 @@ mod searches {
     }
 
     /// A droppable put that finds its link's place taken as the session closes, the place kept past the
-    /// put's wait, is heard where it was answered as sent, and told the close otherwise, none counted
-    /// lost, wherever either of the two threads stands still for a second. CONTROL: some order gives
+    /// put's wait, is heard where it was answered as sent, and told the close otherwise, none answered as
+    /// sent counted lost, wherever either of the two threads stands still for a second. CONTROL: some order gives
     /// each. Turned red by a put laid once the close looked at what lies laid for the last time
     /// (`Session::end_kept_puts`).
     #[cfg(all(feature = "link-facts", wz_lays_puts))]
@@ -539,9 +539,11 @@ mod searches {
                         format!("library {by_the_library}, {close_stands} {points}: {own:?}");
                     let lost = listener.messages_lost_on_the_books();
                     let heard = world.heard(sim)[0];
-                    assert_eq!((heard, lost), (usize::from(own.is_ok()), 0), "{case}");
-                    if let Err(told) = own {
-                        assert_eq!(told, FanoutError::SessionClosed, "{case}");
+                    assert_eq!(heard, usize::from(own.is_ok()), "{case}: {lost} lost");
+                    // One its link was lost under as it waited is counted there, as told.
+                    match own {
+                        Ok(_) => assert_eq!(lost, 0, "{case}"),
+                        Err(told) => assert_eq!(told, FanoutError::SessionClosed, "{case}"),
                     }
                     (stood, heard != 0)
                 });

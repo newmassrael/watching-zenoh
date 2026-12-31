@@ -242,8 +242,8 @@ enum Stands {
 /// A droppable put, or a delete, of a member the library drives or its program does, beside the close
 /// of the session, while this thread keeps the group's place past the put's wait: the thread that
 /// `stands` stands still for a second after `points` of the points it passes. Whether it did, and
-/// whether the put was sent: the group then heard it ahead of the Close, and any other is told the close,
-/// none counted lost.
+/// whether the put was sent: the group then heard it ahead of the Close and none is counted lost, and any
+/// other is told the close.
 fn beside_a_close(
     deletes: bool,
     by_the_library: bool,
@@ -297,10 +297,14 @@ fn beside_a_close(
         let named = |said: &&Vec<u8>| said.windows(KEY.len()).any(|at| at == KEY.as_bytes());
         let sent = heard.iter().filter(named).count();
         let lost = member.messages_lost_on_the_books();
-        let told = (usize::from(own.is_ok()), 0);
-        assert_eq!((sent, lost), told, "{case}: answered {own:?}");
-        if let Err(told) = own {
-            assert_eq!(told, FanoutError::SessionClosed, "{case}");
+        assert_eq!(
+            sent,
+            usize::from(own.is_ok()),
+            "{case}: {own:?}, {lost} lost"
+        );
+        match own {
+            Ok(_) => assert_eq!(lost, 0, "{case}"),
+            Err(told) => assert_eq!(told, FanoutError::SessionClosed, "{case}"),
         }
         (stood, sent != 0)
     })
