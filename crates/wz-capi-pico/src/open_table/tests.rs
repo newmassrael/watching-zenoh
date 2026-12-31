@@ -599,6 +599,26 @@ fn a_device_is_read_as_far_as_its_program_sized_it() {
     });
 }
 
+/// The options of the open are read as every struct a program sizes, whether the table is one the open
+/// takes or refuses: that one's own code is the answer then, whatever the options. No session is asked
+/// for, so an open that takes both goes no further. Turned red by options read whole, whatever their
+/// size.
+#[test]
+fn the_options_of_an_open_from_a_table_are_read_as_far_as_their_program_sized_them() {
+    let later = table_as(FORMAT + 1, own_digest(), 0, &[]);
+    let from = |table: &[u32], ext: *const zext_open_options_t| {
+        let (none, at) = (core::ptr::null(), table.as_ptr().cast());
+        let len = core::mem::size_of_val(table);
+        // SAFETY: a table of as many bytes, and options of the bytes their size says.
+        unsafe { zext_open_from(core::ptr::null_mut(), at, len, none, core::ptr::null(), ext) }
+    };
+    let taken = table(&[]);
+    crate::sized_in::the_size_rule_holds(&zext_open_options_t::DEFAULT, Z_ERR_NULL, |ext| {
+        assert_eq!(from(&later, ext), ZEXT_ERR_UNSUPPORTED);
+        from(&taken, ext)
+    });
+}
+
 /// A table that waits for the program's transport is refused by an open that is handed none. Turned
 /// red by one opened on the system's sockets.
 #[test]

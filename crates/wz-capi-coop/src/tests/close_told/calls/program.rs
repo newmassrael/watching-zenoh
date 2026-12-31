@@ -198,3 +198,56 @@ fn a_keys_declaration_beside_a_close() {
 fn a_retraction_beside_a_close() {
     told_what_became_of_it(Call::Retraction);
 }
+
+#[test]
+fn a_queriers_get_beside_a_close() {
+    told_what_became_of_it(Call::QueriersGet);
+}
+
+#[test]
+fn a_queryable_beside_a_close() {
+    told_what_became_of_it(Call::Queryable);
+}
+
+#[test]
+fn a_write_filter_beside_a_close() {
+    told_what_became_of_it(Call::WriteFilter);
+}
+
+#[test]
+fn a_liveliness_subscriber_beside_a_close() {
+    told_what_became_of_it(Call::LivelinessSubscriber);
+}
+
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_matching_listener_beside_a_close() {
+    told_what_became_of_it(Call::MatchingListener);
+}
+
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_get_of_the_tokens_beside_a_close() {
+    told_what_became_of_it(Call::TokensGet);
+}
+
+#[test]
+fn a_redeclaration_beside_a_close() {
+    told_what_became_of_it(Call::Redeclaration);
+}
+
+#[test]
+fn a_redeclaration_of_all_beside_a_close() {
+    told_what_became_of_it(Call::RedeclarationOfAll);
+}
+
+#[cfg(feature = "entity-change")]
+#[test]
+fn a_change_beside_a_close() {
+    told_what_became_of_it(Call::Change);
+}
+
+#[test]
+fn a_keys_release_beside_a_close() {
+    told_what_became_of_it(Call::KeyRelease);
+}

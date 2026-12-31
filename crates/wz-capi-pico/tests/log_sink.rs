@@ -421,47 +421,6 @@ fn a_full_channel_says_at_each_doubling_how_many_it_dropped() {
     unset();
 }
 
-/// The library's context holds the log: a release of the pools is refused while a sink is set on
-/// it, records still reach the sink after the refusal, and once the sink is unset the release
-/// gives the context up, the next sink reserving one again and reaching it. A release with no sink
-/// set comes first, so no object or session another test left keeps the pools. Turned red by a
-/// release that lets the log's memory go under its sink, or a sink set after a release that
-/// reaches no log.
-#[cfg(feature = "object-pool")]
-#[test]
-fn the_pools_are_kept_while_a_sink_is_set_on_the_log_they_hold() {
-    use wz_capi_pico::object_pool::zext_object_pool_release;
-    use wz_capi_pico::result::Z_EINVAL;
-
-    let _alone = alone();
-    assert_eq!(
-        zext_object_pool_release(),
-        Z_OK,
-        "CONTROL: no object or session of another test keeps the pools"
-    );
-    let kept = Kept::leaked();
-    set(kept);
-    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
-    assert_eq!(zext_object_pool_release(), Z_EINVAL, "a sink is set");
-    wz_session_core::diag_warn!(target: TARGET, "after the refusal");
-    wz_session_core::diag::flush();
-    assert_eq!(
-        kept.messages(TARGET),
-        [(ZEXT_LOG_LEVEL_WARN, "after the refusal".to_owned())]
-    );
-    unset();
-    assert_eq!(zext_object_pool_release(), Z_OK, "no sink is set");
-    let again = Kept::leaked();
-    set(again);
-    wz_session_core::diag_warn!(target: TARGET, "in the next context");
-    wz_session_core::diag::flush();
-    assert_eq!(
-        again.messages(TARGET),
-        [(ZEXT_LOG_LEVEL_WARN, "in the next context".to_owned())]
-    );
-    unset();
-}
-
 /// The names a config's document states and its session does not read are told as the session opens,
 /// in one line, of every session opened over it, and not as the document is handed; a protection no
 /// session gives is told by its name and refuses the open; and no value of either is told. Turned

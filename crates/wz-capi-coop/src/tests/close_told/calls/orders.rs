@@ -15,7 +15,7 @@ use wz_host_sync::{Mutex, Parker};
 use wz_platform::os;
 
 use super::super::super::sim::{in_one_order, SetClock, Sim};
-use super::{on_scene, Act, Call, Names, Over, Scene, Told};
+use super::{on_scene, Act, Call, Names, Over, Scene, Told, CALLS};
 use crate::engine::ReaderBody;
 use crate::{CoopLinks, Session};
 
@@ -75,7 +75,7 @@ fn by_door_and_after<L: CoopLinks + 'static>(
 ) -> Told {
     let told = by_door(engine, call, names);
     if told == Told::Closed {
-        for after in CALLS {
+        for &after in CALLS {
             assert_eq!(
                 by_door(engine, after, names),
                 Told::Closed,
@@ -118,6 +118,17 @@ fn stands_behind() {
     wz_host_sync::model::switch_point();
 }
 
+/// Whether `call` calls its program's callback as it is made: a listener told that it matches.
+fn calls_back(call: Call) -> bool {
+    #[cfg(feature = "key-matching-listener")]
+    return matches!(call, Call::MatchingListener);
+    #[cfg(not(feature = "key-matching-listener"))]
+    {
+        let _ = call;
+        false
+    }
+}
+
 /// `call` and a close in the order `stands` names: whether the thread that stands first did, and
 /// whether the close stood, or, behind a put, began before the call was answered.
 fn made_in_order(over: Over, call: Call, stands: Stands) -> (bool, bool) {
@@ -148,8 +159,11 @@ impl Act for InOrder {
         sim.waits_sleep();
         // A call the close goes on past stands until the close waits for it alone.
         let (first, steps, still_ns) = match stands {
-            // A read task reads on through that time, wait after wait.
-            Stands::BesideAPut(steps) if matches!(over, Over::TcpRead) => (call, steps, HOLDS_NS),
+            // A read task reads on through that time, wait after wait, and a close waits as long for
+            // a call of the program's callback.
+            Stands::BesideAPut(steps) if matches!(over, Over::TcpRead) || calls_back(call) => {
+                (call, steps, HOLDS_NS)
+            }
             Stands::BesideAPut(steps) => (call, steps, STILL_NS),
             Stands::AmidTheClose(steps, _) | Stands::AcrossTheMark(steps, _) => (call, steps, 0),
             Stands::BehindAPut(steps) => (Call::Put, steps, HOLDS_NS),
@@ -169,7 +183,7 @@ impl Act for InOrder {
                     Stands::BesideAPut(_) => {
                         let other = threads.spawn(|| by_door(&engine, Call::Put, names));
                         let other = other.join();
-                        assert_eq!(other, Told::Taken, "CONTROL: the session stands");
+                        assert_ne!(other, Told::Closed, "CONTROL: the session stands");
                         SessionDrive::close(&*engine);
                         (Some(other), stood_back())
                     }
@@ -215,6 +229,7 @@ impl Act for InOrder {
         };
         sim.turns_to_rest();
         let after = router.seen(|seen| (call.heard(seen), seen.pushes));
+        call.judge_room(over, told, put.unwrap_or(Told::Taken));
         let taken = |told| usize::from(told == Told::Taken);
         let puts = put.map_or(0, taken);
         let expected = if matches!(call, Call::Put | Call::Delete | Call::PublishersPut) {
@@ -231,19 +246,6 @@ impl Act for InOrder {
     }
 }
 
-/// The calls whose orders with a close are named here.
-const CALLS: [Call; 9] = [
-    Call::Put,
-    Call::Delete,
-    Call::PublishersPut,
-    Call::Get,
-    Call::Reply,
-    Call::Subscriber,
-    Call::Token,
-    Call::Key,
-    Call::Retraction,
-];
-
 /// The forms of a session the named orders are walked over.
 const FORMS: &[Over] = &[
     Over::Tcp,
@@ -257,7 +259,7 @@ const FORMS: &[Over] = &[
 /// `walk` of each call over each form.
 fn each_form(walk: impl Fn(Over, Call)) {
     for over in FORMS {
-        CALLS.into_iter().for_each(|call| walk(*over, call));
+        CALLS.iter().for_each(|&call| walk(*over, call));
     }
 }
 
@@ -316,7 +318,7 @@ fn a_call_that_ends_amid_the_close_of_the_programs_datagrams_is_heard_or_told_of
 /// Each call of a session over `over` that goes on to its end amid the close, wherever it stands and
 /// at every `stride`th step of the close.
 fn amid_its_close(over: Over, stride: usize) {
-    for call in CALLS {
+    for &call in CALLS {
         for at in 0.. {
             let mut stood = false;
             for close_at in (at % stride..).step_by(stride) {

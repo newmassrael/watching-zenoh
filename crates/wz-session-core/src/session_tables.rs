@@ -81,6 +81,7 @@ use crate::bounded::{
 };
 use crate::caps;
 use crate::declare_form::RetractionKey;
+use crate::declare_refusal::Retraction as Undeclared;
 use crate::key_gate::{ClassId, KeyGate};
 use crate::keyexpr_match::{
     keyexpr_intersects, keyexpr_intersects_asked, keyexpr_intersects_known, AskedKey, KeyFacts,
@@ -1994,9 +1995,9 @@ const _: () = assert!(
 /// first is then no hold of the second.
 pub trait KeyHolds: Send + Sync {
     /// Let go of one hold on the declaration in row `row`; the last one retracts it. A row that
-    /// went, whatever row took its slot since, is let go of by nothing. Whether the retraction was
-    /// taken by no link of a client's session, whose undeclaration answers so.
-    fn release_keyexpr(&self, row: KeyexprHandle) -> bool;
+    /// went, whatever row took its slot since, is let go of by nothing. What the retraction came
+    /// to, as an entity's undeclaration answers it.
+    fn release_keyexpr(&self, row: KeyexprHandle) -> Undeclared;
 
     /// The declaration in row `row` when it declares the first bytes of `key`: its id and how many
     /// bytes of `key` it covers, read in the session's tables ([`SessionTables::declared_prefix`]).
@@ -2138,17 +2139,22 @@ impl KeyHold {
     /// Give the hold back to `session`, the session it was taken of; the last one retracts the
     /// declaration. A hold that names where its row lies and is not the last is given back there,
     /// with no lock of the session; the last goes back to the session, whose table removes the row.
-    /// Whether a retraction it made was taken by no link ([`KeyHolds::release_keyexpr`]).
-    pub fn release<H: KeyHolds + ?Sized>(self, session: &H) -> bool {
+    /// What a retraction it made came to ([`KeyHolds::release_keyexpr`]); a hold that made none
+    /// left nothing untold.
+    pub fn release<H: KeyHolds + ?Sized>(self, session: &H) -> Undeclared {
         let Some(row) = self.row else {
-            return false;
+            return Undeclared::Retracted;
         };
         // SAFETY: `session` is the session this hold was taken of, standing for the call. The count
         // alone is read, by its place, where the hold is given back.
         let shared = self
             .at
             .is_some_and(|at| unsafe { KeyexprFacts::count_at(at) }.release_shared(row));
-        !shared && session.release_keyexpr(row)
+        if shared {
+            Undeclared::Retracted
+        } else {
+            session.release_keyexpr(row)
+        }
     }
 
     /// Let go of a hold whose session is gone: the count it was one of went with the session, so
@@ -9886,7 +9892,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The session's own tokens answer the snapshot `handle` names beside its peers', as they do not
     /// one addressed to another node, and are to be handed from the row `from` of the table of
     /// entities on: from the first as the snapshot is asked, from past the last one handed at each
-    /// step of the walk that hands them, and `None` once it handed them all. Kept in the snapshot's row
+    /// step of the walk that hands them, and `None` once it handed them all, or for a session that holds
+    /// none. Kept in the snapshot's row
     /// ([`GetRow::own_tokens_ahead`]), so two threads that hand them hand each token once.
     #[cfg(feature = "liveliness-get")]
     pub fn answer_by_own_tokens(&mut self, handle: PendingGetHandle, from: Option<usize>) {
