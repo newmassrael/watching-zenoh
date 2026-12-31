@@ -54,11 +54,7 @@ impl GetSend<'_> {
                 sent => sent.map(|_| ()),
             })
         });
-        let fate = match (no_room, took) {
-            (true, _) => LegFate::NoRoom,
-            (false, true) => LegFate::Took,
-            (false, false) => LegFate::TookNothing,
-        };
+        let fate = self.fate(no_room, took);
         if fate == LegFate::NoRoom {
             self.not_yet(at);
         } else {

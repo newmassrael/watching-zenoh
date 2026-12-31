@@ -298,6 +298,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_waits_find_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_counts_refused)");
+    println!("cargo:rustc-check-cfg=cfg(wz_judges_later)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_unsent)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
@@ -931,8 +932,17 @@ fn main() {
     let gives_up = pushes
         && set("CARGO_FEATURE_LISTEN")
         && (set("CARGO_FEATURE_ADMISSION_RETRY") || set("CARGO_FEATURE_ATOMIC_TX"));
-    if set("CARGO_FEATURE_LINK_FACTS") && !one_link && (send_waits || gives_up) {
+    let counts_refused = set("CARGO_FEATURE_LINK_FACTS") && !one_link && (send_waits || gives_up);
+    if counts_refused {
         println!("cargo:rustc-cfg=wz_counts_refused");
+    }
+    // A put that goes on past a wait to faces no pass of that wait asked: those a gateway of its
+    // region lets in meanwhile, and those the router sends itself. What the wait's links refused is
+    // judged once these are done.
+    let goes_past =
+        set("CARGO_FEATURE_ROUTER") || (set("CARGO_FEATURE_GOSSIP") && (face_places || send_lock));
+    if counts_refused && pushes && goes_past {
+        println!("cargo:rustc-cfg=wz_judges_later");
     }
     // A put that passes a face again, after a wait for its room or a retry's pause, may find the
     // link it waited on gone, and is then the send that link failed.

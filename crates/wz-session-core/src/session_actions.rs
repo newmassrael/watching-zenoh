@@ -1074,8 +1074,9 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// target has no atomics keeps none.
     #[cfg(feature = "alloc")]
     room_once: R::Flag,
-    /// Of a send that asks once, whether its wait was spent ([`RoomAsk::Spent`]), written and
-    /// read as `room_once` is.
+    /// Whether the wait of such a send was spent ([`RoomAsk::Spent`]), written and read as
+    /// `room_once` is: named with that flag clear, it is a send whose sender counts what it is
+    /// refused ([`RoomAsk::SpentUncounted`]).
     #[cfg(feature = "alloc")]
     room_spent: R::Flag,
     /// Whether a send under [`RoomAsk::Tries`] was refused for want of room since the owner last
@@ -2786,8 +2787,11 @@ impl DispatchStage {
     #[cfg(wz_first_waits)]
     const FIRST_PLACE: u16 = Self::FIRST | 0b111 << 12;
     /// A blocking message refused past its wait is its sender's to count lost
-    /// ([`PushAsk::SpentUncounted`]).
-    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    /// ([`PushAsk::SpentUncounted`], [`RoomAsk::SpentUncounted`]).
+    #[cfg(all(
+        feature = "alloc",
+        any(feature = "codec-push", feature = "link-loss-count")
+    ))]
     const SENDER_COUNTS: u16 = 1 << 15;
 
     /// The caller's own send: observed, and scheduled if it is block-first.
@@ -2816,7 +2820,10 @@ impl DispatchStage {
     #[cfg(feature = "alloc")]
     const SPENT: Self = Self(Self::COUNTS | Self::WAITED);
     /// [`Self::SPENT`] of a sender that counts itself a blocking message refused.
-    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[cfg(all(
+        feature = "alloc",
+        any(feature = "codec-push", feature = "link-loss-count")
+    ))]
     const SPENT_UNCOUNTED: Self = Self(Self::SPENT.0 | Self::SENDER_COUNTS);
     /// A send made under room its sender already holds ([`crate::link::RoomPermit`]): the
     /// reservation IS the room, so the ask for room is skipped and the frame is never counted as
@@ -2875,6 +2882,9 @@ impl DispatchStage {
             RoomAsk::Tries if named => Self::PROBE.0,
             RoomAsk::Tries => Self::COUNTS | Self::WAITED | Self::COMES_BACK,
             RoomAsk::Spent => Self::SPENT.0,
+            // A group's sender counts what it is refused, however it asks.
+            #[cfg(feature = "link-loss-count")]
+            RoomAsk::SpentUncounted => Self::SPENT.0,
         };
         Self(Self::GROUP | asks)
     }
@@ -2891,11 +2901,11 @@ impl DispatchStage {
     /// ([`Self::SENDER_COUNTS`]).
     #[cfg(feature = "link-loss-count")]
     const fn sender_counts(self) -> bool {
-        #[cfg(all(feature = "codec-push", feature = "alloc"))]
+        #[cfg(feature = "alloc")]
         {
             self.has(Self::SENDER_COUNTS)
         }
-        #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
+        #[cfg(not(feature = "alloc"))]
         false
     }
 
@@ -3289,6 +3299,11 @@ pub enum RoomAsk {
     /// held and spent the message's wait: a message that finds none is its congestion past its
     /// wait, a drop or a blocking message's expiry, as under [`Self::Waits`].
     Spent,
+    /// [`Self::Spent`] by a sender that sends the message on other links too, and so counts itself
+    /// one that may not be dropped and this link refuses it, as [`PushAsk::SpentUncounted`] says of
+    /// a put.
+    #[cfg(feature = "link-loss-count")]
+    SpentUncounted,
 }
 
 /// A reply written for a later send ([`SessionLinkActions::write_reply_parts`]): how many bytes it
@@ -7759,16 +7774,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if R::SENDS_END_IN_CALL {
             return before;
         }
-        crate::runtime_cell::FlagCell::store(
-            &self.room_spent,
-            ask == RoomAsk::Spent,
-            Ordering::Relaxed,
-        );
-        crate::runtime_cell::FlagCell::store(
-            &self.room_once,
-            ask != RoomAsk::Waits,
-            Ordering::Relaxed,
-        );
+        // The two flags say which of the four ways is named (`Self::room_ask`).
+        let (once, spent) = match ask {
+            RoomAsk::Waits => (false, false),
+            RoomAsk::Tries => (true, false),
+            RoomAsk::Spent => (true, true),
+            #[cfg(feature = "link-loss-count")]
+            RoomAsk::SpentUncounted => (false, true),
+        };
+        crate::runtime_cell::FlagCell::store(&self.room_spent, spent, Ordering::Relaxed);
+        crate::runtime_cell::FlagCell::store(&self.room_once, once, Ordering::Relaxed);
         before
     }
 
@@ -8015,6 +8030,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return RoomAsk::Waits;
         }
         if !crate::runtime_cell::FlagCell::load(&self.room_once, Ordering::Relaxed) {
+            #[cfg(feature = "link-loss-count")]
+            if crate::runtime_cell::FlagCell::load(&self.room_spent, Ordering::Relaxed) {
+                return RoomAsk::SpentUncounted;
+            }
             if R::LINKS_WAIT_FOR_ROOM {
                 RoomAsk::Waits
             } else {
@@ -13172,6 +13191,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             RoomAsk::Waits => stage,
             RoomAsk::Tries => DispatchStage::PROBE,
             RoomAsk::Spent => DispatchStage::SPENT,
+            #[cfg(feature = "link-loss-count")]
+            RoomAsk::SpentUncounted => DispatchStage::SPENT_UNCOUNTED,
         };
         (stage, asked)
     }

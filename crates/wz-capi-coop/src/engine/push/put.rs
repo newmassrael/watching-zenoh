@@ -4116,8 +4116,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => offer(&reached),
                 Some(passed) => {
                     let by = |at| Leg::Taken(&leg).passed_by(at);
-                    let (first, late) = self.send_handing_over(&reached, passed, by, offer);
-                    late.map_or(first, |late| first.and(late))
+                    self.judged_at_its_end(&wait, || {
+                        let (first, late) = self.send_handing_over(&reached, passed, by, offer);
+                        late.map_or(first, |late| first.and(late))
+                    })
                 }
             };
             #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
@@ -4598,9 +4600,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(groups) => self.legs_with_groups(leg, faces, wait, groups),
                 None => self.legs_unheld(leg, faces, wait),
             };
-            let (first, late) =
-                self.send_handing_over(reached, passed, |at| leg.passed_by(at), send);
-            return first.or(late.flatten());
+            return self.judged_at_its_end(wait, || {
+                let (first, late) =
+                    self.send_handing_over(reached, passed, |at| leg.passed_by(at), send);
+                first.or(late.flatten())
+            });
         }
         self.legs_with_groups(leg, reached, wait, groups)
     }
@@ -4648,8 +4652,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
     ) -> Option<FanoutError> {
         let send = |faces: &DroppedOn| self.legs_unheld(leg, faces, wait);
-        let (first, late) = self.send_handing_over(reached, passed, |at| leg.passed_by(at), send);
-        first.or(late.flatten())
+        self.judged_at_its_end(wait, || {
+            let (first, late) =
+                self.send_handing_over(reached, passed, |at| leg.passed_by(at), send);
+            first.or(late.flatten())
+        })
     }
 
     /// Whether the first pass of a put's legs (`Self::legs_unheld`) is judged on all of its faces
@@ -4770,9 +4777,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         #[cfg(all(wz_send_waits, wz_counts_refused))]
-        if legs.wait.settles_refused() {
-            self.count_given_up(&refused);
-        }
+        self.lost_on(legs.wait, &refused);
         failed
     }
 
@@ -5143,8 +5148,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn given_up_for(&self, over: bool, wait: &SendWait, no_room: &DroppedOn) {
         #[cfg(wz_counts_refused)]
-        if over && wait.settles_refused() {
-            self.count_given_up(no_room);
+        if over {
+            self.lost_on(wait, no_room);
         }
         #[cfg(not(wz_counts_refused))]
         let _ = (over, wait, no_room);
@@ -6809,8 +6814,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let send = held.take().unwrap_or_else(|| self.send_held());
             self.put_by_passes(leg, faces, wait, send)
         };
-        let (first, late) = self.send_handing_over(reached, passed, |at| leg.passed_by(at), pass);
-        late.map_or(first, |late| first.and(late))
+        self.judged_at_its_end(wait, || {
+            let (first, late) =
+                self.send_handing_over(reached, passed, |at| leg.passed_by(at), pass);
+            late.map_or(first, |late| first.and(late))
+        })
     }
 
     /// The put `put` as each link is sent it ([`LinkLeg`]), read off the session's tables:
