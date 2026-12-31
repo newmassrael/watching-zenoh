@@ -494,16 +494,19 @@ fn an_all_or_none_put_no_join_of_the_group_carries_is_counted_lost() {
             }
         };
         puts("before the first JOIN left");
+        assert_eq!(network.beacons_of(1), 0, "CONTROL: no JOIN left");
+        network.full.lock().unwrap().clear();
+        network.writable(1);
+        turns.until("the group to be up", || network.beacons_of(1) > 0);
+        network.full.lock().unwrap().push(1);
+        let sent = || network.datagrams.lock().unwrap().len();
+        let at_the_cut = sent();
         network.cut(1);
         puts("once the join was lost");
         turns.until("the group to be joined again", || network.joins_of(1) > 1);
         puts("before the JOIN of the next join left");
         assert_eq!(network.joins_of(1), 2, "CONTROL: in the one join");
-        assert_eq!(
-            network.datagrams.lock().unwrap().len(),
-            0,
-            "CONTROL: nothing left"
-        );
+        assert_eq!(sent(), at_the_cut, "CONTROL: nothing left");
         wz_capi_port::SessionDrive::close(&*member);
     });
 }
