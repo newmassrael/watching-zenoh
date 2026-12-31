@@ -19,6 +19,7 @@
 use std::ffi::{c_void, CStr, CString};
 use std::ops::{Deref, DerefMut};
 
+use crate::short_storage::lies_in_what_it_was_told;
 use wz_app_frame::message_payload::Refusal;
 use wz_capi_pico::message_catalog::*;
 use wz_capi_pico::message_payload::*;
@@ -33,7 +34,7 @@ use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
     z_string_loan, z_string_move,
 };
-use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// What a call refused for `why` tells: the rule, by the sentence it has of its own, with the path
 /// and the values of the call left out.
@@ -879,7 +880,7 @@ fn a_payload_holds_what_its_storage_was_sized_for_and_refuses_past_it() {
         Z_OK
     };
     // SAFETY: the payload is dropped before each call answers.
-    unsafe { lies_in_what_it_was_told(two_and_eight, Z_EINVAL, holds) };
+    unsafe { lies_in_what_it_was_told(two_and_eight, holds) };
 
     let size = storage_size(2, 8).unwrap();
     let storage = ProgramStorage::holding(size, 1);

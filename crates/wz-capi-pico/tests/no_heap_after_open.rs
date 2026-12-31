@@ -8607,7 +8607,7 @@ unsafe fn region_bytes() -> usize {
         .map(|side| {
             assert_eq!(
                 pipe_pair::open_answer(side, in_the_short_region),
-                wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+                wz_capi_pico::result::Z_EINVAL,
                 "the {side:?} session's arena asks more than a short region holds"
             );
             let mut state = zext_session_region_state_t {

@@ -276,8 +276,6 @@ mod tests {
 
     use super::ScoutingGroup;
     use crate::config::ConfigState;
-    #[cfg(feature = "scout-storage")]
-    use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     use crate::result::{
         ZResult, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN, Z_ERR_SCOUT_NO_RESULTS,
         Z_ERR_TRANSPORT_OPEN_FAILED, Z_OK,
@@ -287,14 +285,14 @@ mod tests {
         z_owned_closure_hello_t, z_scout, Z_CONFIG_MULTICAST_LOCATOR_KEY,
         Z_CONFIG_SCOUTING_TIMEOUT_KEY,
     };
+    #[cfg(feature = "scout-storage")]
+    use crate::short_storage::lies_in_what_it_was_told;
     use crate::time_base::zext_config_set_time_base;
     use crate::world_time::WorldTime;
     use crate::{
         z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
         z_owned_session_t, zp_config_insert,
     };
-    #[cfg(feature = "scout-storage")]
-    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
     use wz_host_test_support::still_clock::StillClock;
     use wz_session_core::placed::ValuePlace;
     use wz_session_core::policy::{LookupAfterLoss, SessionPolicy};
@@ -847,7 +845,7 @@ mod tests {
         assert_eq!(found.take(), [id(&NODE)], "CONTROL: z_scout found the node");
         // SAFETY: the scout holds nothing past its return.
         unsafe {
-            lies_in_what_it_was_told(storage_size, Z_ERR_SYSTEM_OUT_OF_MEMORY, |storage, len| {
+            lies_in_what_it_was_told(storage_size, |storage, len| {
                 let scouted = scout_in(scouting(&time, BUDGET_MS), storage, len, keep);
                 let expected: &[_] = if scouted == Z_OK { &[id(&NODE)] } else { &[] };
                 assert_eq!(found.take(), expected, "{len} bytes at {storage:?}");

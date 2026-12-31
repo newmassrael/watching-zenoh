@@ -15,6 +15,9 @@ pub type SizeCall = unsafe extern "C" fn(out: *mut usize) -> i8;
 /// What every byte is before the door writes it, as memory a program took from its heap may be.
 const SET: u8 = 0xA5;
 
+/// What every door answers storage short of its object with: `Z_EINVAL`.
+const SHORT: i8 = -75;
+
 /// The alignment of the memory the storage lies in, past what a heap gives on every host.
 const LINE: usize = 16;
 
@@ -167,7 +170,7 @@ impl Drop for ProgramStorage {
 
 /// Lay an object with `lay`, which lets go of one it made before it answers, in storage that starts
 /// at each address of a line of 16: as many bytes as `size` answers are taken from every one of
-/// them, whose pages are closed once `lay` answered, and a byte fewer refused with `short` from every
+/// them, whose pages are closed once `lay` answered, and a byte fewer refused with [`SHORT`] from every
 /// one, the storage untouched.
 ///
 /// # Safety
@@ -175,12 +178,11 @@ impl Drop for ProgramStorage {
 #[track_caller]
 pub unsafe fn lies_in_what_it_was_told(
     size: SizeCall,
-    short: i8,
     mut lay: impl FnMut(*mut c_void, usize) -> i8,
 ) {
     for from in 0..LINE {
         let storage = ProgramStorage::starting(size, from);
-        assert_eq!(lay(storage.at(), storage.bytes() - 1), short, "from {from}");
+        assert_eq!(lay(storage.at(), storage.bytes() - 1), SHORT, "from {from}");
         // SAFETY: the caller's: a refused call made nothing.
         let untouched = unsafe { storage.is_untouched() };
         assert!(untouched, "a refused call writes nothing, from {from}");

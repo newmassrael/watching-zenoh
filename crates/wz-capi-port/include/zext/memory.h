@@ -227,9 +227,10 @@ zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
  * context at their head. The program hands them over until
  * zext_object_pool_release and must not touch them meanwhile.
  * Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_CONFIG_INVALID_VALUE for
- * counts that make no pool; Z_EINVAL when pools are reserved already, or for
- * a struct_size short of the base (THE SIZE);
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len under what zext_object_pool_storage_size answers. A refused call writes
+ * counts that make no pool; Z_EINVAL when pools are reserved already, for a
+ * struct_size short of the base (THE SIZE), or for a len under what
+ * zext_object_pool_storage_size answers (since revision
+ * @abi-revision(short-storage-answers)). A refused call writes
  * nothing at base. Requires: the object-pool and object-pool-region
  * capabilities. */
 #if defined(ZEXT_FEATURE_OBJECT_POOL_REGION) && ZEXT_FEATURE_OBJECT_POOL_REGION == 1
@@ -420,9 +421,10 @@ ZEXT_API bool ZEXT_CALL zext_channel_storage_held(const void *storage);
  * what an object may take. out is 0 on each error.
  *
  * new_in: the answers of storage_size, and ZEXT_ERR_NULL for a NULL callback,
- * channel or storage; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len under the size,
- * or for slots the payload memory has no room for. A refused new_in takes nothing, writes
- * nothing at storage and leaves callback and channel null.
+ * channel or storage; Z_EINVAL for a len under the size (since revision
+ * @abi-revision(short-storage-answers)); ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for
+ * slots the payload memory has no room for. A refused new_in takes nothing,
+ * writes nothing at storage and leaves callback and channel null.
  *
  * get_counts: Z_OK; ZEXT_ERR_NULL for a NULL channel or out, or the null
  * state; Z_EINVAL for a struct_size short of the struct, out then as it was.
@@ -1187,9 +1189,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
  * the session and every entity of it are dropped, and that drop waits for the
  * peers of its links as one of a provided block does (ZEXT_MEMORY_SESSION
  * above); one open at a time holds it. An open whose arena does not fit is
- * refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY before anything is bound or
- * dialled, what it asked recorded: a program sizes its region by an open that
- * asks. */
+ * refused with Z_EINVAL before anything is bound or dialled, what it asked
+ * recorded and the bytes it lacked told as every short storage's are (STORAGE
+ * OF THE PROGRAM'S, zext.h). */
 /* What a region's head lies on. No longer asked of the region's base. */
 #define ZEXT_SESSION_REGION_ALIGN ((size_t)16)
 #define ZEXT_SESSION_REGION_HEAD_BYTES ((size_t)64)
@@ -1211,9 +1213,9 @@ typedef struct zext_session_region_state_t {
  * or a head that is neither zero nor a record of the library's (left as it
  * is);
  * ZEXT_ERR_UNSUPPORTED where the sessions lie in no region the program places.
- * z_open over a region another
- * open or a session holds, or too short for the arena, answers
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. Requires: the object-pool-region
+ * z_open over a region another open or a session holds, or too short for the
+ * arena, answers Z_EINVAL, since revision
+ * @abi-revision(short-storage-answers). Requires: the object-pool-region
  * capability. */
 #if defined(ZEXT_FEATURE_OBJECT_POOL_REGION) && ZEXT_FEATURE_OBJECT_POOL_REGION == 1
 ZEXT_API z_result_t ZEXT_CALL zext_config_set_session_region(
@@ -1247,10 +1249,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
  * zext_scout_in is z_scout with the window laid in the len bytes at storage,
  * any address, that the program lends for the call: when it returns, nothing
  * of the scout is held and the storage is the program's again. It answers as
- * z_scout does, and ZEXT_ERR_NULL for a NULL storage and
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len under what zext_scout_storage_size
- * answers for config, each before anything is sent or written at storage;
- * config and callback are consumed as z_scout consumes them.
+ * z_scout does, and ZEXT_ERR_NULL for a NULL storage and Z_EINVAL (since
+ * revision @abi-revision(short-storage-answers)) for a len under what
+ * zext_scout_storage_size answers for config, each before anything is sent or
+ * written at storage; config and callback are consumed as z_scout consumes them.
  *
  * Requires: the scout-storage capability and Z_FEATURE_SCOUTING. Since
  * revision @abi-revision(scout-storage), storage at any address since

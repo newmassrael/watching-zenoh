@@ -65,6 +65,14 @@
  * refused: give storage again only once it is free. The handle is the
  * object's address, so moving the handle moves nothing in the storage.
  *
+ * Storage shorter than the object takes is refused with Z_EINVAL, here and by
+ * every function that lays something in memory of the program's; nothing is
+ * written there. ZEXT_ERR_SYSTEM_OUT_OF_MEMORY says that the library's own
+ * memory has no room: the system's, or the memory the program provided for the
+ * library to take its own from (zext_memory_provide). zext_call_get_cause tells
+ * a refusal of the first kind as ZEXT_CAUSE_SHORT_STORAGE, with how many bytes
+ * the storage lacks. Since revision @abi-revision(short-storage-answers).
+ *
  * The storage is free, to release or to give again, once the program's own
  * handle went with zext_time_base_drop, zext_entropy_drop or
  * zext_transport_drop and nothing else holds the object, whether its table

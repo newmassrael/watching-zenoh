@@ -17,6 +17,7 @@
 
 use std::ffi::{c_void, CString};
 
+use crate::short_storage::lies_in_what_it_was_told;
 use wz_capi_pico::instance_key::*;
 #[cfg(feature = "proto-text")]
 use wz_capi_pico::proto_file::zext_proto_file_t;
@@ -28,7 +29,7 @@ use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
     z_string_loan, z_string_move,
 };
-use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// The schema of these tests, as the program writes it in `door.proto`.
 #[cfg(feature = "proto-text")]
@@ -907,7 +908,7 @@ fn a_keyers_last_values_start_anywhere_and_are_free_after_its_drop() {
         Z_OK
     };
     // SAFETY: nothing lies in the storage once `lay` answered.
-    unsafe { lies_in_what_it_was_told(six_of_four, Z_EINVAL, lay) };
+    unsafe { lies_in_what_it_was_told(six_of_four, lay) };
 }
 
 /// A keyer's storage is each instance's room and nothing for one that keeps no last values. Turned

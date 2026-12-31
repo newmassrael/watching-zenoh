@@ -73,7 +73,8 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
                     closed it in order, or gave up waiting for that close to
                     end */
-/* 8 to 20 and 64 to 74, since revision @abi-revision(call-cause). Told in
+/* 8 to 20 and 64 to 74, since revision @abi-revision(call-cause); 75 since a
+ * later one, stated there. Told in
  * builds with call-cause: without it a link's end is told as _CLOSED_BY_PEER
  * or _OTHER, as before. */
 #define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
@@ -142,7 +143,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     is gone and had this node's address, and passed over the
                     dial. The dial ended that session: the same peer answers
                     another one anew */
-/* 64 to 74: causes of a call; no link ends for one of them. An endpoint comes to
+/* 64 to 75: causes of a call; no link ends for one of them. An endpoint comes to
  * no link for _NO_ENTROPY, and one added to a session that stood for
  * _ENTITY_LIMIT, the session holding as many links as it may, or _WRONG_STATE,
  * the session closed. */
@@ -184,6 +185,10 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     could not be read, or is an empty one; the log says of which
                     key. native: the system's own number for it; 0 where the
                     file was read */
+#define ZEXT_CAUSE_SHORT_STORAGE ((zext_cause_kind_t)75) /* the storage the
+                    program gave to hold an object or a session is short of what
+                    it takes. native: how many bytes it lacks, 2^31 - 1 for more.
+                    Since revision @abi-revision(cause-short-storage) */
 #define ZEXT_LINK_CAUSE_OTHER ((zext_link_cause_kind_t)255) /* another
                                                       failure: see native */
 

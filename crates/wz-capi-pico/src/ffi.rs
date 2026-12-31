@@ -42,6 +42,13 @@ pub(crate) use boundary::{catch, guard_val, SendPtr};
     )
 ))]
 pub(crate) use boundary::size_into;
+// Named by the doors that lay an object in the program's storage, which a build may have none of.
+#[cfg(feature = "call-cause")]
+#[allow(unused_imports)]
+pub(crate) use crate::call_cause::short_storage;
+#[cfg(not(feature = "call-cause"))]
+#[allow(unused_imports)]
+pub(crate) use boundary::short_storage;
 
 /// Run an export body that returns a status code, its failure told to the calling thread's record
 /// of why a call failed.

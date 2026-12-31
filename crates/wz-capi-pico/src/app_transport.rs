@@ -287,7 +287,7 @@ pub unsafe extern "C" fn zext_transport_new_in(
         };
         // Judged before the calls are taken, whose drop is the program's.
         let Some(at) = Lent::lay_in(storage, len, TransportHold::LAYOUT) else {
-            return Z_EINVAL;
+            return crate::ffi::short_storage(Lent::told(TransportHold::LAYOUT), len);
         };
         let calls =
             PortCalls::of_program(calls.context, open, send, close, calls.drained, calls.drop);
@@ -682,8 +682,9 @@ const GROUPS_CARRIED: bool = cfg!(feature = "multicast-transport");
 mod tests {
     use super::*;
     use crate::result::ZEXT_ERR_UNSUPPORTED;
+    use crate::short_storage::lies_in_what_it_was_told;
     use core::sync::atomic::{AtomicUsize, Ordering};
-    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+    use wz_host_test_support::program_storage::ProgramStorage;
     use wz_session_core::app_link_table::ProgramEvent;
 
     unsafe extern "C" fn refuse_open(
@@ -827,7 +828,7 @@ mod tests {
             }
         };
         // SAFETY: `lay` dropped the one hold of the transport it made.
-        unsafe { lies_in_what_it_was_told(zext_transport_storage_size, Z_EINVAL, lay) };
+        unsafe { lies_in_what_it_was_told(zext_transport_storage_size, lay) };
         assert_ne!(taken, 0, "CONTROL: a transport was made");
         // SAFETY: a null count is refused.
         assert_eq!(

@@ -31,6 +31,12 @@
 
 use wz_test_panics as _;
 
+#[cfg(feature = "call-cause")]
+use wz_capi_pico::{call_cause, link_cause};
+
+#[cfg(feature = "object-pool-region")]
+#[path = "support/short_storage.rs"]
+mod short_storage;
 #[path = "support/program_streams.rs"]
 mod streams;
 #[path = "support/program_world.rs"]
@@ -580,8 +586,9 @@ unsafe extern "C" fn region_size(out: *mut usize) -> i8 {
 /// bytes.
 #[cfg(feature = "object-pool-region")]
 unsafe fn region_arms(head: usize) {
+    use crate::short_storage::lies_in_what_it_was_told;
     use wz_capi_pico::object_pool::zext_object_pool_place;
-    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+    use wz_host_test_support::program_storage::ProgramStorage;
 
     let counts = region_counts();
     let region = ProgramStorage::closed_when_taken_back(region_size);
@@ -593,7 +600,7 @@ unsafe fn region_arms(head: usize) {
         zext_object_pool_place(std::ptr::null_mut(), needed, &counts),
         Z_ERR_NULL
     );
-    lies_in_what_it_was_told(region_size, Z_ERR_SYSTEM_OUT_OF_MEMORY, |base, len| {
+    lies_in_what_it_was_told(region_size, |base, len| {
         let placed = zext_object_pool_place(base, len, &counts);
         if placed == Z_OK {
             let (mut held, code) = payload(c"held");

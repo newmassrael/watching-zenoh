@@ -173,14 +173,20 @@ impl ProgramStore {
             });
         }
         let mut storage = storage.ok_or(Z_ERR_NULL)?;
+        let len = storage.span().len();
         // A size past the address space is more than any storage has.
-        need.filter(|&need| storage.fits(1, need).is_ok())
-            .ok_or(Z_EINVAL)?;
-        // The padding, the slots and the bytes lie within the size, which counts the most padding an
-        // alignment takes.
-        let entries = storage.carve(fields, Entry::default).ok_or(Z_EINVAL)?;
-        let bytes = storage.carve(bytes, || 0).ok_or(Z_EINVAL)?;
-        Ok(Self { entries, bytes })
+        let need = need.unwrap_or(usize::MAX);
+        let mut parts = || {
+            if len < need {
+                return None;
+            }
+            // The padding, the slots and the bytes lie within the size, which counts the most padding
+            // an alignment takes.
+            let entries = storage.carve(fields, Entry::default)?;
+            let bytes = storage.carve(bytes, || 0)?;
+            Some(Self { entries, bytes })
+        };
+        parts().ok_or_else(|| crate::ffi::short_storage(need, len))
     }
 }
 

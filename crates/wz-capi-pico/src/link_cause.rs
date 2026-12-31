@@ -136,6 +136,10 @@ pub const ZEXT_CAUSE_CONFIG: zext_cause_kind_t = LinkCauseKind::Config as u8;
 /// may not be, with no number.
 #[cfg(feature = "call-cause")]
 pub const ZEXT_CAUSE_FILE: zext_cause_kind_t = LinkCauseKind::File as u8;
+/// The storage or the region the program gave the call has fewer bytes than what the call lays in it;
+/// the number is how many fewer.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_SHORT_STORAGE: zext_cause_kind_t = LinkCauseKind::ShortStorage as u8;
 /// Another failure; its number says which.
 pub const ZEXT_LINK_CAUSE_OTHER: zext_link_cause_kind_t = LinkCauseKind::Other as u8;
 
@@ -505,6 +509,7 @@ mod tests {
             (ZEXT_CAUSE_NO_ENTROPY, LinkCauseKind::NoEntropy),
             (ZEXT_CAUSE_CONFIG, LinkCauseKind::Config),
             (ZEXT_CAUSE_FILE, LinkCauseKind::File),
+            (ZEXT_CAUSE_SHORT_STORAGE, LinkCauseKind::ShortStorage),
         ] {
             assert_eq!(kind.code(), code);
         }

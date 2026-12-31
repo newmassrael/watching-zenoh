@@ -285,10 +285,11 @@ pub(crate) unsafe fn take(
         ZEXT_HISTORY_REFUSE_NEW => Overflow::RefuseNew,
         _ => return Err(Z_EINVAL),
     };
-    let lent = lent.aligned(ZEXT_HISTORY_STORAGE_ALIGN).ok_or(Z_EINVAL)?;
-    if least.is_none_or(|least| lent.span().len() < least) {
-        return Err(Z_EINVAL);
-    }
+    // A history past the address space is more than any storage has.
+    let need = told(least).unwrap_or(usize::MAX);
+    let lent = (lent.aligned(ZEXT_HISTORY_STORAGE_ALIGN))
+        .filter(|_| need <= storage.len)
+        .ok_or_else(|| crate::ffi::short_storage(need, storage.len))?;
     Ok(Some(HistoryStorage {
         lent,
         overflow,

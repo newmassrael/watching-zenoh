@@ -1040,7 +1040,7 @@ pub unsafe extern "C" fn zext_scout_storage_size(
 /// `z_scout` with its window laid in `len` bytes at `storage` that the program lends for the
 /// call, in place of `z_scout`'s own frame: when it returns, nothing of the scout is held and the
 /// storage is the program's again. It answers as `z_scout` does, and `Z_ERR_NULL` for a null
-/// `storage` and `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a `len` under what `zext_scout_storage_size`
+/// `storage` and `Z_EINVAL` for a `len` under what `zext_scout_storage_size`
 /// answers for the config, each before anything is sent or written at `storage`, which may start at
 /// any address; the config and the closure are consumed on every answer, as `z_scout` consumes them.
 ///
@@ -1109,7 +1109,7 @@ unsafe fn scout_lent(
 
 /// The scout `z_scout` asks of `cfg` and `options` over the window laid in `storage`, each Hello
 /// handed to `closure`: `Z_OK`, or the code of a config the scout refuses, `Z_ERR_NULL` for no
-/// storage and `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for less than the window takes, nothing written there.
+/// storage and `Z_EINVAL` for less than the window takes, nothing written there.
 /// The caller lets go of the config and the closure after it, whatever it answers.
 ///
 /// # Safety
@@ -1144,8 +1144,10 @@ unsafe fn scout_for(
     let Some(storage) = storage else {
         return crate::result::Z_ERR_NULL;
     };
-    if storage.span().len() < window::storage::BYTES {
-        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    let lent = storage.span().len();
+    let short = || crate::ffi::short_storage(window::storage::BYTES, lent);
+    if lent < window::storage::BYTES {
+        return short();
     }
     // A scout that asks nobody was not triggered, which is what the header has the code say;
     // zenoh-pico's answers `Z_OK` for it: the cell `z_scout 0 scene-locator-it-cannot-ask-on`.
@@ -1156,7 +1158,7 @@ unsafe fn scout_for(
     let ask = ScoutAsk::under(scouted_address(&scouting), what, zid, budget_ms, policy);
     let leaving = window::leaving(scouting.iface(), policy);
     let Some(bytes) = window::storage::lay(storage) else {
-        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        return short();
     };
     let mut asked = Ok(());
     // The window runs on the clock of the time base the config names, which `cfg` holds and the
@@ -2076,11 +2078,11 @@ mod tests {
         let short = need.saturating_sub(1);
         let mut held = vec![0xA5u8; need];
         let base = held.as_mut_ptr();
-        let no_room = crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        let too_short = crate::result::Z_EINVAL;
         let cases = [
             (core::ptr::null_mut(), need, crate::result::Z_ERR_NULL),
-            (base.wrapping_add(1), short, no_room),
-            (base, short, no_room),
+            (base.wrapping_add(1), short, too_short),
+            (base, short, too_short),
         ];
         for (at, len, refused) in cases {
             let drops = AtomicUsize::new(0);
@@ -2158,7 +2160,7 @@ mod tests {
     }
 
     /// `zext_scout_in` over a byte less than `zext_scout_storage_size` answers is refused with
-    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` before anything is written, and consumes the config and drops
+    /// `Z_EINVAL` before anything is written, and consumes the config and drops
     /// the closure once. Over the bytes it answers a scout runs
     /// (`scout_world::tests::a_scout_in_lent_storage_finds_what_z_scout_finds_and_holds_nothing_after`).
     /// Turned red by a door that lays the window in what it was not lent.
@@ -2187,7 +2189,7 @@ mod tests {
                 need.saturating_sub(1),
             )
         };
-        assert_eq!(answered, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        assert_eq!(answered, crate::result::Z_EINVAL);
         assert_eq!(
             drops.load(Ordering::SeqCst),
             1,

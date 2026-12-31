@@ -1890,7 +1890,8 @@ pub unsafe extern "C" fn zext_replay_publisher_new_in(
             Ok(made) => made,
             Err(why) => {
                 let Some(text) = create_text(why) else {
-                    return Z_EINVAL;
+                    let need = storage_bytes_of(&shape).unwrap_or(usize::MAX);
+                    return crate::ffi::short_storage(need, len);
                 };
                 tell_refusal(refusal, text);
                 return Z_ERR_CONFIG_INVALID_VALUE;

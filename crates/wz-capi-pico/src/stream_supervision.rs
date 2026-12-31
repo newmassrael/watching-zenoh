@@ -517,13 +517,14 @@ pub unsafe extern "C" fn zext_stream_supervisor_new_in(
             Err(code) => return code,
         };
         // A size past what an object may take is more than any storage has.
+        let need = (table.as_ref()).map_or(usize::MAX, |table| Lent::told(table.whole));
         let parts = || {
             let table = table.filter(|table| storage.lay(table.whole).is_some())?;
             let rows = storage.carve(slot_count, || StreamSlot::EMPTY)?;
             Some((rows, storage.carve(table.values, || 0u8)?))
         };
         let Some((table, value_area)) = parts() else {
-            return Z_EINVAL;
+            return crate::ffi::short_storage(need, len);
         };
         let supervisor = match StreamSupervisor::new(
             table,

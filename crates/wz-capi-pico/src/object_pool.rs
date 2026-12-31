@@ -403,6 +403,14 @@ fn refused_code(refused: Refused) -> ZResult {
     }
 }
 
+/// The bytes a program is told to hand over for the pools of `plan`, wherever they start;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for more than the address space holds.
+fn told(plan: &Plan) -> Result<usize, ZResult> {
+    let bytes = process_pool::region_bytes(plan, process_pool::Tail::held()).map_err(code_of)?;
+    let laid = Layout::from_size_align(bytes, process_pool::SLOT_ALIGN);
+    laid.map_or(Err(Z_ERR_SYSTEM_OUT_OF_MEMORY), |laid| Ok(Lent::told(laid)))
+}
+
 /// The counts the program states at `counts`, read no further than its `struct_size`: a count past
 /// it, or past this build's struct, is zero. `Z_ERR_NULL` for a null `counts`, `Z_EINVAL` for a
 /// `struct_size` under [`COUNTS_BASE_BYTES`].
@@ -466,16 +474,7 @@ pub unsafe extern "C" fn zext_object_pool_storage_size(
             return Z_ERR_NULL;
         }
         *out = 0;
-        let region = |(plan, _): (Plan, usize)| {
-            let bytes = process_pool::region_bytes(&plan, process_pool::Tail::held());
-            let laid = bytes.map(|bytes| Layout::from_size_align(bytes, process_pool::SLOT_ALIGN));
-            match laid {
-                Ok(Ok(laid)) => Ok(Lent::told(laid)),
-                Ok(Err(_)) => Err(Z_ERR_SYSTEM_OUT_OF_MEMORY),
-                Err(unplanned) => Err(code_of(unplanned)),
-            }
-        };
-        match planned(counts).and_then(region) {
+        match planned(counts).and_then(|(plan, _)| told(&plan)) {
             Ok(bytes) => {
                 *out = bytes;
                 Z_OK
@@ -505,10 +504,10 @@ pub unsafe extern "C" fn zext_object_pool_reserve(
 /// Reserve the pools of `counts` over the `len` bytes the program hands over at `base`, any address,
 /// which the library uses until `zext_object_pool_release` and the program must not touch meanwhile.
 /// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `_Z_ERR_CONFIG_INVALID_VALUE` for counts that make
-/// no pool; `Z_EINVAL` when pools are reserved already, or for a `struct_size` short of the counts
-/// up to `encodings`;
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a `len` under what `zext_object_pool_storage_size` answers. A
-/// refused call writes nothing at `base`.
+/// no pool; `Z_EINVAL` when pools are reserved already, for a `struct_size` short of the counts up to
+/// `encodings`, or for a `len` under what `zext_object_pool_storage_size` answers;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for pools past the address space, or when the heap has no room for the
+/// table of the sessions stated. A refused call writes nothing at `base`.
 #[cfg(feature = "object-pool-region")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_object_pool_place(
@@ -524,8 +523,13 @@ pub unsafe extern "C" fn zext_object_pool_place(
             Ok(planned) => planned,
             Err(code) => return code,
         };
-        let Some(region) = lent.aligned(process_pool::SLOT_ALIGN) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        let need = match told(&plan) {
+            Ok(need) => need,
+            Err(code) => return code,
+        };
+        let region = lent.aligned(process_pool::SLOT_ALIGN);
+        let Some(region) = region.filter(|_| need <= len) else {
+            return crate::ffi::short_storage(need, len);
         };
         let (base, len) = (region.span().cast(), region.span().len());
         // SAFETY: the program hands the bytes over, aligned here, for the region alone.

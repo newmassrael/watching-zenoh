@@ -1166,6 +1166,10 @@ mod link_lease_world;
     feature = "query"
 ))]
 mod send_failure_world;
+// The storage of a door as short by a byte, for the tests of the doors that lay an object in one.
+#[cfg(test)]
+#[path = "../tests/support/short_storage.rs"]
+mod short_storage;
 // Why a call of a session of the simulated world failed: a limit, a state, a key, a link lost.
 #[cfg(all(
     test,

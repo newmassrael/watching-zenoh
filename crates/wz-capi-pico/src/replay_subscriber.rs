@@ -1344,13 +1344,14 @@ pub unsafe extern "C" fn zext_replay_subscriber_new_in(
             Err(code) => return code,
         };
         // A size past what an object may take is more than any storage has.
+        let need = (table.as_ref()).map_or(usize::MAX, |table| Lent::told(table.whole));
         let parts = || {
             let table = table.filter(|table| storage.lay(table.whole).is_some())?;
             let rows = storage.carve(options.slot_count, || PublisherSlot::EMPTY)?;
             Some((rows, storage.carve(table.held, || 0u8)?))
         };
         let Some((rows, held)) = parts() else {
-            return Z_EINVAL;
+            return crate::ffi::short_storage(need, len);
         };
         let deadlines = Deadlines {
             progress: options.progress_ms,

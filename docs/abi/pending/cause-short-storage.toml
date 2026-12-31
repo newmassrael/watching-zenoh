@@ -1,0 +1,5 @@
+summary = '''
+`ZEXT_CAUSE_SHORT_STORAGE` (75) is the cause `zext_call_get_cause` tells of a call refused because the storage the
+program gave is short; its `native` is how many bytes the storage lacks.
+'''
+change = "addition"

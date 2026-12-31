@@ -41,7 +41,6 @@ use wz_capi_pico::entropy::{
     feature = "e2e-supervision",
     feature = "replay-cache"
 ))]
-use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_loaned_time_base_t, zext_owned_time_base_t,
     zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new_in,
@@ -858,6 +857,7 @@ fn a_sessions_region_starts_anywhere_and_is_free_after_its_drop() {
 #[cfg(feature = "advanced-lent-storage")]
 #[test]
 fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
+    use crate::short_storage::lies_in_what_it_was_told;
     use wz_capi_pico::advanced::{
         ze_advanced_publisher_loan, ze_advanced_publisher_move,
         ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
@@ -877,7 +877,6 @@ fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
         z_loaned_sample_t, z_owned_bytes_t, z_session_loan, z_view_keyexpr_from_str,
         z_view_keyexpr_loan, z_view_keyexpr_t,
     };
-    use wz_host_test_support::program_storage::lies_in_what_it_was_told;
     unsafe extern "C" fn published(out: *mut usize) -> ZResult {
         // SAFETY: the storage's own count.
         unsafe { zext_history_storage_size(1, 0, out) }
@@ -908,7 +907,7 @@ fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
         let mut key: z_view_keyexpr_t = core::mem::zeroed();
         let named = z_view_keyexpr_from_str(&mut key, c"demo/storage/history".as_ptr());
         assert_eq!(named, Z_OK);
-        lies_in_what_it_was_told(published, Z_EINVAL, |bytes, len| {
+        lies_in_what_it_was_told(published, |bytes, len| {
             releases.store(0, Ordering::SeqCst);
             let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
             ze_advanced_publisher_options_default(&mut options);
@@ -942,7 +941,7 @@ fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
             assert_eq!(releases.load(Ordering::SeqCst), 1, "answered {declared}");
             declared
         });
-        lies_in_what_it_was_told(held_back, Z_EINVAL, |bytes, len| {
+        lies_in_what_it_was_told(held_back, |bytes, len| {
             releases.store(0, Ordering::SeqCst);
             let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
             ze_advanced_subscriber_options_default(&mut options);
@@ -984,6 +983,7 @@ fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
 #[cfg(feature = "replay-cache")]
 #[test]
 fn a_replay_caches_bytes_start_anywhere_and_are_free_after_its_drop() {
+    use crate::short_storage::lies_in_what_it_was_told;
     use wz_capi_pico::replay_publisher::{
         zext_owned_replay_publisher_t, zext_replay_publisher_drop, zext_replay_publisher_loan,
         zext_replay_publisher_move, zext_replay_publisher_new_in, zext_replay_publisher_record,
@@ -994,7 +994,6 @@ fn a_replay_caches_bytes_start_anywhere_and_are_free_after_its_drop() {
         z_session_loan, z_undeclare_publisher, z_view_keyexpr_from_str, z_view_keyexpr_loan,
         z_view_keyexpr_t,
     };
-    use wz_host_test_support::program_storage::lies_in_what_it_was_told;
     const SHAPE: zext_replay_shape_t = zext_replay_shape_t {
         struct_size: core::mem::size_of::<zext_replay_shape_t>(),
         frame_max: 5,
@@ -1018,7 +1017,7 @@ fn a_replay_caches_bytes_start_anywhere_and_are_free_after_its_drop() {
         let key = z_view_keyexpr_loan(&key);
         let declared = z_declare_publisher(on, &mut publisher, key, core::ptr::null());
         assert_eq!(declared, Z_OK);
-        lies_in_what_it_was_told(cached, Z_EINVAL, |bytes, len| {
+        lies_in_what_it_was_told(cached, |bytes, len| {
             let mut cache: zext_owned_replay_publisher_t = core::mem::zeroed();
             let made = zext_replay_publisher_new_in(
                 &mut cache,
@@ -1061,17 +1060,17 @@ unsafe extern "C" fn two_streams(out: *mut usize) -> ZResult {
 #[cfg(feature = "e2e-supervision")]
 #[test]
 fn a_supervisors_table_starts_anywhere_and_is_free_after_its_drop() {
+    use crate::short_storage::lies_in_what_it_was_told;
     use wz_capi_pico::stream_supervision::{
         zext_owned_stream_supervisor_t, zext_stream_supervisor_add, zext_stream_supervisor_drop,
         zext_stream_supervisor_loan, zext_stream_supervisor_loan_mut, zext_stream_supervisor_move,
         zext_stream_supervisor_new_in, zext_stream_supervisor_poll,
         zext_stream_supervisor_received,
     };
-    use wz_host_test_support::program_storage::lies_in_what_it_was_told;
     let _program = crate::programs::admit();
     // SAFETY: the supervisor is dropped before each call answers.
     unsafe {
-        lies_in_what_it_was_told(two_streams, Z_EINVAL, |bytes, len| {
+        lies_in_what_it_was_told(two_streams, |bytes, len| {
             let mut supervisor: zext_owned_stream_supervisor_t = core::mem::zeroed();
             let library = core::ptr::null();
             let made = zext_stream_supervisor_new_in(&mut supervisor, bytes, len, 2, 8, 0, library);
@@ -1285,6 +1284,7 @@ fn a_bound_transfer_endpoint_holds_its_time_base_until_its_drop() {
 ))]
 mod replaying {
     use super::*;
+    use crate::short_storage::lies_in_what_it_was_told;
     use wz_capi_pico::closures::{
         zext_closure_replay_sample, zext_closure_replay_sample_move,
         zext_owned_closure_replay_sample_t, zext_replay_sample_t as SampleEvent,
@@ -1300,11 +1300,11 @@ mod replaying {
         zext_replay_subscriber_options_default, zext_replay_subscriber_options_t,
         zext_replay_subscriber_poll, zext_replay_subscriber_storage_size,
     };
-    use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
+    use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
     use wz_capi_pico::{
         z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     };
-    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
+    use wz_host_test_support::program_storage::ProgramStorage;
 
     const PROFILE: &CStr = cr#"{
       "name": "replay-storage",
@@ -1453,7 +1453,7 @@ mod replaying {
             }
         };
         // SAFETY: nothing lies in the storage once `lay` answered.
-        unsafe { lies_in_what_it_was_told(subscribed, Z_EINVAL, lay) };
+        unsafe { lies_in_what_it_was_told(subscribed, lay) };
         drop_session(session);
         under.are_free();
     }

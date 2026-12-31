@@ -8568,7 +8568,13 @@ unsafe fn prepare_stated<'a>(
             Ok(ValuePlace::new(place_within(place)).write(prepared))
         }
         // Read where the answer holds it: a refusal is never moved out of it to be read.
-        Err(ref refused) => Err(stated.opening.purpose.refused(refused)),
+        Err(ref refused) => {
+            #[cfg(feature = "object-pool-region")]
+            if let Some(code) = (stated.region_claim.as_ref()).and_then(|claim| claim.short()) {
+                return Err(code);
+            }
+            Err(stated.opening.purpose.refused(refused))
+        }
     }
 }
 
@@ -8631,7 +8637,7 @@ struct OpenStated<'t, 'cfg> {
     drive_thread: Option<crate::drive_mode::DriveThread>,
     /// The program's region the session's memory is asked of, taken for this open until it ends.
     #[cfg(feature = "object-pool-region")]
-    _region_claim: Option<crate::session_region::RegionClaim>,
+    region_claim: Option<crate::session_region::RegionClaim>,
 }
 
 /// What the session of the open judged is made of, written at `places`: a scout for a
@@ -8793,8 +8799,7 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
     };
     // A config that names a region of the program's memory has the arena reserved there in place
     // of the build's memory, the region taken for this open until it ends (`crate::session_region`):
-    // one held by another open or a session refuses this one before anything is bound or dialled,
-    // as a memory with none to give does.
+    // one held by another open or a session refuses this one before anything is bound or dialled.
     #[cfg(feature = "object-pool-region")]
     let (storage, region_claim) = match judged
         .region
@@ -8809,7 +8814,7 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
             },
             Some(claim),
         ),
-        Some(None) => return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
+        Some(None) => return Err(crate::session_region::region_held()),
     };
     let storage = wz_capi_coop::arena::OpenStorage {
         memory: purpose.memory(storage.memory),
@@ -8915,7 +8920,7 @@ unsafe fn state_open<'a, 't: 'a, 'cfg: 't>(
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         drive_thread,
         #[cfg(feature = "object-pool-region")]
-        _region_claim: region_claim,
+        region_claim,
     });
     Ok((making, stated))
 }
@@ -8952,7 +8957,7 @@ unsafe fn assemble_stated<'a>(
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         drive_thread,
         #[cfg(feature = "object-pool-region")]
-            _region_claim: _,
+            region_claim: _,
     } = stated;
     use wz_session_core::policy::LinkActivation;
     let reading = judged.reading;

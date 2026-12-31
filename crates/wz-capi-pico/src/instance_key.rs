@@ -407,11 +407,11 @@ unsafe fn adopt_keyer(
         let Some(mut storage) = storage else {
             return Z_ERR_NULL;
         };
+        let len = storage.span().len();
         // A size past what an object may take is more than any storage has.
-        let Some(values) = table_of(keyer.instances(), &options)
-            .and_then(|table| storage.carve(table.size(), || 0u8))
-        else {
-            return Z_EINVAL;
+        let need = table_of(keyer.instances(), &options).map_or(usize::MAX, |table| table.size());
+        let Some(values) = storage.carve(need, || 0u8) else {
+            return crate::ffi::short_storage(need, len);
         };
         match LastValues::new(values, keyer.instances(), options.value_capacity) {
             Ok(last) => Some(last),

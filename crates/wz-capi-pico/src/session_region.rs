@@ -17,7 +17,7 @@
 //!
 //! The region is the session's from its open until its arena is given back, when the session and
 //! every entity of it are dropped; one open at a time holds it, a second refused while it does.
-//! An open whose arena does not fit is refused as out of memory, having bound and dialled nothing,
+//! An open whose arena does not fit is refused with `Z_EINVAL`, having bound and dialled nothing,
 //! and the bytes it asked are left in the record, so a program sizes its region by an open that
 //! asks.
 
@@ -53,6 +53,8 @@ const MARK: usize = 0x5752_4700;
 const OPEN: usize = 1;
 /// A session's arena lies in the region, from its reserve until it is given back.
 const ARENA: usize = 2;
+/// What the open under way asked last is more than the region's bytes.
+const SHORT: usize = 4;
 
 /// The bytes of a region that holds `block` after its head wherever it starts, and the alignment the
 /// library lays the two on in it: what [`RegionHead`] asks of a region. `None` past the address space.
@@ -90,7 +92,7 @@ fn head_from(base: *const c_void) -> Option<NonNull<u8>> {
 /// The library's record of a region, in its head.
 #[repr(C)]
 pub(crate) struct RegionHead {
-    /// [`MARK`] with [`OPEN`] and [`ARENA`]: the region is free when neither is set. Each
+    /// [`MARK`] with [`OPEN`], [`ARENA`] and [`SHORT`]: the region is free when none is set. Each
     /// changes by one atomic step, so an arena given back while its open is still ending, or an
     /// open ending while its arena lives on, leaves the other's bit as it is.
     tag: AtomicUsize,
@@ -165,7 +167,7 @@ impl RegionHead {
                 .tag
                 .compare_exchange(0, MARK, Ordering::AcqRel, Ordering::Acquire);
         }
-        if head.tag.load(Ordering::Acquire) & !(OPEN | ARENA) == MARK {
+        if head.tag.load(Ordering::Acquire) & !(OPEN | ARENA | SHORT) == MARK {
             Ok(head)
         } else {
             Err(NotARegion::NoRecord)
@@ -191,7 +193,9 @@ impl wz_capi_coop::arena::ArenaMemory for RegionHead {
         let whole = headed(layout)?;
         let asked = Lent::told(whole);
         self.asked.store(asked, Ordering::Release);
+        self.tag.fetch_and(!SHORT, Ordering::AcqRel);
         if asked > self.len.load(Ordering::Acquire) {
+            self.tag.fetch_or(SHORT, Ordering::AcqRel);
             return None;
         }
         self.tag
@@ -232,8 +236,29 @@ pub(crate) struct RegionClaim {
 
 impl Drop for RegionClaim {
     fn drop(&mut self) {
-        self.head.tag.fetch_and(!OPEN, Ordering::AcqRel);
+        self.head.tag.fetch_and(!(OPEN | SHORT), Ordering::AcqRel);
     }
+}
+
+impl RegionClaim {
+    /// The code of an open refused for want of the region's bytes, told with how many it lacks;
+    /// `None` for one the region did not refuse.
+    pub(crate) fn short(&self) -> Option<ZResult> {
+        let of = |word: &AtomicUsize| word.load(Ordering::Acquire);
+        (of(&self.head.tag) & SHORT != 0)
+            .then(|| crate::ffi::short_storage(of(&self.head.asked), of(&self.head.len)))
+    }
+}
+
+/// The code of an open over a region another open or a session holds: the program's to wait for, and
+/// no memory of the library's.
+pub(crate) fn region_held() -> ZResult {
+    #[cfg(feature = "call-cause")]
+    crate::call_cause::because(
+        Z_EINVAL,
+        crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::WrongState),
+    );
+    Z_EINVAL
 }
 
 /// A region a config names (`zext_config_set_session_region`).
@@ -281,7 +306,7 @@ pub unsafe extern "C" fn zext_config_set_session_region(
     stating(config, |state| {
         let origin = head_from(base).ok_or(Z_ERR_NULL)?;
         if len <= HEAD_ANYWHERE_BYTES {
-            return Err(Z_EINVAL);
+            return Err(crate::ffi::short_storage(HEAD_ANYWHERE_BYTES + 1, len));
         }
         // The caller's: `len` bytes at `base`, past the head wherever they start.
         let head = RegionHead::at(base, true).map_err(|refused| refused.code())?;

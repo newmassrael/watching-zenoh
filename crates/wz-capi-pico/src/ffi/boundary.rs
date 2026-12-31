@@ -77,6 +77,16 @@ pub(crate) unsafe fn size_into(out: *mut usize, size: Result<Option<usize>, ZRes
     code
 }
 
+/// `Z_EINVAL`, the answer of an export over `len` bytes of the program's of which it takes `need`. The
+/// core's library tells the two to the thread's record of why a call failed, where it keeps one.
+// Which library names it is its doors' choice.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) fn short_storage(need: usize, len: usize) -> ZResult {
+    let _ = (need, len);
+    crate::result::Z_EINVAL
+}
+
 /// A raw C pointer the caller has asserted is safe to move across threads.
 ///
 /// Used for a subscriber callback's `context`: pico's contract is that the
