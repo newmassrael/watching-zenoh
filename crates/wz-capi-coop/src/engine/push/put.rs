@@ -3596,7 +3596,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<Result<usize, FanoutError>> {
         let wait = SendWait::of(droppable).carrying(carries);
         let sent = wait.answer(self.legs_unheld(leg, reached, &wait).map_or(Ok(0), Err));
-        if self.lost_first(&sent, &wait, reached) {
+        if sent.is_err() {
+            return self.prepared_failed(sent, &wait, reached, droppable);
+        }
+        (!self.lost_first(&sent, &wait, reached)).then_some(sent)
+    }
+
+    /// What a prepared put whose legs came to the failure `sent` is answered
+    /// (`Self::send_prepared`).
+    // Out of line: a put its links took asks none of it.
+    #[cfg(wz_face_places)]
+    #[cold]
+    #[inline(never)]
+    fn prepared_failed(
+        &self,
+        sent: Result<usize, FanoutError>,
+        wait: &SendWait,
+        reached: &DroppedOn,
+        droppable: bool,
+    ) -> Option<Result<usize, FanoutError>> {
+        if self.lost_first(&sent, wait, reached) {
             return None;
         }
         Some(self.past_its_drop(sent, || !droppable || wait.dropped_as_one()))
@@ -7328,7 +7347,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Send `leg` over `alone` as `how` says, under the name `sender` (`Self::chain_sender`),
     /// with nothing of the session held: what the send failed with, if it did, and what the link
     /// made of it, [`LegFate::NoRoom`] where it had no room for a send that waits for none.
+    // Inlined where each face keeps its place, as the leg's own send is (`Leg::send_to`): the
+    // pass is its one caller there, and a frame between the two cost every put.
     #[cfg(not(any(wz_send_lock, wz_one_link)))]
+    #[cfg_attr(wz_face_places, inline(always))]
     pub(in crate::engine) fn send_alone(
         &self,
         leg: Leg<'_, '_>,

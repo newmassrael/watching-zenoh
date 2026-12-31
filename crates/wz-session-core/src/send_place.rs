@@ -1630,7 +1630,16 @@ impl PlaceState {
     /// Whether the link failed a batch since the last reading.
     #[inline(always)]
     fn take_lost(&mut self) -> bool {
-        core::mem::take(&mut self.lost)
+        self.lost && self.read_lost()
+    }
+
+    /// The loss that stood, read (`Self::take_lost`).
+    // Out of line: a push whose batch went out writes nothing here.
+    #[cold]
+    #[inline(never)]
+    fn read_lost(&mut self) -> bool {
+        self.lost = false;
+        true
     }
 
     /// The link failed a batch: recorded for the push or the flush that sent it where `io`'s wire
