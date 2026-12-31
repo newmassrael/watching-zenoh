@@ -30,6 +30,18 @@
   back with no answer waited for, and the hole behind it is asked for then.
 
   Events the engine gives:
+    node.same    - a JOIN of the node, or a frame of one that is doubted, goes on in the life held with
+                   nothing before it missed (`../../algorithms/member_life.scxml`)
+    node.missed  - the same, and a number before it was not heard; or an address of the node's, of
+                   more than one it stands at, fell silent, which ends what was said there alone
+    node.unknown - a JOIN of it that may be of another life; the first of a node met is one. A frame
+                   that may be of another life says nothing and is dropped: a JOIN decides a life
+    node.left    - it said Close at the last address it stood at, or another node took that address
+    node.silent  - the latest lease of its addresses ran out; or, of a node that is there, the
+                   session's own link to the group ended and token-end-on-link-loss says at-once.
+                   Under at-lease-end the end of the link gives no event: a node is not known to have
+                   gone by what befell the session
+    row.taken    - the table gives the row to another node. It gives none of a node that is there
     ask.due      - the row's beat has an ask left and its time has come
     word.token   - the node says a token of its, of itself or in an answer to anyone
     word.end     - the node says one is over
@@ -38,6 +50,8 @@
     window.over  - the time to answer is over, and the beat has another ask
     window.last  - the same, and the ask was the last of the beat
     former.over  - the lease of a life that may be over ran out
+    former.back  - a word that goes on in that life was heard: at another address the node stands at,
+                   or by the numbers held before the JOIN that arrived late
   The end of an answer to another ask than the one that is out is given to no node: what it ends may
   have been said ahead of a token held since. The engine gives neither ask.due nor window.* of a node
   that is not there, nor while the session's own link to the group is down.
@@ -48,6 +62,13 @@
   swallow four within a lease. A hole in a beat begins no new one: a whole answer does, another life,
   and the end of a lease since it began with no ask of it left. The ids are the session's and go on
   over rows given up, so an answer to an ask of another node's is never read as this one's.
+
+  What the engine does for Life, each a duty:
+    came           - the node is a member again: listed, and its lease counted
+    went           - it is a member no more, and each token of its the program holds is told gone. Its
+                     lines are kept, until Knowledge is told known.gone
+  What a listener of the transports is told is no part of this: a member's transport goes as the
+  session's link to the group does, and comes with the next word heard.
 
   What the engine does for Knowledge, each a duty:
     lines_unsure   - no line of the node's is confirmed any more; what the program was told stands
@@ -61,6 +82,7 @@
                      the beat is over
     last_ask       - no ask follows the one that is out in this beat
     sweep_former   - each line of the life before that no word confirmed since is told gone
+    keep_former    - those lines are the life's that goes on, and no lease ends them
     drop_lines     - the lines are let go of, as is the ask that is out
     impossible     - the engine gave what it never gives: a debug build stops, and any other goes on
                      as it stands
@@ -83,12 +105,72 @@
 
     <!-- Whether the node is there. -->
     <state id="Life" initial="None">
+      <!-- What no leaf below names is an event the engine never gives there. -->
+      <transition event="node.same" type="internal">
+        <sce:action name="impossible" effect="duty"/>
+      </transition>
+      <transition event="node.missed" type="internal">
+        <sce:action name="impossible" effect="duty"/>
+      </transition>
+      <transition event="node.left" type="internal">
+        <sce:action name="impossible" effect="duty"/>
+      </transition>
+      <transition event="node.silent" type="internal">
+        <sce:action name="impossible" effect="duty"/>
+      </transition>
+      <transition event="row.taken" type="internal">
+        <sce:action name="impossible" effect="duty"/>
+      </transition>
+
       <!-- The row holds no node. -->
-      <state id="None"/>
+      <state id="None">
+        <transition event="node.unknown" target="Here">
+          <raise event="known.unknown"/>
+        </transition>
+      </state>
+
       <!-- Heard within its lease. -->
-      <state id="Here"/>
+      <state id="Here">
+        <onentry>
+          <sce:action name="came" effect="duty"/>
+        </onentry>
+        <onexit>
+          <sce:action name="went" effect="duty"/>
+        </onexit>
+        <transition event="node.same"/>
+        <transition event="node.missed">
+          <raise event="known.hole"/>
+        </transition>
+        <!-- The life before may stand yet: a JOIN that arrived late reads so too. No line is told
+             gone by it. -->
+        <transition event="node.unknown">
+          <raise event="known.unknown"/>
+        </transition>
+        <transition event="node.left" target="None">
+          <raise event="known.gone"/>
+        </transition>
+        <transition event="node.silent" target="Doubt"/>
+      </state>
+
       <!-- Its lease ran out: its tokens are told gone, and its row is held for its return. -->
-      <state id="Doubt"/>
+      <state id="Doubt">
+        <transition event="node.same" target="Here">
+          <raise event="known.back"/>
+        </transition>
+        <transition event="node.missed" target="Here">
+          <raise event="known.back"/>
+          <raise event="known.hole"/>
+        </transition>
+        <transition event="node.unknown" target="Here">
+          <raise event="known.unknown"/>
+        </transition>
+        <transition event="node.left" target="None">
+          <raise event="known.gone"/>
+        </transition>
+        <transition event="row.taken" target="None">
+          <raise event="known.gone"/>
+        </transition>
+      </state>
     </state>
 
     <!-- Whether the copy of what it declared is what it holds. The transitions of the region are
@@ -112,6 +194,9 @@
       </transition>
       <transition event="former.over" type="internal">
         <sce:action name="sweep_former" effect="duty"/>
+      </transition>
+      <transition event="former.back" type="internal">
+        <sce:action name="keep_former" effect="duty"/>
       </transition>
       <!-- An answer's end behind the one that made the copy right, as one ask is answered in two
            parts, each with its end; or one of a snapshot a hole or a suspicion has made void. -->
