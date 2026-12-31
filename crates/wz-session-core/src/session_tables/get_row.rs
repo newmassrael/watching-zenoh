@@ -409,95 +409,25 @@ const _: () = assert!(
     "a row of the table of entities is one the own tokens' walk cannot name"
 );
 
-/// The members of a group that owe a get nothing more, by their tags
-/// ([`crate::driver_loop::InPlaceRecord::sender`]): a bit for each of the first rows of the group's
-/// member table, as many as lie in what the get's row had to spare ([`MEMBERS_OVER_BYTES`]).
+/// Whether the member `node` of the group at place `at`, whose records are handed under the tag
+/// `sender`, owes a get its Final, by its column `owed` and the `answerer` it is narrowed to: `None` for
+/// one the column tells apart from no other. What a get's row and one taken out of it
+/// ([`super::TakenGet::owes_member`]) are read by.
 #[cfg(feature = "session-multicast")]
-#[derive(Clone, Copy, Default)]
-pub(super) struct MembersOver([u8; MEMBERS_OVER_BYTES]);
-
-/// The bytes a get's row had to spare for the members' bits: beside the chain of the replies it holds
-/// (`storage-profile`) alone one, and more would take the row a word further; else three.
-#[cfg(feature = "session-multicast")]
-pub(super) const MEMBERS_OVER_BYTES: usize = if cfg!(all(
-    feature = "storage-profile",
-    not(feature = "liveliness-get")
-)) {
-    1
-} else {
-    3
-};
-
-#[cfg(feature = "session-multicast")]
-impl MembersOver {
-    pub(super) const NONE: Self = Self([0; MEMBERS_OVER_BYTES]);
-
-    /// No member owes: what a get asked of a group is before the members it asks are named, so one
-    /// that comes to a row where none stood owes it nothing.
-    pub(super) const ALL: Self = Self([u8::MAX; MEMBERS_OVER_BYTES]);
-
-    /// The member tagged `sender` owes its Final.
-    pub(super) fn owe(&mut self, sender: u64) {
-        let (byte, bit) = Self::at(sender);
-        if let Some(rows) = self.0.get_mut(byte) {
-            *rows &= !bit;
-        }
-    }
-
-    /// The member tagged `sender` owes nothing more. Nothing is kept of a link's peer, tagged 0, or
-    /// of a row past the bits.
-    pub(super) fn note(&mut self, sender: u64) {
-        let (byte, bit) = Self::at(sender);
-        if let Some(rows) = self.0.get_mut(byte) {
-            *rows |= bit;
-        }
-    }
-
-    /// Whether the member tagged `sender` was noted.
-    pub(super) fn has(self, sender: u64) -> bool {
-        let (byte, bit) = Self::at(sender);
-        self.0.get(byte).is_some_and(|rows| rows & bit != 0)
-    }
-
-    /// Whether the member tagged `sender` has a bit.
-    fn tells(sender: u64) -> bool {
-        Self::at(sender).0 < MEMBERS_OVER_BYTES
-    }
-
-    /// Where the bit of the member tagged `sender` lies: past the bits for a tag that has none.
-    fn at(sender: u64) -> (usize, u8) {
-        let row = crate::wire_id::sender_tag(sender).checked_sub(1);
-        let row = row.map(usize::try_from);
-        let row = row.and_then(Result::ok).unwrap_or(usize::MAX);
-        (row / 8, 1 << (row % 8))
-    }
-}
-
-/// Which members of a group a get asked and which of them owe it nothing more, of a get taken out of
-/// its row ([`super::TakenGet::owes_member`]) or read beside the group's members
-/// (`SessionTables::end_left`).
-#[cfg(feature = "session-multicast")]
-#[derive(Clone, Copy, Default)]
-pub struct MembersAsked {
-    pub(super) over: MembersOver,
+pub(super) fn member_owes(
+    owed: &impl crate::get_legs::LegColumn,
+    #[cfg(feature = "addressed-gets")] answerer: Option<&crate::session_zid::SessionZid>,
+    at: usize,
+    sender: u64,
+    node: &[u8],
+) -> Option<bool> {
     #[cfg(feature = "addressed-gets")]
-    answerer: Option<crate::session_zid::SessionZid>,
-}
-
-#[cfg(feature = "session-multicast")]
-impl MembersAsked {
-    /// Whether the member `node`, tagged `sender`, owes its Final: `None` for one with no bit.
-    pub(super) fn owes(&self, sender: u64, node: &[u8]) -> Option<bool> {
-        #[cfg(feature = "addressed-gets")]
-        if (self.answerer.as_ref())
-            .is_some_and(|only| !crate::peer_target::names_node(only.as_slice(), node))
-        {
-            return Some(false);
-        }
-        #[cfg(not(feature = "addressed-gets"))]
-        let _ = node;
-        MembersOver::tells(sender).then(|| !self.over.has(sender))
+    if answerer.is_some_and(|only| !crate::peer_target::names_node(only.as_slice(), node)) {
+        return Some(false);
     }
+    #[cfg(not(feature = "addressed-gets"))]
+    let _ = node;
+    owed.member_owes(at, sender)
 }
 
 /// How a get judges the replies it takes.
@@ -563,11 +493,6 @@ pub struct GetRow<Key, Cb, L> {
     /// answer it, one past the row of the table of entities they are read on from, and
     /// [`OWN_TOKENS_HANDED`] ([`Self::own_tokens_ahead`]).
     pub(super) beside: u16,
-    /// The members of the first group it was asked of that owe it nothing, their Final read or met
-    /// since it was asked: a bit for each of the first rows of the group's member table. One past
-    /// them, or of another group, is taken to owe while its group does.
-    #[cfg(feature = "session-multicast")]
-    pub(super) members_over: MembersOver,
     /// Its place in the order the session's gets were asked in, which wraps.
     pub(super) asked: u16,
     /// The millisecond an answer came for it last, or for one asked before it that is over, as
@@ -628,8 +553,6 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             fate: FateCell::standing(),
             replies: RepliesSaid::new(expose),
             beside: 0,
-            #[cfg(feature = "session-multicast")]
-            members_over: MembersOver::NONE,
             asked: 0,
             heard: 0,
             #[cfg(feature = "liveliness-get")]
@@ -683,14 +606,14 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
 
     /// Whether the face at place `at` owes the get a Final, and where a group's member is named by the
     /// tag `sender` (0 for a link's peer), whether that member may be one that does
-    /// ([`Self::members_over`]).
+    /// (`crate::get_legs::LegColumn::member_owes`).
     #[cfg(feature = "storage-profile")]
     pub(super) fn owes_from(&self, at: usize, sender: u64) -> bool
     where
         L: crate::get_legs::LegColumn,
     {
         #[cfg(feature = "session-multicast")]
-        let over = self.members_over.has(sender) && self.owed.is_first_group(at);
+        let over = self.owed.member_owes(at, sender) == Some(false);
         #[cfg(not(feature = "session-multicast"))]
         let over = {
             let _ = sender;
@@ -699,14 +622,21 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         !over && self.owed.owes(at)
     }
 
-    /// Which members of its first group it asked, and which of them owe it nothing more.
+    /// Whether the member `node` of the group at place `at`, tagged `sender`, owes the get its Final
+    /// ([`member_owes`]).
     #[cfg(feature = "session-multicast")]
-    pub(super) fn members_asked(&self) -> MembersAsked {
-        MembersAsked {
-            over: self.members_over,
+    pub(super) fn owes_member(&self, at: usize, sender: u64, node: &[u8]) -> Option<bool>
+    where
+        L: crate::get_legs::LegColumn,
+    {
+        member_owes(
+            &self.owed,
             #[cfg(feature = "addressed-gets")]
-            answerer: self.answerer,
-        }
+            self.answerer.as_ref(),
+            at,
+            sender,
+            node,
+        )
     }
 
     /// Whether a reply or a Final that came from `member`, the member of a group that sent it, is

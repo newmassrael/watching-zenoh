@@ -101,9 +101,13 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     pub asked: F::GetLegs,
     #[cfg(feature = "reply-loss-marks")]
     pub unasked: <F::GetLegs as crate::get_legs::LegColumn>::Links,
-    /// Which members of its first group it asked and which owe it nothing more ([`Self::owes_member`]).
-    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-    pub members: super::get_row::MembersAsked,
+    /// The one node whose Final it takes, where it was asked of one ([`Self::owes_member`]).
+    #[cfg(all(
+        feature = "reply-loss-marks",
+        feature = "session-multicast",
+        feature = "addressed-gets"
+    ))]
+    pub answerer: Option<crate::session_zid::SessionZid>,
     /// What it held back, lent whole to hand before that reply and given back after, with no
     /// lock on the tables
     /// ([`HeldLentChain::give_back`](crate::reply_hold::HeldLentChain::give_back)): none of a get
@@ -141,8 +145,12 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
             asked: Default::default(),
             #[cfg(feature = "reply-loss-marks")]
             unasked: Default::default(),
-            #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-            members: Default::default(),
+            #[cfg(all(
+                feature = "reply-loss-marks",
+                feature = "session-multicast",
+                feature = "addressed-gets"
+            ))]
+            answerer: None,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldLentChain::none(),
             #[cfg(not(feature = "storage-profile"))]
@@ -180,11 +188,14 @@ impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
     /// row told that member apart from no other.
     #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
     pub fn owes_member(&self, at: usize, sender: u64, node: &[u8]) -> Option<bool> {
-        use crate::get_legs::LegColumn;
-        if !self.asked.is_first_group(at) {
-            return None;
-        }
-        self.members.owes(sender, node)
+        super::get_row::member_owes(
+            &self.asked,
+            #[cfg(feature = "addressed-gets")]
+            self.answerer.as_ref(),
+            at,
+            sender,
+            node,
+        )
     }
 
     /// Whether a reply is handed with its timestamp, as its row answered it.
@@ -267,8 +278,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     told: told,
                     callback: None,
                     expose: expose,
-                    #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
-                    members: row.members_asked(),
+                    #[cfg(all(
+                        feature = "reply-loss-marks",
+                        feature = "session-multicast",
+                        feature = "addressed-gets"
+                    ))]
+                    answerer: row.answerer,
                     #[cfg(feature = "storage-profile")]
                     held: held,
                     #[cfg(not(feature = "storage-profile"))]

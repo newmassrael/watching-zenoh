@@ -188,8 +188,16 @@ pub(super) const LOCAL_PLACE: usize = LEG_PLACES;
 #[cfg(feature = "query")]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
     { LEG_FACES.div_ceil(u64::BITS as usize) },
-    { crate::arena::GROUP_FACES },
+    { GROUP_WORDS },
 >;
+/// The words a get's column has for its groups: a debt for each group the session joins at most, and,
+/// where that is one, a second for which of its members owe it, in room the column's alignment left.
+#[cfg(feature = "query")]
+const GROUP_WORDS: usize = if crate::arena::GROUP_FACES == 1 {
+    2
+} else {
+    crate::arena::GROUP_FACES
+};
 /// A set of the places of [`GetColumn`]: of the links a get's issue asks, takes back or waits for.
 #[cfg(feature = "query")]
 pub(super) type LinkLegs =
@@ -2358,7 +2366,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     ) -> bool {
         wz_session_core::session_tables::get_of_request(rid).is_some_and(|get| {
             #[cfg(feature = "group")]
-            self.member_said(get, face, tag);
+            if !self.member_said(get, face, tag) {
+                return false;
+            }
             // A get already ended or retired has no leg left to end: nothing to say. A get that
             // takes one member's answers alone is ended by that member's Final alone.
             #[cfg(wz_group_senders)]
@@ -2386,27 +2396,32 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
         if let Some(get) = self.app.tables.snapshot_get(interest_id) {
             #[cfg(feature = "group")]
-            self.member_said(get, face, tag);
+            if !self.member_said(get, face, tag) {
+                return;
+            }
             // A Final of a face the snapshot was not asked of is stray: nothing to say.
             let _ = self.app.tables.answer_leg(get, face.at());
         }
     }
 
     /// The member of the group at `face` tagged `tag`, 0 for a link's peer, said its Final of the get
-    /// `handle` names: its node owes no other, at whichever of its addresses.
+    /// `handle` names: its node owes no other, at whichever of its addresses. Whether it owed one at any
+    /// of them, or may have, so that the Final ends a leg (`SessionTables::end_member`): a link's peer
+    /// is asked no more than its leg says.
     #[cfg(all(feature = "group", feature = "query"))]
     #[inline]
-    fn member_said(&mut self, handle: PendingGetHandle, face: HeldFace, tag: u64) {
+    fn member_said(&mut self, handle: PendingGetHandle, face: HeldFace, tag: u64) -> bool {
         if tag == 0 {
-            return;
+            return true;
         }
         let at = face.at();
-        self.app.tables.end_member(handle, at, tag);
+        let mut owed = self.app.tables.end_member(handle, at, tag);
         let mut after = None;
         while let Some(other) = self.faces.tag_beside(at, tag, after) {
-            self.app.tables.end_member(handle, at, other);
+            owed |= self.app.tables.end_member(handle, at, other);
             after = Some(other);
         }
+        owed
     }
 
     /// What a lost link of face `id` takes with it: what its peer declared, the legs of the gets
@@ -5662,13 +5677,14 @@ mod leg_tests {
     }
 
     /// The column counts the Finals of as many groups as the session joins at most, each by its
-    /// place, and refuses a group past that bound (`arena::GROUP_FACES`) with nothing changed.
+    /// place, and refuses a group past its words (`GROUP_WORDS`) with nothing changed.
     /// Turned red by a column of fewer group counts than the groups a session joins, or by a
     /// refused group that clears or takes another group's count.
     #[test]
     fn a_group_past_the_joined_bound_is_refused_and_the_others_keep_their_counts() {
         let mut owed = GetColumn::NONE;
-        let groups = crate::arena::GROUP_FACES;
+        let groups = GROUP_WORDS;
+        assert!(groups >= crate::arena::GROUP_FACES, "every group joined");
         for group in 0..groups {
             assert_eq!(
                 owed.owe(group, LegOwes::Members(2)),

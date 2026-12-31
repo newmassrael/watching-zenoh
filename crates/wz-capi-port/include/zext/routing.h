@@ -293,7 +293,11 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * under the encoding zenoh/string:
  *   "Timeout"    its deadline passed, as zenoh tells it;
  *   "Link lost"  a link it was asked on, or whose room it waited for, ended,
- *                by a failure or by the peer's close;
+ *                by a failure or by the peer's close, or a member of a group
+ *                it was asked of left it, unanswered. Of a group of more members
+ *                than a get tells apart, 480 at the default limits in a session
+ *                of one group and fewer in each of several, one past those that
+ *                leaves may be waited for to the deadline;
  *   "Link full"  a node it was to ask was not, while others were: its link
  *                had no room for the request to the end of the send's wait, or
  *                refused it;

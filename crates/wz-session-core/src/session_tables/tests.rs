@@ -205,7 +205,7 @@ impl RowCallbacks for Latched {
     type FilterPresence = Present;
     type GetPresence = Present;
     type Told = crate::session_tables::told::Untold;
-    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+    type GetLegs = crate::get_legs::OwedLegs<1, 4>;
     type Published<Row> = Told<Row>;
 }
 
@@ -337,6 +337,14 @@ type LatchedRow = Subscriber<Latched, Region>;
 /// The tables of the region policy, whose rows lie beside them in the region, with latched
 /// callbacks.
 type LatchedTables = SessionTables<Latched, Region>;
+
+/// The rows of a group's members a get of [`Latched`] tells apart, by the tags from 1 on, where it is
+/// asked of one group: 32 in each word its column has past the group's debt. Of two groups it tells 32
+/// each.
+#[cfg(feature = "session-multicast")]
+const ROWS_TOLD: u64 = 96;
+#[cfg(feature = "session-multicast")]
+const ROWS_TOLD_OF_TWO: u64 = 32;
 
 /// Latched tables placed every table at the build's bound.
 fn latched_tables() -> LatchedTables {
@@ -7477,7 +7485,7 @@ fn each_get_a_face_owes_is_told_of_messages_it_lost() {
 /// told apart is taken to owe while its group does, and the members of a group asked in another get's
 /// row owe that one. Turned red by a member's Final or its coming that marks no row
 /// (`SessionTables::end_member`, `SessionTables::owe_members`), by a mark of one member read as
-/// another's, or by one past the row's bits read as one of them (`MembersOver::at`).
+/// another's, or by one past the bits read as one of them (`get_legs::member_bit`).
 #[cfg(all(feature = "storage-profile", feature = "session-multicast"))]
 #[test]
 fn a_members_loss_cuts_the_gets_it_owes_alone() {
@@ -7485,7 +7493,7 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
     const ENDS: u64 = 1;
     const OWES: u64 = 2;
     const COMES: u64 = 3;
-    const FAR: u64 = 8 * crate::session_tables::get_row::MEMBERS_OVER_BYTES as u64 + 1;
+    const FAR: u64 = ROWS_TOLD + 1;
     let mut told = Vec::new();
     for loses in [ENDS, COMES, OWES, FAR] {
         let mut tables = keys_open(latched_tables());
@@ -7520,16 +7528,16 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
 }
 
 /// What a member of a group answered a column is told apart from what the others owe it: whole at its own
-/// Final, while its group owes for one that says nothing. A member past those a row tells apart, and one
-/// of a second group, is heard as its whole group is. Turned red by a group read as one answerer
-/// (`GetRow::owes_from`).
+/// Final, while its group owes for one that says nothing, in a second group a get asks as in the first.
+/// A member past those the get tells apart is heard as its whole group is. Turned red by a group read as
+/// one answerer (`GetRow::owes_from`), or by the members of the first group alone told apart.
 #[cfg(all(feature = "reply-loss-marks", feature = "session-multicast"))]
 #[test]
 fn a_groups_member_is_heard_apart_from_the_others() {
     /// The rows of the group's members are counted from one.
     const HEARD: u64 = 1;
     const SILENT: u64 = 2;
-    const FAR: u64 = 8 * crate::session_tables::get_row::MEMBERS_OVER_BYTES as u64 + 1;
+    const FAR: u64 = ROWS_TOLD_OF_TWO + 1;
     const SECOND_GROUP: usize = ASKED_AT + 1;
     let place = 7u32;
     let column = GetsOwner::of_column(&place, 100);
@@ -7560,7 +7568,10 @@ fn a_groups_member_is_heard_apart_from_the_others() {
         heard(&mut tables, ASKED_AT),
         [FaceHeard::Whole, FaceHeard::InPart, FaceHeard::InPart]
     );
-    assert_eq!(heard(&mut tables, SECOND_GROUP), [FaceHeard::InPart; 3]);
+    assert_eq!(
+        heard(&mut tables, SECOND_GROUP),
+        [FaceHeard::Whole, FaceHeard::InPart, FaceHeard::InPart]
+    );
     assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Owed));
     assert_eq!(
         heard(&mut tables, ASKED_AT),
@@ -7675,14 +7686,14 @@ fn a_node_that_goes_on_at_another_address_owes_its_final_there() {
     assert_eq!(ended, Some(GetFate::Lost), "and nowhere now");
 }
 
-/// A member of a second group a get asks, or of a row past those the get tells apart, may owe it while
-/// it stands, and no longer: once none of its group stands the get ends. A link that owes the get is no
-/// group's, and is waited for. Turned red by a member untold apart taken as one that said its Final.
+/// A member of a row past those the get tells apart may owe it while it stands, and no longer: once none
+/// of its group stands the get ends. A link that owes the get is no group's, and is waited for. Turned
+/// red by a member untold apart taken as one that said its Final.
 #[cfg(feature = "session-multicast")]
 #[test]
 fn a_member_told_apart_from_none_owes_while_it_stands() {
     const NEAR: u64 = 1;
-    const FAR: u64 = 8 * crate::session_tables::get_row::MEMBERS_OVER_BYTES as u64 + 1;
+    const FAR: u64 = ROWS_TOLD_OF_TWO + 1;
     const SECOND_GROUP: usize = ASKED_AT + 1;
     const LINK: usize = ASKED_AT + 2;
     let mut tables = keys_open(latched_tables());
@@ -7707,19 +7718,82 @@ fn a_member_told_apart_from_none_owes_while_it_stands() {
     assert_eq!(tables.answer_leg(get, LINK), Some(LegEnded::Over));
 }
 
+/// The one member that said no Final leaves its group, and the one that said its own stays: the get ends,
+/// cut short, at whichever rows of those told apart they stood, and whichever of the groups the get asked
+/// they are of. The CONTROL is the get before it leaves: owed still. Turned red by a member of a later
+/// row, or of a second group, that said its Final and is taken as one that may owe while it stands.
+#[cfg(feature = "session-multicast")]
+#[test]
+fn a_member_that_leaves_ends_a_get_from_any_row_and_any_group() {
+    const SECOND_GROUP: usize = ASKED_AT + 1;
+    for (groups, stays, leaves) in [
+        (&[ASKED_AT][..], 2, 1),
+        (&[ASKED_AT], 25, 26),
+        (&[ASKED_AT], 33, 32),
+        (&[ASKED_AT], ROWS_TOLD, 65),
+        (&[ASKED_AT, SECOND_GROUP], 2, 1),
+        (&[ASKED_AT, SECOND_GROUP], ROWS_TOLD_OF_TWO, 25),
+    ] {
+        let mut tables = keys_open(latched_tables());
+        let get = asked_of_members(&mut tables, GetKind::Query, ASKED_AT, &[stays, leaves]);
+        for at in &groups[1..] {
+            assert!(tables.owe_members(get, *at, 2, [stays, leaves].into_iter()));
+        }
+        let fate = |tables: &LatchedTables| {
+            let row = tables.kept_pending_get(get);
+            row.expect("ended or not, not taken yet").fate()
+        };
+        for at in groups {
+            tables.end_member(get, *at, stays);
+            assert_eq!(tables.answer_leg(get, *at), Some(LegEnded::Owed));
+        }
+        for at in groups {
+            tables.end_left(*at, |over| owing(&[(1, &[stays]), (2, &[leaves])], over));
+            let said = "CONTROL: it stands and owes";
+            assert_eq!(fate(&tables), GetFate::Standing, "{said}: {leaves}");
+            tables.member_left(*at, leaves);
+            tables.end_left(*at, |over| owing(&[(1, &[stays])], over));
+        }
+        assert_eq!(fate(&tables), GetFate::Lost, "{groups:?}: {leaves} left");
+    }
+}
+
+/// A Final of a member that owes the get none, one it said before or of a member that came after the get
+/// was asked, is told apart from one that ends a leg; one of a member told apart from no other, and one
+/// of a get the tables do not hold, is not. Turned red by a second Final of one member that ends the leg
+/// of another (`SessionTables::end_member`).
+#[cfg(feature = "session-multicast")]
+#[test]
+fn a_final_of_a_member_that_owes_none_is_told_apart() {
+    const SAYS: u64 = 1;
+    const SILENT: u64 = 2;
+    const COMES: u64 = 3;
+    const FAR: u64 = ROWS_TOLD + 1;
+    let mut tables = keys_open(latched_tables());
+    let asked = [SAYS, SILENT, FAR];
+    let get = asked_of_members(&mut tables, GetKind::Query, ASKED_AT, &asked);
+    let owed = [SAYS, SAYS, COMES, FAR, FAR].map(|said| tables.end_member(get, ASKED_AT, said));
+    assert_eq!(owed, [true, false, false, true, true]);
+    let mut without = keys_open(latched_tables());
+    assert!(without.end_member(get, ASKED_AT, SAYS));
+}
+
 /// A member of a list of its own, beside whose tag a mark stands, is noted by its row as any is: what
 /// is lost of it once it said its Final is none of the get's. Turned red by the mark read as part of
-/// the row (`MembersOver::at`).
+/// the row (`get_legs::member_bit`).
 #[cfg(all(feature = "session-multicast", feature = "group-key-form"))]
 #[test]
 fn a_member_of_another_list_owes_no_more_past_its_final() {
-    use crate::session_tables::get_row::MembersOver;
+    use crate::get_legs::LegColumn;
     use crate::wire_id::HOLDS_NO_LIST;
     for said in [2, 2 | HOLDS_NO_LIST] {
-        let mut over = MembersOver::NONE;
-        over.note(said);
-        let noted = [1, 2, 3, 2 | HOLDS_NO_LIST].map(|member| over.has(member));
-        assert_eq!(noted, [false, true, false, true], "{said:#x}");
+        let mut tables = keys_open(latched_tables());
+        let get = asked_of_members(&mut tables, GetKind::Query, ASKED_AT, &[1, 2, 3]);
+        tables.end_member(get, ASKED_AT, said);
+        let row = tables.kept_pending_get(get).expect("the get stands");
+        let owes =
+            [1, 2, 3, 2 | HOLDS_NO_LIST].map(|member| row.owed().member_owes(ASKED_AT, member));
+        assert_eq!(owes, [true, false, true, false].map(Some), "{said:#x}");
     }
 }
 

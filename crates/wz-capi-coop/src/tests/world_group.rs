@@ -2128,6 +2128,87 @@ fn a_step_that_waited_in_a_groups_receive_reads_the_burst_it_found() {
     });
 }
 
+/// A get no member answers ends at its deadline in a read whose own wait is longer, one that waits in the
+/// group's receive, where the session's wake does not reach it, as one that waits beside the session's
+/// links: what the session knows to be due bounds either. Turned red by a wait in the receive bounded by
+/// the read's time alone (`Session::seat_wait`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "multicast-beside-unicast", feature = "query"))]
+#[test]
+fn a_get_ends_at_its_deadline_in_a_read_that_waits_in_its_groups_receive() {
+    use super::sim::{each_seed, SESSION_HOST};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::sync::Arc;
+    use wz_capi_port::{GetOf, GetOrder, PeerLists, ReplyCallback, SessionDrive, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::query_options::QueryOptions;
+
+    /// Shorter than the session's wait for input, and than the interval of the group's beacons.
+    const DEADLINE_MS: u32 = 30;
+    /// When the get's callback is dropped, which is its end, in the world's microseconds.
+    struct Ends(SetClock, Arc<AtomicU64>);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            self.1.store(self.0.now_us(), Relaxed);
+        }
+    }
+
+    each_seed(|seed| {
+        for waits in [false, true] {
+            let sim = Sim::new(seed);
+            let silent = open_member_on(
+                &sim,
+                WorldGroups::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), |_| {}),
+                0xc5,
+                |config| config.max_faces = 0,
+                |_| {},
+            );
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.waits = waits);
+            let own = open_member_on(&sim, groups, 0xa1, |config| config.max_faces = 0, |_| {});
+            let turned = [sim.beside(&silent), sim.beside(&own)];
+            sim.turns_with_time(5, "each to know the other", || {
+                own.group_member_zids().len() == 1 && silent.group_member_zids().len() == 1
+            });
+            sim.turns_to_rest();
+            drop(turned);
+            sim.waits_block();
+            let mut opts = QueryOptions::get();
+            opts.timeout_ms = DEADLINE_MS;
+            let ended = Arc::new(AtomicU64::new(0));
+            let ends = Ends(sim.clock(), ended.clone());
+            let asked = sim.clock().now_us();
+            let issued = own.issue_get(
+                &GetOrder::plain("demo/none", &WireKey::literal(), GetOf::Query(opts.ask())),
+                None,
+                ReplyCallback::shared(move |_| {
+                    let _ = &ends;
+                }),
+            );
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            let in_receive = own.takes.group_run_waits.load(Relaxed);
+            for _ in 0..8 {
+                assert!(SessionDrive::spin_once(&*own));
+                if ended.load(Relaxed) != 0 {
+                    break;
+                }
+            }
+            let said = format!("seed {seed:#x}, waits in the group's receive: {waits}");
+            assert_eq!(
+                own.takes.group_run_waits.load(Relaxed) > in_receive,
+                waits,
+                "CONTROL: {said}"
+            );
+            let took = ended.load(Relaxed).saturating_sub(asked);
+            let deadline = u64::from(DEADLINE_MS) * 1_000;
+            assert!(
+                (deadline..deadline + 2_000).contains(&took),
+                "{took} us: {said}"
+            );
+            SessionDrive::close(&*own);
+            SessionDrive::close(&*silent);
+        }
+    });
+}
+
 /// A step hands out all its group's socket holds as it reads, however far past the datagrams one pass of
 /// the rows reads, and returns: whichever call of the program's makes it, whether it waits in the
 /// group's receive, beside the session's rows, or for nothing, and with a link beside the group or none.

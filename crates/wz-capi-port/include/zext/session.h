@@ -154,6 +154,14 @@ typedef struct zext_session_step_report_t {
  * zp_read and zp_spin_once read alike, their time the config's read wait; a
  * zp_read asked for a single batch reads that one.
  * @arm-end
+ * @arm(multi-threaded)
+ * A time another thread sets while the session's read waits, a get's deadline
+ * or the first run of a periodic job, ends the wait when it comes. In a session
+ * whose one transport is a group, with no link and no port it listens on, the
+ * read waits on the group alone, and such a time that comes before that wait
+ * ends is served when it does, at most 100 ms late. A time set before the wait
+ * began is kept there too.
+ * @arm-end
  *
  * A program that sends a value at set times gives the step the milliseconds
  * until the next one, 0 where one is due already (ZEXT_DRIVE_LIBRARY):
