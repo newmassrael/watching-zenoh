@@ -29,7 +29,6 @@
 //! each takes its part as a peer with a face of its own does ([`crate::row_pool`]).
 
 use crate::driver_loop::InPlaceRecord;
-use crate::multicast_dispatch::TokensTold;
 use crate::wire_id::MEMBER_IDS_END;
 
 /// The tag bit an id of a member's rows has its tag from.
@@ -112,6 +111,18 @@ impl DeclKind {
             Self::Keyexpr => None,
         }
     }
+}
+
+/// Which of the tokens a member holds the end of its answer is the end of: one it did not say in it,
+/// it holds no more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokensTold {
+    /// Of none that is known: they are held as they were heard.
+    Unknown,
+    /// Of those on a key they were asked for on (`crate::declare::remote::RowSaid::apart`).
+    Asked,
+    /// Of every one.
+    Every,
 }
 
 /// Which of a member's rows a walk takes.

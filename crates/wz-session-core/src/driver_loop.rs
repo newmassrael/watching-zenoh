@@ -479,16 +479,15 @@ pub enum IterationEvent<'a, 'f> {
     /// consumer's match — stays feature-independent; only the producer (the
     /// shared RX dispatch SSOT) is `session-multicast`-gated. `Copy`.
     MulticastPeerArrived(crate::face_table::PeerFacts),
-    /// A group's member began again at the address this names, with no end of its transport heard
-    /// (`crate::multicast_dispatch::MulticastDispatcher::began_anew`): it numbers what it declares
-    /// anew. Ungated, as the others. `Copy`.
-    MulticastPeerBeganAnew(core::net::SocketAddr),
-    /// A group's member was heard by a JOIN at which what it declared is to be asked for, being owed
-    /// (`crate::multicast_dispatch::MulticastDispatcher::asks_returned`): after its arrival is
-    /// told, and at JOINs after it until its answer was heard; or one at which the last ask is to be
-    /// ended (`crate::multicast_dispatch::MulticastDispatcher::ends_ask`), no member owing it an
-    /// answer. Ungated, as the others. `Copy`.
-    MulticastPeerReturned,
+    /// What an event of a node of the group has its lines do, those the session holds of what the node
+    /// declared (`crate::multicast_dispatch::MulticastDispatcher`): behind the departure and the
+    /// arrival it is of. Ungated, as the others. `Copy`.
+    MulticastNodeDuties(crate::member_duty::NodeDuties),
+    /// The group is to be asked for what its members declared
+    /// (`crate::multicast_dispatch::MulticastDispatcher::takes_ask`), or told the end of the last ask
+    /// (`crate::multicast_dispatch::MulticastDispatcher::ends_ask`), no member owing it an answer.
+    /// Ungated, as the others. `Copy`.
+    MulticastAskDue,
     /// The group is to be named every key in full from here on: a member heard by a JOIN has not
     /// shown that it holds the list of keys the session names the group's by
     /// (`crate::peer_list`), or one the deployment states to hold it has shown that it does not.

@@ -31,21 +31,166 @@ mod generated {
 /// What a number a member states says of the life it is in.
 pub(crate) use generated::member_life_verdict::MemberLifeVerdict as MemberLife;
 
-/// Whether a member whose JOIN states `sent` next on the ring of `sn_res` goes on in the life of which
-/// `heard` was heard last and whose last JOIN stated `stated`. One nothing was heard of is unknown.
-pub(crate) fn member_life(sn_res: u8, sent: Sn, heard: Option<Sn>, stated: u32) -> MemberLife {
-    // Of a ring of 63 bits the low 32 are read, which lie as near one another as the numbers do.
-    let word = |sn: Sn| sn::to_wire(sn) as u32;
-    heard.map_or(MemberLife::Unknown, |heard| {
-        let ring = word(sn::mask_from_res(sn_res));
-        generated::member_life::member_life(word(sent), word(heard), stated, ring)
+/// The numbers of a node's reliable channel held at one address of its.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Numbers {
+    /// The one heard last, or the one before the next its JOIN stated.
+    pub heard: Sn,
+    /// The low bits of the next one its last JOIN stated.
+    pub stated: u32,
+}
+
+/// What a JOIN says of the life its node is in, of one that says it
+/// (`crate::multicast_join::JoinLife`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaidLife {
+    /// The number of the life, never 0.
+    pub number: u32,
+    /// How often what the node declares changed in it.
+    pub changes: u32,
+}
+
+/// The life held of a node that says the number of its own: each number 0 of one that says none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HeldLife {
+    number: u32,
+    /// How many of its changes were heard, and stated by its JOINs.
+    changes: u32,
+    /// The number of the life held before it.
+    last: u32,
+}
+
+/// The ring the changes of a life are counted on (`sources/algorithms/member_join.scxml`).
+const CHANGES_RING: u32 = u32::MAX >> 1;
+
+impl HeldLife {
+    /// One more change of the life was heard.
+    pub(crate) fn changed(self) -> Self {
+        let changes = self.changes.wrapping_add(1) & CHANGES_RING;
+        if self.number == 0 {
+            self
+        } else {
+            Self { changes, ..self }
+        }
+    }
+
+    /// The life held behind a JOIN that says `said`, read as `life`.
+    pub(crate) fn after(self, said: Option<SaidLife>, life: MemberLife) -> Self {
+        let Some(SaidLife { number, changes }) = said else {
+            return Self::default();
+        };
+        let begun = |last| Self {
+            number,
+            changes: changes & CHANGES_RING,
+            last,
+        };
+        match life {
+            MemberLife::Before => self,
+            MemberLife::Other => begun(self.number),
+            MemberLife::Unknown | MemberLife::UnknownNamed => begun(0),
+            MemberLife::Same | MemberLife::SameMissed | MemberLife::SameSkipped => {
+                let ahead = changes.wrapping_sub(self.changes) & CHANGES_RING;
+                if ahead > CHANGES_RING >> 1 {
+                    self
+                } else {
+                    begun(self.last)
+                }
+            }
+        }
+    }
+}
+
+/// What of a node a word of it is read by: the life held, and the numbers held at the address the word
+/// came from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Held {
+    /// The life held; `None` of a node not met.
+    pub life: Option<HeldLife>,
+    /// The node was met at that address last.
+    pub last: bool,
+    /// The numbers held there, `None` where it was not met.
+    pub numbers: Option<Numbers>,
+    /// Those held there before its last JOIN read as unknown, till a frame went on from that JOIN.
+    pub was: Option<Numbers>,
+}
+
+/// What a JOIN or a frame says of the life held, as `group_member.scxml` is given it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Judged {
+    pub life: MemberLife,
+    pub was: MemberLife,
+}
+
+/// Of a ring of 63 bits the low 32 are read, which lie as near one another as the numbers do.
+fn word(sn: Sn) -> u32 {
+    sn::to_wire(sn) as u32
+}
+
+/// Whether a member whose JOIN states `sent` next, or whose frame is `sent`, on the ring `ring`, goes on
+/// in the life `held` is of. One nothing was heard of is unknown.
+pub(crate) fn member_life(ring: Sn, sent: Sn, held: Option<Numbers>) -> MemberLife {
+    held.map_or(MemberLife::Unknown, |Numbers { heard, stated }| {
+        generated::member_life::member_life(word(sent), word(heard), stated, word(ring))
     })
+}
+
+/// What a JOIN that states `sent` next on the ring `ring` and says `said` of its life says of the life
+/// `held` (`member_join_schema.scxml`): the one place that is judged.
+pub(crate) fn judge_join(said: Option<SaidLife>, sent: Sn, ring: Sn, held: Held) -> Judged {
+    let SaidLife { number, changes } = said.unwrap_or(SaidLife {
+        number: 0,
+        changes: 0,
+    });
+    let life = held.life.unwrap_or_default();
+    // An address with no number of the node's held says of none that it was missed there.
+    let first = Numbers {
+        heard: sent.wrapping_sub(1) & ring,
+        stated: word(sent),
+    };
+    let at = held.numbers.unwrap_or(first);
+    let named = number != 0 || life.number != 0;
+    Judged {
+        life: if held.last || named {
+            generated::member_join::member_join(
+                number,
+                changes,
+                life.number,
+                life.changes,
+                life.last,
+                held.life.is_some() && held.numbers.is_some(),
+                word(sent),
+                word(at.heard),
+                at.stated,
+                word(ring),
+            )
+        } else {
+            MemberLife::Unknown
+        },
+        was: if named {
+            MemberLife::Unknown
+        } else if held.last {
+            member_life(ring, sent, held.was)
+        } else {
+            member_life(ring, sent, held.numbers)
+        },
+    }
+}
+
+/// What a frame numbered `sent` on the ring `ring`, from the address its node was met at last, says of the
+/// life `held` (`member_frame_schema.scxml`).
+pub(crate) fn judge_frame(sent: Sn, ring: Sn, held: Held) -> Judged {
+    Judged {
+        life: member_life(ring, sent, held.numbers),
+        was: member_life(ring, sent, held.was),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::generated::member_life::member_life as judged;
-    use super::{member_life, MemberLife};
+    use super::{
+        judge_frame, judge_join, member_life, Held, HeldLife, Judged, MemberLife, Numbers, SaidLife,
+    };
     use crate::sn;
 
     /// How far `to` is past `from` on the ring of `ring`, negative behind it.
@@ -193,12 +338,109 @@ mod tests {
     /// member with no number read as one that goes on.
     #[test]
     fn the_number_zero_is_no_case_of_its_own() {
-        let last = sn::mask_from_res(0);
+        let ring = sn::mask_from_res(0);
         let zero = sn::from_wire(0);
-        assert_eq!(member_life(0, zero, Some(last), 0x7e), MemberLife::Same);
-        let heard = Some(sn::from_wire(3));
-        assert_eq!(member_life(0, zero, heard, 0x7f), MemberLife::Same);
-        assert_eq!(member_life(0, zero, heard, 0), MemberLife::Unknown);
-        assert_eq!(member_life(0, zero, None, 0), MemberLife::Unknown);
+        let life = |heard, stated| member_life(ring, zero, Some(Numbers { heard, stated }));
+        assert_eq!(life(ring, 0x7e), MemberLife::Same);
+        assert_eq!(life(sn::from_wire(3), 0x7f), MemberLife::Same);
+        assert_eq!(life(sn::from_wire(3), 0), MemberLife::Unknown);
+        assert_eq!(member_life(ring, zero, None), MemberLife::Unknown);
+    }
+
+    fn numbers(heard: u64, stated: u32) -> Option<Numbers> {
+        let heard = sn::from_wire(heard);
+        Some(Numbers { heard, stated })
+    }
+
+    /// Of a node that says no number of its life the address it was met at last tells by its numbers, and
+    /// by those held before while they are kept; another address by its own, as the ones `was` is read
+    /// by. Turned red by either read at the other, or by a node met nowhere read as one that goes on.
+    #[test]
+    fn a_join_is_read_by_the_numbers_of_the_address_it_came_from() {
+        let ring = sn::mask_from_res(2);
+        let read = |last, numbers, was| {
+            let life = Some(HeldLife::default());
+            let held = Held {
+                life,
+                last,
+                numbers,
+                was,
+            };
+            let Judged { life, was } = judge_join(None, sn::from_wire(7), ring, held);
+            (life, was)
+        };
+        use MemberLife::{Same, SameMissed, Unknown};
+        assert_eq!(read(true, numbers(6, 6), None), (Same, Unknown));
+        assert_eq!(read(true, numbers(4, 4), None), (SameMissed, Unknown));
+        assert_eq!(
+            read(true, numbers(900, 800), numbers(6, 6)),
+            (Unknown, Same)
+        );
+        assert_eq!(read(false, numbers(6, 6), None), (Unknown, Same));
+        assert_eq!(read(false, numbers(4, 4), None), (Unknown, SameMissed));
+        assert_eq!(read(false, None, None), (Unknown, Unknown));
+        let held = Held {
+            life: None,
+            last: false,
+            numbers: None,
+            was: None,
+        };
+        let met = judge_join(None, sn::from_wire(7), ring, held);
+        assert_eq!((met.life, met.was), (Unknown, Unknown));
+    }
+
+    /// One that says the number is told by it at whichever address, and by no number of its channel but
+    /// one missed. Turned red by an address read first, or a life kept behind a JOIN of another.
+    #[test]
+    fn a_join_that_says_its_life_is_read_by_it() {
+        use MemberLife::{Before, Other, Same, SameMissed, SameSkipped, Unknown, UnknownNamed};
+        let ring = sn::mask_from_res(2);
+        let says = |number, changes| Some(SaidLife { number, changes });
+        let read = |said, life, last, numbers| {
+            let held = Held {
+                life: Some(life),
+                last,
+                numbers,
+                was: None,
+            };
+            let judged = judge_join(said, sn::from_wire(7), ring, held);
+            assert_eq!(judged.was, Unknown);
+            (judged.life, life.after(said, judged.life))
+        };
+        let (met, held) = read(says(5, 1), HeldLife::default(), true, numbers(6, 6));
+        assert_eq!(met, UnknownNamed);
+        for last in [true, false] {
+            assert_eq!(read(says(5, 1), held, last, numbers(6, 6)), (Same, held));
+            assert_eq!(read(says(5, 1), held, last, numbers(4, 4)).0, SameSkipped);
+            assert_eq!(read(says(5, 1), held, last, None), (Same, held));
+        }
+        assert_eq!(read(says(5, 0), held, true, numbers(6, 6)), (Same, held));
+        let (missed, more) = read(says(5, 2), held, true, numbers(6, 6));
+        assert_eq!((missed, more), (SameMissed, held.changed()));
+        let (other, next) = read(says(6, 0), held, true, numbers(6, 6));
+        assert_eq!(other, Other);
+        assert_eq!(read(says(5, 1), next, true, numbers(6, 6)), (Before, next));
+        let (unsaid, none) = read(None, held, true, numbers(6, 6));
+        assert_eq!((unsaid, none), (Unknown, HeldLife::default()));
+        assert_eq!(
+            none.changed(),
+            none,
+            "of one that says no life nothing is counted"
+        );
+    }
+
+    #[test]
+    fn a_frame_is_read_by_the_numbers_held_and_by_those_before() {
+        let ring = sn::mask_from_res(2);
+        let held = Held {
+            life: Some(HeldLife::default()),
+            last: true,
+            numbers: numbers(900, 901),
+            was: numbers(6, 6),
+        };
+        let read = |sent| judge_frame(sn::from_wire(sent), ring, held);
+        assert_eq!(read(901).life, MemberLife::Same);
+        assert_eq!(read(7).was, MemberLife::Same);
+        assert_eq!(read(9).was, MemberLife::SameMissed);
     }
 }

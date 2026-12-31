@@ -80,17 +80,15 @@ pub struct RxHead {
 /// Laid out as declared (`repr(C)`), the gates each frame is judged by last (`peer_row`, "Lines").
 #[repr(C)]
 pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>, N = ()> {
-    /// The peer's zenoh id; `None` while the row holds no peer, but for one it remembers
-    /// ([`Self::remember`]). The gates are those of the peer named, and admitted nothing where none
-    /// is.
+    /// The peer's zenoh id; `None` while the row holds no peer. The gates are those of the peer named,
+    /// and admitted nothing where none is.
     zid: Option<SessionZid>,
     /// The peer's role, as its Init or JOIN stated it; `None` while the row holds no peer.
     whatami: Option<WhatAmI>,
     /// What the peer's table notes of it beside what every transport keeps: up to four bytes, which
     /// lie in those the id and the role leave ahead of the words. Nothing of a link's peer.
     noted: N,
-    /// The millisecond the peer was last heard in, on the session's monotonic clock; of one the row
-    /// remembers, where it stood and till when it is kept ([`Self::remember`]).
+    /// The millisecond the peer was last heard in, on the session's monotonic clock.
     heard_ms: W,
     /// The lease the peer is held to, in milliseconds: the one it stated, before the transport's
     /// own cap ([`Self::lapsed`]).
@@ -108,15 +106,12 @@ const _: () = assert!(
     "what a table notes of a peer takes bytes of its own"
 );
 
-/// How many leases from when it was last heard a peer is kept in the row that remembers it, ahead of
-/// another met first: a table that may add a row adds it while the row is kept. A hold-down as TCP's
+/// How many leases from when it was last heard a peer is kept in its row, ahead of another met first: a
+/// table that may add a row adds it while the row is kept. A hold-down as TCP's
 /// TIME-WAIT is one (RFC 9293, 3.6.1), so the rows of peers that never come back are bounded by
 /// those let go of in that time. The silence a peer's numbers are taken to go on past
 /// (`near` of `sources/algorithms/member_life.scxml`).
 const KEPT_LEASES: u64 = 6;
-
-/// How long of a remembered peer's address `PeerCommon::heard_ms` holds in its low bits.
-const REMEMBERED_AT_BITS: u32 = 32;
 
 impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     /// A row that holds no peer, its gates on the ring of `mask`.
@@ -165,8 +160,11 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     /// peer's loss and a link's reopen do.
     pub fn clear(&mut self) {
         self.zid = None;
+        self.whatami = None;
         self.gates.clear();
-        self.remember(0);
+        self.heard_ms.store(0, Ordering::Relaxed);
+        self.lease_ms.store(0, Ordering::Relaxed);
+        self.read_chains_at(crate::extpatch::NO_PATCH);
     }
 
     /// Note `noted` of the peer the row holds.
@@ -179,57 +177,16 @@ impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
         self.noted
     }
 
-    /// Hold the peer no more and remember it: one let go of while it may still stand, which its table
-    /// knows by its id when it is met again, by `at`, what its table makes of the address it stood at,
-    /// and by its gates, which stay where it was heard last. It is kept for [`KEPT_LEASES`] of its own
-    /// from then ([`Self::is_kept`]). A table clears the row ([`Self::clear`]) before it admits another
-    /// peer to it.
-    pub fn remember(&mut self, at: u32) {
-        self.whatami = None;
-        let lease_ms = self.lease_ms.load(Ordering::Relaxed);
-        let heard_ms = self.heard_ms.load(Ordering::Relaxed);
-        let until_ms = heard_ms.saturating_add(lease_ms.saturating_mul(KEPT_LEASES));
-        let word = until_ms.wrapping_shl(REMEMBERED_AT_BITS) | u64::from(at);
-        self.heard_ms.store(word, Ordering::Relaxed);
-        self.lease_ms.store(0, Ordering::Relaxed);
-        self.read_chains_at(crate::extpatch::NO_PATCH);
-    }
-
-    /// A frame of the remembered peer, of head `head`, arrived and was not read: `numbers` of its
-    /// channel are not lost, its own and any its sender says by it that it left out. One behind what
-    /// was heard counts none: its number was met as a later one was read.
-    #[cfg(wz_group_counts_loss)]
-    pub(crate) fn turn_away(&self, head: RxHead, numbers: u32) {
-        let sn = crate::sn::from_wire(head.sn);
-        if self.gates.admits(head.priority, head.reliable, sn) {
-            let held = u64::from(self.turned_away());
-            let held = held.saturating_add(numbers.into());
-            self.lease_ms.store(held, Ordering::Relaxed);
-        }
-    }
-
-    /// How many numbers of the remembered peer are known not to be lost though none was read
-    /// ([`Self::turn_away`]), kept in the word of the lease, which such a row has none of.
-    #[cfg(wz_group_counts_loss)]
-    pub(crate) fn turned_away(&self) -> u32 {
-        u32::try_from(self.lease_ms.load(Ordering::Relaxed)).unwrap_or(u32::MAX)
-    }
-
-    /// What [`Self::remember`] was told of the address of the peer the row remembers.
-    pub fn remembered_at(&self) -> u32 {
-        self.heard_ms.load(Ordering::Relaxed) as u32
-    }
-
-    /// Whether the row remembers a peer it is to keep at `now_ms` ([`Self::remember`]). The instant is
-    /// read by the bits the word has for it, which go round in weeks: one past for half of those reads
-    /// as one to come, and costs its table a row.
+    /// Whether a peer that is heard no more is kept in the row at `now_ms`: for [`KEPT_LEASES`] of its
+    /// own from when it was heard last.
     pub fn is_kept(&self, now_ms: u64) -> bool {
-        let until_ms = self.heard_ms.load(Ordering::Relaxed) >> REMEMBERED_AT_BITS;
-        let left_ms = (until_ms as u32).wrapping_sub(now_ms as u32);
-        self.zid.is_some() && (1..=u32::MAX >> 1).contains(&left_ms)
+        self.lease_ms().is_some_and(|lease_ms| {
+            let heard_ms = self.heard_ms.load(Ordering::Relaxed);
+            now_ms < heard_ms.saturating_add(lease_ms.saturating_mul(KEPT_LEASES))
+        })
     }
 
-    /// The peer's zenoh id, `None` while the row holds no peer and remembers none.
+    /// The peer's zenoh id, `None` while the row holds no peer.
     pub fn zid(&self) -> Option<&SessionZid> {
         self.zid.as_ref()
     }
@@ -438,55 +395,16 @@ mod common_tests {
         assert!(!peer.honours_fragment_markers());
     }
 
-    /// A row that remembers a peer keeps its id and its gates and nothing else of it, and a cleared
-    /// one neither. Turned red by gates cleared as the peer is let go of, or kept for the next one.
+    /// A row keeps a peer heard no more for six of its leases from when it was last heard, and a cleared
+    /// one keeps none. Turned red by a peer kept from the clock's 0, or for a lease that is not its own.
     #[test]
-    fn a_remembered_peer_keeps_its_id_and_its_gates() {
+    fn a_peer_is_kept_for_six_of_its_leases() {
         let mut peer = admitted(100, 10);
-        assert_eq!(peer.admit_head(head(true, 5)), RxAdmit::Accept);
-        peer.remember(7);
-        assert_eq!(peer.zid(), Some(&[1, 2, 3, 4].into()));
-        assert_eq!((peer.whatami(), peer.remembered_at()), (None, 7));
-        assert_eq!(peer.gates().last_reliable(), Some(from_wire(5)));
+        assert!(peer.is_kept(111), "as its lease ends");
+        assert!(peer.is_kept(609));
+        assert!(!peer.is_kept(610));
         peer.clear();
-        assert_eq!((peer.zid(), peer.remembered_at()), (None, 0));
-        assert_eq!(peer.gates().last_reliable(), None);
-    }
-
-    /// A row keeps the peer it remembers for six of its leases from when it was last heard, over the
-    /// end of the bits the instant is held by too, and a cleared one keeps none. Turned red by a peer
-    /// kept from the clock's 0, for a lease that is not its own, or read by its address.
-    #[test]
-    fn a_remembered_peer_is_kept_for_six_of_its_leases() {
-        for heard_ms in [10, u64::from(u32::MAX) - 300] {
-            let mut peer = admitted(100, heard_ms);
-            peer.remember(u32::MAX);
-            assert_eq!(peer.remembered_at(), u32::MAX);
-            assert!(peer.is_kept(heard_ms + 101), "as its lease ends");
-            assert!(peer.is_kept(heard_ms + 599));
-            assert!(!peer.is_kept(heard_ms + 600));
-            peer.clear();
-            assert!(!peer.is_kept(heard_ms + 101));
-        }
-    }
-
-    /// The numbers a remembered peer's frames say were not lost are counted, those of a frame behind
-    /// what was heard are not, and none moves the gates. Turned red by a count that takes every frame,
-    /// or by one kept for the next peer remembered.
-    #[cfg(wz_group_counts_loss)]
-    #[test]
-    fn the_frames_of_a_remembered_peer_are_counted_and_move_nothing() {
-        let mut peer = admitted(100, 10);
-        assert_eq!(peer.admit_head(head(true, 5)), RxAdmit::Accept);
-        peer.remember(7);
-        assert_eq!(peer.turned_away(), 0, "none yet, whatever lease it stated");
-        peer.turn_away(head(true, 9), 2);
-        peer.turn_away(head(true, 7), 1);
-        peer.turn_away(head(true, 5), 1);
-        assert_eq!(peer.turned_away(), 3);
-        assert_eq!(peer.gates().last_reliable(), Some(from_wire(5)));
-        peer.clear();
-        assert_eq!(peer.turned_away(), 0);
+        assert!(!peer.is_kept(111));
     }
 
     /// A reopen leaves the gates admitting the first frame they see on the ring it names, the

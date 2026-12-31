@@ -105,18 +105,17 @@ pub(crate) const fn entity_member(id: u64) -> Option<u64> {
 #[cfg(feature = "group-key-form")]
 pub const HOLDS_NO_LIST: u64 = 1 << 32;
 
-/// The tag of the sender `sender` names, without the mark beside it (`HOLDS_NO_LIST`): what names the
-/// row of a group's member, and what an entity's id gives back ([`entity_sender`]).
+/// The mark beside it that the node was met at another address since it was at the one a word of it
+/// came from: nothing on the wire says of that word whether the life the node is in said it, or one
+/// before whose word came late.
+pub const MET_ELSEWHERE_SINCE: u64 = 1 << 33;
+
+/// The tag of the sender `sender` names, without the marks beside it (`HOLDS_NO_LIST`,
+/// [`MET_ELSEWHERE_SINCE`]): what names a node of a group, and what an entity's id gives back
+/// ([`entity_sender`]).
 #[inline(always)]
 pub const fn sender_tag(sender: u64) -> u64 {
-    #[cfg(feature = "group-key-form")]
-    {
-        sender & u32::MAX as u64
-    }
-    #[cfg(not(feature = "group-key-form"))]
-    {
-        sender
-    }
+    sender & u32::MAX as u64
 }
 
 /// A request's id, which its responses name

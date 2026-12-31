@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The machine of one node of a multicast group as the group's table holds it ([`MemberNode`]), and
-//! what it has the session do ([`Duty`]).
+//! The machine of one node of a multicast group as the group's table holds it ([`MemberNode`]).
 //!
 //! `sources/session/proposed/group_member.scxml` decides everything there is to decide of a node.
 //! Here an event is given to its machine, and what the machine answers is told in the order it
@@ -12,30 +11,25 @@ use crate::group_member::{
     GroupMemberActions, GroupMemberDueEnum as Due, GroupMemberMachine, GroupMemberPolicy,
     GroupMemberVerdictEnum,
 };
-use crate::member_life::MemberLife;
+use crate::member_duty::{Duties, Duty};
+use crate::member_life::{HeldLife, MemberLife};
 use core::cell::{Cell, RefCell};
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 const MEMBER_NODE_SESSION_ID: SessionId = sce_rust_runtime::session_id!("group-member");
 
-macro_rules! duties {
-    ($($(#[$doc:meta])* $name:ident = $op:ident),* $(,)?) => {
-        /// One thing the machine of a node has its session do, by the name its document gives it.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Duty {
-            $($(#[$doc])* $name),*
-        }
+/// What a turn of the machine had done so far, empty between two turns.
+#[derive(Default)]
+pub struct Recorded(Cell<Duties>);
 
-        impl Duty {
-            const ALL: &'static [Self] = &[$(Self::$name),*];
-        }
-
+macro_rules! performs {
+    ($($op:ident => $name:ident),* $(,)?) => {
         impl GroupMemberActions for Recorded {
             const REALIZATION: ::sce_rust_runtime::ActionRealization =
                 ::sce_rust_runtime::ActionRealization::Performs;
 
             $(fn $op(&mut self) {
-                self.record(Duty::$name);
+                self.0.get_mut().record(Duty::$name);
             })*
 
             fn impossible(&mut self) {
@@ -45,81 +39,23 @@ macro_rules! duties {
     };
 }
 
-duties! {
-    /// The node is a member again.
-    Came = came,
-    /// It is a member no more.
-    Went = went,
-    /// No line of the node's is confirmed any more.
-    LinesUnsure = lines_unsure,
-    /// The lines, and the numbers held, may be of a life that is over.
-    DoubtLife = doubt_life,
-    /// The same, behind a JOIN no frame went on from.
-    DoubtLifeAgain = doubt_life_again,
-    /// The lines the last doubt gave a lease are the life's that goes on.
-    KeepFormer = keep_former,
-    /// The lines of the life before are over.
-    EndLife = end_life,
-    /// The lines said since the last JOIN are the held life's.
-    SettleLines = settle_lines,
-    /// The ask goes out.
-    SayAsk = say_ask,
-    /// Each line told gone by the lease alone is told there again.
-    TellHeld = tell_held,
-    /// The line of the token said stands.
-    StandLine = stand_line,
-    /// The line of the token taken back is over.
-    EndLine = end_line,
-    /// Each line of a token the ask covered and no word confirmed is over.
-    SweepUnsure = sweep_unsure,
-    /// The same of the lines of its subscribers and its queryables.
-    SweepRest = sweep_rest,
-    /// Each line of the life before that no word confirmed since is over.
-    SweepFormer = sweep_former,
-    /// The lines are let go of.
-    DropLines = drop_lines,
-}
-
-/// How many bits of [`Duties`] say one duty.
-const DUTY_BITS: u32 = 5;
-
-/// How many duties the word of an event holds.
-const DUTIES_HELD: u32 = u64::BITS / DUTY_BITS;
-
-// None of them is said by the value that says there is none.
-const _: () = assert!(Duty::ALL.len() < 1 << DUTY_BITS);
-
-/// What a turn of the machine had done so far, empty between two turns.
-#[derive(Default)]
-pub struct Recorded(Cell<u64>);
-
-impl Recorded {
-    fn record(&mut self, duty: Duty) {
-        let told = self.0.get_mut();
-        let at = u64::BITS.saturating_sub(told.leading_zeros());
-        let at = at.next_multiple_of(DUTY_BITS);
-        debug_assert!(
-            at < DUTIES_HELD * DUTY_BITS,
-            "an event has a node's session do no more"
-        );
-        *told |= (duty as u64).wrapping_add(1).checked_shl(at).unwrap_or(0);
-    }
-}
-
-/// The duties of one event, in the order they are to be done.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[must_use = "the machine went on as if each was done"]
-pub struct Duties(u64);
-
-impl Iterator for Duties {
-    type Item = Duty;
-
-    fn next(&mut self) -> Option<Duty> {
-        let said = self.0 & ((1 << DUTY_BITS) - 1);
-        self.0 >>= DUTY_BITS;
-        let at = usize::try_from(said).ok()?.checked_sub(1)?;
-        Duty::ALL.get(at).copied()
-    }
+performs! {
+    came => Came,
+    went => Went,
+    lines_unsure => LinesUnsure,
+    doubt_life => DoubtLife,
+    doubt_life_again => DoubtLifeAgain,
+    keep_former => KeepFormer,
+    end_life => EndLife,
+    settle_lines => SettleLines,
+    say_ask => SayAsk,
+    tell_held => TellHeld,
+    stand_line => StandLine,
+    end_line => EndLine,
+    sweep_unsure => SweepUnsure,
+    sweep_rest => SweepRest,
+    sweep_former => SweepFormer,
+    drop_lines => DropLines,
 }
 
 /// What the document reads a JOIN and a frame by, from the answer of the documents that judge one.
@@ -204,6 +140,12 @@ impl Hours {
 pub struct MemberNode {
     machine: RefCell<GroupMemberMachine<Recorded>>,
     hours: Hours,
+    /// The life held of it, of one whose JOINs say the number of theirs.
+    pub(crate) life: Cell<HeldLife>,
+    /// It is a member ([`Duty::Came`]).
+    here: Cell<bool>,
+    /// It stood at more than one address, and no address of its was told gone since.
+    pub(crate) far: Cell<bool>,
 }
 
 impl MemberNode {
@@ -217,14 +159,44 @@ impl MemberNode {
         Self {
             machine: RefCell::new(machine),
             hours: Hours::new(),
+            life: Cell::new(HeldLife::default()),
+            here: Cell::new(false),
+            far: Cell::new(false),
         }
     }
 
-    /// Give the machine one event, by `event`, which calls the door of the machine the event has.
-    pub fn give(&self, event: impl FnOnce(&mut GroupMemberMachine<Recorded>)) -> Duties {
-        let mut machine = self.machine.borrow_mut();
-        event(&mut machine);
-        Duties(machine.actions().0.take())
+    /// Give the machine one event at `now_ms`, by `event`, which calls the door of the machine the event
+    /// has. What of its duties is the node's own is done here.
+    pub fn give(
+        &self,
+        now_ms: u64,
+        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+    ) -> Duties {
+        let duties = {
+            let mut machine = self.machine.borrow_mut();
+            event(&mut machine);
+            machine.actions().0.take()
+        };
+        for duty in duties {
+            match duty {
+                Duty::Came => self.here.set(true),
+                Duty::Went => self.here.set(false),
+                Duty::SayAsk => self.hours.asked.set(Instant::of(now_ms)),
+                Duty::SweepFormer | Duty::DropLines => self.former_ended(),
+                _ => {}
+            }
+        }
+        duties
+    }
+
+    /// Whether the node is a member: from [`Duty::Came`] to [`Duty::Went`].
+    pub fn here(&self) -> bool {
+        self.here.get()
+    }
+
+    /// Which event of its time it waits for, and how many asks of its beat were made.
+    pub fn due(&self) -> (Due, u8) {
+        self.read(|policy| (policy.due(), policy.asks()))
     }
 
     /// What the machine says of itself, by `read`.
@@ -232,15 +204,10 @@ impl MemberNode {
         read(self.machine.borrow().policy())
     }
 
-    /// An ask that covers the node left at `now_ms` ([`Duty::SayAsk`]).
-    pub fn asked(&self, now_ms: u64) {
-        self.hours.asked.set(Instant::of(now_ms));
-    }
-
-    /// When the event of its time that comes next does, as it was asked last ([`Self::asked`]) and its
+    /// When the event of its time that comes next does, as it was asked last ([`Duty::SayAsk`]) and its
     /// lease is `lease_ms`: 0 at once, `None` for never.
     pub fn due_ms(&self, lease_ms: u64, now_ms: u64) -> Option<u64> {
-        let (due, asks) = self.read(|policy| (policy.due(), policy.asks()));
+        let (due, asks) = self.due();
         self.hours.due_ms(due, asks, lease_ms, now_ms)
     }
 
@@ -272,29 +239,6 @@ impl Default for MemberNode {
 mod tests {
     use super::*;
 
-    fn told(duties: &[Duty]) -> std::vec::Vec<Duty> {
-        let mut recorded = Recorded::default();
-        for duty in duties {
-            recorded.record(*duty);
-        }
-        Duties(recorded.0.take()).collect()
-    }
-
-    #[test]
-    fn what_a_turn_recorded_is_told_in_its_order() {
-        assert_eq!(told(&[]), []);
-        for duty in Duty::ALL {
-            assert_eq!(told(&[*duty]), [*duty]);
-        }
-        let both = [Duty::Went, Duty::Came, Duty::Came, Duty::DropLines];
-        assert_eq!(told(&both), both);
-        // As many as the word holds, the last value of a duty at its lower end.
-        let full: std::vec::Vec<Duty> = (Duty::ALL.iter().rev().copied().cycle())
-            .take(DUTIES_HELD as usize)
-            .collect();
-        assert_eq!(told(&full), full);
-    }
-
     #[test]
     fn a_verdict_keeps_its_name_in_the_nodes_document() {
         for raw in 0..=u8::MAX {
@@ -313,16 +257,20 @@ mod tests {
     #[test]
     fn a_turn_tells_its_own_duties_alone() {
         let node = MemberNode::new();
-        assert_eq!(node.give(|_| {}).count(), 0, "a node not met yet has none");
-        let met = node.give(|machine| {
+        assert_eq!(
+            node.give(1_000, |_| {}).count(),
+            0,
+            "a node not met yet has none"
+        );
+        let met = node.give(1_000, |machine| {
             machine.process_node_join_with(crate::group_member::GroupMemberNodeJoinRef {
                 life: MemberLife::Unknown.into(),
                 was: MemberLife::Unknown.into(),
                 far: false,
             });
         });
-        assert_ne!(met.count(), 0, "a node met has some");
-        assert_eq!(node.give(|_| {}).count(), 0, "none is told twice");
+        assert!(met.has(Duty::Came) && node.here(), "a node met is a member");
+        assert_eq!(node.give(1_000, |_| {}).count(), 0, "none is told twice");
     }
 
     #[test]

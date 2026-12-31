@@ -3432,6 +3432,10 @@ mod member_life;
 #[cfg(feature = "session-multicast")]
 pub mod member_node;
 
+// The names of what that machine has the session do. Ungated, as the events of the session's observer
+// name them.
+pub mod member_duty;
+
 // What a session asks its group, written by one writer, and the number it asks for tokens by.
 #[cfg(feature = "session-multicast")]
 pub mod group_ask;

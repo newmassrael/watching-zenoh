@@ -1084,6 +1084,23 @@ impl<W: WordCell> RxConduitWords<W> {
         self.select(crate::qos::Priority::DEFAULT).row().reliable
     }
 
+    /// Whether `sn` is the next number of the reliable channel of `priority`.
+    #[cfg(feature = "session-multicast")]
+    #[inline]
+    pub(crate) fn is_next(&self, priority: crate::qos::Priority, sn: Sn) -> bool {
+        let last = word_rx(self.select(priority).reliable.load(Ordering::Acquire));
+        last.is_some_and(|last| last.wrapping_add(1) & self.ring() == sn)
+    }
+
+    /// The DEFAULT conduit's reliable channel back to standing at `last`, which it stood at before.
+    #[cfg(feature = "session-multicast")]
+    pub(crate) fn go_back(&self, last: Sn) {
+        let stated = self.select(crate::qos::Priority::DEFAULT);
+        stated
+            .reliable
+            .store(rx_word(Some(last)), Ordering::Release);
+    }
+
     /// Every channel back to having admitted nothing; the ring stays.
     pub fn clear(&self) {
         self.hold(None);

@@ -1,0 +1,1555 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The nodes of a group's member table: what every address of one node shares.
+//!
+//! A row of the table is an address a node sends from. What a node is, whether it is there and what is
+//! known of the lines it declared, is of the node and not of any address: its machine lies in one row
+//! ([`NodeSeat`]), which each row of its addresses names ([`PeerSlot::home`]). The table reads what the
+//! wire says of a node by the numbers of the address it came from ([`crate::member_life`]), gives it to
+//! the machine as the event it is, and does at its rows what the machine answers; what it answers for the
+//! lines goes to whoever holds them ([`NodeDuties`]). No event is judged here.
+
+use super::*;
+use crate::group_member::{
+    GroupMemberAnswerEndRef, GroupMemberDueEnum as Due, GroupMemberEvent, GroupMemberMachine,
+    GroupMemberNodeFrameRef, GroupMemberNodeJoinRef, GroupMemberWordEndRef,
+    GroupMemberWordTokenRef,
+};
+use crate::member_duty::{Duty, NodeDuties};
+use crate::member_life::{judge_frame, judge_join, Held, Judged, MemberLife, Numbers, SaidLife};
+use crate::member_node::{MemberNode, Recorded};
+use core::cell::Cell;
+
+/// Whether a member stands at the address of a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ear {
+    /// It does, or the row has no address.
+    Stands,
+    /// It was heard there no more within its lease, or not since the group's link was laid again. The
+    /// numbers held of it stay, by which a word of it from there is read.
+    Fell,
+    /// The same, its last JOIN from there stating terms it can not be read by.
+    Unshared,
+}
+
+/// The room of a row for one node, which need not be the one whose address the row is.
+pub(super) struct NodeSeat {
+    /// A node has it.
+    taken: bool,
+    /// The row of the address it was met at last. It stands where any of the node's does.
+    last: Cell<u16>,
+    /// The numbers held at that address before the JOIN that has yet to be gone on from
+    /// ([`Held::was`]).
+    was: Cell<Option<Numbers>>,
+    node: MemberNode,
+}
+
+impl NodeSeat {
+    pub(super) fn free() -> Self {
+        Self {
+            taken: false,
+            last: Cell::new(0),
+            was: Cell::new(None),
+            node: MemberNode::new(),
+        }
+    }
+}
+
+/// What the head of a frame came to where its node's machine was asked of it
+/// ([`MulticastDispatcher::judge_head`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "what the node's machine answered is told to the session's observer"]
+pub struct HeadMet {
+    pub judged: HeadIngest,
+    /// The member that stands again at the address the frame came from.
+    pub arrived: Option<PeerFacts>,
+    pub duties: NodeDuties,
+}
+
+impl HeadMet {
+    const fn of(judged: HeadIngest) -> Self {
+        Self {
+            judged,
+            arrived: None,
+            duties: NodeDuties::NONE,
+        }
+    }
+}
+
+/// What a walk of the table's times found ([`MulticastDispatcher::sweep_one`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "what ended is told to the session's observer"]
+pub struct Lapsed {
+    /// The member whose lease ran out at its address; `None` where a time of a node came.
+    pub lost: Option<MulticastPeerLost>,
+    pub duties: NodeDuties,
+}
+
+/// The end of an answer a node said, as `group_member.scxml` reads it (`answer_end_schema.scxml`).
+pub type AnswerEnd = GroupMemberAnswerEndRef;
+
+/// A row's number in the 16 bits a row names another by.
+fn short(row: usize) -> u16 {
+    u16::try_from(row).unwrap_or(u16::MAX)
+}
+
+impl<W: MemberRow> PeerSlot<W> {
+    /// The numbers held of the node at the row's address: `None` where it admitted none.
+    fn numbers(&self) -> Option<Numbers> {
+        let heard = self.rx.gates().last_reliable()?;
+        let stated = self.rx.noted();
+        Some(Numbers { heard, stated })
+    }
+
+    /// The row's gates and what its JOIN stated back to `held`.
+    fn goes_back_to(&mut self, held: Numbers) {
+        self.rx.gates().go_back(held.heard);
+        self.rx.note(held.stated);
+    }
+}
+
+impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
+    MulticastDispatcher<MAX_PEERS, Grow, W>
+{
+    /// The seat `home` where a node has it.
+    fn seat(&self, home: usize) -> Option<&NodeSeat> {
+        (self.peers.get(home))
+            .map(|row| &row.seat)
+            .filter(|seat| seat.taken)
+    }
+
+    /// The seat of the node whose address row `row` is.
+    pub(super) fn seat_of(&self, row: usize) -> Option<&NodeSeat> {
+        self.seat(self.home_at(row)?)
+    }
+
+    /// Which seat that is.
+    fn home_at(&self, row: usize) -> Option<usize> {
+        let slot = self.peers.get(row).filter(|slot| slot.src.is_some())?;
+        Some(usize::from(slot.home))
+    }
+
+    /// The seat of the node `zid`; `None` of one no row knows of.
+    fn home_of(&self, zid: &SessionZid) -> Option<usize> {
+        let mut rows = self.peers.iter();
+        let its = |slot: &&PeerSlot<W>| slot.src.is_some() && slot.rx.zid() == Some(zid);
+        rows.find(its).map(|slot| usize::from(slot.home))
+    }
+
+    /// The rows of the addresses of the node of seat `home`, whether it stands at them or did.
+    fn rows_of(&self, home: usize) -> impl Iterator<Item = (usize, &PeerSlot<W>)> + '_ {
+        let its = move |(_, slot): &(usize, &PeerSlot<W>)| {
+            slot.src.is_some() && usize::from(slot.home) == home
+        };
+        self.peers.iter().enumerate().filter(its)
+    }
+
+    /// Of those addresses the row of the one it was heard at last, where `which` holds of it.
+    fn heard_last_at(
+        &self,
+        home: usize,
+        which: impl Fn(usize, &PeerSlot<W>) -> bool,
+    ) -> Option<usize> {
+        let rows = self.rows_of(home).filter(|(at, slot)| which(*at, slot));
+        rows.max_by_key(|(_, slot)| slot.rx.lapse_due_ms())
+            .map(|(at, _)| at)
+    }
+
+    /// The node of row `row` was met at that address last. Said of one it stands at alone too.
+    pub fn is_met_last(&self, row: usize) -> bool {
+        self.seat_of(row)
+            .is_some_and(|seat| usize::from(seat.last.get()) == row)
+    }
+
+    /// The tag of the node of seat `home` ([`Self::sender_at`]).
+    fn tag_of(&self, home: usize) -> u64 {
+        if self.config.scope_members {
+            // A usize fits 64 bits on every target.
+            (home as u64).saturating_add(1)
+        } else {
+            0
+        }
+    }
+
+    /// The tag the records of the member in row `row` reach the observer under, by which it keeps what
+    /// each node declared apart ([`MulticastConfig::scope_members`]): one for a node at whichever of its
+    /// addresses, counted from one. 0 where the group's members are not kept apart.
+    pub fn sender_at(&self, row: usize) -> u64 {
+        self.home_at(row).map_or(0, |home| self.tag_of(home))
+    }
+
+    /// The seat of the node of the tag `sender`.
+    fn home_tagged(&self, sender: u64) -> Option<usize> {
+        let at = crate::wire_id::sender_tag(sender).checked_sub(1)?;
+        let home = usize::try_from(at).ok()?;
+        self.seat(home).map(|_| home)
+    }
+
+    /// The row of the address the node of the tag `sender` was met at last, which stands where it stands
+    /// at any.
+    pub fn row_tagged(&self, sender: u64) -> Option<usize> {
+        let seat = self.seat(self.home_tagged(sender)?)?;
+        Some(usize::from(seat.last.get()))
+    }
+
+    /// How many nodes stand beside this session, each at however many addresses: a node says one end of
+    /// an answer, and what the rows count ([`Self::active_peers`]) is of each address.
+    pub fn members_met(&self) -> usize {
+        let rows = self.peers.iter().enumerate();
+        rows.filter(|(at, slot)| slot.stands() && self.is_met_last(*at))
+            .count()
+    }
+
+    /// Give the node of seat `home` one event, by the door of its machine the event has.
+    fn turn(
+        &self,
+        home: usize,
+        now_ms: u64,
+        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+    ) -> NodeDuties {
+        let Some(seat) = self.seat(home) else {
+            return NodeDuties::NONE;
+        };
+        NodeDuties {
+            sender: self.tag_of(home),
+            duties: seat.node.give(now_ms, event),
+        }
+    }
+
+    /// The same of an event that says nothing of the life the node is in.
+    fn give(
+        &self,
+        home: usize,
+        now_ms: u64,
+        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+    ) -> NodeDuties {
+        let duties = self.turn(home, now_ms, event);
+        self.wakes_for(home, now_ms);
+        duties
+    }
+
+    /// The table is walked no later than the node of seat `home` has it, or its ask is due.
+    fn wakes_for(&self, home: usize, now_ms: u64) {
+        if let Some(next_ms) = self.node_due_ms(home, now_ms) {
+            self.lapse_by(next_ms);
+        }
+    }
+
+    /// When a time of the node of seat `home` comes next. An ask of it that is due by `now_ms` is noted,
+    /// which leaves behind the pause of the group's asks ([`Self::takes_ask`]).
+    pub(super) fn node_due_ms(&self, home: usize, now_ms: u64) -> Option<u64> {
+        let seat = self.seat(home)?;
+        let mut due_ms = seat.node.due_ms(self.lease_of(seat), now_ms);
+        if self.asks_by(seat, now_ms) {
+            self.owes_join.next.has(NextAsk::WANTED, true);
+            due_ms = None;
+        }
+        let times = [
+            due_ms,
+            seat.node.former_ms(now_ms),
+            self.silent_ms(home, seat),
+        ];
+        times.into_iter().flatten().min()
+    }
+
+    /// The lease of the node: the one its last JOIN stated.
+    fn lease_of(&self, seat: &NodeSeat) -> u64 {
+        let slot = self.peers.get(usize::from(seat.last.get()));
+        slot.and_then(|slot| slot.rx.lease_ms()).unwrap_or_default()
+    }
+
+    /// Whether the node is to be asked by `now_ms`.
+    fn asks_by(&self, seat: &NodeSeat, now_ms: u64) -> bool {
+        seat.node.due().0 == Due::Ask
+            && (seat.node.due_ms(self.lease_of(seat), now_ms))
+                .is_some_and(|due_ms| due_ms <= now_ms)
+    }
+
+    /// When the latest lease of the node's addresses is over, of a member that stands at none: the
+    /// group's link was lost, and is not known to have taken the node with it.
+    fn silent_ms(&self, home: usize, seat: &NodeSeat) -> Option<u64> {
+        let last = self.peers.get(usize::from(seat.last.get()))?;
+        if last.stands() || !seat.node.here() {
+            return None;
+        }
+        let leases = self.rows_of(home).map(|(_, slot)| slot.rx.lapse_due_ms());
+        leases.flatten().max()
+    }
+
+    /// Give the node of seat `home` the event of a time of its that came by `now_ms`: `None` where none
+    /// did.
+    pub(super) fn node_time(&self, home: usize, now_ms: u64) -> Option<NodeDuties> {
+        let seat = self.seat(home)?;
+        let came = |at_ms: Option<u64>| at_ms.is_some_and(|at_ms| at_ms <= now_ms);
+        if came(seat.node.former_ms(now_ms)) {
+            let event = GroupMemberEvent::FormerOver;
+            let duties = self.turn(home, now_ms, |node| node.process_event(event));
+            seat.node.former_ended();
+            return Some(duties);
+        }
+        if came(self.silent_ms(home, seat)) {
+            return Some(self.turn(home, now_ms, |node| {
+                node.process_event(GroupMemberEvent::NodeSilent);
+            }));
+        }
+        let event = match seat.node.due().0 {
+            Due::Window => GroupMemberEvent::WindowOver,
+            Due::Beat => GroupMemberEvent::BeatOver,
+            Due::None | Due::Ask => return None,
+        };
+        came(seat.node.due_ms(self.lease_of(seat), now_ms))
+            .then(|| self.turn(home, now_ms, |node| node.process_event(event)))
+    }
+
+    /// A free seat for a node about to be met in row `own`: that row's, or the first of no node. There is
+    /// one: each node has one row's, and no address of one lies in `own`.
+    fn seats(&mut self, own: usize) -> usize {
+        let free = |row: &usize| self.peers.get(*row).is_some_and(|slot| !slot.seat.taken);
+        let mut rows = core::iter::once(own).chain(0..self.peers.len());
+        let home = rows.find(free).unwrap_or(own);
+        if let Some(slot) = self.peers.get_mut(home) {
+            slot.seat = NodeSeat::free();
+            slot.seat.taken = true;
+            slot.seat.last.set(short(own));
+        }
+        home
+    }
+
+    /// Nothing is held any more of the node of seat `home`, at any of its addresses.
+    fn forget_node(&mut self, home: usize) {
+        for row in 0..self.peers.len() {
+            if self.home_at(row) == Some(home) {
+                self.empties(row);
+            }
+        }
+        if let Some(slot) = self.peers.get_mut(home) {
+            slot.seat.taken = false;
+        }
+    }
+
+    /// Row `row` is of no address any more.
+    fn empties(&mut self, row: usize) {
+        let Some(slot) = self.peers.get_mut(row) else {
+            return;
+        };
+        slot.falls(Ear::Stands);
+        slot.rx.clear();
+        if let Some(src) = slot.src.take() {
+            self.by_src.left(&src);
+        }
+    }
+
+    /// Every node is forgotten, its row's told column kept.
+    pub(super) fn forget_nodes(&mut self) {
+        for slot in self.peers.iter_mut() {
+            slot.falls(Ear::Stands);
+            slot.rx.clear();
+            slot.src = None;
+            slot.seat.taken = false;
+        }
+        self.by_src.cleared();
+    }
+
+    /// The node of row `row` is met no more at that address: it goes on at the one it was heard at last
+    /// of those `which` holds of. Whether there is one.
+    fn moves_from(&self, row: usize, which: impl Fn(&PeerSlot<W>) -> bool) -> bool {
+        let Some(home) = self.home_at(row) else {
+            return false;
+        };
+        let other = self.heard_last_at(home, |at, slot| at != row && which(slot));
+        if let (Some(other), Some(seat)) = (other, self.seat(home)) {
+            if usize::from(seat.last.get()) == row {
+                seat.last.set(short(other));
+                seat.was.set(None);
+            }
+        }
+        other.is_some()
+    }
+
+    /// Row `row`, which no member stands in, is taken for an address of the node of seat `home`, or of one
+    /// not known yet: what the node it was of has its lines do, where no row knows of that one any more.
+    fn takes_row(&mut self, row: usize, home: Option<usize>, now_ms: u64) -> Option<NodeDuties> {
+        let of = self.home_at(row);
+        let mut duties = None;
+        if let Some(of) = of.filter(|of| Some(*of) != home) {
+            if !self.moves_from(row, |_| true) {
+                let event = GroupMemberEvent::RowTaken;
+                duties = Some(self.turn(of, now_ms, |node| node.process_event(event)));
+                self.forget_node(of);
+            }
+        }
+        self.empties(row);
+        duties
+    }
+
+    /// A row for a new address of the node of seat `home`, or of one not known yet, at `now_ms`: the
+    /// first of no address, else of one no member stands at whose node is known by another, else of a node
+    /// kept no more (`PeerCommon::is_kept`), else a row added past the last, else the first no member
+    /// stands in: a node none of whose addresses is known any more is met as one never met.
+    fn free_row(
+        &mut self,
+        now_ms: u64,
+        home: Option<usize>,
+        room: impl FnOnce() -> bool,
+    ) -> Option<usize> {
+        const KEPT: u8 = 3;
+        let keeps = |at: usize, slot: &PeerSlot<W>| {
+            if slot.src.is_none() {
+                0
+            } else if home == Some(usize::from(slot.home)) || !self.is_met_last(at) {
+                1
+            } else if !slot.rx.is_kept(now_ms) {
+                2
+            } else {
+                KEPT
+            }
+        };
+        let rows = self.peers.iter().enumerate();
+        let free = rows
+            .filter(|(_, slot)| slot.is_free())
+            .map(|(at, slot)| (keeps(at, slot), at))
+            .min();
+        match free {
+            Some((keeps, at)) if keeps != KEPT || self.peers.len() >= self.member_cap() => Some(at),
+            _ => self.added_row(room).or(free.map(|(_, at)| at)),
+        }
+    }
+
+    /// What a JOIN from `src` that says `said` of its life and states `sent` next on the ring `ring` says of
+    /// the node of seat `home`, `row` being the row of that address where one is.
+    fn judges_join(
+        &self,
+        (home, row): (Option<usize>, Option<usize>),
+        said: Option<SaidLife>,
+        (sent, ring): (sn::Sn, sn::Sn),
+    ) -> Judged {
+        let seat = home.and_then(|home| self.seat(home));
+        let last = row.is_some_and(|row| self.is_met_last(row));
+        let held = Held {
+            life: seat.map(|seat| seat.node.life.get()),
+            last,
+            numbers: row
+                .and_then(|row| self.peers.get(row))
+                .and_then(PeerSlot::numbers),
+            was: seat.and_then(|seat| seat.was.get()).filter(|_| last),
+        };
+        judge_join(said, sent, ring, held)
+    }
+
+    /// Whether the JOIN `heard` is of the life held of its node, as far as it says.
+    #[cfg(wz_group_counts_loss)]
+    pub(super) fn goes_on(
+        &self,
+        row: usize,
+        heard: &HeardJoin,
+        sent: sn::Sn,
+        ring: sn::Sn,
+    ) -> bool {
+        let goes_on = |life| {
+            use MemberLife::{Same, SameMissed, SameSkipped};
+            matches!(life, Same | SameMissed | SameSkipped)
+        };
+        let at = (self.home_at(row), Some(row));
+        let Judged { life, was } = self.judges_join(at, heard.life, (sent, ring));
+        goes_on(life) || (life != MemberLife::Before && goes_on(was))
+    }
+
+    /// Do at row `row` what `duties` have the numbers held of its node do, `before` being those held there
+    /// as the word that has it so came, `last` whether the node was met there last, and `ends_ms` when a
+    /// lease of the life before is over. Whether the numbers held are of another life than its next.
+    fn renumbers(
+        &mut self,
+        row: usize,
+        duties: NodeDuties,
+        (before, last): (Option<Numbers>, bool),
+        ends_ms: Option<u64>,
+    ) -> bool {
+        let Some(home) = self.home_at(row) else {
+            return false;
+        };
+        let mut anew = false;
+        for duty in duties.duties {
+            let Some(seat) = self.seat(home) else {
+                return anew;
+            };
+            match duty {
+                Duty::DoubtLife => {
+                    anew = true;
+                    seat.was.set(before);
+                    if let Some(ends_ms) = ends_ms {
+                        seat.node.former_ends(ends_ms);
+                    }
+                }
+                Duty::DoubtLifeAgain => {
+                    anew = true;
+                    if !last {
+                        seat.was.set(before);
+                    }
+                }
+                Duty::EndLife => {
+                    anew = true;
+                    seat.was.set(None);
+                }
+                Duty::KeepFormer => {
+                    anew = false;
+                    if let Some(was) = seat.was.take().filter(|_| last) {
+                        if let Some(slot) = self.peers.get_mut(row) {
+                            slot.goes_back_to(was);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(seat) = self.seat(home) {
+            if seat.node.read(|policy| policy.proved()) {
+                seat.was.set(None);
+            }
+        }
+        anew
+    }
+
+    /// Meet the JOIN of a member that stands or is to: `found` the row it stands in, `here` the row of the
+    /// JOIN's address where its node is known there.
+    pub(super) fn meet_node(
+        &mut self,
+        join: &HeardJoin,
+        (baseline, qos_next_sns): (
+            JoinBaseline,
+            Option<[sn::MulticastRxPair; crate::qos::Priority::NUM]>,
+        ),
+        here: Option<usize>,
+        leaves: Option<usize>,
+        room: impl FnOnce() -> bool,
+        on_evict: &mut impl FnMut(usize, &mut W::Chains),
+    ) -> JoinMet {
+        let &HeardJoin {
+            zid, src, now_ms, ..
+        } = join;
+        let sent = next_reliable(&baseline, qos_next_sns.as_ref());
+        let ring = sn::mask_from_res(baseline.sn_res);
+        let found = here.filter(|row| self.standing_at(*row).is_some());
+        let known = match here {
+            Some(row) => self.home_at(row),
+            None => self.home_of(&zid),
+        };
+        let judged = self.judges_join((known, here), join.life, (sent, ring));
+        let mut met = JoinMet::of(JoinOutcome::Refreshed);
+        if judged.life == MemberLife::Before {
+            // Of a life that is over: a word of the member all the same, where one stands there.
+            match found.and_then(|row| self.peers.get(row)) {
+                Some(slot) => slot.rx.heard(now_ms),
+                None => met.outcome = JoinOutcome::Refused(JoinRefuse::Late),
+            }
+            return met;
+        }
+        let was_last = here.is_some_and(|row| self.is_met_last(row));
+        let before = here
+            .and_then(|row| self.peers.get(row))
+            .and_then(PeerSlot::numbers);
+        let seat = known.and_then(|home| self.seat(home));
+        let ends_ms = seat.map(|seat| crate::dues::deadline_after(now_ms, self.lease_of(seat)));
+        let restates = found
+            .and_then(|row| self.peers.get(row))
+            .is_some_and(|slot| slot.states_again(sent));
+        #[cfg(feature = "group-key-form")]
+        let missed = found
+            .and_then(|row| self.peers.get(row))
+            .is_some_and(|slot| slot.rx.gates().lost_before(sent));
+        #[cfg(wz_group_counts_loss)]
+        let mut forgets = false;
+        let row = if let Some(row) = found {
+            row
+        } else {
+            // A full table hears a node at the address it is met at: the one it was heard from least
+            // lately makes room, once nothing is left to refuse the JOIN for.
+            if let Some(leaves) = leaves {
+                let gone = self.departs(
+                    leaves,
+                    MulticastPeerLostReason::Replaced,
+                    Departs::Moves,
+                    now_ms,
+                    on_evict,
+                );
+                (met.left, met.gone) = (gone.lost, gone.duties);
+            }
+            // The row of the address itself, where its last member's leave is told already.
+            let own = here.filter(|row| self.peers.get(*row).is_some_and(PeerSlot::is_free));
+            let Some(row) = own.or_else(|| self.free_row(now_ms, known, room)) else {
+                self.count_refusal();
+                met.outcome = JoinOutcome::Refused(JoinRefuse::PeerTableFull);
+                return met;
+            };
+            if own.is_none() {
+                if let Some(here) = here {
+                    self.empties(here);
+                }
+                let taken = self.takes_row(row, known, now_ms);
+                #[cfg(wz_group_counts_loss)]
+                {
+                    forgets = taken.is_some();
+                }
+                met.taken = taken.unwrap_or_default();
+            }
+            met.outcome = JoinOutcome::Admitted;
+            row
+        };
+        let home = known.unwrap_or_else(|| self.seats(row));
+        if let Some(slot) = self.peers.get_mut(row) {
+            slot.home = short(home);
+            if met.outcome == JoinOutcome::Admitted {
+                slot.src = Some(src);
+                slot.ear = Ear::Stands;
+                self.by_src.admitted(src, row);
+                self.members = self.members.saturating_add(1);
+                self.peers.relink(|slot| slot.src.map(source_hash));
+            }
+        }
+        if let Some(slot) = self.peers.get_mut(row) {
+            slot.rx
+                .admit(zid, baseline.whatami, baseline.lease_ms, now_ms);
+            #[cfg(feature = "transport-qos")]
+            {
+                slot.offered_qos = qos_next_sns.is_some();
+            }
+        }
+        let far = self.seat(home).is_some_and(|seat| seat.node.far.get());
+        let Judged { life, was } = judged;
+        met.duties = self.turn(home, now_ms, |node| {
+            node.process_node_join_with(GroupMemberNodeJoinRef {
+                life: life.into(),
+                was: was.into(),
+                far,
+            });
+        });
+        if let Some(seat) = self.seat(home) {
+            if !was_last {
+                seat.was.set(None);
+                seat.last.set(short(row));
+            }
+            seat.node
+                .life
+                .set(seat.node.life.get().after(join.life, life));
+            if self.stands_beside(home, row) {
+                seat.node.far.set(true);
+            }
+        }
+        let doubted = self.renumbers(row, met.duties, (before, was_last), ends_ms);
+        // One that states what it did before may have begun again too, neither life having sent anything
+        // reliably: the numbers of its best-effort channel are those it states now.
+        let anew = doubted || restates;
+        if let Some(slot) = self.peers.get_mut(row) {
+            slot.seed_from_join(baseline, qos_next_sns, anew);
+        }
+        #[cfg(feature = "group-key-form")]
+        if let Some(slot) = self.peers.get(row) {
+            if missed {
+                slot.list.missed();
+            }
+            if doubted || met.outcome == JoinOutcome::Admitted {
+                let begins = highest_next(&baseline, qos_next_sns.as_ref()) == 0;
+                slot.list.begins(begins, qos_next_sns.is_some());
+            }
+        }
+        #[cfg(feature = "group-key-form")]
+        if doubted || met.outcome == JoinOutcome::Admitted {
+            self.naming.moved();
+        }
+        if met.outcome == JoinOutcome::Admitted {
+            #[cfg(wz_group_counts_loss)]
+            {
+                // The frames of one no row knows of any more are read by nothing before its next JOIN.
+                self.turned_away = forgets || (self.turned_away && !self.has_room());
+            }
+            let next = highest_next(&baseline, qos_next_sns.as_ref());
+            if !self.owes_join.answered_by(next, now_ms) {
+                // One that comes back past its lease is no such: a lease lies between two.
+                let again = self.stands_beside(home, row) || met.left.is_some();
+                self.owes_join.owe(now_ms, again);
+            }
+        } else if doubted {
+            // One that may have opened its transport anew takes nothing of this session before its JOIN.
+            self.owes_join.owe(now_ms, true);
+        }
+        self.hold_lapse(baseline.lease_ms, now_ms);
+        self.wakes_for(home, now_ms);
+        met
+    }
+
+    /// Whether the node of seat `home` stands at an address beside that of row `row`.
+    fn stands_beside(&self, home: usize, row: usize) -> bool {
+        let mut rows = self.rows_of(home);
+        rows.any(|(at, slot)| at != row && slot.stands())
+    }
+
+    /// The row the node `zid` was heard from least lately of those it stands at: `None` of one that stands
+    /// at none, or whose row is kept for what is still to be told of it.
+    pub(super) fn heard_first_at(&self, zid: &SessionZid) -> Option<usize> {
+        let rows = self.rows_of(self.home_of(zid)?);
+        rows.filter(|(_, slot)| slot.stands() && !slot.told.holds())
+            .min_by_key(|(_, slot)| slot.rx.lapse_due_ms())
+            .map(|(at, _)| at)
+    }
+
+    /// A member's JOIN that seeds nothing, under zenoh's rule, was heard in row `row`: a number of its
+    /// reliable channel passed over is a hole all the same.
+    pub(super) fn hears_join(&mut self, row: usize, sent: sn::Sn, now_ms: u64) -> NodeDuties {
+        let Some(slot) = self.peers.get(row) else {
+            return NodeDuties::NONE;
+        };
+        slot.rx.heard(now_ms);
+        let (lost, anew) = {
+            let gates = slot.rx.gates();
+            (gates.lost_before(sent), gates.numbers_anew(sent))
+        };
+        if anew {
+            self.owes_join.owe(now_ms, true);
+        }
+        if lost && self.is_met_last(row) {
+            return self.holes(row, now_ms);
+        }
+        NodeDuties::NONE
+    }
+
+    /// Something the node of row `row` said was not heard.
+    fn holes(&self, row: usize, now_ms: u64) -> NodeDuties {
+        #[cfg(feature = "group-key-form")]
+        if let Some(slot) = self.peers.get(row) {
+            slot.list.missed();
+        }
+        self.home_at(row).map_or(NodeDuties::NONE, |home| {
+            self.give(home, now_ms, |node| {
+                node.process_event(GroupMemberEvent::NodeHole);
+            })
+        })
+    }
+
+    /// Judge the head of a `Frame` or a `Fragment` from the member at source address `src`, at `now_ms`: its
+    /// gates, a link's ([`crate::peer_row::PeerCommon::admit_head`]), and the machine of its node where the
+    /// head says something of the life that one is in (§3.1 `Frame -> per-peer RxDispatch`, the §2.3
+    /// half-window rule). A frame and a fragment ride one ring of numbers, and an admitted head moves its
+    /// channel's baseline to its number. The member is heard before it is judged, as pico marks the peer
+    /// received before its SN check: a stale head from a known address is liveness all the same.
+    pub fn admit_member_head(
+        &mut self,
+        src: SocketAddr,
+        head: crate::peer_row::RxHead,
+        now_ms: u64,
+    ) -> HeadMet {
+        let row = self.ear_at(src);
+        match self.admit_head_of(row, head, now_ms) {
+            HeadIngest::Unsettled => self.judge_head(row, head, now_ms),
+            judged => HeadMet::of(judged),
+        }
+    }
+
+    /// The first half of [`Self::admit_member_head`], for a walk that looked the member up already: `row`
+    /// the row of the address, `None` for one no node is known at. The next number of a channel nothing
+    /// is in doubt of says nothing of its node; any other head is left to [`Self::judge_head`]
+    /// ([`HeadIngest::Unsettled`]), which changes the table.
+    #[inline]
+    pub fn admit_head_of(
+        &self,
+        row: Option<usize>,
+        head: crate::peer_row::RxHead,
+        now_ms: u64,
+    ) -> HeadIngest {
+        if !self.running {
+            return HeadIngest::SessionNotRunning;
+        }
+        let known = row.and_then(|row| Some((row, self.peers.get(row)?, self.seat_of(row)?)));
+        let Some((row, slot, seat)) = known else {
+            return HeadIngest::UnknownPeer;
+        };
+        let (proved, adrift) = (seat.node).read(|policy| (policy.proved(), policy.adrift()));
+        let elsewhere = usize::from(seat.last.get()) != row;
+        let gates = slot.rx.gates();
+        let next = || {
+            (proved || head.priority != crate::qos::Priority::DEFAULT)
+                && gates.is_next(head.priority, sn::from_wire(head.sn))
+        };
+        if slot.stands() && !adrift && (!head.reliable || elsewhere || next()) {
+            slot.rx.heard(now_ms);
+            return slot.gated(row, head);
+        }
+        HeadIngest::Unsettled
+    }
+
+    /// The other half: the head of a frame that says something of its node, of one in doubt, or from an
+    /// address its member does not stand at.
+    #[cold]
+    pub fn judge_head(
+        &mut self,
+        row: Option<usize>,
+        head: crate::peer_row::RxHead,
+        now_ms: u64,
+    ) -> HeadMet {
+        let unknown = HeadMet::of(HeadIngest::UnknownPeer);
+        let Some(row) = row else {
+            return unknown;
+        };
+        let (Some(slot), Some(home)) = (self.peers.get(row), self.home_at(row)) else {
+            return unknown;
+        };
+        let (Some(seat), last) = (self.seat(home), self.is_met_last(row)) else {
+            return unknown;
+        };
+        let stands = slot.stands();
+        let rises = slot.ear == Ear::Fell && last && slot.is_free() && self.has_room();
+        if !stands && !rises {
+            return unknown;
+        }
+        let stale = HeadIngest::Judged {
+            peer_idx: row,
+            sn_mask: slot.rx.gates().ring(),
+            verdict: sn::RxAdmit::Stale,
+        };
+        if !(last && head.reliable && head.priority == crate::qos::Priority::DEFAULT) {
+            if !stands {
+                return unknown;
+            }
+            slot.rx.heard(now_ms);
+            if seat.node.read(|policy| policy.adrift()) {
+                return HeadMet::of(stale);
+            }
+            let mut met = HeadMet::of(slot.gated(row, head));
+            if last && head.reliable && met.judged.skips() {
+                met.duties = self.holes(row, now_ms);
+            }
+            return met;
+        }
+        let before = slot.numbers();
+        let held = Held {
+            life: Some(seat.node.life.get()),
+            last,
+            numbers: before,
+            was: seat.was.get(),
+        };
+        let Judged { life, was } =
+            judge_frame(sn::from_wire(head.sn), slot.rx.gates().ring(), held);
+        let far = seat.node.far.get();
+        let ends_ms = crate::dues::deadline_after(now_ms, self.lease_of(seat));
+        let duties = self.turn(home, now_ms, |node| {
+            node.process_node_frame_with(GroupMemberNodeFrameRef {
+                life: life.into(),
+                was: was.into(),
+                far,
+            });
+        });
+        self.renumbers(row, duties, (before, last), Some(ends_ms));
+        self.wakes_for(home, now_ms);
+        let mut met = HeadMet {
+            judged: HeadIngest::UnknownPeer,
+            arrived: None,
+            duties,
+        };
+        let reads = self
+            .seat(home)
+            .is_some_and(|seat| seat.node.here() && seat.node.read(|policy| policy.reads()));
+        if !stands && reads {
+            met.arrived = self.rises(row, now_ms);
+        }
+        let Some(slot) = self.standing_at(row) else {
+            return met;
+        };
+        slot.rx.heard(now_ms);
+        met.judged = if reads { slot.gated(row, head) } else { stale };
+        #[cfg(feature = "group-key-form")]
+        if met.judged.skips() {
+            slot.list.missed();
+        }
+        met
+    }
+
+    /// The member of row `row` stands at its address again, in the life and by the terms it had there.
+    fn rises(&mut self, row: usize, now_ms: u64) -> Option<PeerFacts> {
+        let slot = self.peers.get_mut(row)?;
+        slot.ear = Ear::Stands;
+        let facts = slot.as_member();
+        let lease_ms = slot.rx.lease_ms().unwrap_or_default();
+        self.members = self.members.saturating_add(1);
+        #[cfg(feature = "group-key-form")]
+        self.naming.moved();
+        self.hold_lapse(lease_ms, now_ms);
+        facts
+    }
+
+    /// Let the member in row `row` go for `reason`, its row and what the row keeps of its messages handed
+    /// to `on_evict` first: its address falls or is let go of as `how` says, it is counted out, and its
+    /// node is given what that is to it. The departure is `None` of an address no member stood at.
+    // Out of line: a departure is never a sample's path.
+    #[inline(never)]
+    pub(super) fn departs(
+        &mut self,
+        row: usize,
+        reason: MulticastPeerLostReason,
+        how: Departs,
+        now_ms: u64,
+        on_evict: &mut impl FnMut(usize, &mut W::Chains),
+    ) -> Lapsed {
+        let none = Lapsed {
+            lost: None,
+            duties: NodeDuties::NONE,
+        };
+        let Some(home) = self.home_at(row) else {
+            return none;
+        };
+        let sender = self.tag_of(home);
+        let Some(slot) = self.peers.get_mut(row) else {
+            return none;
+        };
+        let lost = slot.member_zid().map(|peer| MulticastPeerLost {
+            peer: *peer,
+            reason,
+            sender,
+        });
+        if slot.stands() {
+            on_evict(row, &mut slot.chains);
+            self.members = self.members.saturating_sub(1);
+            #[cfg(feature = "group-key-form")]
+            self.naming.moved();
+        }
+        let unshared = reason == MulticastPeerLostReason::CapabilitiesChanged;
+        slot.falls(if unshared { Ear::Unshared } else { Ear::Fell });
+        let beside = self.moves_from(row, PeerSlot::stands);
+        let leaves = how == Departs::Leaves;
+        let duties = if beside || how == Departs::Moves {
+            if let Some(seat) = self.seat(home) {
+                let many = self.rows_of(home).filter(|(_, slot)| slot.stands()).count() > 1;
+                seat.node.far.set(seat.node.far.get() && many);
+            }
+            // Of an address it stood at no more it was told by then.
+            if lost.is_some() {
+                self.holes(row, now_ms)
+            } else {
+                NodeDuties::NONE
+            }
+        } else if !leaves {
+            self.give(home, now_ms, |node| {
+                node.process_event(GroupMemberEvent::NodeSilent);
+            })
+        } else if lost.is_none() && self.moves_from(row, |_| true) {
+            NodeDuties::NONE
+        } else {
+            let left = GroupMemberEvent::NodeLeft;
+            let duties = self.turn(home, now_ms, |node| node.process_event(left));
+            self.forget_node(home);
+            duties
+        };
+        if leaves {
+            self.empties(row);
+        }
+        Lapsed { lost, duties }
+    }
+
+    /// The node of the tag `sender` said a token: `ours` where it was in answer to the last ask this session
+    /// made, `heard` where the key it is on was.
+    pub fn word_token(&self, sender: u64, ours: bool, heard: bool, now_ms: u64) -> NodeDuties {
+        self.given(sender, now_ms, |node| {
+            node.process_word_token_with(GroupMemberWordTokenRef { ours, heard });
+        })
+    }
+
+    /// The node of the tag `sender` took a token back.
+    pub fn word_end(&self, sender: u64, now_ms: u64) -> NodeDuties {
+        let here = sender & crate::wire_id::MET_ELSEWHERE_SINCE == 0;
+        self.given(sender, now_ms, |node| {
+            node.process_word_end_with(GroupMemberWordEndRef { here });
+        })
+    }
+
+    /// The node of the tag `sender` declared something by the number of a key this node did not hear it
+    /// say: a declaration lost, as one is that goes with its datagram.
+    #[cold]
+    pub fn word_unread(&self, sender: u64, now_ms: u64) -> NodeDuties {
+        let row = self.row_tagged(sender);
+        row.map_or(NodeDuties::NONE, |row| self.holes(row, now_ms))
+    }
+
+    /// The node of the tag `sender` ended an answer.
+    pub fn answer_end(&self, sender: u64, end: AnswerEnd, now_ms: u64) -> NodeDuties {
+        let duties = self.given(sender, now_ms, |node| node.process_answer_end_with(end));
+        #[cfg(feature = "group-key-form")]
+        {
+            let whole = duties.duties.has(Duty::SweepUnsure) || duties.duties.has(Duty::SweepRest);
+            let asks = (self.key_list.as_ref()).is_some_and(|list| list.forms().asks_keys);
+            let row = self.row_tagged(sender).filter(|_| whole && asks);
+            if let Some(slot) = row.and_then(|row| self.peers.get(row)) {
+                slot.list.heard_whole();
+                self.naming.moved();
+            }
+        }
+        duties
+    }
+
+    fn given(
+        &self,
+        sender: u64,
+        now_ms: u64,
+        event: impl FnOnce(&mut GroupMemberMachine<Recorded>),
+    ) -> NodeDuties {
+        self.home_tagged(sender)
+            .map_or(NodeDuties::NONE, |home| self.give(home, now_ms, event))
+    }
+
+    /// The node of the tag `sender` said something of what it declares that is no answer: it counts among
+    /// the changes its JOINs state (`crate::multicast_join::JoinLife`).
+    pub fn change_heard(&self, sender: u64) {
+        let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
+        if let Some(seat) = seat {
+            seat.node.life.set(seat.node.life.get().changed());
+        }
+    }
+
+    /// The session heeds the tokens of its group from now on, or those of more keys: what that has it do
+    /// of the first node past seat `from`, and the seat to go on from. `None` past the last.
+    pub fn tokens_heard(&self, from: usize, now_ms: u64) -> Option<(usize, NodeDuties)> {
+        self.gives_each(from, now_ms, GroupMemberEvent::TokensHeard, |_| true)
+    }
+
+    /// The group is asked at `now_ms` for what its members declare: what that is to the first node past
+    /// seat `from` that is to be asked by now, and the seat to go on from. `None` past the last. Given as
+    /// the ask is sure to leave, and before a word of its answers is read.
+    pub fn asks_node(&self, from: usize, now_ms: u64) -> Option<(usize, NodeDuties)> {
+        self.gives_each(from, now_ms, GroupMemberEvent::AskDue, |seat| {
+            self.asks_by(seat, now_ms)
+        })
+    }
+
+    fn gives_each(
+        &self,
+        from: usize,
+        now_ms: u64,
+        event: GroupMemberEvent,
+        which: impl Fn(&NodeSeat) -> bool,
+    ) -> Option<(usize, NodeDuties)> {
+        let mut homes = from..self.peers.len();
+        let home = homes.find(|home| self.seat(*home).is_some_and(&which))?;
+        let duties = self.give(home, now_ms, |node| node.process_event(event));
+        Some((home.saturating_add(1), duties))
+    }
+
+    /// Whether the group is to be asked at `now_ms` for what its members declare: a node is to be, the
+    /// JOIN owed the members met left, and the pause since the last ask is over ([`NextAsk`]). Said once a
+    /// pause until the host asked ([`Self::asks_node`], [`Self::note_asked`]). `own` is the session's id, by
+    /// which each member draws a time of its own.
+    pub fn takes_ask(&mut self, now_ms: u64, own: &SessionZid) -> bool {
+        const EITHER: u8 = NextAsk::WANTED | NextAsk::SET;
+        let lease_ms = self.config.lease_ms;
+        let beat_ms = lease_ms / BEATS_OF_LEASE;
+        let last_ms = self.ask_ms.load(Ordering::Relaxed);
+        let next = &self.owes_join.next;
+        next.rests(now_ms.saturating_sub(last_ms), beat_ms);
+        if !next.is(EITHER) {
+            return false;
+        }
+        let homes = 0..self.peers.len();
+        let mut seats = homes.filter_map(|home| self.seat(home));
+        if !seats.any(|seat| self.asks_by(seat, now_ms)) {
+            next.has(EITHER, false);
+            return false;
+        }
+        // Behind that JOIN, or the member it is of would drop the ask.
+        if !self.owes_join.is(JoinDebt::NONE) {
+            return false;
+        }
+        if !next.is(NextAsk::SET) {
+            let from_ms = last_ms.saturating_add(NextAsk::pause_ms(next.made(), beat_ms));
+            let most_ms = NextAsk::apart_ms(self.members, beat_ms);
+            let drawn = crate::text_hash::hash(now_ms, own.as_slice());
+            let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
+            let at_ms = from_ms.max(now_ms).saturating_add(apart_ms);
+            self.ask_ms.store(at_ms, Ordering::Relaxed);
+            next.has(NextAsk::SET, true);
+        }
+        let due = now_ms >= self.ask_ms.load(Ordering::Relaxed);
+        if due {
+            next.makes();
+            self.ask_ms.store(now_ms, Ordering::Relaxed);
+        }
+        due
+    }
+
+    /// The group was asked, each node that was to be having been given so.
+    pub fn note_asked(&self, now_ms: u64) {
+        let next = &self.owes_join.next;
+        let homes = 0..self.peers.len();
+        let mut seats = homes.filter_map(|home| self.seat(home));
+        next.has(
+            NextAsk::WANTED,
+            seats.any(|seat| self.asks_by(seat, now_ms)),
+        );
+        next.has(NextAsk::OUT, true);
+    }
+
+    /// Whether the last ask is answered by every node it waits for, and its end is not told: the host
+    /// tells it ([`Self::note_ask_ended`]).
+    pub fn ends_ask(&self) -> bool {
+        let homes = 0..self.peers.len();
+        let mut seats = homes.filter_map(|home| self.seat(home));
+        self.asking() && !seats.any(|seat| seat.node.due().0 == Due::Window)
+    }
+
+    /// Whether the group was asked and told no end of it yet.
+    pub fn asking(&self) -> bool {
+        self.owes_join.next.is(NextAsk::OUT)
+    }
+
+    /// The group was told the end of the last ask.
+    pub fn note_ask_ended(&self) {
+        self.owes_join.next.has(NextAsk::OUT, false);
+    }
+
+    /// What each row of the table holds of its address and its node: what a test over this crate tells
+    /// one state of a group from another by.
+    #[cfg(feature = "test-doors")]
+    pub fn rows_read(&self) -> impl Iterator<Item = RowRead> + '_ {
+        self.peers.iter().enumerate().map(|(row, slot)| {
+            let gates = slot.rx.gates();
+            let admits = |sn: &u64| {
+                let sn = sn::from_wire(*sn);
+                gates.admits(crate::qos::Priority::DEFAULT, true, sn)
+            };
+            let node = self.seat_of(row).map(|seat| &seat.node);
+            let due = node.map_or((Due::None, 0), MemberNode::due);
+            RowRead {
+                src: slot.src,
+                zid: slot.rx.zid().copied(),
+                home: slot.home,
+                stands: slot.stands(),
+                last: self.is_met_last(row),
+                here: node.is_some_and(MemberNode::here),
+                due: due.0,
+                asks: due.1,
+                stated: slot.rx.noted().into(),
+                next: (0..=u8::MAX.into()).find(admits).filter(|_| slot.stands()),
+            }
+        })
+    }
+}
+
+/// What becomes of the row of a member that departs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Departs {
+    /// It keeps the address and the numbers held there: the member may still stand.
+    Falls,
+    /// The same, of one met elsewhere as it does, for which it makes room.
+    Moves,
+    /// It holds them no more: the member said that it goes, or another node has the address.
+    Leaves,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{
+        frame_head, heard, running_with, sn0, NO_LINK_DUTY, OPEN_LINK, SRC_A, SRC_B, ZID_A, ZID_B,
+    };
+    use super::*;
+    use crate::sn::RxAdmit;
+    use std::vec::Vec;
+
+    const LEASE_MS: u64 = 8_000;
+
+    /// The end of an answer that says all the node declares.
+    const WHOLE: AnswerEnd = AnswerEnd {
+        ours: true,
+        alone: false,
+        rest: false,
+        again: true,
+    };
+
+    type Table<const N: usize> = MulticastDispatcher<N>;
+
+    fn table<const N: usize>() -> Table<N> {
+        running_with::<N>(MulticastConfig::new(LEASE_MS).scoping_members())
+    }
+
+    /// The JOIN of `zid` at `src` that states `next` and says `life`, heard at `now_ms`.
+    fn joins<const N: usize>(
+        d: &mut Table<N>,
+        (zid, src): (SessionZid, SocketAddr),
+        life: Option<(u32, u32)>,
+        next: u64,
+        now_ms: u64,
+    ) -> JoinMet {
+        let baseline = JoinBaseline {
+            next_sn_reliable: next,
+            lease_ms: LEASE_MS,
+            ..sn0()
+        };
+        let join = HeardJoin {
+            life: life.map(|(number, changes)| SaidLife { number, changes }),
+            ..heard(zid, src, baseline, false, now_ms)
+        };
+        d.meet_join(join, |_, _| {})
+    }
+
+    fn says<const N: usize>(d: &mut Table<N>, src: SocketAddr, sn: u64, now_ms: u64) -> HeadMet {
+        d.admit_member_head(src, frame_head(true, sn), now_ms)
+    }
+
+    fn told(duties: NodeDuties) -> Vec<Duty> {
+        duties.duties.collect()
+    }
+
+    /// What the walks up to `now_ms` found.
+    fn walks<const N: usize>(d: &mut Table<N>, now_ms: u64) -> Vec<(bool, Vec<Duty>)> {
+        let mut found = Vec::new();
+        d.sweep_with(
+            now_ms,
+            |_| {},
+            |gone| found.push((gone.lost.is_some(), told(gone.duties))),
+        );
+        found
+    }
+
+    /// A member of `ZID_A` at `SRC_A` that said its frame 0 in the life its JOIN began, by 1,000.
+    fn stands<const N: usize>() -> Table<N> {
+        let mut d = table::<N>();
+        let met = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
+        assert_eq!(told(met.duties), [Duty::Came, Duty::DoubtLife]);
+        let first = says(&mut d, SRC_A, 0, 1_000);
+        assert_eq!(first.judged.verdict(), Some(RxAdmit::Accept));
+        assert!(told(first.duties).is_empty());
+        d
+    }
+
+    /// A node met is asked behind the JOIN it is owed, once, and the ask ends as the node's answer
+    /// does. Turned red by an ask ahead of that JOIN (`MulticastDispatcher::takes_ask`), or by an end
+    /// told while a node still has its time to answer (`MulticastDispatcher::ends_ask`).
+    #[test]
+    fn a_node_met_is_asked_behind_its_join_until_it_answered() {
+        let mut d = stands::<2>();
+        let (tag, own) = (d.sender_at(0), ZID_B);
+        assert!(!d.takes_ask(1_000, &own), "its JOIN is owed yet");
+        assert!(d.take_owed_join());
+        d.note_joined(1_000, true);
+        let asked_ms = (1_000..1_000 + LEASE_MS).find(|now_ms| d.takes_ask(*now_ms, &own));
+        let asked_ms = asked_ms.expect("within a lease");
+        let (next, duties) = d.asks_node(0, asked_ms).expect("the node is to be asked");
+        assert_eq!((duties.sender, told(duties)), (tag, [Duty::SayAsk].into()));
+        assert!(d.asks_node(next, asked_ms).is_none(), "the only node");
+        d.note_asked(asked_ms);
+        assert!(!d.takes_ask(asked_ms, &own), "asked just now");
+        assert!(d.asking() && !d.ends_ask(), "it has its time to answer");
+
+        let token = d.word_token(tag, true, true, asked_ms);
+        assert_eq!(told(token), [Duty::StandLine]);
+        let end = d.answer_end(tag, WHOLE, asked_ms);
+        assert_eq!(told(end), [Duty::SweepUnsure]);
+        assert!(d.ends_ask(), "every node answered");
+        d.note_ask_ended();
+        assert!(!d.asking() && !d.ends_ask(), "told once");
+    }
+
+    /// A node that does not answer is asked again a part of its lease later, for which the table is
+    /// walked. Turned red by a table that wakes for its members' leases alone
+    /// (`MulticastDispatcher::wakes_for`).
+    #[test]
+    fn a_node_that_does_not_answer_wakes_the_walk_that_has_it_asked_again() {
+        let mut d = stands::<2>();
+        d.note_joined(1_000, true);
+        let own = ZID_B;
+        let asks = |d: &mut Table<2>, from_ms: u64| {
+            let mut times = from_ms..from_ms + LEASE_MS;
+            let asked_ms = times.find(|now_ms| {
+                let _ = d.refresh_by_src(SRC_A, *now_ms);
+                let _ = d.sweep(*now_ms);
+                d.takes_ask(*now_ms, &own)
+            })?;
+            assert!(d.asks_node(0, asked_ms).is_some());
+            d.note_asked(asked_ms);
+            Some(asked_ms)
+        };
+        let first_ms = asks(&mut d, 1_000).expect("asked");
+        assert_eq!(
+            d.first_lapse_ms(),
+            first_ms + LEASE_MS / BEATS_OF_LEASE,
+            "the walk comes as its time to answer is over"
+        );
+        let again_ms = asks(&mut d, first_ms + 1).expect("asked again");
+        assert!(again_ms >= first_ms + LEASE_MS / BEATS_OF_LEASE);
+    }
+
+    /// A node whose whole answer was heard is asked no more while its JOINs state what was heard of it, and
+    /// again as a number of its is lost, each ask twice as long after the last, up to a beat of the lease.
+    /// Turned red by asks at one pause (`NextAsk::pause_ms`), or by a loss that asks nothing
+    /// (`MulticastDispatcher::judge_head`).
+    #[test]
+    fn a_node_that_loses_all_the_while_is_asked_ever_further_apart() {
+        let mut d = stands::<2>();
+        d.note_joined(1_000, true);
+        let (tag, own) = (d.sender_at(0), ZID_B);
+        let answered = |d: &mut Table<2>, from_ms: u64| {
+            let mut times = from_ms..from_ms + LEASE_MS;
+            let asked_ms = times.find(|now_ms| d.takes_ask(*now_ms, &own));
+            let asked_ms = asked_ms.expect("the node is to be asked");
+            assert!(d.asks_node(0, asked_ms).is_some());
+            d.note_asked(asked_ms);
+            assert_eq!(
+                told(d.answer_end(tag, WHOLE, asked_ms)),
+                [Duty::SweepUnsure]
+            );
+            d.note_ask_ended();
+            asked_ms
+        };
+        let mut last_ms = answered(&mut d, 1_000);
+        let met = joins(&mut d, (ZID_A, SRC_A), None, 1, last_ms);
+        assert!(told(met.duties).is_empty());
+        assert!(!d.takes_ask(last_ms, &own), "CONTROL: nothing was lost");
+        let mut apart = Vec::new();
+        for nth in 1..=6 {
+            let judged = says(&mut d, SRC_A, 2 * nth, last_ms).judged;
+            assert_eq!(judged.verdict(), Some(RxAdmit::Gap { missing: 1 }));
+            let asked_ms = answered(&mut d, last_ms);
+            apart.push(asked_ms - last_ms);
+            last_ms = asked_ms;
+        }
+        assert_eq!(apart, [62, 125, 250, 500, 1_000, 1_000]);
+    }
+
+    /// A declaration by the number of a key the node was not heard to say has a node asked that had
+    /// answered in full, and no answer that holds one is the end of what it declares. The CONTROLs are
+    /// the same answers with none. Turned red by such a declaration read past
+    /// (`MulticastDispatcher::word_unread`).
+    #[test]
+    fn a_node_that_names_an_unknown_number_is_asked_again() {
+        let mut d = stands::<2>();
+        d.note_joined(1_000, true);
+        let (tag, own) = (d.sender_at(0), ZID_B);
+        let mut now_ms = 1_000;
+        let mut asks = |d: &mut Table<2>| {
+            let until_ms = now_ms + LEASE_MS;
+            while !d.takes_ask(now_ms, &own) {
+                now_ms += 1;
+                if now_ms > until_ms {
+                    return false;
+                }
+            }
+            assert!(d.asks_node(0, now_ms).is_some());
+            d.note_asked(now_ms);
+            true
+        };
+        assert!(asks(&mut d), "CONTROL: a node met is asked");
+        let _ = d.word_unread(tag, 1_000);
+        assert!(
+            d.answer_end(tag, WHOLE, 1_000).duties.is_none(),
+            "no whole answer"
+        );
+        assert!(asks(&mut d), "asked for the rest");
+        let whole = d.answer_end(tag, WHOLE, 2_000);
+        assert_eq!(told(whole), [Duty::SweepUnsure], "CONTROL: a whole one");
+        assert!(!asks(&mut d), "CONTROL: nothing is unread");
+        let _ = d.word_unread(tag, 20_000);
+        assert!(asks(&mut d));
+        assert_eq!(d.word_unread(tag + 1, 20_000), NodeDuties::NONE, "nobody");
+    }
+
+    /// A node has one tag at whichever of its addresses, is one member, and goes with the last of them it
+    /// stands at. A word from an address it was met at another since says so. Turned red by a tag of an
+    /// address (`MulticastDispatcher::sender_at`), or a node that goes with the first of them
+    /// (`MulticastDispatcher::departs`).
+    #[test]
+    fn a_node_is_one_member_at_each_of_its_addresses() {
+        let mut d = stands::<4>();
+        let tag = d.sender_at(0);
+        let elsewhere = joins(&mut d, (ZID_A, SRC_B), None, 1, 1_000);
+        assert_eq!(elsewhere.outcome, JoinOutcome::Admitted);
+        assert_eq!(told(elsewhere.duties), [Duty::DoubtLifeAgain].to_vec());
+        assert_eq!((d.active_peers(), d.members_met()), (2, 1));
+        assert_eq!((d.sender_at(0), d.sender_at(1)), (tag, tag));
+        assert_eq!(d.row_tagged(tag), Some(1), "met there last");
+        let since = crate::wire_id::MET_ELSEWHERE_SINCE;
+        let from = |row| d.member_sender(row).map(|sender| sender & since != 0);
+        assert_eq!((from(0), from(1)), (Some(true), Some(false)));
+
+        let one = d.close_by_src(SRC_B, 1_000).expect("it stood there");
+        assert_eq!(one.lost.map(|lost| lost.sender), Some(tag));
+        assert!(told(one.duties).is_empty(), "it stands at the other");
+        assert_eq!(d.row_tagged(tag), Some(0));
+        let last = d.close_by_src(SRC_A, 1_000).expect("it stood there");
+        assert_eq!(told(last.duties), [Duty::Went, Duty::DropLines]);
+        assert_eq!(d.row_tagged(tag), None, "nothing is held of it");
+    }
+
+    /// A node heard no more within its lease is no member, and what is held of it stays: the next word
+    /// of its life has it be one again, its lines told, whether a JOIN or a frame; a JOIN whose numbers
+    /// went back doubts the life held. Turned red by a lapsed row emptied
+    /// (`MulticastDispatcher::sweep_one`), or by a frame that is not read there
+    /// (`MulticastDispatcher::judge_head`).
+    #[test]
+    fn a_node_that_was_silent_for_a_lease_goes_on_as_it_is_heard() {
+        const BACK_MS: u64 = 12_000;
+        for (next, back) in [
+            (Some(1), [Duty::Came, Duty::TellHeld]),
+            (Some(0), [Duty::Came, Duty::DoubtLife]),
+            (None, [Duty::Came, Duty::TellHeld]),
+        ] {
+            let mut d = stands::<2>();
+            let tag = d.sender_at(0);
+            assert_eq!(
+                walks(&mut d, 1_000 + LEASE_MS + 1),
+                [(true, [Duty::Went].into())]
+            );
+            assert_eq!((d.active_peers(), d.peer_index_by_src(SRC_A)), (0, None));
+            let duties = if let Some(next) = next {
+                let met = joins(&mut d, (ZID_A, SRC_A), None, next, BACK_MS);
+                assert_eq!(met.outcome, JoinOutcome::Admitted, "{next}");
+                met.duties
+            } else {
+                let met = says(&mut d, SRC_A, 1, BACK_MS);
+                assert_eq!(met.judged.verdict(), Some(RxAdmit::Accept));
+                let arrived = met.arrived.expect("it stands there again");
+                assert_eq!((arrived.zid, arrived.addr), (ZID_A, SRC_A));
+                met.duties
+            };
+            assert_eq!(
+                (duties.sender, told(duties)),
+                (tag, back.into()),
+                "{next:?}"
+            );
+            assert_eq!((d.active_peers(), d.peer_index_by_src(SRC_A)), (1, Some(0)));
+        }
+    }
+
+    /// A member whose JOIN states the numbers it began with may have begun again: the lines of the life
+    /// held end a lease later where nothing says that it goes on, and a frame of that life says so, whose
+    /// numbers are held again. Turned red by an end that is not walked for
+    /// (`MulticastDispatcher::node_time`), or by the numbers of that life let go of
+    /// (`MulticastDispatcher::renumbers`).
+    #[test]
+    fn a_life_in_doubt_ends_with_its_lease_or_goes_on_by_its_next_frame() {
+        for goes_on in [false, true] {
+            let mut d = stands::<2>();
+            for sn in 1..4 {
+                let judged = says(&mut d, SRC_A, sn, 1_000).judged;
+                assert_eq!(judged.verdict(), Some(RxAdmit::Accept), "{sn}");
+            }
+            let met = joins(&mut d, (ZID_A, SRC_A), None, 0, 2_000);
+            assert_eq!(met.outcome, JoinOutcome::Refreshed);
+            assert_eq!(told(met.duties), [Duty::DoubtLife]);
+            let next = says(&mut d, SRC_A, if goes_on { 4 } else { 0 }, 3_000);
+            assert_eq!(next.judged.verdict(), Some(RxAdmit::Accept), "{goes_on}");
+            let kept: &[Duty] = if goes_on { &[Duty::KeepFormer] } else { &[] };
+            assert_eq!(told(next.duties), kept);
+            assert!(d.refresh_by_src(SRC_A, 9_000));
+            let ends_ms = crate::dues::deadline_after(2_000, LEASE_MS);
+            assert!(walks(&mut d, ends_ms - 1).is_empty(), "{goes_on}");
+            let over = walks(&mut d, ends_ms);
+            assert_eq!(over, [(false, [Duty::SweepFormer].into())], "{goes_on}");
+        }
+    }
+
+    /// A JOIN that says the number of its life is read by it: another ends the lines of the one held, and
+    /// one of a life that is over changes nothing, and admits nobody where no member stands. Turned red by
+    /// a JOIN of an older life taken for the node's (`MulticastDispatcher::meet_node`).
+    #[test]
+    fn a_life_that_says_its_number_is_over_at_the_next() {
+        let mut d = table::<2>();
+        let a = (ZID_A, SRC_A);
+        let met = joins(&mut d, a, Some((7, 0)), 0, 1_000);
+        assert_eq!(told(met.duties), [Duty::Came, Duty::DoubtLife]);
+        let other = joins(&mut d, a, Some((8, 0)), 0, 1_100);
+        assert_eq!(told(other.duties), [Duty::EndLife]);
+        let late = joins(&mut d, a, Some((7, 0)), 0, 1_200);
+        assert_eq!(late, JoinMet::of(JoinOutcome::Refreshed));
+        assert_eq!(
+            walks(&mut d, 1_201 + LEASE_MS),
+            [(true, [Duty::Went].into())]
+        );
+        let late = joins(&mut d, a, Some((7, 0)), 0, 12_000);
+        assert_eq!(late.outcome, JoinOutcome::Refused(JoinRefuse::Late));
+        assert_eq!(d.active_peers(), 0);
+    }
+
+    /// The end of this session's link says nothing of the group's nodes: one heard again goes on with no
+    /// word of it, and one that is not is no member once its lease is over, whether the session runs or
+    /// not. A session that is stopped holds none. Turned red by a release that tells its nodes' end
+    /// (`MulticastDispatcher::session_duties`), or by a walk that asks for a running session
+    /// (`MulticastDispatcher::sweep_one`).
+    #[test]
+    fn a_node_outlives_the_link_of_the_session_by_its_lease() {
+        for returns in [false, true] {
+            let mut d = stands::<2>();
+            assert!(d.notify_link_lost().release());
+            assert_eq!(d.active_peers(), 0);
+            assert!(walks(&mut d, 2_000).is_empty(), "nothing is told of it");
+            if returns {
+                d.renew(MulticastConfig::new(LEASE_MS).scoping_members());
+                assert_eq!(d.create(), OPEN_LINK);
+                assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+                let met = joins(&mut d, (ZID_A, SRC_A), None, 1, 3_000);
+                assert_eq!(met.outcome, JoinOutcome::Admitted);
+                assert!(told(met.duties).is_empty(), "it never went");
+            }
+            let left = [(returns, [Duty::Went].into())];
+            assert_eq!(walks(&mut d, 3_001 + LEASE_MS), left, "{returns}");
+        }
+        let mut d = stands::<2>();
+        assert!(d.stop().release());
+        assert_eq!(d.sender_at(0), 0, "nobody");
+        assert!(walks(&mut d, 60_000).is_empty());
+    }
+
+    /// A full table hears a node at the address it is met at: the one it had makes room, which is no
+    /// going of the node. Turned red by a JOIN refused there (`MulticastDispatcher::heard_first_at`), or
+    /// by a node that goes with its last row (`Departs::Moves`).
+    #[test]
+    fn a_full_table_moves_a_node_to_its_new_address() {
+        let mut d = stands::<1>();
+        let tag = d.sender_at(0);
+        let met = joins(&mut d, (ZID_A, SRC_B), None, 1, 2_000);
+        assert_eq!(met.outcome, JoinOutcome::Admitted);
+        let left = met.left.map(|lost| (lost.reason, lost.sender));
+        assert_eq!(left, Some((MulticastPeerLostReason::Replaced, tag)));
+        assert!(told(met.gone).is_empty() && told(met.taken).is_empty());
+        assert_eq!(told(met.duties), [Duty::DoubtLifeAgain]);
+        assert_eq!((d.active_peers(), d.sender_at(0)), (1, tag));
+        let other = joins(&mut d, (ZID_B, SRC_A), None, 0, 2_000);
+        let full = JoinOutcome::Refused(JoinRefuse::PeerTableFull);
+        assert_eq!(other.outcome, full, "CONTROL: another node");
+    }
+
+    /// The row of a node that is no member is another's once no row is free, and what was held of the
+    /// node goes with it. Turned red by a row taken with nothing told of its node's lines
+    /// (`MulticastDispatcher::takes_row`).
+    #[test]
+    fn a_row_taken_has_the_lines_of_its_last_node_let_go_of() {
+        let mut d = stands::<1>();
+        let tag = d.sender_at(0);
+        assert_eq!(walks(&mut d, 1_001 + LEASE_MS).len(), 1);
+        let met = joins(&mut d, (ZID_B, SRC_B), None, 0, 10_000);
+        assert_eq!(met.outcome, JoinOutcome::Admitted);
+        assert_eq!(
+            (met.taken.sender, told(met.taken)),
+            (tag, [Duty::DropLines].into())
+        );
+        assert_eq!(told(met.duties), [Duty::Came, Duty::DoubtLife]);
+        assert_eq!(
+            says(&mut d, SRC_A, 1, 10_000).judged,
+            HeadIngest::UnknownPeer
+        );
+    }
+
+    /// A frame of a member let go of for terms the node does not share is read from nobody, where one of
+    /// a member that was only silent is. Turned red by an address that rises by any frame
+    /// (`MulticastDispatcher::judge_head`).
+    #[test]
+    fn a_member_of_unshared_terms_is_heard_by_no_frame() {
+        let mut d = stands::<2>();
+        let refused = HeardJoin {
+            terms: JoinTerms::Refused { lets_go: true },
+            ..heard(ZID_A, SRC_A, sn0(), false, 2_000)
+        };
+        let met = d.meet_join(refused, |_, _| {});
+        let reason = met.left.map(|lost| lost.reason);
+        assert_eq!(reason, Some(MulticastPeerLostReason::CapabilitiesChanged));
+        assert_eq!(told(met.gone), [Duty::Went]);
+        assert_eq!(
+            says(&mut d, SRC_A, 1, 2_000).judged,
+            HeadIngest::UnknownPeer
+        );
+        assert_eq!(d.active_peers(), 0);
+    }
+}

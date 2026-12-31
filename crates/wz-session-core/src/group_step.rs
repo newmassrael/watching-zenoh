@@ -27,8 +27,8 @@ use crate::handshake_encode::encode_multicast_close_into_slice;
 use crate::link::LostCause;
 use crate::member_row::MemberRow;
 use crate::multicast_dispatch::{
-    LapseWalk, MulticastDispatcher, MulticastLinkDuties, TableGrowth, TableRef,
-    MISMATCH_ENDS_TRANSPORT,
+    tell_duties, tell_lapsed, LapseWalk, MulticastDispatcher, MulticastLinkDuties, TableGrowth,
+    TableRef, MISMATCH_ENDS_TRANSPORT,
 };
 use crate::multicast_params::{MulticastOutcome, MulticastParams};
 use crate::multicast_rx::{dispatch_multicast_inbound_held, GroupDatagram, MulticastRxNext};
@@ -127,21 +127,17 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     /// last drops all else. Under a holder that does not, the JOIN leaves at the next step.
     const JOINS_AHEAD: bool = false;
     /// A member met in the step's reads drops all the holder sends until a JOIN leaves: one the
-    /// holder's next send takes ahead where `soon`, or keeps apart from the last
-    /// ([`MulticastDispatcher::tells_owed_join`]).
-    fn join_awaited(&mut self, soon: bool) {
-        let _ = soon;
-    }
+    /// holder's next send takes ahead ([`MulticastDispatcher::tells_owed_join`]).
+    fn join_awaited(&mut self) {}
     /// Whether a JOIN left between two steps, ahead of a send of the holder's: whether to every
     /// member met by now, or one was met since. Asked once for each, before the step's own sends.
     fn joined_beside(&mut self) -> Option<bool> {
         None
     }
-    /// How many liveliness subscribers asked the group for the tokens that stand since the last step,
-    /// 0 where one was declared that asked for none ([`MulticastDispatcher::note_history_asked`]),
-    /// told once.
-    fn asked_beside(&mut self) -> Option<u8> {
-        None
+    /// Whether the holder heeds the tokens of the group's members since the last step, or those of more
+    /// keys ([`MulticastDispatcher::tokens_heard`]), told once.
+    fn heeds_tokens(&mut self) -> bool {
+        false
     }
     /// Whether the group is named keys by the numbers of the session's list from here on
     /// (`crate::peer_list`), told at each step of a session that names any so, ahead of its sends.
@@ -293,12 +289,9 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS
             dispatch_multicast_inbound_held(table, params, bytes, src, now_ms, events, stats);
         if let MulticastRxNext::Close = next {
             let mut events = Held::of(events);
-            let mut closed = None;
-            table
-                .exclusive(events.hold())
-                .close_by_src_with(src, |lost| closed = Some(lost));
-            if let Some(lost) = closed {
-                events.event(IterationEvent::MulticastPeerLost(lost));
+            let closed = table.exclusive(events.hold()).close_by_src(src, now_ms);
+            if let Some(closed) = closed {
+                tell_lapsed(&mut events, closed);
             }
         }
         None
@@ -311,14 +304,12 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: MemberRow> GroupChains<MAX_PEERS
         events: &mut Held<'_, F>,
     ) {
         let mut walk = LapseWalk::new();
-        while let Some(departed) =
+        while let Some(lapsed) =
             table
                 .exclusive(events.hold())
                 .sweep_one(now_ms, &mut walk, &mut |_, _| {})
         {
-            if let Some(lost) = departed {
-                events.event(IterationEvent::MulticastPeerLost(lost));
-            }
+            tell_lapsed(events, lapsed);
         }
     }
 
@@ -1130,11 +1121,6 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             dispatcher.note_joined(now, to_all);
             self.answer_due_ms = dispatcher.join_due_ms();
         }
-        if let Some(asks) = host.asked_beside() {
-            let dispatcher = table.exclusive(held);
-            dispatcher.note_history_asked(now, asks);
-            self.answer_due_ms = dispatcher.join_due_ms();
-        }
         // The held due came: the deadlines are read anew at this step, the word marked as read so
         // a wait made meanwhile ends at no due already past. Before it nothing is read.
         let due_came = self.due.held().is_none_or(|due_ms| now >= due_ms);
@@ -1145,15 +1131,13 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // What the socket refused goes first, and the beacon and the keep-alive wait behind it.
         let full = host.offer_held(link, stats);
         if due_came && !full {
-            // The JOIN owed the members met is a beacon that leaves ahead of its time. An ask of a
-            // node that did not answer the last takes none ahead: each heard one as it was met, or
-            // hears the beacon next.
+            // The JOIN owed the members met is a beacon that leaves ahead of its time. Where none is, an
+            // ask is due, which the step's end tells.
             if now >= self.answer_due_ms {
                 let dispatcher = table.exclusive(held);
                 if dispatcher.owes_join() {
                     self.beacon_due_ms = 0;
                 } else {
-                    dispatcher.note_ask_due(now);
                     self.answer_due_ms = u64::MAX;
                 }
             }
@@ -1323,18 +1307,27 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // The reads' records let the lock go, and the step's end reads the table, the chains and the
         // due under it.
         let mut events = Held::of(events);
-        // The group is to be asked, behind the JOIN of this step where one left.
         let now_ms = self.walk.now_ms;
-        if table.exclusive(events.hold()).takes_ask(now_ms, own) {
-            events.event(IterationEvent::MulticastPeerReturned);
+        if parts.host.heeds_tokens() {
+            let mut from = 0;
+            while let Some((next, duties)) = table.get(events.hold()).tokens_heard(from, now_ms) {
+                tell_duties(&mut events, duties);
+                from = next;
+            }
+        }
+        // The group is to be asked, behind the JOIN of this step where one left, or told the end of
+        // the last ask.
+        let members = table.exclusive(events.hold());
+        if members.takes_ask(now_ms, own) || members.ends_ask() {
+            events.event(IterationEvent::MulticastAskDue);
         }
         // A member met in the reads is answered with a JOIN at the next step, one for all of them,
         // where the hand of its arrival sent none (`MulticastDispatcher::take_owed_join`), or
         // one met again once the last is old enough, under a holder whose own sends do not lose
         // what they say by it.
         let members = table.get(events.hold());
-        if let Some(soon) = members.tells_owed_join() {
-            parts.host.join_awaited(soon);
+        if members.tells_owed_join() {
+            parts.host.join_awaited();
         }
         self.answer_due_ms = answer_due_ms::<L, H>(members.join_due_ms(), || members.owes_join());
         // What the reads brought, a member's lapse or a chain's deadline, may come before what was

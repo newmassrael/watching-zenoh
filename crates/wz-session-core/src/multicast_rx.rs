@@ -46,12 +46,15 @@ use crate::group_hold::Held;
 use crate::join_decode::{named_body, read_join};
 #[cfg(feature = "alloc")]
 use crate::link::RxBytes;
+use crate::member_life::SaidLife;
 use crate::member_row::MemberRow;
 #[cfg(wz_keeps_unmet)]
 use crate::multicast_dispatch::HeadIngest;
+use crate::multicast_dispatch::{
+    admit_head, tell_duties, tell_lapsed, HeardJoin, JoinOutcome, JoinRefuse, JoinTerms, Lapsed,
+};
 #[cfg(feature = "reassembly")]
 use crate::multicast_dispatch::{ingest_multicast_fragment_in_place, LapseWalk, MemberChains};
-use crate::multicast_dispatch::{HeardJoin, JoinOutcome, JoinRefuse, JoinTerms};
 use crate::multicast_dispatch::{MulticastDispatcher, TableGrowth, TableRef};
 #[cfg(feature = "transport-qos")]
 use crate::multicast_join::join_qos;
@@ -610,6 +613,10 @@ where
                         // `patch: min(PatchType::CURRENT, join.ext_patch),`).
                         #[cfg(feature = "reassembly")]
                         patch: crate::multicast_join::join_patch(&view),
+                        life: crate::multicast_join::join_life(&view).map(|said| SaidLife {
+                            number: said.life,
+                            changes: said.changes,
+                        }),
                         now_ms,
                     };
                     // The row that lost it, read before the JOIN moves its numbers.
@@ -639,9 +646,12 @@ where
                     {
                         on_event.miss_frames(missed);
                     }
-                    if let Some(lost) = met.left {
-                        on_event.event(IterationEvent::MulticastPeerLost(lost));
-                    }
+                    let gone = Lapsed {
+                        lost: met.left,
+                        duties: met.gone,
+                    };
+                    tell_lapsed(on_event, gone);
+                    tell_duties(on_event, met.taken);
                     // R2728 — announce the ARRIVAL: fired only for a JOIN that took a
                     // row, the same call site both references announce from
                     // (`zenoh/src/net/routing/gateway.rs` @
@@ -661,15 +671,7 @@ where
                     if let (Some(sender), JoinOutcome::Refreshed) = (lost, met.outcome) {
                         on_event.miss_answers(Some(zid), sender);
                     }
-                    if dispatcher.get(on_event.hold()).began_anew() {
-                        on_event.event(IterationEvent::MulticastPeerBeganAnew(src));
-                    }
-                    let table = dispatcher.get(on_event.hold());
-                    if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
-                        && table.ends_ask()
-                    {
-                        on_event.event(IterationEvent::MulticastPeerReturned);
-                    }
+                    tell_duties(on_event, met.duties);
                     if crate::dropped::DroppedLog::WRITES
                         && met.outcome == JoinOutcome::Refused(JoinRefuse::PeerTableFull)
                     {
@@ -817,7 +819,7 @@ where
     let FrameWalk { resume, may_stop } = walk;
     let (reliable, sn, priority) = (head.reliable, head.sn, head.priority());
     // The member is looked up once, for its head and for its records.
-    let peer_idx = dispatcher.get(on_event.hold()).peer_index_by_src(src);
+    let peer_idx = dispatcher.get(on_event.hold()).ear_at(src);
     // A frame read on from where an earlier walk stopped was counted and admitted then.
     if resume.is_none() {
         stats.transport_message_received();
@@ -826,9 +828,7 @@ where
             reliable,
             sn,
         };
-        let judged = dispatcher
-            .get(on_event.hold())
-            .admit_head_of(peer_idx, head, now_ms);
+        let judged = admit_head(dispatcher, peer_idx, head, now_ms, &mut on_event);
         match judged.verdict() {
             Some(crate::sn::RxAdmit::Gap { missing }) => {
                 #[cfg(wz_group_counts_loss)]
@@ -849,7 +849,7 @@ where
                 #[cfg(wz_group_counts_loss)]
                 if dispatcher
                     .get(on_event.hold())
-                    .turned_away_head(judged, src, head, 1)
+                    .turned_away_head(judged, src, head)
                 {
                     on_event.event(IterationEvent::FrameTurnedAway);
                 }
@@ -1443,9 +1443,12 @@ fn reassembling_tail<
                 }
             }
         }
-        MulticastRxNext::Close => {
-            member_closed::<F, MAX_PEERS, M, Grow, LENT, W>(dispatcher, reasm, src, &mut on_event)
-        }
+        MulticastRxNext::Close => member_closed::<F, MAX_PEERS, M, Grow, LENT, W>(
+            dispatcher,
+            reasm,
+            (src, now_ms),
+            &mut on_event,
+        ),
     }
 }
 
@@ -1464,20 +1467,19 @@ fn member_closed<
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
     reasm: &mut M,
-    src: SocketAddr,
+    (src, now_ms): (SocketAddr, u64),
     on_event: &mut Held<'_, F>,
 ) where
     F: EventSink + ?Sized,
 {
-    let mut closed = None;
-    dispatcher.exclusive(on_event.hold()).drop_by_src_evicting(
+    let closed = dispatcher.exclusive(on_event.hold()).drop_by_src(
         src,
         MulticastPeerLostReason::Closed,
+        now_ms,
         |idx, chains| reasm.let_go(idx, chains),
-        |lost| closed = Some(lost),
     );
-    if let Some(lost) = closed {
-        on_event.event(IterationEvent::MulticastPeerLost(lost));
+    if let Some(closed) = closed {
+        tell_lapsed(on_event, closed);
     }
 }
 
@@ -1929,16 +1931,14 @@ fn sweep_reassembling<
     // Each expired member is let go of, and only then its departure handed out; the one walk
     // leaves the table holding the first lapse of those left.
     let mut walk = LapseWalk::new();
-    while let Some(departed) =
+    while let Some(lapsed) =
         dispatcher
             .exclusive(on_event.hold())
             .sweep_one(now_ms, &mut walk, &mut |at, chains| {
                 reasm.let_go(at, chains)
             })
     {
-        if let Some(lost) = departed {
-            on_event.event(IterationEvent::MulticastPeerLost(lost));
-        }
+        tell_lapsed(on_event, lapsed);
     }
 }
 
@@ -3391,9 +3391,8 @@ mod batch_walk_tests {
 
         // Announced departure: the peer multicasts a Close, which frees its
         // slot (the `Closed` reason, not an inferred lease expiry).
-        let mut lost = 0usize;
-        d.close_by_src_with(PEER, |_| lost += 1);
-        assert_eq!(lost, 1, "the peer really left before it came back");
+        let left = d.close_by_src(PEER, 2_000).and_then(|gone| gone.lost);
+        assert!(left.is_some(), "the peer really left before it came back");
         assert!(d.peer_index_by_src(PEER).is_none(), "its slot was freed");
 
         let again = arrivals_of(&mut d, &local, &unit, 3_000);
@@ -3527,7 +3526,7 @@ mod batch_walk_tests {
             let shown = d.shown_at(row).expect("a member");
             assert_eq!(d.names_by_list(5_500, 10), Some(false), "still opening");
             assert_eq!(d.names_by_list(5_501, 10), Some(shown == Shown::Holds));
-            assert!(d.close_by_src(PEER));
+            assert!(d.close_by_src(PEER, 5_501).is_some());
             assert_eq!(d.names_by_list(5_502, 10), Some(false), "nobody hears it");
             let held_to = stated && list.is_none();
             // Said once: by the JOIN of a member that is not held to the list, or by what shows that
