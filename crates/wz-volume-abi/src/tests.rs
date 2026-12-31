@@ -95,3 +95,154 @@ fn the_insertion_result_codes_are_distinct_and_non_error() {
         assert!(!codes[at + 1..].contains(code), "{code} is said twice");
     }
 }
+unsafe extern "C" fn no_open(
+    _host: *const HostTable,
+    _config: Text,
+    _why: Sink<Line>,
+    _out: *mut Instance,
+) -> c_int {
+    ERR
+}
+
+unsafe extern "C" fn no_store(
+    _volume: Instance,
+    _config: *const StoreConfig,
+    _why: Sink<Line>,
+    _out: *mut Instance,
+) -> c_int {
+    ERR
+}
+
+unsafe extern "C" fn no_capability(_volume: Instance) -> VolumeCapability {
+    VolumeCapability {
+        persistence: PERSISTENCE_VOLATILE,
+        history: HISTORY_LATEST,
+    }
+}
+
+unsafe extern "C" fn no_write(_store: Instance, _entry: *const StoredEntry) -> c_int {
+    ERR
+}
+
+unsafe extern "C" fn no_entries(_store: Instance, _to: Sink<StoredEntry>) -> c_int {
+    ERR
+}
+
+unsafe extern "C" fn no_end(_instance: Instance) {}
+
+/// Every field a host needs is named when the library leaves it none, and a table that has them all
+/// is missing nothing, its long version being its own to state.
+///
+/// Turned red by a field `missing` does not look at.
+#[test]
+fn a_field_a_host_needs_is_named_when_it_is_none() {
+    let whole = VolumeTable {
+        id: Text::from_static("id"),
+        name: Text::from_static("name"),
+        version: Text::from_static("1"),
+        long_version: Text::NONE,
+        open: Some(no_open),
+        close: Some(no_end),
+        capability: Some(no_capability),
+        create_store: Some(no_store),
+        store_put: Some(no_write),
+        store_delete: Some(no_write),
+        store_entries: Some(no_entries),
+        store_drop: Some(no_end),
+    };
+    let without = [
+        (
+            "id",
+            VolumeTable {
+                id: Text::NONE,
+                ..whole
+            },
+        ),
+        (
+            "name",
+            VolumeTable {
+                name: Text::NONE,
+                ..whole
+            },
+        ),
+        (
+            "version",
+            VolumeTable {
+                version: Text::NONE,
+                ..whole
+            },
+        ),
+        (
+            "open",
+            VolumeTable {
+                open: None,
+                ..whole
+            },
+        ),
+        (
+            "close",
+            VolumeTable {
+                close: None,
+                ..whole
+            },
+        ),
+        (
+            "capability",
+            VolumeTable {
+                capability: None,
+                ..whole
+            },
+        ),
+        (
+            "create_store",
+            VolumeTable {
+                create_store: None,
+                ..whole
+            },
+        ),
+        (
+            "store_put",
+            VolumeTable {
+                store_put: None,
+                ..whole
+            },
+        ),
+        (
+            "store_delete",
+            VolumeTable {
+                store_delete: None,
+                ..whole
+            },
+        ),
+        (
+            "store_entries",
+            VolumeTable {
+                store_entries: None,
+                ..whole
+            },
+        ),
+        (
+            "store_drop",
+            VolumeTable {
+                store_drop: None,
+                ..whole
+            },
+        ),
+    ];
+    // SAFETY: every text of these tables is `static`.
+    unsafe {
+        assert_eq!(whole.missing(), None);
+        for (field, table) in without {
+            assert_eq!(table.missing(), Some(field));
+        }
+        let garbled = Text {
+            ptr: b"\xff".as_ptr(),
+            len: 1,
+        };
+        let garbled = VolumeTable {
+            long_version: garbled,
+            ..whole
+        };
+        assert_eq!(garbled.missing(), Some("long_version"));
+    }
+}

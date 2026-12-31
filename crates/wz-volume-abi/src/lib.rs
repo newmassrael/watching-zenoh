@@ -186,6 +186,47 @@ unsafe impl Table for VolumeTable {
     const MAJOR: u32 = ABI_MAJOR;
     const MINOR: u32 = ABI_MINOR;
     const FIRST_SIZE: u32 = (16 * WORD) as u32;
+
+    fn begin(
+        &self,
+    ) -> Option<
+        unsafe extern "C" fn(
+            host: *const HostTable,
+            config: Text,
+            why: Sink<Line>,
+            out: *mut Instance,
+        ) -> c_int,
+    > {
+        self.open
+    }
+
+    fn end(&self) -> Option<unsafe extern "C" fn(instance: Instance)> {
+        self.close
+    }
+
+    unsafe fn missing(&self) -> Option<&'static str> {
+        // SAFETY: the caller's contract, of the table's own texts.
+        let unread = |text: Text| unsafe { text.as_str() }.is_none();
+        [
+            ("id", unread(self.id)),
+            ("name", unread(self.name)),
+            ("version", unread(self.version)),
+            (
+                "long_version",
+                !self.long_version.ptr.is_null() && unread(self.long_version),
+            ),
+            ("open", self.open.is_none()),
+            ("close", self.close.is_none()),
+            ("capability", self.capability.is_none()),
+            ("create_store", self.create_store.is_none()),
+            ("store_put", self.store_put.is_none()),
+            ("store_delete", self.store_delete.is_none()),
+            ("store_entries", self.store_entries.is_none()),
+            ("store_drop", self.store_drop.is_none()),
+        ]
+        .into_iter()
+        .find_map(|(field, missing)| missing.then_some(field))
+    }
 }
 
 /// The width of a pointer, of which the table is made.
