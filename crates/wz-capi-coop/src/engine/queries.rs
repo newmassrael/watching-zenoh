@@ -180,15 +180,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.records.owe_query_final(&self.engine.plane, rid, qos);
     }
 
-    /// Its requester is told by an Err before its Final, as one of a query refused for want of a row
-    /// is: the row it took is given back, and both leave with what the reader owes the face's link
-    /// ([`Self::refused`]).
+    /// The requester of a key this end may have lost is told by an Err before its Final, as one of a
+    /// query refused for want of a row is: the row it took is given back, and both leave with what the
+    /// reader owes the face's link ([`Self::refused`]).
     #[cold]
     fn unread(
         &mut self,
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
+        missed: bool,
     ) {
+        if !missed && !self.records.answer.loses_declarations() {
+            return self.owe_final(rid, qos);
+        }
         self.close(rid);
         self.refused(rid, qos);
         self.records.refuse_with_err();

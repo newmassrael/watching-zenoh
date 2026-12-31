@@ -609,8 +609,8 @@ mod tests {
                 .map(|made| assert_eq!(made[0].tls.listen_key_pem, session.listen_key_pem))
         };
         // The three parts, and for an endpoint its row and its text beside them.
-        let forms: [(&dyn Fn() -> Result<(), MaterialRefused>, usize); 2] =
-            [(&of_session, 3), (&of_endpoint, 5)];
+        type Making<'a> = &'a dyn Fn() -> Result<(), MaterialRefused>;
+        let forms: [(Making<'_>, usize); 2] = [(&of_session, 3), (&of_endpoint, 5)];
         for (make, blocks) in forms {
             for given in 0..=blocks {
                 let mut made = None;

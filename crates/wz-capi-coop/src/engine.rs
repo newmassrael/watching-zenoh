@@ -12839,16 +12839,34 @@ impl GetSend<'_> {
         self.legs.set(registry::LinkNotes::lost(faces));
     }
 
+    /// Whether the get stands on for the room its last refused link lacked (`unasked::leave_unasked`), as
+    /// a column's does, which asks that link again.
+    #[cfg(wz_asks_again)]
+    fn stands_for_room(&self) -> bool {
+        let of_a_column = match &self.order.of {
+            wz_capi_port::GetOf::Query(query) => {
+                (query.owner).is_some_and(wz_capi_port::GetsOwner::asks_again)
+            }
+            _ => false,
+        };
+        wz_session_core::session_tables::MAY_TELL_CUT
+            && of_a_column
+            && unasked::wanted_room(self.refused.get())
+    }
+
     /// Whether the link of the face at `at`, which refused the request, leaves the view for it
     /// (`Replays::exclude_refused_now`): any but a stream whose end its write found and a
     /// datagram link that lost the request alone, which a plan's write leaves as well
-    /// (`replay::leaves_link`).
+    /// (`replay::leaves_link`), and one whose room the get stands on for ([`Self::stands_for_room`]).
     fn excludes(&self, at: usize) -> bool {
         // A face whose link took it, its gate's answer among them, has nothing to leave.
         #[cfg(feature = "declaration-refusal-excludes")]
         {
             let legs = self.legs.get();
-            legs.has(LegNote::Lost, at) && !legs.has(LegNote::Left, at)
+            let refused = legs.has(LegNote::Lost, at) && !legs.has(LegNote::Left, at);
+            #[cfg(wz_asks_again)]
+            let refused = refused && !self.stands_for_room();
+            refused
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
         {
@@ -27228,13 +27246,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_asks_again)]
                 let mut waited = registry::LinkLegs::NONE;
                 #[cfg(wz_asks_again)]
-                if wz_session_core::session_tables::MAY_TELL_CUT
-                    && !back.is_empty()
-                    && query.is_some_and(|query| {
-                        query.owner.is_some_and(wz_capi_port::GetsOwner::asks_again)
-                    })
-                    && unasked::wanted_room(send.refused.get())
-                {
+                if !back.is_empty() && send.stands_for_room() {
                     let left = back.less(&notes.passed());
                     if unasked::leave_unasked(core, get, &left) {
                         self.unasked.store(true, Ordering::Release);
