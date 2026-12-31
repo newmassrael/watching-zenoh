@@ -3578,6 +3578,28 @@ impl<
         ask_id: wz_session_core::wire_id::InterestId,
     ) -> Option<bool> {
         let again_id = push.tokens_ask(ask_id);
+        let says_again = self.may_ask_again(push);
+        let again = says_again.then_some(u64::from(again_id));
+        self.ask_tokens_held(push, (push.tokens_ask(again_id), EVERY_KEY), again)
+            .then_some(says_again)
+    }
+
+    /// Ask each member to say its own tokens again alone, ahead of the ask `ask_id` for the rest and by
+    /// the id [`Self::ask_every_token`] has it by. Whether it was asked. Under the row's send place and
+    /// the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn ask_tokens_again(
+        &self,
+        push: &GroupTx<K, C>,
+        ask_id: wz_session_core::wire_id::InterestId,
+    ) -> bool {
+        let id = u64::from(push.tokens_ask(ask_id));
+        self.may_ask_again(push) && push.asks(&GroupAsk::TokensAgain { id })
+    }
+
+    /// Whether the session's egress rules let it ask the group's members to say their tokens again.
+    #[cfg(feature = "liveliness")]
+    fn may_ask_again(&self, push: &GroupTx<K, C>) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         let says_again = {
             let ask = wz_session_core::interest_build::TOKENS_AGAIN;
@@ -3589,10 +3611,11 @@ impl<
             !told_refused(push, kind, None)
         };
         #[cfg(not(feature = "access-acl-multicast"))]
-        let says_again = true;
-        let again = says_again.then_some(u64::from(again_id));
-        self.ask_tokens_held(push, (push.tokens_ask(again_id), EVERY_KEY), again)
-            .then_some(says_again)
+        let says_again = {
+            let _ = push;
+            true
+        };
+        says_again
     }
 
     /// Ask the group, by the Interest and on the key `ask` names, for the tokens its members hold there,
@@ -3623,14 +3646,21 @@ impl<
             .is_some_and(found_room)
     }
 
-    /// Whether the next ask of what the members declared has one for their tokens ahead of it
-    /// ([`Self::ask_every_token`]), where this session hears them: the first of the join, what stood
-    /// before it being told by no member unasked, and one made as a member may have said something of
-    /// its tokens this node did not hear (`MulticastDispatcher::asks_tokens_again`). Under the session's
-    /// lock.
+    /// Whether the next ask of what the members declared has one for their tokens ahead of it, where
+    /// this session hears them, and whether for those that stand too ([`Self::ask_every_token`]) or for
+    /// each to say its own again alone ([`Self::ask_tokens_again`]). For those that stand: the first of
+    /// the join, what stood before it being told by no member unasked, and one made as a member may
+    /// have said something of its tokens this node did not hear
+    /// (`MulticastDispatcher::asks_tokens_that_stand`). Under the session's lock.
     #[cfg(feature = "liveliness")]
-    pub(super) fn asks_tokens(&self) -> bool {
-        self.asked_none() || self.table().is_some_and(|table| table.asks_tokens_again())
+    pub(super) fn asks_tokens(&self) -> Option<bool> {
+        let table = self.table();
+        if self.asked_none() || table.is_some_and(|table| table.asks_tokens_that_stand()) {
+            return Some(true);
+        }
+        table
+            .is_some_and(|table| table.asks_tokens_again())
+            .then_some(false)
     }
 
     /// Whether the join made no ask of what the members declared yet.
@@ -3711,7 +3741,7 @@ impl<
     ) -> bool {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&push.actions.clock);
         #[cfg(feature = "liveliness")]
-        let more = hears && !tokens && (self.asked_none() || !again && self.asks_tokens());
+        let more = hears && !tokens && self.asks_tokens().is_some_and(|stand| stand || !again);
         #[cfg(not(feature = "liveliness"))]
         let more = false;
         let table = self.table().filter(|_| !more);
