@@ -1237,7 +1237,7 @@ fn a_late_member_of_the_list_is_told_the_tokens_that_stand() {
 /// told of once, and each is gone by itself, whichever list the node says it holds. The CONTROL is the node of the group's list.
 /// Turned red by a member of another list whose node is not known (`RowParts::node_at`), whose token
 /// is told of again at its second address, or read as another address than the one it said its tokens
-/// at (`registry::name_token`), where the last is taken for the one before it said by another id.
+/// at (`registry::name_entity`), where the last is taken for the one before it said by another id.
 #[test]
 fn a_member_of_another_list_keeps_each_of_its_tokens() {
     use wz_session_core::frame_encode::encode_frame_with_declare;

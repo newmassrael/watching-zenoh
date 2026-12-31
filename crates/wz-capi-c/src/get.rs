@@ -323,11 +323,12 @@ impl ReplyMarshal {
     /// Build the marshal for one inbound reply, cached views still UNBOUND, with the key, the
     /// payload and the attachment LENT where the session holds them, as a sample's marshal lends
     /// them (`SampleMarshal::reload`): a holder that keeps the reply past the call copies them
-    /// then ([`Self::deep_copy`]). `None` when what the reply holds lies in several slices and
+    /// then ([`Self::taken`]). `None` when what the reply holds lies in several slices and
     /// the heap has no room for them together.
     ///
     /// # Safety
-    /// The marshal goes before `view`'s borrow ends.
+    /// The marshal goes before `view`'s borrow ends, and nothing else reads `view`'s payload after
+    /// when the view says this is the last call that does.
     unsafe fn lending(view: &ReplyRef<'_>) -> Option<Self> {
         let reply = *view;
         let kind = reply.kind;
@@ -335,25 +336,31 @@ impl ReplyMarshal {
         // A Del reply carries no payload bytes; an Err's payload is the error
         // blob and belongs on the err arm, not the sample.
         //
-        // R3062 -- a Put reply's payload stays where the session delivered it: the marshal
-        // holds a second reference to the frame the reply arrived in, or to the chunk of
-        // shared memory a queryable answered with, for as long as the C program keeps the
-        // reply, exactly as a sample's payload does (R3052). Copying it out is what made
-        // `z_bytes_as_loaned_shm(z_sample_payload(z_reply_ok(..)))` answer `Z_EINVAL` for a
-        // reply the real library answers with a buffer.
+        // The payload, a value's or an error's, stays where the session delivered it: the marshal
+        // holds a second reference to the frame the reply arrived in, or a hold of the chunk of
+        // shared memory a queryable answered with, exactly as a sample's marshal does
+        // (`Payload::received`).
+        #[cfg(all(
+            feature = "zenoh-c-shared-memory",
+            not(feature = "zenoh-c-no-unstable-api")
+        ))]
+        let last = reply.last_call;
+        #[cfg(not(all(
+            feature = "zenoh-c-shared-memory",
+            not(feature = "zenoh-c-no-unstable-api")
+        )))]
+        let last = false;
         let none = || Payload::Owned(Vec::new());
-        let (sample_payload, err_payload) = match kind {
-            ReplyKind::Put => (
-                match reply.payload_shared {
-                    Some(shared) => Payload::Shared(shared.clone()),
-                    // SAFETY: the caller's contract.
-                    None => unsafe { lent_run(&reply.payload) }?,
-                },
-                none(),
-            ),
-            ReplyKind::Del => (none(), none()),
+        let payload = match (kind, reply.payload_shared) {
+            (ReplyKind::Del, _) => none(),
             // SAFETY: the caller's contract.
-            ReplyKind::Err => (none(), unsafe { lent_run(&reply.payload) }?),
+            (_, Some(shared)) => unsafe { Payload::received(shared, last) },
+            // SAFETY: the caller's contract.
+            (_, None) => unsafe { lent_run(&reply.payload) }?,
+        };
+        let (sample_payload, err_payload) = match kind {
+            ReplyKind::Err => (none(), payload),
+            ReplyKind::Put | ReplyKind::Del => (payload, none()),
         };
         let attachment = match reply.attachment.as_ref() {
             // SAFETY: the caller's contract.
@@ -431,20 +438,37 @@ impl ReplyMarshal {
         );
     }
 
-    /// An INDEPENDENT copy, for a reply CHANNEL to escape the callback with, or `None` when
-    /// the heap has no room for it ([`SampleMarshal::deep_copy`]).
+    /// An INDEPENDENT copy, or `None` when the heap has no room for it
+    /// ([`SampleMarshal::deep_copy`]).
     fn deep_copy(&self) -> Option<Self> {
-        Some(Self {
+        let sample = self.sample.deep_copy()?;
+        let err_payload = BytesState::of(self.err_payload.payload.kept()?);
+        Some(self.copy_over(sample, err_payload))
+    }
+
+    /// [`Self::deep_copy`] with the payload moved out of this marshal and not shared with it
+    /// ([`SampleMarshal::taken`]).
+    fn taken(&mut self) -> Option<Self> {
+        // An error's sample has no payload to lose, so a heap that fails either leaves the payload
+        // where it is.
+        let sample = self.sample.taken()?;
+        let err_payload = self.err_payload.taken()?;
+        Some(self.copy_over(sample, err_payload))
+    }
+
+    /// The reply this marshal describes, over `sample` and `err_payload`.
+    fn copy_over(&self, sample: SampleMarshal, err_payload: BytesState) -> Self {
+        Self {
             me: 0,
             is_ok: self.is_ok,
-            sample: self.sample.deep_copy()?,
-            err_payload: BytesState::of(self.err_payload.payload.kept()?),
+            sample,
+            err_payload,
             err_encoding: self.err_encoding.clone(),
             loaned_err_payload: z_loaned_bytes_t::null_value(),
             loaned_err_encoding: crate::abi::z_loaned_encoding_t::null_value(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             replier: self.replier,
-        })
+        }
     }
 }
 
@@ -483,24 +507,39 @@ unsafe fn reply_marshal<'a>(this_: *const z_loaned_reply_t) -> Option<&'a ReplyM
     Some(unsafe { &*at.cast::<ReplyMarshal>() })
 }
 
-/// Escape a borrowed reply onto the heap, bound at its final address — what a
-/// reply CHANNEL does when the callback hands it a reply.
+/// [`reply_marshal`] for a caller that writes the marshal.
 ///
 /// # Safety
-/// `src` must be null or a pointer this crate handed to a reply callback.
-pub(crate) unsafe fn escape_reply(src: *const z_loaned_reply_t) -> Handle {
-    // SAFETY: the caller's contract, delegated.
-    let Some(marshal) = (unsafe { reply_marshal(src) }) else {
+/// As [`reply_marshal`], and nothing else reaches the marshal while the borrow lives.
+unsafe fn reply_marshal_mut<'a>(this_: *mut z_loaned_reply_t) -> Option<&'a mut ReplyMarshal> {
+    // SAFETY: the caller's contract.
+    let at = unsafe { crate::loan_at::state_at(this_.cast_const().cast()) };
+    // SAFETY: as above, null or the marshal, which was lent to be written.
+    unsafe { at.cast_mut().cast::<ReplyMarshal>().as_mut() }
+}
+
+/// `reply` on the heap, bound at its final address, as an owned value's handle; null for no reply
+/// and for a heap with no room.
+fn boxed_handle(reply: Option<ReplyMarshal>) -> Handle {
+    let Some(reply) = reply else {
         return std::ptr::null_mut();
     };
-    let Some(copy) = marshal.deep_copy() else {
-        return std::ptr::null_mut();
-    };
-    let Ok(mut boxed) = heap_box(|| copy) else {
+    let Ok(mut boxed) = heap_box(|| reply) else {
         return std::ptr::null_mut();
     };
     boxed.bind();
     Box::into_raw(boxed) as Handle
+}
+
+/// Take a callback's reply onto the heap: what a reply CHANNEL does when the callback hands it a
+/// reply, as [`crate::sample::take_sample`] does for a sample's.
+///
+/// # Safety
+/// `src` must be null or a pointer this crate handed to a reply callback, which nothing else
+/// reaches for the length of this call.
+pub(crate) unsafe fn take_reply(src: *mut z_loaned_reply_t) -> Handle {
+    // SAFETY: the caller's contract, delegated.
+    boxed_handle(unsafe { reply_marshal_mut(src) }.and_then(ReplyMarshal::taken))
 }
 
 /// The marshal of a get's C closure ([`reply_callback`]): hand `call` one reply the get's row
@@ -745,17 +784,8 @@ pub unsafe extern "C" fn z_reply_err_clone(
             return;
         };
         // A heap with no room for the copy leaves the gravestone.
-        let Some(copy) = m.deep_copy() else {
-            return;
-        };
-        let Ok(mut boxed) = heap_box(|| copy) else {
-            return;
-        };
-        boxed.bind();
         // SAFETY: `dst` is writable per the caller's contract.
-        unsafe {
-            *dst = z_owned_reply_err_t::from_handle(Box::into_raw(boxed) as Handle);
-        }
+        unsafe { *dst = z_owned_reply_err_t::from_handle(boxed_handle(m.deep_copy())) };
     });
 }
 
@@ -871,10 +901,16 @@ pub unsafe extern "C" fn z_reply_err_mut(
 #[no_mangle]
 pub unsafe extern "C" fn z_reply_ok_mut(this_: *mut z_loaned_reply_t) -> *mut z_loaned_sample_t {
     guard_val(std::ptr::null_mut(), || {
-        // SAFETY: the caller's contract, delegated.
-        match unsafe { reply_marshal(this_) } {
-            Some(m) if m.is_ok => m.sample.as_loaned() as *mut z_loaned_sample_t,
-            _ => std::ptr::null_mut(),
+        // SAFETY: the caller's contract; the first word is the marshal's address.
+        let at = unsafe { crate::loan_at::state_at(this_.cast_const().cast()) };
+        let m = at.cast_mut().cast::<ReplyMarshal>();
+        // SAFETY: as above, a live marshal, and the field projection makes no reference that a read
+        // through `this_` would end.
+        unsafe {
+            if m.is_null() || !(*m).is_ok {
+                return std::ptr::null_mut();
+            }
+            std::ptr::addr_of_mut!((*m).sample).cast()
         }
     })
 }
@@ -904,22 +940,19 @@ pub unsafe extern "C" fn z_reply_clone(dst: *mut z_owned_reply_t, this_: *const 
         }
         // SAFETY: the caller's contract.
         unsafe { *dst = z_owned_reply_t::null_value() };
-        // SAFETY: the caller's contract, delegated — the same escape a reply
-        // CHANNEL performs, so a clone and a channel hand back the same thing.
-        let handle = unsafe { escape_reply(this_) };
-        if !handle.is_null() {
-            // SAFETY: as above.
-            unsafe { *dst = z_owned_reply_t::from_handle(handle) };
-        }
+        // SAFETY: the caller's contract, delegated.
+        let copy = unsafe { reply_marshal(this_) }.and_then(ReplyMarshal::deep_copy);
+        // SAFETY: `dst` is writable per the caller's contract; a null handle is the gravestone.
+        unsafe { *dst = z_owned_reply_t::from_handle(boxed_handle(copy)) };
     });
 }
 
 /// Take ownership of a mutably borrowed reply (zenoh-c
 /// `z_reply_take_from_loaned`).
 ///
-/// A MOVE out of an owned reply, a COPY out of a callback's argument, for the reason spelled out
-/// at [`crate::sample::z_sample_take_from_loaned`]: the loaned pointer names either a live owned
-/// value, which is emptied, or a stack frame's marshal, which is copied (`crate::loan_at`).
+/// A MOVE, as [`crate::sample::z_sample_take_from_loaned`] spells out: the loaned pointer names
+/// either a live owned value, which is emptied, or a stack frame's marshal, whose payload is moved
+/// out (`crate::loan_at`).
 ///
 /// # Safety
 /// `dst` must be null or valid and writable; `src` must be null, a live owned reply or a live
@@ -938,8 +971,15 @@ pub unsafe extern "C" fn z_reply_take_from_loaned(
             // SAFETY: the caller's contract — `dst` is writable. The word moved is not followed.
             unsafe { *dst = z_owned_reply_t::from_handle(handle) }
         }
-        // SAFETY: the caller's contract, delegated.
-        None => unsafe { z_reply_clone(dst, src as *const z_loaned_reply_t) },
+        None => guard_val((), || {
+            // The gravestone first, so a null reply leaves an empty owned value.
+            // SAFETY: the caller's contract.
+            unsafe { *dst = z_owned_reply_t::null_value() };
+            // SAFETY: the caller's contract, delegated.
+            let handle = unsafe { take_reply(src) };
+            // SAFETY: as above; a null handle is the gravestone.
+            unsafe { *dst = z_owned_reply_t::from_handle(handle) };
+        }),
     }
 }
 

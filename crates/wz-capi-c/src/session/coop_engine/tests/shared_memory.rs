@@ -6,13 +6,16 @@
 //! to the other session's subscriber, by the descriptor of the chunk or by its bytes. The chunks are
 //! the process's; the links that carry their descriptors are the world's.
 
-use super::pair::{across, listens, on_key, undeclare_subscriber, Sender, BOTH_PATHS, LISTENERS};
+use super::pair::{
+    across, lent_as, listens, on_key, undeclare_subscriber, Sender, BOTH_PATHS, LISTENERS,
+};
 use super::*;
 use std::sync::Mutex;
 
 use crate::abi::{
-    z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_owned_bytes_t,
-    z_owned_closure_sample_t, z_owned_subscriber_t,
+    z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_ring_handler_sample_t,
+    z_moved_sample_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_ring_handler_sample_t,
+    z_owned_sample_t, z_owned_subscriber_t,
 };
 use crate::result::Z_EUNAVAILABLE;
 use crate::shm::*;
@@ -44,20 +47,44 @@ unsafe extern "C" fn note(sample: *const z_loaned_sample_t, context: *mut std::f
     }
 }
 
+/// How the payload of each sample was lent to its callback ([`lent_as`]), in order.
+type Lent = Mutex<Vec<(bool, bool)>>;
+
+unsafe extern "C" fn note_lent(sample: *const z_loaned_sample_t, context: *mut std::ffi::c_void) {
+    // SAFETY: the context is a leaked `Lent` of the test's; the sample is the door's, live for the
+    // call and lent to it.
+    unsafe {
+        let lent = lent_as(crate::sample::z_sample_payload_mut(sample.cast_mut()));
+        (*context.cast::<Lent>()).lock().unwrap().push(lent);
+    }
+}
+
 /// A subscriber of [`ON`] on `session`, and what it is handed.
 fn noting(session: &z_owned_session_t) -> (z_owned_subscriber_t, &'static Handed) {
     let handed: &'static Handed = Box::leak(Box::default());
-    let subscriber = on_key(ON, |ke| {
-        // SAFETY: the closure and the subscriber are locals handed on; the context is 'static, and
-        // the session and the key stand for the call.
+    // SAFETY: the closure is a local the call overwrites, and its context is 'static.
+    let closure = unsafe {
+        let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+        crate::sub::z_closure_sample(
+            &mut closure,
+            Some(note),
+            None,
+            (handed as *const Handed).cast_mut().cast(),
+        );
+        closure
+    };
+    (subscribed(session, closure), handed)
+}
+
+/// A subscriber of [`ON`] on `session` that calls `closure`.
+fn subscribed(
+    session: &z_owned_session_t,
+    mut closure: z_owned_closure_sample_t,
+) -> z_owned_subscriber_t {
+    on_key(ON, |ke| {
+        // SAFETY: the closure and the subscriber are locals handed on; the session and the key
+        // stand for the call.
         unsafe {
-            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
-            crate::sub::z_closure_sample(
-                &mut closure,
-                Some(note),
-                None,
-                (handed as *const Handed).cast_mut().cast(),
-            );
             let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
             assert_eq!(
                 crate::sub::z_declare_subscriber(
@@ -72,8 +99,7 @@ fn noting(session: &z_owned_session_t) -> (z_owned_subscriber_t, &'static Handed
             );
             subscriber
         }
-    });
-    (subscriber, handed)
+    })
 }
 
 /// A payload that is a chunk of [`CHUNK`] bytes of `provider`'s.
@@ -142,6 +168,100 @@ fn a_chunk_crosses_two_sessions_as_a_chunk() {
             }
         });
         undeclare_subscriber(subscriber);
+    });
+}
+
+/// One chunk handed to two subscribers of one session is lent to be written to the last alone, which
+/// holds it alone by then, however it was put. Turned red by a payload lent to be written while
+/// another of the session is still to read it, whose bytes the last would then find changed, or by a
+/// session whose own bytes keep the chunk past its last call (`Payload::received`).
+#[test]
+fn a_chunk_two_subscribers_are_handed_is_written_by_the_last_alone() {
+    across(|world, putting, hearing| {
+        let lent: &'static Lent = Box::leak(Box::default());
+        let subscribers = [(); 2].map(|()| {
+            // SAFETY: the closure is a local the call overwrites, and its context is 'static.
+            let closure = unsafe {
+                let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+                crate::sub::z_closure_sample(
+                    &mut closure,
+                    Some(note_lent),
+                    None,
+                    (lent as *const Lent).cast_mut().cast(),
+                );
+                closure
+            };
+            subscribed(hearing, closure)
+        });
+        with_a_provider(|provider| {
+            for via in BOTH_PATHS {
+                let sender = Sender::new(putting, via, ON);
+                world.turns_to_rest();
+                // SAFETY: the provider's loan, live for the call.
+                sender.hand(unsafe { chunk_of(provider) });
+                world.turns_to_rest();
+                assert_eq!(
+                    std::mem::take(&mut *lent.lock().unwrap()),
+                    [(true, false), (true, true)],
+                    "{via:?}"
+                );
+                sender.end();
+            }
+        });
+        for subscriber in subscribers {
+            undeclare_subscriber(subscriber);
+        }
+    });
+}
+
+/// A sample a channel took out of its callback holds its chunk alone, as one moved out of the call
+/// does: it may be written once received. Turned red by a channel that copies what it was handed, whose
+/// copy the callback's own payload would share, or by a payload that is the chunk's bytes.
+#[test]
+fn a_sample_a_channel_took_holds_its_chunk_alone() {
+    across(|world, putting, hearing| {
+        // SAFETY: the two halves of the channel are locals the call overwrites.
+        let (closure, mut handler) = unsafe {
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            let mut handler: z_owned_ring_handler_sample_t = std::mem::zeroed();
+            crate::handlers::z_ring_channel_sample_new(&mut closure, &mut handler, 4);
+            (closure, handler)
+        };
+        let subscriber = subscribed(hearing, closure);
+        let sender = Sender::new(putting, BOTH_PATHS[0], ON);
+        world.turns_to_rest();
+        with_a_provider(|provider| {
+            // SAFETY: the provider's loan, live for the call.
+            sender.hand(unsafe { chunk_of(provider) });
+            world.turns_to_rest();
+            // SAFETY: the handler is live; the sample is a local the call overwrites, dropped once.
+            unsafe {
+                let mut sample: z_owned_sample_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::handlers::z_ring_handler_sample_try_recv(
+                        crate::handlers::z_ring_handler_sample_loan(&handler),
+                        &mut sample,
+                    ),
+                    Z_OK
+                );
+                let payload = crate::sample::z_sample_payload_mut(
+                    crate::sample::z_sample_loan_mut(&mut sample),
+                );
+                assert_eq!(lent_as(payload), (true, true));
+                crate::sample::z_sample_drop(
+                    (&mut sample as *mut z_owned_sample_t).cast::<z_moved_sample_t>(),
+                );
+            }
+        });
+        sender.end();
+        undeclare_subscriber(subscriber);
+        // SAFETY: the handler is moved in once.
+        unsafe {
+            crate::handlers::z_ring_handler_sample_drop(
+                (&mut handler as *mut z_owned_ring_handler_sample_t)
+                    .cast::<z_moved_ring_handler_sample_t>(),
+            );
+        }
     });
 }
 

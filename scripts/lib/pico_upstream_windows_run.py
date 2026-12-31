@@ -88,9 +88,9 @@ Windows machine reads it.
 over it, and tests it, as the Platform workflow's `package-windows` job does for that form: no program of
 zenoh-pico is run on it, so it takes no `WZ_PICO_PROGRAMS`.
 
-`--run-repro` builds the package of `host-peer-ext-admin` of one width twice in OUT, in the one
-target directory of the checkout, its `pico-nostd` (where the package's library is built) emptied before
-each build, and holds the two builds' outputs to each other byte for byte
+`--run-repro` builds the package of `host-peer-ext-admin` of one width twice in OUT, in the target
+directory of the checkout and in another beside it (`second_place`), its `pico-nostd` (where the package's
+library is built) emptied before each build, and holds the two builds' outputs to each other byte for byte
 (`pico_windows_package.py --compare-builds`): the package's zip and files, the kept symbols and their zip.
 Each difference is named by its first offset and the field it lies in, written to the run's verdict and to
 `OUT/report/compare-builds.txt`. It takes no `WZ_PICO_PROGRAMS` and no profile file, and builds from a
@@ -467,10 +467,17 @@ def run_size(out: pathlib.Path, profile: str, features: bool) -> int:
     return 1
 
 
-def nostd_dir(metadata: dict) -> pathlib.Path:
-    """Where the package's library is built, in the target directory `cargo metadata` names
+def nostd_dir(target_dir: pathlib.Path) -> pathlib.Path:
+    """Where the package's library is built in the target directory `target_dir`
     (`pico_windows_package.NOSTD_DIR`): what `--run-repro` empties before each build."""
-    return pathlib.Path(metadata["target_directory"]) / "pico-nostd"
+    return target_dir / "pico-nostd"
+
+
+def second_place(target_dir: pathlib.Path) -> pathlib.Path:
+    """The target directory of `--run-repro`'s second build: beside the first, its path of another length, since what
+    a compiler records of a path can keep its length where its text is gone. No longer than it has to be: a CMake
+    build is near Windows' limit on a path (`pico_windows_package.PATH_LIMIT`)."""
+    return target_dir.with_name(target_dir.name + "-2")
 
 
 def repro_compare(python: pathlib.Path, first: pathlib.Path, second: pathlib.Path) -> list:
@@ -480,7 +487,7 @@ def repro_compare(python: pathlib.Path, first: pathlib.Path, second: pathlib.Pat
 
 
 def run_repro(out: pathlib.Path) -> int:
-    """`--run-repro`: 0 where two builds of the package in one target directory are the
+    """`--run-repro`: 0 where two builds of the package in two target directories are the
     same bytes."""
     arch = arch_of(os.environ)
     no_profile_file(os.environ, "--run-repro")
@@ -494,12 +501,15 @@ def run_repro(out: pathlib.Path) -> int:
     said = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path",
                            str(ROOT / "Cargo.toml")], cwd=ROOT, env=env, check=True, capture_output=True,
                           text=True, encoding="utf-8").stdout
-    built = nostd_dir(json.loads(said))
+    first = pathlib.Path(json.loads(said)["target_directory"])
+    second = second_place(first)
     builds = [out / "build-1", out / "build-2"]
-    for directory in builds:
+    for directory, target_dir in zip(builds, (first, second)):
+        built = nostd_dir(target_dir)
         if built.exists():
             shutil.rmtree(built)
-        built_package(python, env, directory, ("--profile", PROFILE), arch)
+        built_package(python, {**env, "CARGO_TARGET_DIR": str(target_dir)}, directory, ("--profile", PROFILE), arch)
+    shutil.rmtree(second)
     compare = repro_compare(python, *builds)
     print(f"  pico-upstream-windows: {shlex.join(map(str, compare))}", flush=True)
     done = subprocess.run([str(a) for a in compare], cwd=ROOT, env=env, capture_output=True, text=True,
@@ -1138,7 +1148,11 @@ def selftest() -> int:
             if told_before is not None:
                 os.environ[name] = told_before
     expect("the directory emptied before each build is the target directory's pico-nostd, the packager's",
-           nostd_dir({"target_directory": "/t"}) == pathlib.Path("/t") / pico_windows_package.NOSTD_DIR)
+           nostd_dir(pathlib.Path("/t")) == pathlib.Path("/t") / pico_windows_package.NOSTD_DIR)
+    # Red when both builds are of one place, which name a directory the DLL holds alike.
+    places = [pathlib.PurePosixPath("/w/target/x64m"), pathlib.PureWindowsPath(r"C:\w\target\x64m")]
+    expect("the second build is made beside the first, in a place of another length that a path has room for",
+           all(second_place(p).parent == p.parent and 0 < len(str(second_place(p))) - len(str(p)) <= 4 for p in places))
     expect("the two builds are held to each other by the packager's comparison, the first first",
            [str(a) for a in repro_compare(pathlib.Path("py"), pathlib.Path("1"), pathlib.Path("2"))[1:]]
            == [str(LIB / "pico_windows_package.py"), "--compare-builds", "1", "2"])

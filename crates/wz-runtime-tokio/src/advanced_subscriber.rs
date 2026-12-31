@@ -185,6 +185,9 @@ pub enum AdvancedSubscribeError {
         /// recognises the one they set.
         knob: &'static str,
     },
+    /// The heap had no room for what the subscriber holds samples back in, so nothing was
+    /// declared.
+    NoRoom,
 }
 
 impl From<SubscribeError> for AdvancedSubscribeError {
@@ -1705,10 +1708,10 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         SessionLinkActions<R, T>: Send + Sync + 'static,
         OnSample: FnMut(Sample) + Send + 'static,
     {
-        let state = Arc::new(StateLock::new(State::new(
-            owned_samples(on_sample),
-            MissHandlers::default(),
-        )));
+        let state = Arc::new(StateLock::new(
+            State::new(owned_samples(on_sample), MissHandlers::default())
+                .ok_or(AdvancedSubscribeError::NoRoom)?,
+        ));
         let cb_state = Arc::clone(&state);
         let cb_clock = Arc::clone(session.clock());
         let keyexpr: String = keyexpr.into();
@@ -1758,10 +1761,10 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         SessionLinkActions<R, T>: Send + Sync + 'static,
         OnSample: FnMut(Sample) + Send + 'static,
     {
-        let state = Arc::new(StateLock::new(State::new(
-            owned_samples(on_sample),
-            MissHandlers::default(),
-        )));
+        let state = Arc::new(StateLock::new(
+            State::new(owned_samples(on_sample), MissHandlers::default())
+                .ok_or(AdvancedSubscribeError::NoRoom)?,
+        ));
         let cb_state = Arc::clone(&state);
         let cb_clock = Arc::clone(session.clock());
         let subscriber = session.declare_subscriber(
@@ -1942,8 +1945,9 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         let history = options.history;
         let base_keyexpr: String = keyexpr.into();
 
-        let state =
-            State::new(owned_samples(on_sample), miss_handlers).with_retransmission(retransmission);
+        let state = State::new(owned_samples(on_sample), miss_handlers)
+            .ok_or(AdvancedSubscribeError::NoRoom)?
+            .with_retransmission(retransmission);
         // The startup history get is one in flight from the start; the buffer's ceiling is
         // upstream's own derivation, field for field — see the machine's field doc.
         #[cfg(feature = "ext-pubsub-advanced-history")]

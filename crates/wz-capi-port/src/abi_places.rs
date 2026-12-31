@@ -69,6 +69,13 @@ impl PlacesPer {
     pub const fn in_a_table(self) -> bool {
         matches!(self, Self::RowOf(_))
     }
+
+    /// Whether the places so counted are lent from their table's last down
+    /// ([`LentByteCells::turned`]), so the first lent lies beside the row after it: the advanced
+    /// publishers', beside the memory of the caches the first of them keeps its samples in.
+    pub const fn lent_down(self) -> bool {
+        matches!(self, Self::RowOf(EntityKind::AdvancedPublisher))
+    }
 }
 
 /// One row of an ABI's places: the layout of each place, and what counts them.
@@ -150,7 +157,8 @@ impl PlaceRow {
     /// `*at`, where the session's plan laid it out: [`Self::count`] cells of [`Self::bytes`], each
     /// flagged as `F` flags it, and the table of none for a row of no place, which takes no byte of
     /// the arena. `*at` is stepped past it, its record's span and its links' and cells', to the
-    /// next row, as the plan lays the rows out one after another. Out of line: an ABI's rows are made
+    /// next row, as the plan lays the rows out one after another. The links of a table lent from its
+    /// last place down lie past its places ([`PlacesPer::lent_down`]). Out of line: an ABI's rows are made
     /// by one body each, not a body unrolled for every row.
     #[inline(never)]
     pub fn lend<F: CellFlag>(
@@ -170,7 +178,11 @@ impl PlaceRow {
         };
         let next = table.past(bytes, count);
         (at.record, at.kept) = (next.record, next.cells);
-        laid.byte_cells_of::<F>(table, bytes, count)
+        if self.per.lent_down() {
+            laid.byte_cells_before_links_of::<F>(table, bytes, count)
+        } else {
+            laid.byte_cells_of::<F>(table, bytes, count)
+        }
     }
 }
 
@@ -245,8 +257,9 @@ impl KindRows {
 pub trait AbiPlaces: Sized + Send + Sync + 'static {
     /// The ABI's rows, at most [`MOST_PLACE_ROWS`]: a constant of its type, so a plan laid out
     /// where the build fixes it as a constant holds them (a trait's methods are not `const`, its
-    /// constants are). The advanced publishers' table lies before the advanced subscribers', so an
-    /// open walks the block once.
+    /// constants are). The advanced subscribers' table lies before the advanced publishers', whose
+    /// first place meets the caches' memory after it ([`PlacesPer::lent_down`]), and an open walks the
+    /// block once.
     const ROWS: &'static [PlaceRow];
 
     /// The session's places the open writes ([`PlacesPer::with_the_open`]), by their addresses: what
@@ -491,6 +504,56 @@ mod tests {
         );
         assert_eq!(empty.capacity(), 0);
         assert_eq!((second.capacity(), second.size()), (2, 16));
+    }
+
+    /// The advanced publishers' table is lent from its last place down, in the span a plan lays out for
+    /// any table of as many: the first place lent is the last of the table, the links right past it,
+    /// and a place turned twice is itself. Turned red by links laid over a place, a table lent from its
+    /// first, or a cursor stepped by another span.
+    #[test]
+    fn a_table_lent_down_has_its_links_past_its_first_place() {
+        use wz_session_core::bounded::Arena;
+        const COUNT: usize = 3;
+
+        #[repr(C, align(16))]
+        struct Memory([u8; 256]);
+        let mut memory = Memory([0; 256]);
+        let kind = EntityKind::AdvancedPublisher;
+        let rows = KindRows::NONE.with(kind, COUNT);
+        let row = PlaceRow::row_of(kind, Layout::new::<[u64; 3]>());
+        assert!(row.per.lent_down());
+        assert!(!PlacesPer::RowOf(EntityKind::AdvancedSubscriber).lent_down());
+        let end = CellsAt::START.past(24, COUNT);
+        let head = end.record.offset();
+        assert!(
+            head + end.cells.offset() <= 256,
+            "CONTROL: the table fits the memory"
+        );
+        let base = NonNull::from(&mut memory).cast::<u8>();
+        // SAFETY: the memory is aligned as an arena's spans start, 256 zero bytes long, used by
+        // nothing else, and outlives the arena and its table.
+        let arena = unsafe { Arena::over_zeroed(base, 256) };
+        // SAFETY: the cursor lays the table inside the arena's two sections.
+        let laid = unsafe { Laid::over(&arena, head) };
+        let mut at = PlacesAt {
+            record: At::START,
+            kept: At::BODY,
+        };
+        let table: LentByteCells = row.lend(&laid, &mut at, &rows);
+        assert_eq!((at.record, at.kept), (end.record, end.cells));
+        let first = table.first().expect("a place");
+        assert_eq!(first.addr().get(), base.addr().get() + head);
+        let last = table.turned(first).expect("a place");
+        assert_eq!(last.addr().get(), first.addr().get() + 2 * 24);
+        assert_eq!(table.turned(last), Some(first));
+        for _ in 0..2 {
+            let mut claimed = [(); COUNT].map(|()| table.claim().expect("a free place"));
+            assert!(!table.has_free(), "every place is lent");
+            for place in &mut claimed {
+                place.as_mut_slice().fill(0xA5);
+            }
+        }
+        assert_eq!(table.in_use(), 0, "the links stand beside the places");
     }
 
     /// An ABI that keeps no place states no row and is made of nothing. Turned red by a row

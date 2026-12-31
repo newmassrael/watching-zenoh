@@ -14461,17 +14461,7 @@ mod tests {
             .write(&mut room)
             .expect("the room holds it")
             .to_vec();
-        // Its id in five bytes, behind the frame's header and number and the request's header.
-        let answer = [
-            &[
-                bytes[0],
-                1,
-                wz_session_core::wire_const::N_MID_RESPONSE_FINAL,
-            ],
-            &bytes[3..8],
-        ];
-        let answer = answer.concat();
-        Some((question, bytes, answer))
+        Some((question, bytes, question.answer().to_vec()))
     }
 
     /// [`trying`] of an established session: its close waits, and listens to its peer for a lease.

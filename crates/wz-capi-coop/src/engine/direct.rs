@@ -117,9 +117,11 @@ use wz_runtime_coop::faces::PortsFound;
 #[cfg(wz_place_waits)]
 use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(
+    not(wz_one_lock),
     wz_transmit_hold,
     wz_face_writes,
     feature = "group",
+    feature = "app-transport",
     wz_owes_answers,
     not(any(feature = "listen", wz_send_lock))
 ))]
@@ -155,7 +157,7 @@ use wz_runtime_coop::transport::{
 };
 #[cfg(all(wz_atomic_tx, feature = "group"))]
 use wz_session_core::atomic_tx::LegRoom;
-#[cfg(feature = "liveliness")]
+#[cfg(any(feature = "liveliness", feature = "group"))]
 use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(feature = "declare")]
@@ -461,6 +463,11 @@ pub(super) trait FaceLeg<C: ClockSource + 'static, D: ?Sized + DynSink, P: ?Size
     #[inline(always)]
     fn no_link(&mut self, _at: usize) {}
 
+    /// The publish is dropped on the face at place `at`, behind another send there. Nothing by
+    /// default: its sender is told by what the walk answers.
+    #[inline(always)]
+    fn dropped_at(&mut self, _at: usize) {}
+
     /// The publish is judged on all of its faces together, and dropped on one of them was dropped on
     /// every one. Nothing by default: its sender is told by what the walk answers.
     #[inline(always)]
@@ -564,12 +571,14 @@ fn places_below(left: usize) -> u64 {
     }
 }
 
-pub(super) use row_site::{PlaceKey, RowSite};
 #[allow(
     unused_imports,
     reason = "a form with one thread and no group waits for no place"
 )]
-pub(super) use row_site::{Waiter, Waits};
+pub(super) use row_site::Waiter;
+#[cfg(any(feature = "group", wz_lends_actions))]
+use row_site::Waits;
+pub(super) use row_site::{PlaceKey, RowSite};
 
 #[cfg(feature = "queryable")]
 use wz_session_core::driver_loop::{AskPlace, AskRoom};
@@ -1410,8 +1419,13 @@ fn answer_awaited<
         }
         if awaited & super::group::AWAITS_TELLING != 0 {
             notes.owe_newcomers();
+            #[cfg(feature = "liveliness")]
+            notes.say_tokens_owed(tx);
         }
     }
+    // Such a build keeps no rest of an answer.
+    #[cfg(not(feature = "interest-answer"))]
+    let _ = reads;
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
@@ -2872,20 +2886,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// to its end (`Self::heard_returned`), and the last ask ended at one once none is owed. Behind the JOIN its arrival is
     /// answered with (`Self::answer_arrival`), which the member admits this session by where it
     /// had let go of it too; under the row's send place and then the session's lock, as a member's
-    /// Interest is answered (`Self::answer_member`).
+    /// Interest is answered (`Self::answer_member`). The end of the last ask goes to no member, so it
+    /// is noted under the step's hold, which waits behind no sender.
     // Out of line: a return is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
     fn ask_returned(&mut self) {
-        let Some(take) = self.group.as_ref().map(|group| group.notes.ask_take()) else {
+        #[cfg(feature = "threads")]
+        self.hold();
+        let Some(group) = &self.group else {
             return;
         };
+        if group.notes.end_ask() {
+            return;
+        }
         // Until the JOIN it is owed leaves, the member may take nothing of this session.
-        if let Some(group) = &self.group {
-            if take == super::group::PlaceTake::Read && group.notes.awaits_join() {
-                group.notes.await_join(super::group::AWAITS_OWN_ASK);
-                return;
-            }
+        if group.notes.awaits_join() {
+            group.notes.await_join(super::group::AWAITS_OWN_ASK);
+            return;
         }
         #[cfg(feature = "threads")]
         self.let_go();
@@ -2895,8 +2913,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let at = self.records.face.at();
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
-        let _lent = group.notes.lend_row(
-            take,
+        let _lent = group.notes.read_row(
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
@@ -2905,7 +2922,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }),
         );
         #[cfg(wz_read_leaves)]
-        if !_lent && take == super::group::PlaceTake::Read {
+        if !_lent {
             group.notes.leave_own_ask();
         }
     }
@@ -3396,10 +3413,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 moved
             } else {
+                #[cfg(feature = "group")]
+                self.names_none(&mut held.0, declare);
                 self.declare(&mut held.0, declare, None)
             }
             #[cfg(not(feature = "liveliness"))]
-            self.declare(&mut held.0, declare)
+            {
+                #[cfg(feature = "group")]
+                self.names_none(&mut held.0, declare);
+                self.declare(&mut held.0, declare)
+            }
         };
         if let Some(held) = taken {
             self.end_declare(held, quiet && !moved);
@@ -3746,7 +3769,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             if let Some((heard, asked)) = heard.zip(again) {
                 heard.set(asked.interest_id);
             }
-            last != 0 && asked.is_some_and(|asked| asked.interest_id == last + 1)
+            last != 0 && asked.is_some_and(|asked| asked.interest_id == last.wrapping_add(1))
         };
         #[cfg(all(feature = "interest-answer", not(feature = "liveliness")))]
         let again = false;
@@ -3816,7 +3839,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             );
             #[cfg(wz_read_leaves)]
             if !_lent {
-                drop(turn);
                 self.leave_answer(record, ahead);
                 return false;
             }
@@ -3845,7 +3867,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             );
             #[cfg(wz_read_leaves)]
             if !_lent {
-                drop(turn);
                 self.leave_answer(record, joins);
             }
             return false;
@@ -3871,7 +3892,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         );
         #[cfg(wz_read_leaves)]
         if !_lent {
-            drop(turn);
             self.leave_answer(record, joins);
         }
         false
@@ -4077,7 +4097,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "threads")]
         self.let_go();
         if let Some(group) = &self.group {
-            self.engine.answer_owed(self.row, &group.notes);
+            self.engine.answer_owed(
+                #[cfg(wz_read_leaves)]
+                self.row,
+                &group.notes,
+            );
         }
     }
 
@@ -4586,24 +4610,29 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         DeclareCame::moving(moved)
     }
 
-    /// Have the token `declare` names held under the name its member gives it
-    /// (`registry::name_token`), before it is read. Whether that member took back one by an id that
-    /// names none it was heard to say: no word of it says which, so none ends. One that gives another
-    /// token the id of one held is asked for what it declares.
-    #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
-    #[inline(always)]
+    /// Have the entity `declare` names held under the name its member gives it
+    /// (`registry::name_entity`), before it is read. Whether that member takes back by it what no word of
+    /// it says it holds, so nothing ends: a token by an id that names none it was heard to say, or what
+    /// its node said at an address it was met at since. Where nothing says what the node holds, it is
+    /// asked for what it declares.
+    #[cfg(feature = "group")]
+    #[inline]
     fn names_none(
         &self,
         core: &mut EngineState<L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
     ) -> bool {
-        // One no member said names the very row it takes away.
-        let Some(group) = self.group.as_ref().filter(|group| !group.left) else {
+        let Some(group) = self.group.as_ref() else {
             return false;
         };
+        // One no member said names the very row it takes away.
+        #[cfg(feature = "liveliness")]
+        if group.left {
+            return false;
+        }
         let (at, sender) = (self.records.face.at(), declare.sender());
-        let named = wz_session_core::declare::remote::named_token(declare.view());
-        let Some((id, taken_back)) = named else {
+        let named = wz_session_core::declare::remote::named_entity(declare.view());
+        let Some((kind, id, taken_back)) = named else {
             return false;
         };
         let Some(place) = core.faces.get(at) else {
@@ -4611,22 +4640,35 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let names = |id| {
             let id = wz_session_core::wire_id::sender_entity_id(sender, id);
-            place.row.peer.tokens().names(id)
+            place.row.peer.remote().key_of(kind, id).is_some()
         };
-        let nameless = || names(wz_session_core::declare::remote::nameless(id));
-        // One named by its key is held at one address of its node, which may take it back at another.
-        let another = (taken_back && id != 0)
-            || group.notes.stands_beside(sender)
-            || (!taken_back && nameless());
-        if !another || names(id) {
+        let by_key = wz_session_core::declare::remote::said_by_key(kind, id);
+        if !by_key && names(id) {
             return false;
         }
+        // One said by its key is found by it among those of its own address, and a token taken back by
+        // an id of none may be one no word of it said.
+        let numbered = !by_key
+            && (names(wz_session_core::declare::remote::nameless(id))
+                || (taken_back && kind == DeclKind::Token));
+        if !numbered && !group.notes.stands_beside(sender) {
+            return false;
+        }
+        #[cfg(feature = "liveliness")]
         let again = group.notes.says_tokens_again(sender);
-        let asks = super::registry::name_token(&mut core.app, &mut core.faces, at, declare, again);
-        if asks && !taken_back {
+        let named = super::registry::name_entity(
+            &mut core.app,
+            &mut core.faces,
+            at,
+            declare,
+            group.notes.is_met_last(sender),
+            #[cfg(feature = "liveliness")]
+            again,
+        );
+        if named.asks {
             group.notes.note_owed(sender);
         }
-        asks && taken_back
+        named.spent
     }
 
     /// Whether the token handed last waits for its id ([`DeclareCame::id_held`]), told once.
@@ -4711,7 +4753,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .takes
             .token_rooms
             .fetch_add(1, Ordering::Relaxed);
-        #[cfg(all(feature = "group", wz_counts_others))]
+        #[cfg(feature = "group")]
         if self.names_none(&mut core.0, declare) {
             return false;
         }
@@ -19812,7 +19854,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // query's row, the group's among them.
         let behind = (slot.rx().group())
             .filter(|_| !self.keeps_transmit())
-            .is_some_and(|pump| self.answer_owed(face, &pump.notes()));
+            .is_some_and(|pump| {
+                self.answer_owed(
+                    #[cfg(wz_read_leaves)]
+                    face,
+                    &pump.notes(),
+                )
+            });
         #[cfg(wz_owes_answers)]
         self.send_answers_owed();
         #[cfg(wz_replies_paced)]
@@ -19918,7 +19966,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "group")]
     fn answer_owed(
         &self,
-        face: &DirectFace<L, C, Abi>,
+        #[cfg(wz_read_leaves)] face: &DirectFace<L, C, Abi>,
         notes: &super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
     ) -> bool {
         #[cfg(feature = "interest-answer")]
@@ -19945,8 +19993,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             notes.leave();
             face.site.tell_reader_or_next();
         }
-        #[cfg(not(wz_read_leaves))]
-        let _ = face;
         !lent
     }
 
@@ -20249,7 +20295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // group due again within its tick (`group::GroupPump::due_us`).
         let owes = pump.owes_sends(now_us, most.is_none());
         // Ahead of the place and the lock, so no sender waits for what the system is asked.
-        let laid_again = pump.look_at_interface(now_us);
+        let (met_again, laid_again) = pump.look_at_interface(now_us);
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
@@ -20301,6 +20347,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(feature = "connectivity"))]
         let _ = laid_again;
+        #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+        if met_again {
+            pump.notes().owe_tokens();
+        }
+        #[cfg(not(all(feature = "interest-answer", feature = "liveliness")))]
+        let _ = met_again;
         // SAFETY: in the one-lock form the session's lock is held from here until the first
         // record the step read is handed out or the first wait in the group's receive, and the
         // step lets go of the hold taken with this key before either: its own sends are made, and
@@ -28886,6 +28938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_behind_waiters)]
         if self.dropped_behind(&mut walk.behind, at) {
+            leg.dropped_at(at);
             return None;
         }
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
@@ -28901,6 +28954,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Err(told) => {
                 let dropped = self.dropped_on_face(at, told);
+                leg.dropped_at(at);
                 if walk.whole {
                     leg.dropped_as_one();
                     return Some(dropped);
