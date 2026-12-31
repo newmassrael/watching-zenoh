@@ -1394,7 +1394,7 @@ system's page of zeros. That is no memory of the process, but a fault each. Its 
 | the state's tables: the rooms, the watches, the seats, the listeners' rows, the told columns | 35,528 | on use |
 | the engine's rows; the filters' verdicts, ways and prepared puts | 13,296; 9,020 | on use |
 | the first link's receive buffer and its first transmit slot, the handshake read into one and written in the other | 2,048 and 2,064 | as the link opens |
-| the other links' buffers and slots, the cells, the reassembly, the handed legs, the kept requests | | on use |
+| the other links' buffers and slots, the cells, the reassembly, the handed legs, the kept records | | on use |
 | the peers' pools, the gossip, the lookup, the ABI's other places | | on use |
 | the limits, where a config chose others than the build's | 600 | at that open alone; else the build's own are read where they stand |
 | the application's rows and the keys | | on use, by the first declaration |

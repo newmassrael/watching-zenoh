@@ -1431,7 +1431,7 @@ fn a_local_query_is_told_at_once_of_a_link_that_never_took_it() {
         let heard = heard_by_the_node(&fwd);
         let own = OwnSends {
             to: None,
-            #[cfg(feature = "link-history-gate")]
+            #[cfg(feature = "own-put-faces")]
             goes: None,
             make: None,
             apart: false,
@@ -1463,7 +1463,7 @@ fn the_maker_of_the_sends_lets_go_of_the_branches_no_link_took() {
     };
     let own = OwnSends {
         to: None,
-        #[cfg(feature = "link-history-gate")]
+        #[cfg(feature = "own-put-faces")]
         goes: None,
         make: Some(&make),
         apart: true,
@@ -1504,7 +1504,7 @@ fn a_local_query_its_own_node_answers_was_taken() {
     );
     let own = OwnSends {
         to: None,
-        #[cfg(feature = "link-history-gate")]
+        #[cfg(feature = "own-put-faces")]
         goes: None,
         make: None,
         apart: false,

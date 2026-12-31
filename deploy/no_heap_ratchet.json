@@ -1080,6 +1080,9 @@
         "nostd-mt-log-subscriber"
       ]
     },
+    "lost-declarations-asked": {
+      "reason": "when a link's peer is asked again is one value of the row the open lays for the link (crates/wz-session-core/src/face_row.rs:59), and an ask and an answer are written as every declaration is"
+    },
     "matching-links": {
       "families": [
         "matching-links"

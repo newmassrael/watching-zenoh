@@ -255,7 +255,7 @@ fn a_query_that_waited_for_room_is_looked_at_for_the_new_gateway_after_its_send(
         };
         let own = OwnSends {
             to: None,
-            #[cfg(feature = "link-history-gate")]
+            #[cfg(feature = "own-put-faces")]
             goes: None,
             make: Some(&make),
             apart: false,

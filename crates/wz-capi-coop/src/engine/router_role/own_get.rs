@@ -126,7 +126,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             to: query.target_peer.as_ref().map(SessionZid::as_slice),
             #[cfg(not(feature = "get-to-peer"))]
             to: None,
-            #[cfg(feature = "link-history-gate")]
+            #[cfg(any(feature = "link-history-gate", feature = "replay-cache"))]
             goes: None,
             make: Some(&make),
             apart: true,

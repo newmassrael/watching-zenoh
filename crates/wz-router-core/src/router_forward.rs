@@ -561,6 +561,8 @@ use crate::router_engine::RouterEngine;
 use crate::router_locks::{LockCell, RouterLocks};
 use crate::tables_hold::{Publish, TablesHold};
 pub use egress::{EgressBudget, EgressView};
+#[cfg(feature = "own-put-faces")]
+pub use local_publish::OwnPutTo;
 pub use local_publish::{MakesSends, OwedMessage, OwnSends, PublishSends};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
@@ -14719,17 +14721,19 @@ impl<
                 self.publish_client_push_into_meshes(Region::Local, egress, &settled, keyexpr);
             }
             #[cfg(feature = "router-multicast-faces")]
-            self.broadcast_to_mcast_groups(
-                egress.reliable,
-                egress.priority,
-                push,
-                keyexpr,
-                GroupEgressSource {
-                    from_group: false,
-                    from_mesh: false,
-                    origin: None,
-                },
-            );
+            if egress.held_back.admits_groups() {
+                self.broadcast_to_mcast_groups(
+                    egress.reliable,
+                    egress.priority,
+                    push,
+                    keyexpr,
+                    GroupEgressSource {
+                        from_group: false,
+                        from_mesh: false,
+                        origin: None,
+                    },
+                );
+            }
         }
     }
 
@@ -25247,7 +25251,7 @@ mod tests {
                     &droppable,
                     &OwnSends {
                         to: None,
-                        #[cfg(feature = "link-history-gate")]
+                        #[cfg(feature = "own-put-faces")]
                         goes: None,
                         make: None,
                         apart,
@@ -25264,6 +25268,44 @@ mod tests {
                 sinks.iter().all(|sink| sink.frame_count() == 1),
                 "apart: {apart}: each subscriber is sent the put once"
             );
+        }
+    }
+
+    /// A put of the node's own, one that may be dropped or not, is sent where its engine says alone, of
+    /// the faces that subscribe and the node's group. The CONTROL is the put its engine says nothing
+    /// of, sent to all of them. Turned red by a route that asks nothing of a face, or by a group sent
+    /// what is not for it.
+    #[cfg(all(feature = "own-put-faces", feature = "router-multicast-faces"))]
+    #[test]
+    fn a_local_put_goes_where_its_engine_says_alone() {
+        use wz_session_core::qos::CongestionControl;
+        let (fwd, sinks, _) = clients_subscribed_to("demo/fan", 2);
+        let (tx, mut group) = group_tap();
+        fwd.attach_mcast_group(tx, false);
+        let to_the_first = |to: OwnPutTo| to == OwnPutTo::Face(FaceId(2));
+        let to_the_group = |to: OwnPutTo| to == OwnPutTo::Groups;
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let options = PublishOptions::put()
+                .with_locality(wz_session_core::locality::Locality::Remote)
+                .with_congestion_control(congestion);
+            let mut sent = |goes: Option<&dyn Fn(OwnPutTo) -> bool>| {
+                for sink in &sinks {
+                    sink.reset();
+                }
+                let own = OwnSends {
+                    to: None,
+                    goes,
+                    make: None,
+                    apart: false,
+                };
+                fwd.publish_own("demo/fan", FAN_PAYLOAD, &options, &own)
+                    .expect("publish");
+                let grouped = usize::from(group_push(&mut group).is_some());
+                [sinks[0].frame_count(), sinks[1].frame_count(), grouped]
+            };
+            assert_eq!(sent(None), [1, 1, 1], "CONTROL, {congestion:?}");
+            assert_eq!(sent(Some(&to_the_first)), [1, 0, 0], "{congestion:?}");
+            assert_eq!(sent(Some(&to_the_group)), [0, 0, 1], "{congestion:?}");
         }
     }
 
@@ -36958,7 +37000,7 @@ mod tests {
                     &PublishOptions::put(),
                     &OwnSends {
                         to: Some(zid(node).as_slice()),
-                        #[cfg(feature = "link-history-gate")]
+                        #[cfg(feature = "own-put-faces")]
                         goes: None,
                         make: None,
                         apart: false,
