@@ -251,8 +251,13 @@ pub(super) struct SendWait {
     #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
     unmet: core::cell::Cell<usize>,
     /// What the passes say of their legs.
-    #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+    #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
     says: LegsSaid,
+    /// The faces whose links refused the message while it goes on to others past this wait, which
+    /// are judged once it is over ([`Session::judged_at_its_end`]): `None` where each is judged as
+    /// the wait ends.
+    #[cfg(wz_judges_later)]
+    refused: core::cell::Cell<Option<DroppedOn>>,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(
         any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
@@ -475,7 +480,7 @@ enum Missed {
 }
 
 /// What the passes of a message's wait say of its legs.
-#[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+#[cfg(all(feature = "link-facts", wz_waits_find_lost))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LegsSaid {
     /// What became of each, of a put.
@@ -543,8 +548,10 @@ impl SendWait {
             noted: core::cell::Cell::new(0),
             #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
             unmet: core::cell::Cell::new(0),
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+            #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
             says: LegsSaid::OfAPut,
+            #[cfg(wz_judges_later)]
+            refused: core::cell::Cell::new(None),
             #[cfg(all(
                 any(wz_links_end_apart, feature = "link-facts", feature = "call-cause"),
                 feature = "publish-targets",
@@ -591,8 +598,9 @@ impl SendWait {
         self
     }
 
-    /// The wait of what the session asks, which a link with no room for it loses though no other took
-    /// it: only a put is its caller's still (`Session::keeps_refused`).
+    /// The wait of what the session asks, whose issue counts the links that refused it
+    /// (`Session::count_full_legs`): it alone knows whether anyone took it, a group and the
+    /// session's own among them.
     #[cfg(any(
         wz_request_places,
         wz_request_passes,
@@ -600,7 +608,7 @@ impl SendWait {
     ))]
     pub(super) fn of_an_ask(self) -> Self {
         Self {
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+            #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
             says: LegsSaid::OfAnAsk,
             ..self
         }
@@ -651,7 +659,7 @@ impl SendWait {
     ))]
     pub(super) fn says_no_leg(self) -> Self {
         Self {
-            #[cfg(all(feature = "link-facts", wz_waits_find_lost, not(wz_dial_alone)))]
+            #[cfg(all(feature = "link-facts", wz_waits_find_lost))]
             says: LegsSaid::Nothing,
             ..self
         }
@@ -929,7 +937,10 @@ impl SendWait {
     /// and nothing of it is kept for another.
     #[cfg(all(
         wz_send_waits,
-        any(wz_request_waits, all(wz_send_lock, feature = "link-report"))
+        any(
+            all(wz_request_waits, wz_owes_answers),
+            all(feature = "link-report", any(wz_request_waits, wz_send_lock))
+        )
     ))]
     pub(super) fn is_over(&self) -> bool {
         #[cfg(wz_request_waits)]
@@ -1012,10 +1023,11 @@ impl SendWait {
         self.lost.get() == Some(true)
     }
 
-    /// Whether a link the message waited on, or the session, is gone, whatever the session answers.
+    /// Whether a link the message waited on, or the session, is gone with no link having taken the
+    /// message, whatever the session answers.
     #[cfg(all(feature = "publish-targets", wz_promises))]
     pub(super) fn gone(&self) -> bool {
-        self.lost.get().is_some()
+        self.lost.get().is_some() && !self.took.get()
     }
 
     /// A pass of the message is made to `legs` faces, those it waited on: each says what became of
@@ -1167,6 +1179,23 @@ impl SendWait {
         let lost = self.lost();
         #[cfg(not(wz_waits_find_lost))]
         let lost = false;
+        // Most messages fail on no link, and nothing of the rest is read for one of them.
+        if outcome.is_ok() && !lost && self.missed.get() == Missed::None {
+            return outcome;
+        }
+        self.answer_short(outcome, lost)
+    }
+
+    /// [`Self::answer`] of a message some link did not take, `lost` saying whether one it waited on
+    /// is gone.
+    #[cfg(all(feature = "push", not(wz_dial_alone)))]
+    #[cold]
+    #[inline(never)]
+    fn answer_short(
+        &self,
+        outcome: Result<usize, FanoutError>,
+        lost: bool,
+    ) -> Result<usize, FanoutError> {
         if self.took.get() {
             let missed = self.missed.get();
             if missed == Missed::Stands || self.misses(outcome.err()) {
@@ -1176,12 +1205,8 @@ impl SendWait {
                 return Err(FanoutError::LostInPart);
             }
         }
-        // Most messages fail on no link, and nothing below is of one of them.
-        if outcome.is_ok() {
-            if lost {
-                return Err(FanoutError::LinkLost);
-            }
-            return outcome;
+        if lost && outcome.is_ok() {
+            return Err(FanoutError::LinkLost);
         }
         folded(self.took.get(), outcome)
     }
@@ -1813,30 +1838,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Count lost once, on each link of `refused`, a message that found no room there and that no
-    /// send settles: its sender waits for none and is refused it. Not one its sender keeps
-    /// (`Self::keeps_refused`), nor one whose links' own sends say what became of it
-    /// (`SendWait::says_no_leg`). A group counts its own.
+    /// What the passes of a put's `wait` were refused for want of room on `refused`, no pass of it to
+    /// come and no send of those links having counted it: lost on each (`Self::lost_on`). Of what the
+    /// session asks its issue says so (`SendWait::of_an_ask`), and of a message whose links' own sends
+    /// say what became of it, they (`SendWait::says_no_leg`). A group counts its own.
     #[cfg(all(feature = "link-facts", wz_send_waits, not(wz_one_link)))]
     #[cold]
     #[inline(never)]
     fn count_refused(&self, wait: &SendWait, refused: &DroppedOn) {
-        #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
-        let (said, put) = (wait.says_nothing(), wait.says == LegsSaid::OfAPut);
-        #[cfg(not(all(wz_waits_find_lost, not(wz_dial_alone))))]
-        let (said, put) = (false, cfg!(feature = "push"));
-        if !said && !self.keeps_refused(put, wait.settles_refused()) {
-            self.count_given_up(refused);
+        #[cfg(wz_waits_find_lost)]
+        let put = wait.says == LegsSaid::OfAPut;
+        #[cfg(not(wz_waits_find_lost))]
+        let put = cfg!(feature = "push");
+        if put {
+            self.lost_on(wait, refused);
         }
     }
 
-    /// Count lost once, on each link of `refused`, a message its last pass left with no room there,
-    /// whoever sent it: one whose own passes are over comes to no link again.
+    /// Count the message of `wait`, which each link of `refused` refused for want of room and which
+    /// comes to none of them again, lost once on each, unless its sender keeps it
+    /// (`Self::keeps_refused`): now, or once the message is over where it goes on past this wait
+    /// (`Self::judged_at_its_end`), as a link it goes to yet may take it.
     #[cfg(wz_counts_refused)]
     #[cold]
     #[inline(never)]
-    pub(super) fn count_given_up(&self, refused: &DroppedOn) {
-        if refused.is_empty() {
+    pub(super) fn lost_on(&self, wait: &SendWait, refused: &DroppedOn) {
+        #[cfg(wz_judges_later)]
+        if let Some(mut kept) = wait.refused.get() {
+            let mut from = 0;
+            while let Some(at) = refused.next_from(from) {
+                from = at.saturating_add(1);
+                kept.insert(at);
+            }
+            wait.refused.set(Some(kept));
+            return;
+        }
+        if refused.is_empty() || self.keeps_refused(wait.settles_refused()) {
             return;
         }
         let Some(core) = self.live() else {
@@ -1850,12 +1887,63 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a message the calling thread is refused for want of room is lost on no link: it
-    /// comes back with it (`Self::comes_back`), or it is a `put` no link took, or anything of a
-    /// session its program drives, and its caller's still. One `settled` by its refusal
-    /// (`SendWait::settles_refused`) is lost where it is refused, whoever drives the session.
-    #[cfg(all(feature = "link-facts", wz_room_asks))]
-    pub(super) fn keeps_refused(&self, put: bool, settled: bool) -> bool {
-        self.comes_back() || ((put || self.program_drives()) && !settled)
+    /// comes back with it (`Self::comes_back`), or it is its caller's still, which the call refuses
+    /// it. One `settled` (`SendWait::settles_refused`), as it may be dropped or was taken elsewhere, is
+    /// lost where it is refused. The one rule of a put and of a get, whoever drives the session.
+    #[cfg(any(wz_counts_refused, all(feature = "link-facts", wz_room_asks)))]
+    pub(super) fn keeps_refused(&self, settled: bool) -> bool {
+        self.comes_back() || !settled
+    }
+
+    /// Count the request of a get lost once on each link of `full`, which had no room for it to the
+    /// end of its issue and did not count it, by the rule of a put (`Self::keeps_refused`):
+    /// `settled` where the get may be dropped, or its caller is not refused it.
+    #[cfg(all(wz_counts_refused, wz_request_waits))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn count_full_legs(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        full: &registry::LinkLegs,
+        settled: bool,
+    ) {
+        if self.keeps_refused(settled) {
+            return;
+        }
+        let mut from = 0;
+        while let Some(at) = full.next_from(from) {
+            from = at.saturating_add(1);
+            self.of_waited_link(core, at, |link| link.count_refused_lost(1));
+        }
+    }
+
+    /// `send`, the sends of the put of `wait`, which goes to more faces than one wait's passes ask:
+    /// what each of those waits' links refused is judged once here, when all of them are over, by
+    /// what the message came to on every link.
+    #[cfg(all(
+        feature = "push",
+        any(
+            feature = "router",
+            all(feature = "gossip", any(wz_face_places, wz_send_lock))
+        )
+    ))]
+    #[inline(always)]
+    pub(super) fn judged_at_its_end<T>(&self, wait: &SendWait, send: impl FnOnce() -> T) -> T {
+        // One made inside another's sends is judged with them.
+        #[cfg(wz_judges_later)]
+        let first = wait.refused.get().is_none();
+        #[cfg(wz_judges_later)]
+        if first {
+            wait.refused.set(Some(DroppedOn::none(0)));
+        }
+        let sent = send();
+        #[cfg(wz_judges_later)]
+        if let Some(refused) = first.then(|| wait.refused.take()).flatten() {
+            self.lost_on(wait, &refused);
+        }
+        #[cfg(not(wz_judges_later))]
+        let _ = wait;
+        sent
     }
 
     /// [`Self::count_refused`] of a message for every face of its set or for none, given up with

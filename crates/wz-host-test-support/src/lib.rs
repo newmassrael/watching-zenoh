@@ -57,6 +57,9 @@ pub mod socket_place;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod kept_port;
 
+// Bytes with nothing readable after them.
+pub mod page_end;
+
 // A peer of a pre-shared key that speaks no TLS 1.3.
 #[cfg(feature = "tls-fixtures")]
 pub mod tls12_peer;

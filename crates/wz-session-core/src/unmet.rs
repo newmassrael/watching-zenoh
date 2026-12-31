@@ -30,8 +30,11 @@ pub(crate) const ROOM: usize = 2048;
 /// The bytes ahead of the runs, which say how many bytes the runs take.
 const USED: usize = 2;
 
-/// The bytes of a run's head: its frame's words and how many bytes of declarations follow it.
-const HEAD: usize = 50;
+/// The words of a run's head: its frame's and how many bytes of declarations follow it.
+const WORDS: usize = 7;
+
+/// The bytes they take.
+const HEAD: usize = 8 * WORDS;
 
 /// A frame of the reliable channel from an address no member holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,61 +53,40 @@ pub(crate) struct UnmetFrame {
 }
 
 /// The head of a run of `len` bytes of declarations `frame` carried, a length within a room.
-fn encode(frame: &UnmetFrame, len: usize) -> [u8; HEAD] {
+fn encode(frame: &UnmetFrame, len: usize) -> [u64; WORDS] {
     let (ip, flow, scope, v6) = match frame.src {
         SocketAddr::V4(at) => (at.ip().to_ipv6_mapped(), 0, 0, 0),
         SocketAddr::V6(at) => (*at.ip(), at.flowinfo(), at.scope_id(), 1),
     };
-    let fields: [&[u8]; 9] = [
-        &frame.until_ms.to_le_bytes(),
-        &sn::to_wire(frame.sn).to_le_bytes(),
-        &frame.given.to_le_bytes(),
-        &u16::try_from(len).unwrap_or(u16::MAX).to_le_bytes(),
-        &ip.octets(),
-        &frame.src.port().to_le_bytes(),
-        &flow.to_le_bytes(),
-        &scope.to_le_bytes(),
-        &[v6, frame.priority.wire_byte()],
-    ];
-    let mut head = [0; HEAD];
-    let mut rest = head.as_mut_slice();
-    for field in fields {
-        if let Some((to, more)) = core::mem::take(&mut rest).split_at_mut_checked(field.len()) {
-            to.copy_from_slice(field);
-            rest = more;
-        }
-    }
-    head
+    let ip = u128::from(ip);
+    let len = u16::try_from(len).unwrap_or(u16::MAX);
+    [
+        frame.until_ms,
+        sn::to_wire(frame.sn),
+        u64::from(frame.given) | u64::from(len) << 32 | u64::from(frame.src.port()) << 48,
+        (ip >> 64) as u64,
+        ip as u64,
+        u64::from(flow) | u64::from(scope) << 32,
+        v6 | u64::from(frame.priority.wire_byte()) << 8,
+    ]
 }
 
 /// The frame of the run whose head is `head`, and how many bytes its declarations take ([`encode`]).
-fn decode(head: &[u8; HEAD]) -> Option<(UnmetFrame, usize)> {
-    fn take<const N: usize>(rest: &mut &[u8]) -> Option<[u8; N]> {
-        let (field, more) = rest.split_first_chunk::<N>()?;
-        *rest = more;
-        Some(*field)
-    }
-    let mut rest = head.as_slice();
-    let until_ms = u64::from_le_bytes(take(&mut rest)?);
-    let number = u64::from_le_bytes(take(&mut rest)?);
-    let given = EntityId::from_le_bytes(take(&mut rest)?);
-    let len = u16::from_le_bytes(take(&mut rest)?);
-    let ip = Ipv6Addr::from(take::<16>(&mut rest)?);
-    let port = u16::from_le_bytes(take(&mut rest)?);
-    let flow = u32::from_le_bytes(take(&mut rest)?);
-    let scope = u32::from_le_bytes(take(&mut rest)?);
-    let [v6, priority] = take(&mut rest)?;
-    let src = if v6 == 0 {
+fn decode(head: &[u64; WORDS]) -> Option<(UnmetFrame, usize)> {
+    let [until_ms, number, sizes, high, low, way, rest] = *head;
+    let ip = Ipv6Addr::from(u128::from(high) << 64 | u128::from(low));
+    let (len, port) = ((sizes >> 32) as u16, (sizes >> 48) as u16);
+    let src = if rest & 1 == 0 {
         SocketAddr::new(IpAddr::V4(ip.to_ipv4_mapped()?), port)
     } else {
-        SocketAddr::V6(SocketAddrV6::new(ip, port, flow, scope))
+        SocketAddr::V6(SocketAddrV6::new(ip, port, way as u32, (way >> 32) as u32))
     };
     let frame = UnmetFrame {
         src,
         until_ms,
-        priority: Priority::from_wire(priority),
+        priority: Priority::from_wire((rest >> 8) as u8),
         sn: sn::from_wire(number),
-        given,
+        given: sizes as EntityId,
     };
     Some((frame, usize::from(len)))
 }
@@ -117,9 +99,14 @@ fn used(room: &[u8]) -> &[u8] {
 }
 
 /// The run `at` bytes into those of `room`: its frame and its declarations.
+#[inline(never)]
 fn run_at(room: &[u8], at: usize) -> Option<(UnmetFrame, &[u8])> {
     let (head, behind) = used(room).get(at..)?.split_first_chunk::<HEAD>()?;
-    let (frame, len) = decode(head)?;
+    let mut words = [0; WORDS];
+    for (word, bytes) in words.iter_mut().zip(head.as_chunks::<8>().0) {
+        *word = u64::from_le_bytes(*bytes);
+    }
+    let (frame, len) = decode(&words)?;
     Some((frame, behind.get(..len)?))
 }
 
@@ -169,12 +156,23 @@ impl<'a> Unmet<'a> {
         }
     }
 
-    /// Write `bytes` `at` bytes into the runs: `false`, nothing written, where they do not fit.
-    fn put(&mut self, at: usize, bytes: &[u8]) -> bool {
-        let to = (self.room.get_mut(USED..))
-            .and_then(|runs| runs.get_mut(at..))
-            .and_then(|runs| runs.get_mut(..bytes.len()));
-        to.map(|to| to.copy_from_slice(bytes)).is_some()
+    /// The `len` bytes `at` bytes into the runs; `None` where they do not fit.
+    fn place(&mut self, at: usize, len: usize) -> Option<&mut [u8]> {
+        let runs = self.room.get_mut(USED..)?;
+        runs.get_mut(at..)?.get_mut(..len)
+    }
+
+    /// Write the head of the run `at` bytes into the runs, of `len` bytes of declarations `frame`
+    /// carried: `false`, nothing written, where it does not fit.
+    #[inline(never)]
+    fn put_head(&mut self, at: usize, frame: &UnmetFrame, len: usize) -> bool {
+        let Some(to) = self.place(at, HEAD) else {
+            return false;
+        };
+        for (to, word) in to.as_chunks_mut::<8>().0.iter_mut().zip(encode(frame, len)) {
+            *to = word.to_le_bytes();
+        }
+        true
     }
 
     /// Whether something of the node at `src` is kept.
@@ -188,7 +186,8 @@ impl<'a> Unmet<'a> {
     }
 
     /// Let go of what `stays` refuses, the rest kept in its order.
-    fn retain(&mut self, stays: impl Fn(&UnmetFrame) -> bool) {
+    #[inline(never)]
+    fn retain(&mut self, stays: &dyn Fn(&UnmetFrame) -> bool) {
         let (mut from, mut to) = (0, 0);
         while let Some((frame, records)) = run_at(self.room, from) {
             let end = past(from, records.len());
@@ -206,12 +205,12 @@ impl<'a> Unmet<'a> {
 
     /// Let go of all that is kept of the node at `src`.
     pub(crate) fn forget(&mut self, src: SocketAddr) {
-        self.retain(|frame| frame.src != src);
+        self.retain(&|frame| frame.src != src);
     }
 
     /// Let go of what is kept until `now_ms` or sooner.
     pub(crate) fn outlive(&mut self, now_ms: u64) {
-        self.retain(|frame| now_ms < frame.until_ms);
+        self.retain(&|frame| now_ms < frame.until_ms);
     }
 
     /// Follow `frame` on the numbers of `ring`: whether what it declares is to be kept, as it is not
@@ -226,7 +225,7 @@ impl<'a> Unmet<'a> {
             }
             if sn::consecutive(ring, of.sn, frame.sn) {
                 let of = UnmetFrame { sn: frame.sn, ..of };
-                self.put(head_at, &encode(&of, len));
+                self.put_head(head_at, &of, len);
             } else if sn::precedes(ring, of.sn, frame.sn) {
                 missing = true;
             } else {
@@ -254,7 +253,11 @@ impl<'a> Unmet<'a> {
         let (head_at, of, held) = last.unwrap_or((at, *frame, 0));
         let end = past(head_at, held);
         let len = held.saturating_add(record.len());
-        let kept = self.put(end, record) && self.put(head_at, &encode(&of, len));
+        let Some(to) = self.place(end, record.len()) else {
+            return false;
+        };
+        to.copy_from_slice(record);
+        let kept = self.put_head(head_at, &of, len);
         if kept {
             self.set_used(past(head_at, len));
         }

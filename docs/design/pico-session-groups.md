@@ -216,6 +216,12 @@ two links on one port, each joined to its own group, each read the other group's
 zenoh and zenoh-pico have the same receive and the same defect, for groups of one process and of
 several.
 
+On Linux and Android a link of the cooperative engine that joins one group binds that group, so the
+kernel hands it no other and leaves what is sent to an address of the host to whoever listens there; a
+link of several groups binds the wildcard. Beside either, a socket filter keeps an IPv4 link to its own
+interface (`crates/wz-runtime-posix/src/net/multicast.rs` @ `GroupFilter`). What follows is of the
+receive by destination, which the other hosts and the IPv6 links read by.
+
 Test 8 on each host (`two_group_links_on_one_port_read_their_own_groups_alone`, and its CONTROL
 `two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing`; `wz-runtime-posix`,
 `--features host-multicast`, run with `--ignored`):

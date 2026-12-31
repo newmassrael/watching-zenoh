@@ -902,52 +902,63 @@ pub unsafe extern "C" fn zext_open(
     options: *const z_open_options_t,
     ext: *const zext_open_options_t,
 ) -> ZResult {
-    let ext = if ext.is_null() {
+    let refuse = |code| {
+        forgo_open(session, config, ext);
+        code
+    };
+    let stated = if ext.is_null() {
         zext_open_options_t::DEFAULT
     } else {
         match crate::sized_in::read_in(ext) {
-            Ok(ext) => ext,
-            Err(code) => {
-                if !session.is_null() {
-                    z_internal_session_null(session);
-                }
-                consume_config(config);
-                return crate::ffi::guarded(|| code);
-            }
+            Ok(stated) => stated,
+            Err(code) => return crate::ffi::guarded(|| refuse(code)),
         }
     };
-    let later = ext.starts_later();
-    if ext.count == 0 && later == Ok(false) {
+    let later = stated.starts_later();
+    if stated.count == 0 && later == Ok(false) {
         return z_open(session, config, options);
     }
     crate::ffi::guarded(|| {
-        // The out-param is null on every path that does not open, as `z_open`'s.
-        if !session.is_null() {
-            z_internal_session_null(session);
-        }
-        let elements = match elements(ext.declarations, ext.count) {
-            Ok(elements) => elements,
-            Err(code) => {
-                consume_config(config);
-                return code;
-            }
-        };
-        let judged = later.and_then(|later| elements.judged().map(|()| later));
-        let later = match judged {
-            Ok(later) => later,
-            Err(code) => {
-                elements.forgo(0);
-                consume_config(config);
-                return code;
-            }
+        let judged = elements(stated.declarations, stated.count).and_then(|elements| {
+            let later = later?;
+            elements.judged()?;
+            Ok((elements, later))
+        });
+        let (elements, later) = match judged {
+            Ok(judged) => judged,
+            Err(code) => return refuse(code),
         };
         if session.is_null() {
-            elements.forgo(0);
-            consume_config(config);
-            return Z_ERR_NULL;
+            return refuse(Z_ERR_NULL);
         }
         open_judged(session, config, options, &elements, later)
     })
+}
+
+/// What an open refused before it began leaves: its out-param null, the declarations `ext` hands it
+/// let go of, and the config moved to it consumed, as `z_open` consumes one it refuses. An `ext` or
+/// an array no open reads hands it none.
+///
+/// # Safety
+/// As [`zext_open`]'s, none of what it is handed given to an open.
+pub(crate) unsafe fn forgo_open(
+    session: *mut z_owned_session_t,
+    config: *mut z_moved_config_t,
+    ext: *const zext_open_options_t,
+) {
+    if !session.is_null() {
+        z_internal_session_null(session);
+    }
+    if !ext.is_null() {
+        let elements = crate::sized_in::read_in(ext)
+            .and_then(|stated| elements(stated.declarations, stated.count));
+        if let Ok(elements) = elements {
+            elements.forgo(0);
+        }
+    }
+    if !config.is_null() {
+        crate::config::z_config_drop(config);
+    }
 }
 
 /// The open of [`zext_open`] once its array is judged and its session given: the
@@ -973,17 +984,6 @@ unsafe fn open_judged(
         elements.forgo(declaring.handed);
     }
     code
-}
-
-/// Consume the config the program moved to a door that opens nothing, as `z_open` consumes one it
-/// refuses.
-///
-/// # Safety
-/// `config` is null or a valid moved config.
-unsafe fn consume_config(config: *mut z_moved_config_t) {
-    if !config.is_null() {
-        crate::config::z_config_drop(config);
-    }
 }
 
 /// Undeclare the entities of `ext`'s declarations, the last first, each through its kind's

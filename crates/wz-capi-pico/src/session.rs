@@ -9979,8 +9979,10 @@ mod host_channel_tests {
             limits: &limits,
             tls,
             #[cfg(feature = "transport-link-quic")]
-            quic: wz_capi_coop::quic::quic_tls(&CapiTlsConfig::default())
-                .unwrap_or_else(|_| panic!("a session of no material has its quic")),
+            quic: Box::new(
+                wz_capi_coop::quic::quic_tls(&CapiTlsConfig::default())
+                    .unwrap_or_else(|_| panic!("a session of no material has its quic")),
+            ),
             policy: &policy,
             #[cfg(feature = "transport-link-ws")]
             accept_pending: 1,
