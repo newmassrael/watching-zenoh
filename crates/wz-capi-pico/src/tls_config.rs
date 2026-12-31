@@ -471,6 +471,9 @@ impl<'a> Keys<'a> {
     }
 
     /// The value of `key`: the locator's, else the session's.
+    // Out of line: the material of one link asks some ten keys, and each inlined the search of the
+    // locator's words. It is read once, as the session opens.
+    #[inline(never)]
     fn get(&self, key: u8) -> Option<&'a str> {
         #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
         if let Some(value) = self.locator.and_then(|own| own.get(key)) {
@@ -871,27 +874,48 @@ fn resolve(
     keys: &Keys<'_>,
     ends: Ends,
 ) -> Result<wz_platform::tls_material::CapiTlsConfig, crate::result::ZResult> {
-    let mutual = keys.mutual();
-    let (connect_cert_pem, connect_key_pem) = pair_pem(keys, mutual && ends.dial, &CLIENT)?;
-    let (listen_cert_pem, listen_key_pem) = pair_pem(keys, ends.listen, &LISTENER)?;
-    Ok(wz_platform::tls_material::CapiTlsConfig {
-        root_ca_pem: roots_pem(keys)?,
+    let mut made = wz_platform::tls_material::CapiTlsConfig {
         verify_name_on_connect: keys
             .get(Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY)
             .is_none_or(opt_is_true),
-        connect_cert_pem,
-        connect_key_pem,
-        listen_cert_pem,
-        listen_key_pem,
-        require_client_auth: mutual,
+        require_client_auth: keys.mutual(),
         // The session's policy, not the keys' material: the open states it over this
         // (`SessionTls::refuse_empty_roots`).
         refuse_empty_roots: false,
         // zenoh-pico states no key for it: its links close at no date.
         close_link_on_expiration: false,
-        // A key is read from an endpoint alone, never from these keys (`LocatorTls::psk`).
-        psk: Default::default(),
-    })
+        // A pre-shared key is read from an endpoint alone, never from these keys
+        // (`LocatorTls::psk`); what these keys name is read next.
+        ..Default::default()
+    };
+    read_named(keys, ends, &mut made)?;
+    Ok(made)
+}
+
+/// Reads what the keys of `made`, the material of the links that stand at `ends`, name into it. A
+/// refusal leaves there what was read before it.
+// Each is read where it stays, so a refusal lets go of what was read in one place, the caller's.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+#[inline(never)]
+fn read_named(
+    keys: &Keys<'_>,
+    ends: Ends,
+    made: &mut wz_platform::tls_material::CapiTlsConfig,
+) -> Result<(), crate::result::ZResult> {
+    let client = (&mut made.connect_cert_pem, &mut made.connect_key_pem);
+    let listener = (&mut made.listen_cert_pem, &mut made.listen_key_pem);
+    for (used, pair, (chain, key)) in [
+        (made.require_client_auth && ends.dial, &CLIENT, client),
+        (ends.listen, &LISTENER, listener),
+    ] {
+        (*chain, *key) = pair_pem(keys, used, pair)?;
+    }
+    made.root_ca_pem = roots_pem(keys)?;
+    Ok(())
 }
 
 /// The endpoints of `open`, each with its role and its row among the endpoints of that role the
@@ -1161,13 +1185,14 @@ pub(crate) fn tell_refused_material<'a, H: wz_capi_coop::tls::HostChannel>(
     let told = tell_faults::<H>(&Keys::of_session(cfg), stated, refuses_empty);
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     if !told && endpoints {
-        let _ = each_own_endpoint(open, read, |role, _, own| {
+        // The first at fault is told, and the walk ends there.
+        let _ = each_own_endpoint(open, read, &mut |role, _, own| {
             let told = own.merges() && {
                 let keys = Keys::of_endpoint(cfg, own);
                 tell_faults::<H>(&keys, Ends::of(role), refuses_empty)
             };
             if told {
-                Err(())
+                Err(crate::result::Z_EINVAL)
             } else {
                 Ok(())
             }
@@ -1300,7 +1325,7 @@ pub(crate) fn judge_unsaid<'a, H: wz_capi_coop::tls::HostChannel>(
         .iter()
         .any(|own| own.tls.root_ca_pem.is_some())
     {
-        each_own_endpoint(open, read, |role, _, own| {
+        each_own_endpoint(open, read, &mut |role, _, own| {
             if own.merges() && faulty(&Keys::of_endpoint(cfg, own), Ends::of(role)) {
                 return Err(crate::result::Z_EINVAL);
             }
@@ -1358,11 +1383,13 @@ fn tell_fault(
 /// the walk. One place holds the locator each endpoint is read into, once, and `each` reads it
 /// there: no frame holds a copy of its words.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-fn each_own_endpoint<'a, E>(
+// One body for every walk: each kind of `each` compiled the reading of a locator over again.
+#[inline(never)]
+fn each_own_endpoint<'a>(
     open: &crate::session::OpenConfig<'a>,
     read: &crate::session::ReadEndpoints<'a>,
-    mut each: impl FnMut(TlsRole, usize, &LocatorTls<'a>) -> Result<(), E>,
-) -> Result<(), E> {
+    each: &mut dyn FnMut(TlsRole, usize, &LocatorTls<'a>) -> Result<(), crate::result::ZResult>,
+) -> Result<(), crate::result::ZResult> {
     const { assert!(!core::mem::needs_drop::<LocatorTls<'static>>()) };
     // Read over again for each endpoint: a locator lets go of nothing (the assertion above).
     let mut place = MaybeUninit::uninit();
@@ -1446,7 +1473,8 @@ fn endpoints_keys_read<'a>(
     tells: bool,
 ) -> u16 {
     let mut session = 0;
-    let walked = each_own_endpoint(open, read, |role, _, own| {
+    // The walk refuses nothing.
+    let _ = each_own_endpoint(open, read, &mut |role, _, own| {
         let keys = Keys::of_endpoint(cfg, own);
         let of_link = keys.read_at(Ends::of(role));
         let stated = own.stated_keys();
@@ -1466,11 +1494,9 @@ fn endpoints_keys_read<'a>(
                 }
             }
         }
-        Ok::<(), core::convert::Infallible>(())
+        Ok(())
     });
-    match walked {
-        Ok(()) => session,
-    }
+    session
 }
 
 /// Whether `cfg` states a key of a TLS link's material.
@@ -1567,7 +1593,7 @@ fn read_session_tls<'a>(
     {
         use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
         let mut endpoints = Vec::new();
-        each_own_endpoint(open, read, |role, row, own| {
+        each_own_endpoint(open, read, &mut |role, row, own| {
             let mut text = LocatorText::new();
             let endpoint = heap_text_copy(own.link_locator(&mut text)?)
                 .filter(|_| endpoints.try_reserve(1).is_ok())
@@ -1581,7 +1607,7 @@ fn read_session_tls<'a>(
                 dials: true,
                 handshake_timeout_ms: None,
             });
-            Ok::<(), crate::result::ZResult>(())
+            Ok(())
         })?;
         tls.endpoints = endpoints;
     }
@@ -1657,18 +1683,16 @@ pub(crate) fn tls_files_named<'a>(
         files_of(&Keys::of_session(cfg), ends, &mut files);
     }
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-    match each_own_endpoint(open, read, |role, _, own| {
+    // The walk refuses nothing.
+    let _ = each_own_endpoint(open, read, &mut |role, _, own| {
         // A link of a pre-shared key reads no file, of its own or of the session's, and a
         // `dtls/` link is of one or refused.
         if !own.merges() {
             return Ok(());
         }
         files_of(&Keys::of_endpoint(cfg, own), Ends::of(role), &mut files);
-        Ok::<(), core::convert::Infallible>(())
-    }) {
-        Ok(()) => {}
-        Err(never) => match never {},
-    }
+        Ok(())
+    });
     files
 }
 
