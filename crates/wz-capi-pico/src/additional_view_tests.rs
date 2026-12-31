@@ -160,6 +160,9 @@ mod replay_types {
         view::query::z_query_reply_options_t => crate::query::z_query_reply_options_t,
         view::query::z_owned_query_t => crate::query::z_owned_query_t,
         view::query::z_moved_query_t => crate::query::z_moved_query_t,
+        view::cancellation::z_owned_cancellation_token_t => crate::cancellation::z_owned_cancellation_token_t,
+        view::cancellation::z_loaned_cancellation_token_t => crate::cancellation::z_loaned_cancellation_token_t,
+        view::cancellation::z_moved_cancellation_token_t => crate::cancellation::z_moved_cancellation_token_t,
         view::get::z_loaned_reply_t => crate::get::z_loaned_reply_t,
         view::get::z_owned_closure_reply_t => crate::get::z_owned_closure_reply_t,
         view::get::z_moved_closure_reply_t => crate::get::z_moved_closure_reply_t,
@@ -181,7 +184,6 @@ mod replay_types {
     #[cfg(feature = "unstable-api")]
     stands_for!(
         view::get::z_source_info_t => crate::pubsub::z_source_info_t,
-        view::get::z_moved_cancellation_token_t => crate::cancellation::z_moved_cancellation_token_t,
     );
 }
 
@@ -463,6 +465,12 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
         _
     ));
     same_fn!(ext_interface::zext_interface_after_answer(_, _));
+    same_fn!(ext_interface::zext_interface_cancellation_token_new(_));
+    same_fn!(cancellation::z_cancellation_token_clone(_, _));
+    same_fn!(cancellation::z_cancellation_token_cancel(_));
+    same_fn!(cancellation::z_cancellation_token_loan(_));
+    same_fn!(cancellation::z_cancellation_token_move(_));
+    same_fn!(cancellation::z_cancellation_token_drop(_));
     same_fn!(ext_interface::zext_interface_tell_subscriber_first(_));
     same_fn!(get::z_closure_reply(_, _, _, _));
     same_fn!(get::z_closure_reply_move(_));
@@ -936,6 +944,10 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
     same_size!(
         view::query::z_owned_queryable_t,
         crate::query::z_owned_queryable_t
+    );
+    same_size!(
+        view::cancellation::z_owned_cancellation_token_t,
+        crate::cancellation::z_owned_cancellation_token_t
     );
     same_size!(
         view::get::z_owned_closure_reply_t,
