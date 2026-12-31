@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# regen-transport-models.sh -- write the transport chart's TLA+ modules under
-# docs/formal/transport with the sce-codegen of the SCE revision wz pins
-# (docs/formal/transport/README.md). The modules are never edited by hand: the
-# landing queue runs this as the action `formal-transport-models` on each
-# candidate that moves the document, what it imports or the pin.
+# regen-transport-models.sh -- write the TLA+ modules of the proposed charts, the
+# transport's (docs/formal/transport) and a group member's (docs/formal/group-tokens),
+# with the sce-codegen of the SCE revision wz pins. The modules are never edited by
+# hand: the landing queue runs this as the action `formal-transport-models` on each
+# candidate that moves a document, what it imports or the pin.
 #
-# Two variants, one per setting of the preset axis `lease-expiry-close`, each
-# as its module, its flat module and the module of its assumptions.
+# A chart is written as its module, its flat module and the module of its
+# assumptions, the transport's once per setting of the preset axis
+# `lease-expiry-close`.
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -20,15 +21,12 @@ source scripts/lib/sce-codegen-oracle.sh
 sce_codegen_take regen-transport-models || exit 1
 bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
 
-doc="sources/session/proposed/transport.scxml"
-# The feature model the document imports. The generator refuses a selection that leaves out what one
+# The feature model the transport's document imports. The generator refuses a selection that leaves out what one
 # of its features requires there, so the script names what the chart is modelled with and the model
 # gives the rest: a manifest that gains an implication moves no line here.
 feature_model="sources/features/wz-session-core.scxml"
-out="docs/formal/transport"
 features=(face-departures session-multicast session-unicast-accept transport-keepalive
           rx-control rx-push rx-response)
-slots=(--queue-slots 1 --delayed-slots 2)
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -69,23 +67,41 @@ print(*sorted(held))
 PY
 }
 
-write_variant() {
-    local module="$1"
-    shift
-    local held selection
+# The options that select the features given.
+select_features() {
+    local held names
     held="$(with_required "$@")"
-    read -ra selection <<<"$held"
-    local args=(--features "${selection[@]}" --module "$module" "${slots[@]}" "$doc")
-    write_module "$tmp/$module.tla" "${args[@]}"
-    write_module "$tmp/${module}Flat.tla" --flat "${args[@]}"
-    write_module "$tmp/${module}Assumptions.tla" --assumptions "${args[@]}"
+    read -ra names <<<"$held"
+    selected=(--features "${names[@]}")
 }
 
-write_variant TransportChart "${features[@]}"
-write_variant TransportChartLeaseClose "${features[@]}" lease-expiry-close
+# The modules of one chart: where they go, their name, the document, and what the generator is told of
+# it beside. The first three are written out in each call: scripts/lib/derive_outputs_gate.py reads
+# them there.
+written=()
+write_chart() {
+    local out="$1" module="$2" doc="$3"
+    shift 3
+    local args=("$@" --module "$module" "$doc")
+    mkdir -p "$tmp/$out"
+    write_module "$tmp/$out/$module.tla" "${args[@]}"
+    write_module "$tmp/$out/${module}Flat.tla" --flat "${args[@]}"
+    write_module "$tmp/$out/${module}Assumptions.tla" --assumptions "${args[@]}"
+    written+=("$out/$module.tla" "$out/${module}Flat.tla" "$out/${module}Assumptions.tla")
+}
+
+select_features "${features[@]}"
+write_chart docs/formal/transport TransportChart sources/session/proposed/transport.scxml \
+    "${selected[@]}" --queue-slots 1 --delayed-slots 2
+select_features "${features[@]}" lease-expiry-close
+write_chart docs/formal/transport TransportChartLeaseClose sources/session/proposed/transport.scxml \
+    "${selected[@]}" --queue-slots 1 --delayed-slots 2
+write_chart docs/formal/group-tokens MemberChart sources/session/proposed/group_member.scxml
 
 # Every module is written before any replaces the tree's, so a refusal leaves none half moved. bx
 # runs the action in a copy of its inputs alone, which holds no directory of its outputs.
-mkdir -p "$out"
-mv "$tmp"/*.tla "$out"/
-echo "regen-transport-models: wrote $(cd "$out" && echo TransportChart*.tla)"
+for path in "${written[@]}"; do
+    mkdir -p "${path%/*}"
+    mv "$tmp/$path" "$path"
+done
+echo "regen-transport-models: wrote ${written[*]}"

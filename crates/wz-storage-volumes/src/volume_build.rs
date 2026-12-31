@@ -221,17 +221,19 @@ pub fn build_declared_volume(volume: &VolumeDecl) -> Result<Box<dyn Volume>, Dec
     };
     #[cfg(all(unix, feature = "storage-mgr-dynamic-volume-loading"))]
     {
+        use crate::dynamic_volume::DynamicVolume;
+
         let config = (!volume.rest.is_empty())
             .then(|| Json5Value::Object(volume.rest.clone()).to_json5_text());
         let mut failures = Vec::with_capacity(paths.len());
         for path in paths {
-            match crate::dynamic_volume::DynamicVolume::load(path) {
-                Ok(loaded) => {
-                    return match loaded.configure(config.as_deref()) {
-                        Ok(()) => Ok(Box::new(loaded)),
-                        Err(e) => Err(DeclaredVolumeError::LibraryRefused {
-                            path: loaded.path().display().to_string(),
-                            reason: e.to_string(),
+            match crate::dynamic_volume::load(path) {
+                Ok(opened) => {
+                    return match DynamicVolume::open(opened, config.as_deref()) {
+                        Ok(volume) => Ok(Box::new(volume)),
+                        Err(refused) => Err(DeclaredVolumeError::LibraryRefused {
+                            path: path.clone(),
+                            reason: refused.reason,
                         }),
                     };
                 }

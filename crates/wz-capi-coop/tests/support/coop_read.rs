@@ -255,7 +255,7 @@ fn config() -> (CoopConfig, OpenAsks) {
             owned_address: None,
             clock_moves: None,
             node_clock: None,
-            process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
+            interfaces: wz_session_core::link::InterfaceBounds::BUILD,
             namespace: None,
             compression: None,
             usrpwd: None,

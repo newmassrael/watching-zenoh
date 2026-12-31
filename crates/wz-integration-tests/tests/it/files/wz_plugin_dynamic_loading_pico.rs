@@ -49,6 +49,7 @@ use wz_integration_tests::common::{
 fn example_plugin_so() -> PathBuf {
     wz_codegen_build::data_dir("crates/wz-plugin-example");
     wz_codegen_build::data_dir("crates/wz-plugin-abi");
+    wz_codegen_build::data_dir("crates/wz-library-abi");
     wz_codegen_build::data_dir("crates/wz-cdylib-build");
     wz_codegen_build::ensure_fixture("wz-plugin-example")
 }
@@ -243,12 +244,12 @@ fn the_c_library() -> PathBuf {
 // Three of the §5.22 atoms are each bound by their own damage, and each damage changes a
 // DIFFERENT field of the record the real pico decodes:
 //
-//   `plugin-abi-compat` — `PluginEntry::compatibility`. Forced to return MajorMismatch, the load
+//   `plugin-abi-compat` — `wz_library_abi::Entry::compatibility`. Forced to return MajorMismatch, the load
 //   is refused and this leg reds with the plugin `Declared`, while the CONTROL leg below (which
 //   expects a refusal) stays green.
 //
-//   `plugin-host-trait` — `PluginVTable`, the repr(C) call table. Reading `version` from the
-//   `name` slot reds only the version assertion: the pico decodes `"version":"wz_example"`.
+//   `plugin-host-trait` — `PluginTable`, the table of names and calls. Reading `version` from the
+//   `name` field reds only the version assertion: the pico decodes `"version":"wz_example"`.
 //
 //   `plugin-lifecycle` — Declared->Loaded->Started. Suppressing only the final transition reds
 //   the state assertion alone: the pico decodes `"state":"Loaded"`.
@@ -292,10 +293,9 @@ fn wz_plugin_dlopened_is_read_by_a_real_pico_beside_the_static_one() {
         "the plugin's own version and its Started state come back through the call table\n  \
          got: {dynamic}"
     );
-    // The long version, from the plugin's optional symbol.
     assert!(
         dynamic.contains(r#""long_version":"v"#),
-        "the plugin's long version comes back through its optional symbol\n  got: {dynamic}"
+        "the plugin's long version comes back through its table\n  got: {dynamic}"
     );
 
     // The storage manager in the SAME reply set: the contrast that makes the path a
@@ -403,7 +403,7 @@ fn delete(key: &str, addr: &str) {
 //    `storage_manager` does — the CONTROL that the GET reaches the plugins leg at all.
 // 2. A PUT of `wz_example/__path__` STARTS the plugin from that path: the record pico decodes
 //    carries the path and `Started`.
-// 3. A PUT BELOW the running plugin is refused with upstream's default checker's words, and the
+// 3. A PUT BELOW the running plugin that asks it to refuse is refused in its own words, and the
 //    plugin stays `Started`.
 // 4. A DELETE of the plugin's key STOPS it: `Loaded`, not gone, because a library stays loaded.
 //
@@ -448,11 +448,7 @@ fn wz_plugin_config_write_starts_and_stops_a_library_plugin_via_pico() {
 
     // (3) an edit in place is refused by the running plugin.
     pico_put(&format!("{plugin}/refuse"), "true", &host.addr);
-    // barrier-origin: zenohd "Runtime configuration change not supported" -- `zenoh/src/api/plugins.rs` @ `Runtime configuration change not supported`
-    host.says(
-        "Runtime configuration change not supported",
-        "edit in place",
-    );
+    host.says("its document asks it to refuse", "edit in place");
     let refused = host.plugins();
     assert!(
         record(&refused, &host.root, "wz_example")

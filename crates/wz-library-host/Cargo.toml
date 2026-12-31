@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-library-host -- the host's side of `wz-library-abi`, once for every kind of library a wz program
+# loads: the library opened, its entry judged and its table copied, an instance of it begun with the
+# host's own table and ended once. What the calls of a table mean is the kind's own host to know
+# (`wz-storage-volumes` a volume's, `wz-zenoh` a plugin's).
+
+[package]
+name = "wz-library-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "A library loaded through the wz library ABI, from the host's side: opened, judged, begun and ended."
+
+[lib]
+name = "wz_library_host"
+path = "src/lib.rs"
+
+[dependencies]
+# The entry, the gate, the values that cross.
+wz-library-abi = { path = "../wz-library-abi" }
+# The host's loader of libraries.
+libloading = "0.8"
+# Where a library's log lines go. `log` hands them to a program that reads that facade where no
+# subscriber of `tracing`'s is set, as `wz-ap-demo` does.
+tracing = { version = "0.1.41", features = ["log"] }
+
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
+[lints]
+workspace = true
