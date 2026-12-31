@@ -161,7 +161,7 @@ the owner's to approve by themselves. The finding says which of the two it is an
 ## Struct bases
 
 A program sizes a struct by its struct_size, and a door refuses one whose struct_size is short of the
-struct's base: the bytes the struct had when it took its size, or fewer where its text says so. A base
+struct's base: the bytes the struct had when the major started, or when it took its size since. A base
 that grew would refuse every program built before, and no header shows it, so each is a number written
 once in STRUCT_BASES, for a pointer of 64 bits and for one of 32, and no door derives it from the
 layout, which a new member moves.
@@ -349,9 +349,13 @@ For each family:
    hash of what each revision says. So the words are held to 6a and 6b, and not to every rule of a
    package text.
 
-6h. each struct of a header the family holds that has a `reserved_size` holds a member of 64 bits, or lies
-   the same on every target since it holds no pointer and no other size_t (rule V3a of
-   docs/design/zext-conventions.md): four bytes any other struct has for nothing: reserved_size_findings.
+6h. each struct of a header the family holds lies as rules V3a and V3b of docs/design/zext-conventions.md
+   say, on each target of C_TARGETS: no byte no member names; the widest members first; a reserved_size
+   only where a member of 64 bits lies otherwise without it; one reserve, `reserved`, last, no longer
+   than the alignment asks on either pointer width; no other member named as reserved: layout_findings.
+
+6i. each row of the table of struct bases a pending major starts, or the base's table does not have as it
+   is, is the whole struct as the headers lay it out, on both widths: whole_base_findings.
 
 7. (--landed) main holds no pending record: a filing deletes the ones it numbers.
 
@@ -720,40 +724,186 @@ def undeclared_findings(family: Family, documents: dict[str, str], everywhere: f
             if not _names_one(said, names)]
 
 
-C_STRUCT = re.compile(r"\btypedef (?:struct|union) (\w+) \{(.*?)\} \1;", re.S)
-C_ALIAS = re.compile(r"\btypedef (\w+) (\w+);")
-C_LINE = re.compile(r"^[ \t]*#.*$", re.M)
+C_STRUCT = re.compile(r"\btypedef (struct|union) (\w+) \{(.*?)\} \2;", re.S)
+C_ALIAS = re.compile(r"\btypedef (?:struct |union )?(\w+) (\w+);")
+C_CALL = re.compile(r"\btypedef [\w ]+?[ *]*\(\s*(?:\w+\s+)?\*\s*(\w+)\)\s*\(")
+C_NUMBER = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+(.+)$", re.M)
+C_MEMBER = re.compile(r"(?:const )?(?:struct )?(\w+) ([\w]+)((?:\[[^\]]*\])*)")
+C_CAST = re.compile(r"\(\s*(?:size_t|u?int\d+_t|unsigned|int)\s*\)")
+# The types of a header that no header of this repository declares, as (size, alignment); None is a word.
+C_BYTES = {"bool": (1, 1), "char": (1, 1), "uint8_t": (1, 1), "int8_t": (1, 1), "uint16_t": (2, 2),
+           "int16_t": (2, 2), "uint32_t": (4, 4), "int32_t": (4, 4), "float": (4, 4), "uint64_t": (8, 8),
+           "int64_t": (8, 8), "double": (8, 8), "size_t": None, "z_id_t": (16, 1), "z_result_t": (1, 1),
+           "z_priority_t": (4, 4), "z_closure_drop_callback_t": None}
+# How a target lays a struct out: the bytes of a pointer, and those a 64-bit member is aligned to in a
+# struct (Windows and Linux differ where a pointer has 32 bits).
+C_TARGETS = ((8, 8), (4, 8), (4, 4))
 
 
-def reserved_size_findings(headers: dict[str, str]) -> list[str]:
-    """Each struct of 'headers' (path -> text) with a `reserved_size` that check 6h finds no use of."""
-    code = {path: C_LINE.sub("", C_COMMENT.sub("", text)) for path, text in headers.items()}
-    aliases = {name: of for text in code.values() for of, name in C_ALIAS.findall(text)}
-    structs = {name: [member.strip() for member in body.split(";") if member.strip()]
-               for text in code.values() for name, body in C_STRUCT.findall(text)}
+def _for_word(text: str, word: int) -> str:
+    """The C 'text' as a target whose pointer has 'word' bytes reads it: its conditions on SIZE_MAX taken,
+    and both arms of any other, whose lines are left out."""
+    kept, taken = [], []
+    for line in text.split("\n"):
+        said = line.strip()
+        if said.startswith("#if"):
+            of_word = re.fullmatch(r"#if SIZE_MAX (==|>) 0xFFFFFFFFu", said)
+            taken.append(None if of_word is None else (of_word.group(1) == ">") == (word == 8))
+        elif said.startswith("#else") and taken:
+            taken[-1] = None if taken[-1] is None else not taken[-1]
+        elif said.startswith("#endif") and taken:
+            taken.pop()
+        elif not said.startswith("#") and False not in taken:
+            kept.append(line)
+    return "\n".join(kept)
 
-    def holds(name: str, wanted) -> bool:
-        """Whether a member of the struct 'name', or one of a struct it holds, is one 'wanted' says yes to."""
-        for member in structs[name]:
-            kind = None if "*" in member else member.removeprefix("const ").removeprefix("struct ").split()[0]
-            while kind in aliases:
-                kind = aliases[kind]
-            if wanted(kind) or kind in structs and holds(kind, wanted):
+
+class CLayouts:
+    """How each struct of 'headers' (path -> text) lies on a target of C_TARGETS."""
+
+    def __init__(self, headers: dict[str, str], word: int, wide: int):
+        self.word, self.wide = word, wide
+        plain = {path: C_COMMENT.sub("", text) for path, text in headers.items()}
+        self.numbers = {name: said for text in plain.values() for name, said in C_NUMBER.findall(text)}
+        code = {path: _for_word(text, word) for path, text in plain.items()}
+        whole = "\n".join(code.values())
+        self.calls = set(C_CALL.findall(whole))
+        self.aliases = {name: of for of, name in C_ALIAS.findall(whole) if of != name}
+        self.structs = {name: (kind, [" ".join(member.split()) for member in body.split(";") if member.strip()])
+                        for kind, name, body in C_STRUCT.findall(whole)}
+        self.places = {name: path for path, text in code.items() for _, name, _ in C_STRUCT.findall(text)}
+
+    def type_of(self, name: str) -> tuple[int, int]:
+        """The size and the alignment of the type 'name'. Raises a Refusal for one no header here says."""
+        while name in self.aliases and name not in C_BYTES:
+            name = self.aliases[name]
+        if name in self.calls or C_BYTES.get(name, 0) is None:
+            return self.word, self.word
+        if name in C_BYTES:
+            size, align = C_BYTES[name]
+            return size, min(align, self.wide)
+        if name not in self.structs:
+            raise Refusal(f"the size of {name} is said by no header read and no row of C_BYTES")
+        members = self.members(name)
+        align = max(member[3] for member in members)
+        end = max(at + size for _, at, size, _ in members)
+        return (end + align - 1) // align * align, align
+
+    def count(self, said: str) -> int:
+        """The number of elements 'said', the brackets of an array, comes to."""
+        out = 1
+        for length in re.findall(r"\[([^\]]*)\]", said):
+            for _ in range(8):
+                length = C_CAST.sub("", length.replace("sizeof(size_t)", str(self.word)))
+                length = re.sub(r"\b[A-Za-z_]\w*", lambda m: f"({self.numbers.get(m.group(), m.group())})", length)
+            length = re.sub(r"(?<=\d)[uUlL]+\b", "", length)
+            if not re.fullmatch(r"[\d+*() -]+", length):
+                raise Refusal(f"an array of [{length}], which is no number")
+            out *= eval(length, {"__builtins__": {}})  # digits, + - * and brackets alone
+        return out
+
+    def members(self, name: str, without: str | None = None) -> list[tuple[str, int, int, int]]:
+        """Each member of the struct 'name' as (name, offset, size, alignment), as though it had none
+        named 'without'."""
+        kind, declared = self.structs[name]
+        out, end = [], 0
+        for member in declared:
+            if "*" in member:
+                called = re.search(r"\(\s*(?:\w+\s+)?\*\s*(\w+)\)", member) or re.search(r"\*\s*(\w+)((?:\[.*)?)$", member)
+                size = align = self.word
+                said, times = called.group(1), self.count(called.group(2)) if called.re.groups == 2 else 1
+            else:
+                plain = C_MEMBER.fullmatch(member)
+                if plain is None:
+                    raise Refusal(f"{name}: the member '{member}' is written in no way read here")
+                (size, align), said, times = self.type_of(plain.group(1)), plain.group(2), self.count(plain.group(3))
+            if said == without:
+                continue
+            at = 0 if kind == "union" else (end + align - 1) // align * align
+            out.append((said, at, size * times, align))
+            end = at + size * times
+        return out
+
+    def holds_a_word(self, name: str) -> bool:
+        """Whether a member of the struct 'name' past its struct_size, or of one it holds, has the bytes of
+        a pointer."""
+        for member in self.structs[name][1]:
+            kind = None if "*" in member else C_MEMBER.fullmatch(member).group(1)
+            while kind in self.aliases:
+                kind = self.aliases[kind]
+            if member != "size_t struct_size" and (kind is None or kind in self.calls or C_BYTES.get(kind, 0) is None) \
+                    or kind in self.structs and self.holds_a_word(kind):
                 return True
         return False
 
+
+def holes_of(members: list[tuple[str, int, int, int]], size: int) -> list[str]:
+    """Where the struct of 'members' and 'size' has bytes no member names."""
+    out, end = [], 0
+    for name, at, bytes_, _ in members:
+        if at != end:
+            out.append(f"{at - end} before {name}")
+        end = at + bytes_
+    return out + ([f"{size - end} at its end"] if size != end else [])
+
+
+def layout_findings(headers: dict[str, str]) -> list[str]:
+    """What check 6h says of how the structs of 'headers' (path -> text) lie."""
+    targets = [CLayouts(headers, word, wide) for word, wide in C_TARGETS]
     out = []
-    for path, text in sorted(code.items()):
-        for name, _ in C_STRUCT.findall(text):
-            members = structs[name]
-            if not any(re.search(r"\breserved_size\b", member) for member in members):
-                continue
-            structs[name] = [member for member in members if not re.search(r"\bstruct_size\b", member)]
-            if not holds(name, {"uint64_t", "int64_t", "double"}.__contains__) \
-                    and holds(name, {None, "size_t"}.__contains__):
-                out.append(f"{path}: {name} has a reserved_size and no member of 64 bits, so nothing in it lies "
-                           "otherwise without it: take it out (rule V3a)")
-            structs[name] = members
+    for name, path in sorted(targets[0].places.items(), key=lambda item: item[::-1]):
+        if targets[0].structs[name][0] == "union":
+            continue
+        said: list[str] = []
+        try:
+            laid = [(target.members(name), *target.type_of(name)) for target in targets]
+        except Refusal as err:
+            out.append(f"{path}: {name}: {err}")
+            continue
+        for (word, _), (members, size, _) in zip(C_TARGETS, laid):
+            said += [f"has bytes no member names where a pointer has {word * 8} bits, {hole}"
+                     for hole in holes_of(members, size)]
+        sized = "reserved_size" in [member[0] for member in laid[1][0]]
+        if sized:
+            bare = [target.members(name, "reserved_size") for target in targets[1:]]
+            split = [at for _, at, _, _ in bare[0]] != [at for _, at, _, _ in bare[1]]
+            if not split and targets[0].holds_a_word(name):
+                said.append("has a reserved_size and no member lies otherwise without it: take it out (rule V3a)")
+            elif split and sum(size == 4 != wide for (_, _, size, _), (_, _, wide, _) in zip(
+                    bare[0], (member for member in laid[0][0] if member[0] != "reserved"))) % 2 == 0:
+                said.append("has a reserved_size and an even number of words: put them before its members of 64 bits, "
+                            "which then lie on 8 without it (rule V3a)")
+        members = [member for member in laid[0][0] if member[0] not in ("struct_size", "reserved_size")]
+        said += [f"has {member[0]} after a narrower member: the widest lie first (rule V3b)"
+                 for before, member in zip(members, members[1:]) if member[3] > before[3]]
+        said += [f"has {member[0]}: a struct has one reserve, 'reserved', and a member the library uses has a name "
+                 "that says for what (rule V3b)" for told, *_ in laid for member in told
+                 if re.fullmatch(r"reserved(?!_size$)\w+|_pad\w*", member[0])]
+        if "reserved" in [member[0] for member in members[:-1]]:
+            said.append("has its reserved before another member: it lies last (rule V3b)")
+        for (word, _), (told, size, align) in zip(C_TARGETS, laid):
+            if told[-1][0] == "reserved" and (targets[0].holds_a_word(name) or told[0][0] == "struct_size") \
+                    and told[-1][2] >= (8 if sized else max(align, 8 if laid[1][2] == 8 else 0)):
+                said.append(f"ends in {told[-1][2]} reserved bytes where a pointer has {word * 8} bits, more than its "
+                            "alignment asks: measure them from sizeof(size_t) (rule V3b)")
+        out += [f"{path}: {name} {finding}" for finding in dict.fromkeys(said)]
+    return out
+
+
+def whole_base_findings(family: Family, headers: dict[str, str], rows: dict[str, tuple[int, int]],
+                        was: dict[str, tuple[int, int]], opens: bool) -> list[str]:
+    """Each row of 'rows' that is not its whole struct as 'headers' lay it out, of those that are to be: all
+    where a pending record 'opens' a major, and otherwise the ones the base's table 'was' does not hold as they
+    are. A row the base holds may be short of a member a minor added."""
+    wide, narrow = (CLayouts(headers, word, 8) for word in (8, 4))
+    out = []
+    for name, row in sorted(rows.items()):
+        if not name.startswith(family.sized) or name not in wide.structs or not opens and was.get(name) == row:
+            continue
+        size = (wide.type_of(name)[0], narrow.type_of(name)[0])
+        if size != row:
+            out.append(f"{STRUCT_BASES}: the base of {name} is {row[0]}, {row[1]} and the struct is {size[0]}, "
+                       f"{size[1]}: a major starts each base at the whole struct (rule V3)")
     return out
 
 
@@ -1927,6 +2077,9 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
                          if family.baselines and path.endswith(".json")],
                         doors, approved_words(base, register, mine),
                         laid_out_at_filing(mine))
+                    findings += whole_base_findings(
+                        family, shipped_headers(held_by[family.name], family), struct_bases(table, str(STRUCT_BASES)),
+                        was, any(record.get("release") for record in records))
         except Refusal as err:
             findings.append(str(err))
         findings += told_findings(register, mine, family)
@@ -1935,7 +2088,7 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
         findings += header_word_findings(register, family, held)
         findings += unnumbered_word_findings(register, family, held)
         findings += undeclared_findings(family, held, everywhere)
-        findings += reserved_size_findings(shipped_headers(held, family))
+        findings += layout_findings(shipped_headers(held, family))
         # Two families' libraries share an engine, whose role is one finding.
         findings += [finding for finding in role_findings(
             {path: text for path, text in held.items() if path.endswith(".rs")}) if finding not in findings]
@@ -2711,7 +2864,7 @@ def selftest() -> int:
     restate_process_arms(arm)
     policy_arms(arm, base)
     struct_base_arms(arm)
-    reserved_size_arms(arm)
+    layout_arms(arm)
     landing_arms(arm, base, text)
     base_arms(arm)
     capi_c_arms(arm, base, text)
@@ -3595,25 +3748,55 @@ def struct_base_arms(arm) -> None:
         found({**held, "wz_capi_c_a_t": (1, 1)}, was={**held, "wz_capi_c_b_t": (1, 1)}) == [])
 
 
-def reserved_size_arms(arm) -> None:
-    """The reserved_size of a struct (check 6h): kept where a member of 64 bits or a stored layout asks for it."""
-    def found(*members: str) -> list[str]:
-        body = "".join(f"  {member};\n" for member in members)
-        return reserved_size_findings({"a.h": (
-            "typedef uint64_t zext_wide_t;\n/* typedef uint64_t zext_narrow_t; */\n"
-            "typedef struct zext_set_t {\n  zext_wide_t slots;\n} zext_set_t;\n"
-            "typedef struct zext_a_t {\n  size_t struct_size;\n#if SIZE_MAX == 0xFFFFFFFFu\n"
-            f"  uint32_t reserved_size; /* zero */\n#endif\n{body}}} zext_a_t;\n")})
+def layout_arms(arm) -> None:
+    """How a struct lies (check 6h) and that a base is all of it (6i), each rule kept and broken."""
+    size = "#if SIZE_MAX == 0xFFFFFFFFu\n  uint32_t reserved_size;\n#endif\n"
+    tail = "#if SIZE_MAX > 0xFFFFFFFFu\n  uint8_t reserved[4];\n#endif\n"
 
-    kept = {members: found(*members) for members in (
-        ("uint64_t at", "void *held"), ("zext_wide_t at", "size_t len"), ("const zext_set_t set", "void *held"),
-        ("uint32_t format", "uint8_t digest[32]"))}
-    arm("reserved_size: one before 64 bits, by a name or in a struct held, and one of a stored struct are kept",
+    def header(body: str) -> dict[str, str]:
+        return {"a.h": ("typedef uint64_t zext_wide_t;\n#define ZEXT_ROWS (2u * 2)\n"
+                        "typedef void (*zext_call_t)(void *context);\n"
+                        "typedef struct zext_set_t {\n  zext_wide_t slots;\n} zext_set_t;\n"
+                        f"typedef struct zext_a_t {{\n  size_t struct_size;\n{body}}} zext_a_t;\n")}
+
+    def found(body: str) -> list[str]:
+        return layout_findings(header(body))
+
+    kept = {body: found(body) for body in (
+        size + "  uint64_t at;\n", size + "  zext_set_t set;\n", "  void *held;\n  uint64_t at;\n",
+        size + "  void *held;\n  size_t len;\n  uint64_t at;\n",
+        "  zext_call_t call;\n  bool set;\n  uint8_t reserved[sizeof(size_t) - 1];\n",
+        "  uint32_t rows[ZEXT_ROWS];\n", "  uint32_t kind;\n" + tail)}
+    arm("layout: a struct of the widest first, its reserve the alignment's on each width, is taken",
         not any(kept.values()), kept)
-    idle = {members: found(*members) for members in (
-        ("void *held", "uint8_t kind"), ("size_t len",), ("zext_wide_t *at",))}
-    arm("reserved_size: one of a struct of pointers and lengths is refused, a pointer to 64 bits no member of them",
-        all(len(said) == 1 and "zext_a_t has a reserved_size" in said[0] for said in idle.values()), idle)
+    broken = {
+        "  void *held;\n  bool set;\n": "bytes no member names where a pointer has 64 bits, 7 at its end",
+        "  uint64_t at;\n": "bytes no member names where a pointer has 32 bits, 4 before at",
+        size + "  void *held;\n": "a reserved_size and no member lies otherwise",
+        size + "  uint64_t at;\n  void *held;\n  uint32_t kind;\n  uint8_t reserved[4];\n":
+            "a reserved_size and an even number of words",
+        "  uint16_t kind;\n  uint8_t reserved[2];\n  uint32_t at;\n": "at after a narrower member",
+        "  void *held;\n  bool set;\n  uint8_t reserved[7];\n":
+            "ends in 7 reserved bytes where a pointer has 32 bits",
+        "  void *held;\n  uint8_t reserved_tail[sizeof(size_t)];\n": "has reserved_tail: a struct has one reserve",
+        "  void *held;\n  uint8_t _pad[sizeof(size_t)];\n": "has _pad: a struct has one reserve",
+        "  uint8_t reserved[2];\n  bool set;\n  bool told;\n" + "  uint32_t at;\n": "its reserved before another member",
+        "  zext_unsaid_t at;\n": "the size of zext_unsaid_t is said by no header"}
+    said = {body: found(body) for body in broken}
+    arm("layout: each rule broken is refused in its own words",
+        all(any(want in one for one in said[body]) for body, want in broken.items()), said)
+
+    def bases(row: tuple[int, int], was: dict, opens: bool) -> list[str]:
+        return whole_base_findings(PICO, header("  void *held;\n"), {"zext_a_t": row}, was, opens)
+
+    short = {"zext_a_t": (8, 4)}
+    arm("whole base: a row that is all of its struct on both widths is taken",
+        bases((16, 8), {}, True) == [] and bases((16, 8), short, False) == [], bases((16, 8), {}, True))
+    arm("whole base: a short row is refused where a major opens, where it is new and where it moved, on one width too",
+        all(len(one) == 1 for one in (bases((8, 4), short, True), bases((8, 4), {}, False),
+                                      bases((8, 8), short, False), bases((16, 4), short, False))),
+        bases((8, 4), short, True))
+    arm("whole base: a row the base has is left short of a member a minor added", bases((8, 4), short, False) == [], None)
 
 
 def landing_arms(arm, base: dict, text: str) -> None:

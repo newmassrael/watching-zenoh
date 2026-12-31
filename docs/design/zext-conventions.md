@@ -131,11 +131,11 @@ program ask a question it cannot act on.
 the program sets to `sizeof` the struct it compiled with. A door reads no
 further than `struct_size` and writes no further than it. A
 `struct_size` short of the struct's base is refused with `Z_EINVAL`: the
-bytes the struct has at this ABI major, or fewer where its text says so (the
-optional calls at the end of a table), a number written once for each struct
+bytes the whole struct has when the ABI major starts, a table of calls too
+(an optional call is NULL, not left out), a number written once for each struct
 (`crates/wz-capi-port/src/struct_bases.rs`) and never read from the layout,
-which a member a revision of the major adds moves. A new major starts every
-base again at the whole struct. A longer one whose tail beyond the library's struct holds a
+which a member a revision of the major adds moves. `abi_register.py --check`
+holds each to the headers' layout (check 6i). A longer one whose tail beyond the library's struct holds a
 non-zero byte is refused too: that tail is a member the library does not
 know. This is the rule of `zext.h`'s SIZED STRUCTS preamble
 (`docs/design/zext-abi-extensibility.md`, `crates/wz-capi-pico/src/sized.rs`),
@@ -173,9 +173,9 @@ and its Rust mirror is `pub reserved_size: [u8; 8 - core::mem::size_of::<usize>(
 zero bytes on a 64-bit target, held by const offset assertions. Every later
 member then sits at one offset on every target. The hole is not filled by
 widening a meaningful member to `size_t`. A struct with no 8-aligned member,
-or with an odd number of words before the first, has no hole there and no such
-member; `abi_register.py --check` refuses it (check 6h). One struct has it for
-another reason: `zext_open_table_t`, which holds no pointer and is stored, so
+or with an odd number of words after `struct_size`, which V3b puts before the
+first, has no hole there and no such member; `abi_register.py --check` refuses it
+(check 6h). One struct has it for another reason: `zext_open_table_t`, which holds no pointer and is stored, so
 its bytes are the same on every target.
 
 **Rationale.** On x86 Windows `size_t` is 4 bytes and `uint64_t` is
@@ -189,14 +189,18 @@ spelling, lets the gate (G2) and every reader treat it alike.
 **Rule.** The members of a sized struct after `struct_size` lie from the widest
 to the narrowest: pointers and `size_t`, then 64, 32 and 16 bits, then arrays
 of bytes, then single bytes. What is left to the struct's alignment is ONE
-member at its end, `reserved`, zero. Within a width the members a program must
+member at its end, `reserved`, zero, as long as the alignment asks on each
+pointer width: `uint8_t reserved[sizeof(size_t) - 1]` after one byte, and in an
+`#if SIZE_MAX > 0xFFFFFFFFu` where a 32-bit target needs none. No other member is
+named as reserved: one the library uses, in storage it lends or a row a program
+holds, is named for what it keeps. Within a width the members a program must
 state come first and those of one subject lie together. The structs of one
 family (the four writes' options) have one order and one size. A new major
 lays every struct out again by this rule; within a major a member is appended
 (V3), into the reserved bytes where it fits them.
 
-A struct a stored format, a table in read-only memory or one shared bundle
-fixes keeps its own order and says so in its text.
+`abi_register.py --check` lays every struct of the headers out on each pointer
+width and refuses one that lies otherwise (check 6h).
 
 **Rationale.** Ordered so, a struct has no hole inside, needs no reserved member
 there, and is no larger than its members on either pointer width.
