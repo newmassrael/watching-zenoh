@@ -151,35 +151,32 @@ pub union zext_declaration_data_t {
 pub struct zext_declaration_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
-    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// `ZEXT_DECLARE_*`.
-    pub kind: zext_declaration_kind_t,
-    /// Zero.
-    pub reserved_kind: [u8; 7],
     /// The key the entity is declared on.
     pub keyexpr: *const z_loaned_keyexpr_t,
     /// The member `kind` names.
     pub data: zext_declaration_data_t,
+    /// `ZEXT_DECLARE_*`.
+    pub kind: zext_declaration_kind_t,
+    /// Zero.
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
 
-// The layout `zext.h` declares: the kind at 8 and the key at 16 on every target, the member
-// `kind` names after it, three pointers wide.
+// The layout `zext.h` declares: words, the member `kind` names three of them wide, and `kind` with
+// the reserved bytes the last.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(offset_of!(zext_declaration_t, kind) == 8);
-    assert!(offset_of!(zext_declaration_t, reserved_kind) == 9);
-    assert!(offset_of!(zext_declaration_t, keyexpr) == 16);
-    assert!(size_of::<zext_declaration_data_t>() == size_of::<[*const c_void; 3]>());
-    #[cfg(target_pointer_width = "64")]
-    assert!(offset_of!(zext_declaration_t, data) == 24 && size_of::<zext_declaration_t>() == 48);
-    #[cfg(target_pointer_width = "32")]
-    assert!(offset_of!(zext_declaration_t, data) == 20 && size_of::<zext_declaration_t>() == 32);
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_declaration_t, keyexpr) == W);
+    assert!(offset_of!(zext_declaration_t, data) == 2 * W);
+    assert!(size_of::<zext_declaration_data_t>() == 3 * W);
+    assert!(offset_of!(zext_declaration_t, kind) == 5 * W);
+    assert!(offset_of!(zext_declaration_t, reserved) == 5 * W + 1);
+    assert!(size_of::<zext_declaration_t>() == 6 * W);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are one: a subscriber of no key, its
 // closure, options and handle null, which every door refuses by name.
-crate::sized_in::sized_in!(unsafe zext_declaration_t, reserved: [reserved_size, reserved_kind]);
+crate::sized_in::sized_in!(unsafe zext_declaration_t, reserved: [reserved]);
 
 /// When `zext_open` opens the session's links (`ZEXT_OPEN_START_*`).
 pub type zext_open_start_t = u32;
@@ -686,7 +683,7 @@ impl Elements {
                 return Err(code);
             }
             let element = self.at(at);
-            if element.reserved_kind != [0; 7] || element.reserved_size.iter().any(|b| *b != 0) {
+            if element.reserved != [0; core::mem::size_of::<usize>() - 1] {
                 return Err(ZEXT_ERR_UNSUPPORTED);
             }
         }
@@ -1195,9 +1192,8 @@ pub(crate) mod tests {
     ) -> zext_declaration_t {
         zext_declaration_t {
             struct_size: core::mem::size_of::<zext_declaration_t>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             kind,
-            reserved_kind: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             keyexpr: key,
             data: zext_declaration_data_t {
                 subscriber: zext_declaration_subscriber_t {
@@ -1216,9 +1212,8 @@ pub(crate) mod tests {
     ) -> zext_declaration_t {
         zext_declaration_t {
             struct_size: core::mem::size_of::<zext_declaration_t>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             kind: ZEXT_DECLARE_PUBLISHER,
-            reserved_kind: [0; 7],
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             keyexpr: key,
             data: zext_declaration_data_t {
                 publisher: zext_declaration_publisher_t {
@@ -1671,7 +1666,7 @@ pub(crate) mod tests {
                         &mut second,
                     ),
                 ];
-                declarations[1].reserved_kind[3] = reserved;
+                declarations[1].reserved[2] = reserved;
                 let mut config: z_owned_config_t = core::mem::zeroed();
                 assert_eq!(crate::config::z_config_default(&mut config), Z_OK);
                 let mut session: z_owned_session_t = core::mem::zeroed();

@@ -174,7 +174,9 @@ zero bytes on a 64-bit target, held by const offset assertions. Every later
 member then sits at one offset on every target. The hole is not filled by
 widening a meaningful member to `size_t`. A struct with no 8-aligned member,
 or with an odd number of words before the first, has no hole there and no such
-member.
+member; `abi_register.py --check` refuses it (check 6h). One struct has it for
+another reason: `zext_open_table_t`, which holds no pointer and is stored, so
+its bytes are the same on every target.
 
 **Rationale.** On x86 Windows `size_t` is 4 bytes and `uint64_t` is
 8-aligned in a struct, so a `size_t` first member leaves a 4-byte hole there

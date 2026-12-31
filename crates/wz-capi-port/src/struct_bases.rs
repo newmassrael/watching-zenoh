@@ -62,7 +62,7 @@ struct_bases! {
     // Up to `source`, which a group's datagram requires.
     zext_datagram_meta_t: 16, 8;
     zext_declaration_listener_options_t: 16, 8;
-    zext_declaration_t: 48, 32;
+    zext_declaration_t: 48, 24;
     zext_delete_options_t: 88, 64;
     zext_e2e_cell_t: 40, 40;
     zext_e2e_receiver_counts_t: 24, 24;

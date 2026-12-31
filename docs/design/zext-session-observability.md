@@ -455,13 +455,12 @@ is to be removed (`docs/c-abi-engine-and-memory.md`, P5).
 
 typedef struct zext_declaration_t {
   size_t struct_size;
-  /* uint32_t reserved_size on a 32-bit target (rule V3a) */
-  zext_declaration_kind_t kind;   /* ZEXT_DECLARE_* */
-  uint8_t reserved_kind[7];       /* zero */
   const z_loaned_keyexpr_t *keyexpr;
   zext_declaration_data_t data;   /* the kind's moved closure (none for a publisher, a token),
                                      its upstream options (NULL for the defaults) and its owned
                                      handle, written when the open succeeds */
+  zext_declaration_kind_t kind;   /* ZEXT_DECLARE_* */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_declaration_t;
 
 typedef struct zext_open_options_t {

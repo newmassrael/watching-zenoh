@@ -37,6 +37,13 @@
  * that is longer than the library's and sets a byte past it with
  * ZEXT_ERR_UNSUPPORTED.
  *
+ * On a 32-bit target a struct that holds a 64-bit member may have a
+ * reserved_size after struct_size: compilers there align such a member of a
+ * struct to 8 bytes (Windows) or to 4 (Linux), and with these four bytes it
+ * lies at one offset for both. zext_open_table_t, whose bytes are stored and
+ * read on any target, has it for the same offsets on every one. A struct of
+ * neither kind has none.
+ *
  * RESERVED BYTES. A member named reserved, or reserved_ and a name, is zero.
  * A later library may give its bytes a meaning, whose zero is what they meant
  * before, so a function that reads a struct from the program refuses one that

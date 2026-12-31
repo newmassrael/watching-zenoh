@@ -659,17 +659,15 @@ typedef union zext_declaration_data_t {
 #endif
 } zext_declaration_data_t;
 
-/* One entity declared with the open: its kind, its key expression and its
- * kind's member. */
+/* One entity declared with the open: its key expression, its kind's member and
+ * its kind. 48 bytes on a 64-bit target and 24 on a 32-bit one, with no
+ * padding. */
 typedef struct zext_declaration_t {
   size_t struct_size;
-#if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
-#endif
-  zext_declaration_kind_t kind; /* ZEXT_DECLARE_* */
-  uint8_t reserved_kind[7];     /* zero */
   const z_loaned_keyexpr_t *keyexpr;
   zext_declaration_data_t data;
+  zext_declaration_kind_t kind;         /* ZEXT_DECLARE_*: the member read */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_declaration_t;
 
 /* When zext_open opens the session's links (zext_open_options_t's start). */

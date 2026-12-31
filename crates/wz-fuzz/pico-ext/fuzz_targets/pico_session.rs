@@ -298,9 +298,8 @@ impl Entities {
             let every = z_view_keyexpr_loan(&self.keys[0]);
             let one = |kind, keyexpr, data| zext_declaration_t {
                 struct_size: size,
-                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                 kind,
-                reserved_kind: [0; 7],
+                reserved: [0; core::mem::size_of::<usize>() - 1],
                 keyexpr,
                 data,
             };
