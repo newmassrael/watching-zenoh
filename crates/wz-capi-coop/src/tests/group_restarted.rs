@@ -102,6 +102,13 @@ enum Kind {
         feature = "push"
     ))]
     Subscriber,
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "filter-listeners",
+        feature = "push",
+        feature = "query"
+    ))]
+    Queryable,
 }
 
 /// The frame `sn` that declares a `kind` on `key` by `id`, in answer to the Interest `asked`.
@@ -115,6 +122,15 @@ fn says(sn: u64, kind: Kind, (id, key): (u64, &str), asked: Option<u64>) -> Vec<
         ))]
         Kind::Subscriber => {
             fx::declare_envelope_decl_subscriber(fx::decl_subscriber(id, 0, Some(key)))
+        }
+        #[cfg(all(
+            feature = "connectivity",
+            feature = "filter-listeners",
+            feature = "push",
+            feature = "query"
+        ))]
+        Kind::Queryable => {
+            fx::declare_envelope_decl_queryable(fx::decl_queryable(id, 0, Some(key)))
         }
     };
     let said = match asked {
@@ -616,10 +632,20 @@ impl Hears {
         feature = "push"
     ))]
     fn watches_subscribers(&self, key: &'static str) {
+        self.watches_entities(wz_capi_port::FilterPlane::Subscribers, key);
+    }
+
+    /// [`Self::watches_subscribers`], of the entities `plane` counts.
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "filter-listeners",
+        feature = "push"
+    ))]
+    fn watches_entities(&self, plane: wz_capi_port::FilterPlane, key: &'static str) {
         let filter = self
             .session
             .declare_write_filter(
-                wz_capi_port::FilterPlane::Subscribers,
+                plane,
                 key,
                 &WireKey::literal(),
                 None,
@@ -1626,21 +1652,102 @@ mod at_addresses {
             (Kind::Subscriber, Some(key)) => {
                 fx::declare_envelope_undecl_subscriber(fx::undecl_subscriber_naming(id, 0, key))
             }
+            #[cfg(feature = "query")]
+            (Kind::Queryable, None) => {
+                fx::declare_envelope_undecl_queryable(fx::undecl_queryable(id))
+            }
+            #[cfg(feature = "query")]
+            (Kind::Queryable, Some(key)) => {
+                fx::declare_envelope_undecl_queryable(fx::undecl_queryable_naming(id, 0, key))
+            }
         };
         encode_frame_with_declare(sn, fx::stamped(said), true)
     }
 
     /// A session that is told of what the others say of `kind` on [`OLD`].
     fn opens(kind: Kind) -> Hears {
-        let mut world = if kind == Kind::Token {
-            Hears::opens(LEASE_MS)
-        } else {
-            let world = Hears::opens_deaf(LEASE_MS);
-            world.watches_subscribers(OLD);
-            world
+        let mut world = match kind {
+            Kind::Token => Hears::opens(LEASE_MS),
+            Kind::Subscriber => {
+                let world = Hears::opens_deaf(LEASE_MS);
+                world.watches_subscribers(OLD);
+                world
+            }
+            #[cfg(feature = "query")]
+            Kind::Queryable => {
+                let world = Hears::opens_deaf(LEASE_MS);
+                let plane = wz_capi_port::FilterPlane::Queryables {
+                    complete_required: false,
+                };
+                world.watches_entities(plane, OLD);
+                world
+            }
         };
         world.passes(1_500);
         world
+    }
+
+    /// What a node said in a life that is over, with nothing of it missed, is gone as the answer of the next
+    /// ends without it (`docs/group-token-knowledge.md`, row 7): the node joined at one address, at another,
+    /// said it there, and is back at the first by a JOIN that states what the one before did, which is why
+    /// it is asked. Not a word was lost, so what it said is sure as the ask goes out. The CONTROLs are what
+    /// was declared, told once, and the same node that holds it still, of which nothing more is told.
+    /// Turned red by an ask that leaves what is sure out of what its answer ends
+    /// (`asked_lines` of `RemoteDeclPeer`'s view, `Takes::takes`).
+    fn is_gone_where_an_answer_leaves_it_out(kind: Kind) {
+        let mut wrong = Vec::new();
+        for (cuts, holds) in [(0, true), (0, false), (2, true), (2, false)] {
+            let case = format!("{kind:?}, link cut {cuts} times, still held {holds}");
+            let mut world = opens(kind);
+            met(&world, OLD_AT, None);
+            let mut node = met(&world, NEW_AT, None);
+            sends(&world, &mut node, |sn| says(sn, kind, (3, OLD), None));
+            let told = world.takes_told();
+            assert!(
+                matches!(&told[..], [(_, Put, key)] if key == OLD),
+                "CONTROL: {case}: {told:?}"
+            );
+            for _ in 0..cuts {
+                let joined = world.network.joins_of(1);
+                world.network.cut(1);
+                while world.network.joins_of(1) == joined {
+                    world.passes_heard(10);
+                }
+            }
+            world.read = world.network.datagrams.lock().unwrap().len();
+            let mut back = met(&world, OLD_AT, holds.then_some((3, OLD)));
+            let asked = stands(&mut world, &mut back, kind, 3 * BEAT_MS);
+            let told = world.takes_told();
+            let right = if holds {
+                told.is_empty()
+            } else {
+                matches!(&told[..], [(_, Delete, key)] if key == OLD)
+            };
+            if asked == 0 || !right {
+                wrong.push(format!("{case}: asked {asked} times: {told:?}"));
+            }
+            SessionDrive::close(&*world.session);
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    }
+
+    /// [`is_gone_where_an_answer_leaves_it_out`], of a token.
+    #[test]
+    fn a_sure_token_an_answer_leaves_out_is_gone() {
+        is_gone_where_an_answer_leaves_it_out(Kind::Token);
+    }
+
+    /// [`is_gone_where_an_answer_leaves_it_out`], of a subscriber.
+    #[test]
+    fn a_sure_subscriber_an_answer_leaves_out_is_gone() {
+        is_gone_where_an_answer_leaves_it_out(Kind::Subscriber);
+    }
+
+    /// [`is_gone_where_an_answer_leaves_it_out`], of a queryable.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_sure_queryable_an_answer_leaves_out_is_gone() {
+        is_gone_where_an_answer_leaves_it_out(Kind::Queryable);
     }
 
     /// The node met at `at`, whose numbers start there.
