@@ -1,9 +1,4 @@
 [[raise]]
-count = "ssot_second_form_gate/places of red items"
-by = 2
-why = "the hand of a lent record sets whether the record comes again beside the frame's word it copied already, so the gate reads RecordPlace~InPlaceRecord as the copy it was; one value both hold is a step of its own, as it moves the layout every receive reads"
-
-[[raise]]
 count = "ssot_second_form_gate/bytes of copies"
-by = 4576
-why = "2948 of RecordPlace~InPlaceRecord, and 1628 of members and their words that types main counts as copies already took on, among them PublishOptions~Sample, ReplyRef~SampleRef, OpenPlan~PlannedOpen, RoutedQuery~QueryRef and SessionInitParams~InitCaps"
+by = 1628
+why = "members and their words that types main counts as copies already took on, among them PublishOptions~Sample, ReplyRef~SampleRef, OpenPlan~PlannedOpen, RoutedQuery~QueryRef and SessionInitParams~InitCaps"

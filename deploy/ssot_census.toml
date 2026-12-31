@@ -9296,18 +9296,6 @@ register = []
 why = "10 field(s) copied by members"
 
 [[second_form]]
-key = "form:wz-session-core::driver_loop::InPlaceRecord~wz-session-core::driver_loop::RecordPlace"
-count = 2
-bytes = 2948
-sites = [
-  "crates/wz-session-core/src/driver_loop.rs:1100",
-  "crates/wz-session-core/src/driver_loop.rs:2546",
-]
-source = "crates/wz-session-core/src/driver_loop.rs"
-register = []
-why = "5 field(s) copied by hand_lent_record: what the frame says of its records, copied into each record it hands"
-
-[[second_form]]
 key = "form:wz-session-core::receiver_ledger::SenderRow~wz-session-core::receiver_ledger::said::Report"
 count = 2
 bytes = 369
