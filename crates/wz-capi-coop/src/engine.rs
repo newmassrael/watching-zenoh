@@ -33368,7 +33368,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The system's number of the first thread of the session's read task, where the library's
     /// runs: what a test reads the thread's attributes by.
-    #[cfg(all(test, feature = "std", feature = "task-attributes"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "task-attributes",
+        target_os = "linux",
+        target_env = "gnu"
+    ))]
     pub(crate) fn read_task_thread(&self) -> Option<usize> {
         match lock(&self.reader).as_ref() {
             Some(ReadTask::Own { id, .. }) => Some(id.word()),
