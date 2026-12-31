@@ -350,6 +350,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role/becomes.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/router_role/own_get.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role/own_put.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/routing_spans.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/runtime_variable.rs` | S7 | |
@@ -1498,6 +1499,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/admission_retry.rs` | S1 | |
 | `crates/wz-session-core/src/after_answer.rs` | S7 | |
 | `crates/wz-session-core/src/after_answer/link.rs` | S7 | |
+| `crates/wz-session-core/src/answer_line.rs` | S2 | |
 | `crates/wz-session-core/src/answer_place.rs` | S2 | |
 | `crates/wz-session-core/src/app_link_table.rs` | S12 | |
 | `crates/wz-session-core/src/app_link_table/rows.rs` | S12 | |
@@ -1674,6 +1676,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/key_allowance.rs` | S2 | |
 | `crates/wz-session-core/src/key_arena.rs` | S3 | |
 | `crates/wz-session-core/src/key_arena/far.rs` | S3 | |
+| `crates/wz-session-core/src/key_arena/postings.rs` | S3 | |
 | `crates/wz-session-core/src/key_catalogue.rs` | S2 | |
 | `crates/wz-session-core/src/key_gate.rs` | S1 | |
 | `crates/wz-session-core/src/key_gate_open.rs` | S1 | |

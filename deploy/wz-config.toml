@@ -5001,6 +5001,7 @@ write filters, Interests and matching listeners, its pending gets and what each
 peer declares to it. A key takes 8 bytes and its length, rounded up to 4, in
 the arena's first 11,984 bytes, and past them 24 bytes (32 on a 32-bit target)
 and its length, rounded up to 16; rows that name the same key share its block.
+One key is of at most 16,777,215 bytes, whatever MAX_KEYEXPR_BYTES states.
 It is a budget of key text, not a block for each row: a declaration of the
 session whose key finds no room is refused with an out-of-memory error, as one
 that finds its table full is; one a peer sends is not held, which a log line

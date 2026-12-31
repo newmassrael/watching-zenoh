@@ -224,7 +224,8 @@ fn the_send_lock_waited_for_under_a_faces_place_fails_the_order_check() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     engine.holding_the_send_lock_awaited(|_| {});
-    let _place = RankHeld::waited(HoldRank::SendPlace);
+    let place = 0_u8;
+    let _place = RankHeld::waited(HoldRank::SendPlace, &place);
     engine.holding_the_send_lock_awaited(|_| {});
 }
 

@@ -148,6 +148,17 @@ pub(crate) const PASSED_AND_HANDED: (usize, usize) = if cfg!(feature = "transpor
     (1, 0)
 };
 
+/// [`PASSED_AND_HANDED`] over a link that may lose a declaration: a build that asks again for what a
+/// link lost hands each, as one may ask for the key of a lost declaration, and a build that asks for
+/// nothing passes it as over any other link.
+#[cfg(wz_initial_final)]
+pub(crate) const PASSED_AND_HANDED_LOSSY: (usize, usize) =
+    if wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED {
+        (0, 1)
+    } else {
+        PASSED_AND_HANDED
+    };
+
 /// The TLS block of both ends of a test's secure link (`tls/`, `quic/`): the roots of an
 /// authority, and the chain and key of a server it issued for 127.0.0.1, named
 /// [`SERVER_COMMON_NAME`], which a dial of that address checks.
@@ -557,7 +568,8 @@ enum Command {
     PushAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// Push `.2` naming id `.0` of the router's space with `.1` after it, where there is one. Sent
     /// only by the tests of keys named by number (`tests::shared_key_ids`, `tests::vouched_peer`,
-    /// `tests::long_keys` and `tests::heard_to_end`), and compiled where they are.
+    /// `tests::long_keys`, `tests::queryable::line_in_order` and `tests::heard_to_end`), and compiled
+    /// where they are.
     #[cfg(all(
         feature = "push",
         feature = "listen",
@@ -575,7 +587,8 @@ enum Command {
                 feature = "connectivity",
                 feature = "liveliness",
                 feature = "udp-listen"
-            )
+            ),
+            all(feature = "std", feature = "declare", wz_owes_answers)
         )
     ))]
     PushById(
@@ -3146,7 +3159,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         feature = "connectivity",
                         feature = "liveliness",
                         feature = "udp-listen"
-                    )
+                    ),
+                    all(feature = "std", feature = "declare", wz_owes_answers)
                 )
             ))]
             Command::PushById(id, rest, value) => {
@@ -4010,7 +4024,15 @@ fn longer_than_a_ring() -> Vec<u8> {
 
 /// `queue` with one batch a lane, as a link of the arena holds whatever its queue says: a link whose
 /// peer takes nothing keeps no more than that, where it has lanes of its own (`link-pipeline`) too.
-#[cfg(wz_owes_answers)]
+#[cfg(any(
+    wz_owes_answers,
+    all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    )
+))]
 pub(crate) fn one_batch_a_lane(queue: TxQueueConf) -> TxQueueConf {
     TxQueueConf {
         sizes: [1; wz_session_core::qos::Priority::NUM],

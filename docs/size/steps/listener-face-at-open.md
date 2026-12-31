@@ -1715,8 +1715,9 @@ new byte. This step (`AO-warm-pages`) lets the plan choose the place instead of 
 
 | the run | what meets in it | where it lies |
 |---|---|---|
-| the peers and the links | the pools' slots, down; the first receive buffer and the first transmit slot, up | the two meet where the first slot ends on the page, whole if the pools keep their part of it |
-| the engine and the program | the engine's rows, whose end the first prepared put takes; the first program link's queue, up | the rows end as far before the page's end as the first prepared put's takes do (`FIRST_PREPARED`) |
+| the peers and the links, in a session of many faces | the pools' slots, down; the first receive buffer and the first transmit slot, up | the two meet where the first slot ends on the page, whole if the pools keep their part of it |
+| the links, in a session of one face | the end of the face's row; the first receive buffer and the first transmit slot, up | right past the row, where its last page holds a handshake's bytes of the slot, and else at the next page's start |
+| the engine and the program | the engine's rows, whose end the first prepared put takes; the first program link's queue, up; past it the queries held, up, where the queue leaves the page a place | the rows end as far before the page's end as the first prepared put's takes do (`FIRST_PREPARED`) |
 
 - A room of a page less one span lies ahead of each run (`ArenaPart::LinkBufferRoom`,
   `ArenaPart::EngineRowRoom`), and `ArenaPlan::place_on_pages` moves the run back into it once every
@@ -1728,7 +1729,20 @@ new byte. This step (`AO-warm-pages`) lets the plan choose the place instead of 
   longer, and a target with no pages keeps its cells in one run and this code out.
 - The process's dictionary of key ids starts on the page of the pools' marks, where it took two of
   its own.
-- The first page is shared by the batch (`TransportRows::meeting`): the first transmit slot lies on
+- The queries a session holds unanswered are a row of the plan (`ArenaPart::HeldQueries`) right past the
+  first queue, which the open writes the front of. They led the engine's rows, 150 KB ahead of that
+  page, beside the subscribers' lists: once a list named its rows by their places and left, the first
+  query a session answered wrote a page for its 16 bytes alone. The queues of the further links lie past
+  them, still the arena's last rows. A queue longer than what the page has left takes the first query
+  held to the page the queue ends on.
+- Whether the pools meet the buffers is one answer (`LaidPlan::pools_meet_links`), asked by the walk
+  that lays them out, the placing and the count. The rows of many faces part the first face's from
+  whatever lies past them, so there the buffers take a page that is not the open's either way, and
+  the pools share it. A session of one face has its row's last page beside them, which its open
+  writes: past the pools, its first handshake record would take a page of its own before any peer
+  declares. One face whose links share buffers that wait to be committed keeps them past the pools,
+  the order a system that commits its pages in parts commits the two in.
+- The page is shared by the batch (`TransportRows::front_in`): the first transmit slot lies on
   it whole where the pools keep 256 bytes beside it, and else by room for a Put of 1500 payload
   bytes, and the pools have the rest. Two batches of 2048 bytes and their heads are longer than a
   page, so at that batch a longer record writes the page after. A slot that not even a handshake's

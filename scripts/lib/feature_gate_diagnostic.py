@@ -1175,10 +1175,6 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # with `storage-profile` (`admit_reply_from`); the rest is the row's private
                 # `answerer` field.
                 "addressed-gets",
-                # `reply-loss-marks` has a get's replies say what was lost before them. What it gates in
-                # public under a simple cfg is the METHOD `GetRow::after_loss` and the field
-                # `ReplyRef::after_loss` of a type every build has.
-                "reply-loss-marks",
                 # `action-trace` keeps the session machine's action counters. Their type
                 # (`action_trace::ActionTrace`) is in every build; what the feature gates in
                 # public is the reader `SessionLinkActions::trace_snapshot`, a METHOD under a
@@ -1271,18 +1267,6 @@ DEFERRED: dict[str, dict[str, str]] = {
             "(`batch_staged_messages`), with no `module::name` path to import, and the struct "
             "and method it gates beside `transport-tx-lend` are behind an `all(..)`, for which "
             "rustc's note names no feature"
-        ),
-        # `peer-row-pools` keeps what a peer writes by its own choice in rows lent at the open.
-        # The public items it gates under a simple cfg are the module-level functions
-        # `peer_tables::lend_peer_pools` and `peer_tables::peer_pool_counts`, each with a
-        # `cfg(not(..))` twin of the same signature that lends nothing or answers `None`, so
-        # those paths resolve in every build. What a build without it loses in public,
-        # `id_map::IdAliases`, is behind `all(alloc, peer-row-pools)`, for which rustc's note
-        # names no feature. Neither shape leaves a path an import could probe.
-        "peer-row-pools": (
-            "@defer cfg-not-twin -- every public path it gates under a simple cfg has a "
-            "`cfg(not(...))` twin, so the feature swaps a function body rather than removing a "
-            "path, and the type that does disappear (`IdAliases`) is behind an `all(..)`"
         ),
         # `listen-set` gives a listener entry a budget of handshakes of its own. The one public path
         # it gates under a simple cfg, `listen_shares::ListenShares`, has a `cfg(not(..))` twin of

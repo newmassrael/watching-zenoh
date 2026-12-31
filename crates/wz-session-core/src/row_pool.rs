@@ -1547,6 +1547,12 @@ unsafe fn drop_value<V>(row: NonNull<u8>) {
     unsafe { ptr::drop_in_place(addr_of_mut!((*row.cast::<KeyedSlot<V>>().as_ptr()).value)) }
 }
 
+impl<V> Keyed<V> {
+    /// Where the value lies in a row.
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) const VALUE_AT: usize = core::mem::offset_of!(KeyedSlot<V>, value);
+}
+
 // SAFETY: a row is `repr(C)`, the id first and the value after it; the methods reach the two
 // fields alone.
 unsafe impl<V> RowKind for Keyed<V> {
@@ -1720,6 +1726,20 @@ impl<K: RowKind> RowSpace<K> {
     #[cfg(feature = "peer-row-pools")]
     pub(crate) const fn row_bytes(rows: usize) -> Option<usize> {
         K::SHAPE.row_bytes(rows)
+    }
+
+    /// The item of the row at the place `at`, whichever table holds it; none without a pool.
+    ///
+    /// # Safety
+    /// The row at `at` holds an item, which nothing writes or takes out for `'a`.
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) unsafe fn at<'a>(&self, at: u16) -> Option<K::Ref<'a>>
+    where
+        K: 'a,
+    {
+        let row = self.raw.0?.row(at, K::SHAPE.slot_bytes);
+        // SAFETY: the caller's; the space was made for the kind's shape.
+        Some(unsafe { K::get(row) })
     }
 
     /// How many rows there are: the pool's, or none.
@@ -2828,6 +2848,11 @@ impl SlotSpace {
         raw: RawSpace::NONE,
         layout: 0,
     };
+
+    /// Where the rows lie ([`ChainSlots::rows_at`]), if there are any.
+    pub(crate) fn rows_at(&self) -> Option<(NonNull<u8>, i32, u16)> {
+        self.raw.0.map(ChainSlots::rows_at)
+    }
 
     /// The rows of `pool`, laid out for `K`.
     #[cfg(test)]
