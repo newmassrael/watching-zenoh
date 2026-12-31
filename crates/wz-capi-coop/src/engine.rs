@@ -24062,15 +24062,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// keeps the hold of every link leaves the jobs to the read after its let go, and wakes none.
     #[cfg(all(feature = "ticker", wz_owners))]
     fn jobs_end_the_seats_wait(&self, core: &EngineState<L, C, Abi>) -> bool {
-        if !self.owner_turns_here() || self.keeps_transmit() {
-            return false;
-        }
-        let bound_us = u64::from(self.idle_wait_ms).saturating_mul(1_000);
+        self.owner_turns_here() && !self.keeps_transmit() && self.job_due_in_a_wait(core).is_some()
+    }
+
+    /// When the earliest job of `core` not handed to an owner is due, in milliseconds of its clock,
+    /// where that is before a wait begun now is over at the config's bound; `None` for a later one,
+    /// whose due the read reads as that wait ends. What a thread that brings a job's due forward
+    /// beside the read asks before it wakes it.
+    #[cfg(all(feature = "ticker", feature = "threads"))]
+    fn job_due_in_a_wait(&self, core: &EngineState<L, C, Abi>) -> Option<u64> {
+        let bound_us = u64::from(core.engine.config.idle_wait_ms).saturating_mul(1_000);
+        let ends_us = core.now_us().saturating_add(bound_us);
         self.jobs_handed()
             .next_due_ms(&core.engine.tickers)
-            .is_some_and(|due_ms| {
-                due_ms.saturating_mul(1_000) < core.now_us().saturating_add(bound_us)
-            })
+            .filter(|due_ms| due_ms.saturating_mul(1_000) < ends_us)
     }
 
     /// A build without periodic jobs has none due ([`Timing::jobs_due_at`]).
@@ -34961,7 +34966,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables(&core.0.app).declared_prefix(row, key)
     }
 
-    /// The session's [`wz_capi_port::Tickers::start_ticker`].
+    /// The session's [`wz_capi_port::Tickers::start_ticker`]. A read asleep on another thread waits by
+    /// the dues it read before, so a job due before them wakes it, once: one due no earlier than a
+    /// job that stood, or past the wait's own bound, wakes nothing.
     #[cfg(feature = "ticker")]
     pub(crate) fn start_ticker(&self, period_ms: u64, tick: Tick) -> Result<TickerId, Declined> {
         let mut core = self.live().ok_or(Declined::Closed)?;
@@ -34974,6 +34981,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|owner| column_hold_of(&core.0.app, owner));
         #[cfg(not(feature = "advanced"))]
         let hold = JobHold;
+        #[cfg(feature = "threads")]
+        let stood_ms = self.job_due_in_a_wait(&core.0);
         // A table of the build's `MAX_TICKERS` rows, reserved at the open: a start past them is
         // refused as a full table.
         let started = core
@@ -34981,9 +34990,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .tickers
             .start(id, period_ms, tick, hold, now_ms);
+        #[cfg(feature = "threads")]
+        let wakes = self
+            .job_due_in_a_wait(&core.0)
+            .is_some_and(|due_ms| stood_ms.is_none_or(|stood_ms| due_ms < stood_ms));
         // A refused job is let go of with no lock held, as a stopped one is: what it holds may
         // take the session's lock as it goes.
         drop(core);
+        #[cfg(feature = "threads")]
+        if let Some(waker) = self.reader_wake.as_ref().filter(|_| wakes) {
+            waker.wake_by_ref();
+        }
         match started {
             Ok(()) => Ok(id),
             Err(refused) => {
