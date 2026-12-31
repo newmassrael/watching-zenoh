@@ -669,22 +669,25 @@ fn key_set(a: &mut Reader) {
     let entities = usize::from(a.u8() % 9);
     let nulls = a.u8();
     let text_len = usize::from(a.u8());
-    let ends: Vec<u16> = (0..keys).map(|_| a.u16() % (text_len as u16 + 2)).collect();
-    let offs: Vec<u16> = (0..offsets)
-        .map(|_| a.u16() % (members as u16 + 2))
+    let ends: Vec<u32> = (0..keys)
+        .map(|_| u32::from(a.u16() % (text_len as u16 + 2)))
         .collect();
-    let mems: Vec<u16> = (0..members)
-        .map(|_| a.u16() % (entities as u16 + 2))
+    let offs: Vec<u32> = (0..offsets)
+        .map(|_| u32::from(a.u16() % (members as u16 + 2)))
+        .collect();
+    let mems: Vec<u32> = (0..members)
+        .map(|_| u32::from(a.u16() % (entities as u16 + 2)))
         .collect();
     let ents: Vec<zext_key_set_entity_t> = (0..entities)
         .map(|_| zext_key_set_entity_t {
             kind: a.u8() % 6,
+            reserved: 0,
             link_set: 0,
-            key: a.u16() % (keys as u16 + 2),
+            key: u32::from(a.u16() % (keys as u16 + 2)),
         })
         .collect();
     let text: Vec<u8> = (0..text_len).map(|_| a.u8()).collect();
-    let pick = |bit: u8, ptr: *const u16| {
+    let pick = |bit: u8, ptr: *const u32| {
         if nulls & bit != 0 {
             core::ptr::null()
         } else {

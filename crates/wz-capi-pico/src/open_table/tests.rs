@@ -477,7 +477,7 @@ fn a_value_wiped_after_the_call_stands_in_the_config() {
 fn a_config_borrows_a_tables_rows_where_they_lie() {
     let peer = [[0xa1; 16].as_slice(), &[16, 3, 0, 0, 0, 0, 0, 0]].concat();
     // Two keys, the second a publisher's (`crate::key_set::tests`).
-    let halves = |numbers: &[u16]| -> Vec<u8> {
+    let numbered = |numbers: &[u32]| -> Vec<u8> {
         counted(
             &numbers
                 .iter()
@@ -487,10 +487,19 @@ fn a_config_borrows_a_tables_rows_where_they_lie() {
     };
     let set = joined(&[
         text("lab/ks/outlab/ks/pub"),
-        halves(&[10, 20]),
-        halves(&[0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]),
-        halves(&[0]),
-        counted(&[crate::entity_kind::ZEXT_ENTITY_PUBLISHER, 0, 1, 0]),
+        numbered(&[10, 20]),
+        numbered(&[0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1]),
+        numbered(&[0]),
+        counted(&[
+            crate::entity_kind::ZEXT_ENTITY_PUBLISHER,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+        ]),
     ]);
     let table = table(&[part(18, &[set]), part(19, &[joined(&[counted(&peer)])])]);
     let config = stated(&table, &zext_open_device_t::NOTHING).expect("both are taken");

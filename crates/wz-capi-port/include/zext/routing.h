@@ -654,13 +654,16 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
  * as the set admits them: a declaration on a key outside the set answers
  * ZEXT_ERR_KEY_OUTSIDE_SET, one in a role the set does not declare on its key
  * ZEXT_ERR_KEY_ROLE_UNDECLARED. A closed session handed no set takes no key.
- * Sized: the whole struct is its base. An entity's row is 4 bytes and stays so.
+ * Sized: the whole struct is its base. An entity's row is 8 bytes and stays so.
+ * @abi-revision(key-set-of-thirty-two) the arrays are of uint32_t and a row of 8
+ * bytes: they were of uint16_t and 4.
  * Requires: key-set-closed. Stable. */
 typedef struct zext_key_set_entity_t {
   zext_entity_kind_t kind;
-  uint8_t link_set; /* the number of the entity's set of links
-                       (zext_config_set_link_sets), 0 for none */
-  uint16_t key;     /* the key's place in the sorted key table */
+  uint8_t reserved;  /* zero */
+  uint16_t link_set; /* the number of the entity's set of links
+                        (zext_config_set_link_sets), 0 for none */
+  uint32_t key;      /* the key's place in the sorted key table */
 } zext_key_set_entity_t;
 
 /* The closed key set, as stated above, handed to zext_config_set_key_set. */
@@ -668,11 +671,11 @@ typedef struct zext_key_set_t {
   size_t struct_size;
   const char *text;
   size_t text_len;
-  const uint16_t *ends;
+  const uint32_t *ends;
   size_t key_count;
-  const uint16_t *offsets;
+  const uint32_t *offsets;
   size_t offset_count;
-  const uint16_t *members;
+  const uint32_t *members;
   size_t member_count;
   const zext_key_set_entity_t *entities;
   size_t entity_count;
@@ -686,8 +689,9 @@ typedef struct zext_key_set_t {
  * a NULL config or a NULL array with a count; Z_EINVAL for a struct_size
  * short of the base; Z_EINVAL for text that is not UTF-8, a kind no
  * ZEXT_ENTITY_* names, or arrays that are no table; ZEXT_ERR_UNSUPPORTED
- * for a row that names a set of links (link_set) in a build without the
- * entity-link-table capability. A refused call leaves the
+ * for a row whose reserved is not zero, and for one that names a set of links
+ * (link_set) in a build without the entity-link-table capability. A refused
+ * call leaves the
  * config as it was. z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config
  * with a set whose session resolves key-set open, and with
  * ZEXT_ERR_UNSUPPORTED a config with a set in a library that holds no session

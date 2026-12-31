@@ -8393,11 +8393,11 @@ impl Stated {
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
 static KEY_SET_TEXT: &[u8] = b"faults/askfaults/datanoheap/table/sub";
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_ENDS: [u16; 3] = [10, 21, 37];
+static KEY_SET_ENDS: [u32; 3] = [10, 21, 37];
 /// The set of links the row of the subscriber on `TABLE_KEY` names: set 1 of `LINK_SETS`, and
 /// none in a build without the table, which refuses a row that names one.
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-const TABLE_SET: u8 = if cfg!(feature = "entity-link-table") {
+const TABLE_SET: u16 = if cfg!(feature = "entity-link-table") {
     1
 } else {
     0
@@ -8408,16 +8408,19 @@ const TABLE_SET: u8 = if cfg!(feature = "entity-link-table") {
 static KEY_SET_ENTITIES: [wz_capi_pico::key_set::zext_key_set_entity_t; 3] = [
     wz_capi_pico::key_set::zext_key_set_entity_t {
         kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_SUBSCRIBER,
+        reserved: 0,
         link_set: 0,
         key: 1,
     },
     wz_capi_pico::key_set::zext_key_set_entity_t {
         kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_SUBSCRIBER,
+        reserved: 0,
         link_set: TABLE_SET,
         key: 2,
     },
     wz_capi_pico::key_set::zext_key_set_entity_t {
         kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_QUERYABLE,
+        reserved: 0,
         link_set: 0,
         key: 0,
     },
@@ -8426,9 +8429,9 @@ static KEY_SET_ENTITIES: [wz_capi_pico::key_set::zext_key_set_entity_t; 3] = [
 /// order publisher, subscriber, queryable, querier, token: the queryable of the first key and the
 /// subscriber of each of the other two.
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_OFFSETS: [u16; 16] = [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3];
+static KEY_SET_OFFSETS: [u32; 16] = [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3];
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_MEMBERS: [u16; 3] = [2, 0, 1];
+static KEY_SET_MEMBERS: [u32; 3] = [2, 0, 1];
 
 /// Close a config's key set and hand it the set of the pair's two keys.
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]

@@ -786,7 +786,7 @@ fn a_node_passes_on_what_its_key_set_takes() {
     use wz_session_core::policy::{InterestAnswer, KeySet};
     // One key and no entity on it: a key's cells are one more than the kinds an entity is of.
     const SET: KeyCatalogue<'static> =
-        match KeyCatalogue::try_new(KEY, &[KEY.len() as u16], &[0; 6], &[], &[]) {
+        match KeyCatalogue::try_new(KEY, &[KEY.len() as u32], &[0; 6], &[], &[]) {
             Ok(set) => set,
             Err(_) => panic!("the set is a table"),
         };

@@ -34,8 +34,19 @@
 //! table is built by it in a `const` of the image's own crate, which stops the build on a refusal:
 //! a table the generator wrote wrongly is a build error there, and this crate holds no panic for it.
 
+use core::marker::PhantomData;
+use core::num::NonZeroU32;
+
 /// How many [`EntityKind`]s there are: the width of a key's row of the selection table.
 pub const KINDS: usize = 5;
+
+// Every number of a table is an index of memory.
+const _: () = assert!(usize::BITS >= u32::BITS);
+
+/// Whether a table numbers `count` things, each below `u32::MAX`.
+const fn numbers(count: usize) -> bool {
+    count as u64 <= u32::MAX as u64
+}
 
 /// What an entity is. One byte, its index ([`Self::index`]), so a table a program lays out in C
 /// is read in place.
@@ -89,15 +100,15 @@ impl EntityKind {
     }
 }
 
-/// A key of the set: its place in the sorted key table. Laid out as a `u16`.
+/// A key of the set: its place in the sorted key table. Laid out as a `u32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
-pub struct KeyId(u16);
+pub struct KeyId(u32);
 
 impl KeyId {
     /// The key at `index` of the table. A value no table has is refused by the table's reads, not
     /// here.
-    pub const fn new(index: u16) -> Self {
+    pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
@@ -107,14 +118,14 @@ impl KeyId {
     }
 }
 
-/// An entity of the image: its row in the entity table. Laid out as a `u16`.
+/// An entity of the image: its row in the entity table. Laid out as a `u32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
-pub struct EntityId(u16);
+pub struct EntityId(u32);
 
 impl EntityId {
     /// The entity at `index` of the table.
-    pub const fn new(index: u16) -> Self {
+    pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
@@ -124,18 +135,76 @@ impl EntityId {
     }
 }
 
+/// What a table numbers: a key or an entity, by its place.
+pub trait Numbered: Copy {
+    /// The one at `place`.
+    fn at(place: u32) -> Self;
+    /// Its place.
+    fn place(self) -> u32;
+}
+
+impl Numbered for KeyId {
+    fn at(place: u32) -> Self {
+        Self(place)
+    }
+    fn place(self) -> u32 {
+        self.0
+    }
+}
+
+impl Numbered for EntityId {
+    fn at(place: u32) -> Self {
+        Self(place)
+    }
+    fn place(self) -> u32 {
+        self.0
+    }
+}
+
+/// A key or an entity of a table kept in RAM, or none, in the four bytes of its place, where an
+/// [`Option`] of one takes eight. It keeps one past the place: no table numbers `u32::MAX`
+/// ([`TableError::TooLarge`]), so one is none that no table has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept<Id> {
+    past: Option<NonZeroU32>,
+    of: PhantomData<Id>,
+}
+
+impl<Id: Numbered> Kept<Id> {
+    /// None kept.
+    pub const NONE: Self = Self {
+        past: None,
+        of: PhantomData,
+    };
+
+    /// `id`, kept.
+    pub fn of(id: Option<Id>) -> Self {
+        Self {
+            past: id.and_then(|id| NonZeroU32::new(id.place().wrapping_add(1))),
+            of: PhantomData,
+        }
+    }
+
+    /// What is kept.
+    pub fn get(self) -> Option<Id> {
+        self.past.map(|past| Id::at(past.get().wrapping_sub(1)))
+    }
+}
+
 /// One row of the entity table: what an entity is, the set of links it is declared on and the key
-/// it is declared on. Laid out as C lays out a struct of two `uint8_t` and a `uint16_t`, so a table
-/// a program lays out in C is read in place once its kinds are judged.
+/// it is declared on. Laid out as C lays out a struct of two `uint8_t`, a `uint16_t` and a
+/// `uint32_t`, so a table a program lays out in C is read in place once its kinds are judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct EntityRow {
     /// What the entity is.
     pub kind: EntityKind,
+    /// Zero.
+    reserved: u8,
     /// The number of the set of links the entity is declared on, in the table of sets its session
     /// holds, from 1; 0 for none, which leaves the entity every link. The set is the entity's own,
     /// so two entities whose keys overlap keep sets of their own.
-    pub link_set: u8,
+    pub link_set: u16,
     /// The key its pattern is: the entity's pattern is that key's text.
     pub key: KeyId,
 }
@@ -145,13 +214,14 @@ impl EntityRow {
     pub const fn new(kind: EntityKind, key: KeyId) -> Self {
         Self {
             kind,
+            reserved: 0,
             link_set: 0,
             key,
         }
     }
 
     /// The row declared on the set numbered `link_set` (0 for none).
-    pub const fn on_link_set(self, link_set: u8) -> Self {
+    pub const fn on_link_set(self, link_set: u16) -> Self {
         Self { link_set, ..self }
     }
 }
@@ -192,7 +262,7 @@ impl<'a> Selection<'a> {
 /// Why a table is not one: the first property it breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableError {
-    /// More keys, or more entities, than a `u16` numbers.
+    /// More keys, entities or bytes of text than a `u32` numbers.
     TooLarge,
     /// A key's end is before the previous key's, or past the end of the text.
     KeyEnds,
@@ -217,7 +287,9 @@ impl TableError {
     /// The reason in words, for the build error a bad table is.
     pub const fn describe(self) -> &'static str {
         match self {
-            TableError::TooLarge => "a key catalogue holds at most 65535 keys and 65535 entities",
+            TableError::TooLarge => {
+                "a key catalogue holds at most 4294967295 keys, entities and bytes of text"
+            }
             TableError::KeyEnds => "a key catalogue's key ends are not rising within the text",
             TableError::KeyText => "a key catalogue's key is empty or splits a character",
             TableError::KeyOrder => "a key catalogue's keys are not strictly sorted by their bytes",
@@ -245,8 +317,8 @@ impl TableError {
 #[derive(Debug, Clone, Copy)]
 pub struct KeyCatalogue<'a> {
     text: &'a str,
-    ends: &'a [u16],
-    offsets: &'a [u16],
+    ends: &'a [u32],
+    offsets: &'a [u32],
     members: &'a [EntityId],
     entities: &'a [EntityRow],
 }
@@ -255,8 +327,8 @@ impl<'a> KeyCatalogue<'a> {
     /// The table over the generated arrays, or why they are not one.
     pub const fn try_new(
         text: &'a str,
-        ends: &'a [u16],
-        offsets: &'a [u16],
+        ends: &'a [u32],
+        offsets: &'a [u32],
         members: &'a [EntityId],
         entities: &'a [EntityRow],
     ) -> Result<Self, TableError> {
@@ -278,8 +350,8 @@ impl<'a> KeyCatalogue<'a> {
         &self,
     ) -> (
         &'a str,
-        &'a [u16],
-        &'a [u16],
+        &'a [u32],
+        &'a [u32],
         &'a [EntityId],
         &'a [EntityRow],
     ) {
@@ -339,7 +411,7 @@ impl<'a> KeyCatalogue<'a> {
             let (start, end) = self.span(middle)?;
             let key = self.text.as_bytes().get(start..end)?;
             match key.cmp(target) {
-                core::cmp::Ordering::Equal => return Some(KeyId::new(u16::try_from(middle).ok()?)),
+                core::cmp::Ordering::Equal => return Some(KeyId::new(u32::try_from(middle).ok()?)),
                 core::cmp::Ordering::Less => low = middle.saturating_add(1),
                 core::cmp::Ordering::Greater => high = middle,
             }
@@ -361,7 +433,7 @@ impl<'a> KeyCatalogue<'a> {
             .entities
             .binary_search_by(|row| (row.kind.index(), row.key.index()).cmp(&wanted))
             .ok()?;
-        Some(EntityId::new(u16::try_from(row).ok()?))
+        Some(EntityId::new(u32::try_from(row).ok()?))
     }
 
     /// The row of the entity of `kind` declared on the key spelled exactly `text`, if the image
@@ -376,7 +448,7 @@ impl<'a> KeyCatalogue<'a> {
         let members = self
             .cell(key, kind)
             .and_then(|cell| match self.offsets.get(cell..) {
-                Some(&[from, to, ..]) => self.members.get(usize::from(from)..usize::from(to)),
+                Some(&[from, to, ..]) => self.members.get(from as usize..to as usize),
                 _ => None,
             })
             .unwrap_or(&[]);
@@ -393,10 +465,10 @@ impl<'a> KeyCatalogue<'a> {
 
     /// Where key `index` starts and ends in the text.
     fn span(&self, index: usize) -> Option<(usize, usize)> {
-        let end = usize::from(*self.ends.get(index)?);
+        let end = *self.ends.get(index)? as usize;
         let start = match index.checked_sub(1) {
             None => 0,
-            Some(previous) => usize::from(*self.ends.get(previous)?),
+            Some(previous) => *self.ends.get(previous)? as usize,
         };
         Some((start, end))
     }
@@ -404,10 +476,7 @@ impl<'a> KeyCatalogue<'a> {
     /// Every property of the module note, in the order [`TableError`] lists them.
     const fn check(&self) -> Result<(), TableError> {
         let keys = self.ends.len();
-        if keys > u16::MAX as usize
-            || self.entities.len() > u16::MAX as usize
-            || self.text.len() > u16::MAX as usize
-        {
+        if !numbers(keys) || !numbers(self.entities.len()) || !numbers(self.text.len()) {
             return Err(TableError::TooLarge);
         }
         if let Err(error) = self.check_keys() {
@@ -550,7 +619,7 @@ pub(crate) mod tests {
     // Three keys, "a", "a/b" and "a/*", sorted by bytes: "a" < "a/*" < "a/b" ('*' is 0x2A, 'b' is
     // 0x62). Entities: 0 a publisher on "a/b", 1 a subscriber on "a/*" and 2 a queryable on "a".
     const TEXT: &str = "aa/*a/b";
-    const ENDS: [u16; 3] = [1, 4, 7];
+    const ENDS: [u32; 3] = [1, 4, 7];
     const ENTITIES: [EntityRow; 3] = [
         EntityRow::new(EntityKind::Publisher, KeyId::new(2)),
         EntityRow::new(EntityKind::Subscriber, KeyId::new(1)),
@@ -560,7 +629,7 @@ pub(crate) mod tests {
     //   key 0 "a":   [] [] [2] [] []
     //   key 1 "a/*": [0] [1] [] [] []   (the publisher on "a/b" intersects "a/*")
     //   key 2 "a/b": [0] [1] [] [] []
-    const OFFSETS: [u16; 16] = [0, 0, 0, 1, 1, 1, 2, 3, 3, 3, 3, 4, 5, 5, 5, 5];
+    const OFFSETS: [u32; 16] = [0, 0, 0, 1, 1, 1, 2, 3, 3, 3, 3, 4, 5, 5, 5, 5];
     const MEMBERS: [EntityId; 5] = [
         EntityId::new(2),
         EntityId::new(0),
@@ -577,15 +646,15 @@ pub(crate) mod tests {
 
     fn rebuilt(
         text: &str,
-        ends: &[u16],
-        offsets: &[u16],
+        ends: &[u32],
+        offsets: &[u32],
         members: &[EntityId],
     ) -> Result<usize, TableError> {
         KeyCatalogue::try_new(text, ends, offsets, members, &ENTITIES).map(|t| t.key_count())
     }
 
     /// Each kind is read back from its index and nothing past the last is a kind, and a row is
-    /// laid out as C lays out two `uint8_t` then a `uint16_t`. Turned red by an index that names
+    /// laid out as C lays out two `uint8_t`, a `uint16_t` and a `uint32_t`. Turned red by an index that names
     /// another kind, a byte past 4 read as one, or a row laid out by Rust's own rule.
     #[test]
     fn a_kind_is_read_off_its_index_and_a_row_is_laid_out_as_c_lays_it() {
@@ -596,13 +665,61 @@ pub(crate) mod tests {
         }
         assert_eq!(EntityKind::of_index(5), None);
         assert_eq!(EntityKind::of_index(u8::MAX), None);
-        assert_eq!(core::mem::size_of::<EntityRow>(), 4);
-        assert_eq!(core::mem::align_of::<EntityRow>(), 2);
+        assert_eq!(core::mem::size_of::<EntityRow>(), 8);
+        assert_eq!(core::mem::align_of::<EntityRow>(), 4);
         assert_eq!(core::mem::offset_of!(EntityRow, kind), 0);
-        assert_eq!(core::mem::offset_of!(EntityRow, link_set), 1);
-        assert_eq!(core::mem::offset_of!(EntityRow, key), 2);
-        assert_eq!(core::mem::size_of::<EntityId>(), 2);
-        assert_eq!(core::mem::size_of::<KeyId>(), 2);
+        assert_eq!(core::mem::offset_of!(EntityRow, reserved), 1);
+        assert_eq!(core::mem::offset_of!(EntityRow, link_set), 2);
+        assert_eq!(core::mem::offset_of!(EntityRow, key), 4);
+        assert_eq!(core::mem::size_of::<EntityId>(), 4);
+        assert_eq!(core::mem::size_of::<KeyId>(), 4);
+    }
+
+    /// A kept id takes the memory of its place and is read back as it was kept, the first place among
+    /// them, and none is none. Turned red by a kept id that reads the first place as none, or takes a
+    /// word beside it.
+    #[test]
+    fn a_kept_id_is_read_back_in_the_memory_of_its_place() {
+        assert_eq!(core::mem::size_of::<Kept<EntityId>>(), 4);
+        assert_eq!(core::mem::size_of::<Kept<KeyId>>(), 4);
+        for place in [0, 1, u32::from(u16::MAX) + 1, u32::MAX - 1] {
+            let key = Some(KeyId::new(place));
+            assert_eq!(Kept::of(key).get(), key);
+            let entity = Some(EntityId::new(place));
+            assert_eq!(Kept::of(entity).get(), entity);
+        }
+        assert_eq!(Kept::<KeyId>::of(None), Kept::NONE);
+        assert_eq!(Kept::<KeyId>::NONE.get(), None);
+    }
+
+    /// A table of more keys and more text than sixteen bits number is one, and its last key is found,
+    /// read and selected as any. Turned red by a number of a table kept in sixteen bits.
+    #[test]
+    fn a_table_past_sixteen_bits_is_read_to_its_last_key() {
+        const KEYS: u32 = 70_000;
+        let key = |index: u32| alloc::format!("k/{index:06}");
+        let text: alloc::string::String = (0..KEYS).map(key).collect();
+        let ends: alloc::vec::Vec<u32> = (1..=KEYS).map(|count| count * 8).collect();
+        let last = KeyId::new(KEYS - 1);
+        let entities = [EntityRow::new(EntityKind::Subscriber, last)];
+        // The last key's cells alone hold a member, from its subscriber cell on.
+        let cells = KEYS as usize * KINDS;
+        let mut offsets = alloc::vec![0u32; cells + 1];
+        offsets[cells - KINDS + EntityKind::Subscriber.index() + 1..].fill(1);
+        let members = [EntityId::new(0)];
+        let table = KeyCatalogue::try_new(&text, &ends, &offsets, &members, &entities)
+            .expect("a table of 70000 keys");
+        assert_eq!(table.find_exact("k/069999"), Some(last));
+        assert_eq!(table.text(last), "k/069999");
+        assert_eq!(
+            table.selection(last, EntityKind::Subscriber).as_slice(),
+            &members
+        );
+        assert_eq!(
+            table.find_entity(EntityKind::Subscriber, last),
+            Some(EntityId::new(0))
+        );
+        assert_eq!(table.find_exact("k/070000"), None);
     }
 
     /// A row is made on no set of links and keeps the number it is put on, its kind and key
@@ -649,7 +766,7 @@ pub(crate) mod tests {
     #[test]
     fn find_exact_is_the_inverse_of_text() {
         for index in 0..TABLE.key_count() {
-            let id = KeyId::new(index as u16);
+            let id = KeyId::new(index as u32);
             assert_eq!(TABLE.find_exact(TABLE.text(id)), Some(id));
         }
         assert_eq!(TABLE.find_exact("a/c"), None);
@@ -763,8 +880,8 @@ pub(crate) mod tests {
             EntityRow::new(EntityKind::Queryable, KeyId::new(0)),
         ];
         // Key 0 queryable [3]; key 1 publisher [0] and subscriber [a, b]; key 2 the same.
-        let offsets: [u16; 16] = [0, 0, 0, 1, 1, 1, 2, 4, 4, 4, 4, 5, 7, 7, 7, 7];
-        let keys_of = |first: u16, second: u16| {
+        let offsets: [u32; 16] = [0, 0, 0, 1, 1, 1, 2, 4, 4, 4, 4, 5, 7, 7, 7, 7];
+        let keys_of = |first: u32, second: u32| {
             let members = [
                 EntityId::new(3),
                 EntityId::new(0),

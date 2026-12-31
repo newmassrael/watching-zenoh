@@ -21818,7 +21818,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         kind: wz_session_core::key_gate::EntityKind,
         key: &str,
-    ) -> Option<u8> {
+    ) -> Option<u16> {
         let core = self.live()?;
         let row = core.0.engine.key_set.as_ref()?.declared(kind, key)?;
         Some(row.link_set)
@@ -21835,7 +21835,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         prepared: &EngineHold<Self>,
         kind: wz_session_core::key_gate::EntityKind,
         key: &str,
-    ) -> Option<u8> {
+    ) -> Option<u16> {
         // SAFETY: the caller's: the engine's place holds the key set the prepare wrote or
         // `Prepared::hold_key_set` wrote over it, and nothing else reaches it during the call.
         let held = unsafe {

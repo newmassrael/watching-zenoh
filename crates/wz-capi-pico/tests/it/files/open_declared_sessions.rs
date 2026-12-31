@@ -1315,11 +1315,12 @@ mod closed_key_set {
     // One key, "lab/ks/pub", and a publisher on it. A key's cells are publisher, subscriber,
     // queryable, querier, token.
     static TEXT: &[u8] = b"lab/ks/pub";
-    static ENDS: [u16; 1] = [10];
-    static OFFSETS: [u16; 6] = [0, 1, 1, 1, 1, 1];
-    static MEMBERS: [u16; 1] = [0];
+    static ENDS: [u32; 1] = [10];
+    static OFFSETS: [u32; 6] = [0, 1, 1, 1, 1, 1];
+    static MEMBERS: [u32; 1] = [0];
     static ENTITIES: [zext_key_set_entity_t; 1] = [zext_key_set_entity_t {
         kind: ZEXT_ENTITY_PUBLISHER,
+        reserved: 0,
         link_set: 0,
         key: 0,
     }];
