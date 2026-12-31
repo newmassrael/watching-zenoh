@@ -1148,9 +1148,10 @@
 "wz-capi-coop:aggregation:::a72a5f06 open-plan" = ""
 
 # The arena's tests where a session's block is the system's pages (`host-pages`) and its links are
-# a program's: the plan lays out every row a build has, the engine's own tables' and the links'
-# queues apart among them, which no whole-crate leg of `host-pages` does (its chains grow).
+# a program's: the plan lays out every row a build has, the engine's own tables', the links' queues
+# apart and the room of the publishers' places that meet the caches' memory among them, which no whole-crate leg of `host-pages` does (its chains grow).
 "wz-capi-coop:arena:::94ad4ae9" = "wz-capi-coop|hook|arena::|"
+"wz-capi-coop:arena:::94ad4ae9 advanced" = ""
 "wz-capi-coop:arena:::94ad4ae9 app-transport" = ""
 "wz-capi-coop:arena:::94ad4ae9 commit-rows" = ""
 "wz-capi-coop:arena:::94ad4ae9 group" = ""

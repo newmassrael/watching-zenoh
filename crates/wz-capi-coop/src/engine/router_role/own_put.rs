@@ -42,7 +42,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is sent to that node's face alone, where that node declared its key, and one of a publisher
     /// whose history gates its links (`gate`) to the faces its gates admit alone. One whose caller
     /// asks what became of its sends has each face it is sent to noted in that report, as the
-    /// session's own legs note it: its router offers it to each face apart, and makes no send of it.
+    /// session's own legs note it: its router offers it to each face apart, and makes no send of it,
+    /// as of one that may be dropped where the program drives the session (`Self::program_drives`).
     pub(in crate::engine) fn route_own_put(
         &self,
         router: &CoopRouter<L, C, Abi>,
@@ -59,10 +60,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let failed = core::cell::Cell::new(None);
         #[cfg(wz_write_reports)]
         let reported = put.reported();
+        // A program that drives the session makes again what no link took, so it is told of it.
+        let told = droppable && self.program_drives();
         #[cfg(wz_write_reports)]
-        let apart = reported.is_some();
+        let apart = told || reported.is_some();
         #[cfg(not(wz_write_reports))]
-        let apart = false;
+        let apart = told;
         let make = |owed: Vec<OwedPush<CoopFace<L, C, Abi>>>, _: &mut PublishSends| {
             let run = self.owed_legs(
                 put,
