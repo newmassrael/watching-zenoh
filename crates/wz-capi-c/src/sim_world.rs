@@ -481,7 +481,7 @@ impl World {
             drained: Some(drained),
             drop: Some(dropped),
             datagram_facts: 0,
-            reserved: 0,
+            reserved: Default::default(),
         };
         let owned = Box::into_raw(Box::new(wz_capi_c_owned_transport_t {
             handle: core::ptr::null_mut(),

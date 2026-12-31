@@ -67,7 +67,7 @@ pub struct wz_capi_c_identity_t {
     /// `id` takes it, NUL-terminated; empty on a refusal.
     pub zid: [c_char; WZ_CAPI_C_IDENTITY_ZID_MAX],
     /// Zero.
-    pub reserved: [u8; 6],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 2],
 }
 
 impl Default for wz_capi_c_identity_t {
@@ -79,21 +79,21 @@ impl Default for wz_capi_c_identity_t {
             reason: core::ptr::null(),
             made: false,
             zid: [0; WZ_CAPI_C_IDENTITY_ZID_MAX],
-            reserved: [0; 6],
+            reserved: [0; core::mem::size_of::<usize>() - 2],
         }
     }
 }
 
 crate::sized::sized_out!(unsafe wz_capi_c_identity_t);
 
-// No byte of the struct is padding, and its base ends with a member.
+// No byte of the struct is padding, and its base is the whole of it.
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(wz_capi_c_identity_t, made) == 3 * size_of::<usize>());
     assert!(offset_of!(wz_capi_c_identity_t, zid) == 3 * size_of::<usize>() + 1);
-    assert!(
-        offset_of!(wz_capi_c_identity_t, reserved) + 6 == crate::struct_bases::wz_capi_c_identity_t
-    );
+    let end = offset_of!(wz_capi_c_identity_t, reserved) + size_of::<usize>() - 2;
+    assert!(end == size_of::<wz_capi_c_identity_t>());
+    assert!(end == crate::struct_bases::wz_capi_c_identity_t);
 };
 
 /// Make the identity whose certificate is the file `certificate` and whose private key is the file

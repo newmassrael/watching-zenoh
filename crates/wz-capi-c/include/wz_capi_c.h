@@ -1340,14 +1340,14 @@ uint32_t wz_capi_c_event_dropped(void);
  */
 
 /* A supervised checkpoint that missed its deadline, lent to the callback
- * for the call only. 16 bytes on a 64-bit target, 12 on a 32-bit one.
+ * for the call only. 16 bytes on a 64-bit target, 8 on a 32-bit one.
  * struct_size is the bytes the library filled: a later revision appends
  * members at the end, so a callback reads a member only when it ends at or
  * under struct_size. @abi-revision(supervision-expiry-lent-c). */
 typedef struct wz_capi_c_supervision_expiry_t {
     size_t struct_size;  /* the bytes the library filled */
     uint8_t checkpoint;  /* the checkpoint's number */
-    uint8_t reserved[7]; /* zero */
+    uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } wz_capi_c_supervision_expiry_t;
 
 /* A checkpoint missed its deadline. */
@@ -1618,7 +1618,7 @@ typedef struct wz_capi_c_identity_t {
   const char *reason;
   bool made;
   char zid[WZ_CAPI_C_IDENTITY_ZID_MAX];
-  uint8_t reserved[6];
+  uint8_t reserved[sizeof(size_t) - 2];
 } wz_capi_c_identity_t;
 
 /* Make the identity whose certificate is the file `certificate` and whose
@@ -1811,7 +1811,9 @@ z_result_t wz_capi_c_liveliness_declare_subscriber_ext(
 typedef struct wz_capi_c_advanced_publisher_ext_t {
   size_t struct_size;
   uint32_t link_history_ms;
-  uint8_t reserved[4];
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } wz_capi_c_advanced_publisher_ext_t;
 
 /* ze_declare_advanced_publisher with a statement (`ext`, NULL for none).
@@ -1872,11 +1874,11 @@ typedef uint8_t wz_capi_c_overload_t;
 #define WZ_CAPI_C_OVERLOAD_REJECT ((wz_capi_c_overload_t)2)
 #define WZ_CAPI_C_OVERLOAD_KEEP_LATEST ((wz_capi_c_overload_t)3)
 
-/* 16 bytes on a 64-bit target, 12 on a 32-bit one. */
+/* 16 bytes on a 64-bit target, 8 on a 32-bit one. */
 typedef struct wz_capi_c_offload_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   wz_capi_c_overload_t overload; /* WZ_CAPI_C_OVERLOAD_* */
-  uint8_t reserved[7];           /* zero */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } wz_capi_c_offload_options_t;
 
 /* A snapshot of an offloaded subscriber's lane. The dropped counts are
@@ -1975,7 +1977,7 @@ z_result_t wz_capi_c_liveliness_get_ext(const z_loaned_session_t *session,
  * ------------------------------------------------------------------ */
 
 /* The calls the program supplies. now_ns is required; drop may be NULL. 32
- * bytes on a 64-bit target, 16 on a 32-bit one; the base ends with now_ns. */
+ * bytes on a 64-bit target, 16 on a 32-bit one. */
 typedef struct wz_capi_c_time_base_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
@@ -1995,7 +1997,7 @@ z_result_t wz_capi_c_time_base_storage_size(size_t *out);
  * len bytes at storage (WHO OWNS WHAT). this_ holds a gravestone on every
  * error, and storage is then untouched. Z_OK; Z_ENULL for a NULL this_,
  * storage or time_base, or a NULL now_ns; Z_EINVAL for a struct_size short
- * of now_ns, or a len short of what wz_capi_c_time_base_storage_size says;
+ * of the base, or a len short of what wz_capi_c_time_base_storage_size says;
  * WZ_CAPI_C_E_UNSUPPORTED for a call set that this library does not have. */
 z_result_t wz_capi_c_time_base_new_in(wz_capi_c_owned_time_base_t *this_,
                                       void *storage, size_t len,
@@ -2151,7 +2153,8 @@ typedef void (*wz_capi_c_transport_drop_fn)(void *context);
 
 /* The calls the program supplies. open, send and close are required;
  * drained and drop may be NULL. datagram_facts states what the program
- * hands with every group datagram; reserved is 0. */
+ * hands with every group datagram. 64 bytes on a 64-bit target, 32 on a
+ * 32-bit one. */
 typedef struct wz_capi_c_transport_t {
   size_t struct_size;
   void *context;
@@ -2161,7 +2164,9 @@ typedef struct wz_capi_c_transport_t {
   wz_capi_c_transport_drained_fn drained;
   wz_capi_c_transport_drop_fn drop;
   wz_capi_c_datagram_facts_t datagram_facts;
-  uint32_t reserved;
+#if SIZE_MAX > 0xFFFFFFFFu
+  uint8_t reserved[4]; /* zero */
+#endif
 } wz_capi_c_transport_t;
 
 /* What the program hands with one datagram: the locator it came from,
@@ -2210,9 +2215,9 @@ z_result_t wz_capi_c_transport_storage_size(size_t *out);
  * struct_size, lying in the len bytes at storage (WHO OWNS WHAT). this_
  * holds the gravestone on every error, and storage is then untouched. Z_OK;
  * Z_ENULL for a NULL this_, storage, transport, open, send or close;
- * Z_EINVAL for a size short of close, an unnamed fact, or a len short of
+ * Z_EINVAL for a struct_size short of the base, an unnamed fact, or a len short of
  * what wz_capi_c_transport_storage_size says; WZ_CAPI_C_E_UNSUPPORTED for a
- * reserved that is not 0. */
+ * reserved byte set. */
 z_result_t wz_capi_c_transport_new_in(wz_capi_c_owned_transport_t *this_,
                                       void *storage, size_t len,
                                       const wz_capi_c_transport_t *transport);

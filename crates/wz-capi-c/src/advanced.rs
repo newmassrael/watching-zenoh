@@ -107,7 +107,7 @@ use crate::result::{
     Z_EUNAVAILABLE, Z_OK,
 };
 use crate::session::{session_handle, EngineHold};
-use crate::sized_in::read_in;
+use crate::sized_in::{none_set, read_in};
 use crate::sub::{
     let_go_placed, placed, z_subscriber_options_t, CClosure, StatePlace, SubscriberState,
     SUBSCRIBER_SET,
@@ -817,7 +817,7 @@ pub struct wz_capi_c_advanced_publisher_ext_t {
     /// milliseconds have passed since it came up (`link-history-gate`). 0 gates nothing.
     pub link_history_ms: u32,
     /// Zero; anything else is `WZ_CAPI_C_E_UNSUPPORTED`.
-    pub reserved: [u8; 4],
+    pub reserved: [u8; core::mem::size_of::<usize>() - 4],
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero is a valid value that states nothing.
@@ -869,9 +869,7 @@ unsafe fn link_history_of(
     }
     // SAFETY: the caller's.
     let ext = unsafe { read_in(ext) }?;
-    if ext.reserved != [0; 4] {
-        return Err(WZ_CAPI_C_E_UNSUPPORTED);
-    }
+    none_set(&ext.reserved)?;
     let wait = NonZeroU32::new(ext.link_history_ms);
     if wait.is_some() && cfg!(not(feature = "link-history-gate")) {
         return Err(WZ_CAPI_C_E_UNSUPPORTED);
@@ -2391,16 +2389,16 @@ mod tests {
     /// keeps no gate.
     #[test]
     fn the_publisher_ext_reads_its_wait_and_refuses_what_this_build_lacks() {
-        let ext = |link_history_ms, reserved| wz_capi_c_advanced_publisher_ext_t {
+        let ext = |link_history_ms| wz_capi_c_advanced_publisher_ext_t {
             struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
             link_history_ms,
-            reserved,
+            reserved: Default::default(),
         };
         // SAFETY: each pointer is null or a local of this test's, readable for its size.
         unsafe {
             assert_eq!(link_history_of(std::ptr::null()), Ok(None));
-            assert_eq!(link_history_of(&ext(0, [0; 4])), Ok(None));
-            let stated = link_history_of(&ext(500, [0; 4]));
+            assert_eq!(link_history_of(&ext(0)), Ok(None));
+            let stated = link_history_of(&ext(500));
             if cfg!(feature = "link-history-gate") {
                 assert_eq!(stated, Ok(NonZeroU32::new(500)));
             } else {
@@ -2408,7 +2406,7 @@ mod tests {
             }
         }
         crate::sized_in::the_size_rule_holds::<wz_capi_c_advanced_publisher_ext_t>(
-            &ext(0, [0; 4]),
+            &ext(0),
             Z_OK,
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
             |at| unsafe { link_history_of(at) }.err().unwrap_or(Z_OK),
@@ -2429,7 +2427,7 @@ mod tests {
             let ext = wz_capi_c_advanced_publisher_ext_t {
                 struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
                 link_history_ms: 500,
-                reserved: [0; 4],
+                reserved: Default::default(),
             };
             // SAFETY: a local of this test's, readable for its size.
             assert_eq!(unsafe { link_history_of(&ext) }, Ok(NonZeroU32::new(500)));
@@ -2484,7 +2482,7 @@ mod tests {
             let ext = wz_capi_c_advanced_publisher_ext_t {
                 struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
                 link_history_ms: 500,
-                reserved: [0; 4],
+                reserved: Default::default(),
             };
             // SAFETY: every handle is a local of the test's, used on this thread; the session is
             // closed once each publisher declared on it is undeclared.
@@ -3077,7 +3075,7 @@ mod tests {
             let ext = wz_capi_c_advanced_publisher_ext_t {
                 struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
                 link_history_ms: 0,
-                reserved: [1, 0, 0, 0],
+                reserved: [1; core::mem::size_of::<usize>() - 4],
             };
             refused(
                 &|publisher, options| {

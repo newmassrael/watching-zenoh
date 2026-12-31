@@ -126,7 +126,7 @@ impl Supplied {
                 drained: None,
                 drop: links.drop_call(),
                 datagram_facts: 0,
-                reserved: 0,
+                reserved: Default::default(),
             };
             let [time, links] = [time, links].map(LentStorage::place);
             assert_eq!(
