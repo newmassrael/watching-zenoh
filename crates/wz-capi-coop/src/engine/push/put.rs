@@ -5757,7 +5757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let mut slot = held.borrow_mut();
                 if slot.is_none() {
                     *slot = self
-                        .live()
+                        .live_to_send()
                         .map(|core| (core, SendingOn::enter(&self.sending_on, Holder::Publish)));
                 }
                 // A session closed during a wait owes the put nothing.
@@ -5815,7 +5815,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Every promise of the pass was given back before the wait.
                 drop(held.borrow_mut().take());
                 Self::retry_pause(delay_us);
-                if let Some(core) = self.live() {
+                if let Some(core) = self.live_to_send() {
                     // A link whose stack failed the write writes nothing more, and the next pass's send on it
                     // answers the failure.
                     #[cfg(wz_runtime_link_owes)]
