@@ -8295,6 +8295,19 @@
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f" = "wz-capi-pico|hook|ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds|"
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f e2e-sender" = ""
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f time-base" = ""
+
+# The facts of a session in the form whose engine numbers links and takes the policy of link sets
+# for a feature other than the doors that state one (`call-cause`).
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed" = "wz-capi-pico|hook|ext_interface::tests::the_facts_say_which_|"
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed app-transport" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed call-cause" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed config-drive" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed config-policy" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed connectivity" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed e2e-receiver" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed session-step" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed time-base" = ""
+"wz-capi-pico:ext_interface::tests::the_facts_say_which_:d6c1dfed transfer-endpoint" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db" = "wz-capi-pico|lane|ffi::tests::|"
 "wz-capi-pico:ffi::tests:::9ec8c2db -default" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db advanced" = ""
