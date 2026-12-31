@@ -324,7 +324,8 @@ impl RemoteReplyRoute
         qos: wz_session_core::sample::QosLevel,
     ) {
         use wz_session_core::response_sink::ResponseSink as _;
-        self.send_response_final(rid, qos);
+        // A group's sink hands its backing every Final and never answers that there was no room.
+        let _ = self.send_response_final(rid, qos);
     }
 }
 
