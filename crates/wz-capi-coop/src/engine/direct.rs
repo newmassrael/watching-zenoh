@@ -32300,6 +32300,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .unwrap_or_default()
     }
 
+    /// How long the wait of the session's next read lasts from `now_us` with nothing come meanwhile,
+    /// in microseconds: none where an entry of its groups' or its wake is ready, else until the
+    /// session's own due or its group's row's.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "liveliness",
+        feature = "interest-answer",
+        feature = "push",
+        feature = "queryable",
+        feature = "threads",
+        feature = "lease-beside-read",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(crate) fn rests_us(&self, now_us: u64) -> u64 {
+        if self.takes_wake() || self.rooms.waits.wait_ready(&mut self.group_waits(), 0) != 0 {
+            return 0;
+        }
+        self.session_due_us()
+            .min(self.group_row_due_us().unwrap_or(u64::MAX))
+            .saturating_sub(now_us)
+    }
+
     /// Whether the wait of the session's next read ends at its wake, which this takes as that wait
     /// does: a session with no wake is never woken.
     #[cfg(all(
