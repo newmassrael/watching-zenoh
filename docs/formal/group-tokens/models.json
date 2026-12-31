@@ -34,6 +34,8 @@
         "NumberKept": "TRUE",
         "OlderKept": "TRUE",
         "FramesProve": "TRUE",
+        "BeginsEnds": "TRUE",
+        "EndedAsked": "TRUE",
         "MarkNamed": "TRUE",
         "EndsWhereMet": "TRUE",
         "UnreadAsked": "TRUE",
@@ -56,119 +58,178 @@
       "runs": [
         {
           "config": "GroupMemberKnowledge.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_cut.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_hidden.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_life.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_cut.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_late.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_late_twice.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_late_life.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberKnowledge_live_began.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberKnowledge_live_began_young.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberKnowledge_live_began_named.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberKnowledge_live_began_paths.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberKnowledge_live_began_late.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberKnowledge_began_alike.cfg",
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_paths.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_paths_life.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_beside.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_strays.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_strays_life.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_strays_named.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_strays_subscriber.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_ghosts.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_unkeyed.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_subscriber.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_subscriber_named.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_subscriber_lost.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_deaf.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_subscribers.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_rejoin.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_rejoin_unnumbered.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_rejoin_lives.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_other.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_beat.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_at_once.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_at_once.cfg",
@@ -194,7 +255,8 @@
         },
         {
           "config": "GroupMemberKnowledge_named_alike.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_asks_all_lost.cfg",
@@ -391,6 +453,22 @@
           "promise": "broken"
         },
         {
+          "config": "GroupMemberKnowledge_without_begins_ends.cfg",
+          "expect": "violates",
+          "property": "Buried",
+          "without": "BeginsEnds",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
+          "config": "GroupMemberKnowledge_without_ended_asked.cfg",
+          "expect": "violates",
+          "property": "Returns",
+          "without": "EndedAsked",
+          "promise": "kept",
+          "why": "the promise GroupTokenService states is of safety alone: a token that is never told, or one told of a member that ended it, leaves none of its clauses"
+        },
+        {
           "config": "GroupMemberKnowledge_without_beat_ends.cfg",
           "expect": "violates",
           "property": "Rests",
@@ -455,35 +533,43 @@
         },
         {
           "config": "GroupMemberKnowledge_live_late_end.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_named.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_named_lag.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_named_cut.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_named_paths.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_named_lives.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_named_mixed.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_live_named_mixed_late.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberKnowledge_without_mark_named.cfg",
@@ -613,6 +699,8 @@
         "LateCancels": "TRUE",
         "OlderKept": "TRUE",
         "FramesProve": "TRUE",
+        "BeginsEnds": "TRUE",
+        "EndedAsked": "TRUE",
         "BeatEnds": "TRUE",
         "HoleKeepsBeat": "TRUE",
         "LifeBeats": "TRUE",
@@ -634,111 +722,153 @@
       "runs": [
         {
           "config": "GroupMemberAsChart.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_life.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberAsChart_began.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberAsChart_began_named.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "GroupMemberAsChart_began_paths.cfg",
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_late.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_paths.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_hidden.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_at_once.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_late_end.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_late_twice.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_late_cut.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_late_paths.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_named.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_named_lost.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_named_hidden.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_named_paths.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_paths_life.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_beside.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_strays.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_strays_life.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_ghosts_named.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_unkeyed.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_mixed.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_beat.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_subscriber.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_subscriber_named.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_subscribers.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_deaf.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_rejoin.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberAsChart_without_frame_returns.cfg",
@@ -909,6 +1039,18 @@
           "without": "FramesProve"
         },
         {
+          "config": "GroupMemberAsChart_without_begins_ends.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "BeginsEnds"
+        },
+        {
+          "config": "GroupMemberAsChart_without_ended_asked.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "EndedAsked"
+        },
+        {
           "config": "GroupMemberAsChart_without_count_asked.cfg",
           "expect": "violates",
           "property": "AsTheChart",
@@ -970,7 +1112,8 @@
       "runs": [
         {
           "config": "GroupMemberChart.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberChart_without_entry_order.cfg",
@@ -1083,7 +1226,8 @@
       "runs": [
         {
           "config": "GroupAskAlike.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupAskAlike_without_fairness.cfg",

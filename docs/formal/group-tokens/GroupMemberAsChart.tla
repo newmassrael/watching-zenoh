@@ -227,11 +227,14 @@ Plain(tag) == Chart!Variant(tag, Chart!UNIT)
 \* What a number says of the life held, and of the one held before the JOIN that one is of.
 Reading(life, was) == [life |-> life, was |-> was, far |-> TwoPaths]
 
-\* first is whether the JOIN says the first number there is.
-JoinOf(reading, first) ==
+\* first is whether the JOIN says the first number there is, and begins whether it says that a life
+\* begins with it.
+JoinSays(reading, first, begins) ==
     Chart!Variant("Ev_node_2ejoin",
                   [life |-> reading.life, was |-> reading.was, far |-> reading.far,
-                   first |-> first, stood |-> young, awaited |-> (wanted # {})])
+                   first |-> first, begins |-> begins, stood |-> young,
+                   awaited |-> (wanted # {})])
+JoinOf(reading, first) == JoinSays(reading, first, FALSE)
 FrameOf(reading) == Chart!Variant("Ev_node_2eframe", reading)
 
 \* The readings of a number that follows the one the member said last, with some missing before it
@@ -304,6 +307,16 @@ JoinsAs ==
              Comes(Level(After(k, JoinOf(reading, First), 0)), row')
     ELSE Joined("unknown", First)
 
+\* The JOIN a life begins with. How late it came is the model's to say, as below.
+OpensAs ==
+    LET life == IF class # "named" THEN "unknown"
+                ELSE IF row.named THEN "other" ELSE "unknown_named"
+    IN \A k \in Starts, reading \in (IF row.at # "none" /\ StatesNext THEN GoesOn(FALSE)
+                                     ELSE {Reading(life, "unknown")}) :
+           Comes([After(k, JoinSays(reading, TRUE, TRUE), 0) EXCEPT !.row.late = row'.late,
+                                                                    !.row.short = row'.short],
+                 row')
+
 \* The number of a JOIN that came late is behind the one held, or, where the one held is of another
 \* that did, may go on from it. One of a node no row is of is the first it is met by.
 LateAs ==
@@ -334,6 +347,7 @@ AsTheChart ==
     [][/\ Read => ReadsAs
        /\ ReadJoin => JoinsAs
        /\ LateJoin => LateAs
+       /\ ReadOpening => OpensAs
        /\ BehindItsLife => BehindAs
        /\ ReadElsewhere => Elsewhere(Word(FALSE), Front.what)
        /\ SaidElsewhere => \E i \in Tokens, asked \in BOOLEAN :

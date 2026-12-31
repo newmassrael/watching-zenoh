@@ -83,6 +83,11 @@
 (*     says its first word, but for what a run gives (Ghosts).             *)
 (*   The number a member gives a key may be lost ahead of a token on it    *)
 (*     (Unkeyed).                                                          *)
+(*   A node of this design says as it begins a life, in one datagram with  *)
+(*     its first JOIN and ahead of all else, that what was heard of it     *)
+(*     before is over, and no other JOIN of it does (Opens). That datagram *)
+(*     may be lost, or come behind what was said after it (Behinds): but,  *)
+(*     as any JOIN, not of a node that says the number of its life.        *)
 (*   A node says the number of its life in every JOIN or in none, and no   *)
 (*     two of its lives have the same; it counts a word as it says it,     *)
 (*     never ahead of it (CountInStep), and a JOIN may say one too few,    *)
@@ -137,11 +142,13 @@ CONSTANTS
     Strays,         \* the words heard by another address than the last met (bounds it)
     Holes,          \* the numbers missing that no word of a token was under (bounds it)
     Unkeyed,        \* those on a key whose number was not heard (bounds it)
+    Behinds,        \* the JOINs a life begins with that may come behind another (bounds it)
     Subscribers,    \* the subscribers of tokens that begin (bounds it)
     SubKeys,        \* each on the key of one token: the first on that of token 1
     Young,          \* the member may have said tokens before the session was there
     Deaf,           \* no subscriber hears tokens till one begins
     Rejoins,        \* a member that was cut off may join again
+    Opens,          \* the first JOIN of a life of this design says that it begins one
     FirstOfAll,     \* one that says the first number said nothing by its other address
     Alike,          \* a new life's first number follows the last one heard
     AtLeaseEnd,     \* the setting token-end-on-link-loss: a cut link tells no token gone
@@ -167,6 +174,8 @@ CONSTANTS
     LateCancels,    \* a number that follows the one held takes back the end of the lines it doubted
     OlderKept,      \* and not of those a JOIN before that one doubted
     FramesProve,    \* the life a JOIN begins is proved by a frame of it, by no other JOIN
+    BeginsEnds,     \* a JOIN a life begins with ends the lines of the one held at once
+    EndedAsked,     \* and the one held is asked if it goes on
     BeatEnds,       \* a member that gives no whole answer is asked no more
     HoleKeepsBeat,  \* a hole does not set the beat back
     LeaseRestarts,  \* the end of the lease a beat began in does
@@ -201,6 +210,8 @@ VARIABLES
     missed,         \* how many of those the member counted
     other,          \* one said by its other address was
     asks,           \* the asks on their way to it
+    opening,        \* where the JOIN is its life began with: next (ahead of all else), late (what
+                    \* was said after it may come first), over (it came and ended the life held), no
     row,            \* what the asker holds of it
     same,           \* the row is of the life the member is in
     behind,         \* how many words the member counted ahead of chan, more than the asker did
@@ -219,10 +230,10 @@ VARIABLES
     spent           \* what is used up of the bounds
 
 vars == <<alive, class, fresh, up, raised, answer, link, chan, gap, missed, other, asks, row, same,
-          behind, unheard, ever, heard, cut, rash, young, deaf, wanted, began, dropped, lost,
-          unowed, spent>>
+          opening, behind, unheard, ever, heard, cut, rash, young, deaf, wanted, began, dropped,
+          lost, unowed, spent>>
 
-Life == <<alive, class, fresh, up, raised, ever>>
+Life == <<alive, class, fresh, up, raised, ever, opening>>
 Path == <<link, chan, gap, missed, other, unheard>>
 Known == <<row, same, behind, heard, cut, rash>>
 Session == <<young, deaf, wanted>>
@@ -260,6 +271,9 @@ NoRow == [at |-> "none", state |-> "right", id |-> 0, lines |-> {}, sure |-> {},
           used |-> 0,         \* the asks of the beat
           since |-> 0]        \* history: those since a whole answer, the lease's end or the life
 
+\* How a life of the class begins.
+OpeningOf(kind) == IF Opens /\ kind \in {"both", "named"} THEN "next" ELSE "no"
+
 Init == /\ alive = TRUE
         /\ class \in Classes
         /\ young = Young
@@ -275,6 +289,7 @@ Init == /\ alive = TRUE
         /\ missed = 0
         /\ other = FALSE
         /\ asks = <<>>
+        /\ opening = IF up = {} THEN OpeningOf(class) ELSE "no"
         /\ row = NoRow
         /\ same = FALSE
         /\ behind = 0
@@ -289,7 +304,8 @@ Init == /\ alive = TRUE
         /\ unowed = {}
         /\ spent = [losses |-> 0, early |-> 0, others |-> 0, cuts |-> 0, deaths |-> 0, lates |-> 0,
                     fars |-> 0, ghosts |-> 0, lags |-> 0, subs |-> 0, quiet |-> 0,
-                    strays |-> 0, keys |-> 0, holes |-> 0, here |-> 0]
+                    strays |-> 0, keys |-> 0, holes |-> 0, here |-> 0, closes |-> 0,
+                    overs |-> 0]
 
 Spend(what) == spent' = [spent EXCEPT ![what] = @ + 1]
 
@@ -345,6 +361,13 @@ Unknown(r, named, first) ==
                      !.leased = r.lines # {} \/ (TwoPaths /\ Strays + Ghosts > 0),
                      !.used = IF LifeBeats THEN 0 ELSE @,
                      !.since = IF LifeBeats THEN 0 ELSE @], first)
+
+\* A JOIN a life begins with: the one held is over, and with it all it said. It is doubted all the
+\* same: the JOIN may have come late, behind a word of the life it began.
+Ended(r, named) ==
+    IF ~BeginsEnds THEN Unknown(r, named, TRUE)
+    ELSE [Unknown([r EXCEPT !.lines = {}, !.told = {}, !.old = {}, !.former = {}, !.older = {},
+                            !.said = FALSE], named, TRUE) EXCEPT !.doubted = EndedAsked]
 
 \* The number of a frame, or of a JOIN, that follows the one held, with some missing before it or
 \* none. A JOIN may be one more that came late, so it proves nothing of the life it goes on.
@@ -511,7 +534,8 @@ Say(kind, what, id) ==
 CountAhead ==
     /\ ~CountInStep /\ alive /\ class = "named" /\ raised = "no" /\ fresh # {}
     /\ raised' = "raised"
-    /\ UNCHANGED <<alive, class, fresh, up, ever, answer, Path, asks, Known, Beside, spent>>
+    /\ UNCHANGED <<alive, class, fresh, up, ever, opening, answer, Path, asks, Known, Beside,
+                   spent>>
 
 Declare(i) ==
     /\ alive /\ i \in fresh
@@ -520,7 +544,8 @@ Declare(i) ==
     /\ up' = up \cup {i}
     /\ ever' = ever \cup {i}
     /\ Say("token", i, 0)
-    /\ UNCHANGED <<alive, class, answer, link, asks, unheard, Known, Session, dropped, unowed>>
+    /\ UNCHANGED <<alive, class, opening, answer, link, asks, unheard, Known, Session, dropped,
+                   unowed>>
 
 \* What is left to say, without the token i.
 Without(i) ==
@@ -532,8 +557,8 @@ End(i) ==
     /\ up' = up \ {i}
     /\ answer' = Without(i)
     /\ Say("end", i, 0)
-    /\ UNCHANGED <<alive, class, fresh, ever, link, asks, unheard, Known, Session, dropped,
-                   unowed>>
+    /\ UNCHANGED <<alive, class, fresh, ever, opening, link, asks, unheard, Known, Session,
+                   dropped, unowed>>
 
 \* The key of an ask: of one that names none and of the asker's own, every token but the hidden; of
 \* a subscriber's, its own.
@@ -565,8 +590,8 @@ Answer ==
        \/ /\ answer.part = "second"
           /\ answer' = NoAnswer
           /\ Say("final of second", 0, answer.id)
-    /\ UNCHANGED <<alive, class, fresh, up, ever, link, asks, unheard, Known, Session, dropped,
-                   unowed>>
+    /\ UNCHANGED <<alive, class, fresh, up, ever, opening, link, asks, unheard, Known, Session,
+                   dropped, unowed>>
 
 Die ==
     /\ alive /\ spent.deaths < Deaths
@@ -576,13 +601,15 @@ Die ==
     /\ answer' = NoAnswer
     /\ asks' = <<>>
     /\ other' = FALSE
-    /\ UNCHANGED <<class, fresh, raised, ever, link, chan, gap, missed, unheard, Known, Beside>>
+    /\ UNCHANGED <<class, fresh, raised, ever, opening, link, chan, gap, missed, unheard, Known,
+                   Beside>>
 
 \* It starts anew: another session, and another life.
 Restart ==
-    /\ ~alive /\ chan = <<>>
+    /\ ~alive /\ chan = <<>> /\ opening \notin {"next", "late"}
     /\ alive' = TRUE
     /\ class' \in Classes
+    /\ opening' = OpeningOf(class')
     /\ fresh' = Tokens
     /\ link' = TRUE
     /\ gap' = FALSE
@@ -614,8 +641,10 @@ Cut ==
     /\ lost' = (lost \/ chan # <<>>)
     /\ chan' = <<>>
     /\ asks' = <<>>
+    /\ opening' = IF opening = "over" THEN "over" ELSE "no"
     /\ unheard' = IF row.state = "waiting" THEN 1 ELSE 0
-    /\ UNCHANGED <<Life, answer, other, Known, Session, began, dropped, unowed>>
+    /\ UNCHANGED <<alive, class, fresh, up, raised, ever, answer, other, Known, Session, began,
+                   dropped, unowed>>
 
 \* A cut that swallowed a whole beat was longer than the lease: the member is in doubt first.
 Healed == /\ ~link
@@ -722,7 +751,7 @@ ReadPlain ==
             /\ UNCHANGED <<other, behind, dropped>>
 
 Read ==
-    /\ chan # <<>>
+    /\ chan # <<>> /\ opening # "next"
     /\ chan' = Tail(chan)
     /\ began' = TRUE
     /\ IF row.named /\ (same \/ Alike) THEN ReadCounted ELSE ReadPlain
@@ -732,7 +761,8 @@ Read ==
 \* A word that is not read is counted by the member alone. Whose a token was of a member that gives
 \* none to an ask is never known, so nobody is owed word of it.
 ReadElsewhere ==
-    /\ TwoPaths /\ chan # <<>> /\ row.at = "in" /\ same /\ (row.named \/ ~row.apart)
+    /\ TwoPaths /\ chan # <<>> /\ opening # "next"
+    /\ row.at = "in" /\ same /\ (row.named \/ ~row.apart)
     /\ Tells(Front.kind) \/ Front.kind = "answer"
     /\ ~Front.hole /\ ~row.adrift
     /\ spent.strays < Strays
@@ -753,8 +783,8 @@ First == ~began /\ ~(gap /\ chan = <<>>)
 \* The tokens that stood before the member was met: those it declares or ended that are not on their
 \* way.
 Unowed(r) == IF r.partial
-             THEN Tokens \ (fresh \cup {chan[i].what : i \in {j \in DOMAIN chan :
-                                                                chan[j].kind = "token"}})
+             THEN Tokens \ (fresh \cup heard \cup {chan[i].what : i \in {j \in DOMAIN chan :
+                                                                          chan[j].kind = "token"}})
              ELSE {}
 
 Met(r) == Takes(r) /\ unowed' = Unowed(r)
@@ -814,14 +844,14 @@ JoinOther ==
 
 \* A JOIN may come between any two datagrams. One behind the last says what is missing at the end.
 ReadJoin ==
-    /\ alive /\ link
+    /\ alive /\ link /\ opening # "next"
     /\ began' = ~First
     /\ gap' = (gap /\ chan # <<>>)
     /\ missed' = IF chan = <<>> THEN 0 ELSE missed
     /\ same' = TRUE
     /\ JoinPlain \/ JoinCounted \/ JoinOther
-    /\ UNCHANGED <<alive, class, fresh, up, ever, answer, link, chan, asks, unheard, heard,
-                   Session, dropped, lost>>
+    /\ UNCHANGED <<alive, class, fresh, up, ever, opening, answer, link, chan, asks, unheard,
+                   heard, Session, dropped, lost>>
 
 \* A JOIN the member said before much else comes behind it, and is read as another life's where it
 \* says no number of its own. A second may have been said between the first and what came ahead of
@@ -840,10 +870,54 @@ LateJoin ==
                          ELSE [row EXCEPT !.proved = TRUE, !.late = FALSE, !.short = TRUE]
              IN Takes(held) \/ Takes(Hole(held))
           /\ UNCHANGED <<same, unowed>>
-       \/ /\ row.at = "none" /\ class # "named" /\ began
+       \/ /\ row.at = "none" /\ class # "named" /\ began /\ opening # "next"
           /\ \E first \in BOOLEAN : Met([Meets(row, FALSE, first) EXCEPT !.short = TRUE])
           /\ same' = TRUE
     /\ UNCHANGED <<Life, answer, Path, asks, behind, heard, Session, began, dropped, lost>>
+
+\* The JOIN the life held is of says the first number of the life, too, or, by chance, its last word
+\* said the one before it (Alike). A life states no number as it begins that was heard of it, so the
+\* second tells another life.
+StatesNext == /\ class # "named" /\ ~row.named /\ ~began
+              /\ same \/ (Alike /\ row.at # "none")
+
+\* The JOIN the life began with is heard. overs counts, as history, those that ended the life they
+\* began: what it said after came ahead of them.
+ReadOpening ==
+    /\ opening \in {"next", "late"}
+    /\ opening = "late" => ~row.named
+    /\ behind' = 0
+    /\ same' = TRUE
+    /\ IF row.at # "none" /\ ~(class = "named" /\ row.named)
+          /\ ~(StatesNext /\ (~row.proved \/ ~BeginsEnds))
+       THEN LET late == same /\ (row.proved \/ row.late)
+            IN /\ row' = [Ended(row, class = "named") EXCEPT !.late = late,
+                                                            !.short = began /\ ~late]
+               /\ opening' = "over"
+               /\ IF same THEN Spend("overs") ELSE UNCHANGED spent
+               /\ UNCHANGED <<cut, rash, unowed>>
+       ELSE /\ opening' = "no"
+            /\ IF row.at = "none"
+               THEN Met([Meets(row, class = "named", TRUE) EXCEPT !.short = began])
+               ELSE /\ Takes(IF row.named THEN Other(row, TRUE)
+                             ELSE Follows(row, Missing(FALSE), FALSE))
+                    /\ UNCHANGED unowed
+            /\ UNCHANGED spent
+    /\ UNCHANGED <<alive, class, fresh, up, raised, ever, answer, Path, asks, heard, Session, began,
+                   dropped, lost>>
+
+LoseOpening ==
+    /\ opening \in {"next", "late"} /\ spent.losses < Losses
+    /\ Spend("losses")
+    /\ opening' = "no"
+    /\ UNCHANGED <<alive, class, fresh, up, raised, ever, answer, Path, asks, Known, Beside>>
+
+\* What was said after it may come ahead of it.
+OpeningLags ==
+    /\ alive /\ link /\ class # "named" /\ opening = "next" /\ spent.closes < Behinds
+    /\ Spend("closes")
+    /\ opening' = "late"
+    /\ UNCHANGED <<alive, class, fresh, up, raised, ever, answer, Path, asks, Known, Beside>>
 
 \* What the life before said comes behind the first JOIN of this one: a JOIN, or the end of a token.
 \* The asker holds the numbers of both. No number says of a word that is not the next of this life
@@ -1033,6 +1107,7 @@ Next == \/ \E i \in Tokens : Declare(i) \/ End(i)
         \/ Read \/ ReadElsewhere \/ HoleBeside \/ ReadJoin \/ LateJoin \/ AddressEnd
         \/ Ask \/ WindowOver \/ WindowOverEarly \/ BeatOver \/ FormerEnd \/ Suspect
         \/ LinkEnds \/ GiveAway
+        \/ ReadOpening \/ LoseOpening \/ OpeningLags
         \/ Ages \/ Hears \/ Subscribes
 
 Spec == Init /\ [][Next]_vars
@@ -1043,7 +1118,7 @@ LiveSpec == /\ Spec
             /\ WF_vars(Hear) /\ WF_vars(Answer) /\ WF_vars(Read) /\ WF_vars(ReadJoin)
             /\ WF_vars(Heal) /\ WF_vars(AddressEnd) /\ WF_vars(Ask) /\ WF_vars(WindowOver)
             /\ WF_vars(BeatOver) /\ WF_vars(FormerEnd) /\ WF_vars(Suspect)
-            /\ WF_vars(LinkEnds)
+            /\ WF_vars(LinkEnds) /\ WF_vars(ReadOpening)
 
 -----------------------------------------------------------------------------
 \* No token is told gone while its member stands and declares it, once it was heard to.
@@ -1098,10 +1173,11 @@ AskedForCause ==
         \/ dropped /\ (row.missing \/ ~row.partial)
         \/ wanted # {} /\ row.partial
         \/ other \/ lost
-        \/ TwoPaths /\ spent.cuts > 0
+        \/ TwoPaths /\ spent.cuts + spent.closes > 0
         \/ ~row.named /\ (spent.here > 0 \/ (spent.quiet > 0 /\ ~row.apart))
         \/ row.named /\ spent.deaths > 0
-        \/ \E what \in DOMAIN spent \ {"deaths", "cuts", "subs", "quiet", "here"} : spent[what] > 0
+        \/ \E what \in DOMAIN spent \ {"deaths", "cuts", "subs", "quiet", "here", "closes"} :
+                spent[what] > 0
 
 \* The tokens a member that can be asked declares are told, and of any other those heard of, but
 \* those that stood before it was met and no subscriber asked for.
@@ -1126,10 +1202,11 @@ BuriedUnmarked == <>[](alive /\ class = "pico" => row.told \subseteq up \cup (Hi
 Rests == <>[](row.at = "in" => row.state = "right" \/ (row.state = "no way" /\ ~row.again))
 
 -----------------------------------------------------------------------------
+\* A JOIN a life begins with has the asker hold the life held for gone, and it may be wrong.
 Service == INSTANCE GroupTokenService WITH
     live <- up \cap heard,
     held <- row.told,
-    doubt <- (row.at = "doubt")
+    doubt <- (row.at = "doubt" \/ opening = "over")
 
 Refines == Service!Spec
 

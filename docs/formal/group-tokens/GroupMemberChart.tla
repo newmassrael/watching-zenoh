@@ -29,9 +29,10 @@ Ends == {e \in [ours : BOOLEAN, again : BOOLEAN, rest : BOOLEAN, alone : BOOLEAN
 \* @type: Set({far: Bool, life: Str, was: Str});
 Readings == [life : Verdicts, was : VerdictsBefore, far : BOOLEAN]
 
-\* @type: Set({awaited: Bool, far: Bool, first: Bool, life: Str, stood: Bool, was: Str});
-Joins == [life : Verdicts, was : VerdictsBefore, far : BOOLEAN, first : BOOLEAN,
-          stood : BOOLEAN, awaited : BOOLEAN]
+\* A JOIN a life begins with says that nothing was said before it.
+\* @type: Set({awaited: Bool, begins: Bool, far: Bool, first: Bool, life: Str, stood: Bool, was: Str});
+Joins == {j \in [life : Verdicts, was : VerdictsBefore, far : BOOLEAN, first : BOOLEAN,
+                 begins : BOOLEAN, stood : BOOLEAN, awaited : BOOLEAN] : j.begins => j.first}
 
 \* A token in an answer to an ask of this session is in an answer.
 \* @type: Set({asked: Bool, here: Bool, ours: Bool});

@@ -27,6 +27,7 @@ others of `docs/formal` are.
 | `GroupMemberKnowledge_live_named*.cfg` | A member that says the number of its life, alone and among lives of the other classes; `_lag` one whose JOIN says a count from before its last change. |
 | `GroupMemberKnowledge_live_strays*.cfg`, `_live_ghosts.cfg` | A word heard by another address than its member was met at last: one of this life, and one of the life before. |
 | `GroupMemberKnowledge_live_unkeyed.cfg`, `_live_beside.cfg` | A token on a key whose number was not heard, and a number missing of a channel no token goes by. |
+| `GroupMemberKnowledge_live_began*.cfg`, `_began_alike.cfg` | A life that says as it begins that what was heard before is over, in one datagram with its first JOIN: heard in its turn, late or not at all; `_alike` where its first number follows the last one heard. |
 | `GroupMemberKnowledge_live_rejoin*.cfg` | A member that is cut off and joins again in the life it was in; `_lives` beside one that starts anew. |
 | `GroupMemberKnowledge_live_subscriber*.cfg`, `_live_deaf.cfg` | A subscriber that begins: in a session that was there after the member, and in one that heard no tokens before. |
 | `GroupMemberKnowledge.cfg`, `_cut`, `_hidden` | What is never to happen, under a loss, a cut, a life that ends, and a token no ask covers. |
@@ -71,6 +72,8 @@ Of one member (`GroupMemberKnowledge`):
 | `LateCancels` | a number that follows the one held takes back the doubt of a late JOIN | a token told gone that stands (`NoneCut`) |
 | `OlderKept` | but not the end of the lines of a life before that one | a line of a dead life held as one of the member that is back (`BackAtOnce`) |
 | `FramesProve` | the life a JOIN begins is proved by a frame of it and by no other JOIN, so the numbers held before it are kept till then | a token told gone that stands, behind two JOINs that came late (`NoneCut`) |
+| `BeginsEnds` | a JOIN a life begins with ends what the life held before said, whatever number it states: a life states none as it begins that was heard of it | a token of the life that is over told for good, where the numbers of the next follow its (`Buried`) |
+| `EndedAsked` | and the one held is asked if it goes on, the JOIN having come behind a word of its own life | its token told gone and never again (`Returns`) |
 | `BeatEnds` | a member that gives no whole answer is asked no more | asks without end (`Rests`) |
 | `HoleKeepsBeat` | a hole does not set the beat back | more asks than a beat has within its lease (`RestsApart`) |
 | `LeaseRestarts` | the end of its lease does | a member never asked again, its beat used up before the token was declared (`Returns`) |
@@ -172,7 +175,11 @@ Of the store (`GroupRowStore`):
   number of the life in the JOIN, as the `instance_id` of NORM (RFC 5740, section 4.2.1), takes both
   away (`_live_named*`, `_live_rejoin_lives`). What is left of it there: under a first number that
   follows the last one heard, a token no ask covers, said ahead of the first JOIN that is heard, ends
-  with the life before until it is said again.
+  with the life before until it is said again. A node of this design that says none takes the first away
+  as well, where the datagram its life begins with is heard (`_began_alike`).
+- **The datagram a life begins with, late.** Of a node that says no number of its life, one that comes
+  behind a word of its own life reads as that of the next. Its tokens are told gone, and told again as it
+  is heard next and asked (`EndedAsked`). Behind another JOIN alone it ends nothing.
 - **What a node said by another address.** A JOIN that says the first number there is says it of its own
   address. A node heard first by one address, that said a token by another where it was lost, is not
   asked (`_first_elsewhere`).
