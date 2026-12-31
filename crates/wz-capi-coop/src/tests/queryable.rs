@@ -2219,6 +2219,7 @@ fn a_query_with_no_room_beside_other_reads_waits_in_the_stream_and_is_answered()
             sim.config()
                 .with(|config| CoopConfig {
                     zid: config_zid(0xf6),
+                    tx_queue: super::one_batch_a_lane(config.tx_queue),
                     ..config
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
