@@ -666,26 +666,26 @@ impl<
     }
 }
 
-// The bytes the holders of a group's state that name no type of the stack take on the 32-bit MCU
-// target, in the form `--no-default-features --features group` (`forms coop-group-image` of
-// scripts/lib/lane_forms.toml, which Layer G checks): the line the group's state, held in one row,
-// is held to. The holders that name the stack's types are read on the host
-// (`Session::GROUP_HELD_BYTES`).
+/// The most bytes a group's state takes on a 32-bit MCU, but for the holders that name a type of the
+/// stack, which are read on the host (`Session::GROUP_HELD_BYTES`). It is the sum that a device's
+/// memory is held to, so a holder may grow by what another gives back. Raised only as a decision to
+/// take more of every device.
+#[cfg(all(target_pointer_width = "32", target_os = "none"))]
+const GROUP_STATE_MOST: usize = 7_276;
+
+// In the form `--no-default-features --features group` (`forms coop-group-image` of
+// scripts/lib/lane_forms.toml, which Layer G checks).
 #[cfg(all(target_pointer_width = "32", target_os = "none"))]
 const _: () = {
     use core::mem::size_of;
+    let state = size_of::<GroupRow>()
+        + size_of::<MemberPlace>()
+        + size_of::<MemberRejoin>()
+        + size_of::<Option<GroupPlan>>();
     assert!(
-        size_of::<Option<MulticastParams>>() == 256,
-        "a join's parameters"
+        state <= GROUP_STATE_MOST,
+        "a group's state takes more than it may"
     );
-    assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
-    assert!(size_of::<RowCells>() == 48, "a group row's cells");
-    // Eight bytes of each of its 32 rows and 40 beside them say what a member's node declared and is
-    // still to say again after a loss, and when it is asked: a group with no router holds no other
-    // record of it, whatever kinds the build declares.
-    assert!(size_of::<MemberPlace>() == 6_544, "a group's member table");
-    assert!(size_of::<MemberRejoin>() == 32, "a group's member buffers");
-    assert!(size_of::<Option<GroupPlan>>() == 332, "a group's plan");
 };
 
 impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
