@@ -501,7 +501,12 @@ mod tests {
             said.dedup();
             assert_eq!(said.len(), 3, "each address has names of its own");
             assert_eq!(said.last(), Some(ids.end()));
-            assert_eq!(*member_ids(tag + 1).start(), ids.end() + 1);
+            let next = if tag == last {
+                MEMBER_IDS_END
+            } else {
+                *member_ids(tag + 1).start()
+            };
+            assert_eq!(next, ids.end() + 1);
         }
     }
 
