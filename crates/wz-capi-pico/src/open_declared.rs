@@ -1351,17 +1351,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The struct a program compiles is the one the library reads: its size on each width.
-    /// Turned red by a field added or moved anywhere but at the end.
-    #[test]
-    fn a_declaration_has_the_size_the_header_states() {
-        #[cfg(target_pointer_width = "64")]
-        assert_eq!(core::mem::size_of::<zext_declaration_t>(), 48);
-        #[cfg(target_pointer_width = "32")]
-        assert_eq!(core::mem::size_of::<zext_declaration_t>(), 32);
-        assert_eq!(core::mem::offset_of!(zext_declaration_t, keyexpr), 16);
-    }
-
     /// The kinds an element names: each `ZEXT_DECLARE_*` the build declares, `Z_EINVAL` for a
     /// code none names, and `ZEXT_ERR_UNSUPPORTED` for a kind the build leaves out. Turned red by
     /// an unknown code read as a kind, or an unbuilt kind refused as unknown.

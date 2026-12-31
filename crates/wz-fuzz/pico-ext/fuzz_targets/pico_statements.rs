@@ -569,8 +569,7 @@ fn link_settings(a: &mut Reader) {
     settings.sn_resolution = a.u8() % 6;
     settings.carrier = a.u8() % 4;
     settings.initial_sn_stated = a.u8() % 3;
-    let reserved = a.u8();
-    settings.reserved[0] = if reserved & 1 == 1 { reserved } else { 0 };
+    settings.first_open_stated = a.u8() % 3;
     settings.initial_sn = a.u64();
     let cut = usize::from(a.u8() % 4);
     if cut > 0 {
@@ -605,7 +604,7 @@ fn link_settings(a: &mut Reader) {
         || settings.sn_resolution > ZEXT_SN_RESOLUTION_BITS_64
         || settings.carrier > ZEXT_LINK_CARRIER_PROGRAM
         || settings.initial_sn_stated > 1
-        || settings.reserved[0] != 0
+        || settings.first_open_stated > 1
     {
         assert_ne!(rc, Z_OK, "config_link_settings took a statement it refuses");
     }
