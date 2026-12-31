@@ -574,7 +574,7 @@ fn the_engines_own_tables_keep_their_heads_alone() {
         #[cfg(wz_prepared_puts)]
         ("prepared puts", size_of::<PreparedPuts>()),
     ];
-    for (name, bytes) in heads {
+    for &(name, bytes) in heads {
         std::println!("engine-table: {name} {bytes}");
         assert!(bytes <= 160, "{name} takes {bytes} bytes of the engine");
     }

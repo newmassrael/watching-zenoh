@@ -22654,7 +22654,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The messages the session's links lost, read off its books, which stand past its close where the
     /// session answers no count. Read under the lock, uncounted as a take.
-    #[cfg(all(test, feature = "std", feature = "link-facts"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "link-facts",
+        any(
+            all(feature = "push", wz_runtime_link_owes),
+            all(
+                feature = "listen",
+                feature = "push",
+                feature = "query",
+                feature = "queryable"
+            ),
+            all(
+                feature = "app-transport",
+                feature = "group",
+                feature = "liveliness",
+                not(wz_told_at_once)
+            )
+        )
+    ))]
     pub(crate) fn messages_lost_on_the_books(&self) -> u64 {
         let held = self.lock();
         held.0.engine.transport.links.messages_lost(&held.0.faces)
