@@ -508,7 +508,7 @@ fn a_sample_no_judge_judged_points_at_a_verdict_of_zeros() {
     let context = core::ptr::from_ref(&judged).cast_mut().cast();
     // SAFETY: the function reads a `Judged`, which outlives the subscriber.
     let callback = unsafe { hands_to(keep_verdict, context) };
-    let watched = Watched::over(world, node, 1, |_| core::ptr::null(), callback);
+    let watched = Watched::over(world, node, (1, 0), |_| core::ptr::null(), callback);
     {
         let mut state = locked(&watched.shared().state);
         // The receiver was made with one stream, the first.
