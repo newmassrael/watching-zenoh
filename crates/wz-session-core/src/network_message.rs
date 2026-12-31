@@ -2367,6 +2367,36 @@ pub fn declares(head: &[u8]) -> bool {
         .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::N_MID_DECLARE)
 }
 
+/// The body of the Declare `wire` begins with, behind the Interest it answers and its extensions, which
+/// are stepped over by their headers and not judged: `None` where the bytes end ahead of it. For a
+/// message read whole at another time, asked what kind it is.
+#[cfg(feature = "codec-declare")]
+#[cold]
+#[inline(never)]
+pub(crate) fn declared_body(wire: &[u8]) -> Option<SceCursor<'_>> {
+    use crate::ext_header::{EXT_ENC_MASK, EXT_ENC_Z64, EXT_ENC_ZBUF, EXT_FLAG_Z};
+    use wz_codecs::wire_const::{FLAG_N_DECLARE_I, FLAG_N_Z};
+    let (header, behind) = wire.split_first()?;
+    let mut cursor = SceCursor::new(behind);
+    if header & FLAG_N_DECLARE_I != 0 {
+        cursor.read_vle_u64().ok()?;
+    }
+    let mut extended = header & FLAG_N_Z != 0;
+    while extended {
+        let entry = cursor.peek_u8().ok()?;
+        cursor.advance(1).ok()?;
+        let encoded = entry & EXT_ENC_MASK;
+        if encoded == EXT_ENC_Z64 || encoded == EXT_ENC_ZBUF {
+            let value = cursor.read_vle_u64().ok()?;
+            if encoded == EXT_ENC_ZBUF {
+                cursor.advance(usize::try_from(value).ok()?).ok()?;
+            }
+        }
+        extended = entry & EXT_FLAG_Z != 0;
+    }
+    Some(cursor)
+}
+
 /// Whether a host may leave the network message of the header `header` unread
 /// ([`EachRecord::leaves_answer`]): one that answers ([`answers`]), or a Declare of any kind.
 // Gated as the walk that asks it is (`pull`); a session's fragments (`drive::leaves_answer`) ask it

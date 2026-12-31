@@ -477,6 +477,8 @@ fn peers<F: FaceRows>(faces: &F) -> impl Iterator<Item = Peer> + '_ {
 /// Send each record of `records` ([`write_replies`]) into `out`, in order, and an error behind them
 /// where one was refused. A refusal keeps back none of the records after it, as pico goes on to its
 /// next reply.
+// Out of line: an answer of no record and one of records each had it laid out.
+#[inline(never)]
 fn send_records(out: &mut dyn ReplyOut, records: &str) {
     let mut whole = true;
     let mut fields = split_byte(records, 0);
