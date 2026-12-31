@@ -12838,13 +12838,25 @@ fn made_in<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engine
     made_in
 }
 
+/// What the session lends the link of a group it joins, for as long as the join stands: nothing in a
+/// build whose one thread makes every call.
+#[cfg(feature = "group")]
+struct JoinLends {
+    /// What wakes the thread that keeps the group beside the read (`Session::lease_ringer`).
+    #[cfg(feature = "threads")]
+    ringer: Option<core::task::Waker>,
+    /// What a send that waits in the link reads the time left of the session's close from
+    /// (`Session::lent_close_time`).
+    #[cfg(wz_runtime_close_time)]
+    close_time: Option<wz_session_core::close_time::CloseTimeLend>,
+}
+
 /// Place `sender`, the half of a join that sends, in the row `face` of its group as the link of a
 /// face is placed (`Session::place_link_session`): the stack's datagram link over it written in the
 /// row's room, the link's actions over `params` written beside it, and the two put in the row's send
 /// place with the send part `part` makes of those actions, which are answered. The session of the
 /// group receives on the join's other half, so the link is given no pump, and a tell left to its
-/// place wakes `ringer`, the thread that keeps the group beside the read
-/// (`Session::lease_ringer`), and the read where it left something
+/// place wakes the thread `lends` names (`JoinLends::ringer`), and the read where it left something
 /// (`group::GroupTx::read_that_left`). The row holds no link:
 /// the join before let go of its own (`DirectRowOwn::drop_join`).
 #[cfg(feature = "group")]
@@ -12856,8 +12868,7 @@ fn place_group_link<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     state: &mut EngineState<L, C, Abi>,
     sender: GroupOf<L>,
     params: super::group::JoinParams,
-    #[cfg(feature = "threads")] ringer: Option<core::task::Waker>,
-    #[cfg(wz_runtime_close_time)] closes: Option<wz_session_core::close_time::CloseTimeLend>,
+    lends: JoinLends,
     part: impl FnOnce(LinkHandle<C, SinkOf<L>>) -> GroupTxOf<L, C>,
 ) -> Result<LinkHandle<C, SinkOf<L>>, LinkOpenError>
 where
@@ -12874,6 +12885,12 @@ where
     else {
         return Err(LinkOpenError::Exhausted);
     };
+    let JoinLends {
+        #[cfg(feature = "threads")]
+        ringer,
+        #[cfg(wz_runtime_close_time)]
+        close_time,
+    } = lends;
     let transport = &state.engine.transport;
     let links = transport.links.links();
     // Read of the session, as its links' policies are: what the socket refuses is the link's to keep.
@@ -12906,7 +12923,7 @@ where
                 wz_session_core::promise_word::PromiseLend::new(&face.words.promises)
             }),
             #[cfg(wz_runtime_close_time)]
-            close_time: closes,
+            close_time,
             session: face.session.place(),
             gate: &face.words.gate.0,
         },
@@ -14568,16 +14585,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let face = self.face;
         let wake = self.engine.row_wake(face);
-        #[cfg(wz_group_rings)]
-        let ringer = self.engine.lease_ringer(state);
-        #[cfg(all(feature = "threads", not(wz_group_rings)))]
-        let ringer = None;
+        let lends = JoinLends {
+            #[cfg(wz_group_rings)]
+            ringer: self.engine.lease_ringer(state),
+            #[cfg(all(feature = "threads", not(wz_group_rings)))]
+            ringer: None,
+            #[cfg(wz_runtime_close_time)]
+            close_time: self.engine.lent_close_time(),
+        };
         #[cfg(wz_place_waits)]
         let placing = &mut *self.placing;
         #[cfg(feature = "group-interface-auto")]
         let chosen = super::group::GroupInterface::choose_interface(state, row);
-        #[cfg(wz_runtime_close_time)]
-        let closes = self.engine.lent_close_time();
         let joined = state.join_group(
             HeldFace::new(at, id),
             row,
@@ -14590,10 +14609,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     state,
                     sender,
                     params,
-                    #[cfg(feature = "threads")]
-                    ringer,
-                    #[cfg(wz_runtime_close_time)]
-                    closes,
+                    lends,
                     |actions| {
                         #[cfg(feature = "call-cause")]
                         if let Some(nth) = super::group::NthGroup::at_place(at) {
