@@ -151,10 +151,13 @@ fn listener_and_dialler(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 idle_wait_ms: BOUND_MS,
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec!["tls/127.0.0.1:0".to_owned()]),
         listens,
@@ -166,9 +169,12 @@ fn listener_and_dialler(
     let client = Stepped::new(open_on(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![endpoint.clone()]),
         dials,
@@ -242,12 +248,16 @@ fn a_tls_link_names_the_common_name_its_peer_presented() {
 fn a_node_named_by_a_tls_locator_is_reached_over_the_sessions_tls() {
     let material = tls_material();
     let peer = |zid: u8| {
-        client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(zid),
-            lease_ms: 60_000,
-            ..config
-        })
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                lease_ms: 60_000,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(zid),
+                ..asks
+            })
     };
     let found = Stepped::new(open_on(
         peer(0xa4).listen(vec!["tls/127.0.0.1:0".to_owned()]),
@@ -395,9 +405,12 @@ fn a_dial_of_another_pre_shared_key_is_refused() {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa2),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa2),
+                ..asks
             })
             .listen(vec!["tls/127.0.0.1:0".to_owned()]),
         &own,
@@ -445,9 +458,12 @@ fn a_dial_of_an_expired_certificate_is_refused() {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa3),
                     lease_ms: 60_000,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa3),
+                    ..asks
                 })
                 .listen(vec!["tls/127.0.0.1:0".to_owned()]),
             &material,

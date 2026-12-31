@@ -1317,7 +1317,9 @@ impl GroupsSent {
 #[cfg(all(feature = "group", feature = "query", wz_send_waits, not(wz_one_link)))]
 #[derive(Clone, Copy)]
 pub(super) struct AskWait {
-    /// Whether the get may be dropped for want of room.
+    /// Whether the get may be dropped for want of room, which a build that reads what the peers take
+    /// asks of it.
+    #[cfg(wz_peer_progress)]
     pub(super) droppable: bool,
     /// The wait of its class, and the window of it with no progress, `u64::MAX` where none is stated.
     pub(super) whole_us: u64,

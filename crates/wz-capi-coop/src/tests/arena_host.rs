@@ -362,9 +362,12 @@ mod resident {
             .expect("the limits admit their own faces")
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0x6e),
                 batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0x6e),
+                ..asks
             })
     }
 
@@ -666,10 +669,13 @@ mod resident {
             let config = client_config()
                 .with(|config| CoopConfig {
                     whatami: super::WhatAmI::Peer,
-                    zid: config_zid(0xd3),
                     max_faces: 0,
                     batch_size,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xd3),
+                    ..asks
                 })
                 .dial(std::vec![endpoint]);
             let plan = host_plan(&config).expect("the dialler's limits lay an arena out");
@@ -859,10 +865,13 @@ mod resident {
                 let peer = open_with(
                     client_config()
                         .with(|config| CoopConfig {
-                            zid: config_zid(0xc1),
                             lease_ms: 60_000,
                             batch_size,
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xc1),
+                            ..asks
                         })
                         .dial(std::vec![endpoint]),
                 );
@@ -984,10 +993,13 @@ mod resident {
             super::super::client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(zid),
                     max_faces: 0,
                     batch_size,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(zid),
+                    ..asks
                 })
                 .dial(std::vec![endpoint.clone()])
         };

@@ -301,7 +301,7 @@ impl PicoSessionExt {
 }
 
 /// What a holder of the session keeps to reach the session's node clock. The cooperative engine
-/// keeps the clock in its place (`CoopConfig::node_clock`), so this holds nothing there and each
+/// keeps the clock in its place (`OpenAsks::node_clock`), so this holds nothing there and each
 /// use borrows the clock through the engine the holder reaches already, counting no holder of it;
 /// the tokio engine keeps no clock of the session's, so this holds the session's counted one.
 #[cfg(feature = "advanced")]

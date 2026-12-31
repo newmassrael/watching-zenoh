@@ -44,8 +44,11 @@ fn listener(sim: &Sim) -> EngineHold<IpEngine> {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
     )

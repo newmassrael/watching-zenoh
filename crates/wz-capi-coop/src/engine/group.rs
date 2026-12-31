@@ -2589,7 +2589,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             cells.govern(
                 &transport,
                 plan.locator(),
-                wz_session_core::link::InterfaceBounds::of(&self.engine.config.process_rows),
+                self.engine.interfaces,
                 self.engine.config.link_traffic_policy(),
             );
         }
@@ -4736,6 +4736,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             .congestion();
         let droppable = queue.drops(/*reliable=*/ true, congestion);
         super::room_wait::AskWait {
+            #[cfg(wz_peer_progress)]
             droppable,
             whole_us: if droppable {
                 queue.wait_before_drop_us

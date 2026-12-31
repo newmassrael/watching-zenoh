@@ -91,8 +91,11 @@ fn a_pico_peers_close_tells_every_link_it_holds_unless_stated_off() {
                     client_config()
                         .with(|config| CoopConfig {
                             whatami: WhatAmI::Peer,
-                            zid: config_zid(0xa8),
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xa8),
+                            ..asks
                         })
                         .dial(vec![format!("udp/{STAND_IN_AT}")])
                         .listen(vec![format!("udp/{port}")]),
@@ -139,8 +142,11 @@ fn a_pico_peer_holds_a_silent_peers_session_until_its_lease() {
                     client_config()
                         .with(|config| CoopConfig {
                             whatami: WhatAmI::Peer,
-                            zid: config_zid(0xa8),
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xa8),
+                            ..asks
                         })
                         .listen(vec![format!("udp/{port}")]),
                     tells,
@@ -149,8 +155,11 @@ fn a_pico_peer_holds_a_silent_peers_session_until_its_lease() {
             let dialling = client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa9),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa9),
+                    ..asks
                 })
                 .dial(vec![format!("udp/{port}")]);
             let lease_ms = dialling.lease_ms;

@@ -2595,16 +2595,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "gossip", feature = "open-plan"))]
     pub(super) fn routed_connectors_told(&self, declares: bool) -> Option<bool> {
         let role = self.router.get()?;
-        let (up, gossips) = self.live().map(|held| {
+        let (up, gossips, pending) = self.live().map(|held| {
             let up: Vec<_> = held.0.connectors_up().collect();
-            (up, held.0.engine.config.gossip.is_some())
+            #[cfg(feature = "gossip")]
+            let pending = held.0.told_pending();
+            #[cfg(not(feature = "gossip"))]
+            let pending = false;
+            (up, held.0.engine.config.gossip.is_some(), pending)
         })?;
         let told = up.iter().all(|&(at, _, ends)| {
             let id = RouterFaceId(at as u64);
             let ended = ends && role.router.initial_declarations_owed(id) == Some(false);
             ended || (!(declares && ends) && (!gossips || role.router.list_told(id)))
         });
-        Some(told && role.router.autoconnects_pending() == 0)
+        Some(told && !pending && role.router.autoconnects_pending() == 0)
     }
 
     /// `facts` of the link of the face at place `place`, its declarations read synced as the

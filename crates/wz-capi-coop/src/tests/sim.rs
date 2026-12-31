@@ -5294,8 +5294,8 @@ pub(super) fn opened_on<L: CoopLinks + 'static, Abi: wz_capi_port::EngineCallbac
 /// [`zids_apart`] of the session `config` opens and each stand-in of the simulation, read
 /// before the open dials: a stand-in that is the session's own node would refuse the session's
 /// Init, and the open would fail for a reason it does not name.
-fn opening(config: &CoopConfig) {
-    let Some(zid) = config.zid.as_deref() else {
+fn opening(config: &super::Stated) {
+    let Some(zid) = config.asks.zid.as_deref() else {
         return;
     };
     WORLD.with(|world| {
@@ -5618,7 +5618,7 @@ impl Sim {
 
     /// [`Self::config`] over a stream, dialling [`Self::stream_stand_in`]: a link that brings each
     /// message once, over which a peer that declared nothing and said so holds writes back.
-    #[cfg(feature = "push")]
+    #[cfg(any(feature = "push", wz_initial_final))]
     pub(super) fn stream_config(&self) -> crate::tests::Stated {
         client_config().dial(vec![format!("tcp/{STAND_IN_AT}")])
     }
@@ -9249,8 +9249,11 @@ pub(super) fn world_listener_under(
     let mut config = super::client_config()
         .with(|config| crate::CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: super::config_zid(0xa1),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: super::config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("tcp/{at}:0")]);
     tune(&mut config);
@@ -9827,9 +9830,12 @@ impl StandIn {
 
     /// Whether the stand-in's session is open: the handshake it runs with the session under test is
     /// done at its end, so what it is told to send is sent.
-    #[cfg(all(
-        feature = "push",
-        any(feature = "listen", all(feature = "std", feature = "declare"))
+    #[cfg(any(
+        all(
+            feature = "push",
+            any(feature = "listen", all(feature = "std", feature = "declare"))
+        ),
+        all(feature = "listen", feature = "query", feature = "queryable")
     ))]
     pub(super) fn established(&self) -> bool {
         match &*self.inner.link.borrow() {
@@ -11891,8 +11897,11 @@ fn a_session_of_the_world_takes_another_over_a_stream_and_hears_its_put() {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: super::config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![endpoint.clone()]),
         );
@@ -11907,9 +11916,9 @@ fn a_session_of_the_world_takes_another_over_a_stream_and_hears_its_put() {
             sim.open_ip_on(
                 CLIENT_HOST,
                 client_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: super::config_zid(0xc1),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![endpoint]),
             )
@@ -12278,9 +12287,9 @@ fn a_stand_in_and_a_session_of_one_zid_are_refused_where_the_second_is_made() {
     const OWN: &str = "stand-in zid equals the session's: the session refuses Init of its own zid";
     {
         let sim = Sim::new(0x5eed_21d1);
-        let _engine = sim.assembled(sim.config().with(|config| CoopConfig {
+        let _engine = sim.assembled(sim.config().asking(|asks| crate::OpenAsks {
             zid: super::config_zid(0xd7),
-            ..config
+            ..asks
         }));
         let apart = SocketAddr::new(STAND_IN_AT.ip(), STAND_IN_AT.port() + 1);
         assert_eq!(
@@ -12298,9 +12307,9 @@ fn a_stand_in_and_a_session_of_one_zid_are_refused_where_the_second_is_made() {
     let _router = sim.stand_in(CatchAll::None);
     let moves = sim.net.moves();
     let own = refused(|| {
-        drop(sim.open(sim.config().with(|config| CoopConfig {
+        drop(sim.open(sim.config().asking(|asks| crate::OpenAsks {
             zid: super::config_zid(ROUTER_ZID),
-            ..config
+            ..asks
         })))
     });
     assert!(
@@ -12312,8 +12321,8 @@ fn a_stand_in_and_a_session_of_one_zid_are_refused_where_the_second_is_made() {
         moves,
         "the open was refused before it dialled"
     );
-    let _engine = sim.open(sim.config().with(|config| CoopConfig {
+    let _engine = sim.open(sim.config().asking(|asks| crate::OpenAsks {
         zid: super::config_zid(0xd9),
-        ..config
+        ..asks
     }));
 }

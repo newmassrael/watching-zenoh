@@ -147,10 +147,13 @@ fn listening_for(
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             lease_ms: 60_000,
             max_faces,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec![format!("{scheme}/{LISTENER}:0")]);
     let engine = open_under(sim, LISTENER, config, policy, (KEY, NAME))
@@ -216,9 +219,12 @@ pub(super) fn dialling_in_batches_of(
 fn dials(zid: u8, endpoint: &str) -> super::Stated {
     client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(zid),
             lease_ms: 60_000,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(zid),
+            ..asks
         })
         .dial(vec![endpoint.to_owned()])
 }

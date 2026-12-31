@@ -51,9 +51,12 @@ fn client(
             IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(byte),
                     traffic_policy: policy,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(byte),
+                    ..asks
                 })
                 .dial(vec![endpoint.to_owned()]),
         ),

@@ -270,7 +270,6 @@ fn node_config(groups: Vec<GroupJoin>) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Router,
-            zid: config_zid(Side::Node.id()),
             lease_ms: 60_000,
             node: Some(crate::NodeAsk {
                 south: wz_session_core::region_partition::SouthPartition::Auto,
@@ -281,6 +280,10 @@ fn node_config(groups: Vec<GroupJoin>) -> crate::tests::Stated {
                 link_weights: Default::default(),
             }),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(Side::Node.id()),
+            ..asks
         })
         .joining(groups)
         .listen(vec![AT.to_owned()])
@@ -406,12 +409,15 @@ fn a_peer_in_a_group_routes_between_it_and_a_client() {
     assert_eq!(planned.config.whatami, WhatAmI::Peer);
     let config = client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(Side::Node.id()),
             lease_ms: 60_000,
             // What the rows of the build's own limits hold, as the program's other sessions do.
             batch_size: config.batch_size,
             idle_wait_ms: config.idle_wait_ms,
             ..planned.config
+        })
+        .asking(|_| crate::OpenAsks {
+            zid: config_zid(Side::Node.id()),
+            ..planned.asks
         })
         .joining(vec![join(GROUP, 0)])
         .listen(vec![AT.to_owned()]);
@@ -514,9 +520,12 @@ impl Bridge {
             Side::Client,
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(Side::Client.id()),
                     lease_ms: 60_000,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(Side::Client.id()),
+                    ..asks
                 })
                 .dial(vec![AT.to_owned()]),
         )
@@ -698,9 +707,12 @@ fn a_members_query_reaches_a_client_through_the_node() {
         Side::Client,
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(Side::Client.id()),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(Side::Client.id()),
+                ..asks
             })
             .dial(vec![AT.to_owned()]),
     )
@@ -799,10 +811,13 @@ fn a_peers_get_its_gate_answers_on_a_link_ends_with_its_groups_answer() {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(Side::Node.id()),
                 lease_ms: 60_000,
                 traffic_policy: Some(denying),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(Side::Node.id()),
+                ..asks
             })
             .joining(vec![join(GROUP, 0)])
             .listen(vec![AT.to_owned()]),
@@ -821,9 +836,12 @@ fn a_peers_get_its_gate_answers_on_a_link_ends_with_its_groups_answer() {
         Side::Client,
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(Side::Client.id()),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(Side::Client.id()),
+                ..asks
             })
             .dial(vec![AT.to_owned()]),
     )
@@ -975,9 +993,12 @@ fn a_node_that_governs_its_group_judges_it_by_the_groups_link() {
         Side::Client,
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(Side::Client.id()),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(Side::Client.id()),
+                ..asks
             })
             .dial(vec![AT.to_owned()]),
     )
@@ -1089,9 +1110,12 @@ fn a_node_tells_its_router_its_groups_subscribers_and_routers() {
         Side::Client,
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(Side::Client.id()),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(Side::Client.id()),
+                ..asks
             })
             .dial(vec![AT.to_owned()]),
     )
@@ -1136,9 +1160,9 @@ fn a_node_tells_its_router_its_groups_subscribers_and_routers() {
         &program,
         Side::Gateway,
         node_config(vec![join(GROUP, 0)])
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(Side::Gateway.id()),
-                ..config
+                ..asks
             })
             .listen(Vec::<String>::new()),
     )

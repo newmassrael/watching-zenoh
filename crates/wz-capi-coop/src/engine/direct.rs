@@ -123,7 +123,6 @@ use wz_runtime_coop::faces::SitePlacing;
     feature = "group",
     feature = "app-transport",
     wz_owes_answers,
-    not(wz_one_lock),
     not(any(feature = "listen", wz_send_lock))
 ))]
 use wz_runtime_coop::faces::SiteSend;
@@ -13523,7 +13522,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 None
             }
-            Some(LinkRole::Attached) => Some(EndpointAt::Named),
+            Some(LinkRole::Attached) => {
+                #[cfg(feature = "gossip")]
+                if let Some(face) = state.faces.get(at).map(|place| place.id) {
+                    state.engine.gossip_dial_met(face);
+                }
+                Some(EndpointAt::Named)
+            }
             _ => Some(EndpointAt::Dial(row)),
         };
         self.face.drop_recorded_link(
@@ -14073,7 +14078,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     DirectIo<'_, '_, L, C, Abi>
 {
     /// What a link whose handshake completed at this end comes to, where the session runs the
-    /// multilink extension (`CoopConfig::max_links`) and another face is up to the link's peer:
+    /// multilink extension (`OpenAsks::max_links`) and another face is up to the link's peer:
     /// it joins that face, as upstream's transport adds a link to the transport it holds to the
     /// peer (`io/zenoh-transport/src/unicast/manager.rs` @
     /// `async fn init_existing_transport_unicast(`), or it is closed with why. Either way it is no
@@ -17388,7 +17393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How long after a look at the KeepAlives the next one is due, the look made while this thread holds
     /// the session's send lock (`held`) or not.
-    #[cfg(all(test, feature = "std", wz_keeps_between, wz_send_lock))]
+    #[cfg(all(test, feature = "std", wz_keeps_between, wz_send_lock, wz_send_waits))]
     pub(crate) fn keeps_beside_the_send_lock(&self, held: bool) -> u64 {
         let now_us = self.due.now_us();
         let holder = held.then(|| self.send_held());

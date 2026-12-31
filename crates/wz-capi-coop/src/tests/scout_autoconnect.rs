@@ -45,6 +45,9 @@ fn found_by_scouts(
             config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(zid),
                     scout_answer: answers.then(|| ScoutAnswerAsk {
                         group,
@@ -52,7 +55,7 @@ fn found_by_scouts(
                         interface: Some("127.0.0.1".to_owned()),
                         ttl: None,
                     }),
-                    ..config
+                    ..asks
                 })
                 .listen(listens.iter().copied()),
         );
@@ -181,6 +184,9 @@ fn a_peer_that_answers_and_autoconnects_passes_over_its_own_scouts() {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(zid),
                     scout_answer: answers.then(|| ScoutAnswerAsk {
                         group,
@@ -188,7 +194,7 @@ fn a_peer_that_answers_and_autoconnects_passes_over_its_own_scouts() {
                         interface: Some("127.0.0.1".to_owned()),
                         ttl: None,
                     }),
-                    ..config
+                    ..asks
                 })
                 .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         );

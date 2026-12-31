@@ -125,13 +125,16 @@ fn a_client_dials_the_listener_that(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 initial_final,
                 max_faces: limits
                     .max_faces()
                     .most()
                     .map_or(config.max_faces, |most| config.max_faces.min(most)),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{LISTENER_AT}")])
             .under(limits),
@@ -374,9 +377,9 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
         let client = sim.open_handed(
             CLIENT_HOST_COOP,
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xc2),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{LISTENER_AT}")]),
         );
@@ -867,9 +870,9 @@ fn what_a_listener_told_for_an_ended_interest_goes_with_its_subscriber() {
                 let client = sim.open_handed(
                     CLIENT_HOST_COOP,
                     client_config()
-                        .with(|config| CoopConfig {
+                        .asking(|asks| crate::OpenAsks {
                             zid: config_zid(0xc2),
-                            ..config
+                            ..asks
                         })
                         .dial(vec![format!("tcp/{LISTENER_AT}")]),
                 );
@@ -967,9 +970,9 @@ fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
                 let client = sim.open_handed(
                     CLIENT_HOST_COOP,
                     client_config()
-                        .with(|config| CoopConfig {
+                        .asking(|asks| crate::OpenAsks {
                             zid: config_zid(0xc2),
-                            ..config
+                            ..asks
                         })
                         .dial(vec![format!("tcp/{LISTENER_AT}")]),
                 );
@@ -2321,9 +2324,12 @@ fn a_dialled_peers_token_interest_is_answered_and_later_changes_reach_it() {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa2),
                     initial_final: crate::InitialFinal::EVERY_PEER_LINK,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa2),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             answering(),
@@ -2476,9 +2482,12 @@ fn an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came()
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     initial_final: crate::InitialFinal::EVERY_PEER_LINK,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{LISTENER_AT}")])
                 .under(limits),
@@ -2641,11 +2650,14 @@ impl<'s> RepliesInTurns<'s> {
                 config
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa1),
                         initial_final: crate::InitialFinal::EVERY_PEER_LINK,
                         redial_ms: core::num::NonZeroU64::new(50),
                         open_timeout_ms: 300,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xa1),
+                        ..asks
                     })
                     .under(limits),
                 policy,
@@ -3095,9 +3107,12 @@ fn gets_the_tokens_of_a_paced_session(
         CLIENT_HOST_COOP,
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc2),
                 redial_ms: core::num::NonZeroU64::new(50),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc2),
+                ..asks
             })
             .dial(vec![format!("tcp/{LISTENER_AT}")])
             .under(limits),
@@ -3321,9 +3336,12 @@ fn a_current_interest_is_answered_by_the_kinds_it_asks_one_after_another_as_zeno
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa4),
                     initial_final: crate::InitialFinal::EVERY_PEER_LINK,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa4),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
             answering(),
@@ -3376,9 +3394,12 @@ fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pu
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa3),
                     initial_final: crate::InitialFinal::EVERY_PEER_LINK,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa3),
+                    ..asks
                 })
                 .listen(vec![format!("tcp/{LISTENER_AT}")]),
             SessionPolicy::defaults(),
@@ -3457,11 +3478,14 @@ mod searches {
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa1),
                         initial_final: crate::InitialFinal::EVERY_PEER_LINK,
                         idle_wait_ms,
                         lease_ms,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xa1),
+                        ..asks
                     })
                     .listen(vec![format!("tcp/{LISTENER_AT}")]),
                 answering(),
@@ -4007,9 +4031,12 @@ fn a_silent_peer_is_answered_in_as_many_spins_however_much_it_is_owed() {
                             client_config()
                                 .with(|config| CoopConfig {
                                     whatami: WhatAmI::Peer,
-                                    zid: config_zid(0xa1),
                                     initial_final: crate::InitialFinal::EVERY_PEER_LINK,
                                     ..config
+                                })
+                                .asking(|asks| crate::OpenAsks {
+                                    zid: config_zid(0xa1),
+                                    ..asks
                                 })
                                 .listen(vec![format!("tcp/{LISTENER_AT}")])
                                 .under(limits),
