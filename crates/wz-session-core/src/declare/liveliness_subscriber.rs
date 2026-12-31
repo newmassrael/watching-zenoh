@@ -800,7 +800,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     /// The next token of a lost link, unbound, its `Delete` written into `news`: the one of the
     /// lowest id, as `flush_on_link_loss_while` retracts them, for a caller that hands it
     /// to the liveliness subscribers itself, one row at a time with the tables let go of. A link
-    /// loss is a live event, so the news is not historical. `false` once none is left.
+    /// loss is a live event, so the news is not historical. That of a group's member keeps its row, as
+    /// one that went with its member does (`super::remote::RowSaid::LET_GO`): the member said nothing of
+    /// its end, and may be met again in its life. `false` once none is left.
     #[cfg(feature = "storage-profile")]
     pub fn take_lost(&mut self, news: &mut TokenNews) -> bool {
         let (table, lent) = self.lent_parts();
@@ -1174,7 +1176,7 @@ impl<P: Storage> RemoteTokens<P> {
 /// past it, of those up to it: the next of a walk that lets go of the tables between two steps, while
 /// a row it passed may come to be one it is to take. It passes each row once, and once more for the
 /// end of the walk.
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+#[cfg(feature = "storage-profile")]
 fn next_round(
     ids: core::ops::RangeInclusive<u64>,
     after: Option<u64>,
@@ -2860,16 +2862,45 @@ impl<P: Storage> RemoteTokens<P> {
         lent: crate::table_view::SetLent<'_, P::Keys>,
         news: &mut TokenNews,
     ) -> bool {
+        use super::remote::RowSaid;
         let (keys, link) = lent.parts();
-        while let Some((id, keyexpr)) = self.unbind_lowest(keys) {
-            if news.write(
-                LivelinessSampleKind::Delete,
-                keyexpr.as_ref(),
-                crate::bounded::KeyBacking::held(&keyexpr),
-                id,
-                false,
-                link,
-            ) {
+        // A row that stays is passed by the id of the last taken.
+        let stays =
+            |id| (self.tokens(keys).find(id)).is_some_and(|row| row.said == RowSaid::LET_GO);
+        let mut after = Some(news.token_id).filter(|id| stays(*id));
+        while let Some(id) = next_round(0..=u64::MAX, after, &|ids| {
+            let lost = self
+                .tokens(keys)
+                .least(ids, &mut |row| row.said != RowSaid::LET_GO);
+            lost.map(|(id, _)| id)
+        }) {
+            after = Some(id);
+            #[cfg(all(feature = "session-multicast", feature = "codec-declare"))]
+            if (crate::wire_id::sender_entity_id(1, 0)..crate::wire_id::MEMBER_IDS_END)
+                .contains(&id)
+            {
+                match self.let_go(keys, id, &mut |kind, key, held, id| {
+                    news.write(kind, key, held, id, false, link)
+                }) {
+                    Some(true) => return true,
+                    Some(false) => continue,
+                    // Said at an address or in a life of its node that is over.
+                    None => {}
+                }
+            }
+            let Some(row) = self.0.unbind(keys, TOKEN, id) else {
+                break;
+            };
+            if !row.said.is_gone()
+                && news.write(
+                    LivelinessSampleKind::Delete,
+                    row.keyexpr.as_ref(),
+                    crate::bounded::KeyBacking::held(&row.keyexpr),
+                    id,
+                    false,
+                    link,
+                )
+            {
                 return true;
             }
         }
@@ -4651,6 +4682,58 @@ mod tests {
         assert_eq!(tokens.forget_let_go(1), 0, "CONTROL: it went");
         assert_eq!(tokens.take_let_go(1, &mut news, None), None, "another life");
         assert_eq!(tokens.shared().count(), 1);
+    }
+
+    /// The tokens a lost link held are each told gone once, the lowest first, and those of a group's
+    /// members keep their rows, told there again where the member goes on. The CONTROL is the token of
+    /// a link's own peer, whose row goes with it. Turned red by a loss that lets go of a member's row
+    /// (`RemoteTokens::take_lost`), or by a walk that takes a row it kept again.
+    #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
+    #[test]
+    fn a_lost_link_keeps_the_rows_of_its_members_tokens() {
+        use crate::wire_id::sender_entity_id;
+        use LivelinessSampleKind::{Delete, Put};
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
+        let aliases: HashMap<u64, String> = HashMap::new();
+        let mut room = KeyexprRow::new_static();
+        let mut tokens = peers.views_mut().remote.into_tokens();
+        let mut news = TokenNews::default();
+        let holds = [
+            (7, "t/of/the/link"),
+            (sender_entity_id(1, 4), "t/1"),
+            (sender_entity_id(2, 4), "t/2"),
+        ];
+        for (id, key) in holds {
+            let owned = declare_envelope_decl_token(decl_token(id, 0, Some(key)));
+            let wire = owned.try_as_borrowed().expect("a view").encode_to_vec();
+            let declare = wz_codecs::declare::DeclareView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+            )
+            .expect("it decodes");
+            let came = tokens.take_token_view(
+                &declare.body,
+                &aliases,
+                false,
+                (&mut room).into(),
+                &mut news,
+            );
+            assert_eq!(came, DeclareCame::MOVED, "{key}");
+        }
+        let told = |news: &TokenNews, kind, (id, key): (u64, &str)| {
+            let sample = news.sample();
+            (sample.kind, sample.keyexpr, sample.token_id) == (kind, key, id)
+        };
+        for gone in holds {
+            assert!(tokens.take_lost(&mut news), "{gone:?}");
+            assert!(told(&news, Delete, gone), "{gone:?}");
+        }
+        assert!(!tokens.take_lost(&mut news), "each once");
+        assert_eq!(tokens.shared().count(), 2, "CONTROL: the link's own went");
+        for (member, there) in [(1, holds[1]), (2, holds[2])] {
+            let taken = tokens.take_let_go(member, &mut news, None);
+            assert_eq!(taken, Some((there.0, true)));
+            assert!(told(&news, Put, there), "{there:?}");
+        }
     }
 
     /// A token's row keeps the last entity id handed out as it was bound, and a walk of what a
