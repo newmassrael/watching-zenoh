@@ -52,7 +52,12 @@ use crate::udp_link::{
 };
 
 /// The most a sender that asks for room as `wait` says may wait, in microseconds.
-#[cfg(any(wz_sends_wait, feature = "app-link", feature = "fragment-pacing"))]
+#[cfg(any(
+    wz_sends_wait,
+    feature = "app-link",
+    feature = "fragment-pacing",
+    feature = "keeps-rest"
+))]
 pub(super) const fn most_us(wait: RoomWait) -> u64 {
     match wait {
         RoomWait::Drop { wait_us } | RoomWait::Block { wait_us } => wait_us,

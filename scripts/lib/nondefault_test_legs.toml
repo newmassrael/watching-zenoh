@@ -2710,6 +2710,21 @@
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 query" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 queryable" = ""
 
+# A put that holds the place of the program's link as the close ends it, in a build whose links keep no
+# batch the program did not take (`tx-lend-only`): what is written off the drive thread is lost there.
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90" = "wz-capi-coop|hook|tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close|"
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 app-transport" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 connectivity" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 declare" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 interest-answer" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 lease-beside-read" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 listen" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 model" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 query" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 queryable" = ""
+"wz-capi-coop:tests::close_told::calls::orders::a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close:5c1a7e90 tx-lend-only" = ""
+
 # The same calls over a stream and the datagrams of a program's own transport (`app-transport`),
 # whose holds another thread's sends wait in. Scope `lane`, as above.
 "wz-capi-coop:tests::close_told::calls::program:::3105b537" = "wz-capi-coop|lane|tests::close_told::calls::program::|"
@@ -4828,6 +4843,14 @@
 "wz-capi-coop:tests::multilink_join:::38d3bbf4 connectivity" = ""
 "wz-capi-coop:tests::multilink_join:::38d3bbf4 listen" = ""
 "wz-capi-coop:tests::multilink_join:::38d3bbf4 transport-multilink" = ""
+
+# The same in a session its program steps (`app-transport`), whose step writes a joined link what other
+# threads left it.
+"wz-capi-coop:tests::multilink_join:::3f6d20b8" = "wz-capi-coop|hook|tests::multilink_join::|"
+"wz-capi-coop:tests::multilink_join:::3f6d20b8 app-transport" = ""
+"wz-capi-coop:tests::multilink_join:::3f6d20b8 connectivity" = ""
+"wz-capi-coop:tests::multilink_join:::3f6d20b8 listen" = ""
+"wz-capi-coop:tests::multilink_join:::3f6d20b8 transport-multilink" = ""
 
 # The same where each end admits its links (`link-admission`): a second link that ran the
 # extension is the join's, not the admission's.
@@ -7586,6 +7609,9 @@
 
 # What a session's own publishers put beside another node's slow, silent or standing cache once more,
 # each link with a send place of its own, where the leg above has one for them all.
+# What a session's own publishers put beside another node's slow, silent or standing cache, where the
+# session's own entities answer it: a leg of its own, as the leg above is read with one send place
+# for every link.
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174" = "wz-capi-pico|hook|cache_answer_world::silent_beside::no_|"
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174 advanced" = ""
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174 app-transport" = ""

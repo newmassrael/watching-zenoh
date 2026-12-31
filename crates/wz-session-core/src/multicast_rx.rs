@@ -889,44 +889,33 @@ where
 }
 
 /// Keep what `frame`, read at `now_ms`, declares in the place `chains` borrow for it, its records
-/// `records` judged by `rules`: the declarations that answer no Interest, where no number of the
-/// `ring` is missing ahead of the frame. With one there is no room or no place for, or a frame that
-/// does not decode, goes all that was kept of its node.
+/// `records` judged by `rules` as they are shown to a look by the walk of `on_event`, which is handed
+/// none: the declarations that answer no Interest, where no number of the `ring` is missing ahead of
+/// the frame. With one there is no room or no place for, or a frame that does not decode, goes all that
+/// was kept of its node.
 #[cfg(wz_keeps_unmet)]
 #[cold]
 #[inline(never)]
-fn keep_unmet<X, M: MemberChains<X>>(
+fn keep_unmet<X, M: MemberChains<X>, F: EventSink + ?Sized>(
     chains: &mut M,
+    on_event: &mut Held<'_, F>,
     rules: crate::ext_admit::ChainRules,
     frame: crate::unmet::UnmetFrame,
     (ring, now_ms): (crate::sn::Sn, u64),
     records: &[u8],
 ) {
-    /// Takes one record, and says whether it is to be kept.
-    #[derive(Default)]
-    struct One {
-        taken: bool,
-        kept: bool,
-    }
-    impl EventSink for One {
-        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
-
-        fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
-            use wz_codecs::declare::DeclareViewVariant as V;
-            self.taken = true;
-            self.kept = record.declare().is_some_and(|declare| {
-                let asked = declare.interest_id.as_option().copied();
-                !crate::extbound::answers_current_interest(asked)
-                    && !matches!(declare.body, V::CodecZenohDeclFinal(_))
-            });
-        }
-
-        fn takes_another(&mut self) -> bool {
-            !self.taken
-        }
-
-        fn takes_units(&mut self, _begun: bool) {}
-    }
+    let kept = core::cell::Cell::new(false);
+    let look = |record: &crate::driver_loop::InPlaceRecord<'_, '_>| {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        kept.set(record.declare().is_some_and(|declare| {
+            let asked = declare.interest_id.as_option().copied();
+            !crate::extbound::answers_current_interest(asked)
+                && !matches!(declare.body, V::CodecZenohDeclFinal(_))
+        }));
+        // One record a walk, whose end says where its bytes do.
+        false
+    };
+    let look: &crate::driver_loop::Look<'_> = &look;
     if let Some(mut unmet) = chains.unmet(false) {
         unmet.outlive(now_ms);
         if !unmet.follow(&frame, ring) {
@@ -943,12 +932,13 @@ fn keep_unmet<X, M: MemberChains<X>>(
             true,
             crate::sn::to_wire(frame.sn),
             frame.priority,
-            true,
+            false,
             #[cfg(feature = "transport-stats")]
             &mut uncounted,
-        );
-        let mut one = One::default();
-        let read = one.walk_lent(&mut walk);
+        )
+        .shown_to(&look);
+        kept.set(false);
+        let read = on_event.show(&mut walk);
         let Some((more, (record, behind))) = read
             .ok()
             .and_then(|(read, more)| Some((more, rest.split_at_checked(read)?)))
@@ -956,7 +946,7 @@ fn keep_unmet<X, M: MemberChains<X>>(
             break;
         };
         // A frame that declares nothing borrows no place.
-        if one.kept
+        if kept.get()
             && !chains
                 .unmet(true)
                 .is_some_and(|mut unmet| unmet.keep(&frame, record))
@@ -1039,9 +1029,13 @@ where
     // of what its records are handed to.
     #[cfg(wz_hears_lists)]
     if let Some(row) = peer_idx.filter(|_| reliable) {
-        let table = dispatcher.get(on_event.hold());
-        if table.awaits_shown(row) && hear_what_shows(table, row, records, place) {
-            on_event.event(IterationEvent::MulticastKeysInFull);
+        if dispatcher.get(on_event.hold()).awaits_shown(row) {
+            // SAFETY: `on_event` holds the table's lock, and hands nothing out as it shows records
+            // (`Held::show`), for as long as the reference is used.
+            let table = dispatcher.get(unsafe { crate::group_hold::Hold::assume() });
+            if hear_what_shows(table, row, records, place, &mut on_event) {
+                on_event.event(IterationEvent::MulticastKeysInFull);
+            }
         }
     }
     let member = peer_idx
@@ -1112,27 +1106,29 @@ where
 
 /// Read `records`, those of a frame or a rejoined message at `place` the member in row `row` of `table` sent, for what they
 /// show of the list of keys the session names its group's by (`MulticastDispatcher::hear_shown`), as
-/// far as they decode. They are handed to no one here. Whether the group is to be named every key in
-/// full by them.
+/// far as they decode. The walk of `on_event` shows them, which is handed none here. Whether the group
+/// is to be named every key in full by them.
 #[cfg(wz_hears_lists)]
 #[cold]
 #[inline(never)]
-pub(crate) fn hear_what_shows<Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
+fn hear_what_shows<
+    F: EventSink + ?Sized,
+    Grow: TableGrowth,
+    const MAX_PEERS: usize,
+    W: MemberRow,
+>(
     table: &MulticastDispatcher<MAX_PEERS, Grow, W>,
     row: usize,
     records: &[u8],
     (reliable, sn, priority): (bool, u64, crate::qos::Priority),
+    on_event: &mut Held<'_, F>,
 ) -> bool {
-    struct Hears<H>(H);
-    impl<H: FnMut(&crate::driver_loop::InPlaceRecord<'_, '_>)> EventSink for Hears<H> {
-        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
-
-        fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
-            (self.0)(&record);
-        }
-
-        fn takes_units(&mut self, _begun: bool) {}
-    }
+    let lacks = core::cell::Cell::new(false);
+    let look = |record: &crate::driver_loop::InPlaceRecord<'_, '_>| {
+        lacks.set(lacks.get() | table.hear_shown(row, record));
+        true
+    };
+    let look: &crate::driver_loop::Look<'_> = &look;
     #[cfg(feature = "transport-stats")]
     let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
     let mut walk = crate::driver_loop::LentWalk::new(
@@ -1144,14 +1140,11 @@ pub(crate) fn hear_what_shows<Grow: TableGrowth, const MAX_PEERS: usize, W: Memb
         false,
         #[cfg(feature = "transport-stats")]
         &mut uncounted,
-    );
-    let mut lacks = false;
-    let mut hears = Hears(|record: &crate::driver_loop::InPlaceRecord<'_, '_>| {
-        lacks |= table.hear_shown(row, record);
-    });
+    )
+    .shown_to(&look);
     // One that does not decode ends the walk that hands them out too, where it is told.
-    let _ = hears.walk_lent(&mut walk);
-    lacks
+    let _ = on_event.show(&mut walk);
+    lacks.get()
 }
 
 /// The reassembly-aware RX dispatch: [`dispatch_multicast_inbound`] PLUS the
@@ -1740,15 +1733,18 @@ where
                 #[cfg(wz_keeps_unmet)]
                 if read.unmet && reliable {
                     let ring = crate::sn::mask_from_res(params.seq_num_res);
-                    keep_unmet::<W::Chains, M>(
+                    let mut held = Held::of(&mut *on_event);
+                    let given = held.given();
+                    keep_unmet::<W::Chains, M, F>(
                         reasm,
+                        &mut held,
                         rules,
                         crate::unmet::UnmetFrame {
                             src,
                             until_ms: now_ms.saturating_add(params.join_interval_ms),
                             priority,
                             sn: crate::sn::from_wire(sn) & ring,
-                            given: Held::of(&mut *on_event).given(),
+                            given,
                         },
                         (ring, now_ms),
                         msg.get(payload_at..).unwrap_or_default(),

@@ -39,7 +39,8 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
 2. **Tokens that stand are asked for in one form.** The key is declared under a number no list of keys
    holds, the Interest names it by that number, and the number is taken back, in one frame
    (`wz_session_core::group_ask::TokenAsk`). A node that names its keys by a list stops sending for
-   good on an ask that spells its key or names none.
+   good on an ask that spells its key or names none. The tests hold each datagram a session sends its
+   group to this form.
 3. **The group is asked for `**`** as the session joins, where a liveliness subscriber hears it, and
    where a member may have said something of its tokens unheard (rows 1 to 3). A key with a chunk that
    begins with `@` is asked for beside it, as no wildcard stands for such a chunk.
@@ -56,6 +57,24 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
 7. **An answer is known to be whole** where it is one to rule 5, or where the member said a token in
    answer to rule 3 in the life it is in. A node that names its keys by a list ends its answer to rule 3
    with no token though it holds some, in the same bytes as one that holds none.
-8. **What a member may have taken back unheard stands** until it says so, its answer is whole, or its
+8. **A number said again shows another life.** A JOIN that states what the one before it did is the first
+   word of a life begun again, or came late. The frame behind it says which: a node says no number twice
+   in one life. Until one comes the member is held to go on, and nothing of row 11 ends.
+9. **What a member may have taken back unheard stands** until it says so, its answer is whole, or its
    life ends. No rule keeps both every token that stands and none that was taken back, for a member
    that never answers whole.
+
+## What stays open
+
+A member of zenoh-pico that takes its last token back unheard, and never said one in answer to rule 3,
+ends that answer as a node with a list does. Its token stands by rule 9 until its life ends. Asked for
+`**` once as its first token stands it would show what it says, but each such ask has the third node of
+rule 6 open its transport anew, with nothing lost, and tell its program that tokens that stand are gone.
+
+To be measured, before it is made a rule: the same ask on the key of that one token. It has said again
+what the group just heard, which a node that holds tokens by their number alone takes for the one it has.
+It is not to be made where two nodes are known to give one number to two keys.
+
+The ask of rule 3 after a loss does that harm still, at each ask. It is made where a member may have
+said something unheard, and again, further apart, until that member ends its answer (row 10). A node that
+begins again at it has none made for that (rule 6).

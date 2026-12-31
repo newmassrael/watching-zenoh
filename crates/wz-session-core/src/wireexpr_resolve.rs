@@ -1645,7 +1645,17 @@ impl<'f> ViewedParts<'f> {
     }
 
     /// The parts of `key`, a key said whole.
-    #[cfg(any(wz_asked_requests, wz_asked_replies))]
+    #[cfg(any(
+        wz_asked_requests,
+        wz_asked_replies,
+        all(
+            feature = "storage-profile",
+            feature = "codec-push",
+            feature = "rx-push",
+            any(feature = "pubsub-put", feature = "pubsub-delete")
+        ),
+        all(feature = "storage-profile", feature = "codec-response"),
+    ))]
     pub(crate) fn whole(key: &'f str) -> Self {
         Self {
             id: 0,

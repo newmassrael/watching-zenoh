@@ -921,6 +921,10 @@ enum Before {
     DeclaredInFullThenLost,
     /// It declared a key of its own.
     Declared,
+    /// It declared a key outside the list by a number outside it.
+    DeclaredOutside,
+    /// It declared a key of the list by a number of its own.
+    DeclaredListed,
 }
 
 /// An ask member 1 made its group for what stands.
@@ -1062,6 +1066,12 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
             declares(sn, fx::declare(fx::decl_kexpr(NUMBER.into(), ELSE)));
             sn += 1;
         }
+        Before::DeclaredOutside | Before::DeclaredListed => {
+            let listed = matches!(before, Before::DeclaredListed);
+            let key = if listed { KEY } else { ELSE };
+            declares(sn, fx::declare(fx::decl_kexpr(2, key)));
+            sn += 1;
+        }
     }
     puts.lock().unwrap().clear();
     tokens.lock().unwrap().clear();
@@ -1111,13 +1121,17 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
 /// A session that was handed the list and states no form of its keys hears a member that says no list by
 /// the numbers of it, a put, a token and a query, from its first message on, and whether or not it
 /// declared an entity, by a number or in full: how a node names what it sends says nothing of how it
-/// reads. One that declared the number itself is heard on the key it declared, and a number the member may
-/// have declared so names nothing: of one that stood before the session joined, and of one whose message was lost before it
-/// named any, while a loss after that takes nothing back. The latter two are asked for their keys with
-/// the rest, and read once they ended their answer, by the keys they said in it; until then what they say
-/// is counted. Turned red by a reading that asks for the form (`MulticastDispatcher::member_sender`), by
-/// one that goes on past the declaration or the loss or ends at an entity (`PeerList::is_read`), by an
-/// ask for anything but the keys (`GroupFace::asks_keyexprs`), by its answer taken for nothing
+/// reads. A key outside the list declared by a number outside it takes nothing back either: a node that
+/// holds the list names such a key so too, as it does to ask its group for tokens
+/// (`wz_session_core::group_ask`). One that declared the number itself is heard on the key it declared, and
+/// a number the member may have declared so names nothing: of one that declared a key of the list by a
+/// number of its own, of one that stood before the session joined, and of one whose message was lost
+/// before it named any, while a loss after that takes nothing back. The latter two are asked for their
+/// keys with the rest, and read once they ended their answer, by the keys they said in it; until then what
+/// they say is counted. Turned red by a reading that asks for the form
+/// (`MulticastDispatcher::member_sender`), by one that goes on past the declaration or the loss or ends at
+/// an entity (`PeerList::is_read`), by any key declared read as one that shows no list (`Evidence::of`),
+/// by an ask for anything but the keys (`GroupFace::asks_keyexprs`), by its answer taken for nothing
 /// (`PeerList::heard_whole`), or by a member told of more than once (`PeerList::drops_number`).
 #[test]
 fn a_session_that_states_no_form_reads_a_member_by_the_list_it_holds() {
@@ -1138,6 +1152,8 @@ fn a_session_that_states_no_form_reads_a_member_by_the_list_it_holds() {
             ),
             (Before::LostThenAnswered(Some((NUMBER, ELSE))), Some(ELSE)),
             (Before::Declared, Some(ELSE)),
+            (Before::DeclaredOutside, Some(KEY)),
+            (Before::DeclaredListed, None),
         ] {
             let expected = match reads {
                 Some(key) => ["put", "token", "query"]

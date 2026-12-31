@@ -386,7 +386,9 @@ fn main() {
     // A snapshot of a session whose own tokens answer it holds a leg on the session itself, and
     // its place past the faces' in a get's column: where the build tells the session its own
     // tokens (`liveliness-to-self`) and asks snapshots (`liveliness-get`).
-    if set("CARGO_FEATURE_LIVELINESS_TO_SELF") && set("CARGO_FEATURE_LIVELINESS_GET") {
+    let own_snapshot =
+        set("CARGO_FEATURE_LIVELINESS_TO_SELF") && set("CARGO_FEATURE_LIVELINESS_GET");
+    if own_snapshot {
         println!("cargo:rustc-cfg=wz_own_snapshot");
     }
     // A let-go is owed past the session's lock where a row leaves its tables under it with a call
@@ -452,11 +454,14 @@ fn main() {
     }
     // Whether what a peer writes by its own choice lies in pools of the session's arena, held to the
     // bounds its open was given: wherever the faces share them, and where the block is the host's
-    // pages, of which a row nothing took is an address, for the dial role's face alone too. Elsewhere
+    // pages, of which a row nothing took is an address, for the dial role's face alone too. So do they
+    // where a key's list of rows is read, which names a peer's row by its place in the pool: for a
+    // snapshot the session's own tokens answer too and by subscribers told of keys. Elsewhere
     // a session of that face alone holds a few rows of each kind in the face's own tables, each of
     // them memory from the open on.
     println!("cargo:rustc-check-cfg=cfg(wz_peer_pools)");
-    if takes_faces || set("CARGO_FEATURE_HOST_PAGES") {
+    let lists_tokens = own_snapshot || set("CARGO_FEATURE_LIVELINESS_BY_KEY");
+    if takes_faces || set("CARGO_FEATURE_HOST_PAGES") || lists_tokens {
         println!("cargo:rustc-cfg=wz_peer_pools");
     }
     // Whether a row says what it holds (`FaceMarks`): a session of the dial role's face alone has

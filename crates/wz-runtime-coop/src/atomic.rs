@@ -35,6 +35,7 @@
 //! |-------------|----------------------------------|------------------------------|
 //! | `Arc<T>`    | `target_has_atomic = "ptr"`      | `portable_atomic_util::Arc`  |
 //! | `AtomicBool`| `target_has_atomic = "8"`        | `portable_atomic::AtomicBool`|
+//! | `AtomicU32` | `target_has_atomic = "32"`       | `portable_atomic::AtomicU32` |
 //! | `AtomicU64` | `target_has_atomic = "64"`       | `portable_atomic::AtomicU64` |
 //!
 //! M3 / M4F / M7 / M23 / M33 / M55 + RISC-V IMAC all have the required
@@ -119,8 +120,13 @@ pub(crate) use portable_atomic::AtomicPtr;
 // What the read of a face tells its other holders (`crate::faces`), and a counter of a session
 // several threads drive (`crate::sync::HeldByThreads`): of some forms of the features alone.
 #[allow(unused_imports)]
+pub(crate) use core::sync::atomic::fence;
+#[allow(unused_imports)]
 #[cfg(target_has_atomic = "32")]
-pub(crate) use core::sync::atomic::{fence, AtomicU32};
+pub(crate) use core::sync::atomic::AtomicU32;
+#[allow(unused_imports)]
+#[cfg(not(target_has_atomic = "32"))]
+pub(crate) use portable_atomic::AtomicU32;
 
 // AtomicU64 is currently only referenced by the test ClockSource in
 // runtime_impl.rs; flagging unused imports is a workspace lint

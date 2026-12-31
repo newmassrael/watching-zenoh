@@ -114,6 +114,16 @@ impl<'s, F: EventSink + ?Sized> Held<'s, F> {
         self.sink.came_after(given);
     }
 
+    /// Walk `walk`, one that hands the sink no record (`LentWalk::shown_to`): the lock stays held.
+    #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
+    pub(crate) fn show(
+        &mut self,
+        walk: &mut crate::driver_loop::LentWalk<'_>,
+    ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
+        debug_assert!(!walk.lends, "a walk that hands records out");
+        self.sink.walk_lent(walk)
+    }
+
     /// The sink, to hand records to.
     #[inline(always)]
     pub fn lend(self) -> &'s mut F {

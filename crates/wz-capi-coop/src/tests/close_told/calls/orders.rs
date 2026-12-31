@@ -98,6 +98,10 @@ enum Stands {
     /// A put of another thread stands after so many steps, the call is made behind it, the close is
     /// called once the call ended or waits, and the put goes on once the close waits too.
     BehindAPut(usize),
+    /// The call stands after so many steps while the close goes on to its mark of the session, goes
+    /// on for so many more, stands again as the close tells the links their end, and goes on once the
+    /// close waits for it.
+    AcrossTheMark(usize, usize),
 }
 
 /// How long a call that stands beside a put does not go on at all: past every wait of the close
@@ -107,6 +111,12 @@ const STILL_NS: u64 = 3_600_000_000_000;
 /// How long a put a call is made behind does not go on: until the close waits, and short of any
 /// bound of its wait.
 const HOLDS_NS: u64 = 10_000_000;
+
+/// The calling thread stands here behind each that goes on or stood before it.
+fn stands_behind() {
+    wz_host_sync::model::stand_back_after(0, 0);
+    wz_host_sync::model::switch_point();
+}
 
 /// `call` and a close in the order `stands` names: whether the thread that stands first did, and
 /// whether the close stood, or, behind a put, began before the call was answered.
@@ -124,7 +134,7 @@ impl Act for InOrder {
     type Out = (bool, bool);
 
     fn on<L: CoopLinks + 'static>(self, sim: &Sim, scene: Scene<L>, over: Over) -> (bool, bool) {
-        use wz_host_sync::model::{stand_back_after, stood_back};
+        use wz_host_sync::model::{stand_back_after, stand_back_again_after, stood_back};
 
         let Self { call, stands } = self;
         let Scene {
@@ -141,7 +151,7 @@ impl Act for InOrder {
             // A read task reads on through that time, wait after wait.
             Stands::BesideAPut(steps) if matches!(over, Over::TcpRead) => (call, steps, HOLDS_NS),
             Stands::BesideAPut(steps) => (call, steps, STILL_NS),
-            Stands::AmidTheClose(steps, _) => (call, steps, 0),
+            Stands::AmidTheClose(steps, _) | Stands::AcrossTheMark(steps, _) => (call, steps, 0),
             Stands::BehindAPut(steps) => (Call::Put, steps, HOLDS_NS),
         };
         let began = AtomicBool::new(false);
@@ -149,13 +159,12 @@ impl Act for InOrder {
             scope(|threads| {
                 let beside = threads.spawn(|| {
                     stand_back_after(steps, still_ns);
+                    if let Stands::AcrossTheMark(_, more) = stands {
+                        stand_back_again_after(more, 0);
+                    }
                     let told = by_door_and_after(&engine, first, names);
                     (told, stood_back())
                 });
-                let stands_behind = || {
-                    stand_back_after(0, 0);
-                    wz_host_sync::model::switch_point();
-                };
                 let (other, closed) = match stands {
                     Stands::BesideAPut(_) => {
                         let other = threads.spawn(|| by_door(&engine, Call::Put, names));
@@ -167,6 +176,12 @@ impl Act for InOrder {
                     Stands::AmidTheClose(_, steps) => {
                         stands_behind();
                         stand_back_after(steps, 0);
+                        SessionDrive::close(&*engine);
+                        (None, stood_back())
+                    }
+                    Stands::AcrossTheMark(..) => {
+                        (engine.takes.close_marked).set(Box::new(|_| stands_behind()));
+                        stands_behind();
                         SessionDrive::close(&*engine);
                         (None, stood_back())
                     }
@@ -338,4 +353,35 @@ fn a_call_behind_a_put_the_close_overtakes_is_heard_or_told_of_it() {
             "CONTROL: {call:?} over {over:?} waited behind the put"
         );
     });
+}
+
+/// How many steps of a put lie between two at which it stands across the close's mark: fewer than one
+/// hold of its link's place takes.
+const HOLD_STRIDE: usize = 3;
+
+/// The program's links, whose place a put may hold as the close ends them.
+const PROGRAMS: [Over; 2] = [Over::ProgramDatagrams, Over::Program];
+
+/// A put that holds its link's place as the close ends the link is heard or told of the close,
+/// wherever it stands as the close marks the session and wherever as the link ends: what it writes
+/// there waits for the drive thread's step, and the close makes the last. Turned red by an end the
+/// holder of the place writes on its own thread, where the program takes nothing
+/// (`wz_runtime_coop::faces`, `close_held`), in a build whose links keep no batch the program did not
+/// take (`tx-lend-only`).
+#[test]
+fn a_put_that_holds_its_link_as_the_close_ends_it_is_heard_or_told_of_the_close() {
+    for over in PROGRAMS {
+        let mut stood = 0;
+        // Each of the two is walked a stride at a time, the second from another step for each first.
+        for (nth, at) in (0..).step_by(HOLD_STRIDE).enumerate() {
+            let across = |more| made_in_order(over, Call::Put, Stands::AcrossTheMark(at, more)).0;
+            let steps = (nth % HOLD_STRIDE..).step_by(HOLD_STRIDE);
+            let stands = steps.take_while(|more| across(*more)).count();
+            stood += stands;
+            if stands == 0 && !across(0) {
+                break;
+            }
+        }
+        assert!(stood > 0, "CONTROL: a put over {over:?} stood");
+    }
 }
