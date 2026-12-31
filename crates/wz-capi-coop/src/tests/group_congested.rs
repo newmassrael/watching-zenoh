@@ -75,7 +75,7 @@ mod one_limit;
 mod owed;
 #[cfg(all(feature = "app-transport", feature = "push", wz_face_places))]
 mod program_wait;
-#[cfg(all(feature = "send-wait", feature = "multicast-send-hold"))]
+#[cfg(feature = "send-wait")]
 mod send_wait;
 #[cfg(all(
     wz_place_turns,
