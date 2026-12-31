@@ -2760,7 +2760,7 @@ pub(super) fn addressed_beside(at: SocketAddr) -> usize {
     any(all(wz_told_at_once, not(wz_in_place)), feature = "listen")
 ))]
 pub(super) fn departure_causes(
-    engine: &EngineHold<IpEngine>,
+    engine: &IpEngine,
 ) -> Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> {
     use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
     let causes: Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> = Arc::default();
@@ -2771,7 +2771,7 @@ pub(super) fn departure_causes(
         }
     }));
     assert!(
-        wz_capi_port::SessionApi::watch_face_rows(&**engine, sink).is_ok(),
+        wz_capi_port::SessionApi::watch_face_rows(engine, sink).is_ok(),
         "an open session watches its faces' rows"
     );
     causes
@@ -9695,6 +9695,25 @@ fn take_owners_made(owners: &mut Vec<TurnedOwner>, pool: PoolKey) {
     }));
 }
 
+/// What `run` does as another thread of the program's would, beside the call the test's thread is
+/// in: with none of the marks of the locks that call holds.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+pub(super) fn as_another_thread<R>(run: impl FnOnce() -> R) -> R {
+    #[cfg(debug_assertions)]
+    return wz_runtime_coop::sync::RankHeld::on_another_thread(run);
+    #[cfg(not(debug_assertions))]
+    run()
+}
+
 /// An owner of a team the world turns (`Sim::hand_team`): the set its last turn named and the
 /// clock's reading its wait is bounded at, and whether it ended.
 #[cfg(all(wz_owners, feature = "driven-reader"))]
@@ -9721,6 +9740,34 @@ impl TurnedOwner {
             }
             DrivenTurn::Stopped => self.ended = true,
         }
+    }
+
+    /// A turn of an owner the test took (`TeamSession::take_owners`), made where the test calls it
+    /// as the owner's thread would.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn turn_as_its_thread(&mut self, sim: &Sim) {
+        let now_us = sim.clock.now_us();
+        as_another_thread(|| self.turn(now_us, &mut Vec::new()));
+    }
+
+    /// Whether a wait on the set its last turn named would end now.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn wait_ends(&self, sim: &Sim) -> bool {
+        self.set.is_some_and(|set| sim.net.state().set_ready(set))
     }
 
     /// Turn the owner until `done`, `most` times at most, inside what a test set beside a wait: as its
@@ -9822,13 +9869,24 @@ impl TeamSession {
             take_owners_made(&mut owners, pool);
             let owner = owners.first_mut()?;
             let now_us = clock.now_us();
-            let turn = || owner.turn(now_us, &mut Vec::new());
-            #[cfg(debug_assertions)]
-            wz_runtime_coop::sync::RankHeld::on_another_thread(turn);
-            #[cfg(not(debug_assertions))]
-            turn();
+            as_another_thread(|| owner.turn(now_us, &mut Vec::new()));
             Some(owner.due_us <= now_us)
         }
+    }
+
+    /// The owners of the team, in the order the pool made them, taken from the world for the test to
+    /// turn one by one ([`TurnedOwner::turn_as_its_thread`]): the world turns the seat alone from
+    /// here on.
+    // Taken by the tests of owned faces alone, as `Self::driver_beside` is.
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn take_owners(&self) -> Vec<TurnedOwner> {
+        self.owners.take()
     }
 
     /// A hold of the session, for a call that closes it from inside.

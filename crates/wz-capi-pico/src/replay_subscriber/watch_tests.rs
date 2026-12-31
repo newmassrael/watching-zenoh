@@ -247,6 +247,12 @@ impl Publisher {
     }
 }
 
+/// How often each publisher of `of` was asked: a get of these sessions is asked of every node that
+/// stands, so the first counts them all.
+fn asked<const N: usize>(of: [&Publisher; N]) -> [usize; N] {
+    of.map(Publisher::asked)
+}
+
 /// A subscriber with `rows` rows for publishers, on the listening session of a world.
 struct Watched {
     world: Arc<World>,
@@ -258,20 +264,25 @@ struct Watched {
 
 impl Watched {
     fn listen(rows: usize) -> Self {
-        Self::listen_by(rows, |_| core::ptr::null())
+        Self::listen_asking(rows, 0)
+    }
+
+    /// One that asks `most` publishers at once at most, 0 for as many as its session lets it.
+    fn listen_asking(rows: usize, most: usize) -> Self {
+        Self::listen_by(rows, most, |_| core::ptr::null())
     }
 
     /// One whose deadlines are the time's of its world, as its session's are.
     fn listen_on_world_time(rows: usize) -> Self {
-        Self::listen_by(rows, World::time_base)
+        Self::listen_by(rows, 0, World::time_base)
     }
 
-    fn listen_by(rows: usize, time: impl FnOnce(&World) -> TimeBaseLoan) -> Self {
+    fn listen_by(rows: usize, most: usize, time: impl FnOnce(&World) -> TimeBaseLoan) -> Self {
         let world = World::new();
         let node = world.listening();
         // SAFETY: a closure of a function that reads no context.
         let callback = unsafe { hands_to(no_sample, core::ptr::null_mut()) };
-        Self::over(world, node, rows, time, callback)
+        Self::over(world, node, (rows, most), time, callback)
     }
 
     /// One of a single row whose session states `policy` as `value`, and which keeps each sample it
@@ -287,13 +298,13 @@ impl Watched {
         let context = core::ptr::from_ref(heard).cast_mut().cast();
         // SAFETY: the function reads a `Heard`, which the caller keeps.
         let callback = unsafe { hands_to(keep_sample, context) };
-        Self::over(world, node, 1, |_| core::ptr::null(), callback)
+        Self::over(world, node, (1, 0), |_| core::ptr::null(), callback)
     }
 
     fn over(
         world: Arc<World>,
         node: Node,
-        rows: usize,
+        (rows, max_in_flight): (usize, usize),
         time: impl FnOnce(&World) -> TimeBaseLoan,
         mut callback: zext_owned_closure_replay_sample_t,
     ) -> Self {
@@ -306,6 +317,7 @@ impl Watched {
             let options = zext_replay_subscriber_options_t {
                 slots: slots.as_mut_ptr(),
                 slot_count: rows,
+                max_in_flight,
                 held: held.as_mut_ptr(),
                 held_len: held.len(),
                 held_cell: 64,
@@ -385,11 +397,6 @@ impl Watched {
         self.world.turns_to_rest();
     }
 
-    /// How many publishers were asked, each as often as it was.
-    fn asks(&self) -> u64 {
-        locked(&self.shared().state).next_request
-    }
-
     /// Whether the watch stands and was declared since the last loss.
     fn knows_all(&self) -> bool {
         let watch = locked(&self.shared().watch);
@@ -455,9 +462,14 @@ impl Watched {
         }
     }
 
-    fn end(mut self, publishers: impl IntoIterator<Item = Publisher>) {
-        // SAFETY: the subscriber made above, dropped once.
+    /// Drop the subscriber.
+    fn let_go(&mut self) {
+        // SAFETY: the subscriber made above, whose second drop does nothing.
         unsafe { zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut self.subscriber)) };
+    }
+
+    fn end(mut self, publishers: impl IntoIterator<Item = Publisher>) {
+        self.let_go();
         let mut nodes = vec![self.node];
         for mut publisher in publishers {
             publisher.leave(&self.world);
@@ -475,13 +487,13 @@ impl Watched {
 fn a_publisher_the_watch_lost_is_asked_once_the_loss_is_told() {
     let watched = Watched::listen(2);
     let mut first = Publisher::dial(&watched.world);
-    assert_eq!((watched.asks(), first.asked()), (1, 1));
+    assert_eq!(first.asked(), 1);
 
     watched.blind();
     let second = Publisher::dial(&watched.world);
-    assert_eq!((watched.asks(), second.asked()), (1, 0), "CONTROL: unheard");
+    assert_eq!(asked([&first, &second]), [1, 0], "CONTROL: unheard");
     watched.lose();
-    assert_eq!((watched.asks(), second.asked()), (2, 1));
+    assert_eq!(asked([&first, &second]), [2, 1], "each get is every node's");
     assert!(watched.knows_all());
 
     watched.blind();
@@ -489,8 +501,8 @@ fn a_publisher_the_watch_lost_is_asked_once_the_loss_is_told() {
     watched.lose();
     let third = Publisher::dial(&watched.world);
     assert_eq!(
-        (watched.asks(), third.asked()),
-        (3, 1),
+        asked([&first, &second, &third]),
+        [2, 2, 1],
         "in the first's row"
     );
     let counts = watched.counts();
@@ -565,7 +577,7 @@ fn a_round_is_counted_under_its_time_whenever_the_program_polls() {
         ] {
             let watched = Watched::listen_on_world_time(1);
             let publisher = Publisher::dial_keeping(&watched.world);
-            assert_eq!((watched.asks(), publisher.asked()), (1, 1));
+            assert_eq!(publisher.asked(), 1);
             for _ in 0..4 {
                 watched.world.advance_ms(2_000);
                 if replies > 0 {
@@ -608,18 +620,14 @@ fn a_watch_refused_a_second_place_is_declared_again_by_a_poll() {
     watched.lose();
     assert!(!watched.knows_all(), "CONTROL: refused");
     let second = Publisher::dial(&watched.world);
-    assert_eq!(
-        (watched.asks(), second.asked()),
-        (2, 1),
-        "the old one stands"
-    );
+    assert_eq!(asked([&first, &second]), [2, 1], "the old one stands");
     assert!(!watched.knows_all(), "and is refused at its next event too");
 
     watched.poll();
     assert!(watched.knows_all());
-    assert_eq!(watched.asks(), 2, "each was asked before");
+    assert_eq!(asked([&first, &second]), [2, 1], "not asked again");
     let third = Publisher::dial(&watched.world);
-    assert_eq!((watched.asks(), third.asked()), (3, 1));
+    assert_eq!(asked([&first, &second, &third]), [3, 2, 1]);
     for listener in others.drain(..) {
         // SAFETY: a listener declared above, let go of once.
         unsafe { undeclare(listener) };
@@ -638,12 +646,12 @@ fn a_watch_is_declared_again_from_inside_its_own_call() {
     watched.shared().losses.fetch_add(1, Ordering::Relaxed);
     let second = Publisher::dial(&watched.world);
     assert!(watched.knows_all(), "at the event of the second");
-    assert_eq!((watched.asks(), second.asked()), (2, 1));
+    assert_eq!(asked([&first, &second]), [2, 1]);
     assert_eq!(Counted::holders(watched.shared()), shares);
     let third = Publisher::dial(&watched.world);
     assert_eq!(
-        (watched.asks(), third.asked()),
-        (3, 1),
+        asked([&first, &second, &third]),
+        [3, 2, 1],
         "the new one stands"
     );
     watched.end([first, second, third]);
@@ -657,81 +665,231 @@ fn a_watch_is_declared_again_from_inside_its_own_call() {
 fn a_full_heap_is_answered_by_the_making_of_a_subscriber() {
     let world = World::new();
     let node = listening_under(&world, c"replay-reply-shape", c"segmented");
-    // SAFETY: zeroed blocks are the null ones, which the doors write; the storage goes after each
-    // subscriber made over it, dropped here.
-    unsafe {
-        let mut slots: Vec<zext_replay_publisher_slot_t> = vec![core::mem::zeroed(); 1];
-        let mut held = vec![0_u8; 68];
-        let options = zext_replay_subscriber_options_t {
-            slots: slots.as_mut_ptr(),
-            slot_count: slots.len(),
-            held: held.as_mut_ptr(),
-            held_len: held.len(),
-            held_cell: 64,
-            progress_ms: 3_000,
-            round_ms: 9_000,
-            segment_profile: SEGMENTS.as_ptr(),
-            time_base: World::time_base(&world),
-            ..zext_replay_subscriber_options_t::default()
-        };
-        let mut key: z_view_keyexpr_t = core::mem::zeroed();
-        assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
-        let made = crate::test_heap::each_refused(|given| {
-            let mut receiver = judge();
-            let mut callback = hands_to(no_sample, core::ptr::null_mut());
-            let mut subscriber = zext_owned_replay_subscriber_t::null_value();
-            let answer = crate::test_heap::refused_at(given, || {
-                zext_replay_subscriber_new(
-                    &mut subscriber,
-                    z_session_loan(&*node),
-                    z_view_keyexpr_loan(&key),
-                    c"/ask".as_ptr(),
-                    zext_e2e_receiver_move(&mut receiver),
-                    zext_closure_replay_sample_move(&mut callback),
-                    &options,
-                )
-            });
-            assert_eq!(
-                zext_internal_replay_subscriber_check(&subscriber),
-                answer.0 == Z_OK
-            );
-            zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut subscriber));
-            world.turns_to_rest();
-            answer
-        });
-        assert!(made > 0, "CONTROL: a subscriber is made on the heap");
-    }
+    let made = refused_in_turn(&world, &node, || ());
+    assert!(made > 0, "CONTROL: a subscriber is made on the heap");
     world.end([node]);
 }
 
-/// A publisher there is no memory to ask is one whose answer is over, so its round ends rather than
-/// waits for a query never sent. Turned red by a query whose context ends the program when it is
-/// refused, or by one refused that tells the round nothing.
+/// One made while publishers stand asks them before it is made, and asking takes nothing from the heap:
+/// what it needs was taken with the subscriber. Turned red by a query whose place is allocated as it is
+/// asked, which a full heap leaves unasked.
 #[test]
-fn a_publisher_the_heap_has_no_room_to_ask_is_done_answering() {
-    let watched = Watched::listen(1);
+fn asking_the_publishers_that_stand_takes_no_memory() {
+    let world = World::new();
+    let node = world.listening();
+    let alone = refused_in_turn(&world, &node, || ());
+    let publishers = [
+        Publisher::dial_keeping(&world),
+        Publisher::dial_keeping(&world),
+    ];
+    let asking = refused_in_turn(&world, &node, || {
+        for publisher in &publishers {
+            publisher.finish(&world);
+        }
+    });
+    assert_eq!(asking, alone);
+    let mut nodes = vec![node];
+    for mut publisher in publishers {
+        assert!(publisher.asked() > 0, "CONTROL: asked by the last at least");
+        publisher.leave(&world);
+        nodes.push(publisher.node);
+    }
+    world.end(nodes);
+}
+
+/// Get on `node` what never comes back, each query lost on its way, until the session holds as many gets
+/// as it admits, the next refused as one there is no memory for: the token that ends them all. The next
+/// batch of the world is lost too, the refused get having sent none.
+#[cfg(feature = "config-policy")]
+fn fill_gets(world: &World, node: &Node) -> OwnToken {
+    let token = OwnToken::new().expect("a token's room");
+    let mut waiting = 0;
+    loop {
+        world.lose_batch(0);
+        // SAFETY: zeroed blocks are the null ones, which the doors write.
+        let code = unsafe {
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, REPLAY_KEY.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_reply(&mut closure, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            let mut options: z_get_options_t = core::mem::zeroed();
+            z_get_options_default(&mut options);
+            token.with(|handle| {
+                options.cancellation_token = handle;
+                crate::get::z_get(
+                    z_session_loan(&**node),
+                    z_view_keyexpr_loan(&key),
+                    core::ptr::null(),
+                    z_closure_reply_move(&mut closure),
+                    &mut options,
+                )
+            })
+        };
+        if code != Z_OK {
+            assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+            break;
+        }
+        waiting += 1;
+        assert!(waiting <= 4096, "a session bounds its gets");
+        world.turn();
+    }
+    assert!(waiting > 0, "CONTROL: a get within the bound");
+    token
+}
+
+/// A subscriber whose session has no room to ask a publisher that stands is not made: the call answers
+/// the refusal of the query, and nothing of the subscriber is left. The CONTROL is one made once the
+/// session has room. Turned red by a query refused that the making answers `Z_OK` over.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_subscriber_that_could_not_ask_a_publisher_that_stands_is_not_made() {
+    let world = World::new();
+    let node = world.listening();
+    let publisher = Publisher::dial_keeping(&world);
+    let others = fill_gets(&world, &node);
+    with_options(&world, |options| {
+        let refused = make(&node, options, usize::MAX, || ());
+        assert_eq!(refused.0, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        world.turns_to_rest();
+        assert_eq!(publisher.asked(), 0, "CONTROL: not asked");
+        others.cancel();
+        let made = make(&node, options, usize::MAX, || world.turns_to_rest());
+        assert_eq!(made.0, Z_OK);
+        assert_eq!(publisher.asked(), 1);
+    });
+    world.turns_to_rest();
+    publisher.finish(&world);
+    let mut publisher = publisher;
+    publisher.leave(&world);
+    world.end([node, publisher.node]);
+}
+
+/// Count a drop of the program's closure.
+unsafe extern "C" fn count_drop(context: *mut c_void) {
+    (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many allocations the making of a subscriber on `node` asks for, each refused alone in a
+/// making of its own ([`crate::test_heap::each_refused`]); `between` runs after each.
+fn refused_in_turn(world: &Arc<World>, node: &Node, between: impl Fn()) -> usize {
+    with_options(world, |options| {
+        crate::test_heap::each_refused(|given| {
+            let answer = make(node, options, given, || ());
+            world.turns_to_rest();
+            between();
+            answer
+        })
+    })
+}
+
+/// `run`, handed the options of a subscriber of two rows and pieces, whose storage goes after it.
+fn with_options<R>(world: &World, run: impl FnOnce(&zext_replay_subscriber_options_t) -> R) -> R {
+    // SAFETY: zeroed blocks are the null ones, which the doors write.
+    let mut slots: Vec<zext_replay_publisher_slot_t> = vec![unsafe { core::mem::zeroed() }; 2];
+    let mut held = vec![0_u8; 68];
+    run(&zext_replay_subscriber_options_t {
+        slots: slots.as_mut_ptr(),
+        slot_count: slots.len(),
+        held: held.as_mut_ptr(),
+        held_len: held.len(),
+        held_cell: 64,
+        progress_ms: 3_000,
+        round_ms: 9_000,
+        segment_profile: SEGMENTS.as_ptr(),
+        time_base: World::time_base(world),
+        ..zext_replay_subscriber_options_t::default()
+    })
+}
+
+/// What the making of a subscriber on `node` answers with the allocation after `given` others refused,
+/// as [`crate::test_heap::refused_at`] tells it; `meanwhile` runs while the subscriber stands, which is
+/// dropped here. A refused one leaves the gravestone, and the program's closure is dropped once.
+fn make(
+    node: &Node,
+    options: &zext_replay_subscriber_options_t,
+    given: usize,
+    meanwhile: impl FnOnce(),
+) -> (ZResult, bool) {
+    // SAFETY: zeroed blocks are the null ones, which the doors write; the options' storage and the
+    // count stand past the subscriber, which is dropped here.
+    unsafe {
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
+        let mut receiver = judge();
+        let drops = AtomicUsize::new(0);
+        let mut callback: zext_owned_closure_replay_sample_t = core::mem::zeroed();
+        let context = core::ptr::from_ref(&drops).cast_mut().cast();
+        assert_eq!(
+            zext_closure_replay_sample(&mut callback, Some(no_sample), Some(count_drop), context),
+            Z_OK
+        );
+        let mut subscriber = zext_owned_replay_subscriber_t::null_value();
+        let answer = crate::test_heap::refused_at(given, || {
+            zext_replay_subscriber_new(
+                &mut subscriber,
+                z_session_loan(&**node),
+                z_view_keyexpr_loan(&key),
+                c"/ask".as_ptr(),
+                zext_e2e_receiver_move(&mut receiver),
+                zext_closure_replay_sample_move(&mut callback),
+                options,
+            )
+        });
+        let made = zext_internal_replay_subscriber_check(&subscriber);
+        assert_eq!(made, answer.0 == Z_OK);
+        assert_eq!(drops.load(Ordering::Relaxed), usize::from(!made));
+        meanwhile();
+        zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut subscriber));
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        answer
+    }
+}
+
+/// A publisher a later round could not ask, its session having no room for the query, brought nothing:
+/// the round is told abandoned as one of a query that failed, once, with the publisher that waited for
+/// its place asked in turn. Turned red by a query refused whose round ends as one that was answered.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_round_whose_queries_the_session_refused_is_abandoned() {
+    let watched = Watched::listen_asking(2, 1);
+    watched.blind();
     let publisher = Publisher::dial_keeping(&watched.world);
-    assert_eq!(
-        (watched.asks(), publisher.asked()),
-        (1, 1),
-        "CONTROL: asked"
-    );
-    let next = Ask {
-        slot: 0,
-        zid: [0; ZID_MAX],
-        request: 1,
-    };
-    let ends = || {
-        locked(&watched.shared().state)
-            .round
-            .as_ref()
-            .map(ReplaySubscriber::phase)
-    };
-    assert_eq!(ends(), Some(Phase::Asking), "CONTROL: under way");
+    let others = fill_gets(&watched.world, &watched.node);
+    let shared = watched.shared();
+    let next = shared.appeared(&[0xc1], 1).expect("asked at once");
+    assert!(shared.appeared(&[0xc2], 2).is_none(), "waits for its place");
+    assert_eq!(watched.abandoned(), [0; 5], "CONTROL: under way");
     // SAFETY: a live subscriber's state over a session that stands.
-    crate::test_heap::refused(|| unsafe { ask(watched.shared(), next) });
-    assert_eq!(publisher.asked(), 1, "nothing was sent");
-    assert_eq!(ends(), Some(Phase::Live), "the publisher's answer is over");
+    unsafe { ask(shared, next) };
+    assert_eq!(watched.abandoned(), [1, 0, 0, 0, 1]);
+    let phase = locked(&shared.state)
+        .round
+        .as_ref()
+        .map(ReplaySubscriber::phase);
+    assert_eq!(phase, Some(Phase::Abandoned));
+    others.cancel();
+    watched.end([publisher]);
+}
+
+/// A subscriber let go of leaves no query of its own on the session: one in flight ends with it, and
+/// so does one asked as it goes. Turned red by a query that keeps what the subscriber shares until its
+/// publisher ends it.
+#[test]
+fn a_subscriber_let_go_of_ends_the_queries_it_asked() {
+    let mut watched = Watched::listen(1);
+    let publisher = Publisher::dial_keeping(&watched.world);
+    let shared = watched.shared().clone();
+    let late = locked(&shared.state).ask_of(0).expect("its row");
+    assert_eq!(publisher.asked(), 1, "CONTROL: in flight");
+    watched.let_go();
+    assert_eq!(Counted::holders(&shared), 1, "this test's alone");
+    // SAFETY: the session stands, and the query is one the subscriber was about to ask.
+    unsafe { ask(&shared, late) };
+    assert_eq!(Counted::holders(&shared), 1);
+    watched.world.turns_to_rest();
     publisher.finish(&watched.world);
     watched.end([publisher]);
 }
@@ -748,7 +906,7 @@ fn a_held_sample_is_handed_on_with_the_heap_full() {
     shared.live(b"held back");
     let handed = || heard.lock().expect("no test failed in it").clone();
     assert!(handed().is_empty(), "CONTROL: held for the answer");
-    let next = crate::test_heap::refused(|| shared.query_ended(0, 0));
+    let next = crate::test_heap::refused(|| shared.query_ended(0));
     assert!(next.is_none(), "no other publisher waits");
     assert_eq!(handed(), [b"held back"]);
     publisher.finish(&watched.world);

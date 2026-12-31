@@ -1226,7 +1226,7 @@ fn a_bare_put_on_a_set_of_no_face_reaches_nobody_and_is_answered_as_any_put_is()
 /// take's walk, which hands the dial role's face its leg. Turned red by a walk that reads which
 /// faces a take reached off a word of the face's row, which the later take wrote
 /// (`Session::faces_reached`, `DirectFace::reached_by`).
-#[cfg(all(feature = "link-sets", wz_face_places))]
+#[cfg(all(feature = "link-sets", wz_face_writes))]
 #[test]
 fn a_publish_is_handed_the_faces_its_own_take_reached_whatever_a_later_one_reached() {
     each_seed(|seed| {
