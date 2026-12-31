@@ -557,6 +557,10 @@ pub enum ArenaPart {
     /// program link's queue (`ArenaPlan::place_on_pages`).
     #[cfg(wz_rows_apart)]
     EngineRowRoom,
+    /// The rows of the queries the session holds unanswered and of the replies refused of them
+    /// (`ArenaPlan::lay_held_rows`).
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    HeldQueries,
     /// What a plan leaves ahead of the ABI's places no open writes, to say where in a page its first
     /// advanced publisher's place meets its caches' memory (`ArenaPlan::place_on_pages`).
     #[cfg(all(feature = "host-pages", feature = "advanced"))]
@@ -568,7 +572,7 @@ pub enum ArenaPart {
     /// (`wz_queues_parted` off).
     #[cfg(feature = "app-transport")]
     ProgramLinkRows,
-    /// The queue of the first of those links (`ArenaPlan::lay_program_queues`).
+    /// The queue of the first of those links (`ArenaPlan::lay_first_queue`).
     #[cfg(wz_queues_parted)]
     FirstLinkQueue,
     /// The queues of the links past the first, which an open of a memory that gives each its own
@@ -643,6 +647,8 @@ impl ArenaPart {
             Self::LinkBufferRoom => ArenaRun::Kept,
             #[cfg(wz_rows_apart)]
             Self::EngineRowRoom | Self::EngineRows => ArenaRun::Kept,
+            #[cfg(all(feature = "queryable", wz_rows_apart))]
+            Self::HeldQueries => ArenaRun::Kept,
             #[cfg(all(feature = "host-pages", feature = "advanced"))]
             Self::AbiPlaceRoom => ArenaRun::Kept,
             #[cfg(wz_replies_by_link)]
@@ -746,6 +752,8 @@ impl ArenaPart {
             Self::AbiPlaceRoom => (c"places before ABI places", c""),
             #[cfg(wz_rows_apart)]
             Self::EngineRows => (c"session rows", c""),
+            #[cfg(all(feature = "queryable", wz_rows_apart))]
+            Self::HeldQueries => (c"queries held", c"MAX_PENDING_FINALS"),
             Self::EntropyCell => (c"entropy cell", c""),
             #[cfg(feature = "app-transport")]
             Self::ProgramLinkRows => (
@@ -996,9 +1004,10 @@ const ADMISSION_ROWS: usize = 2 * cfg!(feature = "link-admission") as usize;
 /// `wz_leaders`): none where no read leads one.
 const CLAIM_ROWS: usize = cfg!(wz_leaders) as usize;
 /// The rows of the engine's own tables, all of them one row of the plan
-/// (`ArenaPlan::lay_engine_rows`), and the room ahead of it: none where each table holds its rows
-/// itself.
-const ENGINE_TABLE_ROWS: usize = 2 * cfg!(wz_rows_apart) as usize;
+/// (`ArenaPlan::lay_engine_rows`), the room ahead of it and the queries held
+/// (`ArenaPlan::lay_held_rows`): none where each table holds its rows itself.
+const ENGINE_TABLE_ROWS: usize =
+    2 * cfg!(wz_rows_apart) as usize + cfg!(all(feature = "queryable", wz_rows_apart)) as usize;
 /// The cell of the session's entropy source (`ArenaPlan::lay_entropy`).
 const ENTROPY_ROWS: usize = 1;
 /// The rows of the links over a program's transport and their queues
@@ -2828,6 +2837,9 @@ pub struct PlaceRows {
     /// Where it laid the rows of the engine's own tables out.
     #[cfg(wz_rows_apart)]
     engine_rows_at: At,
+    /// Where it laid the rows of the queries held out.
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    held_rows_at: At,
     /// Where it laid the entropy source's cell out.
     entropy_at: At,
     /// Where it laid the links' wake out, and its bytes: none for links that make no wake.
@@ -2957,6 +2969,8 @@ impl PlaceRows {
         claims_at: At::START,
         #[cfg(wz_rows_apart)]
         engine_rows_at: At::BODY,
+        #[cfg(all(feature = "queryable", wz_rows_apart))]
+        held_rows_at: At::BODY,
         entropy_at: At::START,
         #[cfg(feature = "app-transport")]
         links_wake: (At::START, Count::NONE),
@@ -3015,6 +3029,12 @@ impl PlaceRows {
     #[cfg(wz_rows_apart)]
     pub(crate) const fn engine_rows_at(&self) -> At {
         self.engine_rows_at
+    }
+
+    /// Where the plan laid the rows of the queries held out.
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    pub(crate) const fn held_rows_at(&self) -> At {
+        self.held_rows_at
     }
 
     /// Where the plan laid the cell of the session's entropy source out, of the bytes the engine
@@ -4361,7 +4381,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// group the session may hold and one of no queue for each endpoint it listens on, so no link or
     /// listener the session opens takes a row of the heap. The queues, as long as a link of any kind
     /// takes, lie past the rows, or in rows of their own where a memory may give a link its own
-    /// (`wz_queues_parted`) ([`Self::lay_program_queues`]). A bound of none lays out nothing. Laid out once, at the open, the plan not settled.
+    /// (`wz_queues_parted`) ([`Self::lay_first_queue`], [`Self::lay_further_queues`]). A bound of none lays out nothing. Laid out once, at the open, the plan not settled.
     #[cfg(feature = "app-transport")]
     pub(crate) const fn lay_program_rows(&mut self, links: QueueRows) {
         #[cfg(wz_queues_parted)]
@@ -4383,13 +4403,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// Lay out the queues of the rows [`Self::lay_program_rows`] laid, the arena's last rows: the
-    /// first link's, the session's own from its open whichever memory its block is of, so that
-    /// link never finds a memory with none to give, and then the others'. An open of a memory that
-    /// gives each of those its own ([`ArenaMemory::link_queues`]) takes the arena's end off
-    /// ([`Self::reserved_over`]), and every row before it stands.
+    /// Lay out the queue of the first of the links whose rows [`Self::lay_program_rows`] laid, right
+    /// past the engine's rows: the session's own from its open whichever memory its block is of, so
+    /// that link never finds a memory with none to give.
     #[cfg(wz_queues_parted)]
-    pub(crate) const fn lay_program_queues(&mut self) {
+    pub(crate) const fn lay_first_queue(&mut self) {
         if let Some(QueueRows {
             rows: 1.., queue, ..
         }) = self.laid.places.program_links.links()
@@ -4397,6 +4415,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.laid.places.program_links.first_at =
                 self.put(ArenaPart::FirstLinkQueue, 1, LentQueues::row_bytes(queue));
         }
+    }
+
+    /// Lay out the queues of the links past the first, the arena's last rows: an open of a memory
+    /// that gives each of them its own ([`ArenaMemory::link_queues`]) takes the arena's end off
+    /// ([`Self::reserved_over`]), and every row before it stands.
+    #[cfg(wz_queues_parted)]
+    pub(crate) const fn lay_further_queues(&mut self) {
         let (links, bytes) = self.laid.places.program_links.further();
         if links > 0 {
             self.laid.places.program_links.further_at =
@@ -4499,8 +4524,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// them lies in one page of the session's block, whose arena starts `arena_at` bytes into it,
     /// once every row is laid out: the links' buffers, to where the page holds the first record the
     /// link sends too (`TransportRows::front_in`), and the peers' pools ahead of them where the two meet
-    /// ([`LaidPlan::pools_meet_links`]), and the engine's rows of `engine` bytes and the program's
-    /// queues past them, which meet `engine_end` into one. The ABI's places no open writes move so
+    /// ([`LaidPlan::pools_meet_links`]), and the engine's rows of `engine` bytes, the program's
+    /// queues and the queries held past them, which meet `engine_end` into one. The ABI's places no open writes move so
     /// that the two of them that meet do on one page, as `places` says. Each moves back by less than the
     /// page its room leaves ([`ArenaPart::LinkBufferRoom`], [`ArenaPart::EngineRowRoom`],
     /// `ArenaPart::AbiPlaceRoom`), so a row laid out before them that grows moves none over a page's
@@ -4542,6 +4567,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let end = body_at.saturating_add(at.offset()).saturating_add(engine);
         let back = back_to(end, engine_end);
         places.engine_rows_at = at.ahead(back);
+        #[cfg(feature = "queryable")]
+        {
+            places.held_rows_at = places.held_rows_at.ahead(back);
+        }
         #[cfg(wz_queues_parted)]
         {
             let queues = &mut places.program_links;
@@ -4587,6 +4616,16 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     pub(crate) const fn lay_engine_rows(&mut self, bytes: usize) {
         self.lay_room(ArenaPart::EngineRowRoom);
         self.laid.places.engine_rows_at = self.put(ArenaPart::EngineRows, 1, bytes);
+    }
+
+    /// Lay out the `bytes` of the rows of the queries held, a constant of the build, taken from
+    /// their first: past the engine's rows and the first program link's queue
+    /// ([`Self::lay_first_queue`]), so that the first query held is written on the page those meet in,
+    /// which the open writes, where the queue leaves it a place. Laid out once, at the open, the plan
+    /// not settled: a refusal is kept for `Self::settled`.
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    pub(crate) const fn lay_held_rows(&mut self, bytes: usize) {
+        self.laid.places.held_rows_at = self.put(ArenaPart::HeldQueries, 1, bytes);
     }
 
     /// Lay out the cell of `bytes` the session's entropy source lies in, which every link of the
@@ -7836,7 +7875,10 @@ mod tests {
     fn lay_program_links(plan: &mut ArenaPlan, links: QueueRows) {
         plan.lay_program_rows(links);
         #[cfg(wz_queues_parted)]
-        plan.lay_program_queues();
+        {
+            plan.lay_first_queue();
+            plan.lay_further_queues();
+        }
     }
 
     /// The links `plan` laid out, lent of an arena `memory` gave for it, and the memory they take
@@ -7921,8 +7963,10 @@ mod tests {
 
     /// The first link's queue starts where the engine's rows before it end, at the place of a page the
     /// two were given to meet in, wherever in its page the arena starts: the rows, the queue and the
-    /// others' behind it move back as one into the room the plan left ahead of the rows. Turned red by a
-    /// start of the arena left out, a room too short, or a queue left where it was laid.
+    /// others' behind it move back as one into the room the plan left ahead of the rows, and the queries
+    /// held with them, whose first row lies on that page too. Turned red by a start of the arena left
+    /// out, a room too short, a row left where it was laid, or the queries held laid anywhere but past
+    /// that queue.
     #[cfg(all(feature = "host-pages", wz_queues_parted))]
     #[test]
     fn the_first_links_queue_lies_on_one_page_with_the_rows_end_before_it() {
@@ -7931,10 +7975,20 @@ mod tests {
         let mut laid = empty_plan();
         laid.lay_program_rows(QueueRows::of(3, 1, Quota::at_most(2050)));
         laid.lay_engine_rows(ENGINE);
-        laid.lay_program_queues();
+        laid.lay_first_queue();
+        #[cfg(feature = "queryable")]
+        laid.lay_held_rows(2 * BLOCK_PAGE);
+        laid.lay_further_queues();
         let places = |plan: &ArenaPlan| {
             let links = plan.places.program_links;
-            [plan.places.engine_rows_at, links.first_at, links.further_at].map(At::offset)
+            [
+                plan.places.engine_rows_at,
+                links.first_at,
+                #[cfg(feature = "queryable")]
+                plan.places.held_rows_at,
+                links.further_at,
+            ]
+            .map(At::offset)
         };
         let before = places(&laid);
         assert_eq!(before[0] + ENGINE, before[1], "right past the rows");
@@ -7949,6 +8003,12 @@ mod tests {
             );
             let after = places(&plan);
             assert_eq!((arena_at + plan.head_bytes() + after[1]) % BLOCK_PAGE, END);
+            #[cfg(feature = "queryable")]
+            assert_eq!(
+                (arena_at + plan.head_bytes() + after[2]) / BLOCK_PAGE,
+                (arena_at + plan.head_bytes() + after[1]) / BLOCK_PAGE,
+                "the first query held on the queue's page"
+            );
             let back = before[0] - after[0];
             assert!(back <= PAGE_ROOM, "within the room ahead of them");
             assert_eq!(after, before.map(|at| at - back), "they move as one");

@@ -262,6 +262,8 @@ fn the_queues_of_the_further_links_stay_the_last_row() {
     );
     let last: Vec<_> = plan.rows().map(|row| row.name).collect();
     let mut queues = vec![crate::arena::ArenaPart::FirstLinkQueue];
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    queues.push(crate::arena::ArenaPart::HeldQueries);
     // A build whose session takes no link beside the one it dials has no further link.
     if BESIDE_DIAL != 0 {
         queues.push(crate::arena::ArenaPart::FurtherLinkQueues);
@@ -3882,7 +3884,11 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         plan.lay_program_rows(wz_session_core::app_link_table::QueueRows::of(2, 1, queue));
     }
     #[cfg(wz_queues_parted)]
-    plan.lay_program_queues();
+    plan.lay_first_queue();
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    plan.lay_held_rows(64);
+    #[cfg(wz_queues_parted)]
+    plan.lay_further_queues();
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
