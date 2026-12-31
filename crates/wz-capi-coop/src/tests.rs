@@ -4013,7 +4013,15 @@ fn longer_than_a_ring() -> Vec<u8> {
 
 /// `queue` with one batch a lane, as a link of the arena holds whatever its queue says: a link whose
 /// peer takes nothing keeps no more than that, where it has lanes of its own (`link-pipeline`) too.
-#[cfg(wz_owes_answers)]
+#[cfg(any(
+    wz_owes_answers,
+    all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable"
+    )
+))]
 pub(crate) fn one_batch_a_lane(queue: TxQueueConf) -> TxQueueConf {
     TxQueueConf {
         sizes: [1; wz_session_core::qos::Priority::NUM],

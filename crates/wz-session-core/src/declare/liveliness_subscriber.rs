@@ -324,31 +324,8 @@ pub struct TokenNews {
     keeps: bool,
     /// Whether the token names an Interest ([`Self::answers`]).
     answers: bool,
-    /// How many other tokens' rows held its key ([`Self::others`]), [`UNCOUNTED`] where none counts.
-    others: u8,
-}
-
-/// What [`TokenNews`] keeps of a key whose tokens nothing counted, or more than are counted.
-#[cfg(feature = "storage-profile")]
-const UNCOUNTED: u8 = u8::MAX;
-
-/// How many rows of tokens say the key `held` beside `own` of them, as [`TokenNews`] keeps
-/// it: `held` is the key as the session's key arena keeps it, if it does.
-#[cfg(feature = "storage-profile")]
-fn others_on(held: Option<&crate::key_arena::KeyRef>, own: u32) -> u8 {
-    let tokens = held.and_then(crate::key_arena::KeyRef::tokens);
-    // The arena counts fewer than a byte holds.
-    tokens.map_or(UNCOUNTED, |tokens| tokens.saturating_sub(own) as u8)
-}
-
-/// [`others_on`] as a walk counts it down: more than any walk finds where nothing counted.
-#[cfg(feature = "storage-profile")]
-fn counted(others: u8) -> usize {
-    if others == UNCOUNTED {
-        usize::MAX
-    } else {
-        usize::from(others)
-    }
+    /// Whether no other row said its key ([`Self::said_alone`]).
+    alone: bool,
 }
 
 #[cfg(feature = "storage-profile")]
@@ -367,7 +344,7 @@ impl Default for TokenNews {
             heard: true,
             keeps: false,
             answers: false,
-            others: UNCOUNTED,
+            alone: false,
         }
     }
 }
@@ -466,19 +443,13 @@ impl TokenNews {
         &mut self.key
     }
 
-    /// Whether no other row of any token said the token's key as the news was written
-    /// ([`Self::others`]), so a caller need read none to know. `false` tells nothing.
+    /// Whether no other row of any token, a peer's or the session's own, said the token's key as the
+    /// news was written, by the list the one block a session's key arena keeps a text in names of them
+    /// (`crate::peer_tables::tokens_on`), so a caller need read none to know. `false` tells nothing:
+    /// one told gone is on the list until its row goes, and a policy that keeps each row its own copy of
+    /// the text has no list.
     pub fn said_alone(&self) -> bool {
-        self.others == 0
-    }
-
-    /// How many other rows of tokens, a peer's or the session's own, said the token's key as the news
-    /// was written, by the count the one block a session's key arena keeps a text in holds of them,
-    /// whatever else holds the key: a number the peer declared it under, a subscriber on it. So a walk
-    /// that found as many reads no further. One a node took back over another link counts until it goes.
-    /// `usize::MAX` where nothing counts them, as under a policy that keeps each row its own copy.
-    pub fn others(&self) -> usize {
-        counted(self.others)
+        self.alone
     }
 
     /// The link of the face the token came over: the rows it reaches are those whose links admit
@@ -553,8 +524,11 @@ impl TokenNews {
         self.token_id = token_id;
         self.historical = historical;
         self.link = link;
-        // The row of a token that came is among those counted; that of one that went is not.
-        self.others = others_on(held, u32::from(kind == LivelinessSampleKind::Put));
+        // The row of a token that came is on the key's list; that of one that went is not.
+        self.alone = held.is_some_and(|key| match kind {
+            LivelinessSampleKind::Put => key.said_by_one(),
+            LivelinessSampleKind::Delete => key.said_by_none(),
+        });
         true
     }
 }
@@ -782,15 +756,10 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
     /// ([`TokenNews::said_alone`]).
     #[cfg(feature = "storage-profile")]
     pub fn said_alone(self, id: u64) -> bool {
-        self.others(id) == 0
-    }
-
-    /// How many other rows of tokens say the key of the peer's token `id`
-    /// ([`TokenNews::others`]).
-    #[cfg(feature = "storage-profile")]
-    pub fn others(self, id: u64) -> usize {
         let (table, keys) = self.parts();
-        counted(others_on(table.held_key(keys, id), 1))
+        table
+            .held_key(keys, id)
+            .is_some_and(crate::key_arena::KeyRef::said_by_one)
     }
 }
 
@@ -2703,7 +2672,7 @@ impl<P: Storage> RemoteTokens<P> {
             .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
         #[cfg(feature = "session-multicast")]
         if crate::wire_id::entity_sender(id) != 0
-            && held.and_then(crate::key_arena::KeyRef::tokens) != Some(1)
+            && !held.is_some_and(crate::key_arena::KeyRef::said_by_one)
         {
             // The news of a key past its row is held by the arena's.
             let held = held
