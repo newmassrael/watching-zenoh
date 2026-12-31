@@ -29,19 +29,9 @@ use wz_session_core::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 use crate::abi::z_loaned_config_t;
 use crate::config::{stating, ConfigState};
 use crate::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
+    Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
 };
-// Refused for what a build leaves out: the program's transport, the times, the write filters'
-// rule, the count of links, a dispatch task, or the tasks.
-#[cfg(any(
-    not(feature = "app-transport"),
-    not(feature = "link-times"),
-    not(feature = "link-write-filter"),
-    not(feature = "link-capacity"),
-    not(feature = "link-dispatch")
-))]
-use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::session::OpenConfig;
 
 /// The width of the sequence numbers a link offers (`ZEXT_SN_RESOLUTION_*`).
@@ -310,11 +300,11 @@ fn states_times(raw: &zext_link_settings_t) -> bool {
 }
 
 /// The statement the program's struct makes, every member checked: the codes the constants name,
-/// a stated flag of 0 or 1, the reserved bytes zero, a count or a span of 0 the session's. What
+/// a stated flag of 0 or 1, a count or a span of 0 the session's, and [`ZEXT_ERR_UNSUPPORTED`] for a
+/// reserved byte set. What
 /// the session core judges of it (the domain, the ring, the layer outside it) is judged as the
 /// config keeps it ([`LinkStatements::state`]) and at the open.
 fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
-    let sn_resolution = width_of(raw.sn_resolution)?;
     if raw.reserved != [0; 5]
         || raw.reserved_size.iter().any(|byte| *byte != 0)
         || raw.reserved_pace != [0; 2]
@@ -323,8 +313,9 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
         || raw.reserved_open != [0; 3]
         || raw.reserved_filter != [0; 3]
     {
-        return Err(Z_EINVAL);
+        return Err(ZEXT_ERR_UNSUPPORTED);
     }
+    let sn_resolution = width_of(raw.sn_resolution)?;
     #[cfg(feature = "link-write-filter")]
     let write_filter = write_filter_of(raw.write_filter)?;
     #[cfg(not(feature = "link-write-filter"))]
@@ -449,9 +440,9 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or settings; `Z_EINVAL` for a `struct_size`
 /// under the struct; `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this library's,
-/// and for `ZEXT_LINK_CARRIER_PROGRAM` in a build without the program's transport;
+/// for a reserved byte set, and for `ZEXT_LINK_CARRIER_PROGRAM` in a build without the program's transport;
 /// `Z_EINVAL` for a locator that is empty or not UTF-8, a width, carrier, crossing or write filter
-/// code no constant names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin
+/// code no constant names, an `initial_sn_stated` other than 0 or 1, and an origin
 /// past the ring of the width the same statement states; a batch, lease, keep-alive, beacon
 /// interval, member cap, handshake bound, exchange's bound, wait for room or wait between tries of
 /// 0 is the session's or the group's, and a `retry_most_ms` with no `retry_ms`, a
@@ -585,22 +576,22 @@ unsafe impl crate::sized_in::SizedIn for zext_path_tasks_t {
 }
 
 /// The tasks the program's struct asks, every member checked: a flag of 0 or 1, an overload a
-/// constant names, the reserved bytes zero, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a task the build does not run: a
-/// dispatch task in a build without `link-dispatch`, and a receive or a lease task in one
+/// constant names, a bound of 0 none. `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, and for a task
+/// the build does not run: a dispatch task in a build without `link-dispatch`, and a receive or a lease task in one
 /// without `link-tasks`. A path that asks one is refused rather than read by the session's read
 /// as though it had asked none.
 fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
+    if raw.reserved != [0; 6]
+        || raw.reserved_dispatch != [0; 7]
+        || raw.reserved_size.iter().any(|byte| *byte != 0)
+    {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
     let flag = |byte: u8| match byte {
         0 => Ok(false),
         1 => Ok(true),
         _ => Err(Z_EINVAL),
     };
-    if raw.reserved != [0; 6]
-        || raw.reserved_dispatch != [0; 7]
-        || raw.reserved_size.iter().any(|byte| *byte != 0)
-    {
-        return Err(Z_EINVAL);
-    }
     let bound = |stated: u64| -> Result<Option<core::num::NonZeroUsize>, ZResult> {
         Ok(usize::try_from(stated)
             .map_err(|_| Z_EINVAL)?
@@ -662,9 +653,10 @@ pub(crate) fn path_refusal_code(refused: PathRefused) -> ZResult {
 /// endpoint among them; `Z_EINVAL` for a name that is empty, longer than 32 bytes, not UTF-8,
 /// holds a `/` or is `read`, a count of 0, an endpoint that is empty, not UTF-8, named twice or
 /// bundled by another path, a `struct_size` under either struct, a flag of `tasks` other than 0
-/// or 1, a reserved byte set, a dispatch lane's events, callbacks or overload stated without its
+/// or 1, a dispatch lane's events, callbacks or overload stated without its
 /// bytes, an overload no constant names, more events than the build's lane slots, and every refusal [`zext_config_set_link_settings`] answers for
-/// `settings`; `ZEXT_ERR_POLICY_OFF` as it answers; `ZEXT_ERR_UNSUPPORTED` for a task asked;
+/// `settings`; `ZEXT_ERR_POLICY_OFF` as it answers; `ZEXT_ERR_UNSUPPORTED` for a task asked
+/// and for a reserved byte set;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the path. A refused call leaves
 /// the config as it was, the earlier path of the name included.
 ///
@@ -1080,7 +1072,7 @@ mod tests {
                     reserved: [0, 0, 1, 0, 0],
                     ..good
                 },
-                Z_EINVAL,
+                ZEXT_ERR_UNSUPPORTED,
             ),
             // The origin past the ring of the width the same statement states: 8 bits' is 0x7F.
             (
@@ -1105,7 +1097,10 @@ mod tests {
         {
             let mut reserved_size_set = good;
             reserved_size_set.reserved_size[0] = 1;
-            assert_eq!(state(&mut cfg, DIAL, &reserved_size_set), Z_EINVAL);
+            assert_eq!(
+                state(&mut cfg, DIAL, &reserved_size_set),
+                ZEXT_ERR_UNSUPPORTED
+            );
             assert_eq!(held(&cfg, DIAL), kept);
         }
         let edge = statement(
@@ -1288,8 +1283,14 @@ mod tests {
                 reserved_group: 1,
                 ..zext_link_settings_t::DEFAULT
             },
+            // Read before a value: a member this library does not have may say how to read one.
+            zext_link_settings_t {
+                reserved: [0, 0, 0, 0, 1],
+                sn_resolution: 9,
+                ..zext_link_settings_t::DEFAULT
+            },
         ] {
-            assert_eq!(state(&mut cfg, DIAL, &raw), Z_EINVAL, "{raw:?}");
+            assert_eq!(state(&mut cfg, DIAL, &raw), ZEXT_ERR_UNSUPPORTED, "{raw:?}");
         }
         assert_eq!(held(&cfg, DIAL), LinkSettings::default());
         // The struct of a program built before the pace members: it ends at the origin.
@@ -1330,15 +1331,12 @@ mod tests {
             write_filter,
             ..zext_link_settings_t::DEFAULT
         };
-        for raw in [
-            ruled(3),
-            zext_link_settings_t {
-                reserved_filter: [0, 0, 1],
-                ..zext_link_settings_t::DEFAULT
-            },
-        ] {
-            assert_eq!(state(&mut cfg, DIAL, &raw), Z_EINVAL, "{raw:?}");
-        }
+        let reserved = zext_link_settings_t {
+            reserved_filter: [0, 0, 1],
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &ruled(3)), Z_EINVAL);
+        assert_eq!(state(&mut cfg, DIAL, &reserved), ZEXT_ERR_UNSUPPORTED);
         let node = crate::zid::z_id_t { id: [7; 16] };
         let state_node = |raw: &zext_link_settings_t| {
             let mut other = config(false);
@@ -1541,7 +1539,7 @@ mod tests {
             (c"other", &[DIAL, DIAL][..], null, &none, Z_EINVAL),
             (c"other", &[c""][..], null, &none, Z_EINVAL),
             (c"other", &[LISTEN][..], null, &none, Z_EINVAL),
-            (c"other", &[DIAL][..], null, &reserved, Z_EINVAL),
+            (c"other", &[DIAL][..], null, &reserved, ZEXT_ERR_UNSUPPORTED),
             (c"other", &[DIAL][..], null, &tasks(2, 0, 0), Z_EINVAL),
             (
                 c"other",
@@ -1773,7 +1771,7 @@ mod tests {
                 },
                 Z_EINVAL,
             ),
-            (reserved, Z_EINVAL),
+            (reserved, ZEXT_ERR_UNSUPPORTED),
             (
                 zext_path_tasks_t {
                     dispatch_bytes: 0,
@@ -1943,18 +1941,16 @@ mod tests {
             LinkSettings::default(),
             "0 is the session's"
         );
-        for raw in [
-            zext_link_settings_t {
-                crossing: 3,
-                ..zext_link_settings_t::DEFAULT
-            },
-            zext_link_settings_t {
-                reserved_link: [0, 0, 0, 0, 0, 0, 1],
-                ..zext_link_settings_t::DEFAULT
-            },
-        ] {
-            assert_eq!(state(&mut cfg, DIAL, &raw), Z_EINVAL, "{raw:?}");
-        }
+        let unknown = zext_link_settings_t {
+            crossing: 3,
+            ..zext_link_settings_t::DEFAULT
+        };
+        let reserved = zext_link_settings_t {
+            reserved_link: [0, 0, 0, 0, 0, 0, 1],
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &unknown), Z_EINVAL);
+        assert_eq!(state(&mut cfg, DIAL, &reserved), ZEXT_ERR_UNSUPPORTED);
         assert_eq!(held(&cfg, DIAL), LinkSettings::default());
         // The struct of a program built before them: it ends at the group's members.
         let earlier = zext_link_settings_t {
@@ -2128,13 +2124,14 @@ mod tests {
                 first_open_stated: 2,
                 ..zext_link_settings_t::DEFAULT
             },
-            zext_link_settings_t {
-                reserved_open: [0, 0, 1],
-                ..zext_link_settings_t::DEFAULT
-            },
         ] {
             assert_eq!(state(&mut cfg, DIAL, &refused), Z_EINVAL, "{refused:?}");
         }
+        let reserved = zext_link_settings_t {
+            reserved_open: [0, 0, 1],
+            ..zext_link_settings_t::DEFAULT
+        };
+        assert_eq!(state(&mut cfg, DIAL, &reserved), ZEXT_ERR_UNSUPPORTED);
         let earlier = zext_link_settings_t {
             struct_size: core::mem::offset_of!(zext_link_settings_t, init_phase_ms),
             ..raw

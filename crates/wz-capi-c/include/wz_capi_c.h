@@ -2065,7 +2065,8 @@ typedef uint8_t wz_capi_c_link_cause_kind_t;
 #define WZ_CAPI_C_LINK_CAUSE_OTHER 255
 
 /* Why a link went (wz_capi_c_transport_failed): a kind, and the stack's
- * own number (errno, a Winsock code), 0 for none. reserved is 0. */
+ * own number (errno, a Winsock code), 0 for none. reserved is 0; a byte of it
+ * set is WZ_CAPI_C_E_UNSUPPORTED. */
 typedef struct wz_capi_c_link_cause_t {
   size_t struct_size;
   wz_capi_c_link_cause_kind_t kind;
