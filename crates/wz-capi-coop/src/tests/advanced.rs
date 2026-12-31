@@ -2009,6 +2009,56 @@ fn a_history_over_a_lossy_group_is_counted_short_only_where_a_value_did_not_come
     }
 }
 
+/// A socket that is full loses what it has no room for at the same place of each answer. What that
+/// leaves out is asked for from there on, so a history that came whole in parts counts none: where one
+/// value came once, behind what was lost, and each later answer loses that one, and where each loses all
+/// that is past its first few datagrams but the end. Turned red by a history asked for again from its
+/// first value each time (`State::rests_after`), which brings no more than the answer before did.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_history_is_asked_for_again_from_where_its_answers_lost_some() {
+    let whole: Vec<u32> = (0..400).collect();
+    let past_the_first: fn(usize, usize) -> bool = |_, place| place > 5;
+    let one_and_then_the_next: fn(usize, usize) -> bool =
+        |answer, place| place == if answer == 1 { 4 } else { 5 };
+    for (scene, loses_at) in [
+        ("the next each time", one_and_then_the_next),
+        ("all past the first", past_the_first),
+    ] {
+        for detects in [false, true] {
+            let (mut answer, mut place) = (0, 0);
+            let loses = move |sent: &[u8]| {
+                if sent.windows(6).any(|at| at == b"_anyke") {
+                    (answer, place) = (answer + 1, 0);
+                }
+                // The end of an answer comes: a datagram of no value.
+                if sent.len() < 100 {
+                    return false;
+                }
+                place += 1;
+                loses_at(answer, place)
+            };
+            let (heard, lost, asked) = history_over_a_lossy_group(60, loses, detects);
+            assert_eq!(
+                (heard == whole, lost),
+                (true, 0),
+                "{scene}, detects {detects}: {} heard, asked {asked}",
+                heard.len()
+            );
+        }
+    }
+}
+
 /// A value whose datagram its own sender's stack refuses is brought back to a subscriber of its
 /// numbered publisher, in its place and once, whichever end of the `udp/` link sends, and the sender
 /// counts one frame and one message lost for each: the frame took no number of the link's, so the
