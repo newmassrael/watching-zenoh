@@ -21,10 +21,10 @@
 //! A link is named by a [`crate::link_restriction::LinkSlot`]: a small number the engine
 //! derives from how the link came to be. Each endpoint the session dials (its connect row), each
 //! listener and each group is one slot, so the faces a listener accepts share its slot, and a
-//! restriction naming the slot names all of them and the ones that arrive later. The three
-//! ranges follow one another, each as wide as the build's limit on its rows
-//! ([`DIAL_SLOTS`], [`LISTENER_SLOTS`], [`GROUP_SLOTS`]), so a slot's number says what kind of
-//! link it is; the restriction only holds the set.
+//! restriction naming the slot names all of them and the ones that arrive later. Each kind has a
+//! fixed range ([`DIAL_SLOTS`], [`LISTENER_SLOTS`], [`GROUP_SLOTS`]), and so have the slots a
+//! program gives nodes ([`NODE_SLOTS`]), so a slot's number says what it names, and says the same
+//! in every build; the restriction only holds the set.
 //!
 //! # The default is no restriction
 //!
@@ -79,7 +79,12 @@ impl LinkSlot {
         Self::in_range(GROUP_SLOTS, index)
     }
 
-    /// The kind of link the slot numbers, read off its range.
+    /// The `n`-th slot a table of peers may give a node. `None` past [`NODE_SLOTS`].
+    pub const fn node(n: usize) -> Option<Self> {
+        Self::in_range(NODE_SLOTS, n)
+    }
+
+    /// What the slot names, read off its range.
     pub const fn kind(self) -> SlotKind {
         if self.0 < DIAL_SLOTS.end {
             SlotKind::Dial(self.0)
@@ -88,17 +93,17 @@ impl LinkSlot {
         } else if self.0 < GROUP_SLOTS.end {
             SlotKind::Group(self.0.wrapping_sub(GROUP_SLOTS.start))
         } else {
-            SlotKind::Unnumbered
+            SlotKind::Node(self.0.wrapping_sub(NODE_SLOTS.start))
         }
     }
 
     /// The slot `at` places into `range`, `None` past its end.
     const fn in_range(range: core::ops::Range<u8>, at: usize) -> Option<Self> {
-        let width = range.end.saturating_sub(range.start) as usize;
-        if at < width {
+        let start = range.start;
+        if at < width(range) {
             // `at` is below the width of a range of `u8`, so it fits a `u8` and the sum stays
             // below the range's end.
-            Some(Self(range.start.wrapping_add(at as u8)))
+            Some(Self(start.wrapping_add(at as u8)))
         } else {
             None
         }
@@ -106,36 +111,41 @@ impl LinkSlot {
 }
 
 /// The slots of the endpoints the session dials: connect row `r` is slot `r`
-/// ([`LinkSlot::dial`]), one for each of the build's `MAX_STATIC_CONNECT` rows.
-pub const DIAL_SLOTS: core::ops::Range<u8> = 0..LISTENER_BASE;
+/// ([`LinkSlot::dial`]). The four ranges are part of the C ABI (`ZEXT_LINK_SLOT_*` of
+/// `zext/links.h`), so no limit of a build moves them.
+pub const DIAL_SLOTS: core::ops::Range<u8> = 0..16;
 
-/// The slots of the listeners: listener row `r` is slot `MAX_STATIC_CONNECT + r`
-/// ([`LinkSlot::listener`]), one for each of the build's `MAX_ADMIN_LOCATORS` listen rows.
-pub const LISTENER_SLOTS: core::ops::Range<u8> = LISTENER_BASE..GROUP_BASE;
+/// The slots of the listeners: listener row `r` is the `r`-th of them ([`LinkSlot::listener`]).
+pub const LISTENER_SLOTS: core::ops::Range<u8> = 16..24;
 
-/// The slots of the multicast groups: group `k` is slot `MAX_STATIC_CONNECT +
-/// MAX_ADMIN_LOCATORS + k` ([`LinkSlot::group`]), one for each of the build's
-/// `MAX_SESSION_GROUPS`. The slots past them name none of the session's own links; a table of
-/// peers may give them to nodes.
-pub const GROUP_SLOTS: core::ops::Range<u8> = GROUP_BASE..GROUP_END;
+/// The slots of the multicast groups: group `k` is the `k`-th of them ([`LinkSlot::group`]).
+pub const GROUP_SLOTS: core::ops::Range<u8> = 24..32;
 
-const LISTENER_BASE: u8 = slot_bound(crate::caps::MAX_STATIC_CONNECT);
-const GROUP_BASE: u8 =
-    slot_bound(crate::caps::MAX_STATIC_CONNECT.saturating_add(crate::caps::MAX_ADMIN_LOCATORS));
-const GROUP_END: u8 = slot_bound(
-    crate::caps::MAX_STATIC_CONNECT
-        .saturating_add(crate::caps::MAX_ADMIN_LOCATORS)
-        .saturating_add(crate::caps::MAX_SESSION_GROUPS),
-);
+/// The slots a table of peers gives nodes ([`LinkSlot::node`]), which no link of the session's own
+/// is ever numbered by.
+pub const NODE_SLOTS: core::ops::Range<u8> = 32..LINK_SLOTS;
 
-/// `end` as the end of a range of slots. A build whose rows of the three kinds need more slots
-/// than a set holds does not compile: a row past the slots would name no link, unseen.
-const fn slot_bound(end: usize) -> u8 {
+// A build whose session may hold more rows of a kind than the kind has slots does not compile where
+// a set names links: a row past its range would name no link, unseen.
+#[cfg(feature = "link-sets")]
+const _: () = {
     assert!(
-        end <= LINK_SLOTS as usize,
-        "MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + MAX_SESSION_GROUPS is past the 64 link slots"
+        crate::caps::MAX_STATIC_CONNECT <= width(DIAL_SLOTS),
+        "MAX_STATIC_CONNECT is past the 16 link slots of the endpoints a session dials"
     );
-    end as u8
+    assert!(
+        crate::caps::MAX_ADMIN_LOCATORS <= width(LISTENER_SLOTS),
+        "MAX_ADMIN_LOCATORS is past the 8 link slots of the ports a session listens on"
+    );
+    assert!(
+        crate::caps::MAX_SESSION_GROUPS <= width(GROUP_SLOTS),
+        "MAX_SESSION_GROUPS is past the 8 link slots of the groups a session joins"
+    );
+};
+
+/// How many slots `range` holds.
+const fn width(range: core::ops::Range<u8>) -> usize {
+    range.end.saturating_sub(range.start) as usize
 }
 
 /// What kind of link a slot numbers ([`LinkSlot::kind`]).
@@ -147,8 +157,8 @@ pub enum SlotKind {
     Listener(u8),
     /// The group of this index.
     Group(u8),
-    /// No link of the session's own: a slot past [`GROUP_SLOTS`].
-    Unnumbered,
+    /// The node a table of peers gives this slot of [`NODE_SLOTS`].
+    Node(u8),
 }
 
 /// Why a restriction could not be built.
@@ -495,7 +505,7 @@ impl RowLinks {
     /// peers gives the slots `table` holds. What [`LinkRule::PATH_AND_PEERS`] reads of the set is
     /// read once, here: whether it names a slot of the session's own links, and whether it names
     /// no peer of the table or every one, either of which is no condition on the peer. The two
-    /// kinds of slot are apart (`judge_peer_slots`), so the set's mask answers both conditions.
+    /// kinds of slot are apart (`NODE_SLOTS`), so the set's mask answers both conditions.
     #[cfg(feature = "entity-link-rules")]
     pub const fn ruled(links: LinkRestriction, rule: LinkRule, table: u64) -> Self {
         let row = Self::of(links);
@@ -1012,7 +1022,7 @@ pub struct PeerSlotRow {
     pub zid: [u8; crate::peer_target::MAX_PEER_ID_BYTES],
     /// How many bytes of `zid` name the node: 1 to 16.
     pub zid_len: u8,
-    /// The slot the node's faces are given, below [`LINK_SLOTS`].
+    /// The slot the node's faces are given, one of [`NODE_SLOTS`].
     pub slot: u8,
     /// Zero.
     pub reserved: [u8; 6],
@@ -1024,15 +1034,13 @@ pub struct PeerSlotRow {
 pub enum PeerSlotError {
     /// A row's zid has no byte, more than 16, or only zero bytes, which no node's zid is.
     Zid,
-    /// A row's slot is past [`LINK_SLOTS`].
+    /// A row's slot is none of [`NODE_SLOTS`]: past the slots, or one that numbers a link of a
+    /// session's own, by which a set would name two kinds of link.
     SlotOutOfRange(u8),
     /// A reserved byte of a row is set.
     Reserved,
     /// Two rows name one node.
     ZidTwice,
-    /// A row's slot is one the session numbers a link of its own by (a connect row's, a port's or
-    /// a group's), so a set naming it would name two kinds of link.
-    SlotTaken(u8),
 }
 
 #[cfg(feature = "link-sets")]
@@ -1045,8 +1053,8 @@ impl PeerSlotRow {
             .filter(|zid| !zid.is_empty() && zid.iter().any(|byte| *byte != 0))
     }
 
-    /// The row's slot, or why the row is refused on its own: a zid that is none, a slot past
-    /// [`LINK_SLOTS`], a reserved byte set.
+    /// The row's slot, or why the row is refused on its own: a zid that is none, a slot none
+    /// of [`NODE_SLOTS`], a reserved byte set.
     pub fn judged(&self) -> Result<LinkSlot, PeerSlotError> {
         if self.node().is_none() {
             return Err(PeerSlotError::Zid);
@@ -1054,23 +1062,19 @@ impl PeerSlotRow {
         if self.reserved.iter().any(|byte| *byte != 0) {
             return Err(PeerSlotError::Reserved);
         }
-        LinkSlot::new(self.slot).ok_or(PeerSlotError::SlotOutOfRange(self.slot))
+        match LinkSlot::new(self.slot) {
+            Some(slot) if matches!(slot.kind(), SlotKind::Node(_)) => Ok(slot),
+            _ => Err(PeerSlotError::SlotOutOfRange(self.slot)),
+        }
     }
 }
 
-/// `rows` judged as one table of a session whose own links are numbered by the slots `taken`
-/// answers true for: each row on its own ([`PeerSlotRow::judged`]), then no two rows naming one
-/// node and no row's slot one the session takes. The first refusal, in the rows' order.
+/// `rows` judged as one table: each row on its own ([`PeerSlotRow::judged`]), then no two rows
+/// naming one node. The first refusal, in the rows' order.
 #[cfg(feature = "link-sets")]
-pub fn judge_peer_slots(
-    rows: &[PeerSlotRow],
-    taken: impl Fn(LinkSlot) -> bool,
-) -> Result<(), PeerSlotError> {
+pub fn judge_peer_slots(rows: &[PeerSlotRow]) -> Result<(), PeerSlotError> {
     for (at, row) in rows.iter().enumerate() {
-        let slot = row.judged()?;
-        if taken(slot) {
-            return Err(PeerSlotError::SlotTaken(slot.get()));
-        }
+        row.judged()?;
         let node = row.node().unwrap_or_default();
         let earlier = rows.get(..at).unwrap_or_default();
         if earlier.iter().any(|other| {
@@ -1536,51 +1540,35 @@ mod tests {
         assert_eq!(LinkSlot::new(LINK_SLOTS - 1).map(LinkSlot::get), Some(63));
     }
 
-    /// The connect rows come first, then the listen rows, then the groups, each range as wide as
-    /// the build's limit on its rows, and a row past its limit names no slot. Turned red by a
-    /// range of a fixed width, by a dial role of one slot, or by a kind read off the wrong range.
+    /// The four ranges are the C ABI's numbers, one after the other over every slot, whatever the
+    /// build's limits: each row reads its kind and place back, and one past its range names no slot.
+    /// Turned red by a range a limit moves, or by a kind read off the wrong range.
     #[test]
-    fn the_slot_space_is_split_by_the_builds_limits_on_each_kind_of_row() {
-        use crate::caps::{MAX_ADMIN_LOCATORS, MAX_SESSION_GROUPS, MAX_STATIC_CONNECT};
-        let at = |n: usize| u8::try_from(n).expect("a slot");
-        assert_eq!(DIAL_SLOTS.start, 0);
-        assert_eq!(usize::from(DIAL_SLOTS.end), MAX_STATIC_CONNECT);
-        assert_eq!(DIAL_SLOTS.end, LISTENER_SLOTS.start);
-        assert_eq!(LISTENER_SLOTS.end, GROUP_SLOTS.start);
-        assert_eq!(LISTENER_SLOTS.len(), MAX_ADMIN_LOCATORS);
-        assert_eq!(GROUP_SLOTS.len(), MAX_SESSION_GROUPS);
-        for row in 0..MAX_STATIC_CONNECT {
-            let slot = LinkSlot::dial(row).expect("a dial slot");
-            assert_eq!(slot.get(), at(row), "connect row {row}");
-            assert_eq!(slot.kind(), SlotKind::Dial(at(row)), "connect row {row}");
-        }
-        assert_eq!(
-            LinkSlot::dial(MAX_STATIC_CONNECT),
-            None,
-            "past the connect rows"
+    fn the_slot_space_is_split_by_fixed_ranges() {
+        type Ranged = (
+            core::ops::Range<u8>,
+            fn(usize) -> Option<LinkSlot>,
+            fn(u8) -> SlotKind,
         );
-        for row in 0..MAX_ADMIN_LOCATORS {
-            let slot = LinkSlot::listener(row).expect("a listener slot");
-            assert_eq!(slot.get(), at(MAX_STATIC_CONNECT + row), "listen row {row}");
-            assert_eq!(slot.kind(), SlotKind::Listener(at(row)), "listen row {row}");
-        }
+        let ranges: [Ranged; 4] = [
+            (0..16, LinkSlot::dial, SlotKind::Dial),
+            (16..24, LinkSlot::listener, SlotKind::Listener),
+            (24..32, LinkSlot::group, SlotKind::Group),
+            (32..64, LinkSlot::node, SlotKind::Node),
+        ];
         assert_eq!(
-            LinkSlot::listener(MAX_ADMIN_LOCATORS),
-            None,
-            "past the listen rows"
+            [DIAL_SLOTS, LISTENER_SLOTS, GROUP_SLOTS, NODE_SLOTS],
+            ranges.clone().map(|(range, ..)| range)
         );
-        for index in 0..MAX_SESSION_GROUPS {
-            let slot = LinkSlot::group(index).expect("a group slot");
-            assert_eq!(
-                slot.get(),
-                at(MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + index),
-                "group {index}"
-            );
-            assert_eq!(slot.kind(), SlotKind::Group(at(index)), "group {index}");
-        }
-        assert_eq!(LinkSlot::group(MAX_SESSION_GROUPS), None, "past the groups");
-        if let Some(past) = LinkSlot::new(GROUP_SLOTS.end) {
-            assert_eq!(past.kind(), SlotKind::Unnumbered);
+        for (range, slot_of, kind) in ranges {
+            for (row, number) in range.clone().enumerate() {
+                let slot = slot_of(row).expect("a slot of the kind");
+                assert_eq!(slot.get(), number, "row {row} of {range:?}");
+                let row = u8::try_from(row).expect("a slot");
+                assert_eq!(slot.kind(), kind(row), "slot {number}");
+            }
+            assert_eq!(slot_of(range.len()), None, "past {range:?}");
+            assert_eq!(slot_of(usize::MAX), None, "past {range:?}");
         }
     }
 
@@ -1727,55 +1715,56 @@ mod tests {
         row
     }
 
-    /// A row is refused on its own for a zid of no byte, past 16 bytes or all zero, a slot past
-    /// 63 and a reserved byte set; a good row reads its slot. Turned red by a check that misses
-    /// any one of them.
+    /// A row is refused on its own for a zid of no byte, past 16 bytes or all zero, a slot of none
+    /// of the nodes' and a reserved byte set; a good row reads its slot. Turned red by a check that
+    /// misses any one of them.
     #[cfg(feature = "link-sets")]
     #[test]
     fn a_row_is_judged_on_its_own() {
         assert_eq!(
-            row(&[0xc1, 0xc2], 5).judged(),
-            Ok(LinkSlot::new(5).unwrap())
+            row(&[0xc1, 0xc2], 37).judged(),
+            Ok(LinkSlot::node(5).unwrap())
         );
-        assert_eq!(row(&[], 5).judged(), Err(PeerSlotError::Zid));
-        assert_eq!(row(&[0, 0], 5).judged(), Err(PeerSlotError::Zid));
-        let mut long = row(&[1; 16], 5);
+        assert_eq!(row(&[], 37).judged(), Err(PeerSlotError::Zid));
+        assert_eq!(row(&[0, 0], 37).judged(), Err(PeerSlotError::Zid));
+        let mut long = row(&[1; 16], 37);
         long.zid_len = 17;
         assert_eq!(long.judged(), Err(PeerSlotError::Zid));
-        assert_eq!(
-            row(&[1], LINK_SLOTS).judged(),
-            Err(PeerSlotError::SlotOutOfRange(LINK_SLOTS))
-        );
-        let mut reserved = row(&[1], 5);
+        for past in (0..NODE_SLOTS.start).chain([LINK_SLOTS, u8::MAX]) {
+            assert_eq!(
+                row(&[1], past).judged(),
+                Err(PeerSlotError::SlotOutOfRange(past))
+            );
+        }
+        for slot in NODE_SLOTS {
+            assert!(row(&[1], slot).judged().is_ok(), "slot {slot}");
+        }
+        let mut reserved = row(&[1], 37);
         reserved.reserved[5] = 1;
         assert_eq!(reserved.judged(), Err(PeerSlotError::Reserved));
     }
 
-    /// A table is refused for a slot the session takes and for one node named twice, its padded
-    /// zid among them; a table of distinct nodes, two of them sharing a slot, is accepted. Turned
-    /// red by a judge that lets a port's slot through, or compares zids as given.
+    /// A table is refused for a row refused on its own and for one node named twice, its padded zid
+    /// among them; a table of distinct nodes, two of them sharing a slot, is accepted. Turned red by
+    /// a judge that lets a port's slot through, or compares zids as given.
     #[cfg(feature = "link-sets")]
     #[test]
     fn a_table_is_refused_a_taken_slot_and_a_node_named_twice() {
-        let taken = |slot: LinkSlot| slot.get() <= 2;
         assert_eq!(
-            judge_peer_slots(&[row(&[0xc1], 5), row(&[0xc2], 5)], taken),
+            judge_peer_slots(&[row(&[0xc1], 37), row(&[0xc2], 37)]),
             Ok(()),
             "two nodes may share a slot"
         );
         assert_eq!(
-            judge_peer_slots(&[row(&[0xc1], 5), row(&[0xc2], 2)], taken),
-            Err(PeerSlotError::SlotTaken(2))
+            judge_peer_slots(&[row(&[0xc1], 37), row(&[0xc2], LISTENER_SLOTS.start)]),
+            Err(PeerSlotError::SlotOutOfRange(LISTENER_SLOTS.start))
         );
         assert_eq!(
-            judge_peer_slots(&[row(&[0xc1], 5), row(&[0xc1, 0], 6)], taken),
+            judge_peer_slots(&[row(&[0xc1], 37), row(&[0xc1, 0], 38)]),
             Err(PeerSlotError::ZidTwice)
         );
-        assert_eq!(
-            judge_peer_slots(&[row(&[], 5)], taken),
-            Err(PeerSlotError::Zid)
-        );
-        assert_eq!(judge_peer_slots(&[], taken), Ok(()));
+        assert_eq!(judge_peer_slots(&[row(&[], 37)]), Err(PeerSlotError::Zid));
+        assert_eq!(judge_peer_slots(&[]), Ok(()));
     }
 
     /// A node's slot is the first row naming it, whatever trailing zero bytes either side carries;

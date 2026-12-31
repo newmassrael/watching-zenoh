@@ -168,9 +168,7 @@ static struct {
     z_owned_mutex_t lock;
     wire_end_t end[ENDS];
     zext_owned_transport_t transport[HOSTS];
-    /* Where each host's transport lies: the program's, kept until the
-     * transport's drop ran. A static starts all zero. */
-    zext_transport_storage_t storage[HOSTS];
+    void *storage[HOSTS]; /* where each host's transport lies, freed by its drop */
     int host_id[HOSTS];
     unsigned next_port;
     int stopping;
@@ -672,9 +670,10 @@ static void glue_drained(void *context, zext_link_t link) {
     net_unlock();
 }
 
-/* The last reference to the transport is gone: no call of open, send or close comes after. */
+/* The last reference to the transport is gone: no call of open, send or close comes after, and the
+ * memory it lay in is the program's again. */
 static void glue_drop(void *context) {
-    (void)context;
+    free(net.storage[*(const int *)context]);
     net_lock();
     net.drops++;
     net_unlock();
@@ -719,7 +718,11 @@ static int stack_start(void) {
         calls.close = glue_close;
         calls.drained = glue_drained;
         calls.drop = glue_drop;
-        if (zext_transport_new(&net.transport[h], &net.storage[h], &calls) != Z_OK) return 0;
+        /* The transport lies in memory of the program's, as much as the library says it takes. */
+        size_t len;
+        if (zext_transport_storage_size(&len) != Z_OK) return 0;
+        net.storage[h] = malloc(len);
+        if (zext_transport_new_in(&net.transport[h], net.storage[h], len, &calls) != Z_OK) return 0;
     }
     return z_task_init(&net.wire, NULL, wire_task, NULL) == Z_OK;
 }

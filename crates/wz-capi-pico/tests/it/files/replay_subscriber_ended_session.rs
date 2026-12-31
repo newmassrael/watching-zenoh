@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
-    zext_transport_new, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_OK,
+    zext_transport_new_in, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_OK,
 };
 use wz_capi_pico::closures::{
     zext_closure_replay_sample, zext_closure_replay_sample_move,
@@ -44,8 +44,8 @@ use wz_capi_pico::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
-    zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
-    zext_time_base_t,
+    zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new_in,
+    zext_time_base_storage_size, zext_time_base_t,
 };
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
@@ -53,6 +53,7 @@ use wz_capi_pico::{
     z_session_loan_mut, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
     z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_OK,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// Far past the deadline of the dial's handshake, and of the lease a link would hold.
 const FAR_PAST_THE_DEADLINES_NS: u64 = 24_940 * 1_000_000;
@@ -133,14 +134,9 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             now_ns: Some(now_ns),
             drop: None,
         };
+        let storage = ProgramStorage::leaked(zext_time_base_storage_size);
         assert_eq!(
-            zext_time_base_new(
-                &mut time_base,
-                Box::leak(Box::new(
-                    wz_capi_pico::time_base::zext_time_base_storage_t::new()
-                )),
-                &calls
-            ),
+            zext_time_base_new_in(&mut time_base, storage.at(), storage.bytes(), &calls),
             Z_OK
         );
 
@@ -156,12 +152,9 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             datagram_facts: 0,
             reserved: 0,
         };
+        let storage = ProgramStorage::leaked(zext_transport_storage_size);
         assert_eq!(
-            zext_transport_new(
-                &mut transport,
-                Box::leak(Box::new(zext_transport_storage_t::new())),
-                &links
-            ),
+            zext_transport_new_in(&mut transport, storage.at(), storage.bytes(), &links),
             Z_OK
         );
 

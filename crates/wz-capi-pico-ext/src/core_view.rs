@@ -1080,8 +1080,8 @@ pub mod get_end {
         pub destination: *const super::zid::z_id_t,
         pub fallback: u8,
         pub reserved: [u8; 7],
-        pub report: *mut core::ffi::c_void,
-        pub reserved_report: [u8; 8 - core::mem::size_of::<usize>()],
+        pub link_report: *mut core::ffi::c_void,
+        pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
     }
 
     core_imports! {
@@ -1414,15 +1414,6 @@ pub mod time_base {
         pub drop: Option<unsafe extern "C" fn(context: *mut c_void)>,
     }
 
-    /// The bytes of a time base's storage (`ZEXT_TIME_BASE_STORAGE_SIZE`).
-    pub const ZEXT_TIME_BASE_STORAGE_SIZE: usize = 120;
-
-    /// Where a time base lies (`zext_time_base_storage_t`): the program's, written by the core.
-    #[repr(C)]
-    pub struct zext_time_base_storage_t {
-        pub _opaque: core::cell::UnsafeCell<[u64; ZEXT_TIME_BASE_STORAGE_SIZE / 8]>,
-    }
-
     /// An owned time base, one word of the core's: a door keeps its hold of one.
     #[repr(C)]
     pub struct zext_owned_time_base_t {
@@ -1443,9 +1434,10 @@ pub mod time_base {
 
     core_imports! {
         extern "C" {
-            pub fn zext_time_base_new(
+            pub fn zext_time_base_new_in(
                 this_: *mut zext_owned_time_base_t,
-                storage: *mut zext_time_base_storage_t,
+                storage: *mut c_void,
+                len: usize,
                 time_base: *const zext_time_base_t,
             ) -> crate::result::ZResult;
             pub fn zext_time_base_loan(

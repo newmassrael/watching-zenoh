@@ -237,9 +237,9 @@ pub struct zext_get_options_t {
     pub reserved: [u8; 7],
     /// Where what became of each send of the get is written, link by link; NULL for no report
     /// (`link-report`).
-    pub report: *mut crate::link_report::zext_link_report_t,
-    /// Zero: with it `report` takes 8 bytes on every target; no byte on a 64-bit one.
-    pub reserved_report: [u8; 8 - core::mem::size_of::<usize>()],
+    pub link_report: *mut crate::link_report::zext_link_report_t,
+    /// Zero: with it `link_report` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
 }
 
 #[cfg(any(
@@ -257,15 +257,15 @@ impl Default for zext_get_options_t {
             destination: core::ptr::null(),
             fallback: 0,
             reserved: [0; 7],
-            report: core::ptr::null_mut(),
-            reserved_report: [0; 8 - core::mem::size_of::<usize>()],
+            link_report: core::ptr::null_mut(),
+            reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no set, no
 // `ended`, no destination, no fallback, no report). A program built before the report ends its
-// struct where `report` begins, and states none.
+// struct where `link_report` begins, and states none.
 #[cfg(any(
     feature = "get-options",
     feature = "get-to-peer",
@@ -331,10 +331,10 @@ impl zext_get_options_t {
         use wz_session_core::peer_target::NodeFallback;
         let unread = self.reserved != [0; 7]
             || self.reserved_size.iter().any(|byte| *byte != 0)
-            || self.reserved_report.iter().any(|byte| *byte != 0)
+            || self.reserved_link_report.iter().any(|byte| *byte != 0)
             || (cfg!(not(feature = "get-options")) && self.ended.is_some())
             || (cfg!(not(feature = "switch-doors")) && self.links.slots != 0)
-            || (cfg!(not(feature = "link-report")) && !self.report.is_null());
+            || (cfg!(not(feature = "link-report")) && !self.link_report.is_null());
         match self.fallback {
             _ if unread => Err(crate::result::ZEXT_ERR_UNSUPPORTED),
             ZEXT_GET_FALLBACK_NONE => Ok(NodeFallback::Nothing),
@@ -530,8 +530,8 @@ pub unsafe extern "C" fn zext_get(
         });
         // Read once nothing else refused the options, so a get refused for them writes no count.
         #[cfg(feature = "link-report")]
-        let report = if refused == Z_OK && !asked.report.is_null() {
-            crate::link_report::ReportOut::of(asked.report)
+        let report = if refused == Z_OK && !asked.link_report.is_null() {
+            crate::link_report::ReportOut::of(asked.link_report)
                 .map_err(|code| refused = code)
                 .ok()
         } else {
@@ -781,8 +781,8 @@ mod members {
                     && a.destination == b.destination
                     && a.fallback == b.fallback
                     && a.reserved == b.reserved
-                    && a.report == b.report
-                    && a.reserved_report == b.reserved_report
+                    && a.link_report == b.link_report
+                    && a.reserved_link_report == b.reserved_link_report
             },
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
             |at| unsafe { zext_get_options_default(at) },
@@ -799,16 +799,16 @@ mod members {
     /// keeps, and takes 8 bytes on every target with no implicit hole. Turned red by a base past
     /// the report (a program built before it refused with `Z_EINVAL`), by a report moved before
     /// the members such a program sets, or on a 32-bit target by a struct without
-    /// `reserved_report` (a hole after the report).
+    /// `reserved_link_report` (a hole after the report).
     #[test]
     fn the_options_hold_the_report_last_where_the_earlier_struct_ended() {
         use core::mem::{offset_of, size_of};
         let pointer = size_of::<usize>();
-        let report = offset_of!(zext_get_options_t, report);
+        let report = offset_of!(zext_get_options_t, link_report);
         assert_eq!(report, 24 + 2 * pointer);
         assert_eq!(crate::struct_bases::zext_get_options_t, report);
         assert_eq!(
-            offset_of!(zext_get_options_t, reserved_report),
+            offset_of!(zext_get_options_t, reserved_link_report),
             report + pointer
         );
         assert_eq!(size_of::<zext_get_options_t>(), report + 8);
@@ -852,7 +852,7 @@ mod members {
         if cfg!(not(feature = "link-report")) {
             // Never read in such a build, so it need point at no report.
             let ext = zext_get_options_t {
-                report: core::ptr::NonNull::dangling().as_ptr(),
+                link_report: core::ptr::NonNull::dangling().as_ptr(),
                 ..zext_get_options_t::default()
             };
             assert_eq!(asked(&ext), unsupported, "a report");
@@ -863,7 +863,7 @@ mod members {
         };
         assert_eq!(asked(&ext), unsupported, "a fallback");
         let mut ext = zext_get_options_t::default();
-        if let Some(byte) = ext.reserved_report.first_mut() {
+        if let Some(byte) = ext.reserved_link_report.first_mut() {
             *byte = 1;
             assert_eq!(asked(&ext), unsupported, "a byte of the report's room");
         }
@@ -889,14 +889,14 @@ mod members {
             reserved_group_entries: [0; 7],
         };
         let ext = zext_get_options_t {
-            report: &mut report,
+            link_report: &mut report,
             ..zext_get_options_t::default()
         };
         assert_eq!(asked(&ext), (crate::result::Z_EINVAL, 1));
         assert_eq!((report.count, report.past_capacity), (7, 7));
         report.capacity = 0;
         let ext = zext_get_options_t {
-            report: &mut report,
+            link_report: &mut report,
             ..zext_get_options_t::default()
         };
         let (code, dropped) = asked(&ext);
@@ -905,7 +905,7 @@ mod members {
         assert_eq!((report.count, report.past_capacity), (0, 0));
         (report.count, report.past_capacity) = (7, 7);
         let ext = zext_get_options_t {
-            report: &mut report,
+            link_report: &mut report,
             reserved: [1; 7],
             ..zext_get_options_t::default()
         };

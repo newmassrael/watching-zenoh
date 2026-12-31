@@ -56,12 +56,16 @@
 //! goes when the last of them does. An engine
 //! whose clock is a copyable value reads it through a [`TimeBaseRef`], beside a hold it keeps for
 //! as long as its session is and lets go of after the last reading of the clock. The time base
-//! lies in storage the program gives ([`TimeBaseStorage`]) and is never freed: when its last hold
-//! goes, the program may give the storage again for a later lease, so a reference never dangles,
-//! and a reference read after the last of the holds it was taken under went reads the time base as
-//! past every deadline. Whatever still waits on it then ends, and nothing reads another program's
-//! time through it. Neither the time base nor the last hold's going takes memory of the library's.
+//! lies in memory the program gives, and neither it nor the last hold's going takes memory of the
+//! library's. Whatever still waits on it when that hold goes ends.
+//!
+//! Memory given by its length ([`over_calls_at`]) is the program's again once the last hold went
+//! and the program's drop was called: every reader's hold came before it, so nothing reads the time
+//! base after. A [`TimeBaseStorage`] is never freed: once its time base's program was let go of it
+//! may be given again for a later lease, and a reference read after the last of the holds it was
+//! taken under went reads the time base as past every deadline, never another program's time.
 
+use core::alloc::Layout;
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::fmt;
@@ -83,7 +87,7 @@ use wz_host_sync::{Mutex, MutexGuard};
 
 // A time base over the calls a C program hands a door of either C ABI.
 mod program_calls;
-pub use program_calls::{over_calls, DropFn, NowFn};
+pub use program_calls::{over_calls, over_calls_at, DropFn, NowFn};
 
 /// What the program's time is read through.
 pub trait ProgramTime: Send + Sync {
@@ -468,6 +472,9 @@ unsafe impl Sync for TimeBase {}
 /// the largest a time base takes.
 pub const TIME_BASE_STORAGE_BYTES: usize = 120;
 
+/// What a time base takes of memory the program gives by its length ([`over_calls_at`]).
+pub const TIME_BASE_LAYOUT: Layout = Layout::new::<TimeBase>();
+
 /// Where a time base lies: the program's, and the program's for as long as it runs. A reference
 /// may read the time base after its last hold went ("Holding"), so the storage is never freed: once
 /// the program's drop ran, it may be given again, to lie a time base of a later lease in, and to
@@ -740,9 +747,12 @@ impl TimeBaseHold {
     /// # Safety
     ///
     /// Every reading made through the reference, its copies and the waits made from them happens
-    /// before the drop of the last hold of this time base begins, or after that drop returned:
-    /// a reading on another thread is ordered with that drop by what the caller keeps (a hold of
-    /// its own, a thread it joins, the engine the reading thread holds), never by the reference.
+    /// before the drop of the last hold of this time base begins: a reading on another thread is
+    /// ordered with that drop by what the caller keeps (a hold of its own, a thread it joins, the
+    /// engine the reading thread holds), never by the reference; each such wait is dropped before it
+    /// too, as its drop leaves the time base's list. A time base in a
+    /// [`TimeBaseStorage`], which is never freed, may be read after that drop returned too; one in
+    /// memory given by its length ([`over_calls_at`]) may not, as the memory is the program's again.
     pub unsafe fn time(&self) -> TimeBaseRef {
         TimeBaseRef {
             base: self.base,
@@ -1776,6 +1786,70 @@ mod tests {
         assert!(later.lease > 1, "the later lease follows the earlier one");
         drop(later);
         assert_eq!(later_cells[1].load(Ordering::SeqCst), 1);
+    }
+
+    /// Memory given by its length is the program's again once its drop ran: what lay in it before is
+    /// not read, so a time base is made in bytes of any pattern, one retired in them among them, and
+    /// nothing is written of them from the drop on, whatever watched and waited on the time base.
+    /// Turned red by an epoch read out of the memory, or by a retirement that touches the time base
+    /// after the program's drop.
+    #[test]
+    fn memory_given_by_its_length_is_read_neither_before_the_time_base_nor_after_it() {
+        const UNSET: u8 = 0xA5;
+        /// The memory a time base lies in, which the program's drop fills over.
+        struct Given {
+            at: *mut u8,
+            now_ns: AtomicU64,
+            drops: AtomicUsize,
+        }
+        unsafe extern "C" fn read_given(context: *mut c_void) -> u64 {
+            // SAFETY: the test's own context, alive while the time base reads it.
+            unsafe { (*context.cast::<Given>()).now_ns.load(Ordering::SeqCst) }
+        }
+        unsafe extern "C" fn fill_over(context: *mut c_void) {
+            // SAFETY: as above; the last hold went, so the memory is the program's to write.
+            unsafe {
+                let given = &*context.cast::<Given>();
+                given.drops.fetch_add(1, Ordering::SeqCst);
+                given.at.write_bytes(UNSET, TIME_BASE_LAYOUT.size());
+            }
+        }
+        // SAFETY: a time base's layout has a size.
+        let at = unsafe { std::alloc::alloc(TIME_BASE_LAYOUT) };
+        let at = core::ptr::NonNull::new(at).expect("room for a time base");
+        let given = Given {
+            at: at.as_ptr(),
+            now_ns: AtomicU64::new(7),
+            drops: AtomicUsize::new(0),
+        };
+        let context = ptr::from_ref(&given).cast_mut().cast::<c_void>();
+        // SAFETY: memory of the layout, whose bytes are any (here and each time below).
+        unsafe { at.as_ptr().write_bytes(UNSET, TIME_BASE_LAYOUT.size()) };
+        for round in 1..=2 {
+            // SAFETY: the memory is the test's until the program's drop, and the context outlives
+            // the hold.
+            let hold = unsafe { over_calls_at(at, context, read_given, Some(fill_over)) };
+            assert_eq!(hold.now_ns(), 7);
+            let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+            {
+                let watch = pin!(TimeBaseWatch::new(&hold));
+                watch.as_ref().watch(Arc::clone(&wakes).into());
+                let mut wait = pin!(time_of(&hold).sleep_until(8));
+                let waker = Waker::from(Arc::clone(&wakes));
+                let mut cx = Context::from_waker(&waker);
+                assert!(wait.as_mut().poll(&mut cx).is_pending());
+                hold.advanced();
+                assert_eq!(wakes.0.load(Ordering::SeqCst), 1, "the watch alone is due");
+            }
+            assert_eq!(given.drops.load(Ordering::SeqCst), round - 1);
+            drop(hold);
+            assert_eq!(given.drops.load(Ordering::SeqCst), round);
+            // SAFETY: the test's memory, which the program's drop wrote whole.
+            let left = unsafe { core::slice::from_raw_parts(at.as_ptr(), TIME_BASE_LAYOUT.size()) };
+            assert!(left.iter().all(|byte| *byte == UNSET), "round {round}");
+        }
+        // SAFETY: allocated above with this layout, and no time base lies in it.
+        unsafe { std::alloc::dealloc(at.as_ptr(), TIME_BASE_LAYOUT) };
     }
 
     /// A reference of an earlier lease, read after its last hold went and the time base was taken

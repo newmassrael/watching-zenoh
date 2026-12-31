@@ -126,8 +126,8 @@ capability (`capability =` of a `[[policy]]` row).
 | `message-catalog` | — | door ×10: `crates/wz-capi-pico/src/message_catalog.rs:793` `zext_message_catalog_get_entry` | 0 · 0 of 17+7 · held | branch ×2: `crates/wz-capi-pico/src/config_policy.rs:2985` | both | 56 |
 | `message-payload` | — | door ×10: `crates/wz-capi-pico/src/message_payload.rs:1330` `zext_message_payload_options_default` | 0 · 0 of 34 · held | none | both | 57 |
 | `proto-text` | — | door ×2: `crates/wz-capi-pico/tests/it/files/instance_key_doors.rs:789` `zext_instance_keyer_new` | 0 · 0 of 2 · held | none | both | 58 |
-| `app-transport` | — | door ×13: `crates/wz-capi-pico/src/app_transport.rs:738` `zext_transport_new` | 0 · 0 of 12 · held | branch ×4: `crates/wz-capi-pico/src/config_policy.rs:2174` | both | 59 |
-| `time-base` | — | door ×14: `crates/wz-capi-pico/src/ext_interface.rs:764` `zext_time_base_new` | 0 · 0 of 10 · held | not ×2: `crates/wz-capi-pico/src/stream_supervision.rs:1221` | both | 60 |
+| `app-transport` | — | door ×13: `crates/wz-capi-pico/src/app_transport.rs:738` `zext_transport_new_in` | 0 · 0 of 12 · held | branch ×4: `crates/wz-capi-pico/src/config_policy.rs:2174` | both | 59 |
+| `time-base` | — | door ×14: `crates/wz-capi-pico/src/ext_interface.rs:764` `zext_time_base_new_in` | 0 · 0 of 10 · held | not ×2: `crates/wz-capi-pico/src/stream_supervision.rs:1221` | both | 60 |
 | `object-pool` | — | door ×9: `crates/wz-capi-pico/src/object_pool.rs:824` `zext_object_pool_storage_size` | 0 · 0 of 6 · held | none | both | 61 |
 | `object-pool-region` | — | door ×3: `crates/wz-capi-pico/src/session_region.rs:349` `zext_session_region_get_state` | 0 · 0 of 3 · held | branch ×1: `crates/wz-capi-pico/tests/object_pool_doors.rs:493` | both | 62 |
 | `placed-channels` | — | door ×10: `crates/wz-capi-pico/src/placed_channel.rs:1136` `zext_channel_options_default` | 0 · 0 of 32 · held | none | both | 63 |

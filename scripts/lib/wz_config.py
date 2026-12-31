@@ -6158,50 +6158,71 @@ def check_wz_limit_uses(decl: dict, headers: dict[str, str]) -> list[str]:
             for name in sorted(set(ZEXT_LIMIT_TOKEN_RE.findall(text)) - known)]
 
 
-# The slots a session numbers its links by (`wz_session_core::link_restriction`, `LinkSlot`): one
-# range for each kind of row a link comes from, as wide as the build's limit on those rows, the
-# kinds in this order from slot 0. The engines read the limits as `caps`, and `link_slot` reads
-# the same limits, so a generator that names a link by its slot reads it here and nowhere else.
-LINK_SLOTS = 64
-LINK_SLOT_ROWS = (("dial", "MAX_STATIC_CONNECT"), ("listen", "MAX_ADMIN_LOCATORS"),
-                  ("multicast", "MAX_SESSION_GROUPS"))
+# The slots a session numbers its links by. The session core states them once, one fixed range a kind
+# (`wz_session_core::link_restriction`, `DIAL_SLOTS` and its siblings); `link_slot` reads the ranges
+# there, so a generator that names a link by its slot reads them here and nowhere else, and the
+# macros a C program names a slot by are held to them (`link_slot_header_problems`). Each row: the
+# role, the limit of the build on its rows (none for a node's, which no row of the session's takes),
+# the core's range and the header's macro.
+LINK_SLOT_ROWS = (("dial", "MAX_STATIC_CONNECT", "DIAL_SLOTS", "ZEXT_LINK_SLOT_DIAL"),
+                  ("listen", "MAX_ADMIN_LOCATORS", "LISTENER_SLOTS", "ZEXT_LINK_SLOT_LISTENER"),
+                  ("multicast", "MAX_SESSION_GROUPS", "GROUP_SLOTS", "ZEXT_LINK_SLOT_GROUP"),
+                  ("node", None, "NODE_SLOTS", "ZEXT_LINK_SLOT_NODE"))
 LINK_SLOT_SOURCE = ROOT / "crates" / "wz-session-core" / "src" / "link_restriction.rs"
+LINK_SLOT_HEADER = ROOT / "crates" / "wz-capi-port" / "include" / "zext" / "links.h"
+
+
+def link_slot_ranges(text: str) -> dict[str, range]:
+    """The slots of each role of `LINK_SLOT_ROWS`, as the session core states them (`text`,
+    `LINK_SLOT_SOURCE`). A `ValueError` for a range the text does not state as two numbers."""
+    whole = re.search(r"^pub const LINK_SLOTS: u8 = (\d+);$", text, re.M)
+    if not whole:
+        raise ValueError("the session core states no LINK_SLOTS")
+    ranges = {}
+    for role, _, name, _ in LINK_SLOT_ROWS:
+        found = re.search(rf"^pub const {name}: core::ops::Range<u8> = (\d+)\.\.(\d+|LINK_SLOTS);$",
+                          text, re.M)
+        if not found:
+            raise ValueError(f"the session core states no {name} as two numbers")
+        end = whole.group(1) if found.group(2) == "LINK_SLOTS" else found.group(2)
+        ranges[role] = range(int(found.group(1)), int(end))
+    return ranges
+
+
+@functools.lru_cache(maxsize=1)
+def _link_slot_ranges() -> dict[str, range]:
+    return link_slot_ranges(LINK_SLOT_SOURCE.read_text(encoding="utf-8"))
 
 
 def link_slot(values: dict[str, int], role: str, row: int) -> int | None:
     """The slot the engines number the link from row `row` of `role`'s rows by (`dial`, the
-    connect list; `listen`, the listen list; `multicast`, the session's groups), in a build whose
-    limits are `values` (`limit_build_values`, or a composition's resolved limits): connect row
-    `r` is `r`, listen row `n` is `MAX_STATIC_CONNECT + n`, group `k` is
-    `MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + k`. `None` for a row past its kind's limit, whose
-    link no slot names. A `ValueError` for a role that is none of these, and for limits whose rows
-    need more than `LINK_SLOTS` slots, which the build holding them refuses as it compiles."""
-    if role not in dict(LINK_SLOT_ROWS):
+    connect list; `listen`, the listen list; `multicast`, the session's groups; `node`, the slots a
+    table of peers gives), in a build whose limits are `values` (`limit_build_values`, or a
+    composition's resolved limits): the `row`-th of the role's range. `None` for a row past its
+    kind's limit, whose link no slot names. A `ValueError` for a role that is none of these, and for a
+    limit past its kind's slots, which a build whose sets name links refuses as it compiles."""
+    limits = {kind: limit for kind, limit, _, _ in LINK_SLOT_ROWS}
+    if role not in limits:
         raise ValueError(f"{role!r} is no role a link slot is numbered by")
-    base, slot = 0, None
-    for kind, limit in LINK_SLOT_ROWS:
-        width = values[limit]
-        if kind == role and 0 <= row < width:
-            slot = base + row
-        base += width
-    if base > LINK_SLOTS:
-        raise ValueError(f"{' + '.join(limit for _, limit in LINK_SLOT_ROWS)} is {base}, "
-                         f"past the {LINK_SLOTS} link slots")
-    return slot
+    slots, limit = _link_slot_ranges()[role], limits[role]
+    most = len(slots) if limit is None else values[limit]
+    if most > len(slots):
+        raise ValueError(f"{limit} is {most}, past the {len(slots)} link slots of its rows")
+    return slots[row] if 0 <= row < most else None
 
 
-def link_slot_source_problems(text: str) -> list[str]:
-    """Why the session core's numbering (`text`, `LINK_SLOT_SOURCE`) is not the one `link_slot`
-    reads: another count of slots, or a range whose end is not the sum of the limits of its kind
-    and the kinds before it, in `LINK_SLOT_ROWS`'s order."""
+def link_slot_header_problems(ranges: dict[str, range], header: str) -> list[str]:
+    """Why the macros a C program names a slot by (`header`, `LINK_SLOT_HEADER`) are not the ranges
+    the session core numbers its links by (`ranges`): a macro that is missing, or that counts from
+    another slot than its range's first."""
     problems = []
-    if f"pub const LINK_SLOTS: u8 = {LINK_SLOTS};" not in text:
-        problems.append(f"LINK_SLOTS is not {LINK_SLOTS}")
-    for n, end in enumerate(("LISTENER_BASE", "GROUP_BASE", "GROUP_END")):
-        found = re.search(rf"const {end}: u8 =\s*slot_bound\(([^;]*)\);", text)
-        named = re.findall(r"caps::([A-Z_]+)", found.group(1)) if found else []
-        if named != [limit for _, limit in LINK_SLOT_ROWS[:n + 1]]:
-            problems.append(f"{end} is not the end of {' + '.join(l for _, l in LINK_SLOT_ROWS[:n + 1])}")
+    for role, _, name, macro in LINK_SLOT_ROWS:
+        found = re.search(rf"^#define {macro}\((\w)\) \(\(uint8_t\)\((?:(\d+) \+ \(\1\)|\1)\)\)$",
+                          header, re.M)
+        first = int(found.group(2) or 0) if found else None
+        if first != ranges[role].start:
+            problems.append(f"{LINK_SLOT_HEADER.name}: {macro} counts from {first}, and {name} from "
+                            f"{ranges[role].start}")
     return problems
 
 
@@ -11714,6 +11735,7 @@ def cmd_check() -> int:
                  for p in sorted(CRATES_ROOT.glob("*/include/**/*.h"))}
     findings += check_wz_feature_uses(decl, c_headers)
     findings += check_wz_limit_uses(decl, c_headers)
+    findings += link_slot_header_problems(_link_slot_ranges(), LINK_SLOT_HEADER.read_text(encoding="utf-8"))
     release_profiles = {name: PROFILES / f"{name}.conf" for name in RELEASE_PICO_PROFILES}
     findings += [f"{path.relative_to(ROOT)}, a host profile, is missing"
                  for path in release_profiles.values() if not path.is_file()]
@@ -12456,33 +12478,42 @@ def cmd_selftest() -> int:
            check_wz_limit_uses(decl, {"a.h": f"#if ZEXT_LIMIT_{lim0['id']} > 1\n/* ZEXT_LIMIT_<ID> */\n",
                                       "b.h": "#define ZEXT_LIMIT_OWN_BYTES 4\nchar a[ZEXT_LIMIT_OWN_BYTES];\n"}) == []
            and len(check_wz_limit_uses(decl, {"a.h": "#if ZEXT_LIMIT_NO_SUCH_LIMIT\n"})) == 1)
-    # A link's slot is its row's, in the range of its kind the build's limits size, as the session
-    # core numbers it; a row past its limit has none, and limits past the slots are refused.
-    dials, ports, groups = (built[limit] for _, limit in LINK_SLOT_ROWS)
-    expect("a connect row is its own slot, a listen row and a group past the kinds before them",
-           [link_slot(built, "dial", r) for r in (0, dials - 1)] == [0, dials - 1]
-           and link_slot(built, "listen", 0) == dials and link_slot(built, "listen", ports - 1) == dials + ports - 1
-           and link_slot(built, "multicast", 0) == dials + ports
-           and link_slot(built, "multicast", groups - 1) == dials + ports + groups - 1)
+    # A link's slot is its row's place in the range of its kind, which no limit moves; a row past its
+    # limit has none, and a limit past its kind's slots is refused.
+    most = {role: built[limit] for role, limit, _, _ in LINK_SLOT_ROWS if limit}
+    core_text, header_text = (path.read_text(encoding="utf-8") for path in (LINK_SLOT_SOURCE, LINK_SLOT_HEADER))
+    expect("the four ranges are the C ABI's",
+           link_slot_ranges(core_text) == {"dial": range(0, 16), "listen": range(16, 24),
+                                           "multicast": range(24, 32), "node": range(32, 64)})
+    expect("a row is its place in the range of its kind, to the last its limit admits",
+           [(link_slot(built, role, 0), link_slot(built, role, most[role] - 1)) for role in most]
+           == [(first, first + most[role] - 1) for role, first in zip(most, (0, 16, 24))]
+           and [link_slot(built, "node", n) for n in (0, 31, 32)] == [32, 63, None])
     expect("a row past its kind's limit names no slot",
-           [link_slot(built, role, values_row) for role, values_row in
-            (("dial", dials), ("listen", ports), ("multicast", groups), ("dial", -1))] == [None] * 4)
-    expect("a kind's slots move with the limit of a kind before it",
-           link_slot({**built, "MAX_STATIC_CONNECT": dials + 2}, "listen", 0) == dials + 2
-           and link_slot({**built, "MAX_ADMIN_LOCATORS": ports + 1}, "multicast", 0) == dials + ports + 1
-           and link_slot({**built, "MAX_ADMIN_LOCATORS": ports + 1}, "dial", 0) == 0)
-    for refused_values, refused_role in (({**built, "MAX_STATIC_CONNECT": LINK_SLOTS}, "dial"),
+           [link_slot(built, role, most[role]) for role in most] + [link_slot(built, "dial", -1)] == [None] * 4)
+    expect("no limit moves a kind's slots",
+           link_slot({**built, "MAX_STATIC_CONNECT": 1}, "listen", 0) == 16
+           and link_slot({**built, "MAX_ADMIN_LOCATORS": 1}, "multicast", 0) == 24)
+    for refused_values, refused_role in (({**built, "MAX_STATIC_CONNECT": 17}, "dial"),
+                                         ({**built, "MAX_ADMIN_LOCATORS": 9}, "listen"),
+                                         ({**built, "MAX_SESSION_GROUPS": 9}, "multicast"),
                                          (built, "router")):
         try:
             link_slot(refused_values, refused_role, 0)
             expect(f"link slots of {refused_role} past the slots or of no role are refused", False)
         except ValueError:
             pass
-    expect("the session core numbers its links as link_slot reads them",
-           link_slot_source_problems(LINK_SLOT_SOURCE.read_text(encoding="utf-8")) == [])
-    expect("a core whose ranges are summed in another order is told apart",
-           len(link_slot_source_problems(LINK_SLOT_SOURCE.read_text(encoding="utf-8")
-                                         .replace("caps::MAX_STATIC_CONNECT);", "caps::MAX_ADMIN_LOCATORS);", 1))) == 1)
+    expect("the header's macros count from the ranges the session core numbers its links by",
+           link_slot_header_problems(link_slot_ranges(core_text), header_text) == [])
+    expect("a macro that counts from another slot, and one that is gone, are told",
+           [len(link_slot_header_problems(link_slot_ranges(core_text), text)) for text in
+            (header_text.replace("(uint8_t)(16 + ", "(uint8_t)(17 + "),
+             header_text.replace("#define ZEXT_LINK_SLOT_DIAL(r)", "#define ZEXT_LINK_SLOT_ROW(r)"))] == [1, 1])
+    try:
+        link_slot_ranges(core_text.replace("Range<u8> = 24..32;", "Range<u8> = GROUP_BASE..GROUP_END;"))
+        expect("a range the core does not state as numbers is refused", False)
+    except ValueError:
+        pass
     # The test doors stay out of every package: a host profile that turns on the test capability,
     # or one that reaches it, is refused, as is a reaching capability on by default or in an
     # original's build, and a declaration without the test capability.

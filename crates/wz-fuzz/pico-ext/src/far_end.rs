@@ -24,6 +24,7 @@
 
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -48,6 +49,7 @@ use wz_capi_pico::{
     z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
     zp_config_insert, Z_CONFIG_CONNECT_KEY,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_session_wire_fixtures::opening::{handshake_replies, BATCH};
 use wz_session_wire_fixtures::FIXTURE_LISTENER_ZID;
 
@@ -274,8 +276,7 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 /// The program's time, as the context of its time base.
 struct Clock {
     now_ns: AtomicU64,
-    /// The time base's drop ran: nothing reads the time any more, and its storage may be given to
-    /// another time base.
+    /// The time base's drop ran: nothing reads the time any more, and its storage is the program's.
     let_go: AtomicBool,
 }
 
@@ -289,40 +290,17 @@ unsafe extern "C" fn on_time_drop(context: *mut c_void) {
         .store(true, Ordering::SeqCst);
 }
 
-/// The storages of time bases whose drop ran. A time base's storage is never freed and may be given
-/// to another time base once that drop ran (`zext_time_base_storage_t`), so a far end takes one of
-/// these before it makes one, and an input leaves nothing behind that the next does not take.
-struct Storages(Mutex<Vec<&'static zext_time_base_storage_t>>);
-
-static STORAGES: Storages = Storages(Mutex::new(Vec::new()));
-
-impl Storages {
-    fn take(&self) -> &'static zext_time_base_storage_t {
-        let free = self.0.lock().expect("the time bases' storages").pop();
-        free.unwrap_or_else(|| Box::leak(Box::new(zext_time_base_storage_t::new())))
-    }
-
-    /// Give back `storage`, whose time base's drop has run.
-    fn give(&self, storage: &'static zext_time_base_storage_t) {
-        self.0
-            .lock()
-            .expect("the time bases' storages")
-            .push(storage);
-    }
-}
-
 /// A session of the library dialled over the program's transport, and the far end of its link.
 pub struct FarEnd {
     far: Box<Far>,
     transport: Box<zext_owned_transport_t>,
     /// Where the transport lies: freed by [`Self::close`] once the transport's drop ran, and
     /// left to the process by a far end never closed, whose session may still hold it.
-    transport_storage: *mut zext_transport_storage_t,
+    transport_storage: ManuallyDrop<ProgramStorage>,
     time: Box<Clock>,
     time_base: zext_owned_time_base_t,
-    /// Where the time base lies: given to [`STORAGES`] by [`Self::close`] once the time base's
-    /// drop ran, and to no other time base by a far end never closed.
-    time_base_storage: &'static zext_time_base_storage_t,
+    /// Where the time base lies, as the transport does.
+    time_base_storage: ManuallyDrop<ProgramStorage>,
     session: Box<z_owned_session_t>,
     /// The sequence number of the next Frame, and the dial it numbers the Frames of.
     sn: u64,
@@ -368,9 +346,10 @@ impl FarEnd {
             reserved: 0,
         };
         let mut transport: Box<zext_owned_transport_t> = Box::new(core::mem::zeroed());
-        let transport_storage = Box::into_raw(Box::new(zext_transport_storage_t::new()));
+        let transport_storage = ProgramStorage::of(zext_transport_storage_size);
+        let (at, len) = (transport_storage.at(), transport_storage.bytes());
         assert_eq!(
-            zext_transport_new(&mut *transport, transport_storage, &calls),
+            zext_transport_new_in(&mut *transport, at, len, &calls),
             Z_OK,
             "transport_new"
         );
@@ -383,7 +362,8 @@ impl FarEnd {
             now_ns: AtomicU64::new(START_NS),
             let_go: AtomicBool::new(false),
         });
-        let time_base_storage = STORAGES.take();
+        let time_base_storage = ProgramStorage::of(zext_time_base_storage_size);
+        let (at, len) = (time_base_storage.at(), time_base_storage.bytes());
         let mut time_base: zext_owned_time_base_t = core::mem::zeroed();
         let clock = zext_time_base_t {
             struct_size: core::mem::size_of::<zext_time_base_t>(),
@@ -392,11 +372,7 @@ impl FarEnd {
             drop: Some(on_time_drop),
         };
         assert_eq!(
-            zext_time_base_new(
-                &mut time_base,
-                core::ptr::from_ref(time_base_storage).cast_mut(),
-                &clock
-            ),
+            zext_time_base_new_in(&mut time_base, at, len, &clock),
             Z_OK,
             "time_base_new"
         );
@@ -453,10 +429,10 @@ impl FarEnd {
         Self {
             far,
             transport,
-            transport_storage,
+            transport_storage: ManuallyDrop::new(transport_storage),
             time,
             time_base,
-            time_base_storage,
+            time_base_storage: ManuallyDrop::new(time_base_storage),
             session,
             sn: 1,
             numbered,
@@ -688,51 +664,16 @@ impl FarEnd {
             1,
             "the program's drop ran more than once"
         );
-        // The transport's drop ran: its storage is the program's again.
-        drop(Box::from_raw(self.transport_storage));
-        STORAGES.give(self.time_base_storage);
+        // Each drop ran: the storages are the program's again.
+        ManuallyDrop::drop(&mut self.transport_storage);
+        ManuallyDrop::drop(&mut self.time_base_storage);
         self.far.ledger().settled();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FarEnd, LinkLedger, Storages};
-    use std::collections::HashSet;
-    use std::sync::Mutex;
-
-    /// A storage given back is the next one taken, and one still taken is given to nobody else.
-    #[test]
-    fn a_storage_is_taken_again_once_given_back_and_not_before() {
-        let storages = Storages(Mutex::new(Vec::new()));
-        let first = storages.take();
-        let second = storages.take();
-        assert!(!core::ptr::eq(first, second), "one storage taken twice");
-        storages.give(first);
-        assert!(core::ptr::eq(storages.take(), first));
-    }
-
-    /// The far ends of one input after another lie their time bases in the storage the one before
-    /// gave back. Another test of this process may take one meanwhile, so the count is held below
-    /// one storage a far end and not at one. Turned red by a close that keeps the storage.
-    #[test]
-    fn far_ends_closed_in_turn_share_a_time_bases_storage() {
-        const OPENED: usize = 8;
-        let mut lay_in = HashSet::new();
-        for _ in 0..OPENED {
-            // SAFETY: no declarations, at the open and at the close.
-            unsafe {
-                let far = FarEnd::open(&mut [], &[]);
-                lay_in.insert(core::ptr::from_ref(far.time_base_storage).addr());
-                far.close(&mut []);
-            }
-        }
-        assert!(
-            lay_in.len() < OPENED,
-            "{OPENED} far ends in turn made {} storages",
-            lay_in.len()
-        );
-    }
+    use super::LinkLedger;
 
     /// A link the program ended and a link the session closed each settle, the way a dial, its
     /// failure and the dial after it end. Turned red by a ledger that holds every link dialled to a

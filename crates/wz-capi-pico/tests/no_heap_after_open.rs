@@ -4293,7 +4293,7 @@ impl Doors {
         report.entries = entries.as_mut_ptr();
         report.capacity = entries.len();
         let ext = zext_get_options_t {
-            report: &mut report,
+            link_report: &mut report,
             ..Default::default()
         };
         assert_eq!(
@@ -7312,8 +7312,9 @@ unsafe extern "C" fn program_fill(
 unsafe fn on_the_programs_entropy(config: &mut wz_capi_pico::z_owned_config_t) {
     use wz_capi_pico::entropy::{
         zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
-        zext_entropy_new, zext_entropy_storage_t, zext_entropy_t, zext_owned_entropy_t,
+        zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
     };
+    use wz_host_test_support::program_storage::ProgramStorage;
     let calls = zext_entropy_t {
         struct_size: core::mem::size_of::<zext_entropy_t>(),
         context: std::ptr::null_mut(),
@@ -7322,9 +7323,10 @@ unsafe fn on_the_programs_entropy(config: &mut wz_capi_pico::z_owned_config_t) {
     };
     // The source lies past the sessions, in a storage the test never takes back, made before
     // the open as the program's own memory is.
-    let storage: &mut zext_entropy_storage_t = Box::leak(Box::new(std::mem::zeroed()));
+    let storage = ProgramStorage::leaked(zext_entropy_storage_size);
     let mut entropy: zext_owned_entropy_t = std::mem::zeroed();
-    assert_eq!(zext_entropy_new(&mut entropy, storage, &calls), Z_OK);
+    let made = zext_entropy_new_in(&mut entropy, storage.at(), storage.bytes(), &calls);
+    assert_eq!(made, Z_OK);
     assert_eq!(
         zext_config_set_entropy(
             wz_capi_pico::z_config_loan_mut(config),
@@ -7379,8 +7381,10 @@ impl TimeBasePair {
     /// (`on_the_pairs_time_base`) while `open` runs.
     unsafe fn open_over(open: impl FnOnce() -> Pair) -> Self {
         use wz_capi_pico::time_base::{
-            zext_owned_time_base_t, zext_time_base_new, zext_time_base_t,
+            zext_owned_time_base_t, zext_time_base_new_in, zext_time_base_storage_size,
+            zext_time_base_t,
         };
+        use wz_host_test_support::program_storage::ProgramStorage;
         let mut time_base: Box<zext_owned_time_base_t> = Box::new(std::mem::zeroed());
         let calls = zext_time_base_t {
             struct_size: core::mem::size_of::<zext_time_base_t>(),
@@ -7388,14 +7392,9 @@ impl TimeBasePair {
             now_ns: Some(program_now_ns),
             drop: None,
         };
+        let storage = ProgramStorage::leaked(zext_time_base_storage_size);
         assert_eq!(
-            zext_time_base_new(
-                &mut *time_base,
-                Box::leak(Box::new(
-                    wz_capi_pico::time_base::zext_time_base_storage_t::new()
-                )),
-                &calls
-            ),
+            zext_time_base_new_in(&mut *time_base, storage.at(), storage.bytes(), &calls),
             Z_OK,
             "the program's time base is made"
         );
@@ -7842,7 +7841,7 @@ const LISTENERS_ID: &CStr = c"11111111-1111-1111-1111-111111111111";
     feature = "time-base",
     feature = "link-facts"
 ))]
-const LISTENERS_SLOT: u8 = 9;
+const LISTENERS_SLOT: u8 = wz_session_core::link_restriction::NODE_SLOTS.start;
 
 /// The table of peers, which names the node of `LISTENERS_ID`. A config borrows its rows for as
 /// long as a session opened from it stands.

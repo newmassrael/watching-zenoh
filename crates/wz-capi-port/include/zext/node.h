@@ -193,7 +193,7 @@ typedef struct zext_log_record_t {
 
 /* The program's sink (zext_log_set_callback). write is required; drop may be
  * NULL. struct_size is sizeof(zext_log_sink_t) as the program's header
- * declares it (THE SIZE OF A TABLE, at zext_transport_new). A vtable: its
+ * declares it (THE SIZE OF A TABLE, at zext_transport_new_in). A vtable: its
  * context comes first, as the receiver. Since revision
  * @abi-revision(zextlog-1207). */
 typedef struct zext_log_sink_t {
@@ -581,35 +581,44 @@ ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
  * when the program says its time has moved on: zext_time_base_advanced. Call
  * it each time the time moves on, whichever build the program links.
  *
- * WHO OWNS WHAT. The program makes the time base (zext_time_base_new) and
+ * WHO OWNS WHAT. The program makes the time base (zext_time_base_new_in) and
  * holds it. A config given it holds a reference, and so does a session opened
  * from that config, for as long as the session runs; the program's own
  * reference goes with zext_time_base_drop. The program's drop(context),
  * when it is not NULL, runs once, after the last read, when the last
  * reference goes.
  *
- * WHERE IT LIES. The time base lies in a zext_time_base_storage_t the program
- * gives zext_time_base_new, so making one takes no memory of the library's.
- * The storage is all zero when first given and is the library's for as long
- * as the program runs: the program never frees it nor uses it for anything
- * else, since a session may read the time base after its last reference went
- * (and reads it then as past every deadline). Once the time base's
- * drop(context) ran, the program may give the same storage to
- * zext_time_base_new again; while a reference of the time base it holds
- * remains, zext_time_base_new refuses it. The handle is the time base's
- * address, so moving the handle moves no time base.
+ * WHERE IT LIES. The time base lies in storage the program gives
+ * zext_time_base_new_in, so making one takes no memory of the library's:
+ * zext_time_base_storage_size answers how many bytes. Ask it at run time, as a
+ * later library may take another number. The storage may start at any address
+ * and hold anything: nothing in it is read before it is written. The program
+ * keeps it where it is and uses it for nothing else until the time base's
+ * drop(context) is called, after the last session that ran on it let go of it:
+ * from that call on nothing of the library's reads it, and the storage is the
+ * program's again, to free or to give another zext_time_base_new_in. Storage
+ * a time base still lies in is not to be given again: the library cannot tell.
+ * A time base made with a NULL drop never tells the program its storage is
+ * free, so its storage is the library's for as long as the program runs. The
+ * handle is the time base's address, so moving the handle moves no time base.
  */
 #if defined(ZEXT_FEATURE_TIME_BASE) && ZEXT_FEATURE_TIME_BASE == 1
-/* A time base over the calls in time_base, which are copied, lying in
- * storage. this_ holds the null state on every error. Z_OK; ZEXT_ERR_NULL for
- * a NULL this_, storage or time_base, or a NULL now_ns; Z_EINVAL for a
- * struct_size short of the end of now_ns, or a storage whose time base a
- * reference still holds; ZEXT_ERR_UNSUPPORTED for a struct_size past this
- * library's table whose bytes past it are not all zero. */
-ZEXT_API z_result_t ZEXT_CALL
-zext_time_base_new(zext_owned_time_base_t *this_,
-                   zext_time_base_storage_t *storage,
-                   const zext_time_base_t *time_base);
+/* The bytes of storage a time base takes, wherever the storage starts, written
+ * to out. Z_OK; ZEXT_ERR_NULL for a NULL out. Since revision
+ * @abi-revision(storage-told-its-length). */
+ZEXT_API z_result_t ZEXT_CALL zext_time_base_storage_size(size_t *out);
+
+/* A time base over the calls in time_base, which are copied, lying in the len
+ * bytes at storage. this_ holds the null state on every error, and storage is
+ * then not written. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage or
+ * time_base, or a NULL now_ns; Z_EINVAL for a struct_size short of the end of
+ * now_ns, or a len under what zext_time_base_storage_size answers;
+ * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose
+ * bytes past it are not all zero. Since revision
+ * @abi-revision(storage-told-its-length). */
+ZEXT_API z_result_t ZEXT_CALL zext_time_base_new_in(
+    zext_owned_time_base_t *this_, void *storage, size_t len,
+    const zext_time_base_t *time_base);
 
 /* The session opened from config times its deadlines by time_base; a second
  * call replaces the first. The config holds a reference of its own. Z_OK;
@@ -658,31 +667,39 @@ zext_internal_time_base_check(const zext_owned_time_base_t *this_);
  * must not drop the source.
  *
  * WHO OWNS WHAT. As with a time base: the program makes the source
- * (zext_entropy_new) and holds it. A config given it holds a reference, and
+ * (zext_entropy_new_in) and holds it. A config given it holds a reference, and
  * so does a session opened from that config, for as long as the session
  * runs; the program's own reference goes with zext_entropy_drop. The
  * program's drop(context), when it is not NULL, runs once, after the last
  * fill, when the last reference goes.
  *
- * WHERE IT LIES. The source lies in a zext_entropy_storage_t the program
- * gives zext_entropy_new, so making one takes no memory of the library's. The
- * program keeps that storage where it is and uses it for nothing else until
- * the source's drop(context) ran: from that call on the storage is the
- * program's again, to free or to give another zext_entropy_new. A source made
- * with a NULL drop never tells the program its storage is free, so its
- * storage is the library's for as long as the program runs. The handle is
- * the storage's address, so moving the handle moves no source.
+ * WHERE IT LIES. As with a time base: the source lies in storage the program
+ * gives zext_entropy_new_in, as many bytes as zext_entropy_storage_size
+ * answers, at any address and holding anything. The program keeps it where it
+ * is and uses it for nothing else until the source's drop(context) is called:
+ * from that call on the storage is the program's again, to free or to give
+ * another zext_entropy_new_in. Storage a source still lies in is not to be
+ * given again: the library cannot tell. A source made with a NULL drop never
+ * tells the program its storage is free, so its storage is the library's for
+ * as long as the program runs. The handle is the source's address, so moving
+ * the handle moves no source.
  */
 #if defined(ZEXT_FEATURE_ENTROPY_SOURCE) && ZEXT_FEATURE_ENTROPY_SOURCE == 1
-/* A source over the calls in entropy, which are copied, lying in storage.
- * this_ holds the null state on every error, and storage is then not
- * written. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage or entropy, or a
- * NULL fill; Z_EINVAL for a struct_size short of the end of fill;
- * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose
- * bytes past it are not all zero. */
-ZEXT_API z_result_t ZEXT_CALL zext_entropy_new(zext_owned_entropy_t *this_,
-                                               zext_entropy_storage_t *storage,
-                                               const zext_entropy_t *entropy);
+/* The bytes of storage an entropy source takes, wherever the storage starts,
+ * written to out. Z_OK; ZEXT_ERR_NULL for a NULL out. Since revision
+ * @abi-revision(storage-told-its-length). */
+ZEXT_API z_result_t ZEXT_CALL zext_entropy_storage_size(size_t *out);
+
+/* A source over the calls in entropy, which are copied, lying in the len bytes
+ * at storage. this_ holds the null state on every error, and storage is then
+ * not written. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage or entropy, or a
+ * NULL fill; Z_EINVAL for a struct_size short of the end of fill, or a len
+ * under what zext_entropy_storage_size answers; ZEXT_ERR_UNSUPPORTED for a
+ * struct_size past this library's table whose bytes past it are not all zero.
+ * Since revision @abi-revision(storage-told-its-length). */
+ZEXT_API z_result_t ZEXT_CALL
+zext_entropy_new_in(zext_owned_entropy_t *this_, void *storage, size_t len,
+                    const zext_entropy_t *entropy);
 
 /* The session opened from config draws its random bytes from entropy; a
  * second call replaces the first. The config holds a reference of its own.
@@ -747,8 +764,9 @@ typedef size_t (ZEXT_CALL *zext_pfn_snapshot_get_size_t)(void);
 typedef z_result_t (ZEXT_CALL *zext_pfn_snapshot_read_t)(uint8_t *out,
                                                          size_t capacity,
                                                          size_t *length);
-typedef z_result_t (ZEXT_CALL *zext_pfn_time_base_new_t)(
-    zext_owned_time_base_t *this_, zext_time_base_storage_t *storage,
+typedef z_result_t (ZEXT_CALL *zext_pfn_time_base_storage_size_t)(size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_time_base_new_in_t)(
+    zext_owned_time_base_t *this_, void *storage, size_t len,
     const zext_time_base_t *time_base);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_time_base_t)(
     z_loaned_config_t *config, const zext_loaned_time_base_t *time_base);
@@ -764,8 +782,9 @@ typedef void (ZEXT_CALL *zext_pfn_internal_time_base_null_t)(
     zext_owned_time_base_t *this_);
 typedef bool (ZEXT_CALL *zext_pfn_internal_time_base_check_t)(
     const zext_owned_time_base_t *this_);
-typedef z_result_t (ZEXT_CALL *zext_pfn_entropy_new_t)(
-    zext_owned_entropy_t *this_, zext_entropy_storage_t *storage,
+typedef z_result_t (ZEXT_CALL *zext_pfn_entropy_storage_size_t)(size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_entropy_new_in_t)(
+    zext_owned_entropy_t *this_, void *storage, size_t len,
     const zext_entropy_t *entropy);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_entropy_t)(
     z_loaned_config_t *config, const zext_loaned_entropy_t *entropy);

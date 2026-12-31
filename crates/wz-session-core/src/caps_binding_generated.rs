@@ -904,7 +904,7 @@ pub const MAX_GROUP_MEMBERS: LimitBinding = LimitBinding {
 pub const MAX_SESSION_GROUPS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Local),
-    range: None,
+    range: Some((0, 8)),
     storage: Storage::Both,
     scope: &[Scope::Session],
     binding_heap: Some(Binding::Open),

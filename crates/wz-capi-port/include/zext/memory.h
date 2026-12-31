@@ -278,11 +278,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * channel of options takes (its state and capacity places of
  * sizeof(z_owned_K_t)), and zext_channel_K_new_in writes callback, a closure
  * of the kind, and channel, the handle, laying the channel out over the
- * program's storage of len bytes, aligned to 16. Ask the size
- * at run time: the state is the library's, and a later library may lay it
- * out otherwise. The storage is the library's until both the handle and the
- * callback have been dropped; zext_channel_storage_held answers whether it
- * still is.
+ * program's storage of len bytes. Ask the size at run time: the state is the
+ * library's, and a later library may lay it out otherwise. The storage may
+ * start at any address, since revision @abi-revision(channel-storage-anywhere),
+ * before which it was aligned to 16, and hold anything. It is the library's
+ * until both the handle and the callback have been dropped;
+ * zext_channel_storage_held answers whether it still is.
  *
  * THE SLOTS. new_in also takes, from the library's payload memory, capacity
  * slots of element_bytes each (0: the largest element a session delivers),
@@ -419,9 +420,8 @@ ZEXT_API bool ZEXT_CALL zext_channel_storage_held(const void *storage);
  * what an object may take. out is 0 on each error.
  *
  * new_in: the answers of storage_size, and ZEXT_ERR_NULL for a NULL callback,
- * channel or storage; Z_EINVAL for storage not aligned to 16;
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len under the size, or for slots the
- * payload memory has no room for. A refused new_in takes nothing, writes
+ * channel or storage; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len under the size,
+ * or for slots the payload memory has no room for. A refused new_in takes nothing, writes
  * nothing at storage and leaves callback and channel null.
  *
  * get_counts: Z_OK; ZEXT_ERR_NULL for a NULL channel or out, or the null

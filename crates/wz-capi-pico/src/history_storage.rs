@@ -40,7 +40,7 @@ use wz_ext_pubsub::advanced_subscriber::hold_back_bytes;
 
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 #[cfg(feature = "advanced-lent-storage")]
-use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+use crate::{ffi::size_into, result::Z_EINVAL};
 
 /// What gives lent bytes back: called once with the bytes the program lent and its context
 /// (rule C1: the context last).
@@ -294,22 +294,6 @@ unsafe fn lent_by<T: crate::sized_in::SizedIn>(
     let ext = unsafe { crate::sized_in::read_in(ext) }?;
     // SAFETY: the caller's.
     unsafe { take(&storage(&ext)) }
-}
-
-/// Write `size` to `out` (rule E4): `Z_OK`; `Z_ERR_NULL` for a null `out`;
-/// `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no size, a size past the address space, `out` then 0.
-///
-/// # Safety
-/// `out` is null or writable.
-#[cfg(feature = "advanced-lent-storage")]
-unsafe fn size_into(out: *mut usize, size: Option<usize>) -> ZResult {
-    if out.is_null() {
-        return Z_ERR_NULL;
-    }
-    let (value, code) = size.map_or((0, Z_ERR_SYSTEM_OUT_OF_MEMORY), |size| (size, Z_OK));
-    // SAFETY: the caller's.
-    unsafe { out.write(value) };
-    code
 }
 
 /// The defaults [`zext_advanced_publisher_options_default`] writes.
@@ -661,6 +645,8 @@ pub unsafe extern "C" fn zext_session_set_history_clock(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "advanced-lent-storage")]
+    use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     #[cfg(feature = "advanced-lent-storage")]
     use core::sync::atomic::{AtomicUsize, Ordering};
 

@@ -12,9 +12,10 @@ use std::sync::Arc;
 use crate::result::Z_OK;
 use crate::time_base::{
     zext_loaned_time_base_t, zext_owned_time_base_t, zext_time_base_advanced, zext_time_base_drop,
-    zext_time_base_loan, zext_time_base_move, zext_time_base_new, zext_time_base_storage_t,
+    zext_time_base_loan, zext_time_base_move, zext_time_base_new_in, zext_time_base_storage_size,
     zext_time_base_t,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_host_test_support::still_clock::StillClock;
 
 /// The time base's read of its time.
@@ -49,15 +50,11 @@ impl WorldTime {
         let base = Box::into_raw(Box::new(zext_owned_time_base_t {
             handle: core::ptr::null_mut(),
         }));
-        // SAFETY: a place of this value's own, and the calls, which the time base copies.
+        let storage = ProgramStorage::leaked(zext_time_base_storage_size);
+        // SAFETY: a place of this value's own, a storage nothing else is given, and the calls, which
+        // the time base copies.
         assert_eq!(
-            unsafe {
-                zext_time_base_new(
-                    base,
-                    Box::leak(Box::new(zext_time_base_storage_t::new())),
-                    &calls,
-                )
-            },
+            unsafe { zext_time_base_new_in(base, storage.at(), storage.bytes(), &calls) },
             Z_OK
         );
         let to = AtomicPtr::new(base);

@@ -55,6 +55,7 @@ use wz_capi_pico::{
 };
 use wz_fuzz_pico_ext::stated;
 use wz_host_test_support::fed_input::{units, CountingAlloc, Window, GROWTH_LIMIT};
+use wz_host_test_support::program_storage::ProgramStorage;
 use wz_session_wire_fixtures::opening::handshake_replies;
 
 #[global_allocator]
@@ -240,20 +241,12 @@ fuzz_target!(|data: &[u8]| {
         datagram_facts: 0,
         reserved: 0,
     };
-    // Every input waits for its transport's drop before it returns, so the next is given the
-    // storage again.
-    static STORAGE: zext_transport_storage_t = zext_transport_storage_t::new();
+    let storage = ProgramStorage::of(zext_transport_storage_size);
     let mut transport: Box<zext_owned_transport_t> = Box::new(unsafe { core::mem::zeroed() });
-    // SAFETY: `transport` is writable; the storage is never freed; `calls` is readable for the
-    // call.
+    // SAFETY: `transport` is writable; the storage is freed once the transport's drop ran; `calls`
+    // is readable for the call.
     assert_eq!(
-        unsafe {
-            zext_transport_new(
-                &mut *transport,
-                core::ptr::from_ref(&STORAGE).cast_mut(),
-                &calls,
-            )
-        },
+        unsafe { zext_transport_new_in(&mut *transport, storage.at(), storage.bytes(), &calls,) },
         Z_OK,
         "transport_new"
     );
@@ -380,6 +373,7 @@ fuzz_target!(|data: &[u8]| {
         "the links opened on the program are not each closed once"
     );
     drop(transport);
+    drop(storage);
     drop(far);
 });
 

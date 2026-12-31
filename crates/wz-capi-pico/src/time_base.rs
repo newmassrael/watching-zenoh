@@ -25,18 +25,19 @@
 //!
 //! # Who owns the time base
 //!
-//! As with a transport the program supplies: the program makes it (`zext_time_base_new`) and
+//! As with a transport the program supplies: the program makes it (`zext_time_base_new_in`) and
 //! holds it, a config given it holds a reference, and so does a session opened from that config,
 //! for as long as it runs. The program's `drop(context)` runs once, when the last of them goes.
 
 use core::ffi::c_void;
 use core::mem::ManuallyDrop;
 
-use wz_node_time::time_base::TimeBaseHold;
+use wz_node_time::time_base::{over_calls_at, TimeBaseHold, TIME_BASE_LAYOUT};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::stating;
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, size_into};
+use crate::lent::Lent;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing.
@@ -59,14 +60,6 @@ pub struct zext_time_base_t {
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call).
 crate::sized_in::sized_in!(unsafe zext_time_base_t);
-
-/// The bytes of a time base's storage, which the program gives `zext_time_base_new`.
-pub const ZEXT_TIME_BASE_STORAGE_SIZE: usize = wz_node_time::time_base::TIME_BASE_STORAGE_BYTES;
-
-/// Where a time base lies: the program's, all zero when first given, and never freed while the
-/// program runs; once the time base's `drop(context)` ran it may be given to `zext_time_base_new`
-/// again, and to nothing else.
-pub type zext_time_base_storage_t = wz_node_time::time_base::TimeBaseStorage;
 
 /// An owned time base: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -105,21 +98,36 @@ unsafe fn hold_of(this_: *const zext_loaned_time_base_t) -> Option<ManuallyDrop<
     Some(TimeBaseHold::lent((*this_).handle))
 }
 
-/// A time base over the program's calls in `time_base`, which are copied no further than its
-/// `struct_size` (`crate::sized_in::read_in`), lying in `storage`. `this_` holds the gravestone on
-/// every error.
+/// The bytes of storage a time base takes, written to `out`: as many wherever the storage starts.
 ///
-/// Z_OK; Z_ERR_NULL for a NULL `this_`, `storage` or `time_base`, or a NULL `now_ns`; Z_EINVAL
-/// for a `struct_size` short of `now_ns`, or a `storage` whose time base a hold still has;
-/// ZEXT_ERR_UNSUPPORTED for one past this build's table with a call set this build does not have.
+/// Z_OK; Z_ERR_NULL for a NULL `out`.
 ///
 /// # Safety
-/// `this_` is writable; `storage` is null or a storage of the program's as
-/// `zext_time_base_storage_t` states; `time_base` is null or holds `struct_size` readable bytes.
+/// `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_time_base_new(
+pub unsafe extern "C" fn zext_time_base_storage_size(out: *mut usize) -> ZResult {
+    // SAFETY: the caller's.
+    guarded(|| unsafe { size_into(out, Some(Lent::told(TIME_BASE_LAYOUT))) })
+}
+
+/// A time base over the program's calls in `time_base`, which are copied no further than its
+/// `struct_size` (`crate::sized_in::read_in`), lying in the `len` bytes at `storage`. `this_` holds
+/// the gravestone on every error, and the storage is then untouched.
+///
+/// Z_OK; Z_ERR_NULL for a NULL `this_`, `storage` or `time_base`, or a NULL `now_ns`; Z_EINVAL
+/// for a `struct_size` short of `now_ns`, or a `len` short of what `zext_time_base_storage_size`
+/// says; ZEXT_ERR_UNSUPPORTED for a `struct_size` past this build's table with a call set this build
+/// does not have.
+///
+/// # Safety
+/// `this_` is writable; `storage` is null or writable for `len` bytes, and stays where it is and is
+/// used for nothing else until the time base's `drop(context)` ran; `time_base` is null or holds
+/// `struct_size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_time_base_new_in(
     this_: *mut zext_owned_time_base_t,
-    storage: *mut zext_time_base_storage_t,
+    storage: *mut c_void,
+    len: usize,
     time_base: *const zext_time_base_t,
 ) -> ZResult {
     guarded(|| {
@@ -139,11 +147,10 @@ pub unsafe extern "C" fn zext_time_base_new(
         };
         // The program's drop runs when the last hold goes: the program's, a config's or a
         // session's.
-        let Some(hold) =
-            wz_node_time::time_base::over_calls(&*storage, calls.context, now_ns, calls.drop)
-        else {
+        let Some(at) = Lent::lay_in(storage, len, TIME_BASE_LAYOUT) else {
             return Z_EINVAL;
         };
+        let hold = over_calls_at(at, calls.context, now_ns, calls.drop);
         *this_ = zext_owned_time_base_t {
             handle: hold.into_raw(),
         };
@@ -346,6 +353,7 @@ pub(crate) unsafe fn now_ms64_into(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use wz_host_test_support::program_storage::{lies_in_what_it_was_told, ProgramStorage};
 
     use crate::abi::z_owned_config_t;
     use crate::config::{
@@ -383,8 +391,16 @@ mod tests {
     }
 
     /// Storage of the test's own, which no other test gives.
-    fn storage() -> *mut zext_time_base_storage_t {
-        Box::leak(Box::new(zext_time_base_storage_t::new()))
+    fn storage() -> &'static ProgramStorage {
+        ProgramStorage::leaked(zext_time_base_storage_size)
+    }
+
+    /// The program's time base over `calls` in a storage of its own, or the refusal's code.
+    fn made(time_base: *mut zext_owned_time_base_t, calls: *const zext_time_base_t) -> ZResult {
+        let storage = storage();
+        // SAFETY: a slot of the test's or null, a storage nothing else is given, and a table that
+        // holds its `struct_size` bytes or null.
+        unsafe { zext_time_base_new_in(time_base, storage.at(), storage.bytes(), calls) }
     }
 
     /// The program's table is read no further than its `struct_size`: this build's table whole, a
@@ -396,25 +412,21 @@ mod tests {
     #[test]
     fn the_table_is_read_no_further_than_its_size() {
         let program = Program::default();
-        let mut made = 0;
-        // Each time base made is dropped before the next is, so one storage serves them in turn.
-        let storage = storage();
+        let mut taken = 0;
         crate::sized_in::the_size_rule_holds(&calls(&program), Z_OK, |at| {
             let mut time_base = null_time_base();
-            // SAFETY: `time_base` is writable, `storage` the test's own and `at` holds its
-            // `struct_size` bytes.
-            let code = unsafe { zext_time_base_new(&mut time_base, storage, at) };
+            let code = made(&mut time_base, at);
             // SAFETY: `time_base` is a live slot.
             let live = unsafe { zext_internal_time_base_check(&time_base) };
             assert_eq!(live, code == Z_OK);
             if live {
-                made += 1;
+                taken += 1;
                 // SAFETY: a live time base, dropped once.
                 unsafe { zext_time_base_drop(zext_time_base_move(&mut time_base)) };
             }
             code
         });
-        assert_eq!(made, 3, "the whole, the base and the zero-tailed tables");
+        assert_eq!(taken, 3, "the whole, the base and the zero-tailed tables");
         assert_eq!(
             program.drops.load(Ordering::SeqCst),
             2,
@@ -422,45 +434,45 @@ mod tests {
         );
     }
 
-    /// A storage whose time base a hold still has is refused with `Z_EINVAL`, the slot left the
-    /// gravestone and nothing of the refused program's called; once the program's drop ran the
-    /// storage takes the next, and the storage's size is the one the header states. Turned red by
-    /// a door that lays a time base over one still held.
+    /// A time base lies in as many bytes as the size call says wherever they start, and in one fewer
+    /// from nowhere: `Z_EINVAL`, the slot left the gravestone, nothing written of the storage and
+    /// nothing of the program's called. Turned red by a size that leaves out what the alignment may
+    /// skip, by a door that reads what the storage held, or by one that calls the program's drop for
+    /// a time base it did not make.
     #[test]
-    fn a_storage_a_hold_still_has_is_refused_until_the_programs_drop_ran() {
-        assert!(
-            crate::zext_headers::HANDLES_H.contains(&format!(
-                "#define ZEXT_TIME_BASE_STORAGE_SIZE {ZEXT_TIME_BASE_STORAGE_SIZE}\n"
-            )),
-            "the header states the storage's size"
-        );
-        let (first, next) = (Program::default(), Program::default());
-        let storage = storage();
-        unsafe {
-            let mut held = null_time_base();
-            assert_eq!(zext_time_base_new(&mut held, storage, &calls(&first)), Z_OK);
-            let mut refused = null_time_base();
-            assert_eq!(
-                zext_time_base_new(&mut refused, storage, &calls(&next)),
-                Z_EINVAL
-            );
-            assert!(!zext_internal_time_base_check(&refused));
-            zext_time_base_drop(zext_time_base_move(&mut held));
-            assert_eq!(
-                first.drops.load(Ordering::SeqCst),
-                1,
-                "CONTROL: the first was let go"
-            );
-            assert_eq!(
-                zext_time_base_new(&mut refused, storage, &calls(&next)),
-                Z_OK
-            );
-            zext_time_base_drop(zext_time_base_move(&mut refused));
-        }
+    fn a_time_base_lies_in_the_storage_it_was_told_wherever_it_starts() {
+        let program = Program::default();
+        let mut taken = 0;
+        let lay = |at: *mut c_void, len: usize| {
+            let mut time_base = zext_owned_time_base_t {
+                handle: core::ptr::NonNull::dangling().as_ptr(),
+            };
+            // SAFETY: a slot of the test's, a storage of `len` bytes and a whole table.
+            unsafe {
+                let code = zext_time_base_new_in(&mut time_base, at, len, &calls(&program));
+                assert_eq!(zext_internal_time_base_check(&time_base), code == Z_OK);
+                if code == Z_OK {
+                    program.now_ns.store(7, Ordering::SeqCst);
+                    let hold = hold_of(zext_time_base_loan(&time_base)).expect("a live time base");
+                    assert_eq!(hold.now_ns(), 7);
+                    taken += 1;
+                }
+                assert_eq!(
+                    program.drops.load(Ordering::SeqCst),
+                    taken - usize::from(code == Z_OK)
+                );
+                zext_time_base_drop(zext_time_base_move(&mut time_base));
+                assert_eq!(program.drops.load(Ordering::SeqCst), taken);
+                code
+            }
+        };
+        // SAFETY: `lay` dropped the one hold of the time base it made.
+        unsafe { lies_in_what_it_was_told(zext_time_base_storage_size, Z_EINVAL, lay) };
+        assert_ne!(taken, 0, "CONTROL: a time base was made");
+        // SAFETY: a null count is refused.
         assert_eq!(
-            next.drops.load(Ordering::SeqCst),
-            1,
-            "the refused program was called once, at its own drop"
+            unsafe { zext_time_base_storage_size(core::ptr::null_mut()) },
+            Z_ERR_NULL
         );
     }
 
@@ -468,21 +480,20 @@ mod tests {
     fn a_null_slot_calls_or_read_is_refused_with_the_gravestone_left() {
         let program = Program::default();
         unsafe {
-            assert_eq!(
-                zext_time_base_new(core::ptr::null_mut(), storage(), &calls(&program)),
-                Z_ERR_NULL
-            );
+            assert_eq!(made(core::ptr::null_mut(), &calls(&program)), Z_ERR_NULL);
             // A slot that holds something, so that the gravestone is seen to be written.
             let mut time_base = zext_owned_time_base_t {
                 handle: core::ptr::NonNull::dangling().as_ptr(),
             };
-            assert_eq!(
-                zext_time_base_new(&mut time_base, storage(), core::ptr::null()),
-                Z_ERR_NULL
-            );
+            assert_eq!(made(&mut time_base, core::ptr::null()), Z_ERR_NULL);
             assert!(!zext_internal_time_base_check(&time_base));
             assert_eq!(
-                zext_time_base_new(&mut time_base, core::ptr::null_mut(), &calls(&program)),
+                zext_time_base_new_in(
+                    &mut time_base,
+                    core::ptr::null_mut(),
+                    usize::MAX,
+                    &calls(&program)
+                ),
                 Z_ERR_NULL
             );
             assert!(!zext_internal_time_base_check(&time_base));
@@ -491,10 +502,7 @@ mod tests {
                 now_ns: None,
                 ..calls(&program)
             };
-            assert_eq!(
-                zext_time_base_new(&mut time_base, storage(), &no_read),
-                Z_ERR_NULL
-            );
+            assert_eq!(made(&mut time_base, &no_read), Z_ERR_NULL);
             assert!(!zext_internal_time_base_check(&time_base));
         }
         assert_eq!(program.drops.load(Ordering::SeqCst), 0);
@@ -532,10 +540,7 @@ mod tests {
         let program = Program::default();
         unsafe {
             let mut time_base = null_time_base();
-            assert_eq!(
-                zext_time_base_new(&mut time_base, storage(), &calls(&program)),
-                Z_OK
-            );
+            assert_eq!(made(&mut time_base, &calls(&program)), Z_OK);
             assert!(zext_internal_time_base_check(&time_base));
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
@@ -577,6 +582,31 @@ mod tests {
     unsafe fn listening(
         time_base: Option<&zext_owned_time_base_t>,
     ) -> crate::session::z_owned_session_t {
+        let config = listener(c"tcp/127.0.0.1:0", time_base);
+        opened(config).expect("a session that listens on the loopback")
+    }
+
+    /// The session `config` opens, or what the open answered.
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "config-policy"))]
+    unsafe fn opened(
+        mut config: z_owned_config_t,
+    ) -> Result<crate::session::z_owned_session_t, ZResult> {
+        let mut session: crate::session::z_owned_session_t = core::mem::zeroed();
+        let code =
+            crate::session::z_open(&mut session, z_config_move(&mut config), core::ptr::null());
+        if code == Z_OK {
+            Ok(session)
+        } else {
+            Err(code)
+        }
+    }
+
+    /// A config that listens at `locator`, given `time_base` when there is one.
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "config-policy"))]
+    unsafe fn listener(
+        locator: &core::ffi::CStr,
+        time_base: Option<&zext_owned_time_base_t>,
+    ) -> z_owned_config_t {
         use crate::config::{zp_config_insert, Z_CONFIG_LISTEN_KEY};
         let mut config: z_owned_config_t = core::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);
@@ -592,7 +622,7 @@ mod tests {
             zp_config_insert(
                 z_config_loan_mut(&mut config),
                 Z_CONFIG_LISTEN_KEY,
-                c"tcp/127.0.0.1:0".as_ptr()
+                locator.as_ptr()
             ),
             Z_OK
         );
@@ -605,12 +635,7 @@ mod tests {
                 Z_OK
             );
         }
-        let mut session: crate::session::z_owned_session_t = core::mem::zeroed();
-        assert_eq!(
-            crate::session::z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-            Z_OK
-        );
-        session
+        config
     }
 
     /// The engine behind `session`, whichever the build has.
@@ -642,10 +667,7 @@ mod tests {
         program.now_ns.store(5_000_000_000, Ordering::SeqCst);
         unsafe {
             let mut time_base = null_time_base();
-            assert_eq!(
-                zext_time_base_new(&mut time_base, storage(), &calls(&program)),
-                Z_OK
-            );
+            assert_eq!(made(&mut time_base, &calls(&program)), Z_OK);
             let session = listening(Some(&time_base));
             let engine = engine_of(&session);
             let opened =
@@ -682,10 +704,7 @@ mod tests {
         // SAFETY: `program` outlives the time base and every session on it, each closed here.
         unsafe {
             let mut time_base = null_time_base();
-            assert_eq!(
-                zext_time_base_new(&mut time_base, storage(), &calls(&program)),
-                Z_OK
-            );
+            assert_eq!(made(&mut time_base, &calls(&program)), Z_OK);
             let count = wz_session_core::caps::HELD_SESSIONS + 1;
             let sessions: Vec<_> = (0..count).map(|_| listening(Some(&time_base))).collect();
             let now = |session| {
@@ -707,6 +726,73 @@ mod tests {
             zext_time_base_drop(zext_time_base_move(&mut time_base));
         }
         assert_eq!(program.drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// The memory a time base lies in is the program's from its drop on, whatever ran on it: two
+    /// sessions, which let go of it as they close, and an open the network refused. The program
+    /// closes the pages as its drop is called, so a session's thread, or a clock a session left
+    /// behind, that read the time after it would end the process. Turned red by a session whose
+    /// state lets go of its hold before a part that reads the time, or by a time base that writes
+    /// its own words after the program's drop.
+    #[cfg(all(feature = "peer", feature = "link-tcp", feature = "config-policy"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a port of the host's loopback, which isolation keeps from \
+                  the interpreter"
+    )]
+    fn the_storage_is_the_programs_once_its_drop_ran() {
+        struct Closing {
+            program: Program,
+            storage: ProgramStorage,
+        }
+        unsafe extern "C" fn read_closing(context: *mut c_void) -> u64 {
+            let closing = &*context.cast::<Closing>();
+            closing.program.now_ns.load(Ordering::SeqCst)
+        }
+        unsafe extern "C" fn close_storage(context: *mut c_void) {
+            let closing = &*context.cast::<Closing>();
+            closing.storage.take_back();
+            closing.program.drops.fetch_add(1, Ordering::SeqCst);
+        }
+        for refused in [false, true] {
+            let closing = Closing {
+                program: Program::default(),
+                storage: ProgramStorage::closed_when_taken_back(zext_time_base_storage_size),
+            };
+            let drops = || closing.program.drops.load(Ordering::SeqCst);
+            closing
+                .program
+                .now_ns
+                .store(5_000_000_000, Ordering::SeqCst);
+            let calls = zext_time_base_t {
+                struct_size: core::mem::size_of::<zext_time_base_t>(),
+                context: core::ptr::from_ref(&closing).cast_mut().cast(),
+                now_ns: Some(read_closing),
+                drop: Some(close_storage),
+            };
+            // SAFETY: `closing` outlives every hold of the time base, each let go of here.
+            unsafe {
+                let mut time_base = null_time_base();
+                let (at, len) = (closing.storage.at(), closing.storage.bytes());
+                assert_eq!(zext_time_base_new_in(&mut time_base, at, len, &calls), Z_OK);
+                if refused {
+                    // An address no interface of the host has (RFC 5737), so no listener binds it.
+                    let config = listener(c"tcp/192.0.2.1:7447", Some(&time_base));
+                    zext_time_base_drop(zext_time_base_move(&mut time_base));
+                    assert_eq!(drops(), 0, "CONTROL: the config holds it");
+                    assert!(opened(config).is_err(), "CONTROL: the open is refused");
+                } else {
+                    let sessions = [listening(Some(&time_base)), listening(Some(&time_base))];
+                    zext_time_base_drop(zext_time_base_move(&mut time_base));
+                    for session in sessions {
+                        assert_eq!(drops(), 0, "a session holds it");
+                        close(session);
+                    }
+                }
+            }
+            assert_eq!(drops(), 1, "refused: {refused}");
+        }
     }
 
     /// The CONTROL: a session given no time base runs on the system's clock, which the wall clock

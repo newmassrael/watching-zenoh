@@ -65,7 +65,7 @@ pub const ZEXT_MESSAGE_PUBLISHES: zext_message_direction_t = 1;
 pub const ZEXT_MESSAGE_SUBSCRIBES: zext_message_direction_t = 2;
 
 /// The bits of `has`: what a message's entry states.
-pub type zext_message_has_t = u8;
+pub type zext_message_has_t = u16;
 pub const ZEXT_MESSAGE_HAS_PERIOD: zext_message_has_t = 1;
 pub const ZEXT_MESSAGE_HAS_PROTECTION: zext_message_has_t = 2;
 pub const ZEXT_MESSAGE_HAS_SENDERS: zext_message_has_t = 4;
@@ -114,11 +114,11 @@ pub struct zext_message_entry_t {
     pub supervision_factor: u16,
     /// The `ZEXT_MESSAGE_HAS_*` bits.
     pub has: zext_message_has_t,
-    /// Whether a supervised stream can be lost before its first reception.
-    pub supervision_awaited: bool,
     /// How many senders a receiver binds its slots to; 0 for one stream.
     pub senders: u32,
-    pub reserved: u32,
+    /// Whether a supervised stream can be lost before its first reception.
+    pub supervision_awaited: bool,
+    pub reserved: [u8; 3],
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
@@ -131,9 +131,9 @@ const _: () = {
     assert!(offset_of!(zext_message_entry_t, replay_depth) == 2 * W + 8);
     assert!(offset_of!(zext_message_entry_t, supervision_factor) == 2 * W + 12);
     assert!(offset_of!(zext_message_entry_t, has) == 2 * W + 14);
-    assert!(offset_of!(zext_message_entry_t, supervision_awaited) == 2 * W + 15);
     assert!(offset_of!(zext_message_entry_t, senders) == 2 * W + 16);
-    assert!(offset_of!(zext_message_entry_t, reserved) == 2 * W + 20);
+    assert!(offset_of!(zext_message_entry_t, supervision_awaited) == 2 * W + 20);
+    assert!(offset_of!(zext_message_entry_t, reserved) == 2 * W + 21);
     assert!(size_of::<zext_message_entry_t>() == 2 * W + 24);
 };
 
@@ -148,9 +148,9 @@ impl Default for zext_message_entry_t {
             replay_depth: 0,
             supervision_factor: 0,
             has: 0,
-            supervision_awaited: false,
             senders: 0,
-            reserved: 0,
+            supervision_awaited: false,
+            reserved: [0; 3],
         }
     }
 }

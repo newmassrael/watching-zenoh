@@ -51,21 +51,20 @@ A set names unicast links and multicast groups together, so both are `LinkSlot`s
 The groups get slots: the rule "a multicast group is a link no slot names" goes, in both engines,
 so that a set means the same on either.
 
-- **The ranges.** The slots are numbered by the row a link came from, one range per kind, each
-  as wide as the build's limit on its rows (`DIAL_SLOTS`, `LISTENER_SLOTS`, `GROUP_SLOTS` in
-  `link_restriction.rs`): connect row `r` is slot `r`, listen row `n` slot
-  `MAX_STATIC_CONNECT + n`, group `k` slot `MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + k`. A build
-  whose three limits sum past 64 does not compile. `zext/links.h` states the slots as
-  `ZEXT_LINK_SLOT_DIAL(r)`, `ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)` over the
-  build's `ZEXT_LIMIT_*`, so a program names a slot by its row and kind, never by its number.
-  The slots past the three ranges name no link of the session's and are free for a table of peers.
+- **The ranges.** The slots are numbered by the row a link came from, one range per kind
+  (`DIAL_SLOTS`, `LISTENER_SLOTS`, `GROUP_SLOTS`, `NODE_SLOTS` in `link_restriction.rs`): connect
+  row `r` is slot `r` (0 to 15), listen row `n` slot `16 + n` (16 to 23), group `k` slot `24 + k`
+  (24 to 31), and 32 to 63 are the nodes' (3.1). The numbers are part of the C ABI, which
+  `zext/links.h` states as `ZEXT_LINK_SLOT_DIAL(r)`, `_LISTENER(n)`, `_GROUP(k)` and `_NODE(n)`, so
+  no limit of a build moves one: a program compiled against one library reads another the same. A
+  build that holds more rows of a kind than the kind has slots does not compile where a set names
+  links.
 - **Unicast.** Each connect row is a slot of its own: a link that walked the connect list is the
   slot of the row it reached, named as the link comes up, so an entity can pick one of two
   endpoints of one list. A listener's slot is fixed when the listener is configured (its row in
   the listen list), not by its index among the ports open now, which shifts when a port breaks.
 - **Groups.** The group in row `k` of the session's configured list of groups is the `k`-th group
-  slot, and a group past the build's `MAX_SESSION_GROUPS` names no slot, so only an entity that
-  states no set reaches it. The cooperative engine keeps it in the group face's link
+  slot. The cooperative engine keeps it in the group face's link
   (`link_sets::group`), which a fan-out's `Reach` tests a group by as it tests a face, before
   the write filter's match of that group under `write-filter-scope = link`. The name of a group in the configuration,
   and whether `LINK_SLOTS` grows, are decided by the work on several multicast groups per
@@ -97,11 +96,10 @@ that group of peers.
   it. The peer's name is written when the face comes up, before its declarations are replayed
   to it and before anything is sent on it, so no row meets the face under the port's name alone
   first; it is cleared when the face's link goes, so the dial role's next link is named afresh.
-- **One number, one thing.** A peer slot is a number the session derives for nothing else: the
-  open refuses a table whose slot is the dial role's (0), a port's (1 and the port's row) or a
-  group's (32 and the group's row), and a table that names one zid twice, so a set's bit never
-  means two kinds of link. The config's door refuses a row of no zid, a zid past 16 bytes, a slot
-  past 63 and a reserved byte set, with the config left as it was. The open refuses a table on a
+- **One number, one thing.** A peer slot is one of the nodes' (32 to 63), which no session numbers
+  a link of its own by, so a set's bit never means two kinds of link. The config's door judges the
+  whole table: it refuses a slot of another kind or past 63, a row of no zid, a zid past 16 bytes,
+  a zid named twice and a reserved byte set, with the config left as it was. The open refuses a table on a
   session whose `entity-link-restriction` is off, as no set would read it.
 - **Every kind of entity at once.** Nothing is added to a declaration: the set is the existing
   `links` member of each declaring door's options (subscriber, queryable, publisher, querier,
@@ -110,7 +108,7 @@ that group of peers.
   (`zext_link_set_from_slots`). The answers that name a link by its slot (`zext_link_get_facts`,
   matching link by link, a token's state) keep naming it by the slot its making gave it.
 - **Engines.** The cooperative engine takes the table in its config (`CoopConfig::peer_slots`),
-  judges it there against the slots of the session's own links with the refusals that cost nothing,
+  judges it there by the same rule with the refusals that cost nothing,
   before the open takes anything, and reads it as each face comes up. The pico ABI is that engine's alone, so
   no other engine is asked; the C ABI's door is a later step over the same engine call.
 - **Capability.** `peer-slots`, off by default, as zenoh-pico has no such table; it implies
@@ -315,9 +313,9 @@ a get gain nothing. A build that selects its policies when it runs may take `pee
 - Peer slots (3.1): two peers on one port, one named by the table, a subscriber limited to the
   peer's slot hears the named peer and not the other, and one limited to the port's slot hears
   both; a face whose peer the table does not name keeps the port's slot alone; the name goes with
-  the link; the open refuses a table slot that is a port's, the dial role's or a group's, and a
-  zid named twice; the door refuses a row of no zid, a zid past 16 bytes, a slot past 63 and a
-  reserved byte set, with the config left as it was.
+  the link; the door, and the open of a config made without it, refuse a slot that is not a node's,
+  a zid named twice, a row of no zid, a zid past 16 bytes and a reserved byte set, with the config
+  left as it was.
 
 ## 7. Order and what it waits on
 

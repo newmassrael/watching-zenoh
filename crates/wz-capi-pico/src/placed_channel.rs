@@ -23,12 +23,13 @@
 //! A drop gives up its hold under the lock and touches nothing after unless it was the last, so the
 //! last one never ends a lock another drop is still inside.
 
+use core::alloc::Layout;
 use core::ffi::c_void;
 use core::mem::{align_of, offset_of, size_of, MaybeUninit};
 use core::ptr::{self, addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::lent::{Lent, Unfit};
+use crate::lent::Lent;
 use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
 
 use crate::abi::{closure_make, element_copy_in, obj_drop, obj_null, KeepCopy, TypeFacts};
@@ -72,8 +73,8 @@ const fn default_capacity(element: usize, area: usize) -> usize {
 /// room of the arena's largest block, the largest message a session delivers and its key.
 const DEFAULT_ELEMENT_BYTES: usize = crate::process_pool::LARGEST_BLOCK - crate::bytes::HEAD;
 
-/// The alignment the program's storage is held to, as the object pools' region is
-/// (`zext_object_pool_place`).
+/// The alignment a channel lies on in the program's storage, which may start anywhere
+/// ([`Lent::told`]).
 const STORAGE_ALIGN: usize = 16;
 
 /// The shape of a channel: how many elements it holds and what it does when they are held.
@@ -484,7 +485,8 @@ struct Shape {
     max_bytes: usize,
     /// The bytes each slot of the reservation holds.
     element_bytes: usize,
-    bytes: usize,
+    /// What the channel takes of its storage.
+    layout: Layout,
 }
 
 /// The shape `options` states: the options' refusals (`crate::sized_in`),
@@ -503,11 +505,11 @@ unsafe fn shape(options: *const zext_channel_options_t) -> Result<Shape, ZResult
     if options.capacity == 0 {
         return Err(Z_EINVAL);
     }
-    let bytes = options
+    let layout = options
         .capacity
         .checked_mul(PLACE)
         .and_then(|places| places.checked_add(SLOTS_AT))
-        .filter(|bytes| isize::try_from(*bytes).is_ok())
+        .and_then(|bytes| Layout::from_size_align(bytes, STORAGE_ALIGN).ok())
         .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     let element_bytes = match options.element_bytes {
         0 => DEFAULT_ELEMENT_BYTES,
@@ -518,7 +520,7 @@ unsafe fn shape(options: *const zext_channel_options_t) -> Result<Shape, ZResult
         full,
         max_bytes: options.max_bytes,
         element_bytes,
-        bytes,
+        layout,
     })
 }
 
@@ -537,7 +539,7 @@ unsafe fn storage_size(options: *const zext_channel_options_t, out: *mut usize) 
         out.write(0);
         match shape(options) {
             Ok(shape) => {
-                out.write(shape.bytes);
+                out.write(Lent::told(shape.layout));
                 Z_OK
             }
             Err(code) => code,
@@ -581,16 +583,15 @@ unsafe fn new_in(
             Ok(shape) => shape,
             Err(code) => return code,
         };
-        match lent.fits(STORAGE_ALIGN, shape.bytes) {
-            Ok(()) => {}
-            Err(Unfit::Misaligned) => return Z_EINVAL,
-            Err(Unfit::Short) => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        }
+        let Some(storage) = lent.lay(shape.layout) else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
         let Some(slots) = crate::bytes::Reservation::reserve(shape.capacity, shape.element_bytes)
         else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
-        let at = lent.span().cast::<Placed>().as_ptr();
+        let at = storage.cast::<Placed>().as_ptr();
+        let storage = storage.cast::<c_void>().as_ptr();
         addr_of_mut!((*at).held).write(AtomicBool::new(true));
         addr_of_mut!((*at).kind).write(kind.tag());
         addr_of_mut!((*at).full).write(shape.full.tag());
@@ -1096,9 +1097,11 @@ pub unsafe extern "C" fn zext_channel_options_default(options: *mut zext_channel
 /// `storage` is null or storage a channel was placed in.
 #[no_mangle]
 pub unsafe extern "C" fn zext_channel_storage_held(storage: *const c_void) -> bool {
-    // SAFETY: the caller's: `held` is the first byte of a placed channel.
     guard_val(|| {
-        !storage.is_null() && unsafe { &*storage.cast::<AtomicBool>() }.load(Ordering::Acquire)
+        let placed = Lent::on(STORAGE_ALIGN, storage.cast_mut());
+        // SAFETY: the caller's: `held` is the first byte of a placed channel, which `new_in` laid
+        // at this address of the storage.
+        placed.is_some_and(|at| unsafe { at.cast::<AtomicBool>().as_ref() }.load(Ordering::Acquire))
     })
 }
 
@@ -1499,9 +1502,9 @@ mod tests {
         assert_eq!(bytes, 0, "nothing is answered for a refused shape");
     }
 
-    /// The storage size is the state and one owned element a place, and a shape no channel has is
-    /// refused with 0 written. Turned red by a size that leaves out the state, or a capacity of 0
-    /// or an unknown policy taken.
+    /// The storage size is the state and one owned element a place, wherever the storage starts, and
+    /// a shape no channel has is refused with 0 written. Turned red by a size that leaves out the
+    /// state or what its alignment may skip, or a capacity of 0 or an unknown policy taken.
     #[test]
     fn the_storage_size_holds_the_state_and_each_place_and_refuses_a_bad_shape() {
         let mut bytes = usize::MAX;
@@ -1511,7 +1514,10 @@ mod tests {
                 zext_channel_sample_storage_size(&options(4, ZEXT_CHANNEL_FULL_REFUSE), &mut bytes),
                 Z_OK
             );
-            assert_eq!(bytes, SLOTS_AT + 4 * size_of::<*mut c_void>());
+            assert_eq!(
+                bytes,
+                SLOTS_AT + 4 * size_of::<*mut c_void>() + (STORAGE_ALIGN - 1)
+            );
             for refused in [options(0, ZEXT_CHANNEL_FULL_REFUSE), options(4, 7)] {
                 bytes = usize::MAX;
                 assert_eq!(
@@ -1559,8 +1565,7 @@ mod tests {
         // SAFETY: every pointer is a live local or the boxed storage.
         unsafe {
             assert_eq!(zext_channel_sample_storage_size(&shape, &mut need), Z_OK);
-            let cases: [(*mut c_void, usize, ZResult); 3] = [
-                (base.cast::<u8>().add(1).cast(), need, Z_EINVAL),
+            let cases: [(*mut c_void, usize, ZResult); 2] = [
                 (base, need - 1, Z_ERR_SYSTEM_OUT_OF_MEMORY),
                 (ptr::null_mut(), need, Z_ERR_NULL),
             ];
@@ -1586,6 +1591,45 @@ mod tests {
             storage.0.iter().all(|byte| *byte == 0xA5),
             "a refused new_in writes nothing at the storage"
         );
+    }
+
+    /// A channel lies in as many bytes as the size call says wherever they start, held there until
+    /// its handle and its callback are dropped, and in one fewer from nowhere, nothing written of
+    /// the storage. Turned red by a storage refused for its address, or by a hold looked for
+    /// anywhere but where the channel lies.
+    #[test]
+    fn a_channel_lies_in_the_storage_it_was_told_wherever_it_starts() {
+        use wz_host_test_support::program_storage::lies_in_what_it_was_told;
+
+        unsafe extern "C" fn of_two(out: *mut usize) -> ZResult {
+            // SAFETY: the caller's.
+            unsafe { zext_channel_sample_storage_size(&options(2, ZEXT_CHANNEL_FULL_REFUSE), out) }
+        }
+        let mut placed = 0;
+        let lay = |at: *mut c_void, len: usize| {
+            // SAFETY: every pointer is a live local or the storage, writable for `len` bytes, which
+            // outlives the channel.
+            unsafe {
+                let mut callback: crate::pubsub::z_owned_closure_sample_t = core::mem::zeroed();
+                let mut handle = null_sample_handle();
+                let shape = options(2, ZEXT_CHANNEL_FULL_REFUSE);
+                let code = zext_channel_sample_new_in(&mut callback, &mut handle, at, len, &shape);
+                if code == Z_OK {
+                    placed += 1;
+                    assert!(zext_channel_storage_held(at));
+                    zext_channel_sample_drop(zext_channel_sample_move(&mut handle));
+                    assert!(zext_channel_storage_held(at), "the callback holds it");
+                    crate::pubsub::z_closure_sample_drop(crate::pubsub::z_closure_sample_move(
+                        &mut callback,
+                    ));
+                    assert!(!zext_channel_storage_held(at));
+                }
+                code
+            }
+        };
+        // SAFETY: `lay` dropped both holders of the channel it placed.
+        unsafe { lies_in_what_it_was_told(of_two, Z_ERR_SYSTEM_OUT_OF_MEMORY, lay) };
+        assert_ne!(placed, 0, "CONTROL: a channel was placed");
     }
 
     /// A `new_in` refused for its options, a `full` this library does not have or a capacity of 0,

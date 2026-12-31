@@ -17,7 +17,7 @@ use core::ffi::{c_char, CStr};
 use core::mem::size_of;
 
 use wz_session_core::group_locator::{parse_group_locator, PairRule};
-use wz_session_core::link_restriction::{LinkName, LinkSlot, GROUP_SLOTS};
+use wz_session_core::link_restriction::{LinkName, LinkSlot};
 use wz_session_core::policy::MulticastLoopback;
 
 use crate::abi::z_loaned_config_t;
@@ -92,9 +92,8 @@ crate::sized_in::sized_in!(unsafe zext_group_options_t);
 pub(crate) const MIN_GROUP_BATCH: u16 = 64;
 
 /// How many group rows a layer of a config holds, and how many groups a session joins whatever its
-/// `MAX_SESSION_GROUPS`: one for each group slot of a set of links, which the build's
-/// `MAX_SESSION_GROUPS` counts.
-pub(crate) const GROUP_ROWS: usize = (GROUP_SLOTS.end - GROUP_SLOTS.start) as usize;
+/// own `MAX_SESSION_GROUPS`: the build's.
+pub(crate) const GROUP_ROWS: usize = wz_session_core::caps::MAX_SESSION_GROUPS;
 
 /// What a row states of its group beside its locator; each `None` leaves it to the session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -301,7 +300,7 @@ pub unsafe extern "C" fn zext_group_options_default(options: *mut zext_group_opt
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, and for a longer `struct_size` with a byte set
 /// past this library's;
 /// `Z_ERR_CONFIG_FAILED_INSERT` when the config holds as many rows as the build's
-/// `MAX_SESSION_GROUPS` (the group slots) and `id` replaces none, or the heap has no room for the
+/// `MAX_SESSION_GROUPS` and `id` replaces none, or the heap has no room for the
 /// row. A refused call leaves the config as it was.
 ///
 /// # Safety
@@ -440,7 +439,7 @@ pub(crate) fn states_a_row(cfg: &ConfigState) -> bool {
 /// The groups a session opened from `cfg` joins beyond `listened`, the group its listen key names,
 /// in the order of their slots, or the code `z_open` answers, judged before anything is bound or
 /// dialled: `Z_ERR_CONFIG_INVALID_VALUE` for more groups, `listened` among them, than the
-/// session's `MAX_SESSION_GROUPS` (`limits`) admits or the group slots name, a group joined
+/// session's `MAX_SESSION_GROUPS` (`limits`) admits or the build's, a group joined
 /// twice, and a batch past the session's multicast batch; `ZEXT_ERR_UNSUPPORTED` for a loopback
 /// stated for a group that rides the program's transport (`rides_program`), whose sockets are the
 /// program's; `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's copy.
@@ -807,7 +806,7 @@ mod tests {
         );
     }
 
-    /// The door holds a row for each group slot, and refuses a new one past them with
+    /// The door holds a row for each group of the build, and refuses a new one past them with
     /// `Z_ERR_CONFIG_FAILED_INSERT` while it still takes a row that replaces one it holds. Turned
     /// red by a table with no bound, or one that refuses a replacement when it is full.
     #[test]
@@ -872,7 +871,10 @@ mod tests {
         assert_eq!(slot_of(true, 1), LinkSlot::group(2));
         assert_eq!(slot_of(false, 0), LinkSlot::group(0));
         assert_eq!(
-            slot_of(true, GROUP_ROWS - 1),
+            slot_of(
+                true,
+                wz_session_core::link_restriction::GROUP_SLOTS.len() - 1
+            ),
             None,
             "no slot past the last group's"
         );

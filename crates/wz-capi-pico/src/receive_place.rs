@@ -168,8 +168,8 @@ mod tests {
     use super::*;
     use crate::app_transport::{
         zext_link_kind_t, zext_link_result_t, zext_owned_transport_t, zext_transport_drop,
-        zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-        zext_transport_received, zext_transport_storage_t, zext_transport_t,
+        zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new_in,
+        zext_transport_received, zext_transport_storage_size, zext_transport_t,
         ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_FAILED, ZEXT_LINK_OK,
     };
     use crate::result::{
@@ -177,6 +177,7 @@ mod tests {
     };
     use core::cell::{Cell, RefCell};
     use core::ffi::c_char;
+    use wz_host_test_support::program_storage::ProgramStorage;
     use wz_session_core::app_link_table::{AppLinkKind, StreamHold};
     use wz_session_core::limit_binding::Quota;
 
@@ -293,10 +294,10 @@ mod tests {
         let mut this = zext_owned_transport_t {
             handle: core::ptr::null_mut(),
         };
-        let storage = Box::leak(Box::new(zext_transport_storage_t::new()));
+        let storage = ProgramStorage::leaked(zext_transport_storage_size);
         // SAFETY: `this` is writable, the storage the test's own, `calls` a whole table.
         assert_eq!(
-            unsafe { zext_transport_new(&mut this, storage, &calls) },
+            unsafe { zext_transport_new_in(&mut this, storage.at(), storage.bytes(), &calls) },
             Z_OK
         );
         this

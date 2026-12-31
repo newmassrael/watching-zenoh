@@ -4,7 +4,7 @@
 //! The report of what became of each send of one get, link by link (`zext_link_report_t`): an
 //! array the program owns, which the engine fills with one entry for each face or group a send of
 //! the get was decided for, in the order it decided them, and the count of the sends that found no
-//! room left in it. The report is the `report` member of `zext_get`'s options (`link-report`).
+//! room left in it. The report is the `link_report` member of `zext_get`'s options (`link-report`).
 //! Nothing is allocated: the entries are the program's, and so are the counts, zero from the door's
 //! read of the report on and counted in it as the entries are written. zenoh-pico reports no link
 //! apart.
@@ -752,7 +752,7 @@ mod world_tests {
         ended: &AtomicUsize,
     ) -> crate::result::ZResult {
         let ext = zext_get_options_t {
-            report,
+            link_report: report,
             ..zext_get_options_t::default()
         };
         let mut callback = z_moved_closure_reply_t {

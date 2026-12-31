@@ -247,9 +247,9 @@ impl GetOptions {
         options.destination = self.destination();
         options.fallback = self.fallback;
         if self.cut {
-            // A byte short of the whole is a program built before `report`, which is taken: the
-            // first version ends where `report` begins (zext/routing.h, get-link-report).
-            options.struct_size = core::mem::offset_of!(zext_get_options_t, report) - 1;
+            // A byte short of the whole is a program built before `link_report`, which is taken: the
+            // first version ends where `link_report` begins (zext/routing.h, get-link-report).
+            options.struct_size = core::mem::offset_of!(zext_get_options_t, link_report) - 1;
         }
         options
     }

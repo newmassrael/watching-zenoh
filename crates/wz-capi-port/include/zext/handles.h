@@ -481,7 +481,7 @@ typedef bool (ZEXT_CALL *zext_pfn_internal_closure_transfer_check_t)(
  *
  * The calls the program supplies. now_ns is required; drop may be NULL.
  * struct_size is sizeof(zext_time_base_t) as the program's header declares
- * it (THE SIZE OF A TABLE, at zext_transport_new). A vtable: its context
+ * it (THE SIZE OF A TABLE, at zext_transport_new_in). A vtable: its context
  * comes first, as the receiver. */
 typedef struct zext_time_base_t {
   size_t struct_size; /* sizeof this struct, set by the program */
@@ -490,21 +490,8 @@ typedef struct zext_time_base_t {
   void (ZEXT_CALL *drop)(void *context);
 } zext_time_base_t;
 
-/* Where a time base lies: storage of the program's, which it gives
- * zext_time_base_new (zext/node.h). It is all zero when first given (a
- * static, or ZEXT_TIME_BASE_STORAGE_INIT), and the program never frees it nor
- * uses it for anything else while it runs: a session may read the time base
- * after its last reference went. Once the time base's drop(context) ran, the
- * program may give the storage to zext_time_base_new again. Its bytes are
- * the library's to write. The same size on every target. */
-#define ZEXT_TIME_BASE_STORAGE_SIZE 120
-typedef struct zext_time_base_storage_t {
-  uint64_t _opaque[ZEXT_TIME_BASE_STORAGE_SIZE / 8];
-} zext_time_base_storage_t;
-#define ZEXT_TIME_BASE_STORAGE_INIT {{0}}
-
-/* The handle of a time base the library holds, made by zext_time_base_new
- * (zext/node.h) from a zext_time_base_t: owned by the program until its
+/* The handle of a time base the library holds, made by
+ * zext_time_base_new_in (zext/node.h) from a zext_time_base_t: owned by the program until its
  * drop, lent to the functions that read its time. */
 typedef struct zext_owned_time_base_t {
   void *_handle;
@@ -523,7 +510,7 @@ typedef struct zext_moved_time_base_t {
  *
  * The calls the program supplies. fill is required; drop may be NULL.
  * struct_size is sizeof(zext_entropy_t) as the program's header declares it
- * (THE SIZE OF A TABLE, at zext_transport_new). A vtable: its context comes
+ * (THE SIZE OF A TABLE, at zext_transport_new_in). A vtable: its context comes
  * first, as the receiver. */
 typedef struct zext_entropy_t {
   size_t struct_size; /* sizeof this struct, set by the program */
@@ -532,18 +519,8 @@ typedef struct zext_entropy_t {
   void (ZEXT_CALL *drop)(void *context);
 } zext_entropy_t;
 
-/* Where an entropy source lies: storage of the program's, which it gives
- * zext_entropy_new (zext/node.h) and keeps where it is, using it for nothing
- * else, until the source's drop(context) ran; from that call on it is the
- * program's again. Its bytes are the library's to write until then. The same
- * size on every target. */
-#define ZEXT_ENTROPY_STORAGE_SIZE 32
-typedef struct zext_entropy_storage_t {
-  uint64_t _opaque[ZEXT_ENTROPY_STORAGE_SIZE / 8];
-} zext_entropy_storage_t;
-
 /* The handle of an entropy source the library holds, made by
- * zext_entropy_new (zext/node.h) from a zext_entropy_t: owned by the program
+ * zext_entropy_new_in (zext/node.h) from a zext_entropy_t: owned by the program
  * until its drop, lent to the functions that draw from it. */
 typedef struct zext_owned_entropy_t {
   void *_handle;

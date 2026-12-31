@@ -50,10 +50,11 @@ use wz_capi_pico::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::stream_supervision::*;
 use wz_capi_pico::time_base::{
     zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
-    zext_time_base_new, zext_time_base_storage_t, zext_time_base_t,
+    zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
 };
 use wz_fuzz_pico_ext::{stated, Reader};
 use wz_host_test_support::fed_input::units;
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// The program's model clock: the milliseconds it sets, which its time base hands the library
 /// as nanoseconds.
@@ -162,19 +163,13 @@ fuzz_target!(|data: &[u8]| {
         now_ns: Some(read_ns),
         drop: None,
     };
-    // Every input lets go of its time base before it returns, so the next is given the storage
-    // again.
-    static STORAGE: zext_time_base_storage_t = zext_time_base_storage_t::new();
+    // Every input lets go of its time base before it returns, and the storage after it.
+    let storage = ProgramStorage::of(zext_time_base_storage_size);
     let mut time_base: zext_owned_time_base_t = unsafe { core::mem::zeroed() };
     // SAFETY: a local owned time base the door fills, over a clock that outlives it, in a storage
-    // never freed.
-    let made = unsafe {
-        zext_time_base_new(
-            &mut time_base,
-            core::ptr::from_ref(&STORAGE).cast_mut(),
-            &calls,
-        )
-    };
+    // freed after its last holder went.
+    let made =
+        unsafe { zext_time_base_new_in(&mut time_base, storage.at(), storage.bytes(), &calls) };
     assert_eq!(made, Z_OK, "time_base_new");
     let mut owned: zext_owned_stream_supervisor_t = unsafe { core::mem::zeroed() };
     // SAFETY: the storage and the clock outlive the supervisor, which is dropped below; the
@@ -346,6 +341,7 @@ fuzz_target!(|data: &[u8]| {
     drop(values);
     drop(watch);
     drop(clock);
+    drop(storage);
 });
 
 fn set_callback(this: *mut zext_loaned_stream_supervisor_t, watch: &Watch, on: bool) {

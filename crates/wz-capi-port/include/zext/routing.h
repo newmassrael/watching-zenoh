@@ -412,7 +412,7 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * @abi-revision(close-keep-open-refuse-pending). ZEXT_GET_FALLBACK_NONE (0)
  * asks nobody.
  *
- * report (link-report): where what became of each send of the get is
+ * link_report (link-report): where what became of each send of the get is
  * written, link by link (zext_link_report_t, zext/publication.h); NULL for
  * none. A report the call cannot fill refuses the get with the code its
  * reading answers, nothing asked; a library that cannot say what became of
@@ -422,10 +422,10 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * log is told of a get that asked nobody, the session's own queryables
  * included, at ZEXT_LOG_LEVEL_INFO (zext/node.h). Since revision
  * @abi-revision(get-link-report): the base of the struct ends where
- * report begins, so a program built before it states none.
+ * link_report begins, so a program built before it states none.
  *
  * Another fallback, a fallback without a destination or a reserved byte not
- * zero (reserved_report's included) is ZEXT_ERR_UNSUPPORTED. */
+ * zero (reserved_link_report's included) is ZEXT_ERR_UNSUPPORTED. */
 typedef struct zext_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -436,9 +436,10 @@ typedef struct zext_get_options_t {
   const z_id_t *destination;
   zext_get_fallback_t fallback;
   uint8_t reserved[7];
-  zext_link_report_t *report;
+  zext_link_report_t *link_report;
 #if SIZE_MAX == 0xFFFFFFFFu
-  uint32_t reserved_report; /* zero; report takes 8 bytes on every target */
+  uint32_t reserved_link_report; /* zero; link_report takes 8 bytes on every
+                                    target */
 #endif
 } zext_get_options_t;
 

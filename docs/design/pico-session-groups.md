@@ -62,8 +62,8 @@ that is no group locator, a locator past `MAX_GROUP_ENDPOINT_LEN`, an id outside
 reserved byte set, or an options `struct_size` below its base (the check of an id against the
 config's link names lands with `zext_config_link_name`, section 2); `ZEXT_ERR_UNSUPPORTED` for an options
 `struct_size` past the library's whose bytes past it are not all
-zero (a member this library does not have was set); `Z_ERR_CONFIG_FAILED_INSERT` when the config holds 32 rows
-(the group slots, section 2) or has no room left for the row's text, and `id` replaces none. How
+zero (a member this library does not have was set); `Z_ERR_CONFIG_FAILED_INSERT` when the config holds as many
+rows as the build's `MAX_SESSION_GROUPS` or has no room left for the row's text, and `id` replaces none. How
 many groups a session joins is judged at the open, against the session's `MAX_SESSION_GROUPS`
 (section 2). A refused call leaves the config as it was.
 
@@ -136,11 +136,12 @@ number says what it is, and the numbering of one kind never moves with the count
 
 | slots | link | engine's derivation |
 |---|---|---|
-| `DIAL_SLOTS` | connect row `r`, slot `r` | the row the link reached |
-| `LISTENER_SLOTS` | listener row `r`, slot `MAX_STATIC_CONNECT + r` | the listener's row |
-| `GROUP_SLOTS` | group `k` of the session's groups (section 1.3), the `k`-th group slot | the group's row |
+| `DIAL_SLOTS`, 0 to 15 | connect row `r`, slot `r` | the row the link reached |
+| `LISTENER_SLOTS`, 16 to 23 | listener row `r`, slot `16 + r` | the listener's row |
+| `GROUP_SLOTS`, 24 to 31 | group `k` of the session's groups (section 1.3), slot `24 + k` | the group's row |
 
-Each range is as wide as the build's limit on its rows (`link_restriction.rs`).
+The ranges are fixed (`link_restriction.rs`), part of the C ABI; 32 to 63 are the slots a table of
+peers gives nodes (`docs/design/entity-link-sets.md` section 3.1).
 
 A listener's row `r` is its place among the unicast entries of the listen list in the order the
 config writes them, not the order the binds finish in: the tokio engine numbers its listeners so
@@ -148,12 +149,11 @@ already (`ListenLeg::index`, `crates/wz-capi-core/src/drive.rs`, "The place it w
 its open takes the group entries out of the list before it numbers the rest
 (`crates/wz-capi-core/src/open_plan.rs`, `group_endpoints`). Group entries of the listen list take
 group slots, so a list that mixes the two kinds numbers each kind on its own. A pico session has one
-listener, row 0, slot 1. A listener past row 30 has no slot, as one past row 62 has none today; the
-zenoh-c ABI's sessions are the ones the narrowing could reach.
+listener, row 0, slot 16. A listener past row 7 has no slot.
 
 **Naming a listen entry: by its text, not its row number.** `zext_config_link_name(config,
 "listen", endpoint, id)` takes the entry as the config writes it, and the open turns it into the
-entry's row and so its slot (`1 + r` for a listener, the group's slot for a group entry). Reasons:
+entry's row and so its slot (`16 + r` for a listener, the group's slot for a group entry). Reasons:
 the text names the link it means, so a list reordered in a file keeps each name on its link, where a
 row number is a second numbering the program must keep in step with a list it may write elsewhere;
 the text needs no rule for which entries a row counts in a list that mixes listeners and groups; and
@@ -166,17 +166,17 @@ the unnamed groups of the document's listen list.
 **How many groups.** `MAX_SESSION_GROUPS` is a bound of the limits table
 (`deploy/wz-config.toml`, `WZ_LIMIT_MAX_SESSION_GROUPS`), default 4, the key's group among them. A
 config lowers it in `zext/limits` as it lowers any bound, never past the build's value; a build
-raises it, up to 32 (the group slots), and on the cooperative engine the groups its task cells hold
+raises it, up to 8 (the group slots), and on the cooperative engine the groups its task cells hold
 (`GROUP_FACES` = `MAX_TASKS`, default 16, `crates/wz-capi-coop/src/arena.rs`) bound it too. A
 bound, not a quota a config opens: every limit of the table a config may raise is a quota
 parameter, and the count of a session's groups is none.
 Nothing in the config is sized by it: the rows' text lies in the config's text store, as the keys'
-text does (`CONFIG_TEXT_BYTES`), and their index is a table of 32 small records, so the open, not the
+text does (`CONFIG_TEXT_BYTES`), and their index is a table of a small record a group of the build, so the open, not the
 door, judges the count, with `Z_ERR_CONFIG_INVALID_VALUE` past the session's limit. The engines lay
 out their group tables from the count the open hands them, as they do for one group.
 
 **Who owns the mapping.** `crates/wz-session-core/src/link_restriction.rs` owns the slot ranges
-(`DIAL_SLOT`, `LISTENER_SLOTS`, `GROUP_SLOTS`, `LinkSlot::listener(r)`, `LinkSlot::group(k)`), the
+(`DIAL_SLOTS`, `LISTENER_SLOTS`, `GROUP_SLOTS`, `LinkSlot::listener(r)`, `LinkSlot::group(k)`), the
 name rule (`LinkName`, a fixed-size value) and `LinkNames`, the fixed table of a session's names to
 slots (at most `LINK_SLOTS` rows, no allocation), engine-neutral and `no_std`. The pico
 ABI composes it at the open from the config (`crates/wz-capi-pico/src/session_groups.rs`, new) and

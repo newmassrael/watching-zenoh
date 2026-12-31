@@ -274,7 +274,7 @@ typedef uint8_t zext_link_address_family_t;
  * Z_EINVAL, as no queue of the link could take it: a stream's bytes are
  * handed in again in smaller calls.
  *
- * WHO OWNS WHAT. The program makes the transport (zext_transport_new) and
+ * WHO OWNS WHAT. The program makes the transport (zext_transport_new_in) and
  * names it in every call it makes, so it can hand in bytes while z_open is
  * still running the handshake of a dial. A config given the transport holds
  * a reference, and so does a session opened from it, for as long as it has a
@@ -283,13 +283,17 @@ typedef uint8_t zext_link_address_family_t;
  * program's drop(context), when it is not NULL, runs once, after the last
  * call of open, send and close, when the last reference goes.
  *
- * WHERE IT LIES. The transport and the count of its references lie in a
- * zext_transport_storage_t the program gives zext_transport_new; the library
- * takes no memory of its own for it. The program keeps the storage where it
- * is and uses it for nothing else until the transport's drop(context) ran
- * (a transport given no drop: until the program knows its last reference
- * went); from that call on the storage is the program's again, to free or to
- * give zext_transport_new again.
+ * WHERE IT LIES. The transport and the count of its references lie in storage
+ * the program gives zext_transport_new_in, as many bytes as
+ * zext_transport_storage_size answers; the library takes no memory of its own
+ * for it. Ask the size at run time, as a later library may take another
+ * number. The storage may start at any address and hold anything: nothing in
+ * it is read before it is written. The program keeps it where it is and uses
+ * it for nothing else until the transport's drop(context) is called (a
+ * transport given no drop: until the program knows its last reference went);
+ * from that call on the storage is the program's again, to free or to give
+ * another zext_transport_new_in. Storage a transport still lies in is not to
+ * be given again: the library cannot tell.
  *
  * HANDLES. The session names every link. open is handed the handle of the
  * link it opens, and the handle is valid before open is called, so the
@@ -429,19 +433,6 @@ typedef struct zext_transport_t {
   uint32_t reserved;                    /* zero */
 } zext_transport_t;
 
-/* Where a transport lies: storage of the program's, which it gives
- * zext_transport_new and keeps until the transport's drop(context) ran
- * (WHERE IT LIES). Its bytes are the library's to write, those this library
- * leaves unused too; it needs no initial value. The same size on every target,
- * and it stays this size: a transport takes less, so one may grow in it. Since
- * revision @abi-revision(transport-storage-256), before which it was 200
- * bytes: zext_transport_new is not told the size, so it refuses no storage for
- * it, and a program compiled with 200 is to be compiled again. */
-#define ZEXT_TRANSPORT_STORAGE_SIZE 256
-typedef struct zext_transport_storage_t {
-  uint64_t _opaque[ZEXT_TRANSPORT_STORAGE_SIZE / 8];
-} zext_transport_storage_t;
-
 typedef struct zext_owned_transport_t {
   void *_handle;
 } zext_owned_transport_t;
@@ -467,13 +458,23 @@ typedef struct zext_datagram_meta_t {
   const char *iface;       /* or NULL */
 } zext_datagram_meta_t;
 
-/* A transport over the calls in transport, which is copied, lying in storage
- * (WHERE IT LIES). this_ holds the null state on every error, and storage is
- * then untouched. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage or transport,
- * or a NULL open, send or close; Z_EINVAL for a struct_size short of the end
- * of close, or a datagram_facts bit no ZEXT_DATAGRAM_FACT_* names;
+#if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
+/* The bytes of storage a transport takes, wherever the storage starts, written
+ * to out (WHERE IT LIES). Z_OK; ZEXT_ERR_NULL for a NULL out. Since revision
+ * @abi-revision(storage-told-its-length).
+ * Requires: app-transport. Stable. */
+ZEXT_API z_result_t ZEXT_CALL zext_transport_storage_size(size_t *out);
+#endif
+
+/* A transport over the calls in transport, which is copied, lying in the len
+ * bytes at storage (WHERE IT LIES). this_ holds the null state on every error,
+ * and storage is then untouched. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage
+ * or transport, or a NULL open, send or close; Z_EINVAL for a struct_size
+ * short of the end of close, a datagram_facts bit no ZEXT_DATAGRAM_FACT_*
+ * names, or a len under what zext_transport_storage_size answers;
  * ZEXT_ERR_UNSUPPORTED for a reserved that is not 0, or for a struct_size past
- * this library's table whose bytes past it are not all zero.
+ * this library's table whose bytes past it are not all zero. Since revision
+ * @abi-revision(storage-told-its-length).
  *
  * THE SIZE OF A TABLE. A table of the program's calls (this one and
  * zext_time_base_t) is read no further than its struct_size; a call past it
@@ -487,9 +488,8 @@ typedef struct zext_datagram_meta_t {
  * Stable. */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
-zext_transport_new(zext_owned_transport_t *this_,
-                   zext_transport_storage_t *storage,
-                   const zext_transport_t *transport);
+zext_transport_new_in(zext_owned_transport_t *this_, void *storage,
+                      size_t len, const zext_transport_t *transport);
 
 /* The session opened from config uses transport for every link its connect
  * and listen locators name; a second call replaces the first. The config
@@ -747,8 +747,9 @@ zext_group_binding_from_locator(zext_group_binding_t *out, const char *locator);
 
 /* ================================================ pointer types of the functions */
 
-typedef z_result_t (ZEXT_CALL *zext_pfn_transport_new_t)(
-    zext_owned_transport_t *this_, zext_transport_storage_t *storage,
+typedef z_result_t (ZEXT_CALL *zext_pfn_transport_storage_size_t)(size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transport_new_in_t)(
+    zext_owned_transport_t *this_, void *storage, size_t len,
     const zext_transport_t *transport);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_transport_t)(
     z_loaned_config_t *config, const zext_loaned_transport_t *transport);

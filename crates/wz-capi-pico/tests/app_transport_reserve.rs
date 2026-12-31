@@ -28,14 +28,15 @@ use std::ffi::{c_char, c_void, CStr};
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
-    zext_transport_new, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_OK,
-    ZEXT_LINK_STREAM_LISTEN,
+    zext_transport_new_in, zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED,
+    ZEXT_LINK_OK, ZEXT_LINK_STREAM_LISTEN,
 };
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
     z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan_mut,
     z_session_move, zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 #[cfg(all(target_os = "linux", not(wz_sanitized), feature = "link-tcp"))]
 use {std::ffi::CString, wz_host_test_support::kept_port::KeptPort, wz_session_core::caps};
 
@@ -214,12 +215,9 @@ fn listeners_over_the_programs_transport_reserve_no_queue_of_a_link_not_given() 
     };
     unsafe {
         let mut transport: zext_owned_transport_t = std::mem::zeroed();
+        let storage = ProgramStorage::leaked(zext_transport_storage_size);
         assert_eq!(
-            zext_transport_new(
-                &mut transport,
-                Box::leak(Box::new(zext_transport_storage_t::new())),
-                &calls
-            ),
+            zext_transport_new_in(&mut transport, storage.at(), storage.bytes(), &calls),
             Z_OK
         );
         #[cfg(all(target_os = "linux", not(wz_sanitized), feature = "link-tcp"))]

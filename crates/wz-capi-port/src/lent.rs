@@ -39,6 +39,12 @@ pub enum Unfit {
     Short,
 }
 
+/// The bytes from `base` to the next address on `align`, a power of two.
+#[inline]
+fn pad(base: NonNull<u8>, align: usize) -> usize {
+    (base.as_ptr() as usize).wrapping_neg() & align.wrapping_sub(1)
+}
+
 impl<'m> Lent<'m> {
     /// The `len` bytes at `base`; `None` for a null `base`.
     ///
@@ -69,13 +75,51 @@ impl<'m> Lent<'m> {
     /// the two it does not.
     #[inline]
     pub fn fits(&self, align: usize, least: usize) -> Result<(), Unfit> {
-        if self.pad(align) != 0 {
+        if pad(self.base, align) != 0 {
             return Err(Unfit::Misaligned);
         }
         if self.len < least {
             return Err(Unfit::Short);
         }
         Ok(())
+    }
+
+    /// The bytes a program is told to lend for what `layout` says: as many as hold it wherever they
+    /// start, so whether a door takes a length never hangs on the address beside it.
+    #[inline]
+    pub const fn told(layout: Layout) -> usize {
+        // Exact for every layout: a size rounded up to its alignment is within `isize::MAX`.
+        layout
+            .size()
+            .saturating_add(layout.align().saturating_sub(1))
+    }
+
+    /// Where `layout` lies in the memory, its first address on the alignment; `None` for fewer bytes
+    /// than [`Self::told`] says.
+    #[inline]
+    pub fn lay(&self, layout: Layout) -> Option<NonNull<u8>> {
+        if self.len < Self::told(layout) {
+            return None;
+        }
+        Self::on(layout.align(), self.base.as_ptr().cast())
+    }
+
+    /// The first address from `base` on that is on `align`, a power of two: where [`Self::lay`] lays
+    /// what it was asked, found again from the memory's start alone. `None` for a null `base`.
+    #[inline]
+    pub fn on(align: usize, base: *mut c_void) -> Option<NonNull<u8>> {
+        let base = NonNull::new(base.cast::<u8>())?;
+        NonNull::new(base.as_ptr().wrapping_add(pad(base, align)))
+    }
+
+    /// Where `layout` lies in the `len` bytes at `base` ([`Self::lay`]); `None` for a null `base` too.
+    ///
+    /// # Safety
+    /// As [`Self::new`]'s, for as long as what is laid there stands.
+    #[inline]
+    pub unsafe fn lay_in(base: *mut c_void, len: usize, layout: Layout) -> Option<NonNull<u8>> {
+        // SAFETY: the caller's.
+        unsafe { Self::new(base, len) }?.lay(layout)
     }
 
     /// The memory as a span, for what keeps its own reach over it: a store that finds its parts by
@@ -142,16 +186,10 @@ impl<'m> Lent<'m> {
         self.take(layout.align(), layout.size())
     }
 
-    /// The bytes from the start to the next address on `align`, a power of two.
-    #[inline]
-    fn pad(&self, align: usize) -> usize {
-        (self.base.as_ptr() as usize).wrapping_neg() & align.wrapping_sub(1)
-    }
-
     /// The next `bytes` bytes on `align`, a power of two, out of what is left.
     #[inline]
     fn take(&mut self, align: usize, bytes: usize) -> Option<NonNull<u8>> {
-        let pad = self.pad(align);
+        let pad = pad(self.base, align);
         let taken = pad.checked_add(bytes)?;
         let left = self.len.checked_sub(taken)?;
         // SAFETY: `pad` and `taken` are at most the length, so both addresses lie in the memory or
@@ -247,6 +285,29 @@ mod tests {
             Err(Unfit::Misaligned)
         );
         assert_eq!(lent(&mut memory, 3, 0).fits(1, 0), Ok(()));
+    }
+
+    /// Memory as long as `told` says holds the layout from every address, on its alignment and
+    /// within it, and one byte fewer is refused from every address, an aligned one too. Turned red
+    /// by a length told without what alignment may skip, by a place off the alignment, or by a
+    /// refusal that hangs on the address.
+    #[test]
+    fn a_layout_lies_in_the_length_told_wherever_it_starts() {
+        for (size, align) in [(1, 1), (3, 8), (24, 8), (17, 16), (0, 4)] {
+            let layout = Layout::from_size_align(size, align).expect("a layout");
+            let told = Lent::told(layout);
+            for from in 0..16 {
+                let mut memory = Memory([0; 64]);
+                let whole = lent(&mut memory, from, told);
+                let (start, len) = (whole.span().as_ptr() as *mut u8 as usize, told);
+                let at = whole.lay(layout).expect("as long as told").as_ptr() as usize;
+                assert_eq!(at % align, 0, "{size} on {align} from {from}");
+                assert!(start <= at && at + size <= start + len);
+                if told != 0 {
+                    assert!(lent(&mut memory, from, told - 1).lay(layout).is_none());
+                }
+            }
+        }
     }
 
     /// Parts are carved one after the other, each on its type's alignment, within the memory and
