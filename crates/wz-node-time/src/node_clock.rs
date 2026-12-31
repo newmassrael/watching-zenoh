@@ -899,11 +899,11 @@ impl NodeHlc {
     /// process's own: the registered sources when there are any, the system clock when there are
     /// none. For a host that keeps its registry elsewhere, and for a test that must not share one.
     #[cfg(feature = "clock-source")]
-    pub fn for_node_with_registry_by<S: wz_session_core::epoch::EpochSource + Send + Sync>(
+    pub fn for_node_with_registry_by(
         zid: &[u8],
         whatami: WhatAmI,
         enabled: TimestampingEnabled,
-        registry: &'static crate::clock_registry::ClockRegistry<'static, S>,
+        registry: &'static crate::clock_registry::ClockRegistry<'static>,
         policy: &SessionPolicy,
         limits: &RuntimeLimits,
     ) -> Self {

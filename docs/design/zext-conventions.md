@@ -519,7 +519,11 @@ context)` builds it, and the door that takes it takes the moved form. Its
 `call` is `void call(const T *event, void *context)`: context last, as in
 zenoh-pico. A callback that runs only inside the call that takes it (a
 visitor, such as `zext_segment_piece_fn`) is a function pointer plus a
-context, with the context also last. A vtable (`zext_transport_t`,
+context, with the context also last. A callback the library calls again and
+again for an answer (`zext_clock_read_fn`, `zext_snapshot_source_fn`) is told
+no event, so it has no closure type: the door that registers it takes `read`,
+`drop` and `context`, in that order, and owns the three as a closure from the
+call on, also when it refuses them. A vtable (`zext_transport_t`,
 `zext_time_base_t`) passes its context first, as the receiver. A type never
 mixes the two orders.
 

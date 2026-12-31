@@ -28,14 +28,16 @@
 //! in, then reads the state word again: if the word moved (a release began, or a release and a new
 //! opening came and went) it counts itself out and looks again. A release moves the word first,
 //! then waits until no door is in, and only then drops the log, takes the registry's slots back and
-//! marks the instruments released: its caller frees the block after that. Both sides use
-//! sequentially consistent operations, so of a door counting itself in and a release moving the
-//! word at once, one sees the other.
+//! marks the instruments released. Both sides use sequentially consistent operations, so of a door
+//! counting itself in and a release moving the word at once, one sees the other.
 //!
 //! A node reading the time does not enter: it reads the registry under the registry's own lock
 //! (`Instruments::clocks`), which holds no source while the instruments are not open, so the
-//! system clock answers then. Taking the slots back waits for that lock, so a reading that is
-//! calling a program's clock keeps a release waiting until the clock returns.
+//! system clock answers then. It calls a program's clock out of the lock and out of the block, from
+//! a copy of its own, so a release does not wait for a clock being read.
+//!
+//! The clocks held at a release are handed to its caller ([`Released`]), who lets go of them once it
+//! holds no lock a drop of the program's may ask for, and frees the block after that.
 
 use core::alloc::Layout;
 #[cfg(feature = "event-ring")]
@@ -52,7 +54,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::process_limits::ProcessRows;
 
 #[cfg(feature = "clock-source")]
-use crate::clock_registry::{ClockRegistry, ClockSlot, ReadCallback, RegisteredOrSystem};
+use crate::clock_registry::{ClockRegistry, ClockSlot, RegisteredOrSystem, TakenBack};
 #[cfg(feature = "event-ring")]
 use crate::event_log::{EventLog, Slot};
 
@@ -129,6 +131,29 @@ pub struct Opened {
     generation: u32,
 }
 
+/// What a release let go of, which lies in the instruments' block until this goes: the clocks the
+/// program registered, whose drops run as it does.
+#[must_use = "the drops are the program's, run with no lock held, before the block goes"]
+pub struct Released {
+    #[cfg(feature = "clock-source")]
+    clocks: Option<TakenBack<'static>>,
+}
+
+impl Released {
+    /// Run the drops of the clocks held at the release, on the calling thread, which holds no lock
+    /// a drop of the program's may ask for.
+    pub fn let_go(self) {
+        #[cfg(feature = "clock-source")]
+        drop(self.clocks);
+    }
+
+    /// Run none of the drops: for an image being unloaded, which does not call the program.
+    pub fn abandon(self) {
+        #[cfg(feature = "clock-source")]
+        core::mem::forget(self.clocks);
+    }
+}
+
 /// How many slots each instrument lays in the block an opening is handed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slots {
@@ -172,7 +197,7 @@ fn placed(slots: Slots) -> Option<Placed> {
         .0;
     #[cfg(feature = "clock-source")]
     let (layout, clocks_at) = layout
-        .extend(Layout::array::<ClockSlot<ReadCallback>>(slots.clocks).ok()?)
+        .extend(Layout::array::<ClockSlot>(slots.clocks).ok()?)
         .ok()?;
     Some(Placed {
         layout: layout.pad_to_align(),
@@ -196,7 +221,7 @@ pub struct Instruments {
     #[cfg(feature = "event-ring")]
     log: UnsafeCell<MaybeUninit<EventLog<'static>>>,
     #[cfg(feature = "clock-source")]
-    clocks: ClockRegistry<'static, ReadCallback>,
+    clocks: ClockRegistry<'static>,
 }
 
 // SAFETY: the log is written only by an opening between `OPENING` and `OPEN` and dropped only by a
@@ -332,23 +357,23 @@ impl Instruments {
         {
             // SAFETY: the caller's: the registry's places lie inside the block, aligned, after the
             // log's slots.
-            let base =
-                unsafe { block.as_ptr().add(placed.clocks_at) }.cast::<ClockSlot<ReadCallback>>();
+            let base = unsafe { block.as_ptr().add(placed.clocks_at) }.cast::<ClockSlot>();
             // SAFETY: a place is one whatever the block held there, and they are the registry's
             // alone until the release takes them back, before the block can go.
-            let places: &'static mut [ClockSlot<ReadCallback>] =
+            let places: &'static mut [ClockSlot] =
                 unsafe { core::slice::from_raw_parts_mut(base, slots.clocks) };
-            self.clocks.lend(places);
+            // None is held: the release before this opening took them back.
+            drop(self.clocks.lend(places));
         }
         self.word.store(word(generation, OPEN), Ordering::SeqCst);
         Ok(Opened { generation })
     }
 
     /// Let the instruments go: the doors are refused from now on, the release waits until no door
-    /// is in, the log is dropped and the registry's places are taken back once no reading is in
-    /// them, so the opener may free the block when this returns. Refused for a token not of the
-    /// opening that holds them.
-    pub fn release(&self, opened: Opened) -> Result<(), ReleaseRefused> {
+    /// is in, the log is dropped and the registry's places are taken back, so the opener may free
+    /// the block once what this returns has gone. Refused for a token not of the opening that holds
+    /// them.
+    pub fn release(&self, opened: Opened) -> Result<Released, ReleaseRefused> {
         self.release_pausing(opened, core::hint::spin_loop)
     }
 
@@ -358,7 +383,7 @@ impl Instruments {
         &self,
         opened: Opened,
         mut pause: impl FnMut(),
-    ) -> Result<(), ReleaseRefused> {
+    ) -> Result<Released, ReleaseRefused> {
         let generation = opened.generation;
         self.word
             .compare_exchange(
@@ -377,12 +402,13 @@ impl Instruments {
             // written and nothing reads it.
             unsafe { (*self.log.get()).assume_init_drop() };
         }
-        // The places go back once no reading is in them; their sources are dropped with them.
-        #[cfg(feature = "clock-source")]
-        let _ = self.clocks.take_back();
+        let released = Released {
+            #[cfg(feature = "clock-source")]
+            clocks: self.clocks.take_back(),
+        };
         let next = generation.wrapping_add(1) & (u32::MAX >> STATE_BITS);
         self.word.store(word(next, RELEASED), Ordering::SeqCst);
-        Ok(())
+        Ok(released)
     }
 
     /// Enter open instruments for the length of a door's call, or the reason they are closed.
@@ -413,7 +439,7 @@ impl Instruments {
     /// The registry of the clocks a program registers, which a node reads the time from: it holds
     /// no clock while the instruments are not open, and the system clock answers then.
     #[cfg(feature = "clock-source")]
-    pub fn clocks(&self) -> &ClockRegistry<'static, ReadCallback> {
+    pub fn clocks(&self) -> &ClockRegistry<'static> {
         &self.clocks
     }
 
@@ -422,7 +448,7 @@ impl Instruments {
     #[cfg(feature = "clock-source")]
     pub fn with_clocks<R>(
         &self,
-        each: impl FnOnce(&ClockRegistry<'static, ReadCallback>) -> R,
+        each: impl FnOnce(&ClockRegistry<'static>) -> R,
     ) -> Result<R, Closed> {
         let _entered = self.enter()?;
         Ok(each(&self.clocks))
@@ -459,7 +485,7 @@ pub unsafe fn open(
 }
 
 /// Let the process's instruments go ([`Instruments::release`]).
-pub fn release(opened: Opened) -> Result<(), ReleaseRefused> {
+pub fn release(opened: Opened) -> Result<Released, ReleaseRefused> {
     PROCESS.release(opened)
 }
 
@@ -471,7 +497,7 @@ pub fn with_log<R>(each: impl FnOnce(&EventLog<'static>) -> R) -> Result<R, Clos
 
 /// The process's registry of clocks ([`Instruments::clocks`]).
 #[cfg(feature = "clock-source")]
-pub fn clocks() -> &'static ClockRegistry<'static, ReadCallback> {
+pub fn clocks() -> &'static ClockRegistry<'static> {
     PROCESS.clocks()
 }
 
@@ -488,9 +514,7 @@ pub fn epoch() -> RegisteredOrSystem {
 /// `each` handed the process's registry of clocks, or the reason the instruments are closed
 /// ([`Instruments::with_clocks`]).
 #[cfg(feature = "clock-source")]
-pub fn with_clocks<R>(
-    each: impl FnOnce(&ClockRegistry<'static, ReadCallback>) -> R,
-) -> Result<R, Closed> {
+pub fn with_clocks<R>(each: impl FnOnce(&ClockRegistry<'static>) -> R) -> Result<R, Closed> {
     PROCESS.with_clocks(each)
 }
 
@@ -553,6 +577,8 @@ pub fn open_on_host_pages() -> Result<(), OpenRefused> {
 mod tests {
     use super::*;
     #[cfg(feature = "clock-source")]
+    use crate::clock_registry::{ClockCall, ReadCallback};
+    #[cfg(feature = "clock-source")]
     use std::sync::atomic::AtomicBool;
 
     /// The slots of a log of `log` records and no clock.
@@ -598,7 +624,7 @@ mod tests {
         assert_eq!(emit(&owner, 1), Ok(()));
         assert_eq!(owner.with_log(|log| log.capacity()), Ok(4));
 
-        owner.release(opened).expect("the opener releases");
+        let _ = owner.release(opened).expect("the opener releases");
         assert_eq!(owner.standing(), Standing::Released);
         assert_eq!(emit(&owner, 1), Err(Closed::Released));
 
@@ -611,7 +637,7 @@ mod tests {
             Ok(0),
             "a new opening's log is a new one"
         );
-        owner.release(again).expect("release");
+        let _ = owner.release(again).expect("release");
     }
 
     /// A second opening, as a second ABI of the process makes, finds the instruments open and
@@ -640,19 +666,22 @@ mod tests {
         let stale = Opened {
             generation: opened.generation.wrapping_add(1),
         };
-        assert_eq!(owner.release(stale), Err(ReleaseRefused::NotTheOpener));
+        assert_eq!(
+            owner.release(stale).err(),
+            Some(ReleaseRefused::NotTheOpener)
+        );
         assert_eq!(owner.standing(), Standing::Open);
         let old = Opened {
             generation: opened.generation,
         };
-        owner.release(opened).expect("the opener releases");
+        let _ = owner.release(opened).expect("the opener releases");
         let (third, third_bytes) = block(log_of(4), 0);
         // SAFETY: as above.
         let reopened =
             unsafe { owner.open(third, third_bytes, true, log_of(4)) }.expect("opens again");
-        assert_eq!(owner.release(old), Err(ReleaseRefused::NotTheOpener));
+        assert_eq!(owner.release(old).err(), Some(ReleaseRefused::NotTheOpener));
         assert_eq!(owner.standing(), Standing::Open);
-        owner.release(reopened).expect("release");
+        let _ = owner.release(reopened).expect("release");
     }
 
     /// An opening lays empty slots over memory not said to be zero, so its log reads nothing it
@@ -690,7 +719,7 @@ mod tests {
             owner.with_log(|log| log.observer().reader().poll()),
             Ok(Read::Empty)
         );
-        owner.release(opened).expect("release");
+        let _ = owner.release(opened).expect("release");
     }
 
     /// A release waits for the door that is in, and the door reads the log whole until it is out;
@@ -705,7 +734,7 @@ mod tests {
         let opened = unsafe { owner.open(at, bytes, true, log_of(4)) }.expect("open");
         let mut entered = Some(owner.enter().expect("open"));
         let mut waits = 0;
-        owner
+        let _ = owner
             .release_pausing(opened, || {
                 waits += 1;
                 let door = entered.take().expect("the release waits for no door");
@@ -727,18 +756,20 @@ mod tests {
         }
     }
 
-    /// What the test's clock reads, and whether a reading is inside it.
+    /// What the test's clock reads, whether a reading is inside it, and how it was let go of.
     #[cfg(feature = "clock-source")]
     struct Dial {
         secs: u64,
         reading: AtomicBool,
+        drops: AtomicU32,
+        dropped_inside_a_reading: AtomicBool,
     }
 
     #[cfg(feature = "clock-source")]
     unsafe extern "C" fn read_dial(
-        context: *mut core::ffi::c_void,
         secs: *mut u64,
         nanos: *mut u32,
+        context: *mut core::ffi::c_void,
     ) -> i8 {
         // SAFETY: the context is a leaked `Dial`, and the outputs are the reader's locals.
         unsafe {
@@ -753,33 +784,60 @@ mod tests {
         0
     }
 
-    /// A clock reading `secs`.
     #[cfg(feature = "clock-source")]
-    fn dial(secs: u64) -> (&'static Dial, ReadCallback) {
-        let dial: &'static Dial = Box::leak(Box::new(Dial {
-            secs,
-            reading: AtomicBool::new(false),
-        }));
-        // SAFETY: the read is safe from any thread, and the leaked context outlives the source.
-        let source = unsafe {
-            ReadCallback::context_first(read_dial, dial as *const Dial as *mut core::ffi::c_void)
-        };
-        (dial, source)
+    unsafe extern "C" fn drop_dial(context: *mut core::ffi::c_void) {
+        // SAFETY: the context is a leaked `Dial`.
+        let dial = unsafe { &*(context as *const Dial) };
+        dial.dropped_inside_a_reading
+            .fetch_or(dial.reading.load(Ordering::SeqCst), Ordering::SeqCst);
+        dial.drops.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "clock-source")]
+    impl Dial {
+        /// A clock reading `secs`.
+        fn at(secs: u64) -> &'static Self {
+            Box::leak(Box::new(Self {
+                secs,
+                reading: AtomicBool::new(false),
+                drops: AtomicU32::new(0),
+                dropped_inside_a_reading: AtomicBool::new(false),
+            }))
+        }
+
+        fn source(&'static self) -> ReadCallback {
+            // SAFETY: the read and the drop are safe from any thread, and the leaked context
+            // outlives them.
+            unsafe {
+                ReadCallback::new(
+                    ClockCall::ContextLast(read_dial),
+                    Some(drop_dial),
+                    (self as *const Self).cast_mut().cast(),
+                )
+            }
+        }
+
+        fn drops(&self) -> u32 {
+            self.drops.load(Ordering::SeqCst)
+        }
     }
 
     /// The doors that change the registry are refused by name before the opening and after the
     /// release, when the registry holds no clock and the system clock answers a node; open, it
-    /// holds as many clocks as the places laid, and a new opening's registry starts empty. Turned
-    /// red by a registration that lands outside an opening, or a clock kept past the release.
+    /// holds as many clocks as the places laid, and a new opening's registry starts empty. What a
+    /// release let go of is dropped as its caller lets it go, and not before. Turned red by a
+    /// registration that lands outside an opening, or a clock kept past the release.
     #[cfg(feature = "clock-source")]
     #[test]
     fn the_clock_doors_are_refused_before_the_opening_and_after_the_release() {
-        use crate::clock_registry::{RegisteredOrSystem, RegistryFull};
+        use crate::clock_registry::{NotRegistered, RegisteredOrSystem};
         use wz_session_core::epoch::EpochSource;
         let owner: &'static Instruments = Box::leak(Box::new(Instruments::new()));
-        let (_, source) = dial(4_000_000_000);
+        let dial = Dial::at(4_000_000_000);
         assert_eq!(
-            owner.with_clocks(|clocks| clocks.register(source)).err(),
+            owner
+                .with_clocks(|clocks| clocks.register(dial.source()).is_ok())
+                .err(),
             Some(Closed::NotOpen)
         );
         let node = RegisteredOrSystem::over(owner.clocks());
@@ -795,7 +853,7 @@ mod tests {
             "places laid empty over a used block"
         );
         let first = owner
-            .with_clocks(|clocks| clocks.register(source))
+            .with_clocks(|clocks| clocks.register(dial.source()))
             .expect("open")
             .expect("room");
         assert_eq!(
@@ -803,17 +861,23 @@ mod tests {
             Ok(4_000_000_000)
         );
         assert!(owner
-            .with_clocks(|clocks| clocks.register(source))
+            .with_clocks(|clocks| clocks.register(dial.source()))
             .is_ok_and(|registered| registered.is_ok()));
         assert_eq!(
-            owner.with_clocks(|clocks| clocks.register(source)),
-            Ok(Err(RegistryFull)),
+            owner.with_clocks(|clocks| clocks.register(dial.source()).is_ok()),
+            Ok(false),
             "two places"
         );
+        let refused = dial.drops();
 
-        owner.release(opened).expect("the opener releases");
+        let released = owner.release(opened).expect("the opener releases");
+        assert_eq!(dial.drops(), refused, "the caller lets go of them");
+        drop(released);
+        assert_eq!(dial.drops(), refused + 2);
         assert_eq!(
-            owner.with_clocks(|clocks| clocks.unregister(first)).err(),
+            owner
+                .with_clocks(|clocks| clocks.unregister(first).is_ok())
+                .err(),
             Some(Closed::Released)
         );
         assert!(owner.clocks().is_empty(), "the clocks went with the places");
@@ -828,20 +892,24 @@ mod tests {
             owner.clocks().is_empty(),
             "a new opening's registry is a new one"
         );
-        assert_eq!(
-            owner.with_clocks(|clocks| clocks.unregister(first)),
-            Ok(false),
+        assert!(
+            matches!(
+                owner.with_clocks(|clocks| clocks.unregister(first)),
+                Ok(Err(NotRegistered))
+            ),
             "a handle of the earlier opening names no clock"
         );
-        owner.release(again).expect("release");
+        let _ = owner.release(again).expect("release");
     }
 
-    /// A release takes the registry's places back only once a reading calling a program's clock
-    /// has returned, so the block it frees after holds no reader: under every schedule of the two.
-    /// Turned red by a release that takes the places from under a reading.
+    /// A release beside a reading that calls a program's clock does not wait for it, and the
+    /// clock is let go of once, after the reading, whichever of the two ends last: under every
+    /// schedule of the two, the block overwritten as soon as the release's caller may free it.
+    /// Turned red by a clock dropped under a reading, one dropped by both or neither, or a reading
+    /// that goes back into the block.
     #[cfg(feature = "clock-source")]
     #[test]
-    fn a_release_waits_for_a_clock_being_read() {
+    fn a_release_beside_a_reading_leaves_the_clock_to_the_last_of_them() {
         use crate::clock_registry::RegisteredOrSystem;
         use std::sync::atomic::AtomicUsize;
         use std::sync::Arc;
@@ -854,9 +922,9 @@ mod tests {
             let (at, bytes) = block(clocks_of(1), 0);
             // SAFETY: the leaked block is the run's alone and zero.
             let opened = unsafe { owner.open(at, bytes, true, clocks_of(1)) }.expect("open");
-            let (dial, source) = dial(4_100_000_000);
+            let dial = Dial::at(4_100_000_000);
             owner
-                .with_clocks(|clocks| clocks.register(source))
+                .with_clocks(|clocks| clocks.register(dial.source()))
                 .expect("open")
                 .expect("room");
             scope(|scope| {
@@ -865,21 +933,93 @@ mod tests {
                         .try_since_epoch()
                         .is_ok()
                 });
-                let began_inside = dial.reading.load(Ordering::SeqCst);
-                owner.release(opened).expect("the opener releases");
-                assert!(
-                    !dial.reading.load(Ordering::SeqCst),
-                    "the places went under a reading"
-                );
-                counted.fetch_add(usize::from(began_inside), Ordering::SeqCst);
+                let _ = owner.release(opened).expect("the opener releases");
+                // SAFETY: the block is the test's again, as an opener's that frees it.
+                unsafe { core::ptr::write_bytes(at.as_ptr(), 0xff, bytes) };
+                counted.fetch_add(usize::from(dial.drops() == 0), Ordering::SeqCst);
                 assert!(reading.join(), "the program's clock or the system's");
             });
+            assert_eq!(dial.drops(), 1, "let go of once");
+            assert!(!dial.dropped_inside_a_reading.load(Ordering::SeqCst));
             assert!(owner.clocks().is_empty());
         });
         assert!(
             met.load(Ordering::SeqCst) > 0,
             "CONTROL: no schedule released inside a reading"
         );
+    }
+
+    /// A clock may take its own registration back from inside its read, and let the instruments
+    /// go: neither waits for the read it is made from, and the clock is dropped after it. Turned
+    /// red by a removal that waits for every reading, or that drops the clock being read.
+    #[cfg(feature = "clock-source")]
+    #[test]
+    fn a_clock_unregisters_itself_from_inside_its_read() {
+        use crate::clock_registry::{RegisteredOrSystem, SourceId};
+        use wz_session_core::epoch::EpochSource;
+        struct Leaves {
+            owner: &'static Instruments,
+            handle: AtomicU32,
+            left: AtomicBool,
+            drops: AtomicU32,
+        }
+        unsafe extern "C" fn leave(
+            secs: *mut u64,
+            nanos: *mut u32,
+            context: *mut core::ffi::c_void,
+        ) -> i8 {
+            // SAFETY: the context is a leaked `Leaves`, and the outputs are the reader's locals.
+            unsafe {
+                let this = &*(context as *const Leaves);
+                let own = SourceId::from_raw(this.handle.load(Ordering::SeqCst));
+                let left = this
+                    .owner
+                    .with_clocks(|clocks| clocks.unregister(own))
+                    .is_ok_and(|removed| removed.is_ok_and(|let_go| let_go.is_none()));
+                let kept = this.drops.load(Ordering::SeqCst) == 0;
+                this.left.store(left && kept, Ordering::SeqCst);
+                *secs = 4_200_000_000;
+                *nanos = 0;
+            }
+            0
+        }
+        unsafe extern "C" fn left(context: *mut core::ffi::c_void) {
+            // SAFETY: the context is a leaked `Leaves`.
+            let this = unsafe { &*(context as *const Leaves) };
+            this.drops.fetch_add(1, Ordering::SeqCst);
+        }
+        wz_host_sync::model::check(|| {
+            let owner: &'static Instruments = Box::leak(Box::new(Instruments::new()));
+            let (at, bytes) = block(clocks_of(1), 0);
+            // SAFETY: the leaked block is the run's alone and zero.
+            let opened = unsafe { owner.open(at, bytes, true, clocks_of(1)) }.expect("open");
+            let leaves: &'static Leaves = Box::leak(Box::new(Leaves {
+                owner,
+                handle: AtomicU32::new(0),
+                left: AtomicBool::new(false),
+                drops: AtomicU32::new(0),
+            }));
+            // SAFETY: the read is safe from any thread, and the leaked context outlives it.
+            let source = unsafe {
+                ReadCallback::new(
+                    ClockCall::ContextLast(leave),
+                    Some(left),
+                    (leaves as *const Leaves).cast_mut().cast(),
+                )
+            };
+            let id = owner
+                .with_clocks(|clocks| clocks.register(source))
+                .expect("open")
+                .expect("room");
+            leaves.handle.store(id.into_raw(), Ordering::SeqCst);
+            let read = RegisteredOrSystem::over(owner.clocks()).try_since_epoch();
+            assert_eq!(read.map(|now| now.secs), Ok(4_200_000_000));
+            assert!(leaves.left.load(Ordering::SeqCst), "held until it returned");
+            assert_eq!(leaves.drops.load(Ordering::SeqCst), 1, "dropped after");
+            assert!(owner.clocks().is_empty());
+            let _ = owner.release(opened).expect("the opener releases");
+            assert_eq!(leaves.drops.load(Ordering::SeqCst), 1, "and once");
+        });
     }
 
     /// The registry's places lie after the log's slots in one block, each aligned as it asks.
@@ -890,7 +1030,7 @@ mod tests {
         let slots = Slots { log: 3, clocks: 2 };
         let placed = placed(slots).expect("a layout");
         let log = Layout::array::<Slot>(3).expect("the log");
-        let clocks = Layout::array::<ClockSlot<ReadCallback>>(2).expect("the places");
+        let clocks = Layout::array::<ClockSlot>(2).expect("the places");
         assert!(placed.clocks_at >= log.size());
         assert_eq!(placed.clocks_at % clocks.align(), 0);
         assert_eq!(placed.layout.size(), placed.clocks_at + clocks.size());

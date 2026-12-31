@@ -86,6 +86,18 @@ struct Clock {
     secs: Cell<u64>,
     nanos: Cell<u32>,
     says: Cell<bool>,
+    /// How many registrations of it the library let go of.
+    drops: Cell<usize>,
+}
+
+unsafe extern "C" fn drop_clock(context: *mut c_void) {
+    let clock = &*(context as *const Clock);
+    clock.drops.set(clock.drops.get() + 1);
+}
+
+/// How many registrations of `clocks` the library let go of.
+fn let_go(clocks: &[Clock]) -> usize {
+    clocks.iter().map(|clock| clock.drops.get()).sum()
 }
 
 unsafe extern "C" fn read_clock(secs: *mut u64, nanos: *mut u32, context: *mut c_void) -> i8 {
@@ -159,6 +171,7 @@ fuzz_target!(|data: &[u8]| {
 
     let clocks: Box<[Clock; CLOCKS]> = Box::default();
     let mut handles: Vec<u32> = Vec::new();
+    let mut registered = 0usize;
     let hook = Box::new(Hook::default());
     let mut waits = 0;
 
@@ -182,10 +195,12 @@ fuzz_target!(|data: &[u8]| {
                     zext_clock_source_register(
                         &mut handle,
                         Some(read_clock),
+                        Some(drop_clock),
                         clock as *const Clock as *mut c_void,
                     )
                 };
                 stated("clock_source_register", rc, &[Z_OK, Z_ERR_OVERFLOW]);
+                registered += 1;
                 if rc == Z_OK {
                     assert!(
                         !handles.contains(&handle),
@@ -214,6 +229,11 @@ fuzz_target!(|data: &[u8]| {
                 if let Some(at) = given {
                     handles.remove(at);
                 }
+                assert_eq!(
+                    let_go(&clocks[..]) + handles.len(),
+                    registered,
+                    "a clock is let go of once: refused, or unregistered"
+                );
             }
             2 => {
                 let event = a.u8();
@@ -397,6 +417,7 @@ fuzz_target!(|data: &[u8]| {
             "clock_source_unregister at the end"
         );
     }
+    assert_eq!(let_go(&clocks[..]), registered);
     drop(clocks);
     drop(hook);
 });

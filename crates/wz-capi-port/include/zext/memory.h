@@ -257,8 +257,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_get_class(
  * an object is held in them or a session is open, or while a sink is set on
  * the library's log, which their block's head holds (log-sink), or while that
  * sink's write or drop runs, which keeps them. A thread writing a record into
- * the log is waited for, and the block goes back once it is done. Requires:
- * the object-pool capability. */
+ * the log is waited for, and the block goes back once it is done. The clocks
+ * the program registered go with the registry, and their drops run before this
+ * returns, or as the last read of each does (zext_clock_source_register).
+ * Requires: the object-pool capability. */
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
 #endif /* ZEXT_FEATURE_OBJECT_POOL */
 

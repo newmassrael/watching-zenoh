@@ -27,7 +27,7 @@
 
 use std::ffi::c_void;
 
-use wz_node_time::observation::snapshot;
+use wz_node_time::observation::snapshot::{self, SourceCall};
 use wz_node_time::observation::Refusal;
 
 use crate::abi::z_loaned_session_t;
@@ -48,11 +48,11 @@ pub type wz_capi_c_resource_reading_t = snapshot::ResourceReadingC;
 pub type wz_capi_c_snapshot_source_fn = snapshot::SourceFn;
 
 /// The source answers the CPU use.
-pub const WZ_CAPI_C_SNAPSHOT_HAS_CPU: u8 = snapshot::AVAILABLE_CPU;
+pub const WZ_CAPI_C_SNAPSHOT_HAS_CPU: u8 = snapshot::AVAILABLE_CPU as u8;
 /// The source answers the heap.
-pub const WZ_CAPI_C_SNAPSHOT_HAS_HEAP: u8 = snapshot::AVAILABLE_HEAP;
+pub const WZ_CAPI_C_SNAPSHOT_HAS_HEAP: u8 = snapshot::AVAILABLE_HEAP as u8;
 /// The source answers the task count.
-pub const WZ_CAPI_C_SNAPSHOT_HAS_TASKS: u8 = snapshot::AVAILABLE_TASKS;
+pub const WZ_CAPI_C_SNAPSHOT_HAS_TASKS: u8 = snapshot::AVAILABLE_TASKS as u8;
 
 /// This ABI's code for a refusal of the snapshot doors.
 fn code(refusal: Refusal) -> ZResult {
@@ -76,7 +76,7 @@ pub unsafe extern "C" fn wz_capi_c_snapshot_set_source(
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract.
-        unsafe { snapshot::set_source(read, context) };
+        unsafe { snapshot::set_source(read.map(SourceCall::ContextFirst), None, context) };
         Z_OK
     })
 }
