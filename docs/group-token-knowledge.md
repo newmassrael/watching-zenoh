@@ -81,7 +81,8 @@ what it declared alive again as the member is heard (row 2).
     `sources/codecs/join_life.scxml`): each one that names no Interest, those that found no link to go
     out on too, and none that names one, as an answer to an ask does. The key an ask of rule 2 declares
     and takes back is the ask's own: neither end counts it, or the two counts part and a declaration that
-    is lost is hidden by them.
+    is lost is hidden by them. For the same reason what was heard ahead of a JOIN and is read behind it is
+    counted by that JOIN alone.
     - Another number is another life. What the member said up to its last JOIN is told gone at once, with
       no lease waited for. What it said since that JOIN may be of either life, and is asked for.
     - The number of the life before is of a JOIN that came late, and says nothing.

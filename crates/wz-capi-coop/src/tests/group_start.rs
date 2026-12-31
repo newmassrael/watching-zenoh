@@ -571,6 +571,8 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
         });
         carried.asks += usize::from(asks != 0);
     }
+    let wrong = miscounts(&network.datagrams.lock().unwrap());
+    assert!(wrong.is_empty(), "{crowd:?}: {wrong:#?}");
     let heard = heard.lock().unwrap();
     for by in 1..=count {
         for of in (1..=count).filter(|of| *of != by) {
@@ -583,6 +585,53 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
         SessionDrive::close(&**session);
     }
     carried
+}
+
+/// Where a JOIN of `datagrams` states another count than its member said words of by then that change
+/// what it declares, the key of an ask of its own none of them (`docs/group-token-knowledge.md`, rule 10):
+/// the member, the count stated and the words said, with those since its JOIN before.
+#[cfg(all(feature = "interest-answer", feature = "push"))]
+fn miscounts(datagrams: &[(u8, Vec<u8>)]) -> Vec<String> {
+    use wz_session_core::interest_build::interest_body;
+    use wz_session_core::wireexpr_resolve::id_and_suffix;
+    let mut wrong = Vec::new();
+    let mut of: std::collections::HashMap<u8, (u32, Vec<String>)> =
+        std::collections::HashMap::new();
+    for (member, datagram) in datagrams {
+        let (said, since) = of.entry(*member).or_default();
+        if let Some((join, _)) = wz_session_core::join_decode::read_join(datagram) {
+            let life = wz_session_core::multicast_join::join_life(&join).expect("its life");
+            if life.changes != *said {
+                wrong.push(format!(
+                    "{member} states {} and said {said}: {since:?}",
+                    life.changes
+                ));
+                *said = life.changes;
+            }
+            since.clear();
+        }
+        walk_datagram(datagram, |message| match message {
+            Some(NetworkMessage::Declare(declare)) => {
+                if declare.interest_id.as_option().is_none() {
+                    *said = said.wrapping_add(1);
+                    since.push(format!("{:.60}", format!("{:?}", declare.body)));
+                }
+            }
+            Some(NetworkMessage::Interest(asked)) => {
+                let body =
+                    interest_body(&asked.header_c_or_f).filter(|body| body.to() && asked.c());
+                let key = body.and_then(|body| body.keyexpr.as_option());
+                let key = key.map(|key| id_and_suffix(&key.body));
+                if matches!(key, Some((number, None)) if number != 0) {
+                    // Its number, said just ahead of it and taken back just behind.
+                    *said = said.wrapping_sub(2);
+                    since.push("asks".to_owned());
+                }
+            }
+            _ => {}
+        });
+    }
+    wrong
 }
 
 /// A group carries no more, as its members come and each puts once, than twice what one carried whose

@@ -987,6 +987,8 @@ fn hand_unmet<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     let Some(row) = dispatcher.get(held.hold()).row_of(src) else {
         return;
     };
+    let sender = dispatcher.get(held.hold()).sender_at(row);
+    let life = dispatcher.get(held.hold()).life_of(sender);
     unmet.outlive(now_ms);
     for (frame, records) in unmet.of(src) {
         let mut held = Held::of(&mut *on_event);
@@ -1002,7 +1004,12 @@ fn hand_unmet<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
         // Each was read whole as it was kept.
         let _ = lend_member_records(dispatcher, Some(row), records, place, false, held, stats);
     }
-    Held::of(on_event).came_after(crate::wire_id::EntityId::MAX);
+    let mut held = Held::of(on_event);
+    // The JOIN counted each of those words, which were said ahead of it.
+    if let Some(life) = life {
+        dispatcher.get(held.hold()).holds_life(sender, life);
+    }
+    held.came_after(crate::wire_id::EntityId::MAX);
     unmet.forget(src);
 }
 
