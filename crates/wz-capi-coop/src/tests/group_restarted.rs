@@ -1328,7 +1328,7 @@ mod at_addresses {
         for (id, named) in NAMES {
             for back in [true, false] {
                 let case = format!("{id}, key named {named}, back {back}");
-                let mut world = opens(Kind::Token);
+                let world = opens(Kind::Token);
                 let mut first = met(&world, OLD_AT, None);
                 let mut other = met(&world, NEW_AT, None);
                 let said = |sn| says(sn, Kind::Token, (id, OLD), None);
