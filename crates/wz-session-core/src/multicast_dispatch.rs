@@ -3888,6 +3888,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .is_some_and(|debt| debt.is(NodeDebt::MOVED))
     }
 
+    /// Of the addresses of the node that stands at row `row`, the row of the one it was heard at longest
+    /// ago: a step that comes past the leases of several lets them go in that order, as each step in
+    /// time would, and what the node declared ends at the last, where it may be back.
+    fn first_to_lapse(&self, row: usize) -> usize {
+        let peer = self.standing_at(row);
+        let zid = peer
+            .filter(|peer| self.debt_of(peer).many)
+            .and_then(|peer| peer.rx.zid());
+        let heard = |&at: &usize| {
+            let due_ms = self.peers.get(at).and_then(|peer| peer.rx.lapse_due_ms());
+            (due_ms, self.is_met_last(at))
+        };
+        zid.and_then(|zid| self.addresses_of(zid).min_by_key(heard))
+            .unwrap_or(row)
+    }
+
     /// The row of the address the node `zid` goes on at with what it declared at one that ended: the
     /// one it was heard at last. `None` where it stands nowhere.
     #[cold]
@@ -5811,8 +5827,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 continue;
             };
             if now_ms >= due_ms {
+                let first = self.first_to_lapse(at);
+                if first != at {
+                    // The row itself is read again behind it.
+                    walk.at = at;
+                }
                 return Some(self.let_go_row(
-                    at,
+                    first,
                     MulticastPeerLostReason::LeaseExpired,
                     &mut *on_evict,
                 ));
@@ -9909,6 +9930,39 @@ mod tests {
         let _ = d.ingest_join(ZID_A, SRC_A, at(3), 101_000);
         assert!(d.began_anew(), "CONTROL: another life");
         assert_eq!(shy(&d), [first], "met at 3");
+    }
+
+    /// Of a node at two addresses whose leases both ran out before the session's next step, the one it
+    /// was heard at last is let go of last, whichever row it is in: the node is back there in its life.
+    /// The CONTROL is the same with a step between the two. Turned red by addresses let go of in the
+    /// order of their rows (`MulticastDispatcher::first_to_lapse`).
+    #[test]
+    fn a_nodes_addresses_lapse_in_the_order_it_was_heard_at_them() {
+        for (last, beside, late) in [
+            (SRC_A, SRC_B, true),
+            (SRC_B, SRC_A, true),
+            (SRC_A, SRC_B, false),
+        ] {
+            let case = alloc::format!("last at {last}, late {late}");
+            let mut d = running_dispatcher::<2>(5_000);
+            let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+            let _ = d.ingest_join(ZID_A, SRC_B, sn0(), 0);
+            for (src, at_ms) in [(beside, 10), (last, 1_000)] {
+                let heard = d.admit_member_head(src, frame_head(true, 0), at_ms);
+                assert_eq!(heard.verdict(), Some(RxAdmit::Accept), "{case}");
+            }
+            if !late {
+                assert_eq!(d.sweep(5_500), 1, "CONTROL: the first of the two");
+                assert!(d.row_of(last).is_some(), "CONTROL");
+            }
+            assert_eq!(d.sweep(100_000), if late { 2 } else { 1 }, "{case}");
+            let states = JoinBaseline {
+                next_sn_reliable: 1,
+                ..sn0()
+            };
+            let _ = d.ingest_join(ZID_A, last, states, 100_000);
+            assert!(d.goes_on(), "{case}");
+        }
     }
 
     /// A member met again at the address it stood at, by a number near the last heard of it on either
