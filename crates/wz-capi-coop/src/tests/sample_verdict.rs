@@ -217,6 +217,8 @@ impl Drop for LetGo {
 fn what_an_open_asks_is_let_go_of_once_however_it_ends() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
+        // The open that no peer answers waits its time out.
+        sim.spend_idle_waits();
         let let_go = Arc::new(AtomicU64::new(0));
         let config = || {
             let judge = SessionSampleJudge::of(LetGo(let_go.clone())).expect("room for the judge");
