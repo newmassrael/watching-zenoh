@@ -12253,6 +12253,12 @@
 "wz-session-core:app_link_table:::eed4bd40" = "wz-session-core|hook|app_link_table::|"
 "wz-session-core:app_link_table:::eed4bd40 app-link" = ""
 
+# The transport object where its locks, its words and the word a session's calls are counted in are the
+# model checker's (`model`): a call counted beside a stage raised, and the marks read past the lock.
+"wz-session-core:app_transport:::05cd1126" = "wz-session-core|hook|app_transport::|"
+"wz-session-core:app_transport:::05cd1126 app-link" = ""
+"wz-session-core:app_transport:::05cd1126 model" = ""
+
 # The transport object where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a
 # call of the program's wakes in the table's hold and leaves what it retired for the library's next.
 "wz-session-core:app_transport:::72ce76f8" = "wz-session-core|hook|app_transport::|"

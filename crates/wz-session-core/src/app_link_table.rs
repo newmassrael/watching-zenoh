@@ -55,6 +55,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::hint::cold_path;
+use core::marker::PhantomData;
 use core::num::NonZeroU8;
 use core::ptr::NonNull;
 use core::task::Waker;
@@ -1072,11 +1073,10 @@ const fn at_least_one(most: usize) -> usize {
 /// inside such a call finds that by the same read, and one that finds the word clear knows neither
 /// is so.
 ///
-/// Every write is one exchange, which leaves the parts beside its own as they are: threads that
-/// close the session, make calls for it and leave it something to do write the word at once, with
-/// nothing held between them. What was written before a stage, or before something was left, is
-/// there for whoever reads the word so, a call counted since or not: an exchange carries on the
-/// release it read (a release sequence, C11 5.1.2.4).
+/// A call is counted by a read and a write apart, in the hold of the table its crossings take
+/// already, so counting one takes no exclusive access of its own. Every other write is one exchange,
+/// as threads that close a session at once write the word at once, and is made while no call is
+/// counted, which its maker shows ([`CallsStill`]).
 #[derive(Debug)]
 pub struct LinkCallsWord(AtomicU32);
 
@@ -1124,7 +1124,7 @@ impl LinkCallsWord {
 
     /// Raise the stage to `stage`, below 16, where it stands lower: what is written before is there
     /// for whoever reads the word so with an acquire.
-    pub fn raise(&self, stage: u8) {
+    pub fn raise(&self, stage: u8, _: &CallsStill<'_>) {
         let _ = self
             .0
             .try_update(Ordering::Release, Ordering::Relaxed, |word| {
@@ -1135,13 +1135,13 @@ impl LinkCallsWord {
 
     /// Say that something is left to do, written before this for whoever takes it
     /// ([`Self::take_left`]).
-    pub fn leave(&self) {
+    pub fn leave(&self, _: &CallsStill<'_>) {
         self.0.fetch_or(Self::LEFT, Ordering::Release);
     }
 
     /// Take the word that something is left to do back, before what is left is read: what is left
     /// from here on says so again.
-    pub fn take_left(&self) {
+    pub fn take_left(&self, _: &CallsStill<'_>) {
         self.0.fetch_and(!Self::LEFT, Ordering::Acquire);
     }
 }
@@ -1187,6 +1187,29 @@ impl<T> Default for LeftInCall<T> {
     }
 }
 
+/// That no other thread counts a call in a session's word while this stands: what every write of the
+/// word takes, so none is made beside a count, which would write the word as it stood before it. A
+/// hold of the table the session's links lie in shows it ([`HeldTable::calls_still`]), and so does a
+/// session whose links count none ([`Self::none_counted`]).
+#[derive(Debug)]
+pub struct CallsStill<'h>(PhantomData<&'h mut AppLinkTable>);
+
+impl CallsStill<'_> {
+    /// Of a session whose word no stack counts calls in: its links' stack lets the word it is lent
+    /// go unread, as one that calls no program does.
+    pub const fn none_counted() -> Self {
+        Self(PhantomData)
+    }
+}
+
+/// How a count of calls is stored: a reader finds the session's stage in the word a call left there,
+/// so the store releases what the stage was raised with, where another thread reads it.
+const COUNTED: Ordering = if NAMES_CALLER {
+    Ordering::Release
+} else {
+    Ordering::Relaxed
+};
+
 /// Where the calls a link makes into the program are counted: the word of the session that opened
 /// the link ([`LinkCallsWord`]), or nobody's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1216,18 +1239,19 @@ impl CallsAt {
         unsafe { self.0.as_ref() }
     }
 
-    /// A call is out from here until [`Self::end`]. A count publishes nothing of its own: whose
-    /// thread makes the call is read in a hold of the table ([`HeldTable::calls_for`]).
+    /// A call is out from here until [`Self::end`].
     #[inline(always)]
-    pub(crate) fn begin(self) {
+    pub(crate) fn begin(self, _: &CallsStill<'_>) {
         let word = &self.word().0;
-        word.fetch_add(LinkCallsWord::CALL, Ordering::Relaxed);
+        let out = word.load(Ordering::Relaxed);
+        word.store(out.wrapping_add(LinkCallsWord::CALL), COUNTED);
     }
 
     #[inline(always)]
-    pub(crate) fn end(self) {
+    pub(crate) fn end(self, _: &CallsStill<'_>) {
         let word = &self.word().0;
-        word.fetch_sub(LinkCallsWord::CALL, Ordering::Relaxed);
+        let out = word.load(Ordering::Relaxed);
+        word.store(out.wrapping_sub(LinkCallsWord::CALL), COUNTED);
     }
 }
 
@@ -1341,6 +1365,23 @@ struct Link {
 }
 
 impl Link {
+    /// No call is counted beside this reach of the link, made in a hold of its table.
+    #[inline(always)]
+    fn calls_still(&mut self) -> CallsStill<'_> {
+        CallsStill(PhantomData)
+    }
+
+    /// A call is out for the link in its session's word, until [`Self::count_call_ended`].
+    #[inline(always)]
+    fn count_call(&mut self) {
+        self.calls_at.begin(&self.calls_still());
+    }
+
+    #[inline(always)]
+    fn count_call_ended(&mut self) {
+        self.calls_at.end(&self.calls_still());
+    }
+
     /// The call begun is made on the thread whose word is `thread`, one that may make it
     /// ([`Self::may_be_called_on`]).
     #[inline(always)]
@@ -2751,6 +2792,12 @@ impl AppLinkTable {
 }
 
 impl HeldTable<'_> {
+    /// No call into the program is counted while this hold of the table stands ([`CallsStill`]).
+    #[inline(always)]
+    pub fn calls_still(&mut self) -> CallsStill<'_> {
+        CallsStill(PhantomData)
+    }
+
     /// The link of `handle` and what a call on it may leave due ([`Dues`]), for a call that may
     /// make or clear a due or wake a side of it.
     fn link_owed(&mut self, handle: LinkHandle) -> Option<(&mut Link, Dues<'_>)> {
@@ -2891,7 +2938,7 @@ impl HeldTable<'_> {
     fn mark_open_asked(&mut self, handle: LinkHandle) {
         if let Some(link) = self.link_mut(handle) {
             link.calls_out = CALL_OF_ITS_SESSION;
-            link.calls_at.begin();
+            link.count_call();
         }
     }
 
@@ -2918,7 +2965,7 @@ impl HeldTable<'_> {
             return Effects::default();
         };
         let mut effects = link.call_ended(&mut dues);
-        link.calls_at.end();
+        link.count_call_ended();
         // A report the program made from its own thread before its open returned stands.
         if link.state() == AppLinkState::Opening {
             effects.absorb(match answer {
@@ -3576,7 +3623,7 @@ impl HeldTable<'_> {
         if NAMES_CALLER {
             link.called_on(caller());
         }
-        link.calls_at.begin();
+        link.count_call();
         link.writable_since_send = false;
         // Kept now, so a writable that comes while the program's answer is on its way wakes this
         // writer.
@@ -3595,7 +3642,7 @@ impl HeldTable<'_> {
         if let ProgramSend::Wrote(written @ 1..) = answer {
             if let Some((link, mut dues)) = self.link_owed(ticket.handle) {
                 if written <= offered && !link.is_gone() {
-                    link.calls_at.end();
+                    link.count_call_ended();
                     return (SendStep::Wrote(written), link.call_ended(&mut dues));
                 }
             }
@@ -3613,7 +3660,7 @@ impl HeldTable<'_> {
             return (SendStep::Closed, Effects::default());
         };
         let mut effects = link.call_ended(&mut dues);
-        link.calls_at.end();
+        link.count_call_ended();
         let step = if link.is_gone() {
             // The program closed the link from its own thread while the send was out.
             SendStep::Closed
@@ -3667,7 +3714,7 @@ impl HeldTable<'_> {
         // whoever performs it, and a call another thread has out on it is the session's no more.
         let calls_at = core::mem::replace(&mut link.calls_at, CallsAt::NOBODY);
         if link.call_out() == CALL_OF_ITS_SESSION {
-            calls_at.end();
+            calls_at.end(&link.calls_still());
             link.calls_out = CALL_LET_GO | (link.calls_out & CALL_AWAITED);
         }
         // A link the session lets go is no longer the listener's to hand out, and owes the
@@ -3722,7 +3769,7 @@ impl HeldTable<'_> {
     /// the thread whose word is `caller`, for the session of `calls_at`, which holds what it called
     /// the library with; its end is [`Self::due_ended`], in the hold that reports the call done.
     pub(crate) fn due_begun(&mut self, handle: LinkHandle, caller: usize, calls_at: CallsAt) {
-        calls_at.begin();
+        calls_at.begin(&self.calls_still());
         if let Some(link) = self.link_mut(handle) {
             link.called_on(caller);
             if link.calls_at != calls_at {
@@ -3737,7 +3784,7 @@ impl HeldTable<'_> {
     pub(crate) fn due_ended(&mut self, handle: LinkHandle, calls_at: CallsAt) {
         match self.link(handle).map(Link::call_out) {
             Some(CALL_LET_GO) => {}
-            _ => calls_at.end(),
+            _ => calls_at.end(&self.calls_still()),
         }
     }
 
@@ -3745,7 +3792,7 @@ impl HeldTable<'_> {
     /// and what its end would have made due stays as it stands.
     pub(crate) fn call_lost(&mut self, handle: LinkHandle) {
         if let Some((link, mut dues)) = self.link_owed(handle) {
-            link.calls_at.end();
+            link.count_call_ended();
             let _ = link.call_ended(&mut dues);
         }
     }
@@ -8125,16 +8172,18 @@ mod tests {
         use wz_host_sync::{model, spawn_fn};
         model::check(|| {
             let word = Arc::new(LinkCallsWord::new());
-            word.raise(1);
+            let still = CallsStill::none_counted();
+            word.raise(1, &still);
             let first = {
                 let word = Arc::clone(&word);
                 spawn_fn(move || {
-                    word.raise(4);
-                    word.raise(6);
+                    let still = CallsStill::none_counted();
+                    word.raise(4, &still);
+                    word.raise(6, &still);
                 })
                 .expect("a thread of the model")
             };
-            word.raise(3);
+            word.raise(3, &still);
             first.join();
             let stands = word.load(Ordering::Acquire);
             assert_eq!(
@@ -8145,36 +8194,33 @@ mod tests {
         });
     }
 
-    /// What each thread writes in a session's word stands beside what another writes there at once,
-    /// with no lock held, in every schedule the model checker searches: the stage, a call and what
-    /// is left to do. Turned red by any of the word's writes made as a read and a write apart.
+    /// Of a session whose links count no calls, what one thread leaves to do stands beside the stage
+    /// another raises at once, with no lock held, and is taken back beside one raised at once, in
+    /// every schedule the model checker searches. Turned red by any of the three writes made as a
+    /// read and a write apart.
     #[cfg(feature = "model")]
     #[test]
-    fn the_parts_of_a_sessions_word_written_at_once_all_stand() {
+    fn what_is_left_and_a_stage_written_at_once_both_stand() {
         use wz_host_sync::{model, spawn_fn};
         model::check(|| {
             let word = Arc::new(LinkCallsWord::new());
-            // SAFETY: the word stands until the run ends, past both threads' calls.
-            let calls = unsafe { CallsAt::of(NonNull::from(&*word)) };
-            let beside = |what: fn(&LinkCallsWord, CallsAt)| {
+            let still = CallsStill::none_counted();
+            let raises = |stage: u8| {
                 let word = Arc::clone(&word);
-                spawn_fn(move || what(&word, calls)).expect("a thread of the model")
+                spawn_fn(move || word.raise(stage, &CallsStill::none_counted()))
+                    .expect("a thread of the model")
             };
-            let caller = beside(|word, calls| {
-                calls.begin();
-                word.leave();
-            });
-            word.raise(2);
-            caller.join();
+            let closer = raises(2);
+            word.leave(&still);
+            closer.join();
             let stands = word.load(Ordering::Acquire);
-            assert!(LinkCallsWord::calls(stands), "the call");
             assert!(LinkCallsWord::left(stands), "what is left");
             assert_eq!(LinkCallsWord::stage(stands), 2, "the stage");
 
-            let caller = beside(|_, calls| calls.end());
-            word.take_left();
-            caller.join();
-            assert_eq!(word.load(Ordering::Acquire), 2, "the stage alone");
+            let closer = raises(3);
+            word.take_left(&still);
+            closer.join();
+            assert_eq!(word.load(Ordering::Acquire), 3, "the stage alone");
         });
     }
 

@@ -54,11 +54,7 @@ pub(crate) fn text_of(bytes: &[u8]) -> Result<String, ZResult> {
     }
     let mut lain: Vec<u32> = heap_rows(words.len()).map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     lain.extend(words.iter().map(|word| u32::from_ne_bytes(*word)));
-    // SAFETY: words are bytes, borrowed as long.
-    let bytes = unsafe {
-        core::slice::from_raw_parts(lain.as_ptr().cast::<u8>(), core::mem::size_of_val(&*lain))
-    };
-    let table = Table::of(bytes)?;
+    let table = Table::of(&lain)?;
     // Whole before any of it is told, so what a write fails for is the heap alone.
     for part in table.parts() {
         if let Stated::Rows(_, rows) = part? {
@@ -84,10 +80,10 @@ fn whole(mut rows: Rows<'_>) -> Result<(), ZResult> {
 
 /// `table`, of `len` bytes, told in lines.
 fn tell(table: &Table<'_>, len: usize, out: &mut Text) -> fmt::Result {
-    let revision = table.revision;
+    let format = table.format;
     write!(
         out,
-        "open table: revision {revision}, {len} bytes, made by sha256:"
+        "open table: format {format}, {len} bytes, made by sha256:"
     )?;
     hex(table.digest, out)?;
     out.write_str(if *table.digest == own_digest() {

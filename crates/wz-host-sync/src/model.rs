@@ -2026,6 +2026,24 @@ pub fn in_one_order() {
     let _ = in_run(|run, _| run.order.get_or_insert_with(OneOrder::default).due.len());
 }
 
+/// Run `body` with the turns of the calling thread's run in one order ([`in_one_order`]), and search
+/// its schedules again from where `body` returns: the steps of a scenario that bring about what its
+/// threads overlap on, or read what came of it, which a search would else take in every schedule of
+/// each. An overlap the search is of belongs outside `body`, since of its own it sees one schedule. In
+/// a run that is in one order already `body` runs as part of it.
+pub fn unsearched<R>(body: impl FnOnce() -> R) -> R {
+    let stated = in_run(|run, _| {
+        let stated = run.order.is_none();
+        run.order.get_or_insert_with(OneOrder::default);
+        stated
+    });
+    let value = body();
+    if stated == Some(true) {
+        let _ = in_run(|run, _| run.order = None);
+    }
+    value
+}
+
 /// Once it has passed `points` more, the calling thread stands back: it does not go on for `still_ns`
 /// of the run's clock, as a thread the host keeps off its processors, and then only where every
 /// thread that does not stand back sleeps or has ended, behind each that stood back before it. In a
