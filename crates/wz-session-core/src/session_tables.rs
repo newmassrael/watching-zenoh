@@ -4974,7 +4974,10 @@ pub enum FaceHeard {
     /// The face sent all of it, but a call of one of the gets runs or is waited for, and a reply of
     /// the face may be in it or behind it.
     BehindACall,
-    /// Not all of it, or nothing tells that it is all.
+    /// The face sent its end, but a reply of some face one of the gets asked was lost or may have been, or
+    /// a face was not asked: nothing says whose that was.
+    Holed,
+    /// Not all of it.
     InPart,
 }
 
@@ -10386,10 +10389,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if row.owner != Some(owner) || !row.is_query() {
                 continue;
             }
-            if row.fate() != GetFate::Standing || row.owes_from(at, sender) || row.lacks_some() {
+            if row.fate() != GetFate::Standing || row.owes_from(at, sender) {
                 return FaceHeard::InPart;
             }
-            if <F::Latch as RowLatch>::OTHER_THREADS {
+            if row.lacks_some() {
+                heard = FaceHeard::Holed;
+            }
+            if <F::Latch as RowLatch>::OTHER_THREADS && heard != FaceHeard::Holed {
                 let (runs, chain) = (row.callback.leave(), row.held.get());
                 if runs || self.held.lend(lend, &self.keys).waits(&chain) {
                     heard = FaceHeard::BehindACall;

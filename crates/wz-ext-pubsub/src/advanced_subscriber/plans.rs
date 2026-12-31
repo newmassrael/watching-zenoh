@@ -320,18 +320,15 @@ impl GetParameters {
         parameters
     }
 
-    /// Have the get, one of a history asked for again, ask from the sample of the time `time`, an NTP64
-    /// word, stamped by `id` ([`FROM_PARAM`](wz_session_core::selector_params::FROM_PARAM)): the bounds
-    /// stay for a cache that does not hold it. Beside the longest of those it does not fit, and all of the
-    /// history is asked for.
+    /// Have the get, one of a history asked for again, ask from the sample `word` names too
+    /// ([`FROM_PARAM`](wz_session_core::selector_params::FROM_PARAM)): the bounds stay for a cache that holds
+    /// none of those named. One that does not fit is not named, and its publisher answers with all it has:
+    /// four fit where nothing bounds the history, and none beside a depth and an age of the most digits.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    #[inline(never)]
-    pub(super) fn go_on_from(&mut self, time: u64, id: u128) {
+    pub(super) fn go_on_from(&mut self, word: u64) {
         use wz_session_core::text_out::TextOut as _;
-        let mut from = wz_session_core::text_out::FixedText::<{ 16 + 1 + 32 }>::new();
-        from.push_hex_u128(u128::from(time));
-        from.push('/');
-        from.push_hex_u128(id);
+        let mut from = wz_session_core::text_out::FixedText::<16>::new();
+        from.push_hex_u128(u128::from(word));
         self.push(&["_from=", from.prefix()]);
     }
 
@@ -401,7 +398,8 @@ impl GetParameters {
 
     /// Write one parameter, the text of `pieces` in order, after the separator when one precedes
     /// it. A parameter that does not fit is left out whole, so what is written stays a list of
-    /// whole parameters; the bound above leaves none out but the one [`Self::go_on_from`] adds.
+    /// whole parameters; the bound above leaves none out but of those
+    /// [`Self::go_on_from`] adds.
     // Out of line: the flag a get opens with and each parameter a walk writes go through this one
     // body.
     #[inline(never)]

@@ -739,6 +739,16 @@ impl Held {
         last
     }
 
+    /// Whether an answer that begins with the sample of the time `time` says nothing of what lay before that:
+    /// some of `tree` an answer brought from the first on is older, and none said yet that nothing is
+    /// missing before this one.
+    #[cfg(all(feature = "advanced-history", feature = "engine-host"))]
+    pub(crate) fn begins_past(&self, tree: &Tree, time: u64) -> bool {
+        self.first_answered(tree).is_some_and(|first| first < time)
+            && (self.place_of(tree, Order::Time, time))
+                .is_none_or(|(_, id)| answered(at(self.area, id)) != Answered::Linked)
+    }
+
     /// The time of the first record of `tree`, where an answer brought it and nothing is missing before it
     /// ([`Self::answered`]).
     #[cfg(feature = "advanced-history")]

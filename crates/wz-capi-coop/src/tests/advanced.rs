@@ -1879,12 +1879,34 @@ fn history_over_a_lossy_group(
     loses: impl FnMut(&[u8]) -> bool + Send + 'static,
     detects: bool,
 ) -> (Vec<u32>, u64, usize) {
-    histories_over_a_lossy_group(seed, loses, detects, &[1], false)
+    histories_over_a_lossy_group(seed, loses, detects, &[1], Puts::None)
+}
+
+/// What a publisher of a history puts once it is asked for ([`histories_over_a_lossy_group`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+enum Puts {
+    None,
+    /// As many values as its cache keeps, by the time it is asked again: none of those it was asked for
+    /// first are kept then.
+    PastItsRoom,
+    /// Thirty, live and into its cache, as each of the twelve asks after the first reaches it, before it
+    /// answers that.
+    BeforeEach,
 }
 
 /// [`history_over_a_lossy_group`] of a publisher in each member of `publishers`, the values of the one at
-/// the place `p` numbered from `1000 * p`. With `lets_go` each cache keeps as many newer ones by the time it is
-/// asked again, and none of those it was asked for first.
+/// the place `p` numbered from `1000 * p`, and what each `puts` meanwhile.
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -1901,7 +1923,7 @@ fn histories_over_a_lossy_group(
     mut loses: impl FnMut(&[u8]) -> bool + Send + 'static,
     detects: bool,
     publishers: &[u8],
-    lets_go: bool,
+    puts: Puts,
 ) -> (Vec<u32>, u64, usize) {
     use super::group_stack::{member_config, Fate, Network, Turns, GROUP};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -1910,6 +1932,7 @@ fn histories_over_a_lossy_group(
     use wz_ext_pubsub::advanced_contract::AdvancedContract;
     use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
     use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::sample::{SampleKind, TimestampHint};
     let turns = Turns::new(seed);
     let network = Arc::new(Network::default());
@@ -1933,7 +1956,7 @@ fn histories_over_a_lossy_group(
         AdvancedContract::default().write_zid(&id, &mut node);
         let cache = publisher_adv_ke("demo/data", &node, "uhlc", None);
         let store = Arc::new(CacheStore::new(CacheConfig {
-            max_samples: 400,
+            max_samples: if puts == Puts::BeforeEach { 1000 } else { 400 },
             ..CacheConfig::default()
         }));
         let kept = store.clone();
@@ -1951,10 +1974,25 @@ fn histories_over_a_lossy_group(
         keep(0..400);
         let (count, answers) = (asked.clone(), store.query_handler(|| 0));
         let again = std::sync::atomic::AtomicBool::new(false);
+        let its = crate::EngineHold::downgrade(&members[place]);
         let answers = crate::tests::answering(&members[place], move |query, out| {
-            count.fetch_add(1, SeqCst);
-            if again.swap(true, SeqCst) && lets_go {
+            let before = count.fetch_add(1, SeqCst) as u32;
+            if again.swap(true, SeqCst) && puts == Puts::PastItsRoom {
                 keep(400..800);
+            }
+            if puts == Puts::BeforeEach && (1..=12).contains(&before) {
+                let its = its.upgrade().expect("the member is open");
+                for number in (370 + 30 * before..).take(30) {
+                    keep(number..number + 1);
+                    let mut payload = [0u8; 100];
+                    payload[..4].copy_from_slice(&number.to_le_bytes());
+                    let stamp = TimestampHint::new(100 + u64::from(number), &id).unwrap();
+                    let options = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_timestamp(stamp);
+                    its.publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
+                        .expect("the value is put");
+                }
             }
             answers(query, out)
         });
@@ -2053,7 +2091,7 @@ fn a_history_over_a_lossy_group_is_counted_short_only_where_a_value_did_not_come
 /// leaves out is asked for from there on, so a history that came whole in parts counts none: where one
 /// value came once, behind what was lost, and each later answer loses that one, and where each loses all
 /// that is past its first few datagrams but the end. Turned red by a history asked for again from its
-/// first value each time (`State::rests_after`), which brings no more than the answer before did.
+/// first value each time (`State::asks_from`), which brings no more than the answer before did.
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -2124,13 +2162,35 @@ fn a_history_its_cache_let_go_of_before_it_was_asked_again_is_counted_short() {
             place += usize::from(sent.len() >= 100);
             answer == 1 && sent.len() >= 100 && place > 5
         };
-        let (heard, lost, asked) = histories_over_a_lossy_group(60, loses, detects, &[1], true);
+        let (heard, lost, asked) =
+            histories_over_a_lossy_group(60, loses, detects, &[1], Puts::PastItsRoom);
         let first = heard.iter().take_while(|value| **value < 400).count();
         assert!(first < 400, "CONTROL: {first} of the first came");
         assert_eq!(heard[first..], (400..800).collect::<Vec<u32>>());
         assert_eq!(lost, 1, "detects {detects}: asked {asked}");
         assert!(asked < 10, "detects {detects}: asked {asked}");
     }
+}
+
+/// The number of the first value the frame `sent` carries of [`histories_over_a_lossy_group`]'s: behind the
+/// length of its payload, with the padding after it.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+fn value_in(sent: &[u8]) -> Option<u32> {
+    let at = sent
+        .windows(13)
+        .find(|at| at[0] == 100 && at[5..] == [0; 8])?;
+    let number = u32::from_le_bytes(at[1..5].try_into().unwrap());
+    (number < 2000).then_some(number)
 }
 
 /// Two publishers of one key, neither numbering its values: what a full socket lost of either's history is
@@ -2152,38 +2212,191 @@ fn a_history_its_cache_let_go_of_before_it_was_asked_again_is_counted_short() {
 fn the_histories_of_two_publishers_of_one_key_come_whole_or_are_counted_short() {
     let of = |place: u32| (1000 * place..1000 * place + 400).collect::<Vec<u32>>();
     for detects in [false, true] {
-        let mut place = 0;
-        let past_the_first = move |sent: &[u8]| {
-            if sent.windows(6).any(|at| at == b"_anyke") {
-                place = 0;
-            }
-            place += usize::from(sent.len() >= 100);
-            sent.len() >= 100 && place > 5
-        };
-        let (mut heard, lost, asked) =
-            histories_over_a_lossy_group(60, past_the_first, detects, &[1, 3], false);
-        heard.sort_unstable();
-        assert_eq!(
-            (heard == [of(0), of(1)].concat(), lost),
-            (true, 0),
-            "detects {detects}: {} heard, asked {asked}",
-            heard.len()
-        );
-        for silent in [0u32, 1] {
-            // A value of the publisher at that place and the padding behind it.
-            let its = move |sent: &[u8]| {
-                sent.windows(12).any(|at| {
-                    let number = u32::from_le_bytes(at[..4].try_into().unwrap());
-                    number / 1000 == silent
-                        && number % 1000 < 400
-                        && at[4..] == [0; 8]
-                        && (number != 0 || sent.len() >= 100)
-                })
+        // Of the socket of the one that asks, or of each publisher's way to it.
+        for shared in [true, false] {
+            let mut places = [0; 2];
+            let past_the_first = move |sent: &[u8]| {
+                if sent.windows(6).any(|at| at == b"_anyke") {
+                    places = [0; 2];
+                }
+                if sent.len() < 100 {
+                    return false;
+                }
+                let of_the_other = value_in(sent).is_some_and(|number| number >= 1000);
+                let place = &mut places[usize::from(of_the_other && !shared)];
+                *place += 1;
+                *place > 5
             };
+            let (mut heard, lost, asked) =
+                histories_over_a_lossy_group(60, past_the_first, detects, &[1, 3], Puts::None);
+            heard.sort_unstable();
+            let whole = heard == [of(0), of(1)].concat();
+            let run = format!(
+                "detects {detects}, shared {shared}: {} heard, asked {asked}",
+                heard.len()
+            );
+            assert_eq!((whole, lost), (true, 0), "{run}");
+        }
+        for silent in [0u32, 1] {
+            let its = move |sent: &[u8]| value_in(sent).is_some_and(|value| value / 1000 == silent);
             let (heard, lost, asked) =
-                histories_over_a_lossy_group(60, its, detects, &[1, 3], false);
+                histories_over_a_lossy_group(60, its, detects, &[1, 3], Puts::None);
             assert_eq!(heard, of(1 - silent), "detects {detects}, silent {silent}");
             assert_eq!(lost, 1, "detects {detects}, silent {silent}: asked {asked}");
+        }
+    }
+}
+
+/// As many publishers of one key as a get names samples of, and more: each value that comes is handed on,
+/// and none that does not come is silent, whether a group loses some of their answers or a full socket all
+/// that is past its room. A loss names no node, so what came first of one behind another's loss may have
+/// lost some before it: one may be counted though all came. Turned red by one of them left out of what is
+/// counted, or by a value lost for one the get has no room to name.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn the_histories_of_many_publishers_never_come_short_silently() {
+    for detects in [false, true] {
+        for publishers in [&[1u8, 3, 4, 5][..], &[1, 3, 4, 5, 6, 7]] {
+            for full in [false, true] {
+                let (mut state, mut place) = (0x5eed, 0);
+                let loses = move |sent: &[u8]| {
+                    if sent.windows(6).any(|at| at == b"_anyke") {
+                        place = 0;
+                    }
+                    place += usize::from(sent.len() >= 100);
+                    let chance = wz_host_test_support::seeds::splitmix(&mut state) % 1000 < 10;
+                    if full {
+                        sent.len() >= 100 && place > 30
+                    } else {
+                        chance
+                    }
+                };
+                let (mut heard, lost, asked) =
+                    histories_over_a_lossy_group(60, loses, detects, publishers, Puts::None);
+                heard.sort_unstable();
+                let all =
+                    (0..publishers.len() as u32).flat_map(|place| 1000 * place..1000 * place + 400);
+                let whole = heard.iter().copied().eq(all);
+                let run = format!(
+                    "detects {detects}, {} publishers, full {full}: {} heard, asked {asked}",
+                    publishers.len(),
+                    heard.len()
+                );
+                assert!(whole || full, "{run}");
+                assert!(lost == 1 || whole && lost == 0, "{run}: {lost}");
+            }
+        }
+    }
+}
+
+/// A publisher puts on while its history is asked for, and each answer of its cache comes in bursts whose
+/// last value a socket has no room for: each answer from the start loses the same ones, one of them a
+/// value that came live and so is held, and what follows that one comes behind a loss every time. All of
+/// it is handed on and none is counted. Turned red by a history asked for again from its start, which
+/// never says that the two are neighbours.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_history_put_on_to_while_it_is_asked_for_counts_none_that_came_live() {
+    const BURST: usize = 25;
+    for detects in [false, true] {
+        let (mut answer, mut place) = (0, 0);
+        let loses = move |sent: &[u8]| {
+            if sent.windows(6).any(|at| at == b"_anyke") {
+                (answer, place) = (answer + 1, 0);
+            }
+            // A value of an answer names the get, so it is longer than one put.
+            let reply =
+                sent.len() >= 100 && sent.get(sent_id_at(sent)).is_some_and(|id| id & 31 == 27);
+            place += usize::from(reply);
+            // Of the first four hundred each burst loses its last in one answer and not in the next.
+            let spared = place <= 400 && (answer + place / BURST) % 2 == 0;
+            reply && place % BURST == 0 && !spared
+        };
+        let (heard, lost, asked) =
+            histories_over_a_lossy_group(60, loses, detects, &[1], Puts::BeforeEach);
+        let run = format!("detects {detects}: {} heard, asked {asked}", heard.len());
+        assert!(asked > 1 && heard.len() > 425, "CONTROL: {run}");
+        assert!(heard.iter().copied().eq(0..heard.len() as u32), "{run}");
+        assert_eq!(lost, 0, "{run}");
+    }
+}
+
+/// Where the header of the first message of the frame `sent` is, behind the frame's own and its number.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+fn sent_id_at(sent: &[u8]) -> usize {
+    2 + (sent.iter().skip(1))
+        .take_while(|byte| **byte & 0x80 != 0)
+        .count()
+}
+
+/// A history that came whole in parts counts none though the last of its answers lost its end: an answer
+/// before that was heard to its end, with nothing lost past the last value. Turned red by a get out of
+/// its time counted whatever came (`CameOf::Whole`).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_history_that_came_whole_counts_none_where_its_last_answer_lost_its_end() {
+    let whole: Vec<u32> = (0..400).collect();
+    for detects in [false, true] {
+        for lost_first in [0usize, 4] {
+            let (mut answer, mut place, mut ended) = (0, 0, false);
+            let loses = move |sent: &[u8]| {
+                if sent.windows(6).any(|at| at == b"_anyke") {
+                    (answer, place, ended) = (answer + 1, 0, false);
+                }
+                if sent.len() >= 100 {
+                    place += 1;
+                    return answer == 1 && place == lost_first;
+                }
+                // The first datagram behind the values that is no longer than an end.
+                let end = place != 0 && !ended && sent.len() < 24;
+                ended |= end;
+                end && (answer > 1 || lost_first == 0)
+            };
+            let (heard, lost, asked) = history_over_a_lossy_group(60, loses, detects);
+            let run = format!("detects {detects}, lost first {lost_first}: asked {asked}");
+            assert_eq!(heard.len(), whole.len(), "{run}");
+            // Where no answer's end came nothing says that the last value is the last.
+            assert_eq!(lost, u64::from(lost_first == 0), "{run}");
         }
     }
 }

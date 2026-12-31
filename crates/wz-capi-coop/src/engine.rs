@@ -34083,7 +34083,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = since;
         if since.is_none() {
-            return heard != Some(FaceHeard::InPart);
+            // What this session answers itself crosses no link that loses it.
+            let own = names_node(self.zid.as_slice(), node);
+            return heard != Some(FaceHeard::InPart) && (own || heard != Some(FaceHeard::Holed));
         }
         if heard == Some(FaceHeard::BehindACall) {
             core.engine.get_room.awaits_call();

@@ -2139,11 +2139,13 @@ unsafe fn ask_history<E: SubscriberHost>(
             let link = false;
             // One more get of a node's is asked of that, whatever others said.
             if !matches!(finish, Finish::Again(_)) {
+                let mut names = |word| parameters.go_on_from(word);
                 // SAFETY: the caller's.
-                let from = unsafe { decide(shared, |state| state.asks_from(finish.of(), link)) };
-                if let Some((time, id)) = from {
-                    parameters.go_on_from(time, id);
-                }
+                unsafe {
+                    decide(shared, |state| {
+                        state.asks_from(finish.of(), link, &mut names)
+                    })
+                };
             }
             parameters
         }
@@ -3574,6 +3576,9 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         }
         Entry::GetEnd { tag, end, left } => {
             let (finish, need) = (Finish::of_tag(tag), Finish::need_of_tag(tag));
+            // SAFETY: as above.
+            #[cfg(feature = "advanced-history")]
+            let end = unsafe { decide(shared, |state| state.reads_end(end)) };
             // SAFETY: as above.
             let takes = unsafe { decide(shared, |state| state.takes_end(finish.of(), need, end)) };
             // SAFETY: as above.
