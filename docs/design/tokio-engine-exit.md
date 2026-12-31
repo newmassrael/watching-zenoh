@@ -1106,10 +1106,12 @@ them (`zenoh/src/api/loader.rs` @ `pub(crate) fn load_plugins(`): a plugin's `__
 name looked up in `plugins_loading/search_dirs` when `plugins_loading/enabled` is on, the ABI
 gate of `wz-library-abi` at the library's entry, a `__required__` plugin that does not load
 refusing the open, and each later change below `plugins` retried for every plugin that does not
-run and refused below one that does, as upstream's admin space brings the manager to each change
-it is told of (`crates/wz-zenoh/src/api/loader.rs`, `Libraries::apply`; the change reaches it as
-an observer of the node's configuration). The admin space reports each such plugin beside the ones
-the application starts. The tokio host's library plane, and with it its `--plugin`,
+run, as upstream's admin space brings the manager to each change it is told of
+(`crates/wz-zenoh/src/api/loader.rs`, `Libraries::apply`; the change reaches it as an observer of
+the node's configuration), and put to one that runs before it lands, which takes it, refuses it or
+answers with another document (`crates/wz-zenoh/src/api/library_plugin.rs`,
+`LibraryPlugin::config_check`). The admin space reports each such plugin beside the ones the
+application starts, with what it states of itself. The tokio host's library plane, and with it its `--plugin`,
 `--plugins-loading` and `--plugin-search-dirs`, is gone: the cooperative storage host takes the
 section in `--plugins` and the two `plugins_loading` keys in zenohd's own `--cfg`, and Layer C1bp
 runs its legs against that node.
