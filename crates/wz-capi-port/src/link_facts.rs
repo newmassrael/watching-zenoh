@@ -239,10 +239,9 @@ pub struct SessionCounts {
     /// lease ran out is counted so by the JOIN it is back by, less its frames that arrived meanwhile
     /// ([`Self::frames_refused`]).
     pub frames_missed: u64,
-    /// The `Frame`s and `Fragment`s received of a group's nodes the session turned away for want of
-    /// room, or let go of as their lease ran out, until they are members. Those of a node never met
-    /// are counted too while the table turns nodes away, and while a member let go of is away whose
-    /// row another node took.
+    /// The `Frame`s and `Fragment`s received of a group's nodes while they are no members: before the
+    /// first JOIN heard of one, while the table has no room for it, and once it was let go of. None of
+    /// their samples, queries and replies is read.
     pub frames_refused: u64,
     /// The samples the caches of the session's publishers kept and let go of for want of room, below
     /// their depth, so a subscriber that asks later does not hear them. Of what the session sent, so

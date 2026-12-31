@@ -176,6 +176,7 @@
   <sce:feature name="liveliness-subscriber" requires="codec-declare rx-control"/>
   <sce:feature name="liveliness-token" requires="codec-declare declare-final rx-control"/>
   <sce:feature name="log"/>
+  <sce:feature name="lost-declarations-asked"/>
   <sce:feature name="model"/>
   <sce:feature name="multicast-declarations" requires="alloc codec-declare codec-push session-multicast"/>
   <sce:feature name="multicast-ingress-gate" requires="alloc session-multicast"/>
@@ -219,6 +220,7 @@
   <sce:feature name="reader-never-waits"/>
   <sce:feature name="reassembly" requires="codec-frame"/>
   <sce:feature name="received-loss-count"/>
+  <sce:feature name="receiver-credit"/>
   <sce:feature name="replay-cache"/>
   <sce:feature name="reply-egress-gate" requires="alloc"/>
   <sce:feature name="reply-loss-marks" requires="storage-profile"/>

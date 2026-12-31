@@ -8,7 +8,7 @@
 //! have. The token does not depend on the arm.
 
 use core::ffi::c_void;
-#[cfg(feature = "object-pool")]
+#[cfg(any(feature = "object-pool", feature = "replay-cache"))]
 use core::ptr::NonNull;
 
 use wz_capi_port::lodge::Strong;
@@ -180,6 +180,39 @@ unsafe fn give_back_token(context: *mut c_void) {
 #[cfg(not(feature = "object-pool"))]
 fn new_token() -> Option<Strong<CancellationToken>> {
     CancellationToken::new().ok()
+}
+
+/// The token of a library object that asks gets of its own, which it ends together: in a box of its own
+/// whatever the build, so it takes none of the tokens a program states for itself.
+#[cfg(feature = "replay-cache")]
+pub(crate) struct OwnToken(Strong<CancellationToken>);
+
+#[cfg(feature = "replay-cache")]
+impl OwnToken {
+    /// One no get is asked under yet, or `None` where the heap has no room for it.
+    pub(crate) fn new() -> Option<Self> {
+        let make = |at: NonNull<CancellationToken>| {
+            // SAFETY: the place is the box's, valid for one token, holding none, never moved.
+            unsafe { CancellationToken::init_in(at) }
+        };
+        // SAFETY: `make` makes the whole token in the place it is handed.
+        unsafe { Strong::try_boxed_in(make) }.ok().map(Self)
+    }
+
+    /// `ask`, handed a moved token for the get it asks, which takes it.
+    pub(crate) fn with<R>(&self, ask: impl FnOnce(*mut z_moved_cancellation_token_t) -> R) -> R {
+        let mut handle = z_owned_cancellation_token_t {
+            handle: Strong::into_raw(self.0.clone()),
+            _cnt: core::ptr::null_mut(),
+        };
+        ask(core::ptr::from_mut(&mut handle).cast())
+    }
+
+    /// End every get asked under the token, and refuse each asked after. Waits for no callback of
+    /// theirs: one that runs ends its get as it returns.
+    pub(crate) fn cancel(&self) {
+        self.0.cancel_without_waiting();
+    }
 }
 
 /// Build a fresh, uncancelled token (pico `z_cancellation_token_new`): in the process pools in

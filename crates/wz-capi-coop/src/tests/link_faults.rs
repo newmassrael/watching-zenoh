@@ -483,6 +483,109 @@ fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() 
     });
 }
 
+/// A reliable `Frame` of a put, a record whose id is of neither space (0x08 to 0x18) and a put ends the
+/// link of the client that reads it: the first put is heard and the last is not, the link ends with no
+/// Close, told as the peer's breach of the protocol and counted, and is dialled again. Both originals
+/// end the link there: zenoh-pico's read of the frame fails at the record
+/// (`src/protocol/codec/network.c` @
+/// `_Z_INFO("Unknown message type received: %d", _Z_MID(*header));`), its dialled client alone with a
+/// Close, and zenoh hands the first, ends the frame there and fails to read the id as a transport
+/// message (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// `.map_err(|_| zerror!("{}: decoding error", link.link))?;`), with nothing on the wire. The CONTROL is
+/// the same frame without the record, both puts heard and the link kept; and one with a record that is
+/// cut short, which ends the link for the same cause and is dialled again as soon, with a Close. Turned
+/// red by a record passed over with the rest of its frame (`network_message::pull::lend_next`), or by a
+/// Close written for it (`drive::end_by`).
+#[test]
+fn a_record_of_neither_space_ends_its_link_behind_the_ones_before_it() {
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    use wz_session_core::push_build::build_push_literal;
+    let framed = |value: &[u8]| {
+        let push = build_push_literal(KEY, value).expect("a put");
+        encode_frame_with_push(0, push, true)
+    };
+    // The records of a frame follow its header and its number of one byte.
+    let last = framed(b"last").split_off(2);
+    each_seed(|seed| {
+        // A Push of a key longer than the frame.
+        const CUT: &[u8] = &[0x3D, 0x00, 0xFF, 0x7F];
+        for (record, ends, closes) in [
+            (&[][..], false, false),
+            (CUT, true, true),
+            (&[0x08, 0x01], true, false),
+            (&[0x17], true, false),
+            (&[0x18, 0x01], true, false),
+        ] {
+            let what = format!("seed {seed:#x}: {record:02x?}");
+            let sim = Sim::new(seed);
+            sim.record_writes_from(DIALLER_HOST);
+            let _peer =
+                sim.tcp_stand_in_announcing(STAND_IN_AT, 0xa1, WhatAmI::Peer, CatchAll::None);
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+            let client = sim.open_handed(DIALLER_HOST, config);
+            let heard = hearing(&client);
+            #[cfg(feature = "connectivity")]
+            let departures = super::sim::departure_causes(&client);
+            sim.turns_until("the client's link to come up", || client.faces_up() == 1);
+            sim.turns_to_rest();
+            let at = sim
+                .dialled_from(DIALLER_HOST, STAND_IN_AT)
+                .expect("the client dialled the peer");
+            let batch = [&framed(b"first")[..], record, &last].concat();
+            let unit = [&[batch.len() as u8, 0][..], &batch].concat();
+            sim.write_into(at, &unit);
+            sim.turns_to_rest();
+            // The link is dialled again once its departure was told.
+            sim.advance_ms(1);
+            sim.turns_to_rest();
+            let both = [b"first".to_vec(), b"last".to_vec()];
+            assert_eq!(
+                heard_of(&heard),
+                both[..2 - usize::from(ends)],
+                "{what}: the puts heard"
+            );
+            assert_eq!(
+                sim.dialled(DIALLER_HOST, STAND_IN_AT).begun,
+                1 + usize::from(ends),
+                "{what}: dialled again for a link that ended"
+            );
+            assert_eq!(
+                closes_in(&sim.recorded_writes()[0]),
+                (usize::from(closes), closes),
+                "{what}: the Close written"
+            );
+            #[cfg(feature = "connectivity")]
+            {
+                use wz_session_core::link::LinkCauseKind;
+                let told = if cfg!(feature = "call-cause") {
+                    LinkCauseKind::Protocol
+                } else {
+                    LinkCauseKind::Other
+                };
+                let kinds: Vec<_> = departures.lock().unwrap().iter().map(|c| c.kind).collect();
+                assert_eq!(kinds, [told][..usize::from(ends)], "{what}: the cause told");
+            }
+            #[cfg(feature = "session-counts")]
+            assert_eq!(
+                wz_capi_port::SessionApi::session_counts(&*client)
+                    .expect("an open session")
+                    .links_lost,
+                u64::from(ends),
+                "{what}: the links lost"
+            );
+        }
+    });
+}
+
 /// A client whose established link reads a length past any batch it takes ends the link at once, the
 /// clock standing, with one Close as its last batch where its build owes one ([`LOSS_CLOSES`]), and
 /// dials it again, whether the length comes alone or in one read behind a whole batch; a put after

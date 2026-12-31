@@ -1106,8 +1106,16 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
         crate::get::Z_QUERY_TARGET_ALL
     );
     assert_eq!(
-        view::get_end::ZEXT_GET_TIMED_OUT,
-        crate::get_end::ZEXT_GET_TIMED_OUT
+        [
+            view::get_end::ZEXT_GET_ANSWERED,
+            view::get_end::ZEXT_GET_TIMED_OUT,
+            view::get_end::ZEXT_GET_REFUSED,
+        ],
+        [
+            crate::get_end::ZEXT_GET_ANSWERED,
+            crate::get_end::ZEXT_GET_TIMED_OUT,
+            crate::get_end::ZEXT_GET_REFUSED,
+        ]
     );
     assert_eq!(
         view::decl_watch::ZEXT_DECLARATION_DECLARED,

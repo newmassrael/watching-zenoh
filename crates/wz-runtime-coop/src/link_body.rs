@@ -416,10 +416,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     fn tx_last(&self, close: &[u8], reliability: Reliability, at_once: bool) -> LinkSendOutcome {
         match self {
             LinkBody::Flow(flow) if flow.is_datagram() => {
-                // The frames kept for the pacing go before the Close, after which the link is
-                // told no time to write them at.
-                #[cfg(feature = "fragment-pacing")]
-                flow.write_kept_now();
+                #[cfg(wz_datagram_close_waits)]
+                {
+                    flow.datagram_last(close, || self.send_blocking(close, reliability))
+                }
+                #[cfg(not(wz_datagram_close_waits))]
                 self.send_blocking(close, reliability)
             }
             LinkBody::Flow(flow) => flow.tx_last(close),

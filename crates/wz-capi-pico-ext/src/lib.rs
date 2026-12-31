@@ -172,7 +172,7 @@ pub use core_view::{connectivity, link_peer};
 #[path = "../../wz-capi-pico/src/link_report/shape.rs"]
 pub mod link_report;
 #[cfg(feature = "replay-cache")]
-pub use core_view::{decl_watch, get, get_end, query, zid};
+pub use core_view::{cancellation, decl_watch, get, get_end, query, zid};
 
 // The doors, gated as the core's crate root gates them.
 #[cfg(any(

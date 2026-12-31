@@ -1,0 +1,13 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1bs live_capture unprivileged :: wz-packet-socket|src/lib.rs|live_capture::tests::a_live_source_feeds_the_dissection_and_carries_the_kernels_clock" = ""
+"C1bs live_capture unprivileged :: wz-packet-socket|src/lib.rs|live_capture::tests::the_kernels_instant_is_read_from_its_message_in_milliseconds" = ""
+"C1bs live_capture unprivileged :: wz-packet-socket|src/lib.rs|live_capture::tests::the_pump_stops_at_its_budget_and_at_idleness" = ""
+"C1bs live_capture unprivileged :: wz-packet-socket|tests/system/main.rs|files::live_capture::a_real_tap_reads_a_packet_with_a_kernel_timestamp" = ""
+"C1bs live_capture unprivileged :: wz-packet-socket|tests/system/main.rs|files::live_capture::a_tap_that_fell_behind_says_what_the_kernel_dropped" = ""
+"C1bs live_capture unprivileged :: wz-packet-socket|tests/system/main.rs|files::live_capture::opening_a_tap_either_works_or_says_it_needs_privilege" = ""
+"C1bs privileged tap :: wz_packet_socket_system|bin|files::live_capture::a_real_tap_reads_a_packet_with_a_kernel_timestamp" = ""
+"C1bs privileged tap :: wz_packet_socket_system|bin|files::live_capture::a_tap_that_fell_behind_says_what_the_kernel_dropped" = ""
