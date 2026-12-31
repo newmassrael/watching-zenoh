@@ -28,40 +28,58 @@ const OFFERS: usize = 8;
 /// The steps [`FULL_MS`] is read in at most: one for each time something is due, and as many again.
 const STEPS: usize = 256;
 
-/// A member of `sim` that keeps its group alive at `pace` and holds a subscriber, and another it
-/// lists, the waits of both spending the world's clock.
+/// The key of the subscriber the member declares.
+const HEARD: &str = "demo/group/heard";
+/// The host of the member met last.
+const LATE_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 202));
+
+/// A member of `sim` at `at` that keeps its group alive at `pace`, beside a port where it `listens`.
+fn member(
+    sim: &Sim,
+    pace: KeepAlivePace,
+    (at, id): (IpAddr, u8),
+    listens: Option<SocketAddr>,
+) -> EngineHold<MemberEngine> {
+    open_member_under(
+        sim,
+        at,
+        id,
+        |config| {
+            config.tx_queue = TxQueueConf {
+                wait_before_drop_us: DROP_WAIT,
+                wait_before_close_us: CLOSE_WAIT,
+                no_progress_us: None,
+                ..client_config().tx_queue
+            };
+            config.groups[0].profile.lease_ms = LEASE_MS;
+            config.groups[0].profile.join_interval_ms = JOIN_MS;
+            if let Some(at) = listens {
+                config.lease_ms = 60_000;
+                config.max_faces = 1;
+                config.set_listen(vec![format!("tcp/{at}")]);
+            }
+        },
+        |policy| {
+            policy
+                .select_group_join_rule(GroupJoinRule::Pico)
+                .expect("a group that keeps itself alive between its JOINs");
+            let _ = policy.select_keep_alive_pace(pace);
+        },
+    )
+}
+
+/// A member of `sim` that keeps its group alive at `pace` and holds a subscriber, a link beside its
+/// group where it is `linked`, and another member it lists, the waits of both spending the world's
+/// clock.
 fn members(sim: &Sim, pace: KeepAlivePace, linked: bool) -> [EngineHold<MemberEngine>; 2] {
     let listens = SocketAddr::new(SESSION_HOST, 7447);
-    let member = |at, id| {
-        open_member_under(
-            sim,
-            at,
-            id,
-            |config| {
-                config.tx_queue = TxQueueConf {
-                    wait_before_drop_us: DROP_WAIT,
-                    wait_before_close_us: CLOSE_WAIT,
-                    no_progress_us: None,
-                    ..client_config().tx_queue
-                };
-                config.groups[0].profile.lease_ms = LEASE_MS;
-                config.groups[0].profile.join_interval_ms = JOIN_MS;
-                if at == SESSION_HOST && linked {
-                    config.lease_ms = 60_000;
-                    config.max_faces = 1;
-                    config.set_listen(vec![format!("tcp/{listens}")]);
-                }
-            },
-            |policy| {
-                policy
-                    .select_group_join_rule(GroupJoinRule::Pico)
-                    .expect("a group that keeps itself alive between its JOINs");
-                let _ = policy.select_keep_alive_pace(pace);
-            },
-        )
-    };
-    let own = member(SESSION_HOST, 0xa1);
-    let mate = member(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 201)), 0xb2);
+    let own = member(sim, pace, (SESSION_HOST, 0xa1), linked.then_some(listens));
+    let mate = member(
+        sim,
+        pace,
+        (IpAddr::V4(Ipv4Addr::new(192, 0, 2, 201)), 0xb2),
+        None,
+    );
     if linked {
         let dials = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
         let peer = sim.tcp_stand_in_dialling(dials, listens, 0xc3, WhatAmI::Client);
@@ -74,7 +92,7 @@ fn members(sim: &Sim, pace: KeepAlivePace, linked: bool) -> [EngineHold<MemberEn
         let listed = || [&own, &mate].map(|member| member.group_member_zids().len());
         sim.turns_with_time(10, "the members to list each other", || listed() == [1, 1]);
         own.declare_entity_on_wire(
-            "demo/group/heard",
+            HEARD,
             WireKey::literal(),
             None,
             ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(|_| {})),
@@ -140,9 +158,8 @@ fn a_full_group_is_waited_for_by_what_its_session_owes_it() {
                 sim.fill_group(GROUP_AT);
                 let (sent, _) = answer_with(&sim, &own, congestion);
                 assert_eq!(sent, Err(told), "CONTROL: {of}");
-                let refused = sim.refused_of_group(GROUP_AT);
                 let steps = steps_for(&sim, &own, FULL_MS);
-                let offered = sim.refused_of_group(GROUP_AT) - refused;
+                let offered = sim.refused_of_group(GROUP_AT);
                 let lost = lost(&own) - counted;
                 let of = format!("{steps} steps, {offered} offers, {lost} lost, {of}");
                 assert!(steps < STEPS, "the reads wait for nothing: {of}");
@@ -187,5 +204,75 @@ fn a_full_group_holds_no_lease_of_its_members_open() {
             SessionDrive::close(&*mate);
             SessionDrive::close(&*own);
         });
+    }
+}
+
+/// A member met while the socket is full is owed a JOIN and the answers to what it asks, and none of
+/// them is offered the full socket again and again, by the reads beside a put that waits for its room
+/// or after it: the datagrams it refused are a number no time adds to, and none of them is a message
+/// lost but the put told so. Its room come, the JOIN leaves first, one of them, and the member hears of
+/// the subscriber behind it. The CONTROLs are that the member is listed, and what the put is told.
+/// Turned red by a send that wakes the read for a JOIN the socket refused while the read waits for its
+/// room (`GroupTx::arm_for_room`), by a step that says the answers owed meanwhile
+/// (`Session::pay_group`), or by a pass of the put that offers the JOIN ahead of itself
+/// (`Session::group_leg_held`). Run under each seed of `SEEDS`.
+#[test]
+fn a_member_met_beside_a_full_group_is_told_once_its_room_comes() {
+    for pace in [KeepAlivePace::AfterLastSend, KeepAlivePace::Tick] {
+        for (congestion, told) in [
+            (CongestionControl::Block, FanoutError::Expired),
+            (CongestionControl::Drop, FanoutError::HeldConduit),
+        ] {
+            each_seed(|seed| {
+                let of = format!("{pace:?}, {congestion:?}, seed {seed:#x}");
+                let sim = Sim::new(seed);
+                let [own, mate] = members(&sim, pace, true);
+                let late = member(&sim, pace, (LATE_HOST, 0xc4), None);
+                let counted = lost(&own);
+                let mut hears = group_reader();
+                sim.fill_group_refusing(GROUP_AT, 0, u64::MAX);
+                let late_steps = sim.beside(&late);
+                steps_for(&sim, &own, 100);
+                assert_eq!(own.group_member_zids().len(), 2, "CONTROL: {of}");
+                {
+                    let beside = own.clone();
+                    let _steps = sim.beside_stepping(
+                        &own,
+                        std::rc::Rc::new(move || {
+                            #[cfg(wz_path_tasks)]
+                            let _ = beside.path_lease_turn(0);
+                            let _ = beside.read_as_its_own(0);
+                        }),
+                    );
+                    let (sent, _) = answer_with(&sim, &own, congestion);
+                    assert_eq!(sent, Err(told), "CONTROL: {of}");
+                }
+                let steps = steps_for(&sim, &own, FULL_MS);
+                let offered = sim.refused_of_group(GROUP_AT);
+                let lost = lost(&own) - counted;
+                let of = format!("{steps} steps, {offered} offers, {lost} lost, {of}");
+                assert!(steps < STEPS, "the reads wait for nothing: {of}");
+                assert!(offered <= OFFERS, "offered again and again: {of}");
+                assert!(lost <= 1, "more than the put: {of}");
+
+                drop(late_steps);
+                let _ = read_all(&mut hears);
+                sim.drain_group(GROUP_AT);
+                SessionDrive::step_once(&*own, 1_000).expect("the session steps");
+                sim.rest(&own);
+                let mut heard = read_all(&mut hears);
+                assert_eq!(joins(&heard), 1, "the JOIN owed, once: {of}");
+                assert_eq!(joins(&heard[..1]), 1, "ahead of the rest: {of}");
+                steps_for(&sim, &own, JOIN_MS / 2);
+                heard.extend(read_all(&mut hears));
+                let says_key = |datagram: &Vec<u8>| {
+                    (datagram.windows(HEARD.len())).any(|bytes| bytes == HEARD.as_bytes())
+                };
+                assert!(heard.iter().any(says_key), "the subscriber told: {of}");
+                SessionDrive::close(&*late);
+                SessionDrive::close(&*mate);
+                SessionDrive::close(&*own);
+            });
+        }
     }
 }

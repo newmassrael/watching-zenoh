@@ -4420,6 +4420,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// Whether what the group owes waits for its room (`RowCells::for_room`).
+    #[inline(always)]
+    pub(super) fn waits_for_room(&self) -> bool {
+        self.cells().waits_for_room()
+    }
+
+    /// The link of the program's transport the group runs over ([`JoinFacts::program_link`]).
+    pub(super) fn program_link(&self) -> Option<WaitOn> {
+        self.facts().program_link()
+    }
+
     /// Have the session's read wait for the room the group's socket had none of, for the JOIN asked
     /// of its next step: woken once, as a read that waits for it already (`RowCells::for_room`) ends
     /// at the room, and one woken at each refusal would offer the full socket another.

@@ -30934,6 +30934,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if group.read_left() {
             self.pay_what_the_read_left(at, group);
         }
+        // Nor the JOIN that goes ahead of it: a pass of a wait asks a full socket for room alone.
+        if ask == RoomAsk::Tries
+            && group.waits_for_room()
+            && !self.group_has_room(at, group.program_link())
+        {
+            return None;
+        }
         self.publish_on_group(group, row, put, ask)
     }
 
