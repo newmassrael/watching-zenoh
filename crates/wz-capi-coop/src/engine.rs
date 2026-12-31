@@ -348,7 +348,7 @@ pub(crate) use owed::STORE_BYTES as REPLY_STORE_BYTES;
 #[cfg(wz_owes_answers)]
 mod parked;
 #[cfg(wz_owes_answers)]
-pub(crate) use parked::KEPT_REQUEST_BYTES;
+pub(crate) use parked::KEPT_RECORD_BYTES;
 // Read where the rows of the Finals and refusals lie apart (`table_rows`).
 #[cfg(all(feature = "queryable", wz_rows_apart))]
 pub(crate) use query::{FinalHold, RefusedReplies};
@@ -3679,10 +3679,10 @@ pub struct Session<
     /// row (`owed`).
     #[cfg(wz_owes_answers)]
     answers_owed: owed::OwedAnswers,
-    /// The Requests the session's reader read from a link it owes answers and keeps for their
-    /// dispatch once the link owes none (`parked`).
+    /// The line of each link the session owes answers: what its reader read from the first Request on
+    /// and keeps until the link owes none (`parked`).
     #[cfg(wz_owes_answers)]
-    requests_kept: parked::KeptRequests,
+    records_kept: parked::KeptRecords,
     /// How long what the reader owes a link waits for the link's room before it is settled by the
     /// session's expiry policy, where no link's own is read: the session's `wait_before_close`.
     #[cfg(wz_owes_answers)]
@@ -20692,7 +20692,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).takes).write(Takes::default());
         }
         // Each field of the engine is written above, one statement each, and its state (`state`), the
-        // handle's place, the ABI's value, the handed table and the Requests kept by the open
+        // handle's place, the ABI's value, the handed table and the records kept by the open
         // (`lend_session`), the settings, the tasks of its paths and its reach by the prepare
         // (`Self::prepare_over`): a field added to the engine and not in one of them fails this pattern.
         let _every_field_is_written = |engine: &Self| {
@@ -20837,7 +20837,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_owes_answers)]
                     answers_owed: _,
                 #[cfg(wz_owes_answers)]
-                    requests_kept: _,
+                    records_kept: _,
                 #[cfg(wz_owes_answers)]
                     owed_wait_us: _,
                 #[cfg(feature = "connectivity")]
@@ -20971,7 +20971,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How far into the session's block its arena starts, past the state and the engine.
-    #[cfg(any(feature = "host-pages", test))]
+    #[cfg(any(feature = "host-pages", all(test, feature = "std")))]
     pub(crate) const fn arena_at() -> usize {
         crate::image::arena_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>()
     }
@@ -28366,8 +28366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have `node` stand for the link the query `row` names came by, whose place and session the
     /// puts through the write filter `filter` pass over from here on
-    /// (`wz_capi_port::SessionApi::after_answer_link`). Refused where no link brought the query, and
-    /// where a router sends the session's puts.
+    /// (`wz_capi_port::SessionApi::after_answer_link`). Refused where no link brought the query.
     ///
     /// # Safety
     /// The trait's.
@@ -28398,8 +28397,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.plane
                 .with_holds(|holds| holds.give_up(row.generation, row.rid));
         }
-        // Whoever ends the link, or has a router speak for it, looks for such nodes once it did: one
-        // that looked before this was kept is found here. One that found it runs it.
+        // Whoever ends the link looks for such nodes once it did: one that looked before this was kept
+        // is found here. One that found it runs it.
         crate::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         if !self.stands_for(place, row.generation) && self.answered.let_go(node).is_ok() {
             return Err(self.place_answered(row).err().unwrap_or(AfterRefused::Over));

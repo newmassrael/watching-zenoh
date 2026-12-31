@@ -1977,12 +1977,12 @@ impl JoinDebt {
     }
 }
 
-/// The ids a session asks its group under for what its members declared have the bit
-/// [`crate::interest_build::GROUP_ASK`]: below it lie a part drawn from the session's id and, in the low
-/// [`ASK_NTH_BITS`], the ask's own. The answers go to the whole group under the ask's id alone, so
-/// a member that takes another's ask as its own ([`MulticastDispatcher::takes_anothers`]) needs ids
-/// that no two members give at once.
-const GROUP_ASK: InterestId = crate::interest_build::GROUP_ASK;
+/// The bit of the ids a session asks its group under for what its members declared
+/// ([`group_ask_id`]), which no entity id a session counts from one reaches: below it lie a part
+/// drawn from the session's id and, in the low bits, the ask's own. The answers go to the whole group
+/// under the ask's id alone, so a member that takes another's ask as its own
+/// (`MulticastDispatcher::takes_anothers`) needs ids that no two members give at once.
+pub const GROUP_ASK: InterestId = 1 << 31;
 const ASK_NTH_BITS: u32 = 11;
 const ASK_NTH: InterestId = (1 << ASK_NTH_BITS) - 1;
 

@@ -434,7 +434,7 @@ in `wz-capi-pico`.
 Arm W's block (`SESSION_IMAGE_BYTES`, compiled for `thumbv7m-none-eabi` in the image's own features
 and limits) was 30,288 B at `73b479cbca`: the arena 14,336, the application's rows 1,920 and the
 engine's head 14,032, whose largest field is the store of Requests read while a link owes its
-answers (`parked::KeptRequests`), 6,312 B. The rows of T2, each a commit of its own:
+answers (`parked::KeptRecords`), 6,312 B. The rows of T2, each a commit of its own:
 
 - **T2a** the lookup reads each datagram into the record it keeps the first Hello in
   (`FirstHello::reading`), so its place holds one Hello's bytes and no buffer beside them. Arm W's

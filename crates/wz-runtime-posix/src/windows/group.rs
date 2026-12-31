@@ -59,8 +59,9 @@ impl MulticastSocket for WindowsUdpSocket {
         WindowsNetError::InterfaceFamily
     }
 
+    // Every socket is opened so (`WindowsUdpSocket::open`).
     fn make_nonblocking(&self) -> Result<(), WindowsNetError> {
-        WindowsUdpSocket::make_nonblocking(self)
+        Ok(())
     }
 
     #[cfg(feature = "host-multicast")]
@@ -283,7 +284,6 @@ mod tests {
             let waits = super::super::WindowsWaits::holding(8);
             let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
             let read = WindowsUdpSocket::bind(loopback).expect("a reading socket");
-            read.make_nonblocking().expect("non-blocking, as a joined socket is made");
             let write = WindowsUdpSocket::bind(loopback).expect("a sending socket");
             let member = WindowsUdpSocket::bind(loopback).expect("a member's socket");
             let to = read.local();

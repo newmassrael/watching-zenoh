@@ -93,9 +93,9 @@ pub enum PlaceOffer {
 }
 
 /// Whether a place of the build may give up a datagram its link let go for want of room
-/// ([`PlaceOffer::NoRoom`]): a group's send place does (`RouteGroup::gives_up`), which a build
-/// that sends to no group has none of.
-const ROOM_LET_GO: bool = cfg!(feature = "session-multicast");
+/// ([`PlaceOffer::NoRoom`]): a group's send place does, and a unicast session's over a host's
+/// sockets (`RouteGroup::gives_up`).
+const ROOM_LET_GO: bool = cfg!(wz_room_let_go);
 
 impl PlaceOffer {
     /// Whether the place gave the datagram up for want of room, which the push that sent it
@@ -106,8 +106,8 @@ impl PlaceOffer {
     }
 
     /// Whether the place gave up a datagram its link let go for want of room ([`Self::NoRoom`]):
-    /// only a group's route gives one up (`RouteGroup::gives_up`), so in a build that sends to
-    /// no group this is the constant `false`.
+    /// in a build with no route that gives one up (`RouteGroup::gives_up`) this is the constant
+    /// `false`.
     #[inline(always)]
     const fn let_go_for_room(self) -> bool {
         ROOM_LET_GO && matches!(self, Self::NoRoom)
@@ -3384,15 +3384,15 @@ mod tests {
     use crate::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
 
     /// A datagram the link had no room to begin is given up in every build; one its link let go for
-    /// want of room only where a group's route can give it up, so a build that sends to no group
-    /// reads none as given up. Turned red by a give-up of a datagram let go that such a build
-    /// compiles, or by one a group's build loses.
+    /// want of room only where a route of the build can give it up, a group's or, over a host's
+    /// sockets, a unicast session's. Turned red by a give-up of a datagram let go that another build
+    /// compiles, or by one such a build loses.
     #[test]
-    fn only_a_build_that_sends_to_a_group_gives_up_a_datagram_let_go_for_room() {
-        let groups = cfg!(feature = "session-multicast");
+    fn only_a_build_with_a_route_that_does_gives_up_a_datagram_let_go_for_room() {
+        let lets_go = cfg!(wz_room_let_go);
         assert!(PlaceOffer::Full.given_up() && !PlaceOffer::Full.let_go_for_room());
-        assert_eq!(PlaceOffer::NoRoom.given_up(), groups);
-        assert_eq!(PlaceOffer::NoRoom.let_go_for_room(), groups);
+        assert_eq!(PlaceOffer::NoRoom.given_up(), lets_go);
+        assert_eq!(PlaceOffer::NoRoom.let_go_for_room(), lets_go);
         for offered in [PlaceOffer::Sent, PlaceOffer::Failed, PlaceOffer::Closed] {
             assert!(
                 !offered.given_up() && !offered.let_go_for_room(),

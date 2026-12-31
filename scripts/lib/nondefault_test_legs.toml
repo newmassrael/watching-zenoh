@@ -4029,6 +4029,12 @@
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb std" = ""
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb threads" = ""
 
+# What a node puts for its link, and a run for each link that had no room, where a router sends the
+# session's puts (`router`), from the open and from a peer's first client.
+"wz-capi-coop:tests::held_puts::links::node:::13c16bd8" = "wz-capi-coop|hook|tests::held_puts::links::node::|"
+"wz-capi-coop:tests::held_puts::links::node:::13c16bd8 replay-cache" = ""
+"wz-capi-coop:tests::held_puts::links::node:::13c16bd8 router" = ""
+
 # Those held for the answer to the session's own get (`local-queryable`), over while its thread keeps
 # the hold of every link's transmit (`transmit-hold`).
 "wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941" = "wz-capi-coop|hook|tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold|"
@@ -10557,6 +10563,7 @@
 "wz-router-core:*:b9786d2c codec-close" = ""
 "wz-router-core:*:b9786d2c codec-response-final" = ""
 "wz-router-core:*:b9786d2c interceptor-rules" = ""
+"wz-router-core:*:b9786d2c own-put-faces" = ""
 "wz-router-core:*:b9786d2c pubsub-delete" = ""
 "wz-router-core:*:b9786d2c pubsub-put" = ""
 "wz-router-core:*:b9786d2c pubsub-timestamp" = ""

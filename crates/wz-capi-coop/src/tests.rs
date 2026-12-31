@@ -8846,6 +8846,8 @@ mod arena_supply;
 mod closure_drops;
 #[cfg(feature = "push")]
 mod congestion;
+#[cfg(feature = "push")]
+mod datagram_congested;
 mod decl_watch;
 // A session whose links declare a key expression only on its first use (`on-use`).
 #[cfg(feature = "keyexpr-declare-on-use")]

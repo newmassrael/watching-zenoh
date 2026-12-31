@@ -3428,10 +3428,10 @@ mod tx_half {
         /// a record as the last hold let go ([`OWED`]), and, while a hold stands, whether a step
         /// under it moved the ring ([`MOVED`]), and whether the stream took bytes of what it was
         /// owed since that was last asked ([`TOOK`]), and, where a send waits in the link, whether the
-        /// link ended in such a wait ([`ENDED_A_WAIT`]), and, over the program's transport, whether a
-        /// datagram link keeps a frame for its socket's room ([`FOR_ROOM`]) and whether the link keeps
-        /// what the program's next step writes ([`FOR_STEP`]): the ring is reached only under a hold, so
-        /// what a let-go read of it stands until the next hold, and a teller of what the link owes
+        /// link ended in such a wait ([`ENDED_A_WAIT`]), and whether a frame is kept for the room of a
+        /// datagram link's socket ([`FOR_ROOM`]), and, over the program's transport, whether the
+        /// link keeps what the program's next step writes ([`FOR_STEP`]): the ring is reached only
+        /// under a hold, so what a let-go read of it stands until the next hold, and a teller of what the link owes
         /// reads it with no hold ([`TxHalf::owed_if_free`]).
         #[cfg(feature = "keeps-rest")]
         word: AtomicU8,
@@ -3535,9 +3535,9 @@ mod tx_half {
     #[cfg(all(feature = "keeps-rest", wz_waits_in_call))]
     const ENDED_A_WAIT: u8 = 1 << 4;
 
-    /// A datagram link keeps a frame its socket had no room for, which it offers again once the
-    /// socket has (`TxHold::note_for_room`).
-    #[cfg(feature = "app-link")]
+    /// A datagram link, or its session or a sender of it, keeps a frame its socket had no room for,
+    /// which is offered again once the socket has (`TxHold::note_for_room`).
+    #[cfg(feature = "keeps-rest")]
     const FOR_ROOM: u8 = 1 << 5;
 
     /// The link keeps what another thread than the program's sent for the program's next step, which
@@ -3549,7 +3549,7 @@ mod tx_half {
     #[cfg(feature = "app-link")]
     const OWES: u8 = OWED | FOR_ROOM | FOR_STEP;
     #[cfg(all(feature = "keeps-rest", not(feature = "app-link")))]
-    const OWES: u8 = OWED;
+    const OWES: u8 = OWED | FOR_ROOM;
 
     /// What stands in the half's word until it is asked.
     #[cfg(all(feature = "keeps-rest", wz_waits_in_call))]
@@ -3561,7 +3561,7 @@ mod tx_half {
     #[cfg(feature = "app-link")]
     const KEPT: u8 = ASKED | FOR_ROOM | FOR_STEP;
     #[cfg(all(feature = "keeps-rest", not(feature = "app-link")))]
-    const KEPT: u8 = ASKED;
+    const KEPT: u8 = ASKED | FOR_ROOM;
 
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
@@ -3687,8 +3687,8 @@ mod tx_half {
             (word & HELD == 0).then_some(word & OWES != 0)
         }
 
-        /// Whether the link keeps a frame for its socket's room ([`TxHold::note_for_room`]).
-        #[cfg(feature = "app-link")]
+        /// Whether a frame is kept for the room of the link's socket ([`TxHold::note_for_room`]).
+        #[cfg(feature = "keeps-rest")]
         pub(super) fn keeps_for_room(&self) -> bool {
             self.word.load(Ordering::Acquire) & FOR_ROOM != 0
         }
@@ -3890,9 +3890,10 @@ mod tx_half {
             self.mark(ENDED_A_WAIT);
         }
 
-        /// Note whether the link keeps a frame its socket had no room for, to be offered again once
-        /// the socket has: what it owes its stack then, beside its ring.
-        #[cfg(feature = "app-link")]
+        /// Note whether a frame the link's socket had no room for is kept, by the link, its session or
+        /// a sender of it, to be offered again once the socket has: what the link owes its stack then,
+        /// beside its ring.
+        #[cfg(feature = "keeps-rest")]
         pub(super) fn note_for_room(&self, kept: bool) {
             let word = self.half.word.load(Ordering::Relaxed) & !FOR_ROOM;
             let kept = if kept { FOR_ROOM } else { 0 };
@@ -5834,9 +5835,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         carried: Carried,
     ) -> Option<LinkSendOutcome> {
-        // A datagram socket takes each datagram whole at its send, so only a stream has a frame to
-        // finish before it begins another.
+        // A datagram socket takes each datagram whole at its send, or none of it: only a stream has a
+        // frame to finish before it begins another.
         if let Some(peer) = self.datagram() {
+            #[cfg(feature = "keeps-rest")]
+            return self.offer_datagram_frame(peer, slot, start, len);
+            #[cfg(not(feature = "keeps-rest"))]
             return Some(self.send_datagram_frame(peer, slot, start, len));
         }
         let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
@@ -7039,6 +7043,8 @@ impl<P: PlacedSockets, C: CellFlag> Drop for StreamFlow<P, C> {
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn service(&self) {
         if let Some(peer) = self.datagram() {
+            #[cfg(feature = "keeps-rest")]
+            self.room_came();
             return self.serve_datagram(peer);
         }
         self.write_rest();
@@ -7090,7 +7096,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // A stream's wait is its service's whatever its session has due.
     pub(crate) fn service_within(&self, max_wait_us: u64) {
         match self.datagram() {
-            Some(peer) => self.serve_datagram_within(peer, max_wait_us),
+            Some(peer) => {
+                #[cfg(feature = "keeps-rest")]
+                self.room_came();
+                self.serve_datagram_within(peer, max_wait_us)
+            }
             None => self.service(),
         }
     }
@@ -7154,6 +7164,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cfg(feature = "keeps-rest")]
     pub(crate) fn write_owed_now(&self) -> Result<(), LostCause> {
         self.write_rest();
+        self.room_came();
         match self.error.get() {
             Some(first) if self.owes_its_end() => Err(first.cause()),
             _ => Ok(()),
@@ -7260,11 +7271,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     //
     // A datagram link owes its socket a write only where it keeps a frame the socket refused
-    // (`multicast-send-hold`): it waits for room on no other.
+    // (`multicast-send-hold`), or its session or a sender does: it waits for room on no other.
     pub(crate) fn room_wait(&self) -> Option<WaitOn> {
         if let Some(_peer) = self.datagram() {
             #[cfg(feature = "multicast-send-hold")]
             if _peer.paced.refused() {
+                return self.datagram_socket().room_wait();
+            }
+            #[cfg(feature = "keeps-rest")]
+            if self.tx.keeps_for_room() {
                 return self.datagram_socket().room_wait();
             }
             #[cfg(feature = "app-link")]
