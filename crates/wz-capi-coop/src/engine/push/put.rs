@@ -1928,23 +1928,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let put = make();
         #[cfg(wz_close_bounds_sends)]
         let put = match put {
-            FilteredPut::Sent(sent) => FilteredPut::Sent(self.told_of_the_close(sent)),
+            FilteredPut::Sent(Err(error)) => FilteredPut::Sent(Err(self.told_of_the_close(error))),
             put => put,
         };
         put
     }
 
-    /// `sent`, what a put came to, or the session's close where that began and the put reached no
+    /// `error`, what a put failed by, or the session's close where that began and the put reached no
     /// link: the link it waited in gave up by what was left of the close (`Session::close`), before
     /// the session's stage may say it closed.
+    // Out of line, and asked of a failure alone: a put its links took is answered as it was.
     #[cfg(wz_close_bounds_sends)]
-    #[inline(always)]
-    fn told_of_the_close(&self, sent: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
-        match sent {
-            Err(FanoutError::LinkLost | FanoutError::Expired) if self.is_closing() => {
-                Err(FanoutError::SessionClosed)
+    #[cold]
+    #[inline(never)]
+    fn told_of_the_close(&self, error: FanoutError) -> FanoutError {
+        match error {
+            FanoutError::LinkLost | FanoutError::Expired if self.is_closing() => {
+                FanoutError::SessionClosed
             }
-            sent => sent,
+            error => error,
         }
     }
 
@@ -7888,7 +7890,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 asked,
             );
             #[cfg(wz_close_bounds_sends)]
-            let sent = sent.map(|sent| self.told_of_the_close(sent));
+            if let Some(Err(error)) = sent {
+                return Some(Err(self.told_of_the_close(error)));
+            }
             sent
         }
         #[cfg(not(wz_prepared_puts))]
