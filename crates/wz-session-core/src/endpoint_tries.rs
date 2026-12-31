@@ -230,7 +230,9 @@ mod tests {
     /// build's rows that reads another endpoint's (`at`).
     #[test]
     fn each_kind_has_the_rows_the_build_holds_of_it() {
-        let kinds: [(fn(usize) -> EndpointAt, usize); 3] = [
+        /// A kind's endpoint of a row, and the rows the build holds of it.
+        type Kind = (fn(usize) -> EndpointAt, usize);
+        let kinds: [Kind; 3] = [
             (EndpointAt::Dial, HELD[0]),
             (EndpointAt::Listen, HELD[1]),
             (EndpointAt::Group, HELD[2]),

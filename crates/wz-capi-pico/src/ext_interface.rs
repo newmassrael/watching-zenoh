@@ -465,24 +465,18 @@ const _: () = {
     assert!(size_of::<zext_after_answer_link_t>() == size_of::<wz_capi_port::AfterLink>());
     assert!(align_of::<zext_after_answer_link_t>() == align_of::<wz_capi_port::AfterLink>());
     assert!(ZEXT_AFTER_ANSWER_LINK == wz_capi_port::LINK);
-    let ours = [
-        core::mem::offset_of!(zext_after_answer_link_t, publisher),
-        core::mem::offset_of!(zext_after_answer_link_t, link),
-        core::mem::offset_of!(zext_after_answer_link_t, report_or_thread),
-        core::mem::offset_of!(zext_after_answer_link_t, run_of),
-        core::mem::offset_of!(zext_after_answer_link_t, filter),
-        core::mem::offset_of!(zext_after_answer_link_t, place),
-        core::mem::offset_of!(zext_after_answer_link_t, state),
-        core::mem::offset_of!(zext_after_answer_link_t, request),
-        core::mem::offset_of!(zext_after_answer_link_t, passes_from),
-        core::mem::offset_of!(zext_after_answer_link_t, gives_up),
-    ];
-    let engines = wz_capi_port::AfterLink::OFFSETS;
-    let mut at = 0;
-    while at < ours.len() {
-        assert!(ours[at] == engines[at]);
-        at += 1;
-    }
+    let [publisher, link, report_or_thread, run_of, filter, place, state, request, passes_from, gives_up] =
+        wz_capi_port::AfterLink::OFFSETS;
+    assert!(core::mem::offset_of!(zext_after_answer_link_t, publisher) == publisher);
+    assert!(core::mem::offset_of!(zext_after_answer_link_t, link) == link);
+    assert!(core::mem::offset_of!(zext_after_answer_link_t, report_or_thread) == report_or_thread);
+    assert!(core::mem::offset_of!(zext_after_answer_link_t, run_of) == run_of);
+    assert!(core::mem::offset_of!(zext_after_answer_link_t, filter) == filter);
+    assert!(core::mem::offset_of!(zext_after_answer_link_t, place) == place);
+    assert!(core::mem::offset_of!(zext_after_answer_link_t, state) == state);
+    assert!(core::mem::offset_of!(zext_after_answer_link_t, request) == request);
+    assert!(core::mem::offset_of!(zext_after_answer_link_t, passes_from) == passes_from);
+    assert!(core::mem::offset_of!(zext_after_answer_link_t, gives_up) == gives_up);
 };
 
 /// Run `after`'s `run(context)` once the answer to `query` is over: its callbacks have returned, the

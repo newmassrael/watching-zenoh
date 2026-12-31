@@ -285,7 +285,7 @@ pub struct zext_close_options_t {
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(zext_close_options_t, on_failure) == size_of::<[usize; 3]>());
-    assert!(offset_of!(zext_close_options_t, timeout_ms) == size_of::<[usize; 3]>() + 8);
+    assert!(offset_of!(zext_close_options_t, timeout_ms) == size_of::<([usize; 3], [u32; 2])>());
     #[cfg(target_pointer_width = "64")]
     assert!(size_of::<zext_close_options_t>() == 40);
     #[cfg(target_pointer_width = "32")]
