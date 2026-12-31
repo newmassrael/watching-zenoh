@@ -276,7 +276,7 @@ const TMP_CODEC_DOCUMENTS: &str = "conformance/suite/tmp";
 ///                      reset_peer_schema, take_generation_duplicate
 ///                      (event-schemas); take_generation_kind, put_outcome,
 ///                      second_link, link_state, link_rival_verdict,
-///                      member_life_verdict (enums);
+///                      member_life_verdict, member_due (enums);
 ///                      take_generation_result (union)
 ///   wz-keyexpr-match : key_facts, the keyexpr matcher (algorithms); key_facts_schema,
 ///                      keyexpr_step_schema, keyexpr_tail_schema (event-schemas)
@@ -434,12 +434,13 @@ fn regen_statecharts_and_pools(root: &Path, tree: &LegOut<'_>) {
     // SCE's standard library at the pin.
     codegen.emit_enum("take_generation_kind", &algorithms, &sc_out);
     // The answers of the link rules above and the states of a link in a node's link book.
-    // The last is what `member_life` and `member_join` answer.
+    // The last two are what `member_life` and `member_join` answer, and what `group_member` waits for.
     for stem in [
         "second_link",
         "link_state",
         "link_rival_verdict",
         "member_life_verdict",
+        "member_due",
     ] {
         codegen.emit_enum(stem, &algorithms, &sc_out);
     }
