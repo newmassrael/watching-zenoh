@@ -2472,7 +2472,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the program that drives the session (`Self::program_drives`), which makes the put again and
     /// goes on with a chain its link cut.
     /// `as_one` answers whether the put was dropped with no link of its own asked, which its caller
-    /// alone can be told of.
+    /// alone can be told of: so is one its groups alone were there for, as zenoh-pico's, whose send on
+    /// a group answers its transmit lock and its socket
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_transport_tx_send_n_msg(&zn->_tp._transport._multicast._common, z_msg, reliability, cong_ctrl, NULL);`).
     #[cfg(wz_peer_puts_go_on)]
     #[inline(always)]
     pub(in crate::engine) fn past_its_drop(
@@ -5337,10 +5340,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Count what a pass of a put left with no room on `no_room` lost on each of those links where
-    /// no pass follows it, `over`: a retried put's offer counts nothing, as another may, and neither
-    /// does an all-or-none put's asking for promises. A put no link took and its caller is refused is
-    /// lost on none (`SendWait::settles_refused`).
-    #[cfg(any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen")))]
+    /// no pass follows it, `over`: a retried put's offer counts nothing, as another may. A put no link
+    /// took and its caller is refused is lost on none (`SendWait::settles_refused`).
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
     #[inline(always)]
     fn given_up_for(&self, over: bool, wait: &SendWait, no_room: &DroppedOn) {
         #[cfg(wz_counts_refused)]
@@ -5403,7 +5405,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 pass?;
                 #[cfg(feature = "group")]
                 let asked = asked.and_then(|asked| {
-                    self.promise_groups(leg, (&mut verdicts, promises), asked, |on| {
+                    let to = (&mut verdicts, promises);
+                    self.promise_groups(leg, to, (asked, &mut short), |on| {
                         self.each_group_lent(groups_to, None, on)
                     })
                 });
@@ -5430,8 +5433,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
         )?;
+        #[cfg(wz_counts_refused)]
+        self.count_short_of_whole(sent.is_some(), retry, wait, &short);
         if sent.is_none() {
-            self.given_up_for(true, wait, &short);
             return Ok(None);
         }
         let sent = self.chains_to_their_end(
@@ -5454,14 +5458,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// sends to none (`Self::atomic_on_faces`, `Self::atomic_on_links`), after the faces, which
     /// answered `asked`: `walk` hands each group the put reaches, asked under the hold its sends are
     /// made under (`GroupTx::promise_put`), up to the first short of room, its promise kept in
-    /// `promises`; no group is asked once a face was short. What faces and groups answered, or the
-    /// refusal that ended the asking, a group whose link was lost among them.
+    /// `promises`; no group is asked once a face was short. In `missed` the groups that did not carry
+    /// the put where their rules admit it: one short of room, and one no join of which has a link its
+    /// first JOIN left on. What faces and groups answered, or the refusal that ended the asking, a group
+    /// whose link was lost among them.
     #[cfg(all(wz_atomic_tx, feature = "group"))]
     fn promise_groups(
         &self,
         leg: &LinkLeg<'_>,
         (verdicts, promises): (&mut atomic::Verdicts, &mut atomic::Promises),
-        mut asked: Rooms,
+        (mut asked, missed): (Rooms, &mut DroppedOn),
         walk: impl FnOnce(direct::OnGroup<'_, L, C>),
     ) -> Result<Rooms, FanoutError> {
         if !self.joins_groups || asked.is_short() || self.put_went_before() {
@@ -5475,6 +5481,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             match room {
                 Ok(room) => {
+                    // The gate that refused the put is asked it no more, so the group took it in.
+                    if room != LegRoom::Granted && verdicts.ask_at(at).is_some() {
+                        missed.insert(at);
+                    }
                     asked.note(room);
                     !asked.is_short()
                 }
@@ -5486,6 +5496,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         walk(direct::OnGroup::new(&mut ask));
         refused.map_or(Ok(asked), Err)
+    }
+
+    /// Count an all-or-none put lost once on each link and group of `missed` that did not carry it,
+    /// which its asking for promises counted nowhere: `sent` to the others it reaches, or to none and
+    /// dropped. Its caller is answered of the drop as of a put sent, whether it may be dropped or not
+    /// (`atomic::unsent`), but for one that stated a `retry` and may not be dropped, which is refused
+    /// and so its caller's still (`SendWait::settles_refused`).
+    #[cfg(all(wz_atomic_tx, wz_counts_refused))]
+    fn count_short_of_whole(
+        &self,
+        sent: bool,
+        retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
+        wait: &SendWait,
+        missed: &DroppedOn,
+    ) {
+        if missed.is_empty() || !(sent || retry.is_none() || wait.settles_refused()) {
+            return;
+        }
+        #[cfg(feature = "group")]
+        self.count_on_groups(missed);
+        if !sent {
+            self.count_given_up(missed);
+        }
     }
 
     /// The groups' part of a pass of the sends made under those promises, as `pass` says: `walk`
@@ -5944,7 +5977,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 #[cfg(feature = "group")]
                 let asked = asked.and_then(|asked| {
-                    self.promise_groups(&leg, (&mut verdicts, promises), asked, |on| {
+                    let to = (&mut verdicts, promises);
+                    self.promise_groups(&leg, to, (asked, &mut short), |on| {
                         self.each_group_lent(&core.0, put.body.reach, None, on)
                     })
                 });
@@ -5988,8 +6022,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         )?;
         drop(held);
+        #[cfg(wz_counts_refused)]
+        self.count_short_of_whole(sent.is_some(), retry, wait, &short);
         if sent.is_none() {
-            self.given_up_for(true, wait, &short);
             return Ok(None);
         }
         let sent = self.chains_to_their_end(

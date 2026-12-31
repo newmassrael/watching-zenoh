@@ -9310,6 +9310,14 @@ mod group_late;
     )
 ))]
 mod group_wire;
+// What a put no join of the group carries is counted as, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "push",
+    feature = "session-counts"
+))]
+mod group_unjoined;
 // A build that holds one group refuses a second, in both forms of the engine's calls.
 #[cfg(all(
     feature = "group",
