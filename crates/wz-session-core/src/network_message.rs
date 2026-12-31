@@ -6582,12 +6582,7 @@ mod record_walk_tests {
             // Nothing says where a record of id 0x15 ends, so nothing behind it is read.
             let payload = [subscriber(7), alloc::vec![0x15, 0x01, 0x02], subscriber(8)].concat();
             let (lent, result) = walk(&payload);
-            assert_eq!(
-                result,
-                Err(InboundParseError::Codec(
-                    sce_forge_runtime::codec::CodecError::UndeclaredEnumValue
-                ))
-            );
+            assert_eq!(result, Err(InboundParseError::UnassignedId { id: 0x15 }));
             assert_eq!(lent, vec![('s', 7)], "the record before it was handed over");
         }
 
@@ -6833,16 +6828,15 @@ mod record_walk_tests {
         for id in 0x08..=0x18 {
             let payload = [oam_record(4), vec![id, 0xAB], oam_record(5)].concat();
             let (seen, result) = walk(&payload);
-            let refused = CodecError::UndeclaredEnumValue;
             assert_eq!(
                 result,
-                Err(crate::parse_error::InboundParseError::Codec(refused)),
+                Err(crate::parse_error::InboundParseError::UnassignedId { id }),
                 "id {id:#04x}"
             );
             assert_eq!(seen, vec![('o', 4)], "id {id:#04x}");
             assert_eq!(
                 parse_frame_payload(&payload).err(),
-                Some(refused),
+                Some(CodecError::UndeclaredEnumValue),
                 "id {id:#04x}"
             );
         }

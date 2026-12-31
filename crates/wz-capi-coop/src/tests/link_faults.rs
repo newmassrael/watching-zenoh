@@ -484,14 +484,17 @@ fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() 
 }
 
 /// A reliable `Frame` of a put, a record whose id is of neither space (0x08 to 0x18) and a put ends the
-/// link of the client that reads it: the first put is heard and the last is not, the link ends with its
-/// one Close and is dialled again. So do both originals: zenoh-pico's read of the frame fails at the
-/// record (`src/protocol/codec/network.c` @ `_Z_INFO("Unknown message type received: %d", _Z_MID(*header));`)
-/// and with it its connection, and zenoh hands the first, ends the frame there and fails to read the id
-/// as a transport message (`io/zenoh-transport/src/unicast/universal/rx.rs` @
-/// `.map_err(|_| zerror!("{}: decoding error", link.link))?;`). The CONTROL is the same frame without the
-/// record, both puts heard and the link kept. Turned red by a record passed over with the rest of its
-/// frame (`network_message::pull::lend_next`).
+/// link of the client that reads it: the first put is heard and the last is not, the link ends with no
+/// Close, told as the peer's breach of the protocol and counted, and is dialled again. Both originals
+/// end the link there: zenoh-pico's read of the frame fails at the record
+/// (`src/protocol/codec/network.c` @
+/// `_Z_INFO("Unknown message type received: %d", _Z_MID(*header));`), its dialled client alone with a
+/// Close, and zenoh hands the first, ends the frame there and fails to read the id as a transport
+/// message (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// `.map_err(|_| zerror!("{}: decoding error", link.link))?;`), with nothing on the wire. The CONTROL is
+/// the same frame without the record, both puts heard and the link kept. Turned red by a record passed
+/// over with the rest of its frame (`network_message::pull::lend_next`), or by a Close written for it
+/// (`drive::end_by`).
 #[test]
 fn a_record_of_neither_space_ends_its_link_behind_the_ones_before_it() {
     use wz_session_core::frame_encode::encode_frame_with_push;
@@ -526,6 +529,8 @@ fn a_record_of_neither_space_ends_its_link_behind_the_ones_before_it() {
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]);
             let client = sim.open_handed(DIALLER_HOST, config);
             let heard = hearing(&client);
+            #[cfg(feature = "connectivity")]
+            let departures = super::sim::departure_causes(&client);
             sim.turns_until("the client's link to come up", || client.faces_up() == 1);
             sim.turns_to_rest();
             let at = sim
@@ -548,8 +553,27 @@ fn a_record_of_neither_space_ends_its_link_behind_the_ones_before_it() {
             );
             assert_eq!(
                 closes_in(&sim.recorded_writes()[0]),
-                (usize::from(ends), ends),
-                "{what}: the Close of the link that ended"
+                (0, false),
+                "{what}: no Close"
+            );
+            #[cfg(feature = "connectivity")]
+            {
+                use wz_session_core::link::LinkCauseKind;
+                let told = if cfg!(feature = "call-cause") {
+                    LinkCauseKind::Protocol
+                } else {
+                    LinkCauseKind::Other
+                };
+                let kinds: Vec<_> = departures.lock().unwrap().iter().map(|c| c.kind).collect();
+                assert_eq!(kinds, [told][..usize::from(ends)], "{what}: the cause told");
+            }
+            #[cfg(feature = "session-counts")]
+            assert_eq!(
+                wz_capi_port::SessionApi::session_counts(&*client)
+                    .expect("an open session")
+                    .links_lost,
+                u64::from(ends),
+                "{what}: the links lost"
             );
         }
     });

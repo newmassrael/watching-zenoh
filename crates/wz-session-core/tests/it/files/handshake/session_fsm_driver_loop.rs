@@ -698,9 +698,11 @@ fn r74_rx_frame_with_empty_payload_surfaces_framepayload() {
 }
 
 // ── R74 Scenario B: Rx(Frame) with payload carrying a single
-//                    MID of no message → ParseError + FramingError
+//                    MID of no message → ParseError, the link ended with
+//                    no Close
 #[test]
 fn r74_rx_frame_of_a_mid_of_no_message_surfaces_parse_error() {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
 
@@ -709,7 +711,8 @@ fn r74_rx_frame_of_a_mid_of_no_message_surfaces_parse_error() {
     // {0x19..0x1F} and outside the transport MIDs {0x00..0x07}, which a
     // frame does not absorb: it parks them as the next unit of the batch (see
     // `a_frame_followed_by_a_transport_message_leaves_it_for_the_next_unit`).
-    // Both originals fail the read there and end the link.
+    // Both originals fail the read there and end the link, zenoh with
+    // nothing on the wire.
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![
         0x25, 0x01, 0x18, 0xAA, 0xBB,
     ]))]);
@@ -719,10 +722,17 @@ fn r74_rx_frame_of_a_mid_of_no_message_surfaces_parse_error() {
         matches!(outcome, DriverLoopOutcome::ParseError(_)),
         "a MID of no message must surface ParseError; got {outcome:?}"
     );
+    assert_eq!(engine.get_current_state(), S::Closed);
+    assert_eq!(actions.trace_snapshot().send_close_frame_with_reason, 0);
+    let told = if cfg!(feature = "call-cause") {
+        LinkCauseKind::Protocol
+    } else {
+        LinkCauseKind::Other
+    };
     assert_eq!(
-        engine.get_current_state(),
-        S::Closing,
-        "framing.error: Established -> Closing"
+        actions.end_cause(),
+        LinkCause::new(told, 0),
+        "the cause a batch that does not decode ends its link with"
     );
 }
 

@@ -265,9 +265,9 @@ fn lend_next<'f, E: EachRecord<'f>>(
         // Both originals fail the read there (`vendor/zenoh-pico/src/protocol/codec/network.c` @
         // `_Z_INFO("Unknown message type received: %d", _Z_MID(*header));` and
         // `commons/zenoh-codec/src/network/mod.rs` @ `_ => return Err(DidntRead),`).
-        _ if !wire_const::is_wire_front(mid) => Err(crate::parse_error::InboundParseError::Codec(
-            sce_forge_runtime::codec::CodecError::UndeclaredEnumValue,
-        )),
+        _ if !wire_const::is_wire_front(mid) => {
+            Err(crate::parse_error::InboundParseError::UnassignedId { id: mid })
+        }
         _ => {
             let bytes = cursor.remaining();
             cursor

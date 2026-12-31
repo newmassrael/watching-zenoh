@@ -2714,7 +2714,7 @@ pub(super) fn addressed_beside(at: SocketAddr) -> usize {
     any(all(wz_told_at_once, not(wz_in_place)), feature = "listen")
 ))]
 pub(super) fn departure_causes(
-    engine: &EngineHold<IpEngine>,
+    engine: &IpEngine,
 ) -> Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> {
     use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
     let causes: Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> = Arc::default();
@@ -2725,7 +2725,7 @@ pub(super) fn departure_causes(
         }
     }));
     assert!(
-        wz_capi_port::SessionApi::watch_face_rows(&**engine, sink).is_ok(),
+        wz_capi_port::SessionApi::watch_face_rows(engine, sink).is_ok(),
         "an open session watches its faces' rows"
     );
     causes
