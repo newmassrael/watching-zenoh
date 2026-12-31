@@ -1912,29 +1912,18 @@ fn a_session_that_joins_its_group_again_says_its_tokens_twice_more() {
         AndMoves,
         PastItsLease,
     }
-    // The tokens `member`, which holds one, declared answering no ask: an answer to one for the tokens
-    // to come says it unnamed too, and ends by naming the ask.
+    // The tokens `member` declared answering no ask.
     let said = |network: &Network, member: u8| {
-        let (mut said, mut asks) = (0_usize, Vec::new());
+        let mut said = 0;
         for (from, datagram) in &*network.datagrams.lock().unwrap() {
-            walk_datagram(datagram, |message| match message {
-                Some(NetworkMessage::Interest(asked)) if !asked.c() && asked.f() => {
-                    asks.push(asked.interest_id);
+            if *from != member {
+                continue;
+            }
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Declare(declare)) = message {
+                    let token = matches!(&declare.body, DeclareVariantIn::CodecZenohDeclToken(_));
+                    said += usize::from(token && declare.interest_id.as_option().is_none());
                 }
-                Some(NetworkMessage::Declare(declare)) if *from == member => {
-                    let named = declare.interest_id.as_option();
-                    match &declare.body {
-                        DeclareVariantIn::CodecZenohDeclToken(_) => {
-                            said += usize::from(named.is_none());
-                        }
-                        DeclareVariantIn::CodecZenohDeclFinal(_) => {
-                            let ends = named.is_some_and(|id| asks.contains(id));
-                            said -= usize::from(ends);
-                        }
-                        _ => {}
-                    }
-                }
-                _ => {}
             });
         }
         said
@@ -2445,7 +2434,7 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
 /// and came back at another, or that died and came back at once under the id it had, from a port of
 /// its own or the one it had, is told of neither way, nor what its subscribers match, nor its tokens where it says them again, but
 /// for the one link that came and the one that went. What it holds no more is told gone once, as it ends its
-/// answer at the address it stands at, at once where that is the one it had; and one away for longer than its lease is told gone with all it
+/// answer at the address it stands at, which it is asked for as it is met there; and one away for longer than its lease is told gone with all it
 /// declared, and come again. Turned red by an address whose declarations end with it
 /// (`DirectSink::retract_member`), by what went over that is not asked for again
 /// (`GroupNotes::note_handed_on`), or by an address told as a transport of its own
@@ -2549,7 +2538,7 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                         .map(|(kind, _)| kind)
                         .collect();
                     assert_eq!(kinds, stands[..2 - usize::from(stays)], "{case}");
-                    let at_once = &[true, false][..if stays && !holds { 2 } else { 1 }];
+                    let at_once = &[true, false][..2 - usize::from(holds)];
                     assert_eq!(*told.lock().unwrap(), at_once, "at once, {case}");
                 }
                 turns.for_ms(16 * JOIN_MS);
