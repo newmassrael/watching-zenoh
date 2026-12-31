@@ -3818,7 +3818,7 @@ mod routed_queries {
     #[cfg(wz_asks_again)]
     #[test]
     fn a_columns_get_the_router_asks_stands_until_the_face_it_did_not_ask_has_room() {
-        use crate::tests::unasked::{ended, of_a_column};
+        use crate::tests::unasked::{a_column, ended, of_a_column};
         use wz_capi_port::{Comers, GetOutcome, NextNode};
 
         each_seed(|seed| {
@@ -3837,11 +3837,12 @@ mod routed_queries {
                 ),
             )
             .expect("the engine has queryables in this build");
+            let column = a_column(&world.hub);
             world.sim.turns_to_rest();
             world.fill();
             while put_riding(&world.hub, KEY, b"", CongestionControl::Block).is_ok() {}
             let since = world.hub.nodes_came();
-            assert_eq!(of_a_column(&world.hub, seed, 600_000), Ok(1));
+            assert_eq!(of_a_column(&world.hub, &column, seed, 600_000), Ok(1));
             for _ in 0..50 {
                 world.sim.turn();
                 world.sim.advance_ms(10);
