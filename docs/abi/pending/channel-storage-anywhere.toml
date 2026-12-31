@@ -1,0 +1,8 @@
+summary = '''
+`zext_channel_sample_new_in`, `zext_channel_query_new_in` and `zext_channel_reply_new_in` take storage that starts
+at any address, where storage not aligned to 16 was refused with `Z_EINVAL`. Their `_storage_size` calls answer 15
+bytes more, which hold what the alignment may skip.
+'''
+change = "meaning"
+reason = '''that a storage is not refused for the address it starts at, which a program's allocator chooses, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

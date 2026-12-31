@@ -959,9 +959,9 @@ impl<F: FnMut(Option<&core::task::Waker>) -> bool> Look for F {
 /// waited for is given up when the program says its time passed the bound, and not when the wall
 /// clock's does.
 ///
-/// A copy that holds none of the time base, keyed by the lease of the session's hold of it: once
-/// that hold is gone it reads past every bound, and the time base lies in the program's storage,
-/// so a link of the session's that outlives its hold reads no memory let go of. Each move of the
+/// A copy that holds none of the time base: the session's state lets go of its links before its hold
+/// of the time base, whose memory is the program's again once the last hold went, so no link reads
+/// the time after it. Each move of the
 /// time wakes the links' waits through the session's one watch of it, which wakes their wake, so
 /// no open of the links (a dial again, a group joined again) takes memory or a watch of its own.
 #[cfg(any(feature = "time-base", test))]

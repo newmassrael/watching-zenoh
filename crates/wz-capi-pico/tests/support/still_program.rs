@@ -11,14 +11,15 @@ use std::sync::{Mutex, PoisonError};
 
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
-    zext_owned_transport_t, zext_transport_accepted, zext_transport_loan, zext_transport_new,
-    zext_transport_storage_t, zext_transport_t, ZEXT_LINK_OK,
+    zext_owned_transport_t, zext_transport_accepted, zext_transport_loan, zext_transport_new_in,
+    zext_transport_t, ZEXT_LINK_OK,
 };
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
     z_open_options_t, z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan_mut,
     z_session_move, zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// zenoh-pico's `Z_CONFIG_MULTICAST_SCOUTING_KEY`
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MULTICAST_SCOUTING_KEY 0x45`).
@@ -108,10 +109,7 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 ///
 /// # Safety
 /// `program` and `storage` outlive the transport.
-pub(crate) unsafe fn over(
-    program: &Program,
-    storage: &mut zext_transport_storage_t,
-) -> zext_owned_transport_t {
+pub(crate) unsafe fn over(program: &Program, storage: &ProgramStorage) -> zext_owned_transport_t {
     let calls = zext_transport_t {
         struct_size: size_of::<zext_transport_t>(),
         context: std::ptr::from_ref(program).cast_mut().cast(),
@@ -126,7 +124,8 @@ pub(crate) unsafe fn over(
     // SAFETY: a zeroed transport is the gravestone, which the door overwrites; the calls are copied.
     unsafe {
         let mut transport: zext_owned_transport_t = std::mem::zeroed();
-        assert_eq!(zext_transport_new(&mut transport, storage, &calls), Z_OK);
+        let made = zext_transport_new_in(&mut transport, storage.at(), storage.bytes(), &calls);
+        assert_eq!(made, Z_OK);
         transport
     }
 }

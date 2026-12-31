@@ -40,15 +40,16 @@ use std::sync::{Arc, Mutex};
 
 use wz_host_sync::model::{self, Sampled, Search};
 use wz_host_sync::Thread;
+use wz_host_test_support::program_storage::ProgramStorage;
 
 #[cfg(feature = "multicast-transport")]
 use crate::group_peers::{members, pico_join};
-use crate::program_transports::{ProgramTransports, TransportPlace};
+use crate::program_transports::ProgramTransports;
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
     zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
-    zext_transport_event, zext_transport_loan, zext_transport_new, zext_transport_received,
-    zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM,
+    zext_transport_event, zext_transport_loan, zext_transport_new_in, zext_transport_received,
+    zext_transport_storage_size, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM,
     ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED,
     ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
     ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
@@ -248,7 +249,7 @@ struct SideCtx {
     pipe: Arc<Pipe>,
     side: Side,
     /// Where the side's transport lies, given back with this in the transport's `drop`.
-    _place: TransportPlace,
+    _place: ProgramStorage,
 }
 
 unsafe fn ctx<'a>(context: *mut c_void) -> &'a SideCtx {
@@ -473,8 +474,8 @@ unsafe extern "C" fn on_drop(context: *mut c_void) {
 
 /// A transport of `side` over the pipe, owned at a stable address.
 fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
-    let place = TransportPlace::new();
-    let storage = place.storage();
+    let place = ProgramStorage::of(zext_transport_storage_size);
+    let storage = (place.at(), place.bytes());
     let context = Box::into_raw(Box::new(SideCtx {
         pipe: Arc::clone(pipe),
         side,
@@ -1227,12 +1228,9 @@ fn the_programs_calls_are_refused_by_name() {
                 reserved: 0,
             };
             let mut owned: zext_owned_transport_t = std::mem::zeroed();
+            let storage = ProgramStorage::leaked(zext_transport_storage_size);
             assert_eq!(
-                zext_transport_new(
-                    &mut owned,
-                    Box::leak(Box::new(zext_transport_storage_t::new())),
-                    &calls
-                ),
+                zext_transport_new_in(&mut owned, storage.at(), storage.bytes(), &calls),
                 Z_ERR_NULL
             );
             assert!(!zext_internal_transport_check(&owned));
@@ -2264,7 +2262,8 @@ mod time_base {
     use super::*;
     use wz_capi_pico::time_base::{
         zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_drop,
-        zext_time_base_loan, zext_time_base_move, zext_time_base_new, zext_time_base_t,
+        zext_time_base_loan, zext_time_base_move, zext_time_base_new_in,
+        zext_time_base_storage_size, zext_time_base_t,
     };
 
     /// How long the dialling open is given on the model's clock: the dial is reported up 2 ms
@@ -2312,12 +2311,12 @@ mod time_base {
                         now_ns: Some(now_ns),
                         drop: None,
                     };
+                    let storage = ProgramStorage::leaked(zext_time_base_storage_size);
                     assert_eq!(
-                        zext_time_base_new(
+                        zext_time_base_new_in(
                             &mut time_base,
-                            Box::leak(Box::new(
-                                wz_capi_pico::time_base::zext_time_base_storage_t::new()
-                            )),
+                            storage.at(),
+                            storage.bytes(),
                             &calls
                         ),
                         Z_OK

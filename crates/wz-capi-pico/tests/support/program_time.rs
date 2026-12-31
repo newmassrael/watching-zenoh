@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_loaned_time_base_t, zext_owned_time_base_t,
     zext_time_base_advanced, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
-    zext_time_base_new, zext_time_base_storage_t, zext_time_base_t,
+    zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
 };
 use wz_capi_pico::{z_config_loan_mut, z_owned_config_t, Z_OK};
+use wz_host_test_support::program_storage::ProgramStorage;
 
 /// The program's time in nanoseconds, which the time base reads.
 unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
@@ -42,9 +43,9 @@ impl ProgramTime {
             now_ns: Some(now_ns),
             drop: None,
         };
-        let place = Box::leak(Box::new(zext_time_base_storage_t::new()));
+        let place = ProgramStorage::leaked(zext_time_base_storage_size);
         // SAFETY: a place of this frame, and the calls, which the time base copies.
-        let made = unsafe { zext_time_base_new(&mut base, place, &calls) };
+        let made = unsafe { zext_time_base_new_in(&mut base, place.at(), place.bytes(), &calls) };
         assert_eq!(made, Z_OK);
         Self { now, base }
     }

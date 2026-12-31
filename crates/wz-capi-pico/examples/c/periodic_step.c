@@ -7,7 +7,7 @@
  * (lease, keep-alive, handshake) run on a time base the program supplies and moves by one
  * period per cycle. periodic.c is the other way, the read task beside the program's cycle.
  *
- *   time base   zext_time_base_new over the program's read of its time, handed to the
+ *   time base   zext_time_base_new_in over the program's read of its time, handed to the
  *               config with zext_config_set_time_base; the program moves the time by one period
  *               at the start of each cycle and says so with zext_time_base_advanced;
  *   open        z_open with auto_start_read_task false in its z_open_options_t: no thread of
@@ -82,9 +82,11 @@ static uint64_t program_time_ms(void) {
     return now / 1000000u;
 }
 
-/* Where the time base lies: the program's, zero at the start and never freed. */
-static zext_time_base_storage_t time_base_storage;
 static zext_owned_time_base_t time_base;
+
+/* The last session on the time base, and the program, let go of it: the memory it lies in, which
+ * is the context of its calls too, is the program's again. */
+static void free_time_base(void *context) { free(context); }
 
 /* The start of a cycle: its wall-clock deadline one period on, and the program's time one
  * period on, which the program tells the library of. */
@@ -154,10 +156,16 @@ int main(void) {
     z_mutex_init(&program_time.lock);
     program_time.now_ns = 0;
     program_time.reads = 0;
-    zext_time_base_t calls = {
-        .struct_size = sizeof(zext_time_base_t), .context = NULL, .now_ns = read_program_time, .drop = NULL};
-    z_result_t rc = zext_time_base_new(&time_base, &time_base_storage, &calls);
-    CHECK(rc == Z_OK, "zext_time_base_new (rc %d)", (int)rc);
+    /* The time base lies in memory of the program's, as much as the library says it takes. */
+    size_t len = 0;
+    zext_time_base_storage_size(&len);
+    void *storage = malloc(len);
+    zext_time_base_t calls = {.struct_size = sizeof(zext_time_base_t),
+                              .context = storage,
+                              .now_ns = read_program_time,
+                              .drop = free_time_base};
+    z_result_t rc = zext_time_base_new_in(&time_base, storage, len, &calls);
+    CHECK(rc == Z_OK, "zext_time_base_new_in (rc %d)", (int)rc);
     if (rc != Z_OK) return ex_finish();
 
     char locator[64];

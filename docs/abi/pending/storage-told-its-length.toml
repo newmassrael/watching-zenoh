@@ -1,0 +1,14 @@
+summary = '''
+`zext_time_base_new_in`, `zext_entropy_new_in` and `zext_transport_new_in` take the storage the object lies
+in with its length, and `zext_time_base_storage_size`, `zext_entropy_storage_size` and
+`zext_transport_storage_size` answer the bytes to give. The storage may start at any address and hold
+anything, a length short of the answer is refused with `Z_EINVAL`, and once the object's `drop(context)` is
+called the storage is the program's to free, a time base's too. `zext_time_base_new`, `zext_entropy_new`
+and `zext_transport_new` are gone, with `zext_time_base_storage_t`, `zext_entropy_storage_t`,
+`zext_transport_storage_t`, their `ZEXT_*_STORAGE_SIZE` and `ZEXT_TIME_BASE_STORAGE_INIT`: they were told no
+length, so a library whose object had grown wrote past the storage of a program built before.
+'''
+change = "break"
+release = true
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

@@ -1033,19 +1033,19 @@ pub const TRANSPORT_STORAGE_BYTES: usize = 200;
 
 /// Where a transport lies ([`StorageHold::place`]): storage of the program's, which the transport
 /// and the count of its holds lie in until the last hold goes; the program's drop then says it is
-/// the program's again. An ABI whose programs are compiled with another size states its `WORDS`.
+/// the program's again.
 #[cfg(target_has_atomic = "ptr")]
 #[repr(C)]
-pub struct TransportStorage<const WORDS: usize = { TRANSPORT_STORAGE_BYTES / 8 }> {
-    words: UnsafeCell<[u64; WORDS]>,
+pub struct TransportStorage {
+    words: UnsafeCell<[u64; TRANSPORT_STORAGE_BYTES / 8]>,
 }
 
 #[cfg(target_has_atomic = "ptr")]
-impl<const WORDS: usize> TransportStorage<WORDS> {
+impl TransportStorage {
     /// Storage all zero.
     pub const fn new() -> Self {
         Self {
-            words: UnsafeCell::new([0; WORDS]),
+            words: UnsafeCell::new([0; TRANSPORT_STORAGE_BYTES / 8]),
         }
     }
 }
@@ -1053,10 +1053,10 @@ impl<const WORDS: usize> TransportStorage<WORDS> {
 // SAFETY: the storage is written only through the transport placed in it, which is `Sync`, and at
 // its place, before any hold of it exists.
 #[cfg(target_has_atomic = "ptr")]
-unsafe impl<const WORDS: usize> Sync for TransportStorage<WORDS> {}
+unsafe impl Sync for TransportStorage {}
 
 #[cfg(target_has_atomic = "ptr")]
-impl<const WORDS: usize> Default for TransportStorage<WORDS> {
+impl Default for TransportStorage {
     fn default() -> Self {
         Self::new()
     }
