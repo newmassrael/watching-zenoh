@@ -301,6 +301,7 @@ fn a_number_never_declared_is_asked_for_once() {
 /// A token the peer declared by a number the link lost is known once the peer was asked for what it
 /// declares, the link kept; and a query that names its key by one is heard from the next on. Turned red by a declaration let
 /// go of that asks nothing (`Session::declaration_unread`).
+#[cfg(feature = "interest-answer")]
 #[test]
 fn what_is_declared_or_asked_by_a_lost_number_is_known_after_the_ask() {
     use wz_session_core::policy::InterestAnswer;
