@@ -18,7 +18,7 @@
 //! reference to the whole would cover them too. Each field is projected from the pointer alone.
 //!
 
-#[cfg(wz_rows_apart)]
+#[cfg(all(wz_rows_apart, not(wz_rows_late)))]
 use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
@@ -91,7 +91,7 @@ unsafe impl<T: Sync> Sync for RegionField<T> {}
 pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     ahead: Ahead<Rec, Abi>,
     /// What nothing writes, so that the registry starts a page ([`TO_THE_PAGE`]).
-    #[cfg(wz_rows_apart)]
+    #[cfg(all(wz_rows_apart, not(wz_rows_late)))]
     to_the_page: [MaybeUninit<u8>; TO_THE_PAGE],
     registry: RegistryRegion<Rec, Abi>,
 }
@@ -102,7 +102,11 @@ pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCal
 /// them, which the open leaves unwritten: from the registry on it writes one run of fields, the
 /// engine's and the arena's rows after it, which takes a page more where it starts inside one.
 /// Counted for the port's callbacks, the ones a session is built of.
-#[cfg(wz_rows_apart)]
+///
+/// Not where the open commits the block in parts (`build.rs`, `wz_rows_late`): it commits every page
+/// up to the first run that waits, those bytes' own among them, so the page they would save the run is
+/// one they take.
+#[cfg(all(wz_rows_apart, not(wz_rows_late)))]
 const TO_THE_PAGE: usize = {
     type Ported = Ahead<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>;
     let page = wz_host_sync::pages::ALIGN;
