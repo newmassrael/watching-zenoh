@@ -74,7 +74,6 @@ use wz_app_frame::e2e_receiver::Receiver;
 use wz_app_frame::replay_admission::{admit, Admission};
 use wz_app_frame::replay_pieces::{Joined, PieceJoiner};
 use wz_session_core::bounded::{heap_box, heap_rows};
-use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::kept::Shared as Counted;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::policy::ReplayReplyShape;
@@ -418,17 +417,21 @@ struct State {
     /// The round over the program's storage; `None` once the program dropped the subscriber, so
     /// a callback that comes after reads nothing of the storage and hands nothing on.
     round: Option<ReplaySubscriber<'static>>,
-    receiver: Receiver,
-    stream: usize,
+    outlet: Outlet,
     depth: usize,
     clock: Clock,
-    /// The program's closure; `None` once the subscriber was dropped, which dropped it.
-    callback: Option<SampleClosure>,
-    /// Room for one held sample, as it is released.
-    released: Vec<u8>,
     dropped: Dropped,
     /// Under `segmented`, the joining of the pieces; `None` under `frame-per-sample`.
     joiner: Option<PieceJoiner>,
+}
+
+/// What a sample goes through to the program: apart from the round, whose store a sample may be handed
+/// on from.
+struct Outlet {
+    receiver: Receiver,
+    stream: usize,
+    /// The program's closure; `None` once the subscriber was dropped, which dropped it.
+    callback: Option<SampleClosure>,
 }
 
 /// A publisher to ask: its row, and its zenoh id padded as `z_id_t` lays it out.
@@ -630,7 +633,7 @@ unsafe fn payload_bytes<'a>(payload: *const z_loaned_bytes_t) -> Option<&'a [u8]
     Some(bytes_arg(data, len))
 }
 
-impl State {
+impl Outlet {
     /// Judge `frame` and hand it to the program: a reply when `from` names its publisher.
     fn hand_on(&mut self, frame: &[u8], from: Option<&[u8]>, now: Option<u32>) {
         let Some(callback) = self.callback.as_ref() else {
@@ -677,20 +680,17 @@ impl State {
             });
         }
     }
+}
 
-    /// Hand on, in arrival order, every held sample the round has released.
+impl State {
+    /// Hand on, in arrival order, every held sample the round has released, each from the program's
+    /// storage it lies in.
     fn release(&mut self, now: Option<u32>) {
-        loop {
-            let Some(round) = self.round.as_mut() else {
-                return;
-            };
-            let Some(len) = round.pop_released(&mut self.released) else {
-                return;
-            };
-            // Out of the state while the sample in it is handed on, which reads the rest of it.
-            let released = core::mem::take(&mut self.released);
-            self.hand_on(released.get(..len).unwrap_or_default(), None, now);
-            self.released = released;
+        let Some(round) = self.round.as_mut() else {
+            return;
+        };
+        while let Some(sample) = round.pop_released() {
+            self.outlet.hand_on(sample, None, now);
         }
     }
 
@@ -765,7 +765,7 @@ impl Shared {
         };
         if round.live(frame) == LiveFate::Deliver {
             state.release(now);
-            state.hand_on(frame, None, now);
+            state.outlet.hand_on(frame, None, now);
         }
     }
 
@@ -787,12 +787,17 @@ impl Shared {
             return;
         };
         let frame = joining.bytes(payload);
-        match admit(&state.receiver, state.stream, frame, state.depth) {
+        match admit(
+            &state.outlet.receiver,
+            state.outlet.stream,
+            frame,
+            state.depth,
+        ) {
             Admission::Duplicate => {
                 state.dropped.duplicates = state.dropped.duplicates.saturating_add(1);
             }
             Admission::Stale => state.dropped.stale = state.dropped.stale.saturating_add(1),
-            Admission::Judge => state.hand_on(frame, zid.get(..zid_len), now),
+            Admission::Judge => state.outlet.hand_on(frame, zid.get(..zid_len), now),
         }
     }
 
@@ -1486,9 +1491,6 @@ pub unsafe extern "C" fn zext_replay_subscriber_new_in(
             Ok(round) => round,
             Err(why) => return create_code(why),
         };
-        let Some(released) = zeroed_bytes(options.held_cell) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
         let Some(places) = AskPlaces::new(options.slot_count) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
@@ -1498,12 +1500,13 @@ pub unsafe extern "C" fn zext_replay_subscriber_new_in(
         let shared = Counted::try_boxed(Shared {
             state: ThreadsMutex::for_threads(State {
                 round: Some(round),
-                receiver,
-                stream: options.stream,
+                outlet: Outlet {
+                    receiver,
+                    stream: options.stream,
+                    callback: Some(callback),
+                },
                 depth: options.depth,
                 clock,
-                callback: Some(callback),
-                released,
                 dropped: Dropped::default(),
                 joiner,
             }),
@@ -1579,7 +1582,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new_in(
 /// handed back, for the caller to drop once it has let go of the lock.
 fn close(state: &mut State) -> Option<SampleClosure> {
     state.round = None;
-    state.callback.take()
+    state.outlet.callback.take()
 }
 
 /// Look at the deadlines now: a round whose progress or round deadline passed is abandoned, and

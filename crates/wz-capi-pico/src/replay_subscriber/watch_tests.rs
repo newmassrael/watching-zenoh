@@ -276,7 +276,7 @@ struct Watched {
     world: Arc<World>,
     node: Node,
     subscriber: zext_owned_replay_subscriber_t,
-    _storage: ProgramStorage,
+    storage: ProgramStorage,
 }
 
 impl Watched {
@@ -367,7 +367,7 @@ impl Watched {
                 world,
                 node,
                 subscriber,
-                _storage: storage,
+                storage,
             }
         }
     }
@@ -512,8 +512,8 @@ fn a_sample_no_judge_judged_points_at_a_verdict_of_zeros() {
     {
         let mut state = locked(&watched.shared().state);
         // The receiver was made with one stream, the first.
-        state.stream = 1;
-        state.hand_on(b"a frame", None, None);
+        state.outlet.stream = 1;
+        state.outlet.hand_on(b"a frame", None, None);
     }
     watched.end([]);
     assert_eq!(
@@ -842,6 +842,60 @@ fn with_options<R>(world: &World, run: impl FnOnce(&zext_replay_subscriber_optio
     })
 }
 
+/// A callback of a query that runs as the subscriber is let go of reads its place after the drop
+/// returned, which waits for none: the place lies past the storage, which is the program's again by then,
+/// and stands until the callback let go of it. Turned red by the places laid in that storage.
+#[test]
+fn a_query_callback_reads_its_place_after_the_subscriber_went() {
+    let mut watched = Watched::listen(1);
+    let place = &watched.shared().places.0[0];
+    let context = core::ptr::from_ref(place).cast_mut().cast::<c_void>();
+    let share = share_out(watched.shared().clone());
+    place.share.store(share, Ordering::Release);
+    let (at, bytes) = (watched.storage.at().cast::<u8>(), watched.storage.bytes());
+    let lent = at..at.wrapping_add(bytes);
+    assert!(!lent.contains(&context.cast()), "the place is not lent");
+    // SAFETY: a live subscriber, its storage the program's own once it went, and the callbacks of a query
+    // of its one row, which holds a share.
+    unsafe {
+        zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut watched.subscriber));
+        at.write_bytes(0xff, bytes);
+        on_reply_end(ZEXT_GET_REFUSED, context);
+        on_reply_drop(context);
+    }
+    watched.end([]);
+}
+
+/// What a subscriber's options take of the heap as it is made: for each publisher the place its query is
+/// asked from and nothing else, and nothing for a longer held sample, which is handed on from the
+/// program's storage. The CONTROL is that its making takes some, which the count sees. Turned red by a
+/// row, or the room a held sample is released through, taken from the heap.
+#[test]
+fn a_subscriber_takes_the_place_of_each_query_of_the_heap_and_no_more() {
+    let world = World::new();
+    let node = world.listening();
+    let taken = |slot_count, held_cell| {
+        with_options(&world, |options| {
+            let options = zext_replay_subscriber_options_t {
+                slot_count,
+                held_cell,
+                ..*options
+            };
+            let mut taken = 0;
+            let made = make_measured(&node, &options, usize::MAX, || (), &mut taken);
+            assert_eq!(made.0, Z_OK);
+            world.turns_to_rest();
+            taken
+        })
+    };
+    let least = taken(1, 64);
+    assert!(least > 0, "CONTROL: the count sees its making");
+    let places = 511 * core::mem::size_of::<AskPlace>();
+    assert_eq!(taken(512, 64), least + places, "of 512 publishers");
+    assert_eq!(taken(1, 4096), least, "of held samples of 4096 bytes");
+    world.end([node]);
+}
+
 /// What the making of a subscriber on `node` answers with the allocation after `given` others refused,
 /// as [`crate::test_heap::refused_at`] tells it; `meanwhile` runs while the subscriber stands, which is
 /// dropped here. A refused one leaves the gravestone, and the program's closure is dropped once.
@@ -850,6 +904,17 @@ fn make(
     options: &zext_replay_subscriber_options_t,
     given: usize,
     meanwhile: impl FnOnce(),
+) -> (ZResult, bool) {
+    make_measured(node, options, given, meanwhile, &mut 0)
+}
+
+/// [`make`], the bytes its making asked the heap for left in `taken`.
+fn make_measured(
+    node: &Node,
+    options: &zext_replay_subscriber_options_t,
+    given: usize,
+    meanwhile: impl FnOnce(),
+    taken: &mut usize,
 ) -> (ZResult, bool) {
     // SAFETY: zeroed blocks are the null ones, which the doors write; the storage and the count stand
     // past the subscriber, which is dropped here.
@@ -868,19 +933,22 @@ fn make(
             Z_OK
         );
         let mut subscriber = zext_owned_replay_subscriber_t::null_value();
-        let answer = crate::test_heap::refused_at(given, || {
-            zext_replay_subscriber_new_in(
-                &mut subscriber,
-                storage.at(),
-                storage.bytes(),
-                z_session_loan(&**node),
-                z_view_keyexpr_loan(&key),
-                c"/ask".as_ptr(),
-                zext_e2e_receiver_move(&mut receiver),
-                zext_closure_replay_sample_move(&mut callback),
-                options,
-            )
+        let (answer, bytes) = crate::test_heap::bytes_taken(|| {
+            crate::test_heap::refused_at(given, || {
+                zext_replay_subscriber_new_in(
+                    &mut subscriber,
+                    storage.at(),
+                    storage.bytes(),
+                    z_session_loan(&**node),
+                    z_view_keyexpr_loan(&key),
+                    c"/ask".as_ptr(),
+                    zext_e2e_receiver_move(&mut receiver),
+                    zext_closure_replay_sample_move(&mut callback),
+                    options,
+                )
+            })
         });
+        *taken = bytes;
         let made = zext_internal_replay_subscriber_check(&subscriber);
         assert_eq!(made, answer.0 == Z_OK);
         assert_eq!(drops.load(Ordering::Relaxed), usize::from(!made));
