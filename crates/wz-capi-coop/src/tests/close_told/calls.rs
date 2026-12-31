@@ -849,8 +849,9 @@ impl Act for BehindAHolder {
 
 /// A call that waits for its link's place as the close marks the session is told the close, as its
 /// peer hears none of it from then on. Turned red, within the
-/// search's bound and not by its samples, by one answered taken there (`AtWrite::Closed` in
-/// `Session::finish_plan`, and in each of its three readers).
+/// search's bound and not by its samples, by one answered taken there (`Session::overtaken`, which
+/// `Session::finish_plan` and `Session::redeclare_faces` answer by, and each reader of their
+/// answers).
 #[cfg(all(wz_face_places, wz_close_waits_place, debug_assertions))]
 #[test]
 fn a_call_behind_a_holder_the_close_outwaits_is_told_the_close() {

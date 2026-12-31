@@ -108,6 +108,17 @@ const STILL_NS: u64 = 3_600_000_000_000;
 /// bound of its wait.
 const HOLDS_NS: u64 = 10_000_000;
 
+/// Whether `call` calls its program's callback as it is made: a listener told that it matches.
+fn calls_back(call: Call) -> bool {
+    #[cfg(feature = "key-matching-listener")]
+    return matches!(call, Call::MatchingListener);
+    #[cfg(not(feature = "key-matching-listener"))]
+    {
+        let _ = call;
+        false
+    }
+}
+
 /// `call` and a close in the order `stands` names: whether the thread that stands first did, and
 /// whether the close stood, or, behind a put, began before the call was answered.
 fn made_in_order(over: Over, call: Call, stands: Stands) -> (bool, bool) {
@@ -138,8 +149,11 @@ impl Act for InOrder {
         sim.waits_sleep();
         // A call the close goes on past stands until the close waits for it alone.
         let (first, steps, still_ns) = match stands {
-            // A read task reads on through that time, wait after wait.
-            Stands::BesideAPut(steps) if matches!(over, Over::TcpRead) => (call, steps, HOLDS_NS),
+            // A read task reads on through that time, wait after wait, and a close waits as long for
+            // a call of the program's callback.
+            Stands::BesideAPut(steps) if matches!(over, Over::TcpRead) || calls_back(call) => {
+                (call, steps, HOLDS_NS)
+            }
             Stands::BesideAPut(steps) => (call, steps, STILL_NS),
             Stands::AmidTheClose(steps, _) => (call, steps, 0),
             Stands::BehindAPut(steps) => (Call::Put, steps, HOLDS_NS),
