@@ -360,6 +360,10 @@ impl AppPort for MemberStack {
             }
             self.network.beacons.lock().unwrap().push(self.member);
         }
+        #[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
+        if let Some(harm) = super::group_wire::harms(bytes) {
+            panic!("member {}: {harm}", self.member);
+        }
         self.network
             .datagrams
             .lock()

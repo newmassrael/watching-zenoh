@@ -104,14 +104,14 @@ pub(super) fn hand_in_from(network: &Network, to: u8, from: &str, datagram: &[u8
 }
 
 /// Whether `asked` is a session's ask of its group for all that stands of its members' subscribers and
-/// queryables, or a liveliness subscriber's for the tokens that stand and those to come.
+/// queryables. Their tokens are asked for apart (`docs/group-token-knowledge.md`, rule 2).
 #[cfg(feature = "liveliness")]
 pub(super) fn asks_what_stands(
     asked: &wz_session_core::transport_profile::owned::InterestOwned,
 ) -> bool {
     let of_all = wz_session_core::interest_build::interest_body(&asked.header_c_or_f)
         .is_some_and(|body| body.su() && body.keyexpr.as_option().is_none());
-    asked.c() && (asked.f() || of_all)
+    asked.c() && of_all
 }
 
 /// An Interest that asks a member to say what it holds.
@@ -175,5 +175,80 @@ pub(super) fn walk_datagram(datagram: &[u8], mut each: impl FnMut(Option<Network
         }
         // A frame's records run to the end of its datagram.
         break;
+    }
+}
+
+/// What of `datagram`, which a session sent its group, would have a member of it that names its keys by
+/// a list send no more, or leave it with something to hold: an ask for tokens in any form but the one
+/// of `docs/group-token-knowledge.md`, rules 2, 4 and 5. Each datagram a session of a test sends is
+/// asked of (`super::group_stack`), so no way of it to its group goes past the one that writes that
+/// form (`wz_session_core::group_ask`).
+#[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
+pub(super) fn harms(datagram: &[u8]) -> Option<String> {
+    use wz_codecs::declare::DeclareVariantIn;
+    use wz_session_core::wireexpr_resolve::id_and_suffix;
+
+    // The numbers a key is declared under, and those an ask names one by.
+    let (mut named, mut asked_by) = (Vec::<u64>::new(), Vec::new());
+    let mut harm = None;
+    walk_datagram(datagram, |message| match message {
+        Some(NetworkMessage::Declare(declare)) => match &declare.body {
+            DeclareVariantIn::CodecZenohDeclKexpr(key) => named.push(key.id),
+            DeclareVariantIn::CodecZenohUndeclKexpr(key) => named.retain(|id| *id != key.id),
+            _ => {}
+        },
+        Some(NetworkMessage::Interest(asked)) => {
+            let body = wz_session_core::interest_build::interest_body(&asked.header_c_or_f);
+            let Some(body) = body.filter(|body| body.to() && (asked.c() || asked.f())) else {
+                return;
+            };
+            if Ask::of(&asked).is_some_and(|ask| ask.again) {
+                return;
+            }
+            let key = body.keyexpr.as_option().map(|key| id_and_suffix(&key.body));
+            match key {
+                Some((number, None)) if named.contains(&number.into()) && !asked.f() => {
+                    asked_by.push(u64::from(number));
+                }
+                _ => harm = Some(format!("an ask for tokens on {key:?}: {asked:?}")),
+            }
+        }
+        _ => {}
+    });
+    let stands = asked_by.into_iter().find(|number| named.contains(number));
+    harm.or_else(|| stands.map(|number| format!("the number {number} of an ask stands")))
+}
+
+/// The one form an ask for tokens has harms no member, and each that differs from it in one thing does:
+/// a key spelled, or none, one named by a number not declared ahead of it, one asked for what is to come
+/// too, and a number not taken back. Turned red by a check that lets any of them by ([`harms`]).
+#[cfg(all(feature = "liveliness", feature = "multicast-beside-unicast"))]
+#[test]
+fn an_ask_for_tokens_harms_none_in_its_one_form() {
+    const DECLARED: &[u8] = b"\x1e\x20\xff\xff\x03\x00\x02**";
+    const ASKED: &[u8] = b"\x39\x05\x58\xff\xff\x03";
+    const AGAIN: &[u8] = b"\x59\x86\x80\x80\x80\x08\x08";
+    const TAKEN_BACK: &[u8] = b"\x1e\x01\xff\xff\x03";
+    // A reliable frame of the number 0.
+    let of = |messages: &[&[u8]]| [&[0x25, 0][..], &messages.concat()].concat();
+    for (messages, harmed) in [
+        (&[DECLARED, ASKED, TAKEN_BACK][..], false),
+        (&[DECLARED, ASKED, AGAIN, TAKEN_BACK], false),
+        (&[AGAIN], false),
+        // For the subscribers and the queryables.
+        (&[b"\x39\x06\x06"], false),
+        (&[b"\x39\x05\x78\x00\x02**"], true),
+        (&[b"\x39\x05\x08"], true),
+        (&[ASKED], true),
+        (&[DECLARED, ASKED], true),
+        (&[DECLARED, b"\x79\x05\x58\xff\xff\x03", TAKEN_BACK], true),
+        (&[b"\x59\x05\x78\x00\x02**"], true),
+    ] {
+        let datagram = of(messages);
+        let mut read = 0;
+        walk_datagram(&datagram, |_| read += 1);
+        assert_eq!(read, messages.len(), "CONTROL: {datagram:02x?}");
+        let harm = harms(&datagram);
+        assert_eq!(harm.is_some(), harmed, "{datagram:02x?}: {harm:?}");
     }
 }

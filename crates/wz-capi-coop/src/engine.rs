@@ -15955,16 +15955,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         let app = &mut self.app;
         #[cfg(feature = "liveliness")]
-        let tokens = hears_tokens(tables(app), group.nth()) && group.asks_tokens();
+        let tokens = Some(group)
+            .filter(|group| hears_tokens(tables(app), group.nth()))
+            .and_then(|group| group.asks_tokens());
         #[cfg(not(feature = "liveliness"))]
-        let tokens = false;
+        let tokens = None::<bool>;
         let (asked, left) = push.together(|| {
             let first = tables_mut(app).take_entity_id()?;
             let mut nth = first;
             // The asks for tokens have the two ids before the ask's own, taken here too, and all are of
             // one four: the count of a session's asks goes from its last on to its first behind the last
             // of one (`multicast_dispatch::group_ask_id`).
-            while tokens && (nth & 2 == 0 || nth.wrapping_sub(first) < 2) {
+            while tokens.is_some() && (nth & 2 == 0 || nth.wrapping_sub(first) < 2) {
                 nth = tables_mut(app).take_entity_id()?;
             }
             let id = group.ask_id(push, nth);
@@ -15978,19 +15980,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 key,
             };
             #[cfg(feature = "liveliness")]
-            let stand = tokens.then(|| group.ask_every_token(push, id)).flatten();
+            let (stand, says_again) = match tokens {
+                Some(true) => {
+                    let asked = group.ask_every_token(push, id);
+                    (asked.is_some(), asked == Some(true))
+                }
+                Some(false) => (false, group.ask_tokens_again(push, id)),
+                None => (false, false),
+            };
             #[cfg(not(feature = "liveliness"))]
-            let stand = None;
+            let (stand, says_again) = (false, false);
             // Whether every key of its own was asked for: one the session's rules refuse, or that no
             // datagram holds, is not.
             #[cfg(feature = "liveliness")]
-            let mut verbatim = true;
+            let mut verbatim = stand;
             #[cfg(not(feature = "liveliness"))]
             let verbatim = false;
             #[cfg(feature = "liveliness")]
-            if let Some(again) = stand {
+            if stand || says_again {
                 let mut from = 0;
-                while let Some((past, _)) = next_verbatim(tables(app), group.nth(), from) {
+                while let Some((past, _)) =
+                    next_verbatim(tables(app), group.nth(), from).filter(|_| stand)
+                {
                     let id = tables_mut(app).take_entity_id()?;
                     if let Some((_, key)) = next_verbatim(tables(app), group.nth(), from) {
                         // Whether it left is the whole's to say (`GroupTx::together`).
@@ -16000,7 +16011,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 }
                 // Said once, by the ask whose answer names the most.
                 let again_id = push.tokens_ask(id);
-                let own = if again {
+                let own = if says_again {
                     own(again_id, false, true, None)
                 } else {
                     own(
@@ -16016,18 +16027,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 return None;
             }
             group.answer_own(push, tables(app), &own(id, true, false, None));
-            Some((id, stand, verbatim))
+            Some((id, (stand, says_again), verbatim))
         });
         if left != group::Left::All {
             group.owe_ask();
             return false;
         }
-        let Some((id, stand, verbatim)) = asked else {
+        let Some((id, (stand, says_again), verbatim)) = asked else {
             return false;
         };
-        group.note_asked(id, stand.is_some(), stand == Some(true));
+        group.note_asked(id, stand, says_again);
         #[cfg(feature = "declare")]
-        self.mark_asked(at, stand.map(|_| verbatim));
+        self.mark_asked(at, (stand || says_again).then_some(verbatim));
         true
     }
 
