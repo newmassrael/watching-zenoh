@@ -29,9 +29,11 @@
     asks    - the asks of the beat that were made, which that time is reckoned by
     tokens  - the next ask of the node is for its tokens too
 
-  Words go one way. Life raises what Knowledge is to know, in these twelve:
+  Words go one way. Life raises what Knowledge is to know, in these thirteen:
     known.hole    - a number of the node's was not heard, and may have been a declaration's
     known.skipped - one was not heard, and no declaration was it, or the next JOIN will say
+    known.beside  - an address the node was not met last at fell silent, and may have said a declaration
+                    that was not heard
     known.back    - the node is heard again in the life it was suspected in
     known.met     - the node is met first
     known.unknown - the node may be in another life than the one held
@@ -54,6 +56,7 @@
     node.frame   - a reliable frame of it (member_frame_schema.scxml), of a row that holds one
     node.hole    - a number of the node's was not heard, which no node.frame says
     address.over - an address of the node's, of more than one it stands at, fell silent
+                   (member_address_schema.scxml)
     node.left    - it said Close at the last address it stood at, or another node took that address
     node.silent  - the latest lease of its addresses ran out; or, of a node that is there, the
                    session's own link to the group ended and token-end-on-link-loss says at-once.
@@ -142,7 +145,7 @@
     stand_old        - the same, but that it may have stood before the session: only a subscriber that
                        asks for the tokens that stand is told
     stand_former     - the same, but that the life before may have said it: the line is sure no more than
-                       it was, and ends as the lines of that life do
+                       it was, and ends as the lines of that life do. With stand_old it is both
     end_line         - the line is told gone and let go of
     sweep_asked      - each line of a token that is asked for still is told gone and let go of
     sweep_rest       - the same of the lines of its subscribers and its queryables
@@ -172,6 +175,7 @@
   <sce:import kind="event-schema" src="member_token_schema.scxml" as="Token"/>
   <sce:import kind="event-schema" src="member_token_end_schema.scxml" as="TokenEnd"/>
   <sce:import kind="event-schema" src="member_answer_schema.scxml" as="AnswerEnd"/>
+  <sce:import kind="event-schema" src="member_address_schema.scxml" as="AddressEnd"/>
   <sce:import kind="event-schema" src="member_heard_schema.scxml" as="Heard"/>
 
   <datamodel>
@@ -489,10 +493,11 @@
         <transition event="address.over" cond="named">
           <raise event="known.skipped"/>
         </transition>
-        <!-- What was said there is of the life before, whose lines end by its lease. -->
-        <transition event="address.over" cond="apart"/>
-        <transition event="address.over">
+        <transition event="address.over" cond="_event.data.here">
           <raise event="known.hole"/>
+        </transition>
+        <transition event="address.over">
+          <raise event="known.beside"/>
         </transition>
         <transition event="node.left" target="None">
           <raise event="known.gone"/>
@@ -762,6 +767,12 @@
         <assign location="missing" expr="true"/>
       </transition>
       <transition event="known.skipped" type="internal"/>
+      <!-- What was said there is of the life before, whose lines end by its lease. -->
+      <transition event="known.beside" cond="apart" type="internal"/>
+      <transition event="known.beside" target="ToAsk" type="internal">
+        <sce:action name="lines_unsure" effect="duty"/>
+        <assign location="missing" expr="true"/>
+      </transition>
       <transition event="known.joined"
                   cond="recent" type="internal">
         <sce:action name="settle_lines" effect="duty"/>
@@ -789,7 +800,15 @@
                   target="ToAsk" type="internal">
         <assign location="missing" expr="true"/>
       </transition>
-      <!-- As that address falls silent it is asked about. -->
+      <!-- It ends with the lease of the life it may be of. What a node says in an answer to anyone may
+           have stood before the session where no more is known of it. -->
+      <transition event="word.token"
+                  cond="!_event.data.here
+                        &amp;&amp; _event.data.asked &amp;&amp; partial &amp;&amp; !missing" type="internal">
+        <sce:action name="stand_former" effect="duty"/>
+        <sce:action name="stand_old" effect="duty"/>
+        <assign location="said" expr="true"/>
+      </transition>
       <transition event="word.token"
                   cond="!_event.data.here" type="internal">
         <sce:action name="stand_former" effect="duty"/>
