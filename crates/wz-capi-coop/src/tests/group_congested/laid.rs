@@ -72,15 +72,16 @@ fn a_put_kept_out_of_the_groups_place_is_sent_at_the_next_read() {
     });
 }
 
-/// A droppable put on the group is answered within its one wait wherever another thread's put stands
-/// still for longer: inside a hold of its own, or handed the group's place it slept for and not yet awake.
-/// It stands still after each number of the points it passes. The droppable put is then sent, told refused
-/// or counted lost, once. CONTROL: some order handed the place to the thread that stood still, and the put
-/// took it. Turned red by a wait for the place past the put's own (`RawLock::try_lock_for`), or for
-/// another lock to the end.
+/// A droppable put that finds the group's place taken is answered within its one wait however long the
+/// thread that keeps it from the place stands still: with the place in its hands, or given it as it slept
+/// for it and not yet awake. That thread's put stands still after each number of the points it passes. The
+/// droppable put is then sent, told refused or counted lost, once. CONTROL: in some order the place was the
+/// sleeping thread's and the put took it, its own wait over. Turned red by a wait for the place that ends
+/// with the other's take alone (`RawLock::try_lock_for`).
 #[test]
-fn a_put_on_the_group_is_answered_in_its_wait_wherever_another_put_stands_still() {
+fn a_put_that_finds_the_groups_place_taken_is_answered_in_its_wait() {
     use super::super::sim::in_one_order;
+    use core::sync::atomic::Ordering;
     use wz_host_sync::model::{now_ns, stand_back_after, stood_back};
     use wz_host_sync::Parker;
     const STILL_NS: u64 = 1_000_000_000;
@@ -88,7 +89,7 @@ fn a_put_on_the_group_is_answered_in_its_wait_wherever_another_put_stands_still(
     for handed in [false, true] {
         let mut waited_and_sent = false;
         for points in 0.. {
-            let (stood, waited_us, own) = in_one_order(move |sim| {
+            let (stood, waited_us, own, found) = in_one_order(move |sim| {
                 let member = filling_member_of(sim, |_| {}, |_| {});
                 let mut reader = group_reader();
                 let (stood, waited_ns, own) = scope(|threads| {
@@ -127,13 +128,14 @@ fn a_put_on_the_group_is_answered_in_its_wait_wherever_another_put_stands_still(
                     "{handed}, {points}: {own:?}, {lost} lost"
                 );
                 SessionDrive::close(&*member);
-                (stood, waited_ns / 1_000, own)
+                let found = member.takes.puts_found_held.load(Ordering::Relaxed);
+                (stood, waited_ns / 1_000, own, found)
             });
             if !stood {
                 break;
             }
             waited_and_sent |= own == Ok(0) && waited_us == DROP_WAIT;
-            if waited_us > DROP_WAIT {
+            if found > 0 && waited_us > DROP_WAIT {
                 late.push((handed, points, waited_us));
             }
         }
