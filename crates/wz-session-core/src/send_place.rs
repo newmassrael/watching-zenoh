@@ -1847,18 +1847,36 @@ impl PlaceState {
                 false => 0,
             };
         };
-        let given_up = offered.given_up();
-        #[cfg(feature = "transport-batching")]
-        if own != 0 && self.messages > own {
-            self.tell_ahead(io, given_up);
-        }
-        #[cfg(all(wz_place_loss, wz_data_send))]
-        if own != 0 && given_up {
-            self.messages = self.loss.answered(self.messages, own);
-        }
-        #[cfg(not(all(wz_place_loss, wz_data_send)))]
-        let _ = own;
+        let given_up = offered != PlaceOffer::Sent && self.gives_up(io, offered, own);
         self.settle(io, offered, if given_up { 0 } else { own });
+        given_up
+    }
+
+    /// Whether a batch `offered`, which its wire did not send, was given up for want of room. The
+    /// `own` messages of the push that sent it are then left out of its loss
+    /// (`BatchLoss::answered`), and its wire told of those answered as sent ahead of them.
+    // Out of line: asked in the way of a batch its wire takes, it cost each of them.
+    #[cold]
+    #[inline(never)]
+    fn gives_up<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
+        &mut self,
+        io: &IoOf<'_, L, W, S>,
+        offered: PlaceOffer,
+        own: u32,
+    ) -> bool {
+        let given_up = offered.given_up();
+        if given_up && own != 0 {
+            #[cfg(feature = "transport-batching")]
+            if self.messages > own {
+                self.tell_ahead(io);
+            }
+            #[cfg(all(wz_place_loss, wz_data_send))]
+            {
+                self.messages = self.loss.answered(self.messages, own);
+            }
+        }
+        #[cfg(not(feature = "transport-batching"))]
+        let _ = io;
         given_up
     }
 
@@ -1889,16 +1907,12 @@ impl PlaceState {
         given_up
     }
 
-    /// Tell the wire of a batch `given_up` that held messages answered as sent
+    /// Tell the wire of a batch given up that held messages answered as sent
     /// ([`PlaceWire::lost_ahead`]).
     #[cfg(feature = "transport-batching")]
     #[inline(always)]
-    fn tell_ahead<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
-        &self,
-        io: &IoOf<'_, L, W, S>,
-        given_up: bool,
-    ) {
-        if ROOM_LET_GO && given_up && io.wire.loses_let_go() {
+    fn tell_ahead<L, W: PlaceWire + ?Sized, S: Counts + ?Sized>(&self, io: &IoOf<'_, L, W, S>) {
+        if ROOM_LET_GO && io.wire.loses_let_go() {
             io.wire.lost_ahead();
         }
     }
@@ -2319,7 +2333,7 @@ impl PlaceState {
             if given_up {
                 self.lost = false;
                 #[cfg(feature = "transport-batching")]
-                self.tell_ahead(io, true);
+                self.tell_ahead(io);
                 return Ok(PushOutcome::Congested);
             }
             // The message goes no further than the batch its link failed, whose loss is its answer:
