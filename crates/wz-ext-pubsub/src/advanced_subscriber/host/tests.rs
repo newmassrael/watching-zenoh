@@ -3219,26 +3219,30 @@ fn a_subscriber_is_named_by_its_engines_session_zid() {
     assert_eq!(declared.id().zid(), &ZID[..]);
 }
 
-/// A subscriber whose shared part the heap has no room for is refused as that, and the callback it
-/// was handed is let go of with the refusal. Turned red by a declaration that answers the heap's
-/// refusal by ending the program, or that keeps the callback past it.
+/// A subscriber whose shared part, or whose span to hold samples back in, the heap has no room for is
+/// refused as that, and the callback it was handed is let go of with the refusal. Turned red by a
+/// declaration that answers the heap's refusal by ending the program, or that keeps the callback
+/// past it.
 #[test]
 fn a_subscriber_the_heap_has_no_room_for_is_refused() {
     let script = Script::new(1);
     let engine = engine(&script);
     let held = Arc::new(());
-    let in_callback = Arc::clone(&held);
     let shared = core::alloc::Layout::new::<super::Shared<Arc<wz_capi_port::PortEngine>>>();
-    let refused = crate::test_alloc::refusing(shared, || {
-        EngineSubscriber::declare(
-            &engine,
-            "demo/data",
-            AdvancedSubscriberOptions::new(),
-            move |_| assert!(Arc::strong_count(&in_callback) > 0),
-        )
-    });
-    assert_eq!(refused.err(), Some(HostError::NoRoom));
-    assert_eq!(Arc::strong_count(&held), 1, "the callback was let go of");
+    let span = core::alloc::Layout::new::<super::PendingSpan>();
+    for block in [shared, span] {
+        let in_callback = Arc::clone(&held);
+        let refused = crate::test_alloc::refusing(block, || {
+            EngineSubscriber::declare(
+                &engine,
+                "demo/data",
+                AdvancedSubscriberOptions::new(),
+                move |_| assert!(Arc::strong_count(&in_callback) > 0),
+            )
+        });
+        assert_eq!(refused.err(), Some(HostError::NoRoom), "{block:?}");
+        assert_eq!(Arc::strong_count(&held), 1, "the callback was let go of");
+    }
     let declared = EngineSubscriber::declare(
         &engine,
         "demo/data",
@@ -3246,6 +3250,50 @@ fn a_subscriber_the_heap_has_no_room_for_is_refused() {
         |_| {},
     );
     assert!(declared.is_ok(), "CONTROL: a heap with room declares it");
+}
+
+/// A subscriber made in a core its host lent, with no memory to hold samples back in beside it, is
+/// refused where the heap has no room for that, and its core goes back once with its callback let go
+/// of. Turned red by a refusal that ends the program, or that keeps the core.
+#[test]
+fn a_lent_core_goes_back_where_the_heap_has_no_room_to_hold_back_in() {
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let script = Script::new(1);
+    let engine = engine(&script);
+    let held = Arc::new(());
+    let in_callback = Arc::clone(&held);
+    // SAFETY: `core` is free and outlives the declaration; `given` outlives the give-back.
+    let lent = unsafe {
+        LentCore::new(
+            core::ptr::NonNull::from(&mut core),
+            count_given_back,
+            given_back_into(&given),
+        )
+    };
+    let callbacks = Callbacks {
+        on_sample: OnSample::boxed(Box::new(move |_: Delivery<'_>| {
+            assert!(Arc::strong_count(&in_callback) > 0)
+        })),
+        scope: None,
+    };
+    let mut place = core::mem::MaybeUninit::<EngineSubscriber>::uninit();
+    let span = core::alloc::Layout::new::<super::PendingSpan>();
+    let refused = crate::test_alloc::refusing(span, || {
+        EngineSubscriber::declare_in(
+            &mut place,
+            &engine,
+            "demo/data",
+            &AdvancedSubscriberOptions::new(),
+            &Literal,
+            callbacks,
+            lent,
+        )
+        .map(|_| ())
+    });
+    assert_eq!(refused, Err(HostError::NoRoom));
+    assert_eq!(given.load(Ordering::SeqCst), 1, "the core went back once");
+    assert_eq!(Arc::strong_count(&held), 1, "the callback was let go of");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3269,7 +3317,8 @@ fn shared_on_key(
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
 ) -> &'static super::Shared<Arc<wz_capi_port::PortEngine>> {
-    shared_holding_back_in(script, delivered, base, super::HoldBack::heap())
+    let hold_back = super::HoldBack::heap().expect("the test's heap has room");
+    shared_holding_back_in(script, delivered, base, hold_back)
 }
 
 /// [`shared_on_key`] holding samples back in `hold_back`.
@@ -6040,7 +6089,7 @@ fn lent_callbacks_take_no_memory_and_are_let_go_once() {
     let during = allocations() - before;
     assert_eq!(during, 0, "lent callbacks allocate nothing");
     // The machine's own span is its box, not the callbacks'.
-    let mut state = State::delivering_to(on_sample, misses);
+    let mut state = State::delivering_to(on_sample, misses).expect("the test's heap has room");
 
     let r = Arc::clone(&registered);
     let second = state.miss_handlers().register(Box::new(move |miss: Miss| {
