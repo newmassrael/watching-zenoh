@@ -208,6 +208,10 @@ use super::room_wait::{DropWait, Drops};
 #[cfg(wz_leaves_answers)]
 mod left;
 
+// What a periodic job sends, behind everything else its links carry.
+#[cfg(wz_beats_wait)]
+mod beats;
+
 /// How long a step of a row may have taken once a call it made of the program returns, for the step to go
 /// on: past it the step ends there, so the other links the thread reads each wait for one such call and
 /// not for those of a batch, however the records lie in their frames.
@@ -11542,6 +11546,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.look_left).write(LookLeft::none());
             #[cfg(wz_put_marks)]
             addr_of_mut!((*at).words.put_holds).write(AtomicBool::new(false));
+            #[cfg(wz_beats_wait)]
+            addr_of_mut!((*at).words.beat_turn).write(AtomicU32::new(0));
             #[cfg(feature = "router")]
             addr_of_mut!((*at).words.routed).write(AtomicBool::new(false));
             #[cfg(feature = "router")]
@@ -12732,6 +12738,10 @@ pub(super) struct DirectWords<
     /// (`Session::behind_held_place`).
     #[cfg(wz_put_marks)]
     put_holds: AtomicBool,
+    /// The job whose put the row's link took last, as the next turn of the jobs that owe it is counted
+    /// (`beats`). Written and read under the session's lock.
+    #[cfg(wz_beats_wait)]
+    beat_turn: AtomicU32,
     /// What the row's send place, found held by a send, left the row owing (`Left`): its next
     /// look's placing, which the read looks at again once the place's holder wakes it
     /// (`Session::leave_placing`), or the begin of a dial whose link is written in the row's place
@@ -13595,6 +13605,8 @@ fn print_the_fields_of_a_face_row() {
     fields.push(("look_left", offset_of!(Row, words.look_left)));
     #[cfg(wz_put_marks)]
     fields.push(("put_holds", offset_of!(Row, words.put_holds)));
+    #[cfg(wz_beats_wait)]
+    fields.push(("beat_turn", offset_of!(Row, words.beat_turn)));
     #[cfg(feature = "router")]
     fields.push(("routed", offset_of!(Row, words.routed)));
     #[cfg(feature = "router")]
@@ -24167,7 +24179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.arm_pump_earlier(face, 0);
             }
         }
-        #[cfg(all(wz_owes_answers, any(feature = "replay-cache", wz_asks_again)))]
+        #[cfg(wz_looks_again)]
         {
             #[cfg(feature = "replay-cache")]
             let asks = self.answered.asks_for_looks();
@@ -24175,6 +24187,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let asks = false;
             #[cfg(wz_asks_again)]
             let asks = asks || self.leaves_unasked();
+            #[cfg(wz_beats_wait)]
+            let asks = asks || self.beats_owed.load(Ordering::Acquire);
             if asks {
                 self.puts_come_again(face, debts);
             }
@@ -25655,13 +25669,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn send_owed_places(&self) {
         let mut from = 0;
+        #[cfg(wz_beats_wait)]
+        let beats = self.beats_owed.load(Ordering::Acquire);
+        #[cfg(wz_beats_wait)]
+        let (mut ready, mut ended) = (DroppedOn::none(0), DroppedOn::none(0));
         while let Some(at) = self.next_owed_place(from) {
-            #[cfg(any(feature = "replay-cache", wz_asks_again))]
+            #[cfg(wz_looks_again)]
             let owes = self.direct.get(at).is_some_and(|face| {
-                self.answers_owed.take_puts(&face.words.owes);
+                let _waited = self.answers_owed.take_puts(&face.words.owes);
+                #[cfg(wz_beats_wait)]
+                if _waited && beats {
+                    self.look_at_owed_beat(at, face, (&mut ready, &mut ended));
+                }
                 face.words.owes.word().answers_left()
             });
-            #[cfg(not(any(feature = "replay-cache", wz_asks_again)))]
+            #[cfg(not(wz_looks_again))]
             let owes = true;
             if owes {
                 self.send_owed_at(at);
@@ -25673,6 +25695,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_asks_again)]
         if self.leaves_unasked() {
             self.look_unasked();
+        }
+        #[cfg(wz_beats_wait)]
+        if !(ready.is_empty() && ended.is_empty()) {
+            self.look_for_beats(&ready, &ended);
         }
     }
 
@@ -26584,7 +26610,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have `face` looked at for the room its link lacked, by the read's next step where `at_once`.
-    #[cfg(all(wz_owes_answers, any(feature = "replay-cache", wz_asks_again)))]
+    #[cfg(wz_looks_again)]
     pub(super) fn look_again(&self, face: &DirectFace<L, C, Abi>, at_once: bool) {
         self.answers_owed.ask_puts(&face.words.owes, at_once);
         // Before the face is made due: a step that read its mark before this and arms its pump
@@ -26607,7 +26633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session held. None of one that keeps a chain, behind which nothing leaves, nor of a face
     /// another send holds, whose holder wakes the reader as it lets go, nor of a link whose stack
     /// failed a write: it stands until its reader reads its end, which is its loss.
-    #[cfg(wz_asks_again)]
+    #[cfg(any(wz_asks_again, wz_beats_wait))]
     #[cold]
     #[inline(never)]
     pub(super) fn has_room(&self, at: usize) -> bool {
@@ -26665,7 +26691,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have `face`, whose step just armed its pump, stepped again at once where a put waits for its
     /// look alone, or where one came to wait since the step read what the face owes, `debts`: its
     /// asker made the pump due (`Self::ask_puts`), which the step may have written over.
-    #[cfg(all(wz_owes_answers, any(feature = "replay-cache", wz_asks_again)))]
+    #[cfg(wz_looks_again)]
     #[cold]
     #[inline(never)]
     fn puts_come_again(&self, face: &DirectFace<L, C, Abi>, debts: owed::Debts) {
