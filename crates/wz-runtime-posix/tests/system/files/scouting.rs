@@ -88,8 +88,10 @@ fn a_group_of_a_links_own_scope_is_heard_as_a_wider_one_is() {
         .expect("the network holds it")
         .expect("it holds an IPv6 address");
     for scope in [0xff05, 0xff02] {
+        let probe = host::UdpSocket::bind_shared(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)))
+            .expect("a port");
+        let port = probe.local().port();
         let stranger = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).expect("a sending socket");
-        let port = stranger.local_addr().expect("its port").port();
         let group = Ipv6Addr::new(scope, 0, 0, 0, 0, 0, 0x91, 0x79);
         let mut window = listening(group.into(), port);
         assert!(window.send(b"scout"), "the window asks {group}");
