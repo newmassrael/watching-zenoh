@@ -6570,6 +6570,12 @@ mod alive {
     /// The Interests `member` sent on the group in turn that ask for the tokens held and none to come, as
     /// the ask of what a member returned with a gap declared does, each by its id.
     fn token_asks_of(network: &Network, member: u8) -> Vec<u64> {
+        token_asks(network, member, false)
+    }
+
+    /// [`token_asks_of`], or those that ask for the tokens held and those `to_come`, as a liveliness
+    /// subscriber with history does.
+    fn token_asks(network: &Network, member: u8, to_come: bool) -> Vec<u64> {
         use wz_session_core::interest_build::interest_body;
         use wz_session_core::network_message::NetworkMessage;
         let mut ids = Vec::new();
@@ -6580,7 +6586,7 @@ mod alive {
             walk_datagram(datagram, |message| {
                 if let Some(NetworkMessage::Interest(asked)) = message {
                     let held = asked.c()
-                        && !asked.f()
+                        && asked.f() == to_come
                         && interest_body(&asked.header_c_or_f).is_some_and(|body| body.to());
                     ids.extend(held.then_some(asked.interest_id));
                 }
@@ -6641,7 +6647,7 @@ mod alive {
     /// ends what is owed (`NodeDebt::is_unread`). Run under each seed of `SEEDS`.
     #[test]
     fn what_a_member_said_in_a_datagram_that_was_lost_is_asked_for_at_its_next_join() {
-        use LivelinessSampleKind::{Delete, Put};
+        use LivelinessSampleKind::Put;
         const MEMBER: u8 = 9;
         each_seed(|seed| {
             for (later_frame, reads) in [(false, false), (false, true), (true, false), (true, true)]

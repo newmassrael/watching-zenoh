@@ -7584,6 +7584,9 @@
 
 # What a session's own publishers put beside another node's slow, silent or standing cache once more,
 # each link with a send place of its own, where the leg above has one for them all.
+# What a session's own publishers put beside another node's slow, silent or standing cache, where the
+# session's own entities answer it: a leg of its own, as the leg above is read with one send place
+# for every link.
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174" = "wz-capi-pico|hook|cache_answer_world::silent_beside::no_|"
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174 advanced" = ""
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174 app-transport" = ""
