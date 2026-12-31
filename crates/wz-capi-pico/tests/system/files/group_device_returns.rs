@@ -147,10 +147,10 @@ impl Member {
         Self::opened(endpoint, unsafe { config_of(endpoint, policies) })
     }
 
-    /// [`Self::of`], beaconing once an hour: within a test it sends nothing of its own accord but
-    /// the JOIN it opens with.
+    /// [`Self::reading`], beaconing once an hour: within a test it sends nothing of its own accord
+    /// but the JOIN it opens with.
     #[cfg(feature = "link-settings")]
-    fn silent(endpoint: &CStr) -> Self {
+    fn silent(endpoint: &CStr, beside: bool) -> Self {
         use wz_capi_pico::link_settings::{
             zext_config_set_link_settings, zext_link_settings_default, zext_link_settings_t,
         };
@@ -158,7 +158,8 @@ impl Member {
         const HOUR_MS: u64 = 3_600_000;
         // SAFETY: a zeroed struct the library fills, and the config made here, live for the calls.
         unsafe {
-            let mut cfg = config_of(endpoint, &[]);
+            let on = [(c"concurrent-reads", c"on")];
+            let mut cfg = config_of(endpoint, if beside { &on } else { &[] });
             let mut settings: zext_link_settings_t = std::mem::zeroed();
             settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
             zext_link_settings_default(&mut settings);
@@ -369,24 +370,26 @@ fn a_member_that_sends_nothing_hears_its_group_on_a_device_made_again() {
             ["fd00:77:8b::1/64", "fd00:77:8b::2/64"],
         ),
     ] {
-        device("wzmove0", &addresses[..1]);
-        let (listens, puts) = (Member::silent(endpoint), Member::of(endpoint));
-        let hears = |says: &CStr, when: &str| {
-            stall::until(format_args!("the silent member to hear {when}"), || {
-                listens.heard(says) || {
-                    puts.puts(says);
-                    false
-                }
-            });
-        };
-        hears(c"before", "on the device as it was");
-        for (address, says) in addresses.iter().zip([c"same", c"another"]) {
+        for &beside in READS_BESIDE {
+            device("wzmove0", &addresses[..1]);
+            let (listens, puts) = (Member::silent(endpoint, beside), Member::of(endpoint));
+            let hears = |says: &CStr, when: &str| {
+                stall::until(format_args!("the silent member to hear {when}"), || {
+                    listens.heard(says) || {
+                        puts.puts(says);
+                        false
+                    }
+                });
+            };
+            hears(c"before", "on the device as it was");
+            for (address, says) in addresses.iter().zip([c"same", c"another"]) {
+                ip("link del wzmove0");
+                device("wzmove0", &[address]);
+                hears(says, &format!("on the device made again at {address}"));
+            }
+            drop((listens, puts));
             ip("link del wzmove0");
-            device("wzmove0", &[address]);
-            hears(says, &format!("on the device made again at {address}"));
         }
-        drop((listens, puts));
-        ip("link del wzmove0");
     }
 }
 

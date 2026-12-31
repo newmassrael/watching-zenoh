@@ -43,6 +43,18 @@ wz_runtime_coop::with_heap_link_seams! {
 }
 #[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 mod netlink;
+wz_runtime_coop::with_heap_link_seams! {
+    #[cfg(all(target_os = "linux", feature = "host-multicast"))]
+    pub(crate) mod notices;
+    #[cfg(all(not(target_os = "linux"), feature = "host-multicast"))]
+    #[path = "interfaces/no_notices.rs"]
+    pub(crate) mod notices;
+}
+wz_runtime_coop::without_heap_link_seams! {
+    #[cfg(feature = "host-multicast")]
+    #[path = "interfaces/no_notices.rs"]
+    pub(crate) mod notices;
+}
 
 #[cfg(feature = "host-multicast")]
 use alloc::vec::Vec;
