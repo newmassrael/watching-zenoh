@@ -24,6 +24,7 @@ use super::group_stack::{member_config, Fate, Network, Turns, WorldMember, GROUP
 use super::group_wire::{hand_in, walk_datagram};
 use super::rejoined_after;
 use super::sim::each_seed;
+use crate::engine::seams::ports_again;
 use crate::EngineHold;
 
 const NODE: u8 = 1;
@@ -140,6 +141,7 @@ fn puts(session: &WorldMember) {
 #[test]
 fn a_node_that_starts_again_at_its_address_is_heard_by_zenoh_at_once() {
     each_seed(|seed| {
+        let _again = ports_again();
         let turns = Turns::new(seed);
         let network = Arc::new(Network::default());
         let sent = || network.datagrams.lock().unwrap().len();
@@ -198,6 +200,7 @@ fn a_node_that_starts_again_at_its_address_is_heard_by_zenoh_at_once() {
 fn a_group_joined_again_is_told_no_close() {
     let ways: [fn(&Network, u8); 2] = [Network::cut, Network::moves];
     each_seed(|seed| {
+        let _again = ports_again();
         for goes in ways {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
@@ -225,6 +228,7 @@ fn a_group_joined_again_is_told_no_close() {
 #[test]
 fn the_first_join_waits_for_the_close_which_goes_once() {
     each_seed(|seed| {
+        let _again = ports_again();
         let turns = Turns::new(seed);
         let network = Arc::new(Network::default());
         network.full.lock().unwrap().push(NODE);
@@ -276,6 +280,7 @@ fn the_first_close_leaves_no_token_of_a_living_node_told_gone() {
             .expect("the engine has liveliness");
     };
     each_seed(|seed| {
+        let _again = ports_again();
         let ways = [Heard::InTurn, Heard::BehindJoin, Heard::BehindToken];
         for (starts_again, close) in ways.into_iter().flat_map(|way| [(false, way), (true, way)]) {
             let case = format!("again {starts_again}, {close:?}, seed {seed:#x}");
@@ -349,6 +354,7 @@ fn a_node_that_reads_the_first_close_late_hears_the_session_again_soon() {
     /// How long after the first JOIN the next are due, to the interval of 2,500 ms.
     const JOINS_MS: [u64; 7] = [0, 50, 150, 350, 750, 1_550, 4_050];
     each_seed(|seed| {
+        let _again = ports_again();
         let turns = Turns::new(seed);
         let network = Arc::new(Network::default());
         let config = || {

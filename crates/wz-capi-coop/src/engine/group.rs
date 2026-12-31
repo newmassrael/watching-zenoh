@@ -2710,7 +2710,10 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // row's send part); a group is joined under the session's lock with no step of it under
         // way, so no reference made through a handle of the join before is live.
         let cells = unsafe { slot.begin() };
-        if joined.is_sent_from_new_port() {
+        let own_port = joined.is_sent_from_new_port();
+        #[cfg(all(test, feature = "std"))]
+        let own_port = own_port || super::seams::ports_are_own();
+        if own_port {
             cells.for_room.fetch_or(NEW_PORT, Ordering::Relaxed);
         }
         // The group as the session's rules judge this join, where the session governs its groups:

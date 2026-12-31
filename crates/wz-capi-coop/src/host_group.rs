@@ -495,6 +495,8 @@ mod tests {
             groups()
                 .join(&group, GroupOptions::default(), UNSIZED, &joined)
                 .expect("the group is joined on the loopback");
+            // A build that reads no key leaves every port to the host.
+            let new = new || !cfg!(feature = "multicast-locator-keys");
             assert_eq!(joined.is_sent_from_new_port(), new, "{keys}");
         }
     }
