@@ -23,6 +23,8 @@ use wz_session_core::join_decode::read_join;
 use wz_session_core::multicast_dispatch::{JOIN_AGAIN_MS, JOIN_APART_MS};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::wire_id::{EntityId, RequestNames};
+#[cfg(feature = "interest-answer")]
+use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
 use super::group_wire::{asks_what_stands, beacon, beacon_at, hand_in, walk_datagram};
@@ -132,6 +134,11 @@ fn watch_matching(session: &WorldMember, key: &str) -> Arc<Mutex<Vec<bool>>> {
 
 /// Whether each token `session` is told of on `key` was told alive, with those that stand.
 fn watch_alive(session: &WorldMember, key: &str) -> Arc<Mutex<Vec<bool>>> {
+    watch_alive_with(session, key, true)
+}
+
+/// [`watch_alive`], with those that stand where `history`.
+fn watch_alive_with(session: &WorldMember, key: &str, history: bool) -> Arc<Mutex<Vec<bool>>> {
     let told: Arc<Mutex<Vec<bool>>> = Arc::default();
     let into = Arc::clone(&told);
     let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
@@ -143,7 +150,7 @@ fn watch_alive(session: &WorldMember, key: &str) -> Arc<Mutex<Vec<bool>>> {
             key,
             WireKey::literal(),
             None,
-            ListenerAsk::liveliness_subscriber(true, sink),
+            ListenerAsk::liveliness_subscriber(history, sink),
         )
         .expect("the engine has liveliness");
     told
@@ -1436,13 +1443,191 @@ fn a_session_counts_its_entities_from_its_zid_where_it_joins_a_group_alone() {
     });
 }
 
-/// A member whose interface went and came back within its lease is heard from another address and
-/// says none of its tokens again of itself: each is told gone once, with the lease of the address it
-/// left, whether or not its subscriber asked for history, and not there again, as in the session's
-/// first release. It was not let go of, so it is asked for no token, whose answer may end another node.
-/// The CONTROLs are its JOINs at each address, and that its next token is told. Turned red by an ask for
-/// the tokens of a member that moved (`MulticastDispatcher::owes_tokens`). Run under each seed of
-/// `SEEDS`.
+/// What becomes of the first datagrams of a node that joined its group again.
+#[cfg(feature = "interest-answer")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum First {
+    Heard,
+    /// None is, for a fifth of its lease.
+    Lost,
+}
+
+/// How often `member` said the token on `key` answering no ask.
+#[cfg(feature = "interest-answer")]
+fn said_unasked(network: &Network, member: u8, key: &str) -> usize {
+    let mut said = 0;
+    for (from, datagram) in &*network.datagrams.lock().unwrap() {
+        if *from != member {
+            continue;
+        }
+        walk_datagram(datagram, |message| {
+            let Some(NetworkMessage::Declare(declare)) = message else {
+                return;
+            };
+            if let DeclareVariantIn::CodecZenohDeclToken(token) = &declare.body {
+                let on_key = id_and_suffix(&token.keyexpr.body) == (0, Some(key));
+                said += usize::from(on_key && declare.interest_id.as_option().is_none());
+            }
+        });
+    }
+    said
+}
+
+/// A node whose link of the group went and came back says its tokens again of itself, at the address
+/// it had or another: away within its lease none of them is told gone, and past it each is told gone and
+/// there again, whether or not its subscriber asked for history. Where what it says first is lost, a token
+/// told gone meanwhile is told there again behind its next beacon; none is ever told there twice, nor
+/// left told gone while its node holds it. The CONTROL is a node started again under its id with no token,
+/// whose tokens of before are told gone, once each. Turned red by a join that says no token
+/// (`Groups::ask_group`), or by tokens said behind the first JOIN alone
+/// (`GroupNotes::say_tokens_owed`). Run under each seed of `SEEDS`.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_node_whose_link_went_and_came_leaves_no_token_it_holds_told_gone() {
+    const LEASE_MS: u64 = 1_000;
+    const JOIN_MS: u64 = 250;
+    const LOST_MS: u64 = 200;
+    const SETTLES_MS: u64 = 16_000;
+    const KEYS: [&str; 2] = ["demo/alive/one", "demo/alive/two"];
+    each_seed(|seed| {
+        let heard = [50, 100, 300, 900, 1_300].map(|away_ms| (away_ms, Some(First::Heard)));
+        let lost = [100, 300, 1_300].map(|away_ms| (away_ms, Some(First::Lost)));
+        let ways = (heard.into_iter().chain(lost).chain([(300, None)]))
+            .flat_map(|(away_ms, holds)| [false, true].map(|moves| (away_ms, holds, moves)));
+        for (nth, (away_ms, holds, moves)) in ways.enumerate() {
+            let history = (nth / 2) % 2 == 1;
+            let case = format!(
+                "away {away_ms}, moves {moves}, history {history}, {holds:?}, seed {seed:#x}"
+            );
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let opens = |member: u8| {
+                let mut config = member_config(member, GROUP).under(rejoined_after(10));
+                config.groups[0].profile.join_interval_ms = JOIN_MS;
+                config.groups[0].profile.lease_ms = LEASE_MS;
+                turns
+                    .open(&network, member, config)
+                    .expect("the member joins")
+            };
+            let watcher = opens(1);
+            let told = KEYS.map(|key| watch_alive_with(&watcher, key, history));
+            let mut node = opens(2);
+            turns.for_ms(LEASE_MS);
+            for key in KEYS {
+                says(&node, key);
+            }
+            turns.for_ms(4 * LEASE_MS);
+            let taken = || told.each_ref().map(|told| told.lock().unwrap().clone());
+            assert_eq!(taken(), [[true], [true]], "CONTROL: {case}");
+
+            if let Some(first) = holds {
+                network.cut_off.lock().unwrap().push(2);
+                if moves {
+                    network.moves(2);
+                } else {
+                    network.cut(2);
+                }
+                turns.for_ms(away_ms);
+                if first == First::Lost {
+                    network.unheard.lock().unwrap().push((2, 1));
+                }
+                network.cut_off.lock().unwrap().clear();
+                turns.for_ms(LOST_MS);
+                network.unheard.lock().unwrap().clear();
+                assert_eq!(network.joins_of(2), 2, "CONTROL: it joined again, {case}");
+            } else {
+                // It says no word of its going, as one killed says none.
+                network.unheard.lock().unwrap().push((2, 1));
+                SessionDrive::close(&*node);
+                turns.for_ms(away_ms);
+                if moves {
+                    network.moved.lock().unwrap().push(2);
+                }
+                network.unheard.lock().unwrap().clear();
+                node = opens(2);
+            }
+            turns.for_ms(SETTLES_MS);
+            for told in taken() {
+                let turned = told.windows(2).all(|two| two[0] != two[1]);
+                assert!(turned, "told twice, {case}: {told:?}");
+                assert_eq!(
+                    told.last(),
+                    Some(&holds.is_some()),
+                    "at rest, {case}: {told:?}"
+                );
+                assert!(told.len() <= 3, "told gone once, {case}: {told:?}");
+                // Silent since the beacon before it went, so the longer of these may be past the lease.
+                if holds == Some(First::Heard) && away_ms + JOIN_MS < LEASE_MS {
+                    assert_eq!(told, [true], "{case}");
+                }
+                if holds.is_some() && away_ms > LEASE_MS {
+                    assert_eq!(told, [true, false, true], "{case}");
+                }
+            }
+            SessionDrive::close(&*node);
+            SessionDrive::close(&*watcher);
+        }
+    });
+}
+
+/// What a node says again as its group came back is what it holds then: a token it took back since
+/// it said its tokens first is said no more and stays told gone, and one it declared since is told there
+/// once. The CONTROL is the token it held throughout, said as it was declared and once each time, and
+/// told once. Turned red by a second time that says what the first did
+/// (`GroupNotes::say_tokens_owed`). Run under each seed of `SEEDS`.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_node_says_again_the_tokens_it_holds_then() {
+    const JOIN_MS: u64 = 1_000;
+    const KEPT: &str = "demo/alive/kept";
+    const TAKEN_BACK: &str = "demo/alive/back";
+    const SINCE: &str = "demo/alive/since";
+    each_seed(|seed| {
+        for moves in [false, true] {
+            let case = format!("moves {moves}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let members = open_members(&turns, &network, 2, 0, JOIN_MS);
+            let told =
+                [KEPT, TAKEN_BACK, SINCE].map(|key| watch_alive_with(&members[0], key, false));
+            turns.for_ms(JOIN_MS);
+            says(&members[1], KEPT);
+            let back = members[1]
+                .declare_entity_on_wire(
+                    TAKEN_BACK,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness");
+            turns.for_ms(3 * JOIN_MS);
+            let said = || [KEPT, TAKEN_BACK, SINCE].map(|key| said_unasked(&network, 2, key));
+            assert_eq!(said(), [1, 1, 0], "CONTROL: {case}");
+            if moves {
+                network.moves(2);
+            } else {
+                network.cut(2);
+            }
+            turns.for_ms(JOIN_MS / 2);
+            assert_eq!(said(), [2, 2, 0], "the first time, {case}");
+            members[1].undeclare_entity(back.id);
+            says(&members[1], SINCE);
+            turns.for_ms(12 * JOIN_MS);
+            assert_eq!(said(), [3, 2, 2], "{case}");
+            let told = told.each_ref().map(|told| told.lock().unwrap().clone());
+            assert_eq!(told, [vec![true], vec![true, false], vec![true]], "{case}");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// A member whose interface went and came back within its lease is heard from another address, where
+/// it says its tokens again itself: none is told gone with the lease of the address it left, nor there
+/// again, whether or not its subscriber asked for history. The CONTROLs are its JOINs at each address,
+/// and that its next token is told. Turned red by a join that says no token (`Groups::ask_group`). Run
+/// under each seed of `SEEDS`.
 #[test]
 fn a_member_whose_address_went_and_came_keeps_its_tokens() {
     const JOIN_MS: u64 = 1_000;
@@ -1462,11 +1647,11 @@ fn a_member_whose_address_went_and_came_keeps_its_tokens() {
                 turns.for_ms(12 * JOIN_MS);
                 assert_eq!(network.joins_of(2), 1 + time, "CONTROL: it joined again");
                 let told = heard.lock().unwrap().clone();
-                assert_eq!(told, [key_of(2)], "time {time}, history {history}");
+                assert_eq!(told, [""; 0], "time {time}, history {history}");
             }
             says(&members[1], NEXT);
             turns.for_ms(JOIN_MS);
-            assert_eq!(heard.lock().unwrap()[1..], [NEXT], "CONTROL: told");
+            assert_eq!(*heard.lock().unwrap(), [NEXT], "CONTROL: told");
             SessionDrive::close(&*members[1]);
             SessionDrive::close(&*members[0]);
         }
@@ -1835,11 +2020,7 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                     (false, _) => &[true, false],
                     (true, false) => &[true, false, true],
                 };
-                // A token its node did not say again at the address it went on at ends with the one it
-                // left, as in the session's first release: the node is asked for none.
-                let moved = restarts.is_none() && within;
-                let alive = if moved { &[true, false][..] } else { expected };
-                assert_eq!(*told.lock().unwrap(), alive, "{case}");
+                assert_eq!(*told.lock().unwrap(), expected, "{case}");
                 assert_eq!(*matches.lock().unwrap(), expected, "{case}");
                 // The new address comes before the one it left goes.
                 let changes = if within {

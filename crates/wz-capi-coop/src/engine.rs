@@ -14860,8 +14860,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// `push`, the group's send part as the read's hold of the group's row's send place reaches it,
     /// with the session taken after that place (`Session::look`): the members' keyexprs, where the
     /// group is told the session's, and the tokens of each of the session's liveliness
-    /// subscribers. What the session announced is not told again: neither upstream tells a group
-    /// that comes up of the entities a session already holds. Asked once the join's first JOIN has
+    /// subscribers. Of what the session announced its tokens alone are said again
+    /// (`GroupTx::say_tokens`): the members ask for the rest themselves. Asked once the join's first JOIN has
     /// left: every member drops a frame of a session whose JOIN it has not heard.
     #[cfg(feature = "group")]
     fn ask_group(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>)
@@ -15178,6 +15178,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             self.hold_on_group(at, nth);
             if let Some(group) = group_at(&self.faces, at) {
                 group.tell_held(push, tables_mut(&mut self.app));
+            }
+        }
+        // None on a group no member asks for them, whose dialect answers no Interest.
+        #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+        if let Some(group) =
+            group_at(&self.faces, at).filter(|group| group.declarations().answers_interests())
+        {
+            let mut held = tables(&self.app).tokens().iter();
+            if held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())) {
+                push.say_tokens();
             }
         }
     }
