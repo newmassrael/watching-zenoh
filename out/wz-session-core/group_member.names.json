@@ -2,7 +2,7 @@
   "format": "sce-name-table",
   "v": 1,
   "machine": "group_member",
-  "source_hash": "051d49b2de016384d4f54e4c234132ce7c2cc1dec8fa80a600e446c1ed7dca2f",
+  "source_hash": "be60fae9b9bb893c7f70b358cd3f1f48d60a0a3720d5e659f306b587732b4296",
   "states": [
     "Member",
     "Life",
@@ -43,6 +43,7 @@
     "window.over",
     "word.end",
     "word.token",
+    "word.unread",
     ""
   ]
 }
