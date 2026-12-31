@@ -4022,7 +4022,8 @@ fn a_session_is_lent_seats_for_its_own_faces_and_groups() {
             .joining(vec![join])
             .plan(&SessionLimits::BUILD)
             .expect("the build's limits lay an arena out");
-        let members = 2 * wz_session_core::caps::MAX_GROUP_MEMBERS;
+        // The rows the build fixes: a table that grows rows past them asks room for each itself.
+        let members = 2 * crate::arena::GROUP_MEMBERS;
         assert_eq!(
             seats(&joined),
             Some(face_seats(joined.face_sets(), 0) + members),

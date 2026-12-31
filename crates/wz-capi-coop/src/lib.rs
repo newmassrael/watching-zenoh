@@ -521,15 +521,16 @@ pub use engine::{get_row_fits, GetRowReading};
 #[cfg(any(test, feature = "callback-waits"))]
 pub use engine::{mark_wait_in_callback, BlockedOwner, CallbackWait, CallbackWaitRefused};
 pub use engine::{
-    AfterStart, Assembled, BatchStepped, BuiltCallback, BuiltCallbacks, ClockMovesWord,
-    CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt,
-    EndpointRefusal, EngineHold, EngineWeak, GossipAsk, InitialFinal, InterestTimeout,
-    KeyWireFormRefused, LeaseBesideRead, Life, LinksAt, LivelinessToSelf, MadeLinks, NodeAsk,
-    NodeClockAsk, OpenAsks, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule,
-    Prepared, PreparedRules, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
-    SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPeerSlots, SessionPubKey,
-    SessionRegion, SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy,
-    SessionTransport, SessionUsrPwd, Shut, StartRefused, StepReport, Unreached,
+    AfterStart, Assembled, BatchRefused, BatchStepped, BuiltCallback, BuiltCallbacks,
+    ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom,
+    DialSet, EndpointAt, EndpointRefusal, EngineHold, EngineWeak, GossipAsk, InitialFinal,
+    InterestTimeout, KeyWireFormRefused, LeaseBesideRead, Life, LinksAt, LivelinessToSelf,
+    MadeLinks, NodeAsk, NodeClockAsk, OpenAsks, OpenError, OpenKeyIds, OpenPersistence, OpenRetry,
+    OpenUntil, PaceRule, Prepared, PreparedRules, Reconnect, Refusal, ScoutAnswerAsk, Session,
+    SessionCompression, SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPeerSlots,
+    SessionPubKey, SessionRegion, SessionSampleJudge, SessionShm, SessionStats,
+    SessionTrafficPolicy, SessionTransport, SessionUsrPwd, Shut, StartRefused, StepReport,
+    Unreached,
 };
 /// A close that keeps its session closing until it is done, under one deadline.
 #[cfg(feature = "held-close")]

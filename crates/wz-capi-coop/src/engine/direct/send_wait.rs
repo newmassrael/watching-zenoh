@@ -189,14 +189,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read with the place held: a send that takes a mark off the word does so under it, before it
         // sends what the mark names.
         let debts = face.words.owes.word();
-        if debts.holds_unsent(up) {
-            return false;
-        }
+        let unsent = debts.holds_unsent(up);
         #[cfg(wz_runtime_link_owes)]
-        if (up || debts.link_over()) && face.site.facts().owes_write() {
-            *handed = Some(face.site.facts().write_mark());
-            return false;
-        }
-        true
+        let unsent = unsent || {
+            let owes = (up || debts.link_over()) && face.site.facts().owes_write();
+            if owes {
+                *handed = Some(face.site.facts().write_mark());
+            }
+            owes
+        };
+        !unsent
     }
 }

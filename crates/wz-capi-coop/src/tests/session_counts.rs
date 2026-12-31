@@ -396,13 +396,12 @@ mod of_a_group {
         });
     }
 
-    /// Each frame and each fragment of a node the group's table turned away is counted, also once a
-    /// row is free and until the node is a member; a JOIN is none, nor is a frame of a node whose JOIN
-    /// did not come while the table turns nobody away. Turned red by a count of the nodes turned
-    /// away or of their JOINs, or by one that ends as a member leaves
-    /// (`MulticastDispatcher::turns_away`).
+    /// Each frame and each fragment of a node that is no member is counted: before its JOIN, as the
+    /// group's table turns it away, once a row is free and until it takes one, and after its Close; a
+    /// JOIN is none. Turned red by a count of the nodes turned away or of their JOINs, or by one that
+    /// passes over a node not met yet (`MulticastDispatcher::turned_away_head`).
     #[test]
-    fn each_frame_of_a_node_turned_away_is_counted_until_it_is_a_member() {
+    fn each_frame_of_a_node_that_is_no_member_is_counted() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let member = member(&sim, GroupJoinRule::Pico, 2);
@@ -420,30 +419,30 @@ mod of_a_group {
                 says(node, &join, 0, "a node with a row");
                 says(node, &frame(0, true), 0, "its frame");
             }
-            says(&mut third, &frame(0, true), 0, "one not met yet");
+            says(&mut third, &frame(0, true), 1, "one not met yet");
             let join = third.join(0, 0);
-            says(&mut third, &join, 0, "one turned away");
-            says(&mut third, &frame(0, true), 1, "its frame");
-            says(&mut third, &part, 2, "its fragment");
-            says(&mut third, &join, 2, "turned away again");
-            says(&mut first, close, 2, "a member that leaves");
+            says(&mut third, &join, 1, "one turned away");
+            says(&mut third, &frame(0, true), 2, "its frame");
+            says(&mut third, &part, 3, "its fragment");
+            says(&mut third, &join, 3, "turned away again");
+            says(&mut first, close, 3, "a member that leaves");
             says(
                 &mut third,
                 &frame(2, true),
-                3,
+                4,
                 "a row is free, and it is no member",
             );
             let join = third.join(3, 0);
-            says(&mut third, &join, 3, "it takes the row");
-            says(&mut third, &frame(3, true), 3, "its frame is read");
-            says(&mut second, close, 3, "a member that leaves");
-            says(&mut third, close, 3, "the other leaves");
+            says(&mut third, &join, 4, "it takes the row");
+            says(&mut third, &frame(3, true), 4, "its frame is read");
+            says(&mut second, close, 4, "a member that leaves");
+            says(&mut third, close, 4, "the other leaves");
             let join = second.join(1, 0);
-            says(&mut second, &join, 3, "one back, and room for another");
+            says(&mut second, &join, 4, "one back, and room for another");
             says(
                 &mut first,
                 &frame(1, true),
-                3,
+                5,
                 "one that left, and not met since",
             );
             SessionDrive::close(&*member);
@@ -596,6 +595,121 @@ mod of_a_group {
         });
     }
 
+    /// A member's reliable frame of a put, a record whose id is of neither space and a put is read as far
+    /// as the record, as one with a record that does not decode is: the first put is handed and the last is
+    /// not, what was passed over is counted once and told as an error, and the group and the member stand,
+    /// whose next put is handed. The CONTROL is the same frame without the record. Turned red by a member
+    /// or a group ended for it, or by a record passed over in silence.
+    #[test]
+    fn a_record_of_neither_space_ends_a_members_frame_and_not_the_group() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        each_seed(|seed| {
+            for (record, handed, dropped) in [
+                (&[][..], 2, 0),
+                (&[0x08, 0x01], 1, 1),
+                (&[0x18, 0x01], 1, 1),
+            ] {
+                let what = format!("{record:02x?} (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = open_member_under(&sim, SESSION_HOST, 0xa1, |_| {}, |_| {});
+                let heard = Arc::new(AtomicUsize::new(0));
+                let into = heard.clone();
+                member
+                    .declare_entity_on_wire(
+                        "demo/**",
+                        wz_capi_port::WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            wz_session_core::locality::Locality::Any,
+                            wz_capi_port::SubscriberSink::shared(
+                                move |_: &wz_session_core::sink::SampleRef<'_>| {
+                                    into.fetch_add(1, Ordering::SeqCst);
+                                },
+                            ),
+                        ),
+                    )
+                    .expect("the member declares the subscriber");
+                let mut node = Node::new(7);
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                #[cfg(feature = "query")]
+                {
+                    super::super::warnings::keep();
+                    super::super::warnings::take_errors();
+                }
+                let put = frame(0, true)[2..].to_vec();
+                let datagram = [&frame(0, true)[..], record, &put].concat();
+                node.sends(&sim, &member, &datagram);
+                assert_eq!(heard.load(Ordering::SeqCst), handed, "{what}");
+                let counts = SessionApi::session_counts(&*member).expect("an open session");
+                assert_eq!(counts.messages_dropped, dropped, "{what}");
+                #[cfg(feature = "query")]
+                if wz_session_core::dropped::DroppedLog::WRITES {
+                    let told = super::super::warnings::take_errors();
+                    assert_eq!(told.len() as u64, dropped, "{what}: {told:?}");
+                    assert!(
+                        told.iter().all(|line| line.contains("names no kind")),
+                        "{what}: {told:?}"
+                    );
+                }
+                node.sends(&sim, &member, &frame(1, true));
+                assert_eq!(heard.load(Ordering::SeqCst), handed + 1, "{what}: the next");
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
+    /// A member's put on a text that is no key expression is heard by nobody and counted once, as a link's
+    /// is (`tests::dropped`). The CONTROLs are the put on a key a subscriber hears and the one on a key
+    /// nobody asks for. Turned red by a put handed to nobody with no look at its key
+    /// (`Session::met_none`).
+    #[test]
+    fn a_members_put_on_a_text_that_is_no_key_is_counted() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        each_seed(|seed| {
+            for (pattern, key, handed, dropped) in [
+                ("**", "demo/counted", 1, 0),
+                ("**", "demo//counted", 0, 1),
+                ("demo/other", "demo/counted", 0, 0),
+                ("demo/other", "demo/counted/", 0, 1),
+            ] {
+                let what = format!("{key} beside {pattern} (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = open_member_under(&sim, SESSION_HOST, 0xa1, |_| {}, |_| {});
+                let heard = Arc::new(AtomicU64::new(0));
+                let into = heard.clone();
+                member
+                    .declare_entity_on_wire(
+                        pattern,
+                        wz_capi_port::WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            wz_session_core::locality::Locality::Any,
+                            wz_capi_port::SubscriberSink::shared(
+                                move |_: &wz_session_core::sink::SampleRef<'_>| {
+                                    into.fetch_add(1, Ordering::SeqCst);
+                                },
+                            ),
+                        ),
+                    )
+                    .expect("the member declares the subscriber");
+                let mut node = Node::new(7);
+                let join = node.join(0, 0);
+                node.sends(&sim, &member, &join);
+                for sn in 0..2 {
+                    let push = build_push_literal(key, b"v").expect("a put");
+                    node.sends(&sim, &member, &encode_frame_with_push(sn, push, true));
+                }
+                assert_eq!(heard.load(Ordering::SeqCst), 2 * handed, "{what}");
+                let counts = SessionApi::session_counts(&*member).expect("an open session");
+                assert_eq!(counts.messages_dropped, 2 * dropped, "{what}");
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
     /// A put and a query a member names by a number and the rest of a key longer than the session's own are
     /// handed under the whole of it, as a link's are (`tests::long_keys`), and what they took of the key
     /// arena goes back. Turned red by a group's record handed by another body than a link's.
@@ -658,8 +772,8 @@ mod of_a_group {
     }
 
     /// Each frame and each fragment of a node the session let go of as its lease ran out is counted
-    /// until its next JOIN, whichever node came meanwhile. The CONTROL is the frame of a node never
-    /// met. Turned red by frames counted of a node the table turned away alone
+    /// until its next JOIN, whichever node came meanwhile, as is that of a node not met yet. Turned red
+    /// by frames counted of a node the table turned away alone
     /// (`MulticastDispatcher::turned_away_head`).
     #[test]
     fn each_frame_of_a_node_let_go_of_by_its_lease_is_counted_until_its_join() {
@@ -684,13 +798,13 @@ mod of_a_group {
             );
             says(&mut silent, &frame(1, true), 1, "its frame");
             says(&mut silent, &part, 2, "its fragment");
-            says(&mut other, &frame(0, true), 2, "CONTROL: one not met yet");
+            says(&mut other, &frame(0, true), 3, "one not met yet");
             let join = other.join(0, 0);
-            says(&mut other, &join, 2, "another node takes a row");
-            says(&mut silent, &frame(3, true), 3, "one more of its frames");
+            says(&mut other, &join, 3, "another node takes a row");
+            says(&mut silent, &frame(3, true), 4, "one more of its frames");
             let join = silent.join(4, 0);
-            says(&mut silent, &join, 3, "it is back");
-            says(&mut silent, &frame(4, true), 3, "its frame is read");
+            says(&mut silent, &join, 4, "it is back");
+            says(&mut silent, &frame(4, true), 4, "its frame is read");
             SessionDrive::close(&*member);
         });
     }

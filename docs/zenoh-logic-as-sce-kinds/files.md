@@ -283,6 +283,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/direct/beats.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/last_writes.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/left.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/peer_turns.rs` | S7 | |
@@ -525,6 +526,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group/namespace.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group/stock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/closing.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/one_limit.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/owed.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/own_sends.rs` | excluded: test | Test-only file by its name. |
@@ -538,6 +540,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_pace.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_beside.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_key_form.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_key_form/silent_member.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_late.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_members.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_said.rs` | excluded: test | Test-only file by its name. |
@@ -688,6 +691,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/bytes.rs` | S7 | |
 | `crates/wz-capi-pico/src/c_enum.rs` | S7 | |
 | `crates/wz-capi-pico/src/cache_answer_world.rs` | excluded: test | The answers of the library's history caches to a peer of the simulated world that stops reading; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/cache_answer_world/last_values.rs` | excluded: test | The last values of an advanced publisher whose link had no room for them, told of by its heartbeat alone, over the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/cache_answer_world/past_time.rs` | excluded: test | The history of an advanced subscriber that outlasts its timeout or is cut with its link, over the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/cache_answer_world/silent_beside.rs` | excluded: test | What an advanced subscriber hears of the publishers that answered beside a node that says nothing, over the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/cache_answer_world/unanswered.rs` | excluded: test | The live samples of an advanced subscriber whose history comes late or not at all, over the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
@@ -1656,6 +1660,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/listen_shares.rs` | S1 | |
 | `crates/wz-session-core/src/message_name.rs` | S2 | |
 | `crates/wz-session-core/src/peer_list.rs` | S1 | |
+| `crates/wz-session-core/src/group_ask.rs` | S1 | |
 | `crates/wz-session-core/src/peer_row.rs` | S10 | |
 | `crates/wz-session-core/src/promise_word.rs` | S1 | |
 | `crates/wz-session-core/src/promises.rs` | S1 | |
@@ -1747,6 +1752,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/match_set.rs` | S2 | |
 | `crates/wz-session-core/src/member_row.rs` | S1 | |
 | `crates/wz-session-core/src/metadata.rs` | S3 | |
+| `crates/wz-session-core/src/member_life.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_dispatch.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_join.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_member_scope.rs` | S1 | |

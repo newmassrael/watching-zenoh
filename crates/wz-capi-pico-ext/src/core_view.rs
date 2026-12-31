@@ -204,8 +204,12 @@ pub mod keyexpr {
 
 /// The versioned extension interface (`crate::ext_interface`).
 pub mod ext_interface {
-    // The version these doors are built against, which the core's file states for both libraries.
-    pub use crate::interface_version::{ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR};
+    // The version these doors are built against and the roles they have the core run a call in,
+    // which the core's file states for both libraries.
+    pub use crate::interface_version::{
+        ZEXT_INTERFACE_CALL_ASIDE, ZEXT_INTERFACE_CALL_PROGRAM, ZEXT_INTERFACE_CALL_STEP,
+        ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR,
+    };
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -347,6 +351,14 @@ pub mod ext_interface {
             ) -> crate::result::ZResult;
             pub fn zext_interface_run_in_callback(
                 body: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+                context: *mut core::ffi::c_void,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "call-cause")]
+            pub fn zext_interface_call(
+                role: u8,
+                body: Option<
+                    unsafe extern "C" fn(context: *mut core::ffi::c_void) -> crate::result::ZResult,
+                >,
                 context: *mut core::ffi::c_void,
             ) -> crate::result::ZResult;
             #[cfg(feature = "time-base")]
@@ -952,6 +964,31 @@ pub mod query {
     }
 }
 
+/// The token the replay subscriber asks its gets under (`crate::cancellation`).
+#[cfg(feature = "replay-cache")]
+pub mod cancellation {
+    use super::get::z_moved_cancellation_token_t;
+
+    /// No token: the core's own is no function of its interface, and one of `z_cancellation_token_new`'s
+    /// may be one of the few a program states for itself. A get asked without one ends at its deadline.
+    pub(crate) struct OwnToken;
+
+    impl OwnToken {
+        pub(crate) fn new() -> Option<Self> {
+            Some(Self)
+        }
+
+        pub(crate) fn with<R>(
+            &self,
+            ask: impl FnOnce(*mut z_moved_cancellation_token_t) -> R,
+        ) -> R {
+            ask(core::ptr::null_mut())
+        }
+
+        pub(crate) fn cancel(&self) {}
+    }
+}
+
 /// The get the replay subscriber asks (`crate::get`).
 #[cfg(feature = "replay-cache")]
 pub mod get {
@@ -1055,8 +1092,12 @@ pub mod get {
 pub mod get_end {
     /// How a get ended (`zext_get_end_t`).
     pub type zext_get_end_t = u8;
+    /// Every queryable it reached answered.
+    pub const ZEXT_GET_ANSWERED: zext_get_end_t = 0;
     /// Its deadline passed first.
     pub const ZEXT_GET_TIMED_OUT: zext_get_end_t = 1;
+    /// The call refused it.
+    pub const ZEXT_GET_REFUSED: zext_get_end_t = 4;
 
     /// A set of the session's links (pico-side `zext_link_set_t`).
     #[repr(C)]

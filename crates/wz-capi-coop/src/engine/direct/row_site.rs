@@ -303,8 +303,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     wz_keeps_between,
     wz_peer_progress,
     wz_owes_answers,
-    feature = "app-transport",
-    feature = "send-wait"
+    feature = "app-transport"
 ))]
 #[inline(always)]
 pub(super) fn hold_written<L, C, Abi>(

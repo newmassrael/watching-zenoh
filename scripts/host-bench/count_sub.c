@@ -244,6 +244,7 @@ int main(int argc, char **argv) {
     bench_say_ready("count_sub", begin_ns);
     if (on_group) bench_await_member("count_sub", z_loan(s), begin_ns);
     if (start_on_input) {
+        bench_work_until_line(z_loan(s));
         start_ns = bench_read_start("count_sub", NULL);
         if (start_ns == 0) return 1;
     }

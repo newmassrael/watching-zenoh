@@ -7,12 +7,13 @@
 //! them made a call and what ended a wait are the world's and not a host scheduler's. The order of
 //! a seat and an owner on two threads is searched in `tests::listen`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_host_sync::Mutex;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{ConcurrentReads, SessionPolicy};
@@ -49,6 +50,15 @@ fn listening_team(sim: &Sim, width: usize, reads: ConcurrentReads) -> (TeamSessi
 
 /// The session of [`listening_team`], not handed to its team yet.
 fn team_listener(sim: &Sim, reads: ConcurrentReads) -> (EngineHold<IpEngine>, String) {
+    team_listener_of(sim, reads, |_| {})
+}
+
+/// [`team_listener`] with its config changed by `tune` last.
+fn team_listener_of(
+    sim: &Sim,
+    reads: ConcurrentReads,
+    tune: impl FnOnce(&mut super::Stated),
+) -> (EngineHold<IpEngine>, String) {
     world_listener_under(
         sim,
         SESSION_HOST,
@@ -56,6 +66,7 @@ fn team_listener(sim: &Sim, reads: ConcurrentReads) -> (EngineHold<IpEngine>, St
             config.max_faces = 3;
             config.idle_wait_ms = BOUND_MS;
             config.lease_ms = 4 * u64::from(BOUND_MS);
+            tune(config);
         },
         |config| reading(config, reads),
     )
@@ -89,7 +100,7 @@ impl Heard {
                 wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.samples.lock().unwrap().push(sample.payload.to_vec());
+                        into.samples.lock().push(sample.payload.to_vec());
                         if seat_turns() {
                             into.on_seat.fetch_add(1, Ordering::SeqCst);
                         }
@@ -101,7 +112,7 @@ impl Heard {
     }
 
     fn count(&self) -> usize {
-        self.samples.lock().unwrap().len()
+        self.samples.lock().len()
     }
 
     fn on_seat(&self) -> usize {
@@ -133,7 +144,7 @@ fn an_owner_whose_callback_keeps_the_hold_turns_no_face_until_the_let_go() {
                 wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        if let Some(engine) = engine.lock().unwrap().take() {
+                        if let Some(engine) = engine.lock().take() {
                             assert_eq!(SessionDrive::hold_transmit(&*engine, true, 0), Ok(()));
                         }
                         count.fetch_add(1, Ordering::SeqCst);
@@ -204,7 +215,7 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
                 wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        let engine = engine.lock().unwrap().take();
+                        let engine = engine.lock().take();
                         if let Some(engine) = engine {
                             SessionDrive::close(&*engine);
                             rings.store(wakes_rung(), Ordering::SeqCst);
@@ -316,7 +327,7 @@ fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
             declare(&listener.engine_hold(), ASKED, move |engine, query, row| {
                 for _ in 0..REPLIES {
                     let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
-                    into.lock().unwrap().push(went);
+                    into.lock().push(went);
                 }
                 at_end.store(values.count(), Ordering::SeqCst);
             });
@@ -348,12 +359,10 @@ fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
                 .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
             let (asked, leg) = ask(&*near, ASKED, &opts, None);
             asked.expect("the near client's get is sent");
-            sim.turns_until("the callback to return", || {
-                told.lock().unwrap().len() == REPLIES
-            });
+            sim.turns_until("the callback to return", || told.lock().len() == REPLIES);
             let waited_us = sim.clock().now_us() - began;
             assert!(waited_us < 1_000_000, "{waited_us} us, {of}");
-            let went = told.lock().unwrap().iter().filter(|went| **went).count();
+            let went = told.lock().iter().filter(|went| **went).count();
             assert_eq!(went, REPLIES, "{of}");
             let (lay, left, inside) = found.get().expect("CONTROL: a wait was made");
             assert!(lay > 0, "CONTROL: the puts lay on the other link, {of}");
@@ -368,7 +377,7 @@ fn a_reply_waits_in_an_owners_callback_and_leaves_no_link_unread() {
                 heard.count() == usize::from(PUTS)
             });
             let sent: Vec<Vec<u8>> = (0..PUTS).map(|number| vec![number]).collect();
-            assert_eq!(*heard.samples.lock().unwrap(), sent, "{of}");
+            assert_eq!(*heard.samples.lock(), sent, "{of}");
             assert_eq!(listener.faces_up(), 2, "{of}");
         });
     }
@@ -420,7 +429,7 @@ fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
             move |engine, query, row| {
                 for _ in 0..REPLIES {
                     let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
-                    into.lock().unwrap().push(went);
+                    into.lock().push(went);
                 }
             },
         );
@@ -448,13 +457,8 @@ fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
             remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
         let (asked, leg) = ask(&*near, ASKED, &opts, None);
         asked.expect("the near client's get is sent");
-        sim.turns_until("the callback to return", || {
-            told.lock().unwrap().len() == REPLIES
-        });
-        assert!(
-            told.lock().unwrap().iter().all(|went| *went),
-            "seed {seed:#x}"
-        );
+        sim.turns_until("the callback to return", || told.lock().len() == REPLIES);
+        assert!(told.lock().iter().all(|went| *went), "seed {seed:#x}");
         let (lay, left, inside) = found.get().expect("CONTROL: a wait was made");
         assert!(lay > 0, "CONTROL: the puts lay on the link, seed {seed:#x}");
         assert_eq!(
@@ -468,7 +472,111 @@ fn a_reply_waiting_in_the_last_owner_reads_the_other_sessions_links() {
             heard.count() == usize::from(PUTS)
         });
         let sent: Vec<Vec<u8>> = (0..PUTS).map(|number| vec![number]).collect();
-        assert_eq!(*heard.samples.lock().unwrap(), sent, "seed {seed:#x}");
+        assert_eq!(*heard.samples.lock(), sent, "seed {seed:#x}");
+    });
+}
+
+/// The socket of another session of the pool, which a reply that waits in the callback of the last owner
+/// left sleeps on, is closed by no end of its link meanwhile: it goes as the wait lets go of it. The owner
+/// that holds the other session's face waited in a callback too, which returns first: it reads the face,
+/// whose peer left, and ends it. The CONTROLS are that the reply waited still as the face went down. Turned
+/// red by a wait that names that socket and holds nothing of it (`Session::read_on_by`), or by a hold that
+/// outlasts the wait (`owners::Reach::let_go_read`).
+#[cfg(wz_reads_on)]
+#[test]
+fn another_sessions_socket_a_waiting_reply_sleeps_on_is_open_until_the_wait_ends() {
+    use super::get::{ask, remote_get};
+    use super::queryable::{declare, reply_own};
+    use super::sim::{leave_stream_beside, names_closed, streams_at, Leaves};
+    /// More than a link's batches and the session hold of replies this long.
+    const REPLIES: usize = 48;
+    const LONG: usize = 3_500;
+    const ASKED: &str = "demo/asked/x";
+    /// The word of a thread of the second owner's, which no thread here has.
+    const OWNER: usize = 1;
+    /// More turns than the owner takes to read a link's end.
+    const TURNS: usize = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (answering, asked_at) = listening_team(&sim, 2, ConcurrentReads::On);
+        let at_other = super::listen::host(8);
+        let (other, other_at) = world_listener_under(
+            &sim,
+            at_other,
+            |config| {
+                config.max_faces = 3;
+                config.idle_wait_ms = BOUND_MS;
+                config.lease_ms = 4 * u64::from(BOUND_MS);
+                config.asks.zid = super::config_zid(0xa8);
+            },
+            |config| reading(config, ConcurrentReads::On),
+        );
+        let other = sim.hand_team_beside(other, &answering);
+        let near = world_client(&sim, &asked_at, 3, 0xd3);
+        let _far = world_client(&sim, &other_at, 4, 0xd4);
+        sim.turns_until("CONTROL: both faces owned", || {
+            owned(&answering) == 1 && owned(&other) == 1
+        });
+        let told: Arc<AtomicUsize> = Arc::default();
+        let into = told.clone();
+        declare(
+            &answering.engine_hold(),
+            ASKED,
+            move |engine, query, row| {
+                for _ in 0..REPLIES {
+                    let _ = reply_own(engine, query, row, &[0x5a; LONG]);
+                    into.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        );
+        sim.turns_to_rest();
+        let end_of = |last, endpoint: &str| {
+            let at = endpoint.trim_start_matches("tcp/").parse();
+            sim.dialled_from(super::listen::host(last), at.expect("a tcp endpoint"))
+                .expect("CONTROL: the client dialled the session")
+        };
+        let (near_end, far_end) = (end_of(3, &asked_at), end_of(4, &other_at));
+        sim.withhold_room(near_end);
+        let member = other.owner_of_row(0).expect("CONTROL: the face is owned");
+        assert_ne!(
+            answering.owner_of_row(0),
+            Some(member),
+            "CONTROL: by another"
+        );
+        let owner = Rc::new(RefCell::new(other.take_owner_at(member)));
+        let found = Rc::new(Cell::new(None));
+        let (finds, inside) = (found.clone(), told.clone());
+        let (turned, ends, clock) = (owner.clone(), other.engine_hold(), sim.clock());
+        sim.beside_withheld_room(move || {
+            leave_stream_beside(far_end, Leaves::Reset);
+            ends.pool().call_returned(member);
+            turned
+                .borrow_mut()
+                .turn_beside_until(&clock, TURNS, || ends.faces_up() == 0);
+            finds.set(Some((
+                ends.faces_up() == 0 && inside.load(Ordering::SeqCst) < REPLIES,
+                streams_at(at_other),
+            )));
+            room_again(near_end);
+        });
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        answering.pool().marked_as(member, OWNER, || {
+            let (asked, _leg) = ask(&*near, ASKED, &opts, None);
+            asked.expect("the near client's get is sent");
+            sim.turns_until("the callback to return", || {
+                told.load(Ordering::SeqCst) == REPLIES
+            });
+        });
+        let owner = Rc::into_inner(owner).expect("what was set beside the wait ran");
+        other.give_owner_back(owner.into_inner());
+        assert_eq!(names_closed(), 0, "a name closed in a wait, seed {seed:#x}");
+        assert_eq!(
+            found.get(),
+            Some((true, 1)),
+            "the face down with the callback under way, and its socket open, seed {seed:#x}"
+        );
+        assert_eq!(streams_at(at_other), 0, "seed {seed:#x}");
     });
 }
 
@@ -520,7 +628,7 @@ fn a_reply_waiting_in_the_last_owner_looks_at_no_clock() {
             move |engine, query, row| {
                 for _ in 0..REPLIES {
                     let went = reply_own(engine, query, row, &[0x5a; LONG]).is_ok();
-                    into.lock().unwrap().push((went, values.count()));
+                    into.lock().push((went, values.count()));
                 }
             },
         );
@@ -542,9 +650,7 @@ fn a_reply_waiting_in_the_last_owner_looks_at_no_clock() {
             remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
         let (asked, leg) = ask(&*near, ASKED, &opts, None);
         asked.expect("the near client's get is sent");
-        sim.turns_until("the callback to return", || {
-            told.lock().unwrap().len() == REPLIES
-        });
+        sim.turns_until("the callback to return", || told.lock().len() == REPLIES);
         let (made, took_us) = (looks() - before, sim.clock().now_us() - from_us);
         assert!(took_us >= ROOM_US, "CONTROL: {took_us} us, seed {seed:#x}");
         assert!(
@@ -552,7 +658,7 @@ fn a_reply_waiting_in_the_last_owner_looks_at_no_clock() {
             "{made} looks in {took_us} us, seed {seed:#x}"
         );
         assert!(
-            told.lock().unwrap().iter().all(|told| *told == (true, 0)),
+            told.lock().iter().all(|told| *told == (true, 0)),
             "seed {seed:#x}"
         );
         assert_eq!(unread_from(far_end), 0, "seed {seed:#x}");
@@ -621,7 +727,7 @@ fn room_asked_for_on_another_owners_link_wakes_its_reader() {
         let (rows, rings) = (kept.clone(), rung.clone());
         declare(&listener.engine_hold(), KEY, move |engine, _, row| {
             let row = engine.keep_query(row).expect("room to keep the query");
-            let mut rows = rows.lock().unwrap();
+            let mut rows = rows.lock();
             rows.push(row.expect("a query of a link"));
             let [others, _] = rows[..] else {
                 return;
@@ -632,20 +738,18 @@ fn room_asked_for_on_another_owners_link_wakes_its_reader() {
                 let waits =
                     unsafe { engine.after_answer(others, core::ptr::NonNull::from(&node.0)) };
                 assert_eq!(waits, told);
-                rings.lock().unwrap().push(wakes_rung() > before);
+                rings.lock().push(wakes_rung() > before);
             }
         });
         sim.turns_to_rest();
         for peer in [&near, &far] {
-            let before = kept.lock().unwrap().len();
+            let before = kept.lock().len();
             let (asked, _leg) = ask(&**peer, KEY, &remote_get(), None);
             asked.expect("the get is sent");
-            sim.turns_until("the query to be kept", || {
-                kept.lock().unwrap().len() > before
-            });
+            sim.turns_until("the query to be kept", || kept.lock().len() > before);
         }
-        assert_eq!(*rung.lock().unwrap(), [true, false], "seed {seed:#x}");
-        for row in kept.lock().unwrap().drain(..) {
+        assert_eq!(*rung.lock(), [true, false], "seed {seed:#x}");
+        for row in kept.lock().drain(..) {
             listener.release_query(row);
         }
     });
@@ -1064,7 +1168,7 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
             });
         }
         assert_eq!(
-            *heard.samples.lock().unwrap(),
+            *heard.samples.lock(),
             sent,
             "CONTROL: each put heard once, in the order sent"
         );
@@ -1141,7 +1245,7 @@ fn an_owner_leaves_what_lies_behind_a_lone_datagram_to_its_sets_wait() {
             sent.push(vec![LONE + n]);
         }
         sim.turns_until("the burst heard", || heard.count() == sent.len());
-        assert_eq!(*heard.samples.lock().unwrap(), sent, "seed {seed:#x}");
+        assert_eq!(*heard.samples.lock(), sent, "seed {seed:#x}");
         assert_eq!(
             sim.clock().now_us(),
             began_us,
@@ -1155,12 +1259,60 @@ fn an_owner_leaves_what_lies_behind_a_lone_datagram_to_its_sets_wait() {
 /// session's own entry. The world's clock stands from the dial to the second face. CONTROL: the
 /// first face owned and the world at rest as the second client dials. Turned red by a seat whose
 /// wait leaves the port out once its faces are owned (`LinkSupervisor::put_session_waits`), which
-/// takes the connection only at its bound. Run under each seed of `SEEDS`.
+/// takes the connection only at its bound; and, where the session admits one handshake at a time,
+/// by a driver's wait that keeps the entries put while the first client's handshake held the port
+/// (`Session::driven_waits`). Run under each seed of `SEEDS`, with the handshakes the build admits
+/// and with one.
 #[test]
 fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
+    let taken = |seed, handshakes: Option<usize>| {
+        let sim = Sim::new(seed);
+        let (engine, endpoint) = team_listener_of(&sim, ConcurrentReads::On, |config| {
+            config.accept_pending = handshakes.unwrap_or(config.accept_pending);
+        });
+        let listener = sim.hand_team(engine, 1);
+        let _first = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the first face owned", || owned(&listener) == 1);
+        sim.turns_to_rest();
+        let dialled_us = sim.clock().now_us();
+        let _second = world_client(&sim, &endpoint, 4, 0xc2);
+        sim.turns_until("the second client's face, owned", || owned(&listener) == 2);
+        assert_eq!(
+            sim.clock().now_us(),
+            dialled_us,
+            "the connection was taken with no wait's bound spent"
+        );
+    };
+    each_seed(|seed| {
+        for handshakes in [None, Some(1)] {
+            taken(seed, handshakes);
+        }
+    });
+}
+
+/// A listener that takes one handshake at once names its port to its driver again as soon as the
+/// one under way ended, not at the driver's next wake: a second client is taken with no wait's
+/// bound spent. The port is held while the handshake runs, so the entries the seat put meanwhile
+/// leave it out, and the turn that ends the handshake serves the session once its read stood up.
+/// CONTROL: the first face owned and the world at rest as the second client dials. Turned red by
+/// a wait gathered for the driver on the entries kept from before that turn
+/// (`Session::driven_waits`). Run under each seed of `SEEDS`.
+#[test]
+fn a_listener_of_one_handshake_at_once_names_its_port_again_as_it_ends() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.max_faces = 3;
+                config.accept_pending = 1;
+                config.idle_wait_ms = BOUND_MS;
+                config.lease_ms = 4 * u64::from(BOUND_MS);
+            },
+            |config| reading(config, ConcurrentReads::On),
+        );
+        let listener = sim.hand_team(engine, 1);
         let _first = world_client(&sim, &endpoint, 3, 0xc1);
         sim.turns_until("CONTROL: the first face owned", || owned(&listener) == 1);
         sim.turns_to_rest();
@@ -1275,6 +1427,139 @@ fn a_write_left_owed_on_an_owned_face_wakes_its_owner_and_takes_no_heap() {
         );
         sim.turn();
         assert_eq!(passes(), before + 1, "the wake ended the owner's wait");
+    });
+}
+
+/// A row that left an owner in a long turn, had its link end and another placed in it, and came back to
+/// that owner before the turn ended, is taken in as one given anew: once the owner read its share again,
+/// what the new peer sends ends its wait. Each step is the test's to make: inside a callback of the
+/// first owner's, the second takes its other face as stuck and sees that link end, and the seat places a
+/// new client's link in the row and gives it back to the first, which holds as few faces as the
+/// second. The clock stands from there, so no due of the link hides a socket the set does not hold.
+/// CONTROLs: the owner of the row at each step, and the wait that nothing ends before the new
+/// client's put. Turned red by an owner that reads its share again by the rows alone
+/// (`Owned::follow`): its set holds the closed socket of the link before. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_row_that_comes_back_with_another_link_is_read_by_the_owner_that_held_the_last() {
+    use std::cell::RefCell;
+
+    use super::sim::{as_another_thread, HandedSession, TurnedOwner};
+    use crate::engine::owners::PooledSession;
+
+    /// The put whose callback stands while the row goes round.
+    const STANDS: &[u8] = b"stands";
+    /// The turns an owner is given to do what it is turned for.
+    const ENOUGH: usize = 8;
+    /// What passes between two looks of an owner that watches another's turn.
+    const LOOK_MS: u64 = 10;
+
+    type Scene = Box<dyn FnOnce()>;
+    std::thread_local! {
+        /// What the other threads do while the callback stands.
+        static BESIDE: RefCell<Option<Scene>> = const { RefCell::new(None) };
+    }
+    /// What the scene leaves: whether the second owner took the row, whether it gave it back, and
+    /// what lives on, the second owner and the new client.
+    type Left = Rc<RefCell<Option<(bool, bool, TurnedOwner, HandedSession)>>>;
+
+    fn owner_of(session: &IpEngine, at: usize) -> Option<usize> {
+        PooledSession::owners(session).owner_of(at)
+    }
+
+    each_seed(|seed| {
+        let sim = Rc::new(Sim::new(seed));
+        let (listener, endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
+        listener
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        if sample.payload.to_vec() == STANDS {
+                            if let Some(scene) = BESIDE.with(RefCell::take) {
+                                as_another_thread(scene);
+                            }
+                        }
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        // Each face to the owner holding the fewest: the first, the second, the first again.
+        let joins = |last, id, faces| {
+            let peer = world_client(&sim, &endpoint, last, id);
+            sim.turns_until("CONTROL: the face owned", || owned(&listener) == faces);
+            peer
+        };
+        let slow = joins(3, 0xc1, 1);
+        let _other = joins(4, 0xc2, 2);
+        let gone = joins(5, 0xc3, 3);
+        sim.turns_to_rest();
+        let rows: Vec<_> = (0..3).map(|at| owner_of(&listener, at)).collect();
+        assert_eq!(rows, [Some(0), Some(1), Some(0)], "CONTROL ({seed:#x})");
+        /// The row of the last client.
+        const ROW: usize = 2;
+
+        let mut owners = listener.take_owners().into_iter();
+        let mut first = owners.next().expect("the first owner");
+        let mut second = owners.next().expect("the second owner");
+        let left = Left::default();
+        let (world, session, into) = (sim.clone(), listener.engine_hold(), left.clone());
+        let at = endpoint.clone();
+        let beside = move || {
+            for _ in 0..ENOUGH {
+                if owner_of(&session, ROW) == Some(1) {
+                    break;
+                }
+                second.turn_as_its_thread(&world);
+                world.advance_ms(LOOK_MS);
+            }
+            let taken = owner_of(&session, ROW) == Some(1);
+            drop(gone);
+            for _ in 0..ENOUGH {
+                if owner_of(&session, ROW) != Some(1) {
+                    break;
+                }
+                second.turn_as_its_thread(&world);
+            }
+            let given_back = owner_of(&session, ROW).is_none();
+            let new = world_client(&world, &at, 6, 0xc4);
+            world.turns_until("CONTROL: the row the first owner's again", || {
+                owner_of(&session, ROW) == Some(0)
+            });
+            *into.borrow_mut() = Some((taken, given_back, second, new));
+        };
+        let delivering = listener.engine_hold();
+        let scene: Scene = Box::new(move || delivering.beside_own_delivery(beside));
+        BESIDE.with(|beside| *beside.borrow_mut() = Some(scene));
+        put(&slow, KEY, STANDS);
+        assert!(first.wait_ends(&sim), "CONTROL: the slow put ({seed:#x})");
+        first.turn_as_its_thread(&sim);
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL ({seed:#x})");
+        let (taken, given_back, _second, new) = left.take().expect("the scene ran in the callback");
+        assert!(taken, "CONTROL: the second owner's ({seed:#x})");
+        assert!(given_back, "CONTROL: its link ended ({seed:#x})");
+
+        // Its share moved, which it reads again at this turn, and what the new link brought so far.
+        for _ in 0..ENOUGH {
+            first.turn_as_its_thread(&sim);
+            if !first.wait_ends(&sim) {
+                break;
+            }
+        }
+        assert!(!first.wait_ends(&sim), "CONTROL: nothing left ({seed:#x})");
+        put(&new, KEY, b"new");
+        assert!(
+            first.wait_ends(&sim),
+            "the first owner's set holds the row's new link ({seed:#x})"
+        );
+        first.turn_as_its_thread(&sim);
+        assert_eq!(heard.load(Ordering::SeqCst), 2, "the new client's put");
     });
 }
 
@@ -1553,7 +1838,7 @@ fn a_face_that_waits_for_a_buffer_stays_with_its_owner() {
             found.get() > 0,
             "CONTROL seed {seed:#x}: a fragment was held for the buffer"
         );
-        let mut whole = heard.samples.lock().unwrap().clone();
+        let mut whole = heard.samples.lock().clone();
         whole.sort();
         assert_eq!(whole, [vec![1; WHOLE], vec![2; WHOLE]], "seed {seed:#x}");
         assert_eq!(heard.on_seat(), 0, "seed {seed:#x}: handed out in the seat");
@@ -1600,7 +1885,7 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
             0,
             "the seat of a team of owners left no face to a follower"
         );
-        let samples = heard.samples.lock().unwrap();
+        let samples = heard.samples.lock();
         for from in 0u8..3 {
             let sent: Vec<u8> = samples
                 .iter()
@@ -1737,5 +2022,93 @@ mod searches {
             beside_the_task.load(Ordering::SeqCst) > 0,
             "CONTROL: a schedule in which the task took faces in after the seat's turn"
         );
+    }
+
+    /// A put on a text that is no key expression, taken into the lane of a path's dispatch task, is
+    /// counted once where the task hands it to nobody, and the put behind it is heard. The threads take
+    /// their turns in one order, as the count is one hold's and no order parts it. The CONTROLs are the puts a subscriber hears, which count nothing, each
+    /// handed by the task. Turned red by a walk of the task's that meets no row and says nothing
+    /// (`Session::met_none`).
+    #[cfg(all(feature = "link-dispatch", feature = "session-counts"))]
+    #[test]
+    fn a_put_on_a_text_that_is_no_key_is_counted_by_the_paths_dispatch_task() {
+        use wz_capi_port::SessionApi;
+
+        every_schedule(|sim| {
+            wz_host_sync::model::in_one_order();
+            sim.makes_ready_sets();
+            let router = sim.stand_in(CatchAll::None);
+            let dialled = format!("udp/{STAND_IN_AT}");
+            let tasks = PathTasks {
+                receive: true,
+                dispatch_bytes: core::num::NonZeroUsize::new(4_096),
+                ..PathTasks::NONE
+            };
+            let mut statements = LinkStatements::new();
+            statements
+                .state_path("own", &[&dialled], LinkSettings::default(), tasks)
+                .expect("a path of one endpoint");
+            let config = sim.config().dial(vec![dialled.clone()]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_concurrent_reads(ConcurrentReads::On)
+                .expect("a build with a team admits it on");
+            let engine = sim.open_stating_under(config, statements, policy);
+            let heard = Arc::new(AtomicUsize::new(0));
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    "**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                            into.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            // Asleep, not standing back: the receive task's wait spins in a world, and of two threads that
+            // yield to each other a third is never chosen.
+            let rest = || wz_host_sync::sleep(std::time::Duration::from_millis(1));
+            let step = || {
+                let _ = SessionDrive::step_once(&*engine, 0);
+                sim.turn();
+                rest();
+            };
+            let dispatched = || engine.takes.dispatched.load(Ordering::SeqCst);
+            let dropped = || {
+                let counts = SessionApi::session_counts(&*engine);
+                counts.expect("an open session").messages_dropped
+            };
+            let hears = |so_far: usize| {
+                router.send(Command::Push(KEY, b"1"));
+                until("the put", step, || heard.load(Ordering::SeqCst) == so_far);
+            };
+            let run = engine.start_paths_alone();
+            until("the task's body", rest, || engine.path_reads(0));
+            // The lane takes nothing in before its task's body runs, and a put is then handed where it
+            // is read.
+            let mut so_far = 0;
+            while dispatched() == 0 {
+                so_far += 1;
+                assert!(so_far < TURNS, "the task hands no put");
+                hears(so_far);
+            }
+            heard.store(0, Ordering::SeqCst);
+            assert_eq!(dropped(), 0, "CONTROL: a put heard");
+            let before = dispatched();
+            sim.rewrite_next(KEY.as_bytes(), b"demo//wned/x");
+            router.send(Command::Push(KEY, b"1"));
+            until("the put to be counted", step, || dropped() != 0);
+            assert_eq!(heard.load(Ordering::SeqCst), 0);
+            hears(1);
+            assert_eq!(dispatched() - before, 2, "CONTROL: both by the task");
+            assert_eq!(dropped(), 1, "counted once");
+            engine.end_reader_run();
+            engine.join_paths_of(run);
+            SessionDrive::close(&*engine);
+        });
     }
 }

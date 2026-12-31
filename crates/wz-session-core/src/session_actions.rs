@@ -3317,9 +3317,9 @@ impl PutAsk {
 /// What the heads of a frame and of the two messages it holds
 /// ([`SessionLinkActions::frame_holds`]) take past their texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
 /// header, the interest it answers and its QoS, its body's header, id, key id and length, and what
-/// a queryable or an interest says past them).
+/// a queryable or an interest says past them). Those of a group's ask for tokens take no more.
 #[cfg(wz_data_send)]
-const BESIDE_HEADS: usize = 128;
+pub(crate) const BESIDE_HEADS: usize = 128;
 
 /// How a send of the caller's own on a session asks its link for room
 /// ([`SessionLinkActions::set_room_ask`]): every send that names no way of its own, the typed
@@ -6526,6 +6526,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: crate::transport_tx::LossAnswer::Untold,
+                #[cfg(feature = "routing-namespace")]
+                under_namespace: false,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -11377,7 +11379,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::is_init_repeated`]).
     #[cfg(feature = "codec-frame")]
     pub(crate) fn note_init(&self, init: &[u8]) {
-        let hash = crate::text_hash::hash(0, init);
+        let hash = crate::text_hash::hash_apart(0, init);
         self.with_facts(|f| f.handshake.peer_said = PeerSaid::Init { hash, again: false });
     }
 
@@ -11385,7 +11387,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// a link that may bring a message twice. Its peer said nothing new by it.
     #[cfg(feature = "codec-frame")]
     pub(crate) fn is_init_repeated(&self, init: &[u8]) -> bool {
-        let hash = crate::text_hash::hash(0, init);
+        let hash = crate::text_hash::hash_apart(0, init);
         !self.link.brings_each_once()
             && self.with_facts(|f| matches!(f.handshake.peer_said, PeerSaid::Init { hash: took, .. } if took == hash))
     }
@@ -14195,19 +14197,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::batch_stop`] / an overflow / an express message drains it.
     ///
     /// Idempotent: re-starting an already-active window is a no-op that
-    /// keeps the open frame. (pico returns an error there, but only because
-    /// `_z_transport_start_batching` HOLDS the TX mutex for the whole
-    /// window — re-entry would self-deadlock. wz locks per operation, so
-    /// double-start has no hazard to guard.)
+    /// keeps the open frame. A caller that answers for a second start, as
+    /// zenoh-pico's `zp_batch_start` does, reads
+    /// [`Self::open_batch_window`].
     ///
     /// R311g signature-stability — the method exists across feature
     /// states; minus `transport-batching` it rejects with
     /// [`SendWireError::FeatureDisabled`].
     pub fn batch_start(&self) -> Result<(), SendWireError> {
+        self.open_batch_window().map(|_| ())
+    }
+
+    /// [`Self::batch_start`], and whether this call opened the window: of two
+    /// that start it at once, one did.
+    pub fn open_batch_window(&self) -> Result<bool, SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            self.tx.conduits.set_active(true);
-            Ok(())
+            Ok(self.tx.conduits.set_active(true))
         }
         #[cfg(not(feature = "transport-batching"))]
         Err(SendWireError::FeatureDisabled)
@@ -14480,6 +14486,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             Err(SendWireError::HeldConduit) => PushOutcome::Held,
             _ => PushOutcome::Congested,
         }
+    }
+
+    /// What [`Self::send_message`] answers a message something owed the group goes ahead of, which the
+    /// group's link had no room for: the link is offered nothing of it, and it is settled as a message
+    /// the link had none for, the rest of a window told as one with it.
+    #[cfg(all(wz_data_send, feature = "alloc", feature = "session-multicast"))]
+    #[cold]
+    #[inline(never)]
+    pub fn refuse_message(
+        &self,
+        message: &crate::transport_tx::OutboundMessage<'_>,
+        ask: RoomAsk,
+    ) -> crate::tx_deadline::PushOutcome {
+        #[cfg(feature = "transport-stats")]
+        if ask != RoomAsk::Tries {
+            let conduit = message.outbound.conduit;
+            let priority = self.conduit_priority(conduit.priority);
+            let class = message.count.class();
+            self.observe_payload(crate::stats_registry::StatsDirection::Tx, priority, class);
+            self.count_congestion_drop(
+                &self.route(),
+                crate::reliability::Reliability::from_reliable_bool(conduit.reliable),
+                priority,
+                class,
+            );
+        }
+        #[cfg(not(feature = "transport-stats"))]
+        let _ = (message, ask);
+        #[cfg(wz_told_window)]
+        self.tx.conduits.refuse_told();
+        crate::tx_deadline::PushOutcome::Congested
     }
 
     /// What a send answers where its link failed what it wrote (`lost`): the link that is not
@@ -16691,10 +16728,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// together.
     #[cfg(wz_data_send)]
     pub fn frame_holds(&self, text: usize) -> bool {
+        self.frame_room().is_some_and(|room| text <= room)
+    }
+
+    /// The bytes of texts one reliable frame of the link holds beside the heads of the messages that
+    /// carry them: two messages', or those of a group's ask for tokens
+    /// (`crate::group_ask::TokenAsk`). `None` where it holds no such heads.
+    #[cfg(wz_data_send)]
+    pub fn frame_room(&self) -> Option<usize> {
         let class = crate::transport_tx::FrameClass::Reliable;
         let (budget, _) = self.link.tx.limits.frame(class);
-        text.checked_add(BESIDE_HEADS)
-            .is_some_and(|both| both <= budget)
+        budget.checked_sub(BESIDE_HEADS)
     }
 
     /// See [`Self::dispatch_push`]. The OAM-LINKSTATE TX path (c3d

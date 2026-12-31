@@ -76,7 +76,9 @@ use wz_session_core::link::{InterfaceBounds, InterfaceNames};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec;
 
-use wz_session_core::close_confirm::{CloseAnswer, CloseAsks, CloseQuestion};
+#[cfg(feature = "close-tells-peers")]
+use wz_session_core::close_confirm::CloseAnswer;
+use wz_session_core::close_confirm::{CloseAsks, CloseQuestion};
 use wz_session_core::close_reason::CLOSE_BYTES;
 #[cfg(feature = "transport-compression")]
 use wz_session_core::compression::BATCH_HEADER_BYTES;
@@ -3528,6 +3530,13 @@ mod tx_half {
             self.0.store(rest | self.found(), Ordering::Relaxed);
         }
 
+        /// Note a write that leaves no rest, and whether the stream was found full by it: the word is
+        /// told anew, so nothing of what it said is read.
+        pub(super) fn note_whole(&self, full: bool) {
+            let found = if full { MET_FULL } else { HAD_ROOM };
+            self.0.store(found, Ordering::Relaxed);
+        }
+
         /// Whether the stream took nothing for the whole of a write's wait, and no byte since: no one
         /// waits for it again until it takes one.
         pub(super) fn wait_spent(&self) -> bool {
@@ -5915,9 +5924,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // frame to finish before it begins another.
         if let Some(peer) = self.datagram() {
             #[cfg(any(feature = "keeps-rest", wz_batches_wait))]
-            return self.offer_datagram_frame(peer, slot, start, len);
+            return self.offer_datagram_frame(peer, slot, start, len, carried);
             #[cfg(not(any(feature = "keeps-rest", wz_batches_wait)))]
-            return Some(self.send_datagram_frame(peer, slot, start, len));
+            return Some(self.send_datagram_frame(peer, slot, start, len, carried));
         }
         let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
         Some(self.hand_over(slot, at, reliability, priority, last, carried))
@@ -5971,7 +5980,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         carried: Carried,
     ) -> LinkSendOutcome {
         if let Some(peer) = self.datagram() {
-            return self.send_datagram_frame(peer, slot, start, len);
+            return self.send_datagram_frame(peer, slot, start, len, carried);
         }
         let (at, last) = (start..start.wrapping_add(len), is_close(priority, len));
         self.hand_over(slot, at, reliability, priority, last, carried)
@@ -5983,7 +5992,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// drops what it holds first, as its next step would.
     #[cfg(feature = "link-loss-count")]
     pub(crate) fn take_unwritten(&self) -> wz_session_core::link::LostFrames {
-        if !self.unwritable() {
+        let ended = self.unwritable();
+        #[cfg(feature = "fragment-pacing")]
+        let ended = ended || self.datagram().is_some_and(|peer| peer.paced.gone());
+        if !ended {
             return wz_session_core::link::LostFrames::NONE;
         }
         #[cfg(feature = "keeps-rest")]
@@ -6310,8 +6322,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // Out of line: the loop of the close, whose entry the session's two callers inline.
     #[inline(never)]
     pub(crate) fn close(&self, wait: CloseWait) {
-        // A datagram link has no connection to close: the session's Close frame is its close.
+        // A datagram link has no connection to close: the session's Close frame is its close, and what
+        // the link keeps for its socket's room goes before it.
         let Some(state) = self.stream() else {
+            #[cfg(wz_datagram_close_waits)]
+            if let Some(peer) = self.datagram() {
+                self.close_datagrams(peer, wait);
+            }
             return;
         };
         let waits_room_alone = wait != CloseWait::PeerEnd;
@@ -6471,8 +6488,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         now_us: u64,
         took: &mut bool,
     ) -> CloseTurn {
-        // A datagram link has no stream to end, and its socket took each frame whole at its send.
+        // A datagram link has no stream to end, and no peer to read out.
         let Some(state) = self.stream() else {
+            #[cfg(wz_datagram_close_waits)]
+            if let Some(peer) = self.datagram() {
+                return self.close_datagram_turn(peer, now_us);
+            }
             return CloseTurn::Ended;
         };
         let tx = self.tx.hold();
@@ -7369,6 +7390,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             #[cfg(feature = "keeps-rest")]
             if self.tx.keeps_for_room() {
+                return self.datagram_socket().room_wait();
+            }
+            #[cfg(wz_datagram_close_waits)]
+            if _peer.close.waits() {
                 return self.datagram_socket().room_wait();
             }
             #[cfg(feature = "app-link")]
@@ -14648,17 +14673,19 @@ mod tests {
         }
     }
 
-    /// What a session asks the peer of a link, its bytes, and what it is answered by; `None` in a build that asks nothing, which has none of these to write.
+    /// What a session asks the peer of a link, its bytes, and what it is answered by; `None` in a
+    /// build that asks nothing, which has none of these to write.
     #[cfg(feature = "close-tells-peers")]
     fn question() -> Option<(CloseQuestion, Vec<u8>, CloseAnswer)> {
-        let answer = CloseAnswer::of(&[0xa1; 16])?;
-        let question = CloseQuestion::of(answer, 0);
+        let answer = CloseAnswer::of(&[0xa1; 16]);
+        // Made in the option: where a build asks nothing, neither type has a value.
+        let question = answer.map(|answer| CloseQuestion::of(answer, 0))?;
         let mut room = [0; CloseQuestion::MAX_BYTES];
         let bytes = question
             .write(&mut room)
             .expect("the room holds it")
             .to_vec();
-        Some((question, bytes, answer))
+        Some((question, bytes, answer?))
     }
 
     /// [`trying`] of an established session: its close waits, and listens to its peer for a lease.

@@ -3040,7 +3040,7 @@ fn a_publish_hands_each_face_a_leg_of_its_own() {
 /// up for any take at or before the last that found it up, a take made before its link was
 /// placed among them (`DirectFace::up_from_take`), or by a pass that sends the faces of its take
 /// by their places alone (`Session::legs_after_take`).
-#[cfg(all(wz_reached_faces, any(wz_face_places, wz_send_lock)))]
+#[cfg(all(wz_reached_faces, any(wz_face_writes, wz_send_lock)))]
 #[test]
 fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_it() {
     use wz_session_core::link_life::LinkPhase;
@@ -3086,7 +3086,7 @@ fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_i
 /// that face. Turned red by a walk of the set's bits that walks nothing for a set of every face,
 /// by one that tries a place the set does not name, or by a pass again that does not ask the
 /// take's set of the place it offers (`Session::walk_face_legs`).
-#[cfg(all(wz_reached_faces, wz_face_places))]
+#[cfg(wz_face_writes)]
 #[test]
 fn a_walk_of_a_takes_faces_reads_the_faces_its_set_names() {
     use wz_session_core::link_restriction::LinkRestriction;

@@ -220,14 +220,7 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     any(
         feature = "router",
         feature = "local-queryable",
-        all(
-            feature = "push",
-            feature = "listen",
-            any(
-                feature = "lease-beside-read",
-                all(feature = "close-tells-peers", feature = "query")
-            )
-        )
+        all(feature = "push", feature = "listen", feature = "lease-beside-read")
     )
 ))]
 pub(super) fn drawn_schedules(test: impl Fn(&Sim) + Sync + Send + 'static) {
@@ -250,8 +243,7 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
     search_schedules(false, test);
 }
 
-/// Run `test` in a world once, its threads' turns in the one order it names
-/// (`wz_host_sync::model::stand_back_after`): what it answered.
+/// [`in_one_order_of`] the first seed's world.
 /// Built where its users are (`close_told::calls::orders`, `local_query::searches`).
 #[cfg(all(
     feature = "listen",
@@ -272,14 +264,41 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
     )
 ))]
 pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Send + 'static) -> T {
-    use wz_host_test_support::seeds::SEEDS;
+    in_one_order_of(wz_host_test_support::seeds::SEEDS[0], test)
+}
 
+/// Run `test` in a world of `seed` once, its threads' turns in the one order it names
+/// (`wz_host_sync::model::stand_back_after`): what it answered.
+/// Built where its users are ([`in_one_order`], `ends_in_the_call::beside_a_close`).
+#[cfg(all(
+    feature = "listen",
+    feature = "model",
+    feature = "queryable",
+    feature = "threads",
+    any(
+        all(feature = "query", feature = "local-queryable"),
+        all(
+            feature = "app-transport",
+            feature = "declare",
+            feature = "interest-answer",
+            feature = "lease-beside-read",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query"
+        ),
+        all(feature = "push", wz_in_place, wz_send_lock, not(wz_runtime_link_owes))
+    )
+))]
+pub(super) fn in_one_order_of<T: Send + 'static>(
+    seed: u64,
+    test: impl FnOnce(&Sim) -> T + Send + 'static,
+) -> T {
     let answered = Arc::new(wz_host_sync::Mutex::new(None));
     let answer = Arc::clone(&answered);
     wz_host_sync::model::simulate(move || {
         #[cfg(wz_owners)]
         search_owners();
-        let sim = Sim::new(SEEDS[0]);
+        let sim = Sim::new(seed);
         wz_host_sync::model::in_one_order();
         *answer.lock() = Some(test(&sim));
     });
@@ -301,7 +320,7 @@ fn search_owners() {
 fn in_a_world(test: impl Fn(&Sim) + Sync + Send + 'static) -> impl Fn() + Sync + Send + 'static {
     use wz_host_test_support::seeds::SEEDS;
 
-    move || test(&Sim::new(SEEDS[0]))
+    move || test(&Sim::searched(SEEDS[0]))
 }
 
 /// The search of [`every_schedule`], or its drawn sample alone where not `bounded`.
@@ -787,9 +806,13 @@ struct NetState {
     room_waits_at_once: bool,
     /// How many waits for room were asked while they ended at once.
     room_asked_at_once: usize,
+    /// How many of what a wait named were closed before it ended, whose names a host gives to what
+    /// its programs open next ([`names_closed`]).
+    names_closed: usize,
     /// How often the sockets that send to a group were asked for room by a wait that waits for none.
     #[cfg(all(
         feature = "app-transport",
+        feature = "group",
         feature = "multicast-beside-unicast",
         feature = "listen",
         feature = "push",
@@ -1475,6 +1498,16 @@ impl NetState {
             Space::Datagram => self.queues.contains_key(&at),
             Space::Stream => self.stream_claims.values().any(|held| *held == at),
         }
+    }
+
+    /// How many of what `on` names are closed.
+    fn closed_of(&self, on: &[LinkWait]) -> usize {
+        let closed = on.iter().filter(|wait| {
+            matches!(wait.on, WaitOn::Socket(id) if !self.ends.contains_key(&id)
+                && !self.streams.contains_key(&id)
+                && !self.listeners.contains_key(&id))
+        });
+        closed.count()
     }
 
     /// A handle no end of the network has been given.
@@ -2636,6 +2669,31 @@ pub(crate) fn passes_in_the_world(us: u64) -> bool {
     slept
 }
 
+/// A wait of `us` for what `ready` asks of the program's transport, on this thread's world: what was
+/// set beside a wait for room runs in it (`Sim::beside_withheld_room`), and it spends the rest of its
+/// bound of the clock where that brought nothing. Whether what it waits for came; `None`, nothing done,
+/// on a thread of no world, whose wait is the transport's own.
+#[cfg(all(feature = "app-transport", feature = "group"))]
+pub(crate) fn waits_for_the_program(us: u64, ready: &dyn Fn() -> bool) -> Option<bool> {
+    if !WORLD.with(|world| world.live.get()) {
+        return None;
+    }
+    if us == 0 || ready() {
+        return Some(ready());
+    }
+    WORLD.with(|world| world.asked(us, 1));
+    let net = WORLD.with(World::net);
+    let shown_us = || net.state().clock.shown_us();
+    let from_us = shown_us();
+    run_beside_withheld_room();
+    give_way_in_a_wait();
+    if !ready() {
+        sleeps_in_the_world(0);
+        net.spend_us(us.saturating_sub(shown_us().saturating_sub(from_us)));
+    }
+    Some(ready())
+}
+
 /// Step `engine` once, waiting at most `most_ms`, or read it as its own reader does where the test asked
 /// for that (`Sim::reads_for_itself`).
 fn step<L: CoopLinks + 'static>(
@@ -2721,7 +2779,7 @@ pub(super) fn addressed_beside(at: SocketAddr) -> usize {
     any(all(wz_told_at_once, not(wz_in_place)), feature = "listen")
 ))]
 pub(super) fn departure_causes(
-    engine: &EngineHold<IpEngine>,
+    engine: &IpEngine,
 ) -> Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> {
     use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
     let causes: Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> = Arc::default();
@@ -2732,7 +2790,7 @@ pub(super) fn departure_causes(
         }
     }));
     assert!(
-        wz_capi_port::SessionApi::watch_face_rows(&**engine, sink).is_ok(),
+        wz_capi_port::SessionApi::watch_face_rows(engine, sink).is_ok(),
         "an open session watches its faces' rows"
     );
     causes
@@ -2774,6 +2832,56 @@ pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
 
+/// How many of what the waits for room of this thread's world named were closed inside the wait that
+/// named them.
+#[cfg(any(
+    all(
+        wz_reads_on,
+        wz_group_beside,
+        wz_keeps_between,
+        wz_leaders,
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        feature = "multicast-beside-unicast"
+    ),
+    all(
+        wz_reads_on,
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std"
+    ),
+    all(feature = "group", wz_behind_waiters)
+))]
+pub(super) fn names_closed() -> usize {
+    WORLD.with(World::net).state().names_closed
+}
+
+/// How many streams `host` holds are open on this thread's world, where no borrow of
+/// the simulation reaches: inside what a test set beside a wait (`Sim::beside_withheld_room`).
+#[cfg(all(
+    wz_reads_on,
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "std"
+))]
+pub(super) fn streams_at(host: IpAddr) -> usize {
+    let net = WORLD.with(World::net);
+    let net = net.state();
+    let ends = net.streams.values().filter(|end| end.local.ip() == host);
+    ends.count()
+}
+
 /// How many bytes `peer` sent that nothing read yet, at the ends of its streams and at the datagram
 /// ends, on this thread's world, where no borrow of the simulation reaches: inside what a test set
 /// beside a wait (`Sim::beside_withheld_room`), whether the sender that waits there reads its links.
@@ -2808,6 +2916,26 @@ pub(super) fn datagrams_waiting_at(host: IpAddr) -> usize {
     let net = net.state();
     let ends = net.queues.iter().filter(|(at, _)| at.ip() == host);
     ends.map(|(_, queue)| queue.len()).sum()
+}
+
+/// How many datagram sockets `host` holds open on this thread's world, where no borrow of the
+/// simulation reaches: inside what a test set beside a wait (`Sim::beside_withheld_room`).
+#[cfg(all(
+    wz_reads_on,
+    wz_group_beside,
+    wz_keeps_between,
+    wz_leaders,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "query-replies-with-final",
+    feature = "multicast-beside-unicast"
+))]
+pub(super) fn datagram_sockets_at(host: IpAddr) -> usize {
+    let net = WORLD.with(World::net);
+    let net = net.state();
+    net.queues.keys().filter(|at| at.ip() == host).count()
 }
 
 /// What each stream of the host [`Sim::record_writes_from`] names carried away from it, as
@@ -3330,6 +3458,7 @@ impl LinkWaits for SimWaits {
         }
         #[cfg(all(
             feature = "app-transport",
+            feature = "group",
             feature = "multicast-beside-unicast",
             feature = "listen",
             feature = "push",
@@ -3677,7 +3806,10 @@ impl SimWaits {
             let from_us = shown_us();
             if timeout_us > 0 {
                 if on.iter().any(|wait| wait.room) {
+                    let before = self.net.state().closed_of(on);
                     run_beside_withheld_room();
+                    let mut state = self.net.state();
+                    state.names_closed += state.closed_of(on) - before;
                 }
                 give_way_in_a_wait();
                 ready = self.found_ready(on);
@@ -5604,6 +5736,8 @@ pub(super) struct Sim {
     net: Net,
     clock: SetClock,
     seed: u64,
+    /// What the sessions it opens reserve their arenas from.
+    memory: crate::arena::AnyMemory,
 }
 
 impl Sim {
@@ -5650,10 +5784,41 @@ impl Sim {
         drop(handed);
         #[cfg(all(wz_owners, feature = "driven-reader"))]
         drop(WORLD.with(|world| world.owners_made.take()));
+        // What a refused send before this world was noted by, which no door took: a build of one thread
+        // keeps it across the tests, each on a thread of its own.
+        #[cfg(feature = "call-cause")]
+        {
+            wz_session_core::write_failure::forget();
+            let _ = wz_session_core::write_failure::refusal();
+        }
         let net = Net::default();
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();
-        Self { net, clock, seed }
+        Self {
+            net,
+            clock,
+            seed,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
+        }
+    }
+
+    /// [`Self::new`] of a run of a search, whose sessions' arenas are the system's fresh pages, as a
+    /// host ABI's are (`crate::arena::HostPages`): an open writes the rows it uses alone, where
+    /// over the allocator's bytes it writes those of every link the build admits, in each of a
+    /// search's hundreds of runs.
+    #[cfg(all(feature = "threads", feature = "model"))]
+    fn searched(seed: u64) -> Self {
+        let mut sim = Self::new(seed);
+        sim.memory = crate::arena::AnyMemory::of(&crate::arena::HostPages);
+        sim
+    }
+
+    /// What a session of the world is laid out over.
+    fn storage(&self) -> crate::arena::OpenStorage<crate::arena::NoRegions> {
+        crate::arena::OpenStorage {
+            memory: self.memory,
+            plan: crate::arena::PlanFrom::config(),
+        }
     }
 
     /// Have each stand-in made from here on hold `ids`, as its handshake announces: a node of the
@@ -5776,10 +5941,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -5803,10 +5965,7 @@ impl Sim {
             config,
             policy,
             key_ids,
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -5874,10 +6033,7 @@ impl Sim {
     {
         opening(&config);
         use crate::open_source::OpenSource;
-        let storage = crate::arena::OpenStorage {
-            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-            plan: crate::arena::PlanFrom::config(),
-        };
+        let storage = self.storage();
         let engine = config
             .open_with(|input| {
                 Session::assemble(
@@ -5985,10 +6141,7 @@ impl Sim {
     {
         opening(&config);
         use crate::open_source::OpenSource;
-        let storage = crate::arena::OpenStorage {
-            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-            plan: crate::arena::PlanFrom::config(),
-        };
+        let storage = self.storage();
         let engine = config
             .open_with(|input| {
                 Session::assemble(
@@ -6075,10 +6228,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )?;
         opened_on(&engine, SESSION_HOST);
         Ok(engine)
@@ -6121,10 +6271,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -6227,10 +6374,7 @@ impl Sim {
             config,
             policy,
             key_ids,
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .inspect(|engine| opened_on(engine, host))
     }
@@ -7950,6 +8094,7 @@ impl Sim {
     /// since the simulation began.
     #[cfg(all(
         feature = "app-transport",
+        feature = "group",
         feature = "multicast-beside-unicast",
         feature = "listen",
         feature = "push",
@@ -8026,7 +8171,10 @@ impl Sim {
     }
 
     /// The sockets that receive what is sent to `group`.
-    #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
+    #[cfg(all(
+        feature = "group",
+        any(feature = "multicast-send-hold", wz_behind_waiters)
+    ))]
     pub(super) fn receivers_of_group(&self, group: SocketAddr) -> usize {
         self.net
             .state()
@@ -9578,6 +9726,25 @@ fn take_owners_made(owners: &mut Vec<TurnedOwner>, pool: PoolKey) {
     }));
 }
 
+/// What `run` does as another thread of the program's would, beside the call the test's thread is
+/// in: with none of the marks of the locks that call holds.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+pub(super) fn as_another_thread<R>(run: impl FnOnce() -> R) -> R {
+    #[cfg(debug_assertions)]
+    return wz_runtime_coop::sync::RankHeld::on_another_thread(run);
+    #[cfg(not(debug_assertions))]
+    run()
+}
+
 /// An owner of a team the world turns (`Sim::hand_team`): the set its last turn named and the
 /// clock's reading its wait is bounded at, and whether it ended.
 #[cfg(all(wz_owners, feature = "driven-reader"))]
@@ -9603,6 +9770,64 @@ impl TurnedOwner {
                 self.due_us = now_us.saturating_add(u64::from(ms).saturating_mul(1_000));
             }
             DrivenTurn::Stopped => self.ended = true,
+        }
+    }
+
+    /// A turn of an owner the test took (`TeamSession::take_owners`), made where the test calls it
+    /// as the owner's thread would.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn turn_as_its_thread(&mut self, sim: &Sim) {
+        let now_us = sim.clock.now_us();
+        as_another_thread(|| self.turn(now_us, &mut Vec::new()));
+    }
+
+    /// Whether a wait on the set its last turn named would end now.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn wait_ends(&self, sim: &Sim) -> bool {
+        self.set.is_some_and(|set| sim.net.state().set_ready(set))
+    }
+
+    /// Turn the owner until `done`, `most` times at most, inside what a test set beside a wait: as its
+    /// own thread would, with none of the marks of the locks the calling thread holds.
+    // Called by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+    #[cfg(all(
+        wz_reads_on,
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn turn_beside_until(
+        &mut self,
+        clock: &SetClock,
+        most: usize,
+        done: impl Fn() -> bool,
+    ) {
+        for _ in 0..most {
+            if done() {
+                return;
+            }
+            let turn = || self.turn(clock.now_us(), &mut Vec::new());
+            #[cfg(debug_assertions)]
+            wz_runtime_coop::sync::RankHeld::on_another_thread(turn);
+            #[cfg(not(debug_assertions))]
+            turn();
         }
     }
 }
@@ -9642,6 +9867,21 @@ impl TeamSession {
         move || engine.driven_turn(run, u32::MAX, &mut Vec::new())
     }
 
+    /// The owner `member` of the team's pool, taken from the world, which turns it no more: the test
+    /// turns it, inside what it set beside a wait too, and gives it back ([`Self::give_owner_back`]).
+    // Taken by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+    #[cfg(all(
+        wz_reads_on,
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn take_owner_at(&self, member: usize) -> TurnedOwner {
+        self.owners.borrow_mut().remove(member)
+    }
+
     /// A turn of the team's one owner, made where the test calls it as the owner's thread would, with
     /// none of the marks of the locks the calling thread holds: whether the owner then looks again
     /// with no wait. `None` before the owner is made and inside a turn of it.
@@ -9660,13 +9900,24 @@ impl TeamSession {
             take_owners_made(&mut owners, pool);
             let owner = owners.first_mut()?;
             let now_us = clock.now_us();
-            let turn = || owner.turn(now_us, &mut Vec::new());
-            #[cfg(debug_assertions)]
-            wz_runtime_coop::sync::RankHeld::on_another_thread(turn);
-            #[cfg(not(debug_assertions))]
-            turn();
+            as_another_thread(|| owner.turn(now_us, &mut Vec::new()));
             Some(owner.due_us <= now_us)
         }
+    }
+
+    /// The owners of the team, in the order the pool made them, taken from the world for the test to
+    /// turn one by one ([`TurnedOwner::turn_as_its_thread`]): the world turns the seat alone from
+    /// here on.
+    // Taken by the tests of owned faces alone, as `Self::driver_beside` is.
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn take_owners(&self) -> Vec<TurnedOwner> {
+        self.owners.take()
     }
 
     /// A hold of the session, for a call that closes it from inside.
@@ -9717,7 +9968,7 @@ impl TeamSession {
             wz_runtime_link_owes
         ),
         all(
-            feature = "ticker",
+            any(feature = "ticker", wz_reads_on),
             feature = "push",
             feature = "query",
             feature = "queryable",

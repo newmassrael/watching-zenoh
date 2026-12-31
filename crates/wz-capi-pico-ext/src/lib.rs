@@ -61,10 +61,9 @@ mod interface_version;
 #[path = "../../wz-capi-port/src/result_kind.rs"]
 mod result_kind;
 
-// The panic guard of an export and the thread-crossing pointer, compiled here as the core compiles
-// them. Which of them a build uses is its doors' choice, so one it does not use is not a defect.
-#[allow(dead_code)]
-#[path = "../../wz-capi-pico/src/ffi/boundary.rs"]
+// The panic guard of an export, with `call-cause` told to the core's record of why a call failed,
+// and the thread-crossing pointer, compiled here as the core compiles them. Which of them a build uses is its doors' choice, so one it does not use is not a defect.
+#[allow(dead_code, unused_imports)]
 mod ffi;
 
 // What the doors' machines read of the core through the extension interface: the runtime's rows
@@ -172,7 +171,7 @@ pub use core_view::{connectivity, link_peer};
 #[path = "../../wz-capi-pico/src/link_report/shape.rs"]
 pub mod link_report;
 #[cfg(feature = "replay-cache")]
-pub use core_view::{decl_watch, get, get_end, query, zid};
+pub use core_view::{cancellation, decl_watch, get, get_end, query, zid};
 
 // The doors, gated as the core's crate root gates them.
 #[cfg(any(

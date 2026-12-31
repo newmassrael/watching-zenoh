@@ -173,18 +173,20 @@ where
         .map(|declared| declared.id)
 }
 
-/// Send one beacon on its literal key, with no publisher of its own. A failure is not fatal: the
-/// next period sends it again.
-fn send_beacon<H>(engine: &H, keyexpr: &str, payload: &[u8], sporadic: bool)
+/// Send one beacon on its literal key, with no publisher of its own: whether every link took it. A
+/// failure is not fatal: the next period sends it again.
+fn send_beacon<H>(engine: &H, keyexpr: &str, payload: &[u8], sporadic: bool) -> bool
 where
     H: EngineHolder,
 {
-    let _ = engine.publish_on_wire_all(
-        keyexpr,
-        &WireKey::literal(),
-        payload,
-        &heartbeat_publish_options(sporadic),
-    );
+    engine
+        .publish_on_wire_all(
+            keyexpr,
+            &WireKey::literal(),
+            payload,
+            &heartbeat_publish_options(sporadic),
+        )
+        .is_ok()
 }
 
 #[cfg(all(test, feature = "engine-host"))]

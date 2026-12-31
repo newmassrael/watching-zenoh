@@ -208,8 +208,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 let taken = socket.write(rest)?;
                 rest = rest.get(taken..).unwrap_or_default();
                 if rest.is_empty() {
-                    self.found().note_rest(false);
-                    self.found().note_full(full);
+                    self.found().note_whole(full);
                     return Ok(bytes.len());
                 }
                 full = true;
@@ -371,8 +370,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 false => 0,
             };
             if passed > 0 {
-                self.found().note_rest(false);
-                self.found().note_full(true);
+                self.found().note_whole(true);
             }
             let mut written = 0usize;
             for record in records {
@@ -493,10 +491,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if answer.room == LinkRoom::Congested {
             return (answer, None);
         }
-        let waits_in_write = lend && matches!(wait, RoomWait::Block { wait_us } if wait_us != 0);
+        // Read of a stream found full alone, which few frames meet.
+        let waits_in_write = || lend && matches!(wait, RoomWait::Block { wait_us } if wait_us != 0);
         let asks = !lend && wait.wait_us() == 0;
-        if !waits_in_write
-            && (asks || self.found().met_full() || !self.stream_socket().writes_now())
+        if (asks || self.found().met_full() || !self.stream_socket().writes_now())
+            && !waits_in_write()
             && !self.unwritable()
         {
             let (room, waited_us) = self.wait_room(&mut wait.wait_us());

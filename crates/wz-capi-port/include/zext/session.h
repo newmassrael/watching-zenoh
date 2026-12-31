@@ -62,8 +62,11 @@ typedef uint8_t zext_declaration_kind_t;
  *   3 declare    A subscriber the program reads on its own thread hands its
  *                samples to a ring or fifo channel; the program pulls with
  *                the channel's try_recv until Z_CHANNEL_NODATA.
- *   4 each cycle zp_batch_start, the cycle's puts, zp_batch_flush: the puts
- *                leave together at the flush, and the window stays open.
+ *                Then, once, zp_batch_start: the window stays open until
+ *                zp_batch_stop. A start on a window already open answers
+ *                ZEXT_ERR_GENERIC (-128) and the window stays as it is.
+ *   4 each cycle The cycle's puts, zp_batch_flush: the puts leave together
+ *                at the flush, and the window stays open.
  * @arm(single-threaded)
  *                Then zext_session_step with the milliseconds until the next
  *                cycle, or zp_spin_once, which is told no time.
@@ -153,6 +156,14 @@ typedef struct zext_session_step_report_t {
  * @arm(single-threaded)
  * zp_read and zp_spin_once read alike, their time the config's read wait; a
  * zp_read asked for a single batch reads that one.
+ * @arm-end
+ * @arm(multi-threaded)
+ * A time another thread sets while the session's read waits, a get's deadline
+ * or the first run of a periodic job, ends the wait when it comes. In a session
+ * whose one transport is a group, with no link and no port it listens on, the
+ * read waits on the group alone, and such a time that comes before that wait
+ * ends is served when it does, at most 100 ms late. A time set before the wait
+ * began is kept there too.
  * @arm-end
  *
  * A program that sends a value at set times gives the step the milliseconds

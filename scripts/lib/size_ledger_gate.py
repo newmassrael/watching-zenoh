@@ -971,8 +971,6 @@ def pico_symbols(listing: str, definitions: Mapping[str, set[str]],
 # ── the line tables of a library: which source each byte of code came from ───────────────────
 
 SHF_EXECINSTR = elf_facts.SHF_EXECINSTR
-SHF_COMPRESSED = 0x800
-ELFCOMPRESS_ZLIB = 1
 # The sections the line reader reads: the tables, the units that name their directories and hold
 # the functions and their inline trees, the strings either can point into, and the address and
 # range tables a frame's addresses are read from.
@@ -2024,25 +2022,6 @@ def dwarf_spans(dwarf: Mapping[str, bytes], little: bool, code: list[tuple[int, 
     return dwarf_reading(dwarf, little, code, names)[0]
 
 
-def _section_data(data: bytes, section: elf_facts.Section) -> bytes:
-    """A section's bytes, inflated when the linker compressed it (SHF_COMPRESSED with zlib)."""
-    raw = elf_facts.section_bytes(data, section)
-    if not section.flags & SHF_COMPRESSED:
-        return raw
-    order = "<" if data[5] == 1 else ">"
-    # Elf64_Chdr is type, reserved, size, alignment; Elf32_Chdr type, size, alignment.
-    head = order + ("IIQQ" if data[4] == 2 else "III")
-    fields = struct.unpack_from(head, raw)
-    kind, size = fields[0], fields[-2]
-    if kind != ELFCOMPRESS_ZLIB:
-        raise DwarfError(f"{section.name} is compressed with type {kind}, which this reader does "
-                         f"not inflate (zlib is {ELFCOMPRESS_ZLIB})")
-    out = zlib.decompress(raw[struct.calcsize(head):])
-    if len(out) != size:
-        raise DwarfError(f"{section.name} inflates to {len(out)} bytes, not the {size} it states")
-    return out
-
-
 def code_ranges(sections: Iterable[elf_facts.Section]) -> list[tuple[int, int]]:
     return [(s.addr, s.addr + s.size) for s in sections if s.flags & SHF_EXECINSTR and s.size]
 
@@ -2052,7 +2031,7 @@ def library_dwarf(lib: pathlib.Path) -> tuple[dict[str, bytes], bool, list[tuple
     sections' ranges; a DwarfError when it carries no line table."""
     data = lib.read_bytes()
     sections = elf_facts.sections(data)
-    dwarf = {s.name: _section_data(data, s) for s in sections if s.name in DWARF_SECTIONS}
+    dwarf = {s.name: elf_facts.section_data(data, s) for s in sections if s.name in DWARF_SECTIONS}
     if not dwarf.get(".debug_line"):
         raise DwarfError(f"{lib} has no .debug_line: its line tables were not written or were "
                          f"stripped, so no byte of it names its source")
@@ -7445,16 +7424,6 @@ def cmd_selftest() -> int:
     expect("frames and spans of a library built by the packaging rule read through its inverse",
            {s.source for s in dwarf_spans(ship_dwarf, True, [(0x1000, 0x1100)], ship_names)}
            == {"/wz/crates/a/src/lib.rs", "/wz/target/gen/out.rs"})
-    plain_text = b"line tables"
-    packed = (struct.pack("<IIQQ", ELFCOMPRESS_ZLIB, 0, len(plain_text), 1)
-              + zlib.compress(plain_text))
-    ident = b"\x7fELF\x02\x01" + b"\x00" * 10
-    zstd = struct.pack("<IIQQ", 2, 0, 4, 1) + b"xxxx"
-    expect("a compressed section is inflated, and one compressed otherwise than zlib refused",
-           _section_data(ident + packed, elf_facts.Section(".debug_line", 1, 16, len(packed), 0,
-                                                           SHF_COMPRESSED)) == plain_text
-           and _raises(lambda: _section_data(ident + zstd, elf_facts.Section(
-               ".debug_line", 1, 16, len(zstd), 0, SHF_COMPRESSED))))
     expect("the code is the executable sections, where they are loaded",
            code_ranges([elf_facts.Section(".text", 1, 0, 0x40, 0, SHF_EXECINSTR | 2, 0x1000),
                         elf_facts.Section(".rodata", 1, 0, 0x40, 0, 2, 0x2000),

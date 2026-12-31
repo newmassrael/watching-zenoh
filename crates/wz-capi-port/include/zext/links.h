@@ -828,11 +828,17 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * member of it has shown that it holds the same list, and in full otherwise, so a
  * node without the list hears each key. A key outside the list always goes in
  * full. A member shows the list in its JOIN, or by naming a key by a number of the
- * list it did not declare; a group just joined is named keys in full for two JOIN
- * intervals and 5.5 seconds at the least. A node whose JOIN says no list is held
- * to have the same one from the first such number on: that its list is another, or
- * a shorter one, cannot be told. A node that only listens is stated by its zid
- * in the config's document (zext/key-ids/holders, zext_config_set_key_ids).
+ * list it did not declare, where the session heard all it said reliably before
+ * that: from its first message on, or since it ended an answer to the session's
+ * ask for the keys it numbers. A member whose first JOIN heard says that it sent
+ * something before, whenever it came, or one something of was lost, is
+ * named keys in full until then, as it may have declared the number unheard: no
+ * value is lost by that, and each takes the bytes of its key. A group just joined
+ * is named keys in full for two JOIN intervals and 5.5 seconds at the least. A
+ * node whose JOIN says no list is held to have the same one from such a number on:
+ * that its list is another, or a shorter one, cannot be told. A node that only
+ * listens is stated by its zid in the config's document (zext/key-ids/holders,
+ * zext_config_set_key_ids).
  *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
@@ -1250,16 +1256,21 @@ typedef struct zext_session_counts_t {
                                   that comes after the get's timeout or its end,
                                   or one with no room to wait for the get's
                                   callback;
+                                - a reply on a key its get does not ask for, or
+                                  on a text that is no key expression, to a get
+                                  that takes the replies on its own key alone;
                                 - a kind the library does not read, with what
                                   followed it in its frame, one for all of it;
+                                - a put or a delete on a text that is no key
+                                  expression, as "a//b": no subscriber meets it;
                                 - one that does not decode, of a group's member
                                   or sent in fragments, with what followed it,
                                   one for all of it (in a link's frame it ends
                                   the link, and is not counted).
                                 NOT counted: what the program's own settings
-                                leave out (a reply a get's consolidation or keys
-                                leave out, what an access rule or a filter
-                                refuses); a value no subscriber is declared for;
+                                leave out (a reply a get's consolidation leaves
+                                out, what an access rule or a filter refuses); a
+                                value no subscriber is declared for;
                                 a message that came twice; an Interest past the
                                 rows, which is answered; the end of replies no
                                 get waits for; a message in fragments its link
@@ -1301,15 +1312,15 @@ typedef struct zext_session_counts_t {
                              more than 65,536 further on, which nothing tells
                              from those of one that began again */
   uint64_t frames_refused; /* the frames, and the fragments, received of a
-                              group's nodes the session turned away, its table
-                              of members full, or let go of as their lease ran
-                              out, until they are members. The frames of a node
-                              whose first JOIN has not come are none, but for
-                              two times when nothing tells them from the ones
-                              above, and they are counted too: while the table
-                              turns nodes away for want of room, and while a
-                              member let go of is away whose place in the table
-                              another node took */
+                              group's nodes while they are no members of it, whose
+                              samples, queries and replies are not read: before
+                              the first JOIN of the node is heard, as where this
+                              session joined later or that JOIN was lost; while
+                              the session's table of members has no room for the
+                              node; and from when the session let go of it, its
+                              lease run out or its Close heard, until its next
+                              JOIN. What such a frame declares may be kept, and
+                              is read then as the JOIN comes */
 
   /* Of a history: what the caches of the session's advanced publishers, those
      undeclared since too, no longer have or never had for a subscriber that asks

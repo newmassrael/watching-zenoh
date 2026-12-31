@@ -4654,6 +4654,7 @@ dependencies = [
  "hashbrown 0.15.5",
  "heapless",
  "log",
+ "serde",
  "serde_json",
  "wz-codegen-build",
  "wz-runtime-core",

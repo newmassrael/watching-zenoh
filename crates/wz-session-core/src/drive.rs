@@ -2841,7 +2841,8 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
 #[derive(Clone, Copy)]
 enum UnitEnd {
     /// The records of a batch do not decode: the session takes `framing.error`, as both reference
-    /// implementations end a batch they cannot read.
+    /// implementations end a batch they cannot read. One of a record whose id names no message ends
+    /// the link with nothing on the wire, as `link.lost` does, for the same cause.
     Unread(crate::parse_error::InboundParseError),
     /// A gate of a `Frame` or a `Fragment` ends the link ([`refuse_frame`]).
     Lost(crate::link::LostCause),
@@ -2860,7 +2861,17 @@ fn end_by<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?
 ) {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let (event, outcome) = match end {
-        UnitEnd::Unread(parse_err) => (E::FramingError, DriverLoopOutcome::ParseError(parse_err)),
+        UnitEnd::Unread(parse_err) => {
+            let mut event = E::FramingError;
+            if let crate::parse_error::InboundParseError::UnassignedId { .. } = parse_err {
+                // The event it ends by names no cause (`end_cause_of`).
+                if let Some((cause, how)) = end_cause_of(event) {
+                    engine.policy().actions().note_end(cause, how);
+                }
+                event = E::LinkLost;
+            }
+            (event, DriverLoopOutcome::ParseError(parse_err))
+        }
         UnitEnd::Lost(cause) => {
             // The event names no cause (`end_cause_of`).
             #[cfg(feature = "call-cause")]

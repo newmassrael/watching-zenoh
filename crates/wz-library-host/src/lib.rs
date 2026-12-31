@@ -10,8 +10,9 @@
 //! * [`Running`]: an instance the library began, with the host's table it was handed. Dropping it is
 //!   the one way to end the instance, so it is ended once, and nothing calls into one that ended.
 //!
-//! Each step has its own refusal. An [`OpenError`] says the file is no library this host runs, where
-//! another file may be; [`Refused`] is what the library itself said to the configuration it was given.
+//! Each step has its own refusal. A [`LibraryOpenError`] says the file is no library this host runs,
+//! where another file may be; [`Refused`] is what the library itself said to the configuration it was
+//! given.
 
 #[cfg(test)]
 use wz_test_panics as _;
@@ -31,7 +32,7 @@ use wz_library_abi::{
 
 /// Why a file is no library this host runs. Each one names the file.
 #[derive(Debug)]
-pub enum OpenError {
+pub enum LibraryOpenError {
     /// The host's loader refused it: no such file, no library, or one that needs another.
     Load {
         /// The file.
@@ -74,7 +75,7 @@ pub enum OpenError {
     },
 }
 
-impl fmt::Display for OpenError {
+impl fmt::Display for LibraryOpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Load { path, reason } => {
@@ -120,7 +121,7 @@ impl fmt::Display for OpenError {
     }
 }
 
-impl std::error::Error for OpenError {}
+impl std::error::Error for LibraryOpenError {}
 
 /// What a library said when it refused a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,12 +226,12 @@ impl<T: Table> Opened<T> {
     /// Loading runs the library's initialisers, which is code of a file the caller names: that is the
     /// trust in it. Nothing else of it runs before the gate but its entry, which only answers an
     /// address.
-    pub fn open(path: impl AsRef<Path>, symbol: &[u8]) -> Result<Self, OpenError> {
+    pub fn open(path: impl AsRef<Path>, symbol: &[u8]) -> Result<Self, LibraryOpenError> {
         let path = path.as_ref().to_path_buf();
         // SAFETY: the caller names the file, whose initialisers run.
         match unsafe { Library::new(&path) } {
             Ok(library) => Self::from_library(library, path, symbol),
-            Err(error) => Err(OpenError::Load {
+            Err(error) => Err(LibraryOpenError::Load {
                 path,
                 reason: error.to_string(),
             }),
@@ -238,7 +239,11 @@ impl<T: Table> Opened<T> {
     }
 
     /// A library that was loaded from `path` already.
-    pub fn from_library(library: Library, path: PathBuf, symbol: &[u8]) -> Result<Self, OpenError> {
+    pub fn from_library(
+        library: Library,
+        path: PathBuf,
+        symbol: &[u8],
+    ) -> Result<Self, LibraryOpenError> {
         // SAFETY: every kind's entry has this signature under its symbol. Were the library to export
         // something else there, the gate is what stands before it.
         let entry =
@@ -247,7 +252,7 @@ impl<T: Table> Opened<T> {
                 Ok(entry) => unsafe { entry() },
                 Err(error) => {
                     let symbol = symbol.strip_suffix(b"\0").unwrap_or(symbol);
-                    return Err(OpenError::NoEntry {
+                    return Err(LibraryOpenError::NoEntry {
                         path,
                         symbol: String::from_utf8_lossy(symbol).into_owned(),
                         reason: error.to_string(),
@@ -267,28 +272,28 @@ impl<T: Table> Opened<T> {
         entry: *const Entry<T>,
         library: Library,
         path: PathBuf,
-    ) -> Result<Self, OpenError> {
+    ) -> Result<Self, LibraryOpenError> {
         // SAFETY: the caller's contract. Only the entry's own fields are read before the gate.
         let Some(entry) = (unsafe { entry.as_ref() }) else {
-            return Err(OpenError::NullEntry { path });
+            return Err(LibraryOpenError::NullEntry { path });
         };
         let verdict = entry.compatibility();
         if verdict != Compatibility::Ok {
-            return Err(OpenError::Incompatible { path, verdict });
+            return Err(LibraryOpenError::Incompatible { path, verdict });
         }
         if entry.table.is_null() {
-            return Err(OpenError::NullTable { path });
+            return Err(LibraryOpenError::NullTable { path });
         }
         // SAFETY: the gate passed, and the table is not null.
         let table = unsafe { entry.read() };
         // SAFETY: the texts are the loaded library's, as the entry's table has them.
         if let Some(field) = unsafe { table.missing() } {
-            return Err(OpenError::Missing { path, field });
+            return Err(LibraryOpenError::Missing { path, field });
         }
         // A table that is missing nothing has both, so the name is one no library is refused by.
         let (Some(begin), Some(end)) = (table.begin(), table.end()) else {
             let field = "call that begins or ends an instance";
-            return Err(OpenError::Missing { path, field });
+            return Err(LibraryOpenError::Missing { path, field });
         };
         Ok(Self {
             loaded: Arc::new(Loaded {

@@ -1,0 +1,9 @@
+family = "capi-pico"
+summary = '''
+`z_view_slice_from_buf` and `z_view_string_from_substr` take a NULL source of length 0 and answer
+`Z_OK` with an empty view, as zenoh-pico does. Before, they answered `_Z_ERR_NULL`. A NULL source of
+any other length is refused as before.
+'''
+change = "meaning"
+reason = '''decided under the owner's standing instruction of 2026-12-31: a NULL of no bytes is the empty value on every other constructor of a counted source, and on zenoh-pico's views too.'''
+approved_by = "the owner's delegate, 2026-12-31"

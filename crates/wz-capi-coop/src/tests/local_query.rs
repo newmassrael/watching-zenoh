@@ -1802,7 +1802,7 @@ fn a_buffer_given_in_an_answer_is_its_own_gets_one_holder() {
             },
         );
         type Handed = (Vec<u8>, bool, bool);
-        let handed: Arc<Mutex<Vec<Handed>>> = Arc::default();
+        let handed: Arc<wz_host_sync::Mutex<Vec<Handed>>> = Arc::default();
         let into = handed.clone();
         let asked = engine.issue_get(
             &wz_capi_port::GetOrder::plain(
@@ -1817,13 +1817,12 @@ fn a_buffer_given_in_an_answer_is_its_own_gets_one_holder() {
                     .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
                     .unwrap_or(false);
                 into.lock()
-                    .unwrap()
                     .push((reply.payload.to_vec(), alone, reply.last_call));
             }),
         );
         assert_eq!(asked, Ok(1));
         assert_eq!(
-            *handed.lock().unwrap(),
+            *handed.lock(),
             [true, false, false, true].map(|alone| (b"own".to_vec(), alone, true)),
             "given; CONTROL: given and kept, and lent; given with an error"
         );

@@ -34,7 +34,8 @@ pub struct Undecoded {
     pub kind: u8,
     /// The bytes of the frame from the message on, all of them passed over.
     pub bytes: usize,
-    /// Whether the message is of a kind the build reads and does not decode.
+    /// Whether the read of the message failed: it is of a kind the build reads and does not decode, or
+    /// its id names no kind.
     pub broken: bool,
 }
 
@@ -56,6 +57,9 @@ pub enum Dropped {
     Reply(RequestId),
     /// The end of the replies to a request no query of the session waits for.
     RepliesEnd(RequestId),
+    /// A reply to a query that waits for the peer's, on a key the query does not ask for or a text that is
+    /// no key.
+    ReplyKey(RequestId),
     /// A declaration the face's rows of its kind refused: they are full, or its key is longer than
     /// a row's text.
     Declaration(DeclKind),
@@ -130,12 +134,12 @@ impl core::fmt::Display for Dropped {
         match self {
             Self::Undecoded(undecoded) => {
                 // One text for all, the words that differ handed to it.
-                let (named, why) = if undecoded.broken {
-                    ("kind", "this build cannot decode")
-                } else if undecoded.names_a_kind() {
-                    ("kind", "this build does not read")
-                } else {
+                let (named, why) = if !undecoded.names_a_kind() {
                     ("id", "names no kind")
+                } else if undecoded.broken {
+                    ("kind", "this build cannot decode")
+                } else {
+                    ("kind", "this build does not read")
                 };
                 // Two digits from the log's one hexadecimal writer, as `{:#04x}` prints them.
                 let mut nibbles = [b'0'; 32];
@@ -160,6 +164,10 @@ impl core::fmt::Display for Dropped {
                     "dropped {what} to request {request}, which no query waits for"
                 )
             }
+            Self::ReplyKey(request) => write!(
+                f,
+                "dropped a reply to request {request}, on a key its query does not ask for"
+            ),
             Self::Declaration(kind) => {
                 let (what, so) = match kind {
                     DeclKind::Subscriber => ("subscriber", "every put is sent to the peer"),
@@ -269,7 +277,7 @@ impl DroppedLog {
                 }
                 // Beside the kinds not read, whose own bits say the first of each.
                 Dropped::Unread => (0, false),
-                Dropped::Reply(_) => (1, false),
+                Dropped::Reply(_) | Dropped::ReplyKey(_) => (1, false),
                 Dropped::RepliesEnd(_) => (2, false),
                 Dropped::Declaration(DeclKind::Subscriber) => (3, false),
                 Dropped::Declaration(DeclKind::Queryable) => (4, false),
@@ -376,6 +384,7 @@ mod tests {
         let lost = [
             kind(0x17),
             Dropped::Reply(999),
+            Dropped::ReplyKey(999),
             Dropped::KeyId,
             Dropped::KeyNumber(9),
             Dropped::KeyLength(1025),
@@ -469,11 +478,21 @@ mod tests {
     /// request.
     #[test]
     fn each_drop_names_what_was_dropped() {
-        assert_eq!(
-            alloc::format!("{}", kind(0x17)),
-            "dropped a network message of id 0x17, which names no kind, and what followed it in \
-             its frame, 2 bytes in all"
-        );
+        for broken in [false, true] {
+            assert_eq!(
+                alloc::format!(
+                    "{}",
+                    Dropped::Undecoded(Undecoded {
+                        kind: 0x17,
+                        bytes: 2,
+                        broken,
+                    })
+                ),
+                "dropped a network message of id 0x17, which names no kind, and what followed it \
+                 in its frame, 2 bytes in all",
+                "broken: {broken}"
+            );
+        }
         assert_eq!(
             alloc::format!("{}", kind(0x1F)),
             "dropped a network message of kind 0x1f, which this build does not read, and what \
@@ -499,6 +518,10 @@ mod tests {
             alloc::format!("{}", Dropped::RepliesEnd(999)),
             "dropped the end of the replies to request 999, which no query waits for"
         );
+        assert_eq!(
+            alloc::format!("{}", Dropped::ReplyKey(999)),
+            "dropped a reply to request 999, on a key its query does not ask for"
+        );
     }
 
     /// A drop's line of the log is whole in a message of the default `LOG_MESSAGE_BYTES` behind the
@@ -514,6 +537,7 @@ mod tests {
                 broken: true,
             }),
             Dropped::Reply(RequestId::MAX),
+            Dropped::ReplyKey(RequestId::MAX),
             Dropped::RepliesEnd(RequestId::MAX),
             Dropped::KeyId,
             Dropped::Unread,
