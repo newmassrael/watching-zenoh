@@ -7363,6 +7363,10 @@ impl<W: LinkWaits> LinkRooms<W> {
         } else {
             bound_us.min(wz_runtime_coop::session_drive::LOOK_US)
         };
+        #[cfg(all(test, feature = "std", feature = "app-transport", feature = "group"))]
+        let found = passed_in_the_world(&self.waits, on, bound_us)
+            .unwrap_or_else(|| self.waits.wait_ready(on, bound_us) != 0);
+        #[cfg(not(all(test, feature = "std", feature = "app-transport", feature = "group")))]
         let found = self.waits.wait_ready(on, bound_us) != 0;
         let mut rooms = lock(&self.rooms);
         rooms.in_stack = rooms.in_stack.saturating_sub(1);
@@ -11729,6 +11733,21 @@ fn sleep_idle(us: u64) {
         return;
     }
     sleep_us(us);
+}
+
+/// A wait of `us` on `on` that names a link of the program's, made in a simulated world, whose clock
+/// the program's own waits move not at all: whether what it names came. `None`, nothing done, where it
+/// names none and outside such a world, where the stack makes the wait.
+#[cfg(all(test, feature = "std", feature = "app-transport", feature = "group"))]
+fn passed_in_the_world<W: LinkWaits + ?Sized>(
+    waits: &W,
+    on: &[wz_runtime_coop::session_drive::LinkWait],
+    us: u64,
+) -> Option<bool> {
+    on.iter()
+        .any(|wait| matches!(wait.on, WaitOn::AppLink(_)))
+        .then(|| crate::tests::waits_for_the_program(us, &|| waits.any_ready(on)))
+        .flatten()
 }
 
 /// One of the session's own entities whose callback the program registered, as a row of the

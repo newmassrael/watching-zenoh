@@ -501,15 +501,18 @@ fn a_close_says_what_its_group_was_never_told() {
 
 /// A token a session that no step of the program's drives declared while the program's stack was full
 /// leaves once, as the session closes, where the program makes room while the close waits; where it
-/// makes none the close ends all the same, and so of one whose session stepped between. The CONTROLs are the token told with room, and nothing taken
-/// while the stack is full. Turned red by a close that waits for the room of its links and not of
-/// its groups (`Session::write_rows_left`).
+/// makes none the close ends all the same, and so of one whose session stepped between. No wait of it
+/// is bounded at a look, as the program says when it has room. The CONTROLs are the token told with
+/// room, and nothing taken while the stack is full. Turned red by a close that waits for the room of
+/// its links and not of its groups (`Session::write_rows_left`), and by one that names no room of a
+/// program's link (`Session::rest_for_groups`).
 #[cfg(feature = "app-transport")]
 #[test]
 fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
     use std::sync::atomic::Ordering::SeqCst;
     use std::sync::Arc;
     use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_runtime_coop::session_drive::LOOK_US;
     use wz_runtime_coop::ClockSource;
     use wz_session_core::app_link_table::ProgramEvent;
 
@@ -562,11 +565,17 @@ fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
                 );
             }
             let began_us = sim.clock().now_us();
+            let _ = sim.take_waits();
             SessionDrive::close(&*member);
             assert_eq!(
                 told(),
                 [1, usize::from(makes_room)],
                 "room: {makes_room}, stepped: {stepped}"
+            );
+            let waits = sim.take_waits();
+            assert!(
+                !waits.contains(&LOOK_US),
+                "room: {makes_room}, stepped: {stepped}: {waits:?}"
             );
             assert!(sim.clock().now_us() > began_us, "CONTROL: the close waited");
         });

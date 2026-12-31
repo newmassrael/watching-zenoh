@@ -2649,6 +2649,31 @@ pub(crate) fn passes_in_the_world(us: u64) -> bool {
     slept
 }
 
+/// A wait of `us` for what `ready` asks of the program's transport, on this thread's world: what was
+/// set beside a wait for room runs in it (`Sim::beside_withheld_room`), and it spends the rest of its
+/// bound of the clock where that brought nothing. Whether what it waits for came; `None`, nothing done,
+/// on a thread of no world, whose wait is the transport's own.
+#[cfg(all(feature = "app-transport", feature = "group"))]
+pub(crate) fn waits_for_the_program(us: u64, ready: &dyn Fn() -> bool) -> Option<bool> {
+    if !WORLD.with(|world| world.live.get()) {
+        return None;
+    }
+    if us == 0 || ready() {
+        return Some(ready());
+    }
+    WORLD.with(|world| world.asked(us, 1));
+    let net = WORLD.with(World::net);
+    let shown_us = || net.state().clock.shown_us();
+    let from_us = shown_us();
+    run_beside_withheld_room();
+    give_way_in_a_wait();
+    if !ready() {
+        sleeps_in_the_world(0);
+        net.spend_us(us.saturating_sub(shown_us().saturating_sub(from_us)));
+    }
+    Some(ready())
+}
+
 /// Step `engine` once, waiting at most `most_ms`, or read it as its own reader does where the test asked
 /// for that (`Sim::reads_for_itself`).
 fn step<L: CoopLinks + 'static>(
