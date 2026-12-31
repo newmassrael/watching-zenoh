@@ -74,7 +74,7 @@ fn node(sim: &Sim, last: u8, id: u8, holds: Holds, dials: Option<u8>) -> HandedS
         sim,
         host(last),
         |config: &mut crate::tests::Stated| {
-            config.zid = config_zid(id);
+            config.asks.zid = config_zid(id);
             config.set_listen(vec![format!("tcp/{}", port_of(last))]);
             if let Some(to) = dials {
                 config.set_dial(vec![format!("tcp/{}", port_of(to))]);
@@ -335,13 +335,16 @@ fn a_pair_that_dials_each_other_rests_once_its_links_stand() {
                     let mut config = client_config()
                         .with(|config| CoopConfig {
                             whatami: WhatAmI::Peer,
-                            zid: config_zid(id),
                             redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
                             persistence: OpenPersistence {
                                 connect: OpenRetry::Endless,
                                 ..config.persistence
                             },
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(id),
+                            ..asks
                         })
                         .listen(vec![format!("tcp/{}", port_of(last))]);
                     config.set_dial(vec![format!("tcp/{}", port_of(to))]);

@@ -1210,13 +1210,13 @@ fn a_columns_get_left_out_as_the_first_client_comes_is_told_of_the_room() {
 #[test]
 fn a_query_out_under_a_narrow_id_as_the_first_client_comes_is_answered_and_ends() {
     a_query_out_is_answered_as_the_first_client_comes(|| {
-        becoming_config().with(|config| CoopConfig {
+        becoming_config().asking(|asks| crate::OpenAsks {
             handshake_offer: Some(
                 crate::SessionHandshakeOffer::new()
                     .with_req_id_res(0)
                     .expect("a level the build carries"),
             ),
-            ..config
+            ..asks
         })
     });
 }

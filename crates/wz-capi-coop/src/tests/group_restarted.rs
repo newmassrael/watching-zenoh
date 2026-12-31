@@ -1317,6 +1317,57 @@ mod at_addresses {
         assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
     }
 
+    /// A node that is back within the lease at the address it left says its token there again and takes it
+    /// back, and answers no ask to say its tokens, as zenoh-pico's does: the token is told gone by the next
+    /// JOIN there that goes on, and by none of another address, nor by one ahead of the retraction. The
+    /// CONTROL is the token, told once. Turned red by a retraction that may be late and leaves no note
+    /// (`MulticastDispatcher::note_doubt`), or by one settled by any JOIN (`Standing::settles`).
+    #[test]
+    fn what_a_node_takes_back_where_it_is_back_ends_by_its_next_join_there() {
+        let mut wrong = Vec::new();
+        for (id, named) in NAMES {
+            for back in [true, false] {
+                let case = format!("{id}, key named {named}, back {back}");
+                let world = opens(Kind::Token);
+                let mut first = met(&world, OLD_AT, None);
+                let mut other = met(&world, NEW_AT, None);
+                let said = |sn| says(sn, Kind::Token, (id, OLD), None);
+                sends(&world, &mut other, said);
+                world.hears(&first, &join(LEASE_MS, first.next));
+                sends(&world, &mut first, said);
+                world.hears(&first, &join(LEASE_MS, first.next));
+                world.passes_heard(SOON_MS);
+                let told = world.takes_told();
+                assert!(
+                    matches!(&told[..], [(_, Put, key)] if key == OLD),
+                    "CONTROL: {case}: {told:?}"
+                );
+                let key = named.then_some(OLD);
+                sends(&world, &mut first, |sn| unsays(sn, Kind::Token, id, key));
+                world.hears(&other, &join(LEASE_MS, other.next));
+                world.passes_heard(SOON_MS);
+                let told = world.takes_told();
+                if !told.is_empty() {
+                    wrong.push(format!("{case}: by no word of it there {told:?}"));
+                }
+                let at = if back { &first } else { &other };
+                world.hears(at, &join(LEASE_MS, at.next));
+                world.passes_heard(SOON_MS);
+                let told = world.takes_told();
+                let right = if back {
+                    matches!(&told[..], [(_, Delete, key)] if key == OLD)
+                } else {
+                    told.is_empty()
+                };
+                if !right {
+                    wrong.push(format!("{case}: {told:?}"));
+                }
+                SessionDrive::close(&*world.session);
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    }
+
     /// What a node takes back at the address it was met at last ends at once whichever of its addresses
     /// it said it at, by its number or by its key, said again there or not, and so does what it said there
     /// before it began again. A token taken back by a number no word of it said there is left to an answer,

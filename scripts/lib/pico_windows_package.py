@@ -337,8 +337,8 @@ a finding when it is missing or another (`toolchain_findings`); exit 1 on a find
 finds, and the plan states both, which `size_ceiling.ps1` holds its reference build to.
 
 `--source` prints what this tree is, the one word a package, its plan and its reading are made from
-(`Source`): its commit, whether anything is changed over it, the commit's date and the zenoh-pico it
-pins. A tree with a git is asked; one with none (a build machine is sent the files and no `.git`) is told
+(`Source`): its commit, whether anything is changed over it, the commit's date and the zenoh-pico, the Mbed
+TLS and the TF-PSA-Crypto it pins. A tree with a git is asked; one with none (a build machine is sent the files and no `.git`) is told
 by `WZ_BUILD_SOURCE`, the word the checkout it was sent from prints, and a tree with neither is refused,
 as is a word that names another commit than the git beside it. `--clean` also refuses a tree with a
 change: a size is read of a commit.
@@ -5135,7 +5135,8 @@ def git(*args: str) -> str:
 
 #: What tells a tree with no git the source it was sent from: the word `--source` prints there.
 SOURCE_ENV = "WZ_BUILD_SOURCE"
-SOURCE_RE = re.compile(r"commit=([0-9a-f]{40}),clean=(yes|no),date=([0-9]{1,12}),zenoh-pico=([0-9a-f]{40})")
+SOURCE_RE = re.compile(r"commit=([0-9a-f]{40}),clean=(yes|no),date=([0-9]{1,12}),zenoh-pico=([0-9a-f]{40}),"
+                       r"mbedtls=([0-9a-f]{40}),tf-psa-crypto=([0-9a-f]{40})")
 #: The functions that ask git, each with an answer for a tree that has none; the selftest refuses another.
 GIT_READERS = ("build_reference", "commit_tree", "derivation_drift", "git", "git_source", "pico_pin")
 
@@ -5143,16 +5144,19 @@ GIT_READERS = ("build_reference", "commit_tree", "derivation_drift", "git", "git
 @dataclass(frozen=True)
 class Source:
     """What a build of this tree is made from: the commit, whether no tracked file differs from it,
-    its date in seconds since the epoch, and the zenoh-pico commit it pins."""
+    its date in seconds since the epoch, and the commits it pins of zenoh-pico and of the Mbed TLS and
+    TF-PSA-Crypto it vendors."""
 
     commit: str
     clean: bool
     date: int
     pico: str
+    mbedtls: str
+    tf_psa_crypto: str
 
     def word(self) -> str:
         return (f"commit={self.commit},clean={'yes' if self.clean else 'no'},date={self.date},"
-                f"zenoh-pico={self.pico}")
+                f"zenoh-pico={self.pico},mbedtls={self.mbedtls},tf-psa-crypto={self.tf_psa_crypto}")
 
 
 def stated_source(word: str) -> Source:
@@ -5160,7 +5164,7 @@ def stated_source(word: str) -> Source:
     found = SOURCE_RE.fullmatch(word)
     if found is None:
         raise Refusal(f"{SOURCE_ENV} is `{word}`, not a source as `pico_windows_package.py --source` prints it")
-    return Source(found.group(1), found.group(2) == "yes", int(found.group(3)), found.group(4))
+    return Source(found.group(1), found.group(2) == "yes", int(found.group(3)), *found.group(4, 5, 6))
 
 
 def holds_git(root: pathlib.Path) -> bool:
@@ -5171,7 +5175,8 @@ def holds_git(root: pathlib.Path) -> bool:
 
 def git_source() -> Source:
     return Source(git("rev-parse", "HEAD"), git("status", "--porcelain", "--untracked-files=no") == "",
-                  int(git("show", "-s", "--format=%ct", "HEAD")), git("rev-parse", "HEAD:vendor/zenoh-pico"))
+                  int(git("show", "-s", "--format=%ct", "HEAD")),
+                  *(git("rev-parse", f"HEAD:vendor/{pin}") for pin in ("zenoh-pico", "mbedtls", "tf-psa-crypto")))
 
 
 def tree_source(root: pathlib.Path = ROOT, env: Mapping[str, str] | None = None) -> Source:
@@ -9169,7 +9174,8 @@ def source_selftest(expect) -> None:
     """The door a build asks for its source by: in a directory with no `.git`, run as a build machine
     runs it, and then in a repository of one commit made there."""
     commit, pico, other = "a1" * 20, "b2" * 20, "c3" * 20
-    stated = Source(commit, True, 1700000000, pico)
+    mbedtls, crypto = "d4" * 20, "e5" * 20
+    stated = Source(commit, True, 1700000000, pico, mbedtls, crypto)
 
     def says(call: Callable[[], object]) -> str:
         try:
@@ -9235,16 +9241,18 @@ def source_selftest(expect) -> None:
                asked("--source", "--clean", **changed)[0] == 2 and asked("--source", **changed)[0] == 0)
 
         fixture("init", "-q")
-        (bare / "vendor" / "zenoh-pico").mkdir(parents=True)
         (bare / "kept").write_text("1\n", encoding="utf-8")
         fixture("add", "kept")
-        fixture("update-index", "--add", "--cacheinfo", f"160000,{pico},vendor/zenoh-pico")
+        for pin, at in (("zenoh-pico", pico), ("mbedtls", mbedtls), ("tf-psa-crypto", crypto)):
+            (bare / "vendor" / pin).mkdir(parents=True)
+            fixture("update-index", "--add", "--cacheinfo", f"160000,{at},vendor/{pin}")
         fixture("commit", "-q", "-m", "one")
         head = fixture("rev-parse", "HEAD")
         read = asked("--source", "--clean")
-        expect(f"a tree with a git is asked: its commit, clean, with the zenoh-pico it pins ({read})",
-               read[0] == 0 and (stated_source(read[1]).commit, stated_source(read[1]).clean,
-                                 stated_source(read[1]).pico) == (head, True, pico))
+        made = stated_source(read[1]) if read[0] == 0 else None
+        expect(f"a tree with a git is asked: its commit, clean, with the three it pins ({read})",
+               made is not None and (made.commit, made.clean, made.pico, made.mbedtls, made.tf_psa_crypto)
+               == (head, True, pico, mbedtls, crypto))
         expect("a word left from another commit is refused beside a git, and the commit's own is not",
                asked("--source", **env)[0] == 2 and asked("--source", **{SOURCE_ENV: read[1]}) == read)
         (bare / "kept").write_text("2\n", encoding="utf-8")

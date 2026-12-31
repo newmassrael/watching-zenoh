@@ -171,9 +171,9 @@ pub(super) fn world_client(sim: &Sim, endpoint: &str, last: u8, id: u8) -> Hande
     sim.open_handed(
         host(last),
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(id),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint.to_owned()]),
     )
@@ -276,9 +276,12 @@ fn an_idle_listener_waits_on_its_port_and_its_links_together() {
                     host(3),
                     client_config()
                         .with(|config| CoopConfig {
-                            zid: config_zid(0xc1),
                             lease_ms: 60_000,
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xc1),
+                            ..asks
                         })
                         .dial(vec![endpoint.clone()]),
                 )
@@ -1503,7 +1506,6 @@ fn a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake() {
                     client_config()
                         .with(|config| CoopConfig {
                             whatami,
-                            zid: config_zid(zid),
                             lease_ms: LEASE_MS,
                             open_timeout_ms: HANDSHAKE_MS,
                             persistence: OpenPersistence {
@@ -1511,6 +1513,10 @@ fn a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake() {
                                 ..config.persistence
                             },
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(zid),
+                            ..asks
                         })
                         .dial(vec![endpoint.clone()])
                 };
@@ -1670,10 +1676,10 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
             let tokens = tokens_heard(&listener, "demo/takeover/**");
             let node = || {
                 client_config()
-                    .with(|config| CoopConfig {
-                        whatami,
+                    .with(|config| CoopConfig { whatami, ..config })
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(0xc1),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![endpoint.clone()])
             };
@@ -1905,9 +1911,9 @@ fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
                 let node = sim.open_ip_on(
                     host(last),
                     client_config()
-                        .with(|config| CoopConfig {
+                        .asking(|asks| crate::OpenAsks {
                             zid: config_zid(id),
-                            ..config
+                            ..asks
                         })
                         .dial(vec![endpoint.clone()]),
                 );
@@ -2003,9 +2009,12 @@ fn a_silent_node_takes_no_key_another_says_with_its_lease() {
                 host(last),
                 client_config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(id),
                         lease_ms: LEASE_MS,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(id),
+                        ..asks
                     })
                     .dial(vec![endpoint.clone()]),
             )
@@ -2159,10 +2168,13 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
                         client_config()
                             .with(|config| CoopConfig {
                                 whatami,
-                                zid: config_zid(0xc1),
                                 lease_ms: LEASE_MS,
                                 redial_ms: core::num::NonZeroU64::new(50),
                                 ..config
+                            })
+                            .asking(|asks| crate::OpenAsks {
+                                zid: config_zid(0xc1),
+                                ..asks
                             })
                             .dial(vec![endpoint.clone()]),
                     );
@@ -2269,9 +2281,12 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
             host(3),
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1),
                     lease_ms: 600,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
                 })
                 .dial(vec![endpoint.clone()]),
         );
@@ -2925,8 +2940,11 @@ fn a_connection_is_let_go_at_the_bound_its_port_states_for_the_exchange_under_wa
         let mut config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![written, plain.clone()]);
         config.timeouts.accepting_inactivity_ms = WHOLE_MS;
@@ -2996,8 +3014,11 @@ fn a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states() {
         let mut config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(ports.to_vec());
         config.timeouts.accepting_inactivity_ms = SESSION_MS;
@@ -3451,11 +3472,15 @@ fn a_datagram_the_ended_socket_takes_no_more_is_counted_lost_to_its_link() {
             let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
                 config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
             });
-            let config = client_config().with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xc1),
-                ..config
-            });
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
+                });
             let config = config.dial(vec![endpoint]);
             let mut policy = crate::engine::resolve_policy(&config);
             policy
@@ -3517,11 +3542,15 @@ fn a_datagram_the_ended_socket_refused_ends_its_link_and_its_peer_dials_again() 
             let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
                 config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
             });
-            let mut config = client_config().with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xc1),
-                ..config
-            });
+            let mut config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
+                });
             config.redial_ms = core::num::NonZeroU64::new(100);
             let config = config.dial(vec![endpoint]);
             let mut policy = crate::engine::resolve_policy(&config);
@@ -3611,11 +3640,15 @@ fn a_put_that_meets_the_end_of_its_datagram_socket_wakes_the_read_that_waits_on_
         let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
             config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
         });
-        let mut config = client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xc1),
-            ..config
-        });
+        let mut config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
+            });
         config.redial_ms = core::num::NonZeroU64::new(100);
         let peer = sim.open_ip_on(host(3), config.dial(vec![endpoint]));
         sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
@@ -3985,7 +4018,7 @@ fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
 fn a_listener_that_dials_nothing_reads_its_clients_face_alone() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_reader(&sim, |config| config.zid = config_zid(0xa2));
+        let (listener, endpoint) = world_reader(&sim, |config| config.asks.zid = config_zid(0xa2));
         let passes = |engine: &IpEngine| engine.takes.face_passes.load(Ordering::SeqCst);
         let reads = |engine: &IpEngine| {
             let turned = engine.takes.face_turns.load(Ordering::SeqCst);
@@ -4675,9 +4708,12 @@ fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_n
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 max_faces: 1,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
         let policy = crate::engine::resolve_policy(&config);
@@ -6083,7 +6119,7 @@ fn a_row_a_face_left_wakes_for_the_face_an_attach_gives_it() {
             listener.faces_up() == 0 && listener.walked_rows() == 0
         });
         let (other, other_endpoint) =
-            world_listening_on(&sim, host(4), |config| config.zid = config_zid(0xa3));
+            world_listening_on(&sim, host(4), |config| config.asks.zid = config_zid(0xa3));
         listener
             .attach_face(&other_endpoint)
             .expect("the attach takes the row the taken face left");
@@ -6152,9 +6188,9 @@ fn a_lone_stream_link_is_waited_on_with_its_port_as_a_listener_is() {
         let peer = sim.open_ip_on(
             host(3),
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xc1),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint.clone()]),
         );
@@ -6194,7 +6230,7 @@ fn a_session_announces_the_zid_its_config_states_as_it_is() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (node, _) = world_listening(&sim, |config| {
-            config.zid = Some(SessionZid::from_array([0x5a, 0, 0x5b]));
+            config.asks.zid = Some(SessionZid::from_array([0x5a, 0, 0x5b]));
         });
         assert_eq!(
             wz_capi_port::SessionApi::session_zid(&*node),
@@ -6315,9 +6351,12 @@ fn beside_a_keeping_client(
             host(3),
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1),
                     lease_ms: 60_000,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
                 })
                 .dial(vec![endpoint.clone()]),
         )
@@ -6402,9 +6441,9 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
             sim.open_ip_on(
                 host(3),
                 client_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(0xc1),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![endpoint.clone()]),
             )
@@ -6477,9 +6516,12 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
             host(3),
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1),
                     lease_ms: 900,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
                 })
                 .dial(vec![endpoint]),
         );
@@ -6548,10 +6590,13 @@ fn a_quiet_link_of_two_leases_stays_up_and_is_spoken_on_within_the_smaller() {
                     host(3),
                     client_config()
                         .with(|config| CoopConfig {
-                            zid: config_zid(0xc1),
                             lease_ms: dialler_ms,
                             keep_alive: dialler_pace,
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xc1),
+                            ..asks
                         })
                         .dial(vec![endpoint]),
                 );
@@ -6647,8 +6692,11 @@ fn two_links_of_one_session_are_numbered_on_the_ring_each_ports_width_states() {
         let config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![narrow.clone(), wide.clone()]);
         let listener = sim.hand(sim.open_ip_stating(config, statements));
@@ -6742,9 +6790,12 @@ fn link_up_and_still(
     }
     let config = client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(0xc1),
             lease_ms: 60_000,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xc1),
+            ..asks
         })
         .dial(vec![endpoint]);
     let mut policy = crate::engine::resolve_policy(&config);
@@ -6944,9 +6995,9 @@ fn an_owned_faces_keep_alives_are_sent_at_their_due() {
         let client = sim.open_handed(
             host(3),
             client_config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: config_zid(0xc1),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![endpoint]),
         );
@@ -7292,9 +7343,12 @@ fn a_read_bounded_at_nothing_keeps_the_sessions_entries() {
                 host(3),
                 client_config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xc1),
                         lease_ms: 60_000,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xc1),
+                        ..asks
                     })
                     .dial(vec![endpoint.clone()]),
             )
@@ -8384,10 +8438,13 @@ fn owned_trips(seed: u64, asking: bool, trips: usize) -> (Vec<OwnedRest>, usize,
     );
     let config = client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(0xc1),
             idle_wait_ms: 60_000,
             lease_ms: 60_000,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xc1),
+            ..asks
         })
         .dial(vec![endpoint]);
     let policy = concurrently(&config);
@@ -8757,10 +8814,13 @@ fn read_task_trips(seed: u64, asking: bool, trips: usize) -> (Vec<TripRest>, usi
             host(3),
             client_config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xc1),
                     idle_wait_ms: 60_000,
                     lease_ms: 60_000,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xc1),
+                    ..asks
                 })
                 .dial(vec![endpoint]),
         )
@@ -8970,9 +9030,12 @@ fn the_one_readers_takes_of_the_lock_do_not_grow_with_its_messages() {
                 host(3),
                 client_config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xc1),
                         lease_ms: 60_000,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xc1),
+                        ..asks
                     })
                     .dial(vec![endpoint]),
             )
@@ -9070,10 +9133,13 @@ mod searches {
     fn client_of(endpoint: &str) -> crate::tests::Stated {
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
                 idle_wait_ms: WAIT_MS,
                 lease_ms: WAIT_MS.into(),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc1),
+                ..asks
             })
             .dial(vec![endpoint.to_owned()])
     }

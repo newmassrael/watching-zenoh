@@ -57,9 +57,12 @@ fn listening(sim: &Sim, own: &[&CapiTlsConfig]) -> (EngineHold<Engine>, Vec<Stri
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
             lease_ms: 60_000,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa1),
+            ..asks
         })
         .listen(vec![ANY.to_owned(); own.len()]);
     let endpoints = own
@@ -95,9 +98,12 @@ fn dialling(
 ) -> Result<EngineHold<Engine>, OpenError> {
     let config = client_config()
         .with(|config| CoopConfig {
-            zid: config_zid(zid),
             lease_ms: 60_000,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(zid),
+            ..asks
         })
         .dial(vec![endpoint.to_owned()]);
     let tls = SessionTls {

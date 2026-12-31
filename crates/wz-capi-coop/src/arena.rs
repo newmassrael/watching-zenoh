@@ -185,7 +185,7 @@ use wz_session_core::session_tables::TableRows;
 use crate::engine::gossip::held as gossip_rows;
 use crate::form::SessionLock;
 use crate::image::ImageTail;
-use crate::CoopConfig;
+use crate::{CoopConfig, OpenAsks};
 
 /// `?` where a const fn reads a result: the value of an `Ok`, or the `Err` handed back as it is.
 macro_rules! tried {
@@ -1462,15 +1462,15 @@ impl ShapeRegion {
     }
 
     /// Whether a transmit slot of the region's links holds the widest handshake message the
-    /// credentials of `config` make: their length is the program's and no build knows it, so the
+    /// credentials of `asks` make: their length is the program's and no build knows it, so the
     /// open asks it, and refuses a config whose message the slot would cut short. A build that may
     /// lay the session out itself reads that length with the config's shape and asks nothing here.
     #[cfg(all(
         any(feature = "auth-usrpwd", feature = "auth-pubkey"),
         any(not(feature = "runtime-plan"), test)
     ))]
-    pub(crate) fn admit_credentials(&self, config: &CoopConfig) -> Result<(), ArenaRefused> {
-        let room = wz_runtime_coop::link_storage::room_for_message(handshake_of(config));
+    pub(crate) fn admit_credentials(&self, asks: &OpenAsks) -> Result<(), ArenaRefused> {
+        let room = wz_runtime_coop::link_storage::room_for_message(handshake_of(asks));
         if room > self.plan.slot_bytes() {
             return Err(ArenaRefused::Limit {
                 limit: ArenaLimit::ShapeDiffersFromBuild,
@@ -2666,8 +2666,8 @@ impl SessionRows {
 pub(crate) struct PlacesWait {
     /// The places of the ABI's advanced subscribers: none for a table of no place.
     pub(crate) subscribers: Option<crate::image::WaitingSlots>,
-    /// Those of its advanced publishers past the subscribers', named from their end, from which they
-    /// are lent down ([`PlacesPer::lent_down`]).
+    /// Those of its advanced publishers past the subscribers', lent from their end down
+    /// ([`PlacesPer::lent_down`]).
     pub(crate) publishers: Option<crate::image::WaitingSlots>,
     /// The memory of the session's advanced caches past what the first of them writes: none for a
     /// session that keeps none, or where those pages hold it whole.
@@ -2697,7 +2697,8 @@ impl PlacesWait {
                 // Every place of a table waits for the entity it is lent to.
                 let slots = Some(crate::image::WaitingSlots {
                     at: if row.per.lent_down() {
-                        at.offset().saturating_add(bytes.saturating_mul(count))
+                        // The links lie past the places.
+                        at.offset()
                     } else {
                         at.past(LentByteCells::links_bytes(count)).offset()
                     },
@@ -3233,9 +3234,13 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
                     kept,
                 })
             };
+            // The slots beside one another end where the pools' bytes do.
+            let beside = rows.beside_slots();
+            let below = beside.0.saturating_mul(beside.1);
+            let end = start.saturating_add(bytes);
             (
                 waits(start, rows.apart_slots()),
-                waits(start.saturating_add(bytes), rows.beside_slots()),
+                waits(end.saturating_sub(below), beside),
             )
         };
         #[cfg(not(wz_peer_pools))]
@@ -3258,7 +3263,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
             places
                 .subscribers
                 .zip(places.publishers)
-                .is_none_or(|(first, next)| first.at < next.at),
+                .is_none_or(|(first, next)| first.end() <= next.at),
             "the subscribers' table before the publishers' (`AbiPlaces::ROWS`)"
         );
         let placed = places != PlacesWait::default();
@@ -3539,14 +3544,15 @@ impl ArenaPlan {
         }
     }
 
-    /// The rows of a session `config` opens under `limits` (see the module), as a value: those
-    /// [`Self::planned`] lays out for the numbers of the config ([`PlanShape::of`]).
+    /// The rows of a session `config` and `asks` open under `limits` (see the module), as a value:
+    /// those [`Self::planned`] lays out for the numbers of the config ([`PlanShape::of`]).
     pub fn of(
         config: &CoopConfig,
+        asks: &OpenAsks,
         groups: &[wz_capi_port::group::GroupJoin<&str>],
         limits: &SessionLimits,
     ) -> Result<Self, ArenaRefused> {
-        Self::planned(PlanShape::of(config, groups), limits)
+        Self::planned(PlanShape::of(config, asks, groups), limits)
     }
 
     /// The plan of a session of `shape` under `limits`, laid out as [`Self::lay_out`] lays it out
@@ -4946,18 +4952,18 @@ pub const fn links_open_streams<L: crate::CoopLinks + ?Sized>() -> bool {
     <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::STREAMS
 }
 
-/// The most bytes one handshake message of a session of `config` takes: the build's own with the
+/// The most bytes one handshake message of a session of `asks` takes: the build's own with the
 /// authentication extension of the methods its config states, counted from its credentials.
 #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
-fn handshake_of(config: &CoopConfig) -> usize {
+fn handshake_of(asks: &OpenAsks) -> usize {
     let chains = wz_session_core::handshake_bound::AuthChains::NONE;
     #[cfg(feature = "auth-usrpwd")]
-    let chains = config
+    let chains = asks
         .usrpwd
         .as_ref()
         .map_or(chains, |usrpwd| chains.and(usrpwd.handshake_chains()));
     #[cfg(feature = "auth-pubkey")]
-    let chains = config
+    let chains = asks
         .pubkey
         .as_ref()
         .map_or(chains, |pubkey| chains.and(pubkey.handshake_chains()));
@@ -5957,14 +5963,18 @@ impl PlanShape<Count> {
 }
 
 impl PlanShape {
-    /// The numbers of `config`, under the build's default policies: an open handed others states
-    /// its own ([`Self::under_held_publish_drop`]). `groups` are the ones the open is handed beside
-    /// the config, which counts them.
-    pub fn of(config: &CoopConfig, groups: &[wz_capi_port::group::GroupJoin<&str>]) -> Self {
+    /// The numbers of `config` and `asks`, under the build's default policies: an open handed
+    /// others states its own ([`Self::under_held_publish_drop`]). `groups` are the ones the open is
+    /// handed beside the config, which counts them.
+    pub fn of(
+        config: &CoopConfig,
+        asks: &OpenAsks,
+        groups: &[wz_capi_port::group::GroupJoin<&str>],
+    ) -> Self {
         #[cfg(not(feature = "group"))]
         let _ = groups;
         Self {
-            dials: crate::engine::dial_rows(config),
+            dials: crate::engine::dial_rows(config, asks),
             listens: config.listen.count,
             #[cfg(feature = "udp-listen")]
             udp_listens: config.listen.udp,
@@ -5997,9 +6007,9 @@ impl PlanShape {
             looks_up: config.looks_up(),
             streams: false,
             #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
-            handshake: handshake_of(config),
+            handshake: handshake_of(asks),
         }
-        .opening(config.endpoints, config.listen)
+        .opening(asks.endpoints, config.listen)
     }
 
     /// This session, whose endpoints to dial are `dials` and to listen on `listens`: whether it may

@@ -64,9 +64,12 @@ fn open(
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: role,
-            zid: config_zid(if listens { 0xa1 } else { 0xc1 }),
             initial_final: InitialFinal::EVERY_PEER_LINK,
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(if listens { 0xa1 } else { 0xc1 }),
+            ..asks
         })
         .under(limits);
     let at = vec![format!("tcp/{LISTENER_AT}")];

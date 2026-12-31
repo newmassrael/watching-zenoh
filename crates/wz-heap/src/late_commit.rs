@@ -441,6 +441,8 @@ impl OpenCommit {
 
     /// Commit from the walk's place to `to`, and go on from there.
     fn commit_to(&mut self, to: usize) -> bool {
+        // A column under the walk's place has pages the walk committed and its account counts as waiting.
+        debug_assert!(self.from <= to, "a walk goes over its columns by address");
         // Rounded out to the pages it shares with its neighbours, so the door is asked from a page
         // and the count of the bytes waiting is untouched by them.
         // SAFETY: the bytes lie in the block (`Self::new`, and the caller's offsets).
@@ -730,6 +732,22 @@ mod tests {
             rows.committed_rows(1000, 319),
             (5 * PAGE - 5 * PAGE / 2) / 1000
         );
+    }
+
+    /// A walk is refused a column under where it stands, whose pages it committed already, rather than
+    /// count them as waiting. Turned red by a walk that takes its columns in any order.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a walk goes over its columns by address")]
+    fn a_walk_is_refused_a_column_under_where_it_stands() {
+        let block = Block::of(20);
+        let account = LateBlock::new(door);
+        // SAFETY: the account and the block outlive the walk.
+        unsafe {
+            let account = LateRef::new(NonNull::from(&account));
+            let mut walk = OpenCommit::new(block.0, 10 * PAGE, account);
+            let _ = walk.column_down(9 * PAGE, 64, 5 * PAGE / 64, 0);
+        }
     }
 
     /// A column guaranteed whole waits for nothing: the block is committed by one call, and a growth

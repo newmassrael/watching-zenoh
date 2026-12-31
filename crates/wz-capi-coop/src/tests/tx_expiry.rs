@@ -100,10 +100,10 @@ fn publisher(sim: &Sim, tx_queue: TxQueueConf) -> EngineHold<IpEngine> {
         .expect("CONTROL: the queue the tests open with is one a session takes");
     sim.open_ip(
         sim.config()
-            .with(|config| CoopConfig {
+            .with(|config| CoopConfig { tx_queue, ..config })
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xbe),
-                tx_queue,
-                ..config
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     )
@@ -457,9 +457,12 @@ fn a_peer_that_speaks_and_takes_nothing_past_the_stated_bound_loses_its_link() {
         let publisher = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: config_zid(0xbe),
                     tx_queue: keeping(None),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xbe),
+                    ..asks
                 })
                 .under(super::entity_tables::lowered(|limits| {
                     limits.select_link_tx_no_progress_ms(BOUND_MS as usize)
@@ -681,10 +684,13 @@ fn a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one() {
                 let config = sim
                     .config()
                     .with(|config| CoopConfig {
-                        zid: config_zid(0xbe),
                         lease_ms,
                         tx_queue: queue,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xbe),
+                        ..asks
                     })
                     .dial(vec![format!("tcp/{STAND_IN_AT}")]);
                 let pace = crate::engine::resolve_policy(&config).keep_alive_pace();
@@ -1014,9 +1020,12 @@ fn a_blocking_put_one_face_took_is_told_that_another_faces_wait_was_spent() {
         let config = sim
             .config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xbe),
                 tx_queue: keeping(None),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xbe),
+                ..asks
             })
             .dial(vec![format!("tcp/{STAND_IN_AT}")]);
         #[cfg(feature = "local-subscriber")]
@@ -1163,12 +1172,15 @@ fn one_stopped_of_two(
     let publisher = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xbe),
                 tx_queue: keeping(None),
                 lease_ms,
-                dial_set: crate::DialSet::Every,
                 whatami: wz_session_core::WhatAmI::Peer,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xbe),
+                dial_set: crate::DialSet::Every,
+                ..asks
             })
             .dial([STAND_IN_AT, SECOND_AT].map(|at| format!("tcp/{at}"))),
     );
@@ -1318,17 +1330,20 @@ fn publisher_of(
     sim.open_ip_stating(
         sim.config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xbe),
                 tx_queue: keeping(None),
                 lease_ms,
-                #[cfg(feature = "listen")]
-                dial_set: crate::DialSet::Every,
                 whatami: if links.len() == 1 {
                     wz_session_core::WhatAmI::Client
                 } else {
                     wz_session_core::WhatAmI::Peer
                 },
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xbe),
+                #[cfg(feature = "listen")]
+                dial_set: crate::DialSet::Every,
+                ..asks
             })
             .dial(links.iter().map(|(at, _)| format!("tcp/{at}"))),
         statements,

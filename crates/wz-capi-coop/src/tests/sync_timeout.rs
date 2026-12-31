@@ -54,10 +54,10 @@ fn synced_within(whatami: WhatAmI, zid: u8) -> crate::tests::Stated {
         .select_declaration_sync_final_timeout_ms(SYNC_MS as usize)
         .expect("a test build's domain holds every wait");
     client_config()
-        .with(|config| CoopConfig {
-            whatami,
+        .with(|config| CoopConfig { whatami, ..config })
+        .asking(|asks| crate::OpenAsks {
             zid: config_zid(zid),
-            ..config
+            ..asks
         })
         .under(limits)
 }

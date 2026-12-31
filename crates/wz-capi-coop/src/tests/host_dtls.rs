@@ -217,9 +217,12 @@ fn listener_on(endpoint: &str) -> (Stepped, String) {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![endpoint.to_owned()]),
         KEY,
@@ -235,9 +238,12 @@ fn client_of(endpoint: &str, key: &[u8], zid: u8) -> Stepped {
     Stepped::new(open_on(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(zid),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(zid),
+                ..asks
             })
             .dial(vec![endpoint.to_owned()]),
         key,
@@ -285,9 +291,12 @@ fn a_client_of_another_key_is_heard_by_no_listener() {
     let other = try_open(
         client_config()
             .with(|config| CoopConfig {
-                zid: config_zid(0xc2),
                 lease_ms: 60_000,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc2),
+                ..asks
             })
             .dial(vec![endpoint.clone()]),
         b"fedcba9876543210fedcba9876543210",

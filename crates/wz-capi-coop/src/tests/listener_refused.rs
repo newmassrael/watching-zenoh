@@ -32,13 +32,16 @@ fn listening_behind(
     let config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0xa3),
             persistence: OpenPersistence {
                 listen,
                 listen_required: false,
                 ..OpenPersistence::default()
             },
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0xa3),
+            ..asks
         })
         .listen(endpoints);
     let mut policy = crate::engine::resolve_policy(&config);
