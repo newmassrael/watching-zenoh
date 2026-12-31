@@ -4571,10 +4571,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         core: &mut EngineState<L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
     ) -> bool {
-        // One no member said names the very row it takes away.
-        let Some(group) = self.group.as_ref().filter(|group| !group.left) else {
+        let Some(group) = self.group.as_ref() else {
             return false;
         };
+        // One no member said names the very row it takes away.
+        #[cfg(feature = "liveliness")]
+        if group.left {
+            return false;
+        }
         let (at, sender) = (self.records.face.at(), declare.sender());
         let named = wz_session_core::declare::remote::named_entity(declare.view());
         let Some((kind, id, taken_back)) = named else {
