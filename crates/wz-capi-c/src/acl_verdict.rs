@@ -21,7 +21,7 @@
 //!
 //! # A refusal is the config verdict's row
 //!
-//! A config this door cannot judge is refused as `wz_capi_c_config_validate_rows`
+//! A config this door cannot judge is refused as `wz_capi_c_config_validate`
 //! refuses it: the same code and the same row, in the same owned verdict type,
 //! so a caller reads it with the accessors it already has. An `access_control`
 //! subtree that was read and cannot become a policy (a policy naming a rule no
@@ -468,7 +468,7 @@ fn write_decider(decider: Decider, origins: &[AclRuleOrigin], out: &mut HeapText
 
 /// What a config's access control decides for each of a list of messages.
 ///
-/// `config` is read as `wz_capi_c_config_validate_rows` reads it, and its
+/// `config` is read as `wz_capi_c_config_validate` reads it, and its
 /// `access_control` compiled as a node's enforcer compiles it. `questions_json`
 /// is a NUL-terminated JSON5 list of questions; `wz_capi_c.h` gives their shape
 /// and the answers document's.
@@ -566,11 +566,10 @@ mod tests {
     use crate::config::z_config_loan;
     use crate::config_verdict::tests::{config_of, take_text};
     use crate::config_verdict_rows::{
-        wz_capi_c_config_validate_rows, wz_capi_c_config_verdict_drop,
-        wz_capi_c_config_verdict_len, wz_capi_c_config_verdict_loan,
-        wz_capi_c_config_verdict_row_key, wz_capi_c_config_verdict_row_message,
-        wz_capi_c_config_verdict_row_variant, wz_capi_c_internal_config_verdict_check,
-        wz_capi_c_moved_config_verdict_t,
+        wz_capi_c_config_validate, wz_capi_c_config_verdict_drop, wz_capi_c_config_verdict_len,
+        wz_capi_c_config_verdict_loan, wz_capi_c_config_verdict_row_key,
+        wz_capi_c_config_verdict_row_message, wz_capi_c_config_verdict_row_variant,
+        wz_capi_c_internal_config_verdict_check, wz_capi_c_moved_config_verdict_t,
     };
     use crate::heap_refusal_tests::each_refused;
 
@@ -809,7 +808,7 @@ mod tests {
     }
 
     /// A config the reader refuses is refused here with the code and the row
-    /// `wz_capi_c_config_validate_rows` gives it, and a bad question in the same
+    /// `wz_capi_c_config_validate` gives it, and a bad question in the same
     /// call is reported beside it.
     #[test]
     fn an_unreadable_config_is_refused_as_the_validation_door_refuses_it() {
@@ -829,7 +828,7 @@ mod tests {
         let (validate_rc, validate_rows) = unsafe {
             let cfg = config_of(&entries);
             let mut out: wz_capi_c_owned_config_verdict_t = std::mem::zeroed();
-            let rc = wz_capi_c_config_validate_rows(z_config_loan(&cfg), &mut out);
+            let rc = wz_capi_c_config_validate(z_config_loan(&cfg), &mut out);
             (rc, take_rows(&mut out))
         };
         assert_eq!(rc, validate_rc);

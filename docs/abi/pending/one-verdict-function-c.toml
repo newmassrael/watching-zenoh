@@ -1,0 +1,19 @@
+family = "capi-c"
+summary = '''
+`wz_capi_c_config_validate`, `wz_capi_c_config_validate_for_build` and `wz_capi_c_config_validate_topology`
+write their verdict as a `wz_capi_c_owned_config_verdict_t`, read a column at a time, in place of a string of
+one line a defect; the last takes the names of the nodes and the listeners outside the set as well. They are
+what `wz_capi_c_config_validate_rows`, `wz_capi_c_config_validate_for_build_rows` and
+`wz_capi_c_config_validate_topology_rows` were, which are gone with
+`wz_capi_c_config_validate_topology_with_external`. A program that showed the lines joins the variant and the
+message of each finding, and one that named a set alone hands NULL for its names and its outside listeners.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"
+retires = [
+    "wz_capi_c_config_validate_for_build_rows",
+    "wz_capi_c_config_validate_rows",
+    "wz_capi_c_config_validate_topology_rows",
+    "wz_capi_c_config_validate_topology_with_external",
+]

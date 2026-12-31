@@ -62,14 +62,20 @@ fn a_config_read_whole_leaves_no_secret() {
         );
         #[cfg(feature = "config-verdict")]
         {
-            use wz_capi_c::config_verdict::wz_capi_c_config_validate;
-            use wz_capi_c::{abi::z_owned_string_t, string::z_string_drop};
-            // SAFETY: a string's place is plain bytes, and all zeros is one of no string.
-            let mut defects: z_owned_string_t = unsafe { std::mem::zeroed() };
-            // SAFETY: a live config, and a place for one string.
-            let _ = unsafe { wz_capi_c_config_validate(z_config_loan(&config), &mut defects) };
-            // SAFETY: a string this test owns, dropped once.
-            unsafe { z_string_drop((&mut defects as *mut z_owned_string_t).cast()) };
+            use wz_capi_c::config_verdict_rows::{
+                wz_capi_c_config_validate, wz_capi_c_config_verdict_drop,
+                wz_capi_c_owned_config_verdict_t,
+            };
+            // SAFETY: a verdict's place is plain bytes, and all zeros is one of no verdict.
+            let mut verdict: wz_capi_c_owned_config_verdict_t = unsafe { std::mem::zeroed() };
+            // SAFETY: a live config, and a place for one verdict.
+            let _ = unsafe { wz_capi_c_config_validate(z_config_loan(&config), &mut verdict) };
+            // SAFETY: a verdict this test owns, dropped once.
+            unsafe {
+                wz_capi_c_config_verdict_drop(
+                    (&mut verdict as *mut wz_capi_c_owned_config_verdict_t).cast(),
+                )
+            };
         }
         // An id no session has is refused, stored nowhere.
         // SAFETY: a live config, and C strings.

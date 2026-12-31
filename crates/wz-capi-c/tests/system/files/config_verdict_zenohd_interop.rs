@@ -21,13 +21,23 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::process::Child;
 
 use tempfile::NamedTempFile;
-use wz_capi_c::abi::{z_moved_config_t, z_moved_string_t, z_owned_config_t, z_owned_string_t};
+use wz_capi_c::abi::{
+    z_loaned_string_t, z_moved_config_t, z_moved_string_t, z_owned_config_t, z_owned_string_t,
+    z_view_string_t,
+};
 use wz_capi_c::config::{
     z_config_default, z_config_drop, z_config_loan, z_config_loan_mut, zc_config_insert_json5,
 };
-use wz_capi_c::config_verdict::{wz_capi_c_config_to_json5, wz_capi_c_config_validate};
+use wz_capi_c::config_verdict::wz_capi_c_config_to_json5;
+use wz_capi_c::config_verdict_rows::{
+    wz_capi_c_config_validate, wz_capi_c_config_verdict_drop, wz_capi_c_config_verdict_len,
+    wz_capi_c_config_verdict_loan, wz_capi_c_config_verdict_row_message,
+    wz_capi_c_moved_config_verdict_t, wz_capi_c_owned_config_verdict_t,
+};
 use wz_capi_c::result::{ZResult, Z_OK};
-use wz_capi_c::string::{z_string_data, z_string_drop, z_string_len, z_string_loan};
+use wz_capi_c::string::{
+    z_string_data, z_string_drop, z_string_len, z_string_loan, z_view_string_loan,
+};
 use wz_host_test_support::dial_back::DialBack;
 use wz_host_test_support::stall::until;
 
@@ -53,16 +63,10 @@ fn router(more: &[(&'static str, String)]) -> Entries {
     entries
 }
 
-/// What `door` answers for a config of `entries`, and the text it wrote.
-fn text_of(
-    door: unsafe extern "C" fn(
-        *const wz_capi_c::abi::z_loaned_config_t,
-        *mut z_owned_string_t,
-    ) -> ZResult,
-    entries: &Entries,
-) -> (ZResult, String) {
-    // SAFETY: the config and the string are locals of this function's, let go of once; every text
-    // stands for its call.
+/// What `ask` answers of a config of `entries`, which it is lent live.
+fn asked<R>(entries: &Entries, ask: impl FnOnce(&z_owned_config_t) -> R) -> R {
+    // SAFETY: the config is a local of this function's, let go of once; every text stands for its
+    // call.
     unsafe {
         let mut config: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);
@@ -73,25 +77,61 @@ fn text_of(
             let taken = zc_config_insert_json5(into, name.as_ptr(), text.as_ptr());
             assert_eq!(taken, Z_OK, "{key} takes {value}");
         }
-        let mut out: z_owned_string_t = std::mem::zeroed();
-        let code = door(z_config_loan(&config), &mut out);
-        let loaned = z_string_loan(&out);
-        let text = if loaned.is_null() || z_string_data(loaned).is_null() {
-            String::new()
-        } else {
-            let bytes = z_string_data(loaned).cast::<u8>();
-            let bytes = std::slice::from_raw_parts(bytes, z_string_len(loaned));
-            String::from_utf8(bytes.to_vec()).expect("a text in UTF-8")
-        };
-        z_string_drop((&raw mut out).cast::<z_moved_string_t>());
+        let answer = ask(&config);
         z_config_drop((&raw mut config).cast::<z_moved_config_t>());
-        (code, text)
+        answer
     }
+}
+
+/// The text `loaned` holds; none for a string the library left empty.
+///
+/// # Safety
+/// `loaned` is null or a live loaned string.
+unsafe fn text_of(loaned: *const z_loaned_string_t) -> String {
+    // SAFETY: the caller's.
+    unsafe {
+        if loaned.is_null() || z_string_data(loaned).is_null() {
+            return String::new();
+        }
+        let bytes = z_string_data(loaned).cast::<u8>();
+        let bytes = std::slice::from_raw_parts(bytes, z_string_len(loaned));
+        String::from_utf8(bytes.to_vec()).expect("a text in UTF-8")
+    }
+}
+
+/// What the C door judges of a config of `entries`: its code, and the message of each row.
+fn judged(entries: &Entries) -> (ZResult, Vec<String>) {
+    // SAFETY: the verdict is a local of this function's, let go of once; a view is read before that.
+    asked(entries, |config| unsafe {
+        let mut verdict: wz_capi_c_owned_config_verdict_t = std::mem::zeroed();
+        let code = wz_capi_c_config_validate(z_config_loan(config), &mut verdict);
+        let loaned = wz_capi_c_config_verdict_loan(&verdict);
+        let message = |index| {
+            let mut view: z_view_string_t = std::mem::zeroed();
+            let read = wz_capi_c_config_verdict_row_message(loaned, index, &mut view);
+            assert_eq!(read, Z_OK, "row {index}");
+            text_of(z_view_string_loan(&view))
+        };
+        let messages = (0..wz_capi_c_config_verdict_len(loaned))
+            .map(message)
+            .collect();
+        wz_capi_c_config_verdict_drop(
+            (&raw mut verdict).cast::<wz_capi_c_moved_config_verdict_t>(),
+        );
+        (code, messages)
+    })
 }
 
 /// The document the C door emits for a config of `entries`.
 fn emitted(entries: &Entries) -> String {
-    let (code, text) = text_of(wz_capi_c_config_to_json5, entries);
+    // SAFETY: the string is a local, let go of once.
+    let (code, text) = asked(entries, |config| unsafe {
+        let mut out: z_owned_string_t = std::mem::zeroed();
+        let code = wz_capi_c_config_to_json5(z_config_loan(config), &mut out);
+        let text = text_of(z_string_loan(&out));
+        z_string_drop((&raw mut out).cast::<z_moved_string_t>());
+        (code, text)
+    });
     assert_eq!(code, Z_OK, "the door emits {entries:?}: {text}");
     text
 }
@@ -190,7 +230,7 @@ fn a_real_zenohd_refuses_what_the_c_validator_rejects() {
     ] {
         let mut entries = router(&stated);
         entries.push(dials.clone());
-        let (code, defects) = text_of(wz_capi_c_config_validate, &entries);
+        let (code, defects) = judged(&entries);
         assert_eq!(code, Z_OK, "{what}: the validator reads the config");
         assert!(!defects.is_empty(), "{what}: the validator finds no defect");
 
@@ -208,7 +248,7 @@ fn a_real_zenohd_refuses_what_the_c_validator_rejects() {
             ["Exiting", "incompatible", "not supported"]
                 .iter()
                 .any(|word| said.contains(word)),
-            "{what}: zenohd ended ({status}) for another reason than\n{defects}\n{said}"
+            "{what}: zenohd ended ({status}) for another reason than\n{defects:?}\n{said}"
         );
     }
 }

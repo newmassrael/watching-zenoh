@@ -5048,7 +5048,7 @@ def cmd_selftest() -> int:
         (ACCEPT_HANDSHAKE, "wz_session_core::accept_cookie::encode_accept_cookie"),
         (COOKIE_MAC, "wz_session_core::signing_key::compute_hmac_sha256_full"),
         (COOKIE_MAC, "sha2::sha256::compress256"),
-        (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
+        (CONFIG_VERDICT, "wz_capi_c_config_validate_topology"),
         (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
         (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
         (HANDSHAKE_SIEVE, "<wz_session_core::handshake_sieve::HandshakeSieve>::take"),

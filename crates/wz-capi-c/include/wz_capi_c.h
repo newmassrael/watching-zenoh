@@ -322,40 +322,6 @@ z_result_t wz_capi_c_config_disposition(const char *path,
 z_result_t wz_capi_c_config_to_json5(const z_loaned_config_t *config,
                                      z_owned_string_t *out_config_string);
 
-/* Every reason this config cannot work, ONE PER LINE, judged as a stock
- * zenohd would -- every link scheme zenoh carries is assumed available.
- *
- * A line is
- *
- *     <VariantName>: <a human-readable message>
- *
- * The NAME is the stable half: it moves only when the defect enum gains
- * or renames a variant, which is an ABI-visible event. The MESSAGE is
- * prose and may be reworded in any release. Branch on the name; show
- * the message.
- *
- * An empty string is a clean verdict ON A Z_OK RETURN, and only there:
- * a config that could not be READ returns Z_ENULL / Z_EPARSE and writes
- * the reason into the same string. An unchecked reader therefore sees a
- * defect it does not recognise rather than a clean bill, which is the
- * direction of that mistake worth having -- but check the return. */
-z_result_t wz_capi_c_config_validate(const z_loaned_config_t *config,
-                                     z_owned_string_t *out_defects);
-
-/* wz_capi_c_config_validate, plus the one verdict that depends on who
- * is reading: an endpoint whose scheme THIS BUILD was not compiled with
- * collects ProtocolNotCompiledIn here and nothing there.
- *
- * A caller standing a wz node up from a config wants this; a caller
- * writing a config for a stock zenohd wants the other. The two are
- * separate functions rather than one function with a flag because the
- * question differs, not a parameter.
- *
- * Use wz_capi_c_config_link_scheme to find out what this build does
- * carry. */
-z_result_t wz_capi_c_config_validate_for_build(const z_loaned_config_t *config,
-                                               z_owned_string_t *out_defects);
-
 /* What an open of this config would ask of the operating system
  * (revision @abi-revision(config-device-requires)), as ONE JSON object with
  * these keys:
@@ -373,80 +339,30 @@ z_result_t wz_capi_c_config_validate_for_build(const z_loaned_config_t *config,
 z_result_t wz_capi_c_config_device_requires(const z_loaned_config_t *config,
                                             z_owned_string_t *out_requirement);
 
-/* Every reason this SET of configs cannot work TOGETHER, one per line,
- * in the same <VariantName>: <message> form.
- *
- * The questions one config cannot answer: a node dialling an endpoint
- * nobody listens on, two nodes claiming one address, a set in which
- * nothing accepts. Each node would start cleanly and nothing would
- * attach.
- *
- * `configs` is an array of `count` loaned configs. A count of zero is a
- * valid question with an empty answer. A NULL `configs` with a non-zero
- * count is Z_ENULL. An element that is NULL or unreadable fails the
- * WHOLE call rather than being skipped -- a verdict over a subset is a
- * different verdict, and narrowing the set silently is how a green
- * answer stops meaning anything.
- *
- * This reads the set as CLOSED: "nobody listens on it" means nobody
- * HERE. For a set that attaches to a zenoh node you do not own, use the
- * function below -- a closed reading of a fragment reports every outward
- * dial as dangling. */
-z_result_t wz_capi_c_config_validate_topology(const z_loaned_config_t *const *configs,
-                                              size_t count,
-                                              z_owned_string_t *out_defects);
-
-/* The same question for a set that attaches to listeners YOU DO NOT
- * OWN -- a handful of nodes talking to a zenohd somebody else runs,
- * which is the most ordinary fragment there is.
- *
- * `external` is an array of `external_count` NUL-terminated endpoint
- * strings: the addresses of those outside nodes. Declaring them changes
- * three verdicts, and each is a real failure of a real deployment:
- *
- *   - a dial answered by a declared listener is no longer dangling;
- *   - a declaration ANSWERING NO DIAL is UnusedExternalListener: the
- *     deployment believes it attaches somewhere it does not;
- *   - a declaration the set ALREADY answers is ExternalShadowsListener,
- *     and one that does not parse is MalformedExternalListener.
- *
- * With `external_count` zero this is exactly the closed reading above.
- * A non-UTF-8 declaration is Z_EPARSE naming its index, rather than
- * being decoded lossily: an endpoint is matched by STRING, and a
- * replacement character would compare unequal to what you meant while
- * looking plausible in the report. */
-z_result_t wz_capi_c_config_validate_topology_with_external(
-    const z_loaned_config_t *const *configs,
-    size_t count,
-    const char *const *external,
-    size_t external_count,
-    z_owned_string_t *out_defects);
-
 /* ------------------------------------------------------------------ *
- * The config verdict as ROWS. Revision @abi-revision(config-verdict-rows).
+ * What a config, or a set of them, cannot work for. Revision
+ * @abi-revision(config-verdict-rows).
  *
- * The verdict functions above answer in lines,
- * `<VariantName>: <message>`, and a line is for a person. A caller that attaches each
- * reason to the config field it is about would have to parse the
- * message to find the key, and the message is prose that may be
- * reworded in any release. These functions answer in a TABLE instead,
- * read a column at a time from one owned handle.
+ * The verdict is a TABLE, read a column at a time from one owned handle,
+ * so that a caller attaches each reason to the config field it is about
+ * and parses no prose. One that shows it to a person joins the variant
+ * and the message of each finding.
  *
- * A verdict is a list of FINDINGS, one per defect (the count of lines
- * the string functions would have written), and a finding can point at
- * several places: Unreachable at the three keys that could have given a
+ * A verdict is a list of FINDINGS, one per defect, and a finding can point
+ * at several places: Unreachable at the three keys that could have given a
  * node a peer, a listen collision at every node claiming the address.
  * So the table is FLAT: one ROW per (finding, place), the finding's own
  * columns repeated. Walk the rows for places; group them by
- * wz_capi_c_config_verdict_row_finding for defects.
+ * wz_capi_c_config_verdict_row_finding for defects. A verdict of no row
+ * is a clean one ON A Z_OK RETURN, and only there.
  *
  * COLUMNS. variant and message are on every row. The other three are on
  * a row only when the finding has one, and their readers say so: they
  * return false, with an EMPTY view, when it has none.
  *
- *   variant   the stable name, the same one the string functions put
- *             before the colon. Branch on this.
- *   message   the prose. Show this.
+ *   variant   the stable name: it moves only when a defect is added or
+ *             renamed. Branch on this.
+ *   message   the prose, which any release may word anew. Show this.
  *   node      the node, under the name YOU gave it, else its `id`, else
  *             node[<index>]. Absent for a config judged on its own and
  *             for a declaration typed at argv.
@@ -456,9 +372,9 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
  *             about an endpoint declared at argv.
  *   endpoint  the endpoint the defect is about, as given.
  *
- * A REFUSAL IS A ROW. A config that cannot be READ returns the code its
- * string function returns (Z_EPARSE for a config the reader refuses,
- * Z_ENULL for none) AND the reason as rows, with the key at fault in
+ * A REFUSAL IS A ROW. A config that cannot be READ returns its code
+ * (Z_EPARSE for a config the reader refuses, Z_ENULL for none) AND the
+ * reason as rows, with the key at fault in
  * the key column when the refusal is about one. The set function
  * reports EVERY refusal in the call, not the first; the code is the
  * first's, and no verdict is produced while anything is refused. A
@@ -478,9 +394,7 @@ z_result_t wz_capi_c_config_validate_topology_with_external(
  *
  * A heap with no room for the rows leaves a gravestone and never a part
  * of the table: WZ_CAPI_C_E_FULL for a verdict, and the refusal's own
- * code for a refusal. The string functions above do the same with their
- * string. WZ_CAPI_C_E_FULL and not Z_EINVAL since revision
- * @abi-revision(no-room-is-full-c).
+ * code for a refusal.
  * ------------------------------------------------------------------ */
 
 /* Owned / loaned / moved. One pointer each: wz's own types, with no
@@ -491,27 +405,51 @@ typedef struct wz_capi_c_moved_config_verdict_t {
   wz_capi_c_owned_config_verdict_t _this;
 } wz_capi_c_moved_config_verdict_t;
 
-/* wz_capi_c_config_validate, in rows. A config that cannot be read
- * returns the code that function returns and ONE refusal row. */
-z_result_t wz_capi_c_config_validate_rows(const z_loaned_config_t *config,
-                                          wz_capi_c_owned_config_verdict_t *out);
+/* Every reason this config cannot work, judged as a stock zenohd would:
+ * every link scheme zenoh carries is assumed available. The question of a
+ * caller writing a config FOR a stock zenohd. A config that cannot be
+ * read returns its code and ONE refusal row.
+ * @abi-revision(one-verdict-function-c). */
+z_result_t wz_capi_c_config_validate(const z_loaned_config_t *config,
+                                     wz_capi_c_owned_config_verdict_t *out);
 
-/* wz_capi_c_config_validate_for_build, in rows: the same verdict plus
- * ProtocolNotCompiledIn for a scheme this build lacks. */
-z_result_t wz_capi_c_config_validate_for_build_rows(
-    const z_loaned_config_t *config,
-    wz_capi_c_owned_config_verdict_t *out);
+/* wz_capi_c_config_validate, plus the one verdict that depends on who is
+ * reading: ProtocolNotCompiledIn for an endpoint whose scheme THIS BUILD
+ * was not compiled with. The question of a caller standing a wz node up
+ * from the config. wz_capi_c_config_link_scheme tells what this build
+ * carries. @abi-revision(one-verdict-function-c). */
+z_result_t wz_capi_c_config_validate_for_build(const z_loaned_config_t *config,
+                                               wz_capi_c_owned_config_verdict_t *out);
 
-/* wz_capi_c_config_validate_topology_with_external, in rows and with
- * YOUR names for the nodes.
+/* Every reason this SET of configs cannot work TOGETHER, which one config
+ * cannot answer: a node dialling an endpoint nobody listens on, two nodes
+ * claiming one address, a set in which nothing accepts. Each node would
+ * start cleanly and nothing would attach. @abi-revision(one-verdict-function-c).
+ *
+ * `configs` is an array of `count` loaned configs. A count of zero is a
+ * valid question with an empty answer. An element that is NULL or
+ * unreadable is refused and no verdict is produced: a verdict over a
+ * subset is a different verdict.
  *
  * `names` is NULL, or an array of `count` entries, each NULL or a
  * NUL-terminated, non-empty UTF-8 name. A NULL array or entry leaves that
  * node to its default name. A name is a label and not an identity: two
- * nodes given one name are still two nodes. `external` is NULL or an
- * array of `external_count` NUL-terminated UTF-8 endpoints, as for the
- * function above; zero of them is the closed reading. */
-z_result_t wz_capi_c_config_validate_topology_rows(
+ * nodes given one name are still two nodes.
+ *
+ * `external` is NULL or an array of `external_count` NUL-terminated UTF-8
+ * endpoints: the listeners of nodes YOU DO NOT OWN that the set attaches
+ * to. Zero of them reads the set as CLOSED: "nobody listens on it" means
+ * nobody HERE. Declaring them changes three verdicts:
+ *
+ *   - a dial answered by a declared listener is no longer dangling;
+ *   - a declaration ANSWERING NO DIAL is UnusedExternalListener: the
+ *     deployment believes it attaches somewhere it does not;
+ *   - a declaration the set ALREADY answers is ExternalShadowsListener,
+ *     and one that does not parse is MalformedExternalListener.
+ *
+ * An endpoint is matched by STRING, so one that is not UTF-8 is refused
+ * and never decoded lossily. */
+z_result_t wz_capi_c_config_validate_topology(
     const z_loaned_config_t *const *configs,
     const char *const *names,
     size_t count,
@@ -571,7 +509,7 @@ bool wz_capi_c_internal_config_verdict_check(
  * access_control of `config` lets it through, which rule decided, and
  * when the answer depends on something about the sender you did not
  * state, what that is. The verdict is the one a node opened from the same
- * config enforces: the config is read as wz_capi_c_config_validate_rows
+ * config enforces: the config is read as wz_capi_c_config_validate
  * reads it, access_control is compiled as the node's enforcer compiles it,
  * and every answer is that enforcer's own decision, not a second reading
  * of the rules.
@@ -671,7 +609,7 @@ bool wz_capi_c_internal_config_verdict_check(
  * empty `out_answers`, and reports EVERY refusal in the call as a row:
  *
  *   - a config that cannot be read: the code and the row
- *     wz_capi_c_config_validate_rows gives for it;
+ *     wz_capi_c_config_validate gives for it;
  *   - an access_control that reads and cannot become a policy (a policy
  *     naming a rule or subject no entry defines, an id given twice, a blank
  *     username, ...): Z_EPARSE, the row named after the reason
