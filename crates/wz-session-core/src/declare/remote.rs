@@ -3118,7 +3118,7 @@ impl RowSaid {
     /// The same token, marked unheard as a group was asked for its members' tokens on keys of which one
     /// meets its own (`asked`) or none does. One told gone carries no mark.
     #[cfg(any(
-        test,
+        all(test, feature = "alloc", feature = "codec-declare"),
         all(
             feature = "session-multicast",
             feature = "alloc",
@@ -3139,7 +3139,10 @@ impl RowSaid {
 
     /// Whether the token is unheard, and no ask made since it was said was on a key that meets its own
     /// ([`Self::asked_for`]): that an answer leaves it out says nothing of it.
-    #[cfg(any(test, all(feature = "codec-declare", feature = "storage-profile")))]
+    #[cfg(all(
+        feature = "codec-declare",
+        any(feature = "storage-profile", all(test, feature = "alloc"))
+    ))]
     fn apart(self) -> bool {
         self.0[1] & APART != 0 && self.unheard()
     }
