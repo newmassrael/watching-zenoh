@@ -965,8 +965,7 @@ fn main() {
     let some_unsaid = plans || replies_wait || ((one_lock || send_lock) && behind_waiters);
     if set("CARGO_FEATURE_LINK_FACTS")
         && waits_find_lost
-        && !dial_alone
-        && (some_unsaid || send_waits)
+        && ((some_unsaid && !dial_alone) || send_waits)
     {
         println!("cargo:rustc-cfg=wz_legs_said");
     }

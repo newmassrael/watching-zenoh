@@ -13736,8 +13736,8 @@ pub(super) fn took_nothing(read: Result<Took, StepRefused>) -> Result<Took, Sess
 struct ReadPasses {
     /// Until when they go on, on the session's clock in microseconds: 0 where nothing says so yet.
     until_us: u64,
-    /// How many units more a read that has no time may take past that.
-    may_hold: u32,
+    /// How many units they took: what ends a read that has no time.
+    units: u32,
     /// What they came to.
     took: Took,
 }
@@ -15657,7 +15657,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What is kept from pass to pass lies under every callback of the read.
         let mut passes = ReadPasses {
             until_us: 0,
-            may_hold: 0,
+            units: 0,
             took: Took::NONE,
         };
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -15711,11 +15711,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let timed = passes.until_us != 0 && wait_us != 0;
         if passes.until_us == 0 {
             passes.until_us = now_us.saturating_add(HELD_FOR_US);
-            passes.may_hold = HELD_AT_LEAST;
         }
         let left_us = passes.until_us.saturating_sub(now_us);
-        passes.may_hold = passes.may_hold.saturating_sub(last.units);
-        if left_us == 0 && passes.may_hold == 0 {
+        let (least, most) = if timed {
+            (0, u32::MAX)
+        } else {
+            (HELD_AT_LEAST, HELD_AT_MOST)
+        };
+        passes.units = passes.units.saturating_add(last.units);
+        if passes.units >= most || (left_us == 0 && passes.units >= least) {
             return None;
         }
         *at = StepRead::default();
