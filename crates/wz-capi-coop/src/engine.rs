@@ -4514,8 +4514,8 @@ pub(crate) struct Takes {
     /// The turns a droppable publish spun on a held session before it tried the session again.
     #[cfg(all(feature = "push", not(wz_one_link)))]
     pub(crate) spins: core::sync::atomic::AtomicUsize,
-    /// The faces a send that may not be dropped passed over in a pass for another send's wait for
-    /// their room, which stands ahead of it.
+    /// The faces a send that may not be dropped, or any send to a group, passed over in a pass for
+    /// another send's wait for their room, which stands ahead of it.
     #[cfg(wz_behind_waiters)]
     pub(crate) passed_behind: core::sync::atomic::AtomicUsize,
     /// The next reads that count a reach of the faces as they gather their wait, which changes
