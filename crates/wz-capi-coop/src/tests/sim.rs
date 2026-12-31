@@ -7424,7 +7424,7 @@ impl Sim {
     /// reading and writing it no more, as zenoh-pico does the socket of a peer it dialled
     /// (`vendor/zenoh-pico/src/transport/peer.c` @ `_owns_socket`): its stack takes what comes, and
     /// the other end never reads the end of the stream.
-    #[cfg(all(feature = "listen", feature = "push"))]
+    #[cfg(all(feature = "listen", feature = "push", feature = "query"))]
     pub(super) fn keeps_its_socket(&self, at: SocketAddr) {
         let mut net = self.net.state();
         let end = net.streams.iter().find(|(_, end)| end.local == at);

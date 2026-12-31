@@ -861,15 +861,16 @@ fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
 }
 
 /// An open over memory said zero leaves every row it says it does not write ([`ArenaRun::Kept`])
-/// zero, and writes some byte of the rows ahead of them: the side a part answers
-/// (`ArenaPart::run`) is the side it lies on. A byte written zero again is not seen. Turned red by a
+/// zero, and writes some byte of the rows ahead of them and of its first link's: the side a part answers
+/// (`ArenaPart::run`) is the side it lies on, each row read where the plan moved it to
+/// (`ArenaPlan::place_on_pages`). A byte written zero again is not seen. Turned red by a
 /// part that answers another side than its first writer's, as a table whose making writes a record
-/// of its own among its rows.
+/// of its own among its rows, or by a run of rows that lies elsewhere than its room leaves it.
 #[test]
 fn an_open_writes_no_row_that_says_its_first_user_does() {
     use super::sim::SimIpLinks;
     use super::CatchAll;
-    use crate::arena::ArenaRun;
+    use crate::arena::{ArenaPart, ArenaRow, ArenaRun};
 
     /// The allocator, its blocks zero and said so.
     struct Zeroed(Counted);
@@ -900,10 +901,32 @@ fn an_open_writes_no_row_that_says_its_first_user_does() {
     let _engine = opened_in(&sim, AnyMemory::of(&BLOCK));
     let head = Arena::span(IpEngine::IMAGE_BYTES).expect("an image in the space");
     let mut at = BLOCK.0.at.load(Ordering::SeqCst).wrapping_add(head);
+    let span = |row: ArenaRow| row.span().expect("a row of the arena");
+    // The bytes of the body the plan laid out ahead of the row of `part`, before it moved a run.
+    let laid = |part: ArenaPart| -> usize {
+        let body = plan.rows().filter(|row| row.name.in_body());
+        body.take_while(|row| row.name != part).map(span).sum()
+    };
+    // How far the run past the room `part` moved back into it.
+    let moved = |part: ArenaPart| match part {
+        #[cfg(wz_links_lent)]
+        ArenaPart::LinkBufferRoom => {
+            laid(ArenaPart::LinkReceiveBuffers) - plan.transport().link_rows().rx_at.offset()
+        }
+        #[cfg(wz_rows_apart)]
+        ArenaPart::EngineRowRoom => {
+            laid(ArenaPart::EngineRows) - plan.places().engine_rows_at().offset()
+        }
+        _ => 0,
+    };
     let mut wrote = [0_usize; 2];
+    let mut of_link = 0;
     let mut strays = Vec::new();
+    let mut back = 0;
     for row in plan.rows() {
-        let bytes = row.span().expect("a row of the arena");
+        let run = moved(row.name);
+        back += run;
+        let bytes = span(row) - run;
         // SAFETY: the row lies in the block the engine holds, written whole as it was reserved, and
         // this test's thread, the one that steps the engine, writes none of it meanwhile.
         let written = unsafe { core::slice::from_raw_parts(at, bytes) }
@@ -915,8 +938,24 @@ fn an_open_writes_no_row_that_says_its_first_user_does() {
         if kept && written != 0 {
             strays.push((row.name, written));
         }
-        std::println!("{:?} {:?} {bytes} {written}", row.name, row.name.run());
+        let (part, side) = (row.name, row.name.run());
+        std::println!("{part:?} {side:?} {bytes} {written}");
         at = at.wrapping_add(bytes);
+        match part {
+            ArenaPart::LinkReceiveBuffers | ArenaPart::LinkReceiveHeads => of_link += written,
+            // The links' run ends here, and what it moved back by is left past it.
+            ArenaPart::LinkTransmitSlots => {
+                of_link += written;
+                at = at.wrapping_add(core::mem::take(&mut back));
+            }
+            _ => {}
+        }
+    }
+    if cfg!(wz_links_lent) {
+        assert!(
+            of_link > 0,
+            "CONTROL: its first link's rows are where it reads"
+        );
     }
     assert!(wrote[0] > 0, "CONTROL: the open writes the rows ahead");
     assert_eq!(strays, [], "rows the open wrote");

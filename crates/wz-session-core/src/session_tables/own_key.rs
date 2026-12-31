@@ -340,34 +340,29 @@ impl KeyStated {
         }
     }
 
-    /// The key of an entity of `kind` on a session whose `entity-key-declaration` is `keys`, which
-    /// its caller names by the declaration `named`, or by its text for the id `0`: under `zenoh` a
-    /// key named by its text is declared and announced as that library declares one of the kind
-    /// ([`EntityKeyDeclaration::rule`]). Any other key goes as its caller named it
-    /// ([`Self::on_callers`]): the declaration it names was made for it already, and the door of an
-    /// entity declared as zenoh-pico does states its own rule.
-    pub const fn ruled(
-        keys: EntityKeyDeclaration,
-        kind: ListenerKind,
-        named: KeyexprRef,
-        retracts: bool,
-    ) -> Self {
-        let stated = Self::on_callers(named, retracts);
+    /// The key of an entity of `kind` named by its caller's declaration alone ([`Self::on_callers`]),
+    /// on a session whose `entity-key-declaration` is `keys`: under `zenoh` a key named by its text is
+    /// declared and announced as that library declares one of the kind
+    /// ([`EntityKeyDeclaration::rule`]). Any other key goes as its caller named it: the declaration it
+    /// names was made for it already, and the door of an entity declared as zenoh-pico does states its
+    /// own rule.
+    pub const fn ruled(self, keys: EntityKeyDeclaration, kind: ListenerKind) -> Self {
         let keyed = match kind {
             ListenerKind::Samples => KeyedKind::Subscriber,
             ListenerKind::Queries => KeyedKind::Queryable,
             // A token and a liveliness subscriber declare no key of their own under `zenoh`, and
             // the other kinds are told to no peer.
-            _ => return stated,
+            _ => return self,
         };
-        if named.id != 0 || !matches!(in_build(keys), EntityKeyDeclaration::Zenoh) {
-            return stated;
+        let by_text = matches!(self.held, Some(held) if held.declaration.id == 0);
+        if !by_text || !matches!(in_build(keys), EntityKeyDeclaration::Zenoh) {
+            return self;
         }
         let rule = keys.rule(keyed);
         Self {
             cut: rule.own,
             announced: rule.on_callers_key,
-            ..stated
+            ..self
         }
     }
 
