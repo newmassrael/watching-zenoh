@@ -14240,6 +14240,59 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.join_group(params, list)
     }
 
+    /// End the member the group may hold at this node's address, ahead of the first JOIN of a session:
+    /// a Close, at once and in a datagram of its own, as this crate's walk reads a datagram to its Close
+    /// alone. Whether the link took it. A zenoh node knows a member by its address and numbers it on
+    /// from the last frame it took of it, whatever its JOINs state
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `fn handle_join_from_peer`), so it drops what a node
+    /// that starts again there sends, as many frames as the life before sent. A node's Close from an
+    /// address no member is at is read as nothing.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-close",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "storage-profile",
+        feature = "transport-keepalive",
+        wz_data_send
+    ))]
+    pub fn send_close_before_join(
+        &self,
+        params: &crate::multicast_params::MulticastParams,
+    ) -> bool {
+        self.settle_group(params);
+        self.route().send_unframed(
+            &crate::handshake_encode::multicast_close_of_former(),
+            crate::transport_tx::Unframed::KeepAlive(crate::reliability::Reliability::Reliable),
+        )
+    }
+
+    /// Read the form of the group's datagrams off its parameters, where nothing left on the link yet: no
+    /// handshake offers a group's compression or its conduits, and its members read every datagram of
+    /// the link as the parameters say, the first among them.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "storage-profile",
+        feature = "transport-keepalive",
+        wz_data_send
+    ))]
+    #[inline(always)]
+    fn settle_group(&self, params: &crate::multicast_params::MulticastParams) {
+        #[cfg(any(feature = "transport-compression", feature = "transport-qos"))]
+        if !self.is_established() {
+            #[cfg(feature = "transport-compression")]
+            {
+                self.fact_is_compression(|compresses| *compresses = params.compression);
+                self.link.tx.settle_compression(params.compression);
+            }
+            #[cfg(feature = "transport-qos")]
+            self.fact_is_qos(|conduits| *conduits = params.is_qos);
+        }
+        #[cfg(not(any(feature = "transport-compression", feature = "transport-qos")))]
+        let _ = params;
+    }
+
     /// Both doors' one body ([`Self::send_join`], `Self::send_join_of_list`).
     #[cfg(all(
         feature = "session-multicast",
@@ -14254,19 +14307,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params: &crate::multicast_params::MulticastParams,
         #[cfg(feature = "group-key-form")] list: Option<u64>,
     ) -> bool {
-        // No handshake offers a group's compression or its conduits: its members read every
-        // datagram of the link as the group's parameters say, the JOIN that establishes it among
-        // them.
-        #[cfg(any(feature = "transport-compression", feature = "transport-qos"))]
-        if !self.is_established() {
-            #[cfg(feature = "transport-compression")]
-            {
-                self.fact_is_compression(|compresses| *compresses = params.compression);
-                self.link.tx.settle_compression(params.compression);
-            }
-            #[cfg(feature = "transport-qos")]
-            self.fact_is_qos(|conduits| *conduits = params.is_qos);
-        }
+        self.settle_group(params);
         let route = self.route();
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());
         route.advertise(self.negotiated_sn_mask(), &mut next);

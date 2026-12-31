@@ -3741,6 +3741,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.find_by_src(src)
     }
 
+    /// Whether the member at `src` is yet to send anything reliably, by its last JOIN and what was heard
+    /// since: it has declared nothing, so no life before is held under it.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn begins_at(&self, src: SocketAddr) -> bool {
+        self.find_by_src(src)
+            .and_then(|row| self.peers.get(row))
+            .is_some_and(|peer| peer.rx.gates().heard_none_since_start())
+    }
+
     /// Whether a JOIN of `terms` from `src` says that a reliable message of the member there was
     /// lost: the number it sends next is past one this node did not hear. Asked before the JOIN is
     /// met, which moves the member's numbers to those it states.
@@ -5932,6 +5946,33 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             None => false,
         }
+    }
+
+    /// End what stood at `src`, which a session that begins there says is over: its departure is the one a
+    /// Close announces, and its row remembers its node all the same, as the word may have come behind what
+    /// the new life said, which ends with it here. The node met next is one that returned, so what it
+    /// declares is asked for and is news, however soon after this session joined. It goes on in no life
+    /// before: the row keeps none of its numbers.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn ends_former(
+        &mut self,
+        src: SocketAddr,
+        on_evict: impl FnOnce(usize, &mut W::Chains),
+    ) -> Option<MulticastPeerLost> {
+        let idx = self.find_by_src(src)?;
+        let lost = self.let_go_row(idx, MulticastPeerLostReason::Replaced, on_evict);
+        if let Some(peer) = self.peers.get(idx) {
+            peer.rx.gates().clear();
+        }
+        lost.map(|lost| MulticastPeerLost {
+            reason: MulticastPeerLostReason::Closed,
+            ..lost
+        })
     }
 
     /// Let the member in row `idx` go for `reason`: its address leaves the index, its machine is
