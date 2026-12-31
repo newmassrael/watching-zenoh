@@ -7599,6 +7599,21 @@
 "wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_own_row:194af306 session-step" = ""
 "wz-capi-pico:advanced::tests::an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_own_row:194af306 time-base" = ""
 
+# An advanced publisher and subscriber on sessions of the simulated world over a closed key set that
+# states their own key alone (`key-set-closed`), and what a closed peer hears of their parts.
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78" = "wz-capi-pico|hook|advanced::tests::closed_set::|"
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 advanced" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 app-transport" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 config-drive" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 config-limits" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 config-policy" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 connectivity" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 entity-link-table" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 key-set-closed" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 link-set-reads" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 session-step" = ""
+"wz-capi-pico:advanced::tests::closed_set:::9e7f8f78 time-base" = ""
+
 # The advanced plane without the node clock its publisher stamps from (`advanced-node-clock`,
 # off in the zenoh-pico preset), on the cooperative engine: the session holds no clock, so a
 # sample takes the system clock's time. NOT YET MEASURED.

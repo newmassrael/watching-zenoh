@@ -20,8 +20,8 @@
 //!   counts nothing.
 //! * A key is looked up as it is spelled, and nothing is matched: a key that a declared wildcard
 //!   would cover is not in the set unless it is declared itself (decision D4).
-//! * A message on an advanced publisher's own `@adv` key is judged by the key the publisher is on
-//!   ([`KeyCatalogue::key_of_message`]), as the ids in it cannot be stated ahead.
+//! * A message on a key the library derives of an advanced publisher's or subscriber's, `K/@adv/...`,
+//!   is judged by `K` ([`KeyCatalogue::key_of_message`]), as the ids in it cannot be stated ahead.
 //! * A pattern is a key of the set when it is declared, so declaring a subscriber on `a/**` is
 //!   admitted by the text `a/**` and not by what it would match.
 //! * The gate owns no table and no memory beyond its counters; the catalogue is borrowed, and the
@@ -94,8 +94,7 @@ pub enum Admitted {
     Unchecked,
     /// The gate is closed and the key is this one of the set.
     Key(KeyId),
-    /// The gate is closed and the key is an advanced publisher's own, made of this one of the set.
-    /// It has no number of its own: what it reaches is matched by its text.
+    /// The gate is closed and the key is one the library derives of this one of the set. It has no number of its own: what it reaches is matched by its text.
     DerivedOf(KeyId),
 }
 
@@ -210,7 +209,7 @@ impl<'a> KeyGate<'a> {
     }
 
     /// Admit a key that is one of the set: the key of a message, or of a resource a peer declares.
-    /// An advanced publisher's own key is admitted as the key it is made of is
+    /// A key the library derives of an advanced entity's is admitted as the key it is made of is
     /// ([`KeyCatalogue::key_of_message`]).
     pub fn admit_key(&mut self, text: &str) -> Result<Admitted, Refusal> {
         let Some(catalogue) = self.catalogue else {
@@ -429,13 +428,13 @@ pub(crate) mod tests {
         );
     }
 
-    /// An advanced publisher's own key is admitted as the key it is made of: refused where the set
+    /// A key the library derives is admitted as the key it is made of: refused where the set
     /// does not state that one, and allowed a peer that is allowed that one. A declaration of the
     /// program's on such a key is judged by its whole text. Turned red by a gate that looks up a
     /// message's whole text alone, that asks no peer of a derived key, or that admits a declaration
     /// by the key its text is made of.
     #[test]
-    fn a_publishers_own_key_is_admitted_as_the_key_it_is_made_of() {
+    fn a_derived_key_is_admitted_as_the_key_it_is_made_of() {
         const OWN: &str = "a/b/@adv/pub/2e/7/_";
         let mut gate = KeyGate::closed(&TABLE);
         assert_eq!(gate.admit_key("a/b"), Ok(Admitted::Key(KeyId::new(2))));

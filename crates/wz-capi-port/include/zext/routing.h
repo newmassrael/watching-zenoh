@@ -657,10 +657,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
  * alone: what the library declares beside it, a cache's queryable, a token or
  * what a heartbeat is sent and heard on, stands on a key made of that one,
  * <key>/@adv/..., which holds ids no set can state ahead, and is not asked of
- * the set. A peer's message on <key>/@adv/pub/<zid>/<id>/..., an advanced
- * publisher's heartbeat, is taken where <key> is a key of the set, and reaches
- * the subscribers whose keys match it. A set that states such a key as well
- * means the same.
+ * the set. A peer's message on such a key, an advanced publisher's heartbeat,
+ * is taken where <key> is a key of the set, and reaches the subscribers whose
+ * keys match it. A set that states such a key as well means the same.
  * Sized: the whole struct is its base. An entity's row is 4 bytes and stays so.
  * Requires: key-set-closed. Stable. */
 typedef struct zext_key_set_entity_t {

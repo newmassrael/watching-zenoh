@@ -861,7 +861,7 @@ mod tests {
         assert_eq!((lent.len(), owned.len()), (1, 1));
     }
 
-    /// A message on an advanced publisher's own key, made of a key of the set, reaches the subscriber
+    /// A message on a key the library derives of one of the set, a heartbeat's, reaches the subscriber
     /// whose key matches its text, on both paths, and not the one on the key it is made of. Turned
     /// red by a delivery by the number of the key it is made of.
     #[cfg(feature = "key-set-closed")]

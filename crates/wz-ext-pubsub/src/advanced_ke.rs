@@ -21,18 +21,9 @@ use crate::advanced_contract::AdvancedContract;
 
 use crate::prelude::*;
 
-/// The chunks of a publisher's own key, spelled once for the writers here, the readers of
+/// The chunks of an advanced entity's keys, spelled once for the writers here, the readers of
 /// `advanced_subscriber` and the closed key set, which judges such a key by the one it is made of.
-pub use wz_session_core::advanced_key::{KE_ADV_PREFIX, KE_ADV_PUB, KE_ADV_UHLC};
-
-/// The subscriber kind chunk under `@adv` (zenoh `KE_SUB`, admin.rs:56):
-/// `@adv/sub/...`. The sibling of [`KE_ADV_PUB`] — a subscriber that opts into
-/// detection publishes a liveliness token here so a third party can see it,
-/// exactly as a publisher does under `pub`.
-///
-/// R2819 — upstream keeps `.subscriber_detection()` independent of `.recovery()`, so the
-/// reading of this chunk does not depend on the recovery plane.
-pub const KE_ADV_SUB: &str = "sub";
+pub use wz_session_core::advanced_key::{KE_ADV_PREFIX, KE_ADV_PUB, KE_ADV_SUB, KE_ADV_UHLC};
 
 /// The trailing empty meta chunk zenoh appends to the `@adv` suffix
 /// (`KE_EMPTY = ke!("_")`, zenoh admin.rs:58) "because of a routing matching bug"

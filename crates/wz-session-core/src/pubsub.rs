@@ -2956,8 +2956,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
 pub(crate) enum Admission {
     /// Dropped: the key is outside the closed key set.
     Refused,
-    /// Of no number: an open table, a message of the application's own, or an advanced publisher's
-    /// own key, admitted as the key it is made of. Delivered by matching.
+    /// Of no number: an open table, a message of the application's own, or a key the library derives
+    /// of an advanced entity's, admitted as that one is. Delivered by matching.
     Matched,
     /// A key of the closed key set, by number. Delivered by the selection of that key.
     Numbered(KeyId),

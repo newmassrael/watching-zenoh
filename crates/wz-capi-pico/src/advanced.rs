@@ -3675,6 +3675,87 @@ mod tests {
             }
         }
 
+        /// The tokens of an advanced publisher and of an advanced subscriber of a session over a closed
+        /// set reach the liveliness subscriber of one over a closed set, each set naming the
+        /// entities' own key alone. The CONTROL is the pair over open sets. Turned red by a peer that
+        /// takes only the declarations its set names by their whole text.
+        #[test]
+        fn the_tokens_of_advanced_entities_reach_a_peer_of_a_closed_set() {
+            let names = [
+                (ZEXT_ENTITY_PUBLISHER, 0, HELD),
+                (ZEXT_ENTITY_SUBSCRIBER, 0, HELD),
+            ];
+            for (set, sort) in [(&[][..], "open"), (&names[..], "closed")] {
+                let world = World::new();
+                state_next(&world, set, None);
+                let watcher = world.listening();
+                let (tokens, dropped) = (AtomicUsize::new(0), AtomicUsize::new(0));
+                let mut watching: z_owned_subscriber_t;
+                // SAFETY: every pointer is to a live value for the call, and the count outlives the
+                // subscriber, which is dropped below.
+                unsafe {
+                    watching = core::mem::zeroed();
+                    let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                    let context = core::ptr::from_ref(&tokens).cast_mut().cast();
+                    assert_eq!(
+                        z_closure_sample(&mut closure, Some(count_sample), None, context),
+                        Z_OK
+                    );
+                    assert_eq!(
+                        crate::liveliness::z_liveliness_declare_subscriber(
+                            z_session_loan(&*watcher),
+                            &mut watching,
+                            &key("demo/closed/held/@adv/**"),
+                            z_closure_sample_move(&mut closure),
+                            core::ptr::null_mut(),
+                        ),
+                        Z_OK
+                    );
+                }
+                state_next(&world, set, Some(ZID));
+                let session = world.dialling();
+                let mut publisher = publishing(&session, sort);
+                world.turns_until("the publisher's token", || {
+                    tokens.load(Ordering::SeqCst) == 1
+                });
+                let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+                let mut callback = counted_sample_closure(&dropped);
+                // SAFETY: the options are plain data, filled by their default; every other pointer is
+                // to a live value for the call, which takes the closure.
+                let declared = unsafe {
+                    let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+                    ze_advanced_subscriber_options_default(&mut options);
+                    options.subscriber_detection = true;
+                    ze_declare_advanced_subscriber(
+                        z_session_loan(&*session),
+                        &mut subscriber,
+                        &key(HELD),
+                        &mut callback,
+                        &mut options,
+                    )
+                };
+                assert_eq!(declared, Z_OK, "the subscriber over an {sort} set");
+                world.turns_until("the subscriber's token", || {
+                    tokens.load(Ordering::SeqCst) == 2
+                });
+                // SAFETY: each is live and let go of once.
+                unsafe {
+                    assert_eq!(
+                        ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(
+                            &mut subscriber
+                        )),
+                        Z_OK
+                    );
+                    assert_eq!(
+                        ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+                        Z_OK
+                    );
+                    z_subscriber_drop(z_subscriber_move(&mut watching));
+                }
+                world.end([session, watcher]);
+            }
+        }
+
         /// A receiver whose closed set also names the very key the publisher's heartbeats come on
         /// hears what one whose set does not name it hears. Turned red by a heartbeat delivered
         /// otherwise where its whole text is of the set.
