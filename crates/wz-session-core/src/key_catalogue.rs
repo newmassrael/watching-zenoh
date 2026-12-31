@@ -107,6 +107,16 @@ impl KeyId {
     }
 }
 
+/// The key of the set a message is judged by ([`KeyCatalogue::key_of_message`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageKey {
+    /// The message's own key, which the set states.
+    Stated(KeyId),
+    /// The key an advanced publisher's own key is made of. The message is on neither that key nor
+    /// any other the set numbers, so what it reaches is matched by its text.
+    DerivedOf(KeyId),
+}
+
 /// An entity of the image: its row in the entity table. Laid out as a `u16`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
@@ -345,6 +355,19 @@ impl<'a> KeyCatalogue<'a> {
             }
         }
         None
+    }
+
+    /// The key of the set a message on `text` is judged by: `text` itself where the set states it,
+    /// else the key an advanced publisher's own key is made of
+    /// ([`crate::advanced_key::base_of_publisher_key`]), which holds ids no list can state ahead.
+    /// `None` for a key the set does not admit. Every reader of a peer's message on a closed key set
+    /// asks this one rule.
+    pub fn key_of_message(&self, text: &str) -> Option<MessageKey> {
+        if let Some(key) = self.find_exact(text) {
+            return Some(MessageKey::Stated(key));
+        }
+        let base = crate::advanced_key::base_of_publisher_key(text)?;
+        self.find_exact(base).map(MessageKey::DerivedOf)
     }
 
     /// The entity at `entity`, or `None` for an id that is not in the table.
@@ -656,6 +679,23 @@ pub(crate) mod tests {
         assert_eq!(TABLE.find_exact(""), None);
         assert_eq!(TABLE.find_exact("a/"), None);
         assert_eq!(TABLE.find_exact("b"), None);
+    }
+
+    /// A publisher's own `@adv` key is judged by the key it is made of, where the set states that
+    /// one, and by itself where the set states it. Turned red by a lookup by the whole text alone,
+    /// or by one that takes an `@adv` key whose own key the set does not state.
+    #[test]
+    fn a_publishers_own_key_is_judged_by_the_key_it_is_made_of() {
+        let of = |text| TABLE.key_of_message(text);
+        assert_eq!(of("a/b"), Some(MessageKey::Stated(KeyId::new(2))));
+        assert_eq!(
+            of("a/b/@adv/pub/2e/7/_"),
+            Some(MessageKey::DerivedOf(KeyId::new(2)))
+        );
+        assert_eq!(of("a/c/@adv/pub/2e/7/_"), None, "a/* states no a/c");
+        assert_eq!(of("a/b/@adv/sub/2e/7/_"), None);
+        assert_eq!(of("a/b/@adv/pub"), None);
+        assert_eq!(of("a/b/x"), None);
     }
 
     #[test]

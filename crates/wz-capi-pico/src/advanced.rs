@@ -1363,7 +1363,11 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities<'_> {
         ));
         crate::door::declare_part(
             facts_of(role),
-            self.of,
+            crate::door::PartsOf {
+                // Every other entity is on a key made of the subscriber's own.
+                derived: !matches!(role, EntityRole::Subscriber),
+                ..self.of
+            },
             keyexpr,
             self.existing(),
             crate::session::RowAsk::Listener(&mut Some(order)),
@@ -3375,8 +3379,11 @@ mod tests {
 
         use super::*;
         use crate::config::Z_CONFIG_SESSION_ZID_KEY;
-        use crate::entity_kind::{ZEXT_ENTITY_PUBLISHER, ZEXT_ENTITY_SUBSCRIBER};
-        use crate::link_sets::tests::sessions::{count_sample, key, World};
+        use crate::entity_kind::{
+            ZEXT_ENTITY_LIVELINESS_TOKEN, ZEXT_ENTITY_PUBLISHER, ZEXT_ENTITY_QUERYABLE,
+            ZEXT_ENTITY_SUBSCRIBER,
+        };
+        use crate::link_sets::tests::sessions::{count_sample, key, state, World};
         use crate::link_sets::zext_link_set_t;
         use crate::link_table::tests::sessions::{configure_with, Entity};
         use crate::result::ZEXT_ERR_KEY_OUTSIDE_SET;
@@ -3394,19 +3401,32 @@ mod tests {
         const HELD: &str = "demo/closed/held";
         const HEARTBEATS: &str = "demo/closed/held/@adv/pub/**";
         const OUTSIDE: &str = "demo/closed/outside";
+        /// The own key of the publisher on [`HELD`] in another life of its session of [`ZID`]: the
+        /// id in it is of that life.
+        const EARLIER: &str = "demo/closed/held/@adv/pub/0000000000000000000000000000002e/7/_";
 
-        /// Have the next session `world` opens be of the test's zid, over a closed key set of
-        /// `entities`, or an open one where there are none.
-        fn state_next(world: &World, entities: &[Entity<'_>]) {
+        /// Have the next session `world` opens be over a closed key set of `entities`, or an open one
+        /// where there are none, and of the zid `zid`, or one it draws.
+        fn state_next(world: &World, entities: &[Entity<'_>], zid: Option<&'static CStr>) {
             // SAFETY: the sets are static, and the config is the world's next open's, loaned.
-            unsafe {
-                configure_with(world, c"on", entities, &SETS, |config| {
+            let with_zid = move |config: *mut crate::z_loaned_config_t| unsafe {
+                if let Some(zid) = zid {
                     assert_eq!(
-                        zp_config_insert(config, Z_CONFIG_SESSION_ZID_KEY, ZID.as_ptr()),
+                        zp_config_insert(config, Z_CONFIG_SESSION_ZID_KEY, zid.as_ptr()),
                         Z_OK
                     );
+                }
+            };
+            if entities.is_empty() {
+                world.configure_next_open(move |config| {
+                    // SAFETY: as above.
+                    unsafe { state(config, c"on") };
+                    with_zid(config);
                 });
+                return;
             }
+            // SAFETY: as above.
+            unsafe { configure_with(world, c"on", entities, &SETS, with_zid) };
         }
 
         /// The options of a publisher that declares every part it may: its cache's queryable, its
@@ -3427,7 +3447,7 @@ mod tests {
         #[test]
         fn a_set_that_names_an_advanced_publisher_admits_every_part_of_it() {
             let world = World::new();
-            state_next(&world, &[(ZEXT_ENTITY_PUBLISHER, 1, HELD)]);
+            state_next(&world, &[(ZEXT_ENTITY_PUBLISHER, 1, HELD)], Some(ZID));
             let session = world.listening();
             let options = with_every_part();
             let declared = |on: &'static str| {
@@ -3467,7 +3487,7 @@ mod tests {
         #[test]
         fn a_set_that_names_an_advanced_subscriber_admits_every_part_of_it() {
             let world = World::new();
-            state_next(&world, &[(ZEXT_ENTITY_SUBSCRIBER, 0, HELD)]);
+            state_next(&world, &[(ZEXT_ENTITY_SUBSCRIBER, 0, HELD)], Some(ZID));
             let session = world.listening();
             let dropped = AtomicUsize::new(0);
             let declared = |on: &'static str, detected: bool, heartbeat: bool| {
@@ -3544,52 +3564,57 @@ mod tests {
             }
         }
 
-        /// The heartbeats of an advanced publisher of a stated zid, its session over a closed set of
-        /// its own key where `sender_closed`, reach the subscriber of a session over a closed set
-        /// where `receiver_closed`, which names the samples' key and the heartbeats' pattern and no
-        /// publisher's own key; the subscriber on the samples' key hears its sample and no heartbeat.
-        fn heartbeats_reach(sender_closed: bool, receiver_closed: bool) {
-            let case = |closed| if closed { "closed" } else { "open" };
-            let what = std::format!(
-                "from a set {} to one {}",
-                case(sender_closed),
-                case(receiver_closed)
-            );
-            let world = World::new();
-            let hears = [
-                (ZEXT_ENTITY_SUBSCRIBER, 0, HELD),
-                (ZEXT_ENTITY_SUBSCRIBER, 0, HEARTBEATS),
-            ];
-            let hears: &[Entity<'_>] = if receiver_closed { &hears } else { &[] };
-            // The receiver's zid is one it draws: the test's is the publisher's.
-            // SAFETY: the sets are static, and the config is the world's next open's, loaned.
-            unsafe { configure_with(&world, c"on", hears, &SETS, |_| {}) };
-            let receiver = world.listening();
-            let (samples, heartbeats) = (AtomicUsize::new(0), AtomicUsize::new(0));
-            let subscribers = [
-                counting(&receiver, HELD, &samples),
-                counting(&receiver, HEARTBEATS, &heartbeats),
-            ];
-            let puts: [Entity<'_>; 1] = [(ZEXT_ENTITY_PUBLISHER, 0, HELD)];
-            state_next(&world, if sender_closed { &puts } else { &[] });
-            let sender = world.dialling();
+        /// The rows of a receiver that hears a publisher on [`HELD`] and its heartbeats, and names no
+        /// publisher's own key.
+        const HEARS: [Entity<'static>; 2] = [
+            (ZEXT_ENTITY_SUBSCRIBER, 0, HELD),
+            (ZEXT_ENTITY_SUBSCRIBER, 0, HEARTBEATS),
+        ];
+
+        /// What the subscribers of [`HEARS`] on a session of it count.
+        #[derive(Default)]
+        struct Counts {
+            samples: AtomicUsize,
+            heartbeats: AtomicUsize,
+        }
+
+        impl Counts {
+            fn subscribers(&self, session: &z_owned_session_t) -> [z_owned_subscriber_t; 2] {
+                [
+                    counting(session, HELD, &self.samples),
+                    counting(session, HEARTBEATS, &self.heartbeats),
+                ]
+            }
+        }
+
+        /// An advanced publisher on [`HELD`] of `session`, declared with every part.
+        fn publishing(session: &z_owned_session_t, what: &str) -> ze_owned_advanced_publisher_t {
             let mut publisher = ze_owned_advanced_publisher_t::null_value();
             // SAFETY: every pointer is to a live value for the call.
             let code = unsafe {
-                let zs = z_session_loan(&*sender);
+                let zs = z_session_loan(session);
                 ze_declare_advanced_publisher(zs, &mut publisher, &key(HELD), &with_every_part())
             };
             assert_eq!(code, Z_OK, "the publisher, {what}");
+            publisher
+        }
+
+        /// One sample of `publisher` and then its heartbeats reach the subscribers `counts` counts:
+        /// the one on the samples' key hears its sample and no heartbeat. Then each entity goes.
+        fn heard(
+            world: &World,
+            mut publisher: ze_owned_advanced_publisher_t,
+            subscribers: [z_owned_subscriber_t; 2],
+            counts: &Counts,
+            what: &str,
+        ) {
             world.turns_to_rest();
             assert_eq!(put_through_door(&publisher), Z_OK);
-            world.turns_until("the sample", || samples.load(Ordering::SeqCst) == 1);
-            let heard = world.turn_until(|| heartbeats.load(Ordering::SeqCst) >= 2);
-            assert!(heard, "the heartbeats, {what}");
-            assert_eq!(
-                samples.load(Ordering::SeqCst),
-                1,
-                "a heartbeat is no sample of the publisher's key, {what}"
-            );
+            let samples = || counts.samples.load(Ordering::SeqCst);
+            world.turns_until("the sample", || samples() == 1);
+            let beats = || counts.heartbeats.load(Ordering::SeqCst);
+            assert!(world.turn_until(|| beats() >= 2), "the heartbeats, {what}");
+            assert_eq!(samples(), 1, "a heartbeat is no sample of the key, {what}");
             // SAFETY: each is live and let go of once.
             unsafe {
                 assert_eq!(
@@ -3600,6 +3625,26 @@ mod tests {
                     z_subscriber_drop(z_subscriber_move(&mut subscriber));
                 }
             }
+        }
+
+        /// The heartbeats of a publisher of a session over a closed set of `puts`, an open one for
+        /// none, reach the subscriber of a session over one of `hears`.
+        fn heartbeats_reach(puts: &[Entity<'_>], hears: &[Entity<'_>]) {
+            let what = std::format!("from {puts:?} to {hears:?}");
+            let world = World::new();
+            state_next(&world, hears, None);
+            let receiver = world.listening();
+            let counts = Counts::default();
+            let subscribers = counts.subscribers(&receiver);
+            state_next(&world, puts, Some(ZID));
+            let sender = world.dialling();
+            heard(
+                &world,
+                publishing(&sender, &what),
+                subscribers,
+                &counts,
+                &what,
+            );
             world.end([sender, receiver]);
         }
 
@@ -3609,16 +3654,58 @@ mod tests {
         /// subscribers of the samples' key.
         #[test]
         fn heartbeats_reach_a_closed_receiver_that_names_the_samples_key() {
-            heartbeats_reach(false, false);
-            heartbeats_reach(false, true);
+            heartbeats_reach(&[], &[]);
+            heartbeats_reach(&[], &HEARS);
         }
 
-        /// As above with the publisher's session over a closed set too, which names the publisher
-        /// alone: to an open receiver, then to a closed one.
+        /// As above with the publisher's session over a closed set too: one that names the publisher
+        /// alone, and one that names the own key an earlier life of the publisher declared its cache's
+        /// queryable and its token on, which means the same.
         #[test]
         fn heartbeats_reach_a_receiver_from_a_publisher_of_a_closed_set() {
-            heartbeats_reach(true, false);
-            heartbeats_reach(true, true);
+            let alone = [(ZEXT_ENTITY_PUBLISHER, 0, HELD)];
+            let earlier = [
+                (ZEXT_ENTITY_PUBLISHER, 0, HELD),
+                (ZEXT_ENTITY_QUERYABLE, 0, EARLIER),
+                (ZEXT_ENTITY_LIVELINESS_TOKEN, 0, EARLIER),
+            ];
+            for puts in [&alone[..], &earlier[..]] {
+                heartbeats_reach(puts, &[]);
+                heartbeats_reach(puts, &HEARS);
+            }
+        }
+
+        /// A receiver whose closed set also names the very key the publisher's heartbeats come on
+        /// hears what one whose set does not name it hears. Turned red by a heartbeat delivered
+        /// otherwise where its whole text is of the set.
+        #[test]
+        fn a_set_that_names_a_publishers_own_key_too_means_the_same() {
+            for named in [false, true] {
+                let what = std::format!("the publisher's own key named: {named}");
+                let world = World::new();
+                state_next(&world, &[], Some(ZID));
+                let sender = world.listening();
+                let publisher = publishing(&sender, &what);
+                // SAFETY: the publisher and its session are live.
+                let own = unsafe {
+                    let handle = session_handle(z_session_loan(&*sender)).expect("an open session");
+                    let engine = engine_held(handle);
+                    let eid = (*publisher.handle.cast::<AdvPubState>())
+                        .publisher
+                        .entity_id(engine);
+                    crate::advanced_block::sequenced_adv_key(engine, HELD, eid)
+                };
+                let mut hears = alloc::vec::Vec::from(HEARS);
+                if named {
+                    hears.push((ZEXT_ENTITY_SUBSCRIBER, 0, own.as_str()));
+                }
+                state_next(&world, &hears, None);
+                let receiver = world.dialling();
+                let counts = Counts::default();
+                let subscribers = counts.subscribers(&receiver);
+                heard(&world, publisher, subscribers, &counts, &what);
+                world.end([receiver, sender]);
+            }
         }
     }
 

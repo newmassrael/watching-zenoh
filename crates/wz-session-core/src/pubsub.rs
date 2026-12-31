@@ -2956,7 +2956,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
 pub(crate) enum Admission {
     /// Dropped: the key is outside the closed key set.
     Refused,
-    /// Not looked up: an open table, or a message of the application's own. Delivered by matching.
+    /// Of no number: an open table, a message of the application's own, or an advanced publisher's
+    /// own key, admitted as the key it is made of. Delivered by matching.
     Matched,
     /// A key of the closed key set, by number. Delivered by the selection of that key.
     Numbered(KeyId),
@@ -2986,7 +2987,7 @@ pub(crate) fn peer_admission(
     gate.admit_key_from(class, PeerOp::Publish, keyexpr)
         .map(|admitted| match admitted {
             Admitted::Key(key) => Admission::Numbered(key),
-            Admitted::Unchecked => Admission::Matched,
+            Admitted::Unchecked | Admitted::DerivedOf(_) => Admission::Matched,
         })
 }
 

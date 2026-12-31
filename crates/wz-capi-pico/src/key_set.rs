@@ -13,7 +13,11 @@
 //! `zext_config_set_link_sets` are: no heap and no limit, which a build with no heap needs. A
 //! session whose `key-set` policy resolves `closed` takes a peer's message, a key a peer
 //! declares, a reply and a local declaration only as the table admits them; `z_open` refuses a
-//! config that states a table its session would not ask (`key-set` open). Each entity row names
+//! config that states a table its session would not ask (`key-set` open). An advanced publisher or
+//! subscriber is admitted by the row of its own key alone, and the parts the library declares on a
+//! key made of that one are not asked of the table (`crate::door::PartsOf::derived`), nor is a
+//! peer's heartbeat on such a key refused where the table holds the key it is made of
+//! (`KeyCatalogue::key_of_message`). Each entity row names
 //! the set of links the entity is declared on by its number in the config's table of sets
 //! (`crate::link_table`), a number a build without that table refuses.
 

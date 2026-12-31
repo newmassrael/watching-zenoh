@@ -861,6 +861,22 @@ mod tests {
         assert_eq!((lent.len(), owned.len()), (1, 1));
     }
 
+    /// A message on an advanced publisher's own key, made of a key of the set, reaches the subscriber
+    /// whose key matches its text, on both paths, and not the one on the key it is made of. Turned
+    /// red by a delivery by the number of the key it is made of.
+    #[cfg(feature = "key-set-closed")]
+    #[test]
+    fn a_publishers_own_key_of_a_closed_set_reaches_what_its_text_matches() {
+        use crate::key_catalogue::tests::TABLE;
+        use crate::key_gate::KeyGate;
+        const OWN: &str = "a/b/@adv/pub/2e/7/_";
+        let closed = |r: &mut SubscriberRegistry| r.set_key_gate(KeyGate::closed(&TABLE));
+        for (pattern, reached) in [("a/b/@adv/pub/**", 1), ("a/b", 0), ("a/**", 0)] {
+            let (lent, owned, _) = put_on(OWN, |push| both_ways(push, pattern, closed));
+            assert_eq!((lent.len(), owned.len()), (reached, reached), "{pattern}");
+        }
+    }
+
     /// The peer's class, which the session says, is what the allowance is asked about on both paths.
     #[cfg(feature = "key-set-closed")]
     #[test]

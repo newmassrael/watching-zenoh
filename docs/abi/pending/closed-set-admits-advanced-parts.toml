@@ -1,0 +1,14 @@
+summary = '''
+A closed key set (`zext_config_set_key_set`) that states the key of an advanced publisher or subscriber
+admits what the library declares beside it on a key made of that one, `<key>/@adv/...`: its cache's
+queryable, its token, and what its heartbeat is sent and heard on. No row of the set states those keys, as
+they hold the session's zid and the entity's id, which a program cannot tell ahead. Before, each was asked
+of the set by its whole text and the declaration answered `ZEXT_ERR_KEY_OUTSIDE_SET`. A peer's message on
+`<key>/@adv/pub/<zid>/<id>/...` is taken where `<key>` is a key of the set, and reaches the subscribers
+whose keys match it; before, it was dropped unless the set stated that very key. A set that states such a
+key as well means the same. What a program itself declares on such a key is still asked of the set by its
+whole text.
+'''
+change = "meaning"
+reason = '''the owner approved this change on 2026-12-31: the owner's ruling, of 2026-12-31, on what a closed key set asks of these keys is that wz keeps no way of an earlier release beside the right one; that an entity's own row admits every key the library makes of its key, on both sides of a link, is that right one.'''
+approved_by = "the owner, 2026-12-31"
