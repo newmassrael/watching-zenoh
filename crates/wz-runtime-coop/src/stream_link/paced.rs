@@ -9,22 +9,25 @@
 //! queue only as the socket takes it, or with the link.
 
 use core::cell::Cell;
+use core::num::NonZeroU16;
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::fragment_pacing::FragmentPacer;
 use wz_session_core::link::{
-    LinkDropCause, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxSlot,
+    Carried, LinkDropCause, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxSlot,
 };
 
 #[cfg(wz_room_promises)]
 use wz_session_core::link::records::TxLane;
 #[cfg(wz_room_promises)]
 use wz_session_core::qos::Priority;
+use wz_session_core::tx_ring::Marked;
 
 use super::datagram::{most_us, NO_ROOM};
 use super::{DatagramPeer, StreamFlow, SERVICE_WAIT_US};
 use crate::atomic::{AtomicBool, AtomicU8, Ordering};
 use crate::erased_socket::PlacedSockets;
+use crate::link_storage::Unwritten;
 use crate::udp_link::SERVICE_WAIT_MS;
 
 /// How many frames a link that paces its fragments keeps at once, at most: as many as its ring
@@ -33,7 +36,10 @@ use crate::udp_link::SERVICE_WAIT_MS;
 pub const PACED_FRAMES: usize = wz_session_core::tx_ring::RING_RECORDS;
 
 // `Paced::count` counts them in a byte.
-const _: () = assert!(PACED_FRAMES <= u8::MAX as usize);
+const _: () = assert!(PACED_FRAMES < WRITER_GONE as usize);
+
+/// What [`Paced::count`] reads once the link's writer has ended, which keeps no frame.
+const WRITER_GONE: u8 = u8::MAX;
 
 /// Where in the ring the record `ahead` places past `from` lies, for `from` in the ring and
 /// `ahead` at most its length: the count wraps at the ring's end. Written without a remainder,
@@ -46,12 +52,14 @@ const fn ring_index(from: usize, ahead: usize) -> usize {
     }
 }
 
-/// A frame the link keeps: the slot it lies in and where in it.
+/// A frame the link keeps: the slot it lies in and where in it, of a slot no longer than a datagram,
+/// and what it carries, for the count of what the link lets go of unwritten.
 #[derive(Clone, Copy)]
 struct KeptFrame {
     slot: TxSlot,
-    start: u32,
-    len: u32,
+    start: u16,
+    len: NonZeroU16,
+    carried: Carried,
 }
 
 /// The queue of a datagram link's writer: the frames handed to it that are not due yet, or that
@@ -69,10 +77,9 @@ pub(super) struct Paced {
     first: Cell<usize>,
     /// How many frames are kept: written as the rest is, by a sender or a step that holds the
     /// link's sends, and a word because the link's reader asks it with nothing of them held
-    /// ([`Self::keeps_any`]).
+    /// ([`Self::keeps_any`]). [`WRITER_GONE`] once a kept frame's write, or the link's close, ended
+    /// the link's writer: every later send is answered so.
     count: AtomicU8,
-    /// Whether a kept frame's write ended the link's writer: every later send is answered so.
-    gone: Cell<bool>,
     /// Whether the link keeps a frame its socket had no room for as it was handed
     /// (`multicast-send-hold`), whose sender would be answered that it was lost.
     #[cfg(feature = "multicast-send-hold")]
@@ -95,7 +102,6 @@ impl Paced {
             kept: [const { Cell::new(None) }; PACED_FRAMES],
             first: Cell::new(0),
             count: AtomicU8::new(0),
-            gone: Cell::new(false),
             #[cfg(feature = "multicast-send-hold")]
             holds: Cell::new(false),
             refused: AtomicBool::new(false),
@@ -128,7 +134,12 @@ impl Paced {
 
     /// Whether the link keeps a frame now, read with nothing held.
     fn keeps_any(&self) -> bool {
-        self.count.load(Ordering::Acquire) != 0
+        !matches!(self.count.load(Ordering::Acquire), 0 | WRITER_GONE)
+    }
+
+    /// Whether the link's writer has ended, read with nothing held.
+    pub(super) fn gone(&self) -> bool {
+        self.count.load(Ordering::Acquire) == WRITER_GONE
     }
 
     /// Whether the link keeps frames at all: it paces, or it holds what its socket refuses.
@@ -250,7 +261,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The first byte of the kept frame `frame`, the header that names it a fragment or not:
     /// none for a frame of no bytes, which is no fragment.
     fn kept_head(&self, frame: KeptFrame) -> [u8; 1] {
-        let at = usize::try_from(frame.start).unwrap_or(usize::MAX);
+        let at = usize::from(frame.start);
         let head = self
             .tx
             .hold()
@@ -281,19 +292,46 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    /// Write every kept frame now, the pacing set aside: what a link does before its Close, after
-    /// which no time is told it. One the socket still has no room for is lost with the link.
-    pub(crate) fn write_kept_now(&self) {
-        let Some(peer) = self.datagram() else {
-            return;
-        };
+    /// Write the kept frames as far as the socket takes them, the pacing set aside: what a link does
+    /// before its Close, after which no time is told it. Whether none is kept any more: the Close
+    /// waits behind one the socket has no room for (`Self::datagram_last`).
+    pub(crate) fn write_kept_now(&self, peer: &DatagramPeer) -> bool {
         while let Some(first) = peer.paced.front() {
             if !self.write_kept(peer, first) {
-                self.let_go_kept(peer, first);
+                return false;
             }
         }
-        // Nothing is kept for the socket's room any more.
+        true
+    }
+
+    /// End the link's writer, every frame it keeps let go of unwritten: what they came to. They were
+    /// answered sent, so each is counted as a stream's record dropped unwritten is
+    /// (`Self::take_unwritten`).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn end_kept(&self, peer: &DatagramPeer) -> Unwritten {
+        while let Some(KeptFrame {
+            slot,
+            start,
+            len,
+            carried,
+        }) = peer.paced.front()
+        {
+            peer.paced.pop();
+            let (start, len) = (usize::from(start), usize::from(len.get()));
+            // Published where it lies and not written.
+            let _ = self.tx.hold().ring_moves().publish(
+                slot,
+                start,
+                len,
+                Marked::of(0, carried),
+                |_, at, end, _| Some((at, end)),
+                |_| 0,
+            );
+        }
         self.note_refused(peer, false);
+        peer.paced.count.store(WRITER_GONE, Ordering::Release);
+        self.tx.hold().ring_moves().discard()
     }
 
     /// Whether the first frame kept is one the socket had no room for as it was last offered, told
@@ -309,9 +347,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Offer the first kept frame `frame` to the socket, and let go of it unless the socket had no
     /// room for it: whether it did. The session was answered when it handed the frame over, so one
     /// refused for want of room stays, whatever the link does with one it is handed; a write that
-    /// ends the link's writer is answered to its next send instead.
+    /// ends the link's writer lets go of every frame kept, and is answered to its next send.
     fn write_kept(&self, peer: &DatagramPeer, frame: KeptFrame) -> bool {
-        let (start, len) = (frame.start as usize, frame.len as usize);
+        let (start, len) = (usize::from(frame.start), usize::from(frame.len.get()));
         let written = self.sent_with_room(peer, || {
             self.tx
                 .hold()
@@ -321,22 +359,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 })
                 .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize))
         });
+        if written == LinkSendOutcome::Dropped(LinkDropCause::WriterGone) {
+            let _ = self.end_kept(peer);
+            return true;
+        }
         let refused = written == NO_ROOM;
         self.note_refused(peer, refused);
         if refused {
             return false;
         }
-        self.let_go_kept(peer, frame);
-        if written == LinkSendOutcome::Dropped(LinkDropCause::WriterGone) {
-            peer.paced.gone.set(true);
-        }
-        true
-    }
-
-    /// Give back the record of the first kept frame `frame`, kept no more.
-    fn let_go_kept(&self, peer: &DatagramPeer, frame: KeptFrame) {
         peer.paced.pop();
         self.tx.hold().ring_moves().abort(frame.slot);
+        true
     }
 
     /// The answer to a frame handed back in slot `slot` at `start .. start + len`, on a link
@@ -350,15 +384,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         slot: TxSlot,
         start: usize,
         len: usize,
+        carried: Carried,
     ) -> Option<LinkSendOutcome> {
         if !peer.paced.keeps() {
             return None;
         }
-        if peer.paced.gone.get() {
+        if peer.paced.gone() {
             self.tx.hold().ring_moves().abort(slot);
             return Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
         }
-        let (Ok(at), Ok(long)) = (u32::try_from(start), u32::try_from(len)) else {
+        let long = u16::try_from(len).ok().and_then(NonZeroU16::new);
+        let (Ok(at), Some(long)) = (u16::try_from(start), long) else {
             self.tx.hold().ring_moves().abort(slot);
             return Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
         };
@@ -366,6 +402,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             slot,
             start: at,
             len: long,
+            carried,
         };
         let told_us = peer.paced.told_us.get();
         let mut pacer = peer.paced.pacer.get();
@@ -397,13 +434,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         // A frame past its slot would be refused only at its write, after the session was told
         // it was sent: it is refused now, as a frame written at once is.
-        let fits = len > 0
-            && self
-                .tx
-                .hold()
-                .region()
-                .read(slot, start, len, |_| ())
-                .is_some();
+        let fits = self
+            .tx
+            .hold()
+            .region()
+            .read(slot, start, len, |_| ())
+            .is_some();
         if !fits {
             self.tx.hold().ring_moves().abort(slot);
             return Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
@@ -468,7 +504,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 let in_writes_us = let_us.saturating_sub(peer.may_wait_us());
                 waited_us = waited_us.saturating_add(u64::from(in_writes_us));
             }
-            if peer.paced.gone.get() {
+            if peer.paced.gone() {
                 break LinkRoom::Gone;
             }
             if peer.paced.refused() {
