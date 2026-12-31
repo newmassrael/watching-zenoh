@@ -21563,6 +21563,12 @@ mod link_place {
         wire: &LinkWire<'r, 'a, PlainRuntime>,
         what: BatchFor,
     ) -> PlaceOffer {
+        write_four(lend, wire, what);
+        lend.offer(wire, 4, what.priority, what.reliable)
+    }
+
+    /// Claim four bytes as `what`, and write them as the batch's first frame.
+    fn write_four(lend: &mut LinkLend, wire: &LinkWire<'_, '_, PlainRuntime>, what: BatchFor) {
         assert!(lend.claim(wire, 4, what), "the claim is granted");
         lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
         lend.began();
@@ -21571,7 +21577,6 @@ mod link_place {
             [1, 2, 3, 4],
             "the batch reads what was written"
         );
-        lend.offer(wire, 4, what.priority, what.reliable)
     }
 
     /// A link that lends no slot has the batch written in the place's own buffer and handed over
@@ -21818,8 +21823,8 @@ mod link_place {
     /// A batch in the place's own buffer that its link cannot begin yet is kept, not lost: the
     /// offer answers `Full`, nothing reaches the link, and the claim keeps the bytes, which the
     /// offer once the link can begin them hands over whole. Turned red by an offer that hands
-    /// the bytes over whether or not the link can begin them (`LinkWire::offer` through
-    /// `send_wire`), which writes them at once, or by a `Full` that lets the claim go.
+    /// the bytes over whether or not the link can begin them (`LinkWire::hand_bytes` with `keeps`
+    /// left out), which writes them at once.
     #[cfg(wz_link_keeps)]
     #[test]
     fn a_batch_in_the_places_own_buffer_its_link_cannot_begin_is_kept_whole() {
@@ -21829,12 +21834,16 @@ mod link_place {
         let route = group.route();
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
-        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Full);
+        write_four(&mut lend, &wire, FRAME);
+        assert_eq!(
+            lend.offer_kept(&wire, 4, Priority::DEFAULT, true),
+            PlaceOffer::Full
+        );
         assert!(link.as_bytes().is_empty(), "nothing reached the link");
         assert_eq!(lend.written(4), [1, 2, 3, 4], "the batch kept its bytes");
         link.busy.store(false, Ordering::SeqCst);
         assert_eq!(
-            lend.offer(&wire, 4, Priority::DEFAULT, true),
+            lend.offer_kept(&wire, 4, Priority::DEFAULT, true),
             PlaceOffer::Sent
         );
         assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
