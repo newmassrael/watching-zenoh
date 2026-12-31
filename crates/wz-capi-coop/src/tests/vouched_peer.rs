@@ -1431,6 +1431,58 @@ fn answers_interests() -> bool {
     <InterestAnswer as PolicyValue>::DOMAIN.contains(InterestAnswer::On)
 }
 
+/// A declaration by an id of the dictionary, the first word that shows that its peer holds it, moves what
+/// the session reads off its tables though it is kept by nobody: the hold it is read under ends as one
+/// that wrote, whichever kind it is and whether or not it answers an Interest. Turned red by a showing
+/// left out of what the declaration moved (`RecordsLent::hear_number`), which the end of a hold let go
+/// of as a read refuses.
+#[test]
+fn a_declaration_that_shows_the_dictionary_is_no_read() {
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core_test_support as fx;
+    each_seed(|seed| {
+        for (declare, kind) in [
+            (fx::declare(fx::decl_subscriber(21, 41, None)), "subscriber"),
+            (fx::declare(fx::decl_queryable(22, 41, None)), "queryable"),
+            (fx::declare(fx::decl_token(23, 41, None)), "token"),
+        ] {
+            for unasked in [true, false] {
+                let sim = Sim::new(seed);
+                let role = WhatAmI::Peer;
+                let peer =
+                    sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, role, CatchAll::None);
+                let config = sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]);
+                let engine = dials_under(&sim, role, config, SessionPolicy::defaults());
+                peer.send(Command::Silence);
+                let heard = Arc::new(Mutex::new(Vec::new()));
+                let into = Arc::clone(&heard);
+                let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.keyexpr.to_owned());
+                });
+                let ask = ListenerAsk::subscriber(Locality::Any, sink);
+                engine
+                    .declare_entity_on_wire("lab/**", WireKey::literal(), None, ask)
+                    .expect("a row is free");
+                let says = |message| {
+                    peer.send(Command::Say(Box::new(message)));
+                    sim.rest(&engine);
+                };
+                let declare = match unasked {
+                    true => declare.clone(),
+                    false => fx::answering(declare.clone(), 0),
+                };
+                says(NetworkMessage::Declare(Box::new(fx::stamped(declare))));
+                let mut push = wz_session_core::push_build::build_push_aliased(41, None, b"value")
+                    .expect("a put by an id");
+                push.keyexpr.body = by_number(false, 41);
+                says(NetworkMessage::Push(Box::new(push)));
+                let heard = heard.lock().unwrap();
+                assert_eq!(heard[..], [KEYS[0]], "{kind}, {unasked} (seed {seed:#x})");
+            }
+        }
+    });
+}
+
 /// What the session heard of the key of the dictionary's id 41, `lab/rig/alpha`, from a peer whose
 /// messages of every kind name it by that id, of the session's space or of the peer's own: each
 /// kind it read, with the key where the program is handed one. The peer announces the dictionary
