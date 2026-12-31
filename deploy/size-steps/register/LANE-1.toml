@@ -1,0 +1,11 @@
+title = "a frame takes its sequence number as its link takes it, in one place"
+design = "docs/design/link-send-lane.md"
+section = "4"
+status = "branch"
+branch = "send-lane-1-1231"
+change = "Ie33a98fdc77a09027363c8f50529c9da450737a6"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "send-lane-1231"
+# Replacement send-lane, step 1 of 7. Bytes, instructions a put, stack and RAM: not measured yet.
+deletes = ["PlaceSn::mint", "PlaceSn::give_back", "PlaceState::owe_stop", "PlaceState::send_empty", "GroupTx::note_taken"]

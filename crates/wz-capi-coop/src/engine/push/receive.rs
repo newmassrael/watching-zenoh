@@ -381,8 +381,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Put in `calls` a call begun on each row `fan` reaches among the rows the tables told, read with
     /// nothing of the session held: whether the walk reached the last of them, one a key gate asks
-    /// something of, or whose list is short of a row, being left for the session's hold to take up
-    /// ([`Self::call_pinned`]).
+    /// something of being left for the session's hold to take up ([`Self::call_pinned`]).
     #[cfg(wz_pushes_apart)]
     #[inline(always)]
     pub(in crate::engine) fn pin_told(
@@ -391,15 +390,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         calls: &mut wz_session_core::session_tables::PinnedSubscribers<CoopRows<Abi>>,
     ) -> bool {
         let reading = self.published.read();
-        reading.rows().is_some_and(|rows| {
-            fan.pin_published(
-                reading.gate_open(),
-                rows,
-                calls,
-                EntityLatched::<Abi>::begin,
-            )
-            .unwrap_or(false)
-        })
+        fan.pin_published(
+            reading.gate_open(),
+            reading.rows(),
+            calls,
+            EntityLatched::<Abi>::begin,
+        )
+        .unwrap_or(false)
     }
 
     /// A publish's leg to the session's own subscribers, when its destination admits them: each

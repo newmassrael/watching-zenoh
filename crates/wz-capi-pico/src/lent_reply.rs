@@ -28,7 +28,7 @@ use crate::pubsub::z_loaned_sample_t;
 use crate::result::ZResult;
 
 #[cfg(feature = "query")]
-use crate::get::reply_err_sample;
+use crate::get::{reply_err_encoding, reply_err_sample};
 
 /// The sample of the error behind a loaned error reply in a build without gets: none, as of a
 /// pointer that names no error, since nothing there makes one.
@@ -38,6 +38,17 @@ use crate::get::reply_err_sample;
 #[cfg(not(feature = "query"))]
 unsafe fn reply_err_sample(_err: *const z_loaned_reply_err_t) -> Option<*const z_loaned_sample_t> {
     None
+}
+
+/// The encoding of that error: none, as its sample.
+///
+/// # Safety
+/// As [`reply_err_sample`]'s.
+#[cfg(not(feature = "query"))]
+unsafe fn reply_err_encoding(
+    _err: *const z_loaned_reply_err_t,
+) -> *const crate::encoding::z_loaned_encoding_t {
+    core::ptr::null()
 }
 
 /// What lets go of an error reply a program kept: the get's, as a kept reply's.
@@ -279,10 +290,7 @@ pub unsafe extern "C" fn z_reply_err_encoding(
         if crate::abi::empty_cell(reply_err.cast()) {
             return crate::encoding::z_encoding_loan_default();
         }
-        match reply_err_sample(reply_err) {
-            Some(sample) => crate::pubsub::z_sample_encoding(sample),
-            None => core::ptr::null(),
-        }
+        reply_err_encoding(reply_err)
     })
 }
 

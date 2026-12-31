@@ -1,0 +1,12 @@
+title = "a row's key names its block, whose header alone says its length"
+design = "docs/size/steps/token-postings.md"
+section = "4"
+status = "branch"
+branch = "token-postings-1-1231"
+families = ["peers", "open-close"]
+cases = ["*"]
+owner = "LC"
+# Step 1 of 5 of a structural replacement judged at its last step. Its text was not read before it
+# was built: each read of a key's text loads its length from the block it reads.
+estimate = [-100, 100]
+deletes = ["ArenaBytes::len"]

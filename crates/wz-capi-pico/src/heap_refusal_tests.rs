@@ -489,7 +489,15 @@ mod additional {
     }
 
     /// The catalog of `text`, made with every allocation given.
-    #[cfg(feature = "message-catalog")]
+    #[cfg(any(
+        feature = "message-payload",
+        all(
+            feature = "message-catalog",
+            feature = "e2e-sender",
+            feature = "e2e-receiver",
+            feature = "e2e-supervision"
+        )
+    ))]
     unsafe fn catalog_of(text: &str) -> crate::message_catalog::zext_owned_message_catalog_t {
         let text = c_text(text);
         let mut this = core::mem::zeroed();

@@ -41,12 +41,14 @@ impl<'r, 'a> OwedBy<'r, 'a> {
     }
 }
 
-/// What bounds the faces a put of the session's own is routed to, beside what their peers declared.
-pub(in crate::engine) struct OwnReach {
+/// How a put of the session's own goes to the faces through its router, past what its options say.
+pub(in crate::engine) struct OwnWay {
+    /// Whether it may be dropped, as its session judged it (`Session::drops_put`).
+    pub(in crate::engine) droppable: bool,
     /// The one node it is addressed to, by its options or by its publisher's row.
     #[cfg(feature = "publish-target")]
     pub(in crate::engine) node: Option<SessionZid>,
-    /// The gates of its publisher, whose history gates its links.
+    /// The gates of a publisher whose history gates its links.
     #[cfg(feature = "link-history-gate")]
     pub(in crate::engine) gate: Option<GatedBy>,
 }
@@ -75,36 +77,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
     /// so the router is asked for the faces alone. Answered as
     /// the session's own legs answer it (`Self::routed_answer`), and refused when the router cannot
-    /// build it. A put addressed to one node is sent to that node's face alone, where that node
-    /// declared its key, and one of a publisher whose history gates its links to the faces its gates
-    /// admit alone, as `within` says. One whose caller asks what became of its sends has each face it
-    /// is sent to noted in that report, as the session's own legs note it: its router offers it to
-    /// each face apart, and makes no send of it.
+    /// build it. A put addressed to one node (`OwnWay::node`) is sent to that node's face alone, where
+    /// that node declared its key, and one of a publisher whose history gates its links
+    /// (`OwnWay::gate`) to the faces its gates admit alone. One whose caller
+    /// asks what became of its sends has each face it is sent to noted in that report, as the
+    /// session's own legs note it: its router offers it to each face apart, and makes no send of it,
+    /// as of one that may be dropped where the program drives the session (`Self::program_drives`).
     pub(in crate::engine) fn route_own_put(
         &self,
         router: &CoopRouter<L, C, Abi>,
         keyexpr: &str,
         put: &PutOn<'_>,
         opts: &wz_session_core::publish_options::PublishOptions,
-        droppable: bool,
-        within: OwnReach,
+        way: &OwnWay,
     ) -> Result<usize, FanoutError> {
-        let OwnReach {
-            #[cfg(feature = "publish-target")]
-            node,
-            #[cfg(feature = "link-history-gate")]
-            gate,
-        } = within;
+        let droppable = way.droppable;
         let wait = SendWait::of(droppable).carrying(put.carries());
         #[cfg(wz_link_pipeline)]
         wait.goes_first(put.by.block_first());
         let failed = core::cell::Cell::new(None);
         #[cfg(wz_write_reports)]
         let reported = put.reported();
+        // A program that drives the session makes again what no link took, so it is told of it.
+        let told = droppable && self.program_drives();
         #[cfg(wz_write_reports)]
-        let apart = reported.is_some();
+        let apart = told || reported.is_some();
         #[cfg(not(wz_write_reports))]
-        let apart = false;
+        let apart = told;
         let make = |owed: Vec<OwedMessage<CoopFace<L, C, Abi>>>, _: &mut PublishSends| {
             let by = OwedBy::Put {
                 put,
@@ -116,14 +115,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Asked as the router picks each face.
         #[cfg(feature = "link-history-gate")]
-        let goes = gate.map(|gate| {
+        let goes = way.gate.map(|gate| {
             move |face: RouterFaceId| {
                 usize::try_from(face.0).map_or(true, |at| self.gate_admits(gate, at))
             }
         });
         let own = OwnSends {
             #[cfg(feature = "publish-target")]
-            to: node.as_ref().map(SessionZid::as_slice),
+            to: way.node.as_ref().map(SessionZid::as_slice),
             #[cfg(not(feature = "publish-target"))]
             to: None,
             #[cfg(feature = "link-history-gate")]

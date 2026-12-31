@@ -630,6 +630,25 @@ fn a_put_reply_is_lent_as_its_sample_and_copied_whole() {
     );
 }
 
+/// A recovered sample is handed in its reply's call, so it says the last call that reads its payload
+/// where the reply does, and nothing where the reply says nothing, the CONTROL. Turned red by a record
+/// that leaves out what the reply says of its call.
+#[cfg(all(feature = "advanced-recovery", feature = "transport-shm"))]
+#[test]
+fn a_recovered_sample_says_the_last_call_its_reply_says() {
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+    use wz_session_core::sink::LastCall;
+
+    let reply = ReplyRef::new(1, "demo/recovered", ReplyKind::Put, b"PAYLOAD");
+    let said = |reply: ReplyRef<'_>| {
+        recovered_record(&reply)
+            .expect("a Put reply recovers")
+            .last_call
+    };
+    assert_eq!(said(reply), LastCall::Unsaid, "CONTROL");
+    assert_eq!(said(reply.in_its_last_call()), LastCall::Now);
+}
+
 /// A heartbeat's number is read from the four bytes `z_serialize::<u32>` writes, as
 /// `z_deserialize::<u32>` reads them, and a payload of any other length carries none.
 ///

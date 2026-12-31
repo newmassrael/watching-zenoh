@@ -918,7 +918,7 @@ lane has that room, so at exactly the floor a pass hands on one record of a full
 ### 9.2 The heap each cell is expected to peak at
 
 Estimates for a 32-bit core from the rows of section 9, a row of the engine's record about 52
-bytes and every other keyed row its key's place in the key arena, 12 bytes, where a key of
+bytes and every other keyed row its key's place in the key arena, 8 bytes, where a key of
 `MAX_KEYEXPR_BYTES` and its length were inline before section 9.4 (260 bytes at 256, 68 at the 64
 `arm_w.conf` states); not a measurement. `arm_w.conf` states every limit the preset
 sets, so for the speed image as committed the preset changes nothing: its own limits are smaller
@@ -1006,8 +1006,8 @@ The rest, and what each form of section 9 would take:
 declarations (`crates/wz-capi-coop/src/engine.rs`: its subscribers, queryables, tokens,
 liveliness subscribers, declared keys, write filters, matching listeners and Interests) hold their
 key as a `KeyRef` (`crates/wz-session-core/src/key_arena.rs`): the place of a block in one key
-arena the open lends from the session's arena after the record, and the key's length, 12 bytes on
-a 32-bit core where the row held 260. A block is a header of 8 bytes (its length and how many rows
+arena the open lends from the session's arena after the record, 8 bytes on a 32-bit core where the
+row held 260; the block says how long the key is. A block is a header of 8 bytes (its length and how many rows
 hold it) and the key's bytes, rounded up to 4. A key takes the free block of the lowest address
 that holds it, the rest of a longer block staying free, or else the next bytes above every block; a
 block given back is merged with a free neighbour on either side, and one that ends where the

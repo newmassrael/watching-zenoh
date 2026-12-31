@@ -13877,9 +13877,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "tx-lend-only")]
             Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
             // A frame its link's stream took nothing of for the whole wait is a message that found no
-            // room ([`Self::lost_for_room`]), whose number is spent, as zenoh-pico's is, which takes
-            // it before it writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
-            // `sn = _z_transport_tx_get_sn(ztc, reliability);`).
+            // room ([`Self::lost_for_room`]), and its number is the next one's.
             // One that may be dropped is dropped there, as one no room was found for before it was
             // written is: no expiry of a blocking message, whatever the expiry policy. The write
             // its link refused was counted as the drop it is (`TransportTx::count_wire`).
@@ -14168,12 +14166,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params: &crate::multicast_params::MulticastParams,
         #[cfg(feature = "group-key-form")] list: Option<u64>,
     ) -> bool {
-        // No handshake offers a group's compression: its members read every datagram of the link
-        // as the group's parameters say, the JOIN that establishes it among them.
-        #[cfg(feature = "transport-compression")]
+        // No handshake offers a group's compression or its conduits: its members read every
+        // datagram of the link as the group's parameters say, the JOIN that establishes it among
+        // them.
+        #[cfg(any(feature = "transport-compression", feature = "transport-qos"))]
         if !self.is_established() {
-            self.fact_is_compression(|compresses| *compresses = params.compression);
-            self.link.tx.settle_compression(params.compression);
+            #[cfg(feature = "transport-compression")]
+            {
+                self.fact_is_compression(|compresses| *compresses = params.compression);
+                self.link.tx.settle_compression(params.compression);
+            }
+            #[cfg(feature = "transport-qos")]
+            self.fact_is_qos(|conduits| *conduits = params.is_qos);
         }
         let route = self.route();
         let mut next = crate::sn::MulticastTxConduits::new(self.negotiated_sn_mask());

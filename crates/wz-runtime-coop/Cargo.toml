@@ -385,8 +385,9 @@ multicast-send-hold = ["fragment-pacing"]
 # the stream has yet to take, and its close writes it in a record they leave once they are written
 # (`stream_link::StreamFlow::write_kept_close`). A ring with a record free writes the Close behind
 # its frames in either build. Without it such a Close is refused and the peer reads the stream's
-# end, which is no loss to a session that says nothing at its end.
-close-tells-peers = ["session-unicast"]
+# end, which is no loss to a session that says nothing at its end. Its codec comes with it: what the
+# link marks beside a kept Close is told apart by the bits of that frame's header.
+close-tells-peers = ["session-unicast", "codec-close"]
 
 # The tag of a datagram link (`wz-session-core`'s `datagram-close-tag`) read by a port that takes the
 # links of its peers: a Close that carries one is the link's of that tag, and no other's at the address.
@@ -874,8 +875,9 @@ wz-platform = { path = "../wz-platform" }
 # The tests select every value of a policy, which `policy-selection` keeps in its domain for the
 # test build alone; the links are asked their TCP connection (`tcp-mss-batch`), as in a library
 # that stands in for zenoh-c; and a stream link leaves a batch in its ring for later, which a
-# ring does only past one batch or through `test-doors`.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch", "test-doors"] }
+# ring does only past one batch or through `test-doors`. A walk that is over still takes the end of
+# what the host asked, which the core looks for where it reads a get's Final.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["codec-response-final", "policy-selection", "rx-response", "tcp-mss-batch", "test-doors"] }
 # A program's time base the tests count the links' waits on, in every build of them.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-base"] }
 wz-test-panics = { path = "../wz-test-panics" }

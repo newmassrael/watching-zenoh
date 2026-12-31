@@ -211,8 +211,9 @@ impl<R: SessionRuntime> TransportTx<R> {
         })
     }
 
-    /// The number the next frame of `priority`'s conduit on `reliable`'s channel takes on the ring of
-    /// `mask`, minted by nothing: that of a link's last frame, which no other follows.
+    /// The number of a frame of `priority`'s conduit on `reliable`'s channel sent behind what its send
+    /// place holds, on the ring of `mask`, minted by nothing: that of a link's last frame, which no
+    /// other follows.
     #[cfg(wz_close_asks)]
     pub(crate) fn next_number(
         &self,
@@ -220,9 +221,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         reliable: bool,
         mask: crate::sn::Sn,
     ) -> crate::sn::Sn {
-        self.conduits.with_conduit(priority, |batch| {
-            batch.numbers().count(priority, reliable) & mask
-        })
+        self.conduits
+            .with_conduit(priority, |batch| batch.place.next_behind(mask, reliable))
     }
 
     /// Declare how many more fragments this transport may send, or `usize::MAX` for no bound;

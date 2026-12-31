@@ -329,11 +329,6 @@ impl ShmChunkView for SharedView {
     fn is_unique(&self) -> bool {
         self.holder().buffer().ref_count() == 1
     }
-
-    /// Never written through: the sender holds the same buffer.
-    fn writable_ptr(&self) -> Option<*mut u8> {
-        None
-    }
 }
 
 /// Give back the reference a reservation took for a receiver that was never sent it.
@@ -1475,7 +1470,6 @@ mod tests {
         let storage = any.downcast_ref::<SharedView>().expect("the shared view");
         assert!(Arc::ptr_eq(storage.holder(), &holder));
         assert_eq!(range, 0..4);
-        assert!(view.shm_writable_ptr().is_none(), "the sender holds it too");
 
         let held = ShmBuffer::new(Arc::clone(&holder), ReceiverView::Held);
         let view = held.receiver_view().expect("a holder of its own");

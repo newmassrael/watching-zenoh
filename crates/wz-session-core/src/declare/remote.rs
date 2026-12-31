@@ -3057,6 +3057,7 @@ mod tests {
     use super::*;
     use crate::decl_sink::{BoxedDeclSink, BoxedUndeclSink};
     use crate::transport_profile::owned::DeclareOwnedVariant;
+    use alloc::format;
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;
     use hashbrown::HashMap;
@@ -3179,14 +3180,16 @@ mod tests {
     }
 
     /// A declaration the rows refuse is told to the installed observers as refused, with its key, and
-    /// not as declared; one the rows hold is told as declared alone. One whose key was never read, as
-    /// an id and a suffix compose one longer than any the table holds, is told with none, and one of an id nobody declared is
-    /// told of not at all, as the peer is asked for it again. Turned red by a refusal no observer is
-    /// told of (`RemoteDeclTable::missed`), or one told as declared.
+    /// not as declared; one the rows hold is told as declared alone. One whose id and suffix compose a
+    /// key longer than any the table holds is told with none where the build has no room to compose it
+    /// (`KEYEXPR_BUF_IS_FIXED`), and one of an id nobody declared is told of not at all, as the peer
+    /// is asked for it again. Turned red by a refusal no observer is told of
+    /// (`RemoteDeclTable::missed`), or one told as declared.
     #[test]
     fn an_observer_is_told_the_key_of_a_refused_declaration() {
         use crate::limit_binding::Quota;
         use crate::limits::SessionLimits;
+        use crate::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED;
         type Told = Arc<Mutex<Vec<(bool, Option<String>)>>>;
 
         struct Installed(Told);
@@ -3242,7 +3245,10 @@ mod tests {
             [
                 (true, Some("home/a".to_string())),
                 (false, Some("home/b".to_string())),
-                (false, None),
+                (
+                    false,
+                    (!KEYEXPR_BUF_IS_FIXED).then(|| format!("home/{long}"))
+                ),
             ]
         );
     }
