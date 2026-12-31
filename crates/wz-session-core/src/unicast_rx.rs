@@ -490,6 +490,24 @@ impl<Router> UnicastRx<Router> {
         self.reader.ends(len)
     }
 
+    /// Whether `datagram`, read on from that stop or from its start, goes on with the end of what the
+    /// host asked and no more ([`DatagramReader::ends_ahead`]), in the session of `actions`.
+    #[cfg(feature = "rx-in-place")]
+    pub fn ends_ahead<R: SessionRuntime, T: TimeSource>(
+        &self,
+        datagram: &[u8],
+        actions: &SessionLinkActions<R, T>,
+    ) -> bool {
+        #[cfg(feature = "transport-compression")]
+        let compressed = actions.compresses_batches();
+        #[cfg(not(feature = "transport-compression"))]
+        let compressed = {
+            let _ = actions;
+            false
+        };
+        self.reader.ends_ahead(datagram, compressed)
+    }
+
     /// Whether that stop was at a reliable fragment that waits for a chain buffer
     /// ([`DatagramReader::waits_for_buffer`]): the datagram is kept, and is input to read again
     /// once the Router's staging has a buffer to give, not at once.

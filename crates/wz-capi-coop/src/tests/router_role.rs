@@ -712,11 +712,12 @@ fn a_session_that_states_a_node_routes_from_its_open() {
     });
 }
 
-/// The router's keys are the two words the session's source gives once the open drew the keys
-/// before them (its groups' member index where its groups keep one, its namespace's where it
-/// states one), none drawn for the zid its config states: the router a node makes at its open
-/// hashes alike in every run of one seed. Turned red by keys drawn of another source or at another
-/// place among the open's draws (`Session::assemble`).
+/// The router's keys are the two words the session's source gives once the open drew what goes
+/// before them (the place it counts its entities from, as its zid is its config's, its groups'
+/// member index where its groups keep one, its namespace's where it states one), none drawn for the
+/// zid its config states: the router a node makes at its open hashes alike in every run of one seed.
+/// Turned red by keys drawn of another source or at another place among the open's draws
+/// (`Session::assemble`).
 #[test]
 fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
     use std::hash::BuildHasher as _;
@@ -732,6 +733,9 @@ fn the_routers_keys_are_the_sessions_draws_after_its_other_keys() {
         });
         let engine = sim.open_ip_on(hub_host(), config);
         let mut source = sim.entropy_on(hub_host());
+        #[cfg(any(feature = "group", feature = "advanced"))]
+        let _entities_from = wz_session_core::entropy::EntropySource::try_next_u64(&mut source)
+            .expect("the seed gives");
         #[cfg(all(feature = "group", feature = "grow-with-peers"))]
         let _member_keys =
             <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::draw_index_keys(
@@ -5437,6 +5441,100 @@ mod routed_shared_memory {
         });
     }
 
+    /// What a call told of the payload it was handed: whether it is the last that reads it, and
+    /// whether nothing else in the process holds it.
+    type Told = Arc<Mutex<Vec<(bool, bool)>>>;
+
+    /// A reply with a buffer of shared memory the router hands the routing session's own get is told
+    /// in the last call that reads it, and nothing else of the session holds it, so the get's callback
+    /// holds the buffer alone, as upstream's does: one handed as it comes, and one kept until its get
+    /// ends (`ConsolidationMode::Latest`). Turned red by a routed reply that says nothing of its call.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_routed_reply_with_a_buffer_is_told_in_its_last_call() {
+        use wz_session_core::query_mode::ConsolidationMode;
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+        for mode in [ConsolidationMode::None, ConsolidationMode::Latest] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+                answering_with(&b, in_buffer().send_handle());
+                sim.turns_to_rest();
+                let told = Told::default();
+                let into = told.clone();
+                hub.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        SENT,
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::Query(
+                            QueryOptions::get()
+                                .with_allowed_destination(Locality::Remote)
+                                .with_consolidation(mode)
+                                .with_timeout_ms(60_000)
+                                .ask(),
+                        ),
+                    ),
+                    None,
+                    wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        if reply.kind == ReplyKind::Put {
+                            let alone = reply.payload_shared.is_some_and(RxBytes::is_sole);
+                            into.lock().unwrap().push((reply.last_call, alone));
+                        }
+                    }),
+                )
+                .expect("the hub asks");
+                sim.turns_until("the hub's get to be handed the reply", || {
+                    !told.lock().unwrap().is_empty()
+                });
+                assert_eq!(*told.lock().unwrap(), [(true, true)], "{mode:?}");
+            });
+        }
+    }
+
+    /// A put of a buffer of shared memory the router hands two subscribers of the routing session is
+    /// told each in the last call that reads that subscriber's sample, and the second, called once the
+    /// first's sample is let go of, holds the buffer alone. The CONTROL is the first, which the
+    /// second's sample shares it with. Turned red by a routed sample that says nothing of its call.
+    #[test]
+    fn a_routed_put_of_a_buffer_is_told_in_its_last_call() {
+        use wz_session_core::sink::LastCall;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+            let told = Told::default();
+            for _ in 0..2 {
+                let into = told.clone();
+                hub.declare_entity_on_wire(
+                    KEPT,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            let alone = sample.payload_shared.is_some_and(RxBytes::is_sole);
+                            into.lock()
+                                .unwrap()
+                                .push((sample.last_call == LastCall::Now, alone));
+                        }),
+                    ),
+                )
+                .expect("the hub declares");
+            }
+            sim.turns_to_rest();
+            Sends::Put.send(&b, in_buffer().send_handle());
+            sim.turns_until("both subscribers to be handed the buffer", || {
+                told.lock().unwrap().len() == 2
+            });
+            assert_eq!(
+                *told.lock().unwrap(),
+                [(true, false), (true, true)],
+                "the second holds it alone; CONTROL: the first does not"
+            );
+        });
+    }
+
     /// A get whose value is a buffer of shared memory, asked for an owner
     /// (`ReplyCallback::asked_for`) of a queryable that keeps the query, is ended by the owner's
     /// `cancel_gets_of` while the query is still kept, whether the routing session asks B's
@@ -6989,28 +7087,30 @@ mod two_gateways {
         NodeAtSouth,
     }
 
-    /// A peer that dials both gateways, each a peer of its own.
+    /// A peer that dials both gateways, each a peer of its own, and hears what it puts itself.
     fn peer(sim: &Sim, kind: Peer) -> HandedSession {
         let [one, two, last] = HOSTS;
-        sim.open_handed(
-            host(last),
-            client_config()
-                .with(|config| CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xc5),
-                    gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
-                    node: (kind == Peer::Node).then(node_ask),
-                    node_at_south: (kind == Peer::NodeAtSouth).then(node_ask),
-                    dial_set: crate::DialSet::Every,
-                    persistence: crate::OpenPersistence {
-                        connect: crate::OpenRetry::For { ms: 10_000 },
-                        ..crate::OpenPersistence::default()
-                    },
-                    ..config
-                })
-                .dial([one, two].map(|to| format!("tcp/{}", at(to))).to_vec())
-                .listen(vec![format!("tcp/{}:{PEER_PORT}", host(last))]),
-        )
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc5),
+                gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer))),
+                node: (kind == Peer::Node).then(node_ask),
+                node_at_south: (kind == Peer::NodeAtSouth).then(node_ask),
+                dial_set: crate::DialSet::Every,
+                persistence: crate::OpenPersistence {
+                    connect: crate::OpenRetry::For { ms: 10_000 },
+                    ..crate::OpenPersistence::default()
+                },
+                ..config
+            })
+            .dial([one, two].map(|to| format!("tcp/{}", at(to))).to_vec())
+            .listen(vec![format!("tcp/{}:{PEER_PORT}", host(last))]);
+        #[cfg(feature = "local-subscriber")]
+        let policy = crate::tests::delivering_locally(&config);
+        #[cfg(not(feature = "local-subscriber"))]
+        let policy = crate::engine::resolve_policy(&config);
+        sim.open_handed_under(host(last), config, policy)
     }
 
     /// A peer up on both gateways, with a subscriber on [`KEY`] the first holds, and nothing of what
@@ -7265,6 +7365,7 @@ mod two_gateways {
     /// a router stamps the copy it carries. Turned red by a peer that keeps no name of what it sends
     /// (`Session::keep_own_put`, `OnTables::keep_own_push`), and by a node that keeps none of what its
     /// clients send.
+    #[cfg(feature = "local-subscriber")]
     #[test]
     fn what_a_peer_sends_does_not_come_back_to_it() {
         for (named, comes) in [(Named::Stamp, 1), (Named::Source, 1), (Named::Nothing, 2)] {

@@ -14326,13 +14326,7 @@ mod tests {
         let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
         assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent, "published");
         assert_eq!(
-            link.tx_last(
-                &[0; if CloseQuestion::MAX_BYTES > CLOSE_MOST {
-                    CloseQuestion::MAX_BYTES + 1
-                } else {
-                    CLOSE_MOST + 1
-                }]
-            ),
+            link.tx_last(&[0; CLOSE_MOST + CloseQuestion::MAX_BYTES + 1]),
             LinkSendOutcome::Dropped(LinkDropCause::Oversize),
             "longer than a Close and what goes ahead of one"
         );

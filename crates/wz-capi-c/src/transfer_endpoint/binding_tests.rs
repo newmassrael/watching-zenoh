@@ -309,8 +309,9 @@ unsafe fn put_plain(node: &Node, key: &CStr) {
     );
 }
 
-/// Wait until `from`'s puts reach `to`: a subscriber `to` declares after its binding's is
-/// heard, and the link carries declarations in order, so `from` knows the binding's too.
+/// Wait until `from`'s puts reach `to` and `from` knows what `to` declared, its binding's
+/// subscribers among it. A put is heard before that too: it goes on a link whose peer's declarations
+/// were not read yet, and a node routes by what it read alone, so the world is brought to rest after.
 unsafe fn ready(world: &World, from: &End, to: &End) {
     let count = AtomicUsize::new(0);
     let mut subscriber = counts(&to.node, READY, &count);
@@ -318,6 +319,7 @@ unsafe fn ready(world: &World, from: &End, to: &End) {
         put_plain(&from.node, READY);
         count.load(Ordering::SeqCst) > 0
     });
+    world.turns_to_rest();
     z_undeclare_subscriber(core::ptr::from_mut(&mut subscriber).cast::<z_moved_subscriber_t>());
 }
 

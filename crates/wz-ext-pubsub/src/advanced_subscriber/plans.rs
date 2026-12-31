@@ -116,7 +116,7 @@ pub fn recovered_record<'a>(reply: &ReplyRef<'a>) -> Option<SampleRef<'a>> {
         Some((packed_id, None)) => Some((packed_id, None)),
         None => None,
     };
-    Some(SampleRef {
+    let sample = SampleRef {
         attachment,
         attachment_shared: reply.attachment_shared,
         timestamp: reply.timestamp.map(|stamp| (stamp.time, stamp.zid)),
@@ -124,7 +124,8 @@ pub fn recovered_record<'a>(reply: &ReplyRef<'a>) -> Option<SampleRef<'a>> {
         encoding,
         payload_shared,
         ..SampleRef::new(reply.keyexpr, payload, kind, Reliability::default())
-    })
+    };
+    Some(sample.in_the_call_of(reply))
 }
 
 /// Build the startup history GET selector from the `_max` cap (`sample_depth`)

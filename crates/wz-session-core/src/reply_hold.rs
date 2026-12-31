@@ -3138,9 +3138,6 @@ mod shared_memory_tests {
         fn is_unique(&self) -> bool {
             false
         }
-        fn writable_ptr(&self) -> Option<*mut u8> {
-            None
-        }
     }
 
     impl RxStorage for Chunk {
