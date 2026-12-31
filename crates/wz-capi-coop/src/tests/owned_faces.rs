@@ -765,6 +765,157 @@ fn the_seat_makes_no_program_call() {
     });
 }
 
+/// A job on `listener` every `period_ms` that counts its runs, and the count.
+#[cfg(feature = "ticker")]
+fn counting(listener: &TeamSession, period_ms: u64) -> Arc<AtomicUsize> {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let count = runs.clone();
+    listener
+        .start_ticker(
+            period_ms,
+            wz_capi_port::Tick::shared(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+        )
+        .expect("the listener runs periodic jobs");
+    runs
+}
+
+/// A periodic job handed to an owner bounds no wait of the seat's while that owner has yet to run
+/// it: the seat waits on for what else comes, however long the host gives the owner no processor.
+/// CONTROL: the job was handed on, did not run while the owner stood, ran once it turned, and came
+/// again a period on with nothing else to end the seat's wait. Turned red by a due that counts the
+/// jobs handed on (`Timing::own_timers_us`), at which each wait of the seat is none, and by a job
+/// put back with the seat not told (`Session::run_due_tickers`), whose next run waits for the end of
+/// a wait bounded without it. Run under each seed of `SEEDS`.
+#[cfg(feature = "ticker")]
+#[test]
+fn a_job_handed_to_an_owner_ends_no_wait_of_the_seat_until_it_ran() {
+    const PERIOD_MS: u64 = 200;
+    /// Turns of the world while the owner stands still.
+    const TURNS: usize = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let runs = counting(&listener, PERIOD_MS);
+        sim.turns_to_rest();
+        let owner = listener.take_owner();
+        sim.advance_ms(PERIOD_MS + 1);
+        sim.turn();
+        let handed = || listener.takes.calls_owed.load(Ordering::SeqCst);
+        assert_eq!(handed(), 1, "seed {seed:#x}: CONTROL: handed to the owner");
+        let passes = || listener.takes.passes_ended.load(Ordering::SeqCst);
+        let before = passes();
+        for _ in 0..TURNS {
+            sim.turn();
+        }
+        assert_eq!(
+            passes() - before,
+            0,
+            "seed {seed:#x}: passes of the seat while the owner has yet to run the job"
+        );
+        assert_eq!(handed(), 1, "seed {seed:#x}: handed on once");
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "CONTROL: the owner stood");
+        listener.give_owner_back(owner);
+        sim.turns_until("CONTROL: the job ran", || runs.load(Ordering::SeqCst) == 1);
+        sim.turns_to_rest();
+        sim.advance_ms(PERIOD_MS + 1);
+        sim.turns_until("the job's next run", || runs.load(Ordering::SeqCst) == 2);
+    });
+}
+
+/// A job handed to an owner that had not taken it is due again once a stop of the read takes it
+/// back: the program's own read after the stop runs it. CONTROL: handed on, and not run by the
+/// stop. Turned red by a stop that leaves it handed on (`Session::reclaim_owned`), whose due no
+/// read finds. Run under each seed of `SEEDS`.
+#[cfg(feature = "ticker")]
+#[test]
+fn a_job_a_stop_takes_back_is_due_again() {
+    const PERIOD_MS: u64 = 200;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let runs = counting(&listener, PERIOD_MS);
+        sim.turns_to_rest();
+        let owner = listener.take_owner();
+        sim.advance_ms(PERIOD_MS + 1);
+        sim.turn();
+        assert_eq!(
+            listener.takes.calls_owed.load(Ordering::SeqCst),
+            1,
+            "seed {seed:#x}: CONTROL: handed to the owner"
+        );
+        SessionDrive::stop_read_task(&*listener).expect("no read of the session runs here");
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the stop runs none"
+        );
+        SessionDrive::read(&*listener, false).expect("the session is open");
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "seed {seed:#x}: run by the read after the stop"
+        );
+        listener.give_owner_back(owner);
+    });
+}
+
+/// Of two jobs due at once, one whose run lasts holds up only itself: the seat, told that the other
+/// is due still, hands it to the owner that is free. CONTROL: the first ran inside the turn of the
+/// owner that took both. Turned red by a runner that takes one of the jobs handed to it and leaves
+/// the others handed on (`Session::run_due_tickers`), and by one that tells no seat. Run under each
+/// seed of `SEEDS`.
+#[cfg(feature = "ticker")]
+#[test]
+fn a_job_due_beside_one_whose_run_lasts_goes_to_another_owner() {
+    const PERIOD_MS: u64 = 200;
+    /// Turns of the world while the first job runs.
+    const TURNS: usize = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
+        let other = Arc::new(AtomicUsize::new(0));
+        let beside = Arc::new(AtomicUsize::new(0));
+        let (count, seen) = (other.clone(), beside.clone());
+        listener
+            .start_ticker(
+                PERIOD_MS,
+                wz_capi_port::Tick::shared(move || {
+                    for _ in 0..TURNS {
+                        super::sim::turn_beside();
+                    }
+                    seen.store(count.load(Ordering::SeqCst), Ordering::SeqCst);
+                    false
+                }),
+            )
+            .expect("the listener runs periodic jobs");
+        let count = other.clone();
+        listener
+            .start_ticker(
+                PERIOD_MS,
+                wz_capi_port::Tick::shared(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    false
+                }),
+            )
+            .expect("the listener runs periodic jobs");
+        sim.turns_to_rest();
+        let mut first = listener.take_owner();
+        sim.advance_ms(PERIOD_MS + 1);
+        sim.turn();
+        first.turn(sim.clock().now_us(), &mut Vec::new());
+        assert_eq!(
+            beside.load(Ordering::SeqCst),
+            1,
+            "seed {seed:#x}: the other job ran while the first one's run lasted"
+        );
+        assert_eq!(other.load(Ordering::SeqCst), 1, "seed {seed:#x}: once");
+        listener.give_owner_back(first);
+    });
+}
+
 /// The dialling side's measure of a face that comes up in a turn of the seat (4.6.2 of the
 /// Windows I/O note): a client whose link is lost dials again in a turn of its seat, eight times,
 /// and the peer it reaches puts as soon as its own face is up, so its puts lie behind its OpenAck
