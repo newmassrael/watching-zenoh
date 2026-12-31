@@ -730,17 +730,19 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
     /// left in it.
     pub(crate) fn outlive_unmet(&mut self, now_ms: u64) {
         if let Some(mut unmet) = self.unmet() {
-            unmet.outlive(now_ms);
+            unmet.let_go(now_ms, None);
         }
         self.settle_unmet();
     }
 
     /// Give the borrowed buffer back where nothing is left in it.
+    // Out of line: asked behind a frame kept, a JOIN read and a sweep.
+    #[inline(never)]
     pub(crate) fn settle_unmet(&mut self) {
         let kept = self
             .unmet
             .as_ref()
-            .is_some_and(|chain| crate::unmet::due_ms(self.staging.bytes(chain)).is_some());
+            .is_some_and(|chain| !crate::unmet::keeps_nothing(self.staging.bytes(chain)));
         if !kept {
             self.give_back_unmet();
         }
@@ -1802,13 +1804,8 @@ mod tests {
         }
 
         fn walk<S: ReclaimsChains<2, LONG>>(staging: S, in_use: impl Fn() -> usize) {
-            let frame = UnmetFrame {
-                src: SocketAddr::from(([10, 0, 0, 1], 7447)),
-                until_ms: 9,
-                priority: Priority::DEFAULT,
-                sn: 1,
-                given: 0,
-            };
+            let src = SocketAddr::from(([10, 0, 0, 1], 7447));
+            let frame = UnmetFrame::new(src, 9, Priority::DEFAULT, 1, 0);
             let mut rejoin = MemberRejoin::<2, LONG, S>::new(staging);
             assert!(rejoin.unmet().is_none(), "CONTROL: nothing borrowed");
             let mut unmet = rejoin.borrow_unmet().expect("two buffers free");
@@ -1819,7 +1816,7 @@ mod tests {
             rejoin.settle_unmet();
             assert_eq!(in_use(), 1, "CONTROL: something is kept");
             let kept = rejoin.unmet().expect("borrowed yet");
-            let kept: Vec<_> = kept.of(frame.src).map(|run| run.1.to_vec()).collect();
+            let kept: Vec<_> = kept.of(&frame, 0).map(|run| run.1.to_vec()).collect();
             assert_eq!(kept, [b"onetwo".to_vec()]);
             rejoin.outlive_unmet(8);
             assert_eq!(in_use(), 1, "CONTROL: its time is not past");
@@ -1871,10 +1868,10 @@ mod tests {
     }
 
     /// The handle of the buffer borrowed for what waits for a JOIN costs a group less than its
-    /// members' chains give back by lengths of half a word: a group of three rows is smaller than one
-    /// that borrows none and whose chains hold their lengths in whole words, and one of two no
-    /// larger. Turned red by a chain whose lengths take a word each (`ChainLen`), or by a room of the
-    /// group's own (`MemberRejoin::unmet`).
+    /// members' chains give back by lengths of half a word, and none of the buffer's: a group of one
+    /// row is no larger than one that borrows none and whose chains hold their lengths in whole
+    /// words. Turned red by a chain whose lengths take a word each (`ChainLen`) or that holds its
+    /// buffer's (`LentCell`), or by a room of the group's own (`MemberRejoin::unmet`).
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn a_group_is_smaller_than_one_of_whole_lengths_that_borrows_none() {
@@ -1893,10 +1890,10 @@ mod tests {
             size_of::<[PeerRejoin<LentChain>; ROWS]>() + size_of::<MemberRejoin<4, CAP, Staging>>()
         }
         assert_eq!(
-            size_of::<LentChain>() + size_of::<usize>(),
+            size_of::<LentChain>() + 2 * size_of::<usize>(),
             size_of::<Whole>()
         );
-        assert!(now::<3>() < whole::<3>());
-        assert!(now::<2>() <= whole::<2>());
+        assert!(now::<2>() < whole::<2>());
+        assert!(now::<1>() <= whole::<1>());
     }
 }

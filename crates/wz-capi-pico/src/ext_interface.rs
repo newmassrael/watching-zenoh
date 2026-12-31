@@ -805,6 +805,25 @@ fn told_code(told: Result<(), wz_capi_port::RedeclareRefusal>) -> ZResult {
     }
 }
 
+/// A fresh cancellation token for the gets a door asks of its own, written to `token`: it takes none
+/// of the tokens the program's pools state for itself (`zext_object_pool_counts_t`), as
+/// `z_cancellation_token_new`'s does. In every other way it is one of the drop-in API's, which its
+/// doors clone, move into a get's options, cancel and drop. In a build with the replay cache, whose
+/// subscriber asks under one.
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `token`; `Z_ERR_SYSTEM_OUT_OF_MEMORY` where the heap has
+/// no room for it, with `token` left null.
+///
+/// # Safety
+/// `token` is null or writable.
+#[cfg(feature = "replay-cache")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_cancellation_token_new(
+    token: *mut crate::cancellation::z_owned_cancellation_token_t,
+) -> ZResult {
+    guarded(|| crate::cancellation::own_into(token))
+}
+
 /// Another hold of the program's time base, written to `out`, which the caller ends with
 /// `zext_time_base_drop`: a door that keeps its deadlines by the time base holds it for as long as
 /// it lives, as a config and a session do.
@@ -1639,7 +1658,8 @@ mod tests {
     }
 
     /// The facts say which of the two statements a put may carry the session keeps: a set of links
-    /// where its `entity-link-restriction` is on and the build has the sets, a retry where its
+    /// where its `entity-link-restriction` is on and the build has the doors that state one, whatever
+    /// else turned on the engine's numbering of links and the policy with it, a retry where its
     /// `publisher-admission-retry` is on and the engine carries one out, each by its own policy.
     /// Turned red by a fact read of the other's policy, by one written on for a policy that is off,
     /// or by a retry said to be kept by a build that carries none and has the policy on.
@@ -1659,8 +1679,11 @@ mod tests {
         use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
         use crate::session::z_session_loan;
         use crate::sim_world::World;
+        use wz_session_core::policy::EntityLinkRestriction;
+        use wz_session_core::policy_binding::PolicyValue;
 
         let sets = cfg!(feature = "switch-doors");
+        let policy_of_sets = EntityLinkRestriction::DOMAIN.contains(EntityLinkRestriction::On);
         let retries = cfg!(feature = "publish-retry") && wz_capi_coop::CARRIES_ADMISSION_RETRY;
         let value = |on| if on { c"on" } else { c"off" };
         for (links, retry) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -1676,8 +1699,8 @@ mod tests {
                         zext_config_set_policy(config, policy.as_ptr(), value(on).as_ptr())
                     })
                 };
-                // A build without the sets has no value of their policy to state.
-                let of_links = if sets {
+                // A build whose engine keeps no sets has no value of their policy to state.
+                let of_links = if policy_of_sets {
                     Z_OK
                 } else {
                     Z_ERR_CONFIG_INVALID_VALUE
@@ -1852,6 +1875,45 @@ mod tests {
             unsafe { zext_interface_run_in_callback(None, core::ptr::null_mut()) },
             Z_ERR_NULL
         );
+    }
+
+    /// A token for a door's own gets is made with none of the program's pools held, reaches its clones
+    /// with a cancel as any token does, and is refused with no place to write it. Turned red by a token
+    /// taken of the pools, which this crate's tests refuse to a test that holds none of them.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_token_of_a_door_is_none_of_the_programs() {
+        use crate::cancellation::{
+            z_cancellation_token_cancel, z_cancellation_token_clone, z_cancellation_token_drop,
+            z_cancellation_token_is_cancelled, z_cancellation_token_loan,
+            z_cancellation_token_loan_mut, z_cancellation_token_move, z_owned_cancellation_token_t,
+        };
+        // SAFETY: zeroed tokens are the null ones, which the doors write, each dropped once.
+        unsafe {
+            let mut token: z_owned_cancellation_token_t = core::mem::zeroed();
+            let mut clone: z_owned_cancellation_token_t = core::mem::zeroed();
+            assert_eq!(
+                zext_interface_cancellation_token_new(core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            assert_eq!(zext_interface_cancellation_token_new(&mut token), Z_OK);
+            assert_eq!(
+                z_cancellation_token_clone(&mut clone, z_cancellation_token_loan(&token)),
+                Z_OK
+            );
+            assert!(!z_cancellation_token_is_cancelled(
+                z_cancellation_token_loan(&clone)
+            ));
+            assert_eq!(
+                z_cancellation_token_cancel(z_cancellation_token_loan_mut(&mut token)),
+                Z_OK
+            );
+            assert!(z_cancellation_token_is_cancelled(
+                z_cancellation_token_loan(&clone)
+            ));
+            z_cancellation_token_drop(z_cancellation_token_move(&mut token));
+            z_cancellation_token_drop(z_cancellation_token_move(&mut clone));
+        }
     }
 
     /// Each role runs its body once with its context and answers what it answered, whatever that is;

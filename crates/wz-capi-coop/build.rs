@@ -259,6 +259,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_lock_turns)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lock_held_in_room_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_legs)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
@@ -380,6 +381,23 @@ fn main() {
     .all(set)
     {
         println!("cargo:rustc-cfg=wz_host_listen_tests");
+    }
+    // The test of a path that bundles several groups (`tests::host_group`), which reads the rows
+    // and the thread of the path's task as the listening host's tests do.
+    println!("cargo:rustc-check-cfg=cfg(wz_host_group_path_tests)");
+    if [
+        "CARGO_FEATURE_GROUP_HOST",
+        "CARGO_FEATURE_LINK_TASKS",
+        "CARGO_FEATURE_MULTICAST_BESIDE_UNICAST",
+        "CARGO_FEATURE_LISTEN",
+        "CARGO_FEATURE_QUERY",
+        "CARGO_FEATURE_QUERYABLE",
+    ]
+    .into_iter()
+    .all(set)
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+    {
+        println!("cargo:rustc-cfg=wz_host_group_path_tests");
     }
     // A get addressed to one node may fall back to the groups that hold it, and then takes that
     // member's replies and Final alone: the read of a group names the member each record came from
@@ -760,10 +778,17 @@ fn main() {
     if place_turns {
         println!("cargo:rustc-cfg=wz_place_turns");
     }
+    // Where a body waits for room with the session's send lock held: each link's send, where sends
+    // wait in place, and a put's leg on a group, which asks its room in its call under that lock
+    // (`direct::Session::group_ask`). Every such body is named here, and here alone.
+    let lock_held_in_room_wait = send_lock && (in_place || set("CARGO_FEATURE_GROUP"));
+    if lock_held_in_room_wait {
+        println!("cargo:rustc-cfg=wz_lock_held_in_room_wait");
+    }
     // Where the faces share the session's send lock and no send waits for room with it held, a
     // droppable publish that finds that lock held waits for its turn on it the same way
     // (`Session::send_to_publish`).
-    let lock_turns = pushes && send_lock && !in_place;
+    let lock_turns = pushes && send_lock && !lock_held_in_room_wait;
     if lock_turns {
         println!("cargo:rustc-cfg=wz_lock_turns");
     }
@@ -916,6 +941,39 @@ fn main() {
         send_waits && !one_link && (owes_answers || (links_owe && (plans || !threads)));
     if peer_progress {
         println!("cargo:rustc-cfg=wz_peer_progress");
+    }
+    // The tests of a full group step the session's own lease task beside its read
+    // (`Session::own_lease_turn`) where the build carries that task and one of them:
+    // `tests::group_congested::untold` or `tests::group_congested::own_sends`. Stated once here: the
+    // body follows it, and so does each test that steps it where it stands.
+    println!("cargo:rustc-check-cfg=cfg(wz_own_lease_tests)");
+    let all = |features: &[&str]| features.iter().all(|feature| set(feature));
+    let untold = all(&[
+        "CARGO_FEATURE_APP_TRANSPORT",
+        "CARGO_FEATURE_INTEREST_ANSWER",
+        "CARGO_FEATURE_LIVELINESS",
+    ]);
+    let own_sends = all(&[
+        "CARGO_FEATURE_LINK_FACTS",
+        "CARGO_FEATURE_LISTEN",
+        "CARGO_FEATURE_UDP_LISTEN",
+    ]) && face_places
+        && peer_progress
+        && !set("CARGO_FEATURE_MULTICAST_SEND_HOLD");
+    // With `lease-beside-read` a build that joins groups keeps them beside its read
+    // (`wz_group_beside`).
+    if all(&[
+        "CARGO_FEATURE_STD",
+        "CARGO_FEATURE_GROUP",
+        "CARGO_FEATURE_LEASE_BESIDE_READ",
+        "CARGO_FEATURE_MULTICAST_BESIDE_UNICAST",
+        "CARGO_FEATURE_PUSH",
+        "CARGO_FEATURE_QUERY",
+        "CARGO_FEATURE_QUERYABLE",
+        "CARGO_FEATURE_THREADS",
+    ]) && (untold || own_sends)
+    {
+        println!("cargo:rustc-cfg=wz_own_lease_tests");
     }
     // The wait on one link of a send may end before the wait on another.
     if peer_progress || set("CARGO_FEATURE_LINK_SETTINGS") {
@@ -1315,7 +1373,25 @@ fn main() {
     // held, as for its link's room. None where a send waits in its call, whose wait would hold
     // what the end leaves by.
     println!("cargo:rustc-check-cfg=cfg(wz_holds_chains)");
+    println!("cargo:rustc-check-cfg=cfg(wz_put_rings)");
     println!("cargo:rustc-check-cfg=cfg(wz_keeps_puts)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lays_puts)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lays_on_groups)");
+    // A place of the faces has a ring of puts written for whoever sends on it next
+    // (`src/engine/laid.rs`), where the open may reserve its address and touch none of its pages, each
+    // face's leg is sent under its own place and the reader sends what a place is owed.
+    let put_rings = owes_answers && pushes && face_places && set("CARGO_FEATURE_HOST_PAGES");
+    // A droppable put another thread's hold of a place keeps out past its wait is laid there, and its
+    // caller goes on whether that thread runs or not.
+    let lays_puts = put_rings && place_turns && threads;
+    if lays_puts {
+        println!("cargo:rustc-cfg=wz_lays_puts");
+        // A governed group judges a put by the parts it is written from, which one laid no longer has.
+        if set("CARGO_FEATURE_GROUP") && !set("CARGO_FEATURE_ACCESS_ACL_MULTICAST") {
+            println!("cargo:rustc-cfg=wz_lays_on_groups");
+        }
+    }
+    let mut keeps_puts = false;
     if set("CARGO_FEATURE_DECLARE")
         && (interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
         && send_waits
@@ -1323,12 +1399,14 @@ fn main() {
         && !told_at_once
     {
         println!("cargo:rustc-cfg=wz_holds_chains");
-        // A put its link may not take before that end is kept in the store of the replies the link
-        // had no room for (`src/engine/owed.rs`), and leaves behind it: where each link has a store
-        // of its own and each face's leg is sent under its own place.
-        if owes_answers && pushes && face_places && set("CARGO_FEATURE_HOST_PAGES") {
-            println!("cargo:rustc-cfg=wz_keeps_puts");
-        }
+        // A put its link may not take before that end is kept in its place's ring, and leaves behind it.
+        keeps_puts = put_rings;
+    }
+    if keeps_puts {
+        println!("cargo:rustc-cfg=wz_keeps_puts");
+    }
+    if keeps_puts || lays_puts {
+        println!("cargo:rustc-cfg=wz_put_rings");
     }
     // Whether a replay may tell its peer something ahead of its turns: a declaration a cache's
     // replay names, or all of them before the peer's Interest is answered.

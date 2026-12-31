@@ -162,7 +162,8 @@ impl Member {
         });
         let transport =
             AppTransport::over_port(AppLinkTable::new(), Port(Arc::clone(&stack)), thread);
-        let mut config = member_config(1, GROUP);
+        // The scenes open thousands of sessions, each for a few calls.
+        let mut config = member_config(1, GROUP).over_fresh_pages();
         config.tx_queue = TxQueueConf {
             wait_before_drop_us: DROP_WAIT,
             wait_before_close_us: CLOSE_WAIT,
@@ -686,6 +687,108 @@ fn a_callback_of_the_reader_waits_for_no_room_on_the_programs_full_group() {
             SessionDrive::close(&*member.engine);
         });
     }
+}
+
+/// A put its group's full stack refused is its caller's and never leaves after, and one answered as
+/// sent leaves whole at most once, and is counted lost where it does not: single puts and those of a
+/// batch window, of one datagram and of several, whichever the class, whether the library drives the
+/// session or its program steps it, at every room the stack may have left as the puts begin. The
+/// stack takes datagrams again after the last put it refuses, and the session is stepped on past its
+/// group's next JOIN. The CONTROLs are that the puts before and after the full stretch leave, and
+/// that some put is refused at no room. Turned red by a send place that keeps what it answered as
+/// refused, or that offers again what the stack took.
+#[test]
+fn what_a_full_group_refused_never_leaves_and_what_left_left_once() {
+    use super::refused::{left_whole, marks, value, Ledger};
+    use crate::tests::app_step::this_thread;
+    use wz_capi_port::BatchStep;
+
+    /// The puts made on the stack with as much room as the case leaves it.
+    const FULL: usize = 6;
+    let mut wrong = Vec::new();
+    for steps in [false, true] {
+        for window in [false, true] {
+            for (congestion, _, _) in CLASSES {
+                for bytes in [64, 700, 12_000] {
+                    for room in 0..=8 {
+                        let case = format!(
+                            "steps {steps}, window {window}, {congestion:?}, {bytes} bytes, room {room}"
+                        );
+                        let member =
+                            Member::over(0xd6, steps.then_some(this_thread as fn() -> usize));
+                        let turn = |ms: u64| {
+                            if steps {
+                                let _ = SessionDrive::step_once(&*member.engine, 0);
+                            } else {
+                                let _ = SessionDrive::read(&*member.engine, false);
+                            }
+                            member.sim.advance_ms(ms);
+                        };
+                        let batch = |step| {
+                            if window {
+                                let _ = member.engine.batch_all(step);
+                            }
+                        };
+                        turn(1);
+                        let from = member.stack.took.lock().unwrap().len();
+                        let marks = marks(FULL + 2);
+                        let value = |nth: usize| value(&marks[nth], bytes);
+                        #[cfg(feature = "link-facts")]
+                        let lost = member.lost();
+                        batch(BatchStep::Start);
+                        let mut answers = vec![member.put(&value(0), congestion).0];
+                        batch(BatchStep::Flush);
+                        *member.stack.room.lock().unwrap() = room;
+                        for nth in 1..=FULL {
+                            answers.push(member.put(&value(nth), congestion).0);
+                        }
+                        opens(&member.stack, &member.transport);
+                        turn(5);
+                        answers.push(member.put(&value(FULL + 1), congestion).0);
+                        batch(BatchStep::Stop);
+                        for _ in 0..4 {
+                            turn(5);
+                        }
+                        // Past the group's next JOIN.
+                        turn(61_000);
+                        turn(5);
+                        turn(5);
+                        let left = {
+                            let took = member.stack.took.lock().unwrap();
+                            left_whole(&took[from..], &marks)
+                        };
+                        let ledger = Ledger {
+                            answers: &answers,
+                            left: &left,
+                            droppable: matches!(congestion, CongestionControl::Drop),
+                            #[cfg(feature = "link-facts")]
+                            lost: Some(member.lost() - lost),
+                            #[cfg(not(feature = "link-facts"))]
+                            lost: None,
+                        };
+                        if let Some(fault) = ledger.fault() {
+                            wrong.push(format!("{case}: {fault}"));
+                        }
+                        if (left[0], left[FULL + 1]) != (1, 1)
+                            || (room == 0 && !window && answers.iter().all(Result::is_ok))
+                        {
+                            wrong.push(format!("{case}: CONTROL: {answers:?}, left {left:?}"));
+                        }
+                        SessionDrive::close(&*member.engine);
+                        if steps {
+                            member.transport.end_drive(this_thread());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} cases:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 /// Puts another thread makes on the group of a session its program steps leave in the next step, one

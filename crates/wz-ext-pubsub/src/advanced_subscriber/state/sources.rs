@@ -204,17 +204,20 @@ wz_session_core::thin_fn_mut! {
 pub(super) const ROWS_ALIGN: usize = 8;
 
 /// The sources a subscriber orders at once.
+// `repr(C)`, the count before the rows it bounds, as the state lays its own words
+// ([`State`](super::State)).
+#[repr(C)]
 pub(super) struct Sources<K, V> {
-    /// The rows of the subscriber's own part, the first slots.
-    own: [Row<K, V>; OWN_ROWS],
-    /// The blocks of the slots past them, each taken of a [`Room`] as the first of its slots is.
-    more: [Option<NonNull<Row<K, V>>>; BLOCKS],
     /// How many slots, from the first, have held a source: every row past them is free, or not made
     /// yet, so a scan stops there. A bound the compiler cannot see keeps each scan one loop, where
     /// the table's constant length had it copied out once for each row.
     used: usize,
     /// The samples that went on unordered for want of a row for their source.
     unordered: Doublings,
+    /// The rows of the subscriber's own part, the first slots.
+    own: [Row<K, V>; OWN_ROWS],
+    /// The blocks of the slots past them, each taken of a [`Room`] as the first of its slots is.
+    more: [Option<NonNull<Row<K, V>>>; BLOCKS],
 }
 
 // SAFETY: zeroes are counts of nothing, blocks of none and rows that hold none, whose source is

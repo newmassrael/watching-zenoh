@@ -30,8 +30,9 @@ use crate::bounded::{room, rows_of, rows_of_mut};
 /// count alone. A place past the words, or a group past `GROUPS`, is never owed, and a leg asked
 /// there is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// Every walk of the words and the groups reads their count as data (`bounded::rows_of`), so a get's legs
-// are one body whatever the width of the engine's face table: a capacity is data, not code.
+// Every walk of the groups reads their count as data (`bounded::rows_of`), and one of the words that of a
+// set wider than a word (`width`), so a get's legs are one body whatever the face table holds: a
+// capacity is data, not code.
 pub struct OwedLegs<const WORDS: usize, const GROUPS: usize> {
     owed: LegPlaces<WORDS>,
     /// Ahead, the debt of each group the get was asked of (`GroupDebt`); behind, in the words those
@@ -235,9 +236,42 @@ fn member_word(groups: &[u32], at: usize, sender: u64) -> usize {
     bits_at(words, nth, share, word as usize)
 }
 
+/// The words of a set of `WORDS`: one where a word names every face, and read as data past that
+/// (`bounded::room`), so a wider set is walked by one body whatever its width.
+// A set in one word is a number: that is its kind and no capacity of it, the same for every count of
+// faces up to a word's bits, so what reads one holds no loop and no load of a width.
+#[inline(always)]
+fn width<const WORDS: usize>() -> usize {
+    if WORDS == 1 {
+        1
+    } else {
+        room::<WORDS>()
+    }
+}
+
+/// The words of a set, as many as its [`width`].
+#[inline(always)]
+fn words_of<const WORDS: usize>(words: &[u64; WORDS]) -> &[u64] {
+    if WORDS == 1 {
+        words
+    } else {
+        rows_of(words)
+    }
+}
+
+/// [`words_of`], to change.
+#[inline(always)]
+fn words_of_mut<const WORDS: usize>(words: &mut [u64; WORDS]) -> &mut [u64] {
+    if WORDS == 1 {
+        words
+    } else {
+        rows_of_mut(words)
+    }
+}
+
 /// Each word of a set replaced by `with` of it and the word of `links` beside it.
-// The room is read as data at each step (`bounded::room`), so the walk of a word or two is one loop,
-// neither vectorised nor unrolled for a width it has not.
+// Its width is read at each step, so the walk of two words is one loop, neither vectorised nor
+// unrolled for a width it has not.
 #[inline(always)]
 fn each_word<const WORDS: usize>(
     owed: &mut [u64; WORDS],
@@ -245,7 +279,7 @@ fn each_word<const WORDS: usize>(
     with: impl Fn(u64, u64) -> u64,
 ) {
     let mut at = 0usize;
-    while at < room::<WORDS>() {
+    while at < width::<WORDS>() {
         if let (Some(word), Some(links)) = (owed.get_mut(at), links.get(at)) {
             *word = with(*word, *links);
         }
@@ -283,7 +317,7 @@ impl<const WORDS: usize> LegPlaces<WORDS> {
 
     /// Put place `at` in the set: whether it was not in it and has a word there.
     pub fn insert(&mut self, at: usize) -> bool {
-        set_bit(rows_of_mut(&mut self.0), at)
+        set_bit(words_of_mut(&mut self.0), at)
     }
 
     /// Put each place whose bit `places` sets in the set; a bit past its words is none of its.
@@ -329,7 +363,7 @@ impl<const WORDS: usize> LegPlaces<WORDS> {
 
     /// The words of the set, a bit for each place in it.
     pub fn words(&self) -> &[u64] {
-        rows_of(&self.0)
+        words_of(&self.0)
     }
 
     /// Whether the set names more than one place (`several`).
@@ -340,7 +374,7 @@ impl<const WORDS: usize> LegPlaces<WORDS> {
 
     /// Narrow the set to the places `asks` keeps (`narrowed`).
     pub fn narrow(&mut self, first: bool, asks: impl FnMut(usize) -> bool) -> bool {
-        narrowed(rows_of_mut(&mut self.0), first, asks)
+        narrowed(words_of_mut(&mut self.0), first, asks)
     }
 }
 
@@ -449,7 +483,7 @@ impl<const WORDS: usize> LegNotes<WORDS> {
         let words = [&mut self.lost, &mut self.gone, &mut self.left];
         for (plane, set) in words.into_iter().zip(planes) {
             let write = if set { set_bit } else { clear_bit };
-            let _ = write(rows_of_mut(plane), at);
+            let _ = write(words_of_mut(plane), at);
         }
     }
 
@@ -462,7 +496,7 @@ impl<const WORDS: usize> LegNotes<WORDS> {
     /// [`LegNote::Full`] of each, until one of its sends says otherwise.
     pub fn unasked(links: &[u64]) -> Self {
         let mut notes = Self::NONE;
-        for (left, links) in rows_of_mut(&mut notes.left).iter_mut().zip(links) {
+        for (left, links) in words_of_mut(&mut notes.left).iter_mut().zip(links) {
             notes.any |= *links != 0;
             *left = *links;
         }
@@ -476,7 +510,7 @@ impl<const WORDS: usize> LegNotes<WORDS> {
 
     /// What was noted of the face at place `at`, `None` of one whose link took the request.
     pub fn noted(&self, at: usize) -> Option<LegNote> {
-        let planes = [&self.lost, &self.gone, &self.left].map(|plane| bit_set(rows_of(plane), at));
+        let planes = [&self.lost, &self.gone, &self.left].map(|plane| bit_set(words_of(plane), at));
         match planes {
             [false, false, true] => Some(LegNote::Full),
             [true, false, false] => Some(LegNote::Refused),
@@ -491,7 +525,7 @@ impl<const WORDS: usize> LegNotes<WORDS> {
     /// Whether the link of the face at place `at` leaves the view for what it made of the request:
     /// it refused it, or ended under it.
     pub fn leaves_view(&self, at: usize) -> bool {
-        bit_set(rows_of(&self.lost), at) && !bit_set(rows_of(&self.left), at)
+        bit_set(words_of(&self.lost), at) && !bit_set(words_of(&self.left), at)
     }
 
     /// The places whose bits `plane` sets.
@@ -756,7 +790,7 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     fn end(&mut self, at: usize, whole: bool) -> bool {
         // Every Final of every get comes through here, so its word is found once, for the test of
         // its bit and the clear.
-        let owed = rows_of_mut(&mut self.owed.0);
+        let owed = words_of_mut(&mut self.owed.0);
         let Some((held, bit)) = owed_bit(at)
             .and_then(|(word, bit)| Some((owed.get_mut(word)?, bit)))
             .filter(|(held, bit)| **held & bit != 0)
@@ -772,7 +806,7 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
 
     #[cfg(feature = "session-multicast")]
     fn at_most(&mut self, at: usize, most: u16) -> bool {
-        let owed = rows_of_mut(&mut self.owed.0);
+        let owed = words_of_mut(&mut self.owed.0);
         let groups = rows_of_mut(&mut self.groups);
         let nth = debt_of(groups, at);
         let Some(debt) = (groups.get_mut(nth))

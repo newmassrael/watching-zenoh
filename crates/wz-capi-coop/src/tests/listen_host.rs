@@ -4531,7 +4531,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
 }
 
 /// Two clients of `endpoint`, each answering a get on `demo/back/**` with one reply, and how many
-/// gets each was asked.
+/// gets each was asked and answered.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn answering_peers(endpoint: &str) -> ([Option<Stepped>; 2], [Arc<AtomicUsize>; 2]) {
     let peers = [Some(client(endpoint, 0xc1)), Some(client(endpoint, 0xc2))];
@@ -4548,9 +4548,10 @@ fn answering_peers(endpoint: &str) -> ([Option<Stepped>; 2], [Arc<AtomicUsize>; 
                 false,
                 false,
                 crate::tests::answering(&peer.0, move |query, out| {
-                    asked.fetch_add(1, Ordering::SeqCst);
                     out.send(AnswerParts::keyed(query.keyexpr, b"b"))
                         .expect("a reply on the query's key");
+                    // Behind the reply: a test that saw the count may close the peer.
+                    asked.fetch_add(1, Ordering::SeqCst);
                 }),
             ),
         )

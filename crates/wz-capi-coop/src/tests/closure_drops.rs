@@ -851,6 +851,7 @@ pub(super) mod searches {
     use super::*;
     use crate::EngineHold;
     use std::sync::atomic::AtomicBool;
+    #[cfg(feature = "push")]
     use std::sync::Mutex;
     use std::sync::OnceLock;
     use wz_host_sync::model::{scope, switch_point};

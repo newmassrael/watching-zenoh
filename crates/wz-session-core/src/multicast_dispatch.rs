@@ -2033,7 +2033,7 @@ const ASK_NTH: InterestId = (1 << ASK_NTH_BITS) - 1;
 
 /// The id of the `nth` ask the session `own` makes its group.
 pub fn group_ask_id(own: &SessionZid, nth: InterestId) -> InterestId {
-    let asker = crate::text_hash::hash(0, own.as_slice()) as InterestId;
+    let asker = crate::text_hash::hash_apart(0, own.as_slice()) as InterestId;
     GROUP_ASK | asker & !ASK_NTH | nth & ASK_NTH
 }
 
@@ -2086,6 +2086,50 @@ enum Owes {
     Stood { missed: bool, opening: bool },
 }
 
+/// What the table notes of the member in a row, where the row's id and role leave room for it
+/// (`crate::peer_row::PeerCommon::noted`): a field of the row's own would take each of its rows a word
+/// more.
+struct MemberNotes {
+    /// The next number of its reliable channel the member's JOIN heard last stated, or the last one
+    /// heard by then where that JOIN came behind it ([`NodeDebt::began_again`]): its low bits, which
+    /// the member's ring is read in. In a row that remembers a member let go of, the last one heard of
+    /// it ([`PeerSlot::life_from`]). Its bytes, which are aligned to none.
+    stated: [u8; 4],
+    /// What the member has shown of the list the session names keys by.
+    #[cfg(feature = "group-key-form")]
+    list: PeerList,
+    /// The kinds of this session's declarations the member is yet to be told.
+    #[cfg(feature = "interest-answer")]
+    untold: Untold,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<MemberNotes>() <= 6 && core::mem::align_of::<MemberNotes>() <= 2,
+    "what the table notes of a member takes its row bytes of its own"
+);
+
+impl Default for MemberNotes {
+    fn default() -> Self {
+        Self {
+            stated: [0; 4],
+            #[cfg(feature = "group-key-form")]
+            list: PeerList::free(),
+            #[cfg(feature = "interest-answer")]
+            untold: Untold::none(),
+        }
+    }
+}
+
+impl MemberNotes {
+    fn stated(&self) -> u32 {
+        u32::from_ne_bytes(self.stated)
+    }
+
+    fn states(&mut self, sent: sn::Sn) {
+        self.stated = (sn::to_wire(sent) as u32).to_ne_bytes();
+    }
+}
+
 /// One peer-table slot: the engine-free per-peer FSM plus the Router-owned
 /// membership state (peer ZID + last_seen). `src` is `Some` while the slot
 /// holds a live peer (FSM != Free) and `None` when the slot is free.
@@ -2105,11 +2149,8 @@ struct PeerSlot<W: MemberRow> {
     /// lease its JOIN advertised (zenoh-pico `entry->_lease = msg->_lease`,
     /// multicast/rx.c:393/456). Holds a peer iff `src.is_some()`.
     ///
-    /// Noted beside them is the next number of its reliable channel the member's JOIN heard last
-    /// stated, or the last one heard by then where that JOIN came behind it
-    /// ([`Self::began_again`]): its low bits, which the member's ring is read in. In a row that
-    /// remembers a member let go of, the last one heard of it ([`Self::life_from`]).
-    rx: crate::peer_row::PeerCommon<W::Word, u32>,
+    /// Beside them lies what the table notes of the member ([`MemberNotes`]).
+    rx: crate::peer_row::PeerCommon<W::Word, MemberNotes>,
     /// What the group's read keeps of the member's messages between two datagrams, where the
     /// row's type says it keeps them here ([`MemberRow::Chains`]). Empty while no member holds
     /// the row.
@@ -2182,12 +2223,6 @@ struct PeerSlot<W: MemberRow> {
     /// zenoh LEAKS the `mcast_faces` shell (`router.rs:239`, write-only Vec).
     #[cfg(feature = "multicast-declarations")]
     remote_subs: core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
-    /// What the member has shown of the list the session names keys by.
-    #[cfg(feature = "group-key-form")]
-    list: PeerList,
-    /// The kinds of this session's declarations the member is yet to be told.
-    #[cfg(feature = "interest-answer")]
-    untold: Untold,
 }
 
 impl<W: MemberRow> PeerSlot<W> {
@@ -2221,10 +2256,6 @@ impl<W: MemberRow> PeerSlot<W> {
                     keyexpr_table: _,
                 #[cfg(feature = "multicast-declarations")]
                     remote_subs: _,
-                #[cfg(feature = "group-key-form")]
-                    list: _,
-                #[cfg(feature = "interest-answer")]
-                    untold: _,
             } = free;
         };
         // SAFETY: `at` points at storage for one slot that holds no value. The machine is built
@@ -2257,10 +2288,6 @@ impl<W: MemberRow> PeerSlot<W> {
             #[cfg(feature = "multicast-declarations")]
             addr_of_mut!((*at).remote_subs)
                 .write(core::cell::RefCell::new(hashbrown::HashMap::new()));
-            #[cfg(feature = "group-key-form")]
-            addr_of_mut!((*at).list).write(PeerList::free());
-            #[cfg(feature = "interest-answer")]
-            addr_of_mut!((*at).untold).write(Untold::none());
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Free` leaf.
@@ -2292,7 +2319,7 @@ impl<W: MemberRow> PeerSlot<W> {
         let gates = self.rx.gates();
         let late = !gates.admits(crate::qos::Priority::DEFAULT, true, next);
         let past = gates.last_reliable().filter(|_| late).unwrap_or(next);
-        self.rx.note(sn::to_wire(past) as u32);
+        self.rx.noted_mut().states(past);
         self.rx.hold_to(baseline.lease_ms);
     }
 
@@ -2333,7 +2360,7 @@ impl<W: MemberRow> PeerSlot<W> {
             sn_res,
             sent,
             self.rx.gates().last_reliable(),
-            self.rx.noted(),
+            self.rx.noted().stated(),
         )
     }
 
@@ -2347,9 +2374,23 @@ impl<W: MemberRow> PeerSlot<W> {
         }
     }
 
+    /// What the member has shown of the list the session names keys by.
+    #[cfg(feature = "group-key-form")]
+    #[inline]
+    fn list(&self) -> &PeerList {
+        &self.rx.noted().list
+    }
+
+    /// The kinds of this session's declarations the member is yet to be told.
+    #[cfg(feature = "interest-answer")]
+    #[inline]
+    fn untold(&self) -> &Untold {
+        &self.rx.noted().untold
+    }
+
     /// Whether `sent` is just what the member's last JOIN stated.
     fn states_again(&self, sent: sn::Sn) -> bool {
-        self.rx.noted() == sn::to_wire(sent) as u32
+        self.rx.noted().stated() == sn::to_wire(sent) as u32
     }
 
     /// Whether a new member may take the row: no member stands in it ([`Self::stands`]), and its
@@ -2501,11 +2542,11 @@ impl<W: MemberRow> PeerSlot<W> {
         // The next member of the row is read by no list before its own JOIN says which.
         #[cfg(feature = "group-key-form")]
         {
-            self.list = PeerList::free();
+            self.rx.noted_mut().list = PeerList::free();
         }
         #[cfg(feature = "interest-answer")]
         {
-            self.untold = Untold::none();
+            self.rx.noted_mut().untold = Untold::none();
         }
         owed
     }
@@ -3350,8 +3391,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     .as_ref()
                     .is_some_and(|list| list.forms().vouched)
             };
-            let reads = slot.list.is_read(reliable && cfg!(wz_hears_lists))
-                || (slot.list.may_hold() && vouched());
+            let reads = slot.list().is_read(reliable && cfg!(wz_hears_lists))
+                || (slot.list().may_hold() && vouched());
             if !reads {
                 return sender.map(|sender| sender | crate::wire_id::HOLDS_NO_LIST);
             }
@@ -3383,17 +3424,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         };
         let named = (self.key_list.as_ref()).is_some_and(|list| list.forms().names);
         // Looked up once for each member the row holds, by its first JOIN.
-        if slot.list.said() == Said::Unheard
+        if slot.list().said() == Said::Unheard
             && (self.key_list.as_ref().zip(slot.rx.zid()))
                 .is_some_and(|(list, zid)| list.is_held_by(zid))
         {
-            slot.list.states();
+            slot.list().states();
         }
-        if slot.list.says(said) {
+        if slot.list().says(said) {
             self.naming.moved();
             if said == Said::Other {
                 if let Some(nth) = self.naming.other_said() {
-                    if slot.list.is_stated() {
+                    if slot.list().is_stated() {
                         tell_unlike_stated(slot.rx.zid(), src, nth);
                     } else {
                         tell_other_list(src, nth);
@@ -3401,7 +3442,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
             }
         }
-        named && slot.list.shown() != Shown::Holds
+        named && slot.list().shown() != Shown::Holds
     }
 
     /// The member in row `row` said `record` on its reliable channel: what that shows of the list the
@@ -3426,11 +3467,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .lent_declare()
             .and_then(crate::driver_loop::LentDeclare::numbered_text);
         let shown = Evidence::of(&facts, numbered, list.entries()).filter(|_| facts.reliable());
-        let before = slot.list.shown();
-        if let Some(evidence) = shown.filter(|_| slot.list.said() == Said::Silent) {
-            slot.list.hears(evidence);
+        let before = slot.list().shown();
+        if let Some(evidence) = shown.filter(|_| slot.list().said() == Said::Silent) {
+            slot.list().hears(evidence);
         }
-        let now = slot.list.shown();
+        let now = slot.list().shown();
         if now == before {
             return false;
         }
@@ -3438,7 +3479,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if now != Shown::Lacks || before != Shown::Holds {
             return false;
         }
-        if let Some(src) = slot.src.filter(|_| slot.list.is_stated()) {
+        if let Some(src) = slot.src.filter(|_| slot.list().is_stated()) {
             if let Some(nth) = self.naming.other_said() {
                 tell_unlike_stated(slot.rx.zid(), src, nth);
             }
@@ -3449,7 +3490,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// What the member in row `row` has shown of the session's list.
     #[cfg(all(test, wz_hears_lists, feature = "codec-push"))]
     pub(crate) fn shown_at(&self, row: usize) -> Option<Shown> {
-        self.peers.get(row).map(|slot| slot.list.shown())
+        self.peers.get(row).map(|slot| slot.list().shown())
     }
 
     /// Whether the records of the member in row `row` are still to show whether it holds the list the
@@ -3459,7 +3500,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub(crate) fn awaits_shown(&self, row: usize) -> bool {
         (self.key_list.as_ref())
             .and_then(|_| self.peers.get(row))
-            .is_some_and(|slot| slot.list.awaits())
+            .is_some_and(|slot| slot.list().awaits())
     }
 
     /// Whether the group is named keys by the numbers of the session's list from the step at `now_ms`
@@ -3477,7 +3518,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let peers = &*peers;
         let unshown = || {
             (peers.iter())
-                .filter(|peer| peer.stands() && peer.list.shown() != Shown::Holds)
+                .filter(|peer| peer.stands() && peer.list().shown() != Shown::Holds)
                 .filter_map(|peer| peer.src)
         };
         let by_number = naming.step(now_ms, GroupNaming::opening_ms(interval_ms), || {
@@ -3496,7 +3537,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(feature = "group-key-form")]
     pub fn holds_another_list(&self, row: usize) -> bool {
         self.standing_at(row)
-            .is_some_and(|peer| peer.list.said() == Said::Other)
+            .is_some_and(|peer| peer.list().said() == Said::Other)
     }
 
     /// Whether the member at row `row` is held to name its group's keys by the list this session reads
@@ -3507,8 +3548,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         (self.key_list.as_ref())
             .zip(self.standing_at(row))
             .is_some_and(|(list, peer)| {
-                let vouched = list.forms().vouched && peer.list.said() == Said::Silent;
-                vouched || peer.list.shown() == Shown::Holds
+                let vouched = list.forms().vouched && peer.list().said() == Said::Silent;
+                vouched || peer.list().shown() == Shown::Holds
             })
     }
 
@@ -3741,6 +3782,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.find_by_src(src)
     }
 
+    /// Whether the member at `src` is yet to send anything reliably, by its last JOIN and what was heard
+    /// since: it has declared nothing, so no life before is held under it.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn begins_at(&self, src: SocketAddr) -> bool {
+        self.find_by_src(src)
+            .and_then(|row| self.peers.get(row))
+            .is_some_and(|peer| peer.rx.gates().heard_none_since_start())
+    }
+
     /// Whether a JOIN of `terms` from `src` says that a reliable message of the member there was
     /// lost: the number it sends next is past one this node did not hear. Asked before the JOIN is
     /// met, which moves the member's numbers to those it states.
@@ -3851,7 +3906,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 step: debt.at(),
                 why: debt.why(),
                 beats: debt.beats.load(Ordering::Relaxed),
-                stated: peer.rx.noted().into(),
+                stated: peer.rx.noted().stated().into(),
                 next: (0..=u8::MAX.into()).find(admits).filter(|_| peer.stands()),
                 taken: !debt.is_free(),
                 #[cfg(feature = "liveliness-subscriber")]
@@ -4366,7 +4421,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let life = peer.life(baseline.sn_res, sent);
                 if peer.rx.gates().lost_before(sent) {
                     #[cfg(feature = "group-key-form")]
-                    peer.list.missed();
+                    peer.list().missed();
                     peer.standing.has_no(Standing::WHOLE);
                     debt.lost();
                     if life == MemberLife::Unknown {
@@ -4403,7 +4458,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     peer.standing.opens(sent == 0);
                     #[cfg(feature = "group-key-form")]
                     {
-                        peer.list.begins(sent == 0, qos_next_sns.is_some());
+                        peer.list().begins(sent == 0, qos_next_sns.is_some());
                         self.naming.moved();
                     }
                 }
@@ -4551,7 +4606,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     }
                     peer.admit(src, zid, baseline, qos_next_sns, now_ms);
                     #[cfg(feature = "group-key-form")]
-                    peer.list.begins(!missed, bands);
+                    peer.list().begins(!missed, bands);
                     peer.standing = match stands {
                         Some((ends_ms, ..)) => Standing::beside(debt, now_ms, ends_ms),
                         None => Standing::first(debt),
@@ -5033,7 +5088,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(feature = "interest-answer")]
     pub fn owe_kinds(&self, row: usize, kinds: u8) {
         if let Some(peer) = self.standing_at(row) {
-            peer.untold.owe(kinds);
+            peer.untold().owe(kinds);
         }
     }
 
@@ -5042,7 +5097,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(feature = "interest-answer")]
     pub fn owe_kinds_no_more(&self, row: usize, kinds: u8) {
         if let Some(peer) = self.standing_at(row) {
-            peer.untold.owe_no_more(kinds);
+            peer.untold().owe_no_more(kinds);
         }
     }
 
@@ -5058,7 +5113,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let kinds = self.owed_kinds();
         if self.owes_join.is(JoinDebt::NONE) {
             for peer in self.peers.iter() {
-                peer.untold.owe_no_more(kinds);
+                peer.untold().owe_no_more(kinds);
             }
         }
         Some(kinds)
@@ -5068,7 +5123,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(feature = "interest-answer")]
     pub fn owed_kinds(&self) -> u8 {
         let standing = self.peers.iter().filter(|peer| peer.stands());
-        standing.fold(0, |kinds, peer| kinds | peer.untold.owes())
+        standing.fold(0, |kinds, peer| kinds | peer.untold().owes())
     }
 
     /// The session's JOIN left by `now_ms`, and whether to every member met by now (`to_all`), or
@@ -5229,7 +5284,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let last_ms = next.at_ms(now_ms, lease_ms).min(now_ms);
             let from_ms = last_ms.saturating_add(NextAsk::pause_ms(next.made(), beat_ms));
             let most_ms = NextAsk::apart_ms(self.members, beat_ms);
-            let drawn = crate::text_hash::hash(now_ms, own.as_slice());
+            let drawn = crate::text_hash::hash_apart(now_ms, own.as_slice());
             let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
             next.set_at(from_ms.max(now_ms).saturating_add(apart_ms), lease_ms);
             next.has(NextAsk::SET, true);
@@ -5348,7 +5403,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn asks_keyexprs(&self) -> bool {
         #[cfg(wz_hears_lists)]
         let asks = self.key_list.is_some()
-            && (self.peers.iter()).any(|peer| peer.stands() && peer.list.is_doubted());
+            && (self.peers.iter()).any(|peer| peer.stands() && peer.list().is_doubted());
         #[cfg(not(wz_hears_lists))]
         let asks = false;
         asks
@@ -5363,7 +5418,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn asks_keys_ahead(&self) -> bool {
         #[cfg(wz_hears_lists)]
         let asks = self.key_list.is_some()
-            && (self.peers.iter()).any(|peer| peer.stands() && peer.list.is_mute());
+            && (self.peers.iter()).any(|peer| peer.stands() && peer.list().is_mute());
         #[cfg(not(wz_hears_lists))]
         let asks = false;
         asks
@@ -5374,7 +5429,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn note_keyexprs_asked(&self, ahead: bool) {
         #[cfg(feature = "group-key-form")]
         for peer in self.peers.iter() {
-            peer.list.asked();
+            peer.list().asked();
         }
         let asks = if ahead { ASK_KEYS_AHEAD } else { ASK_KEYEXPRS };
         let asked = &self.owes_join.next.asked;
@@ -5446,7 +5501,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn note_answered(&self, row: usize) -> bool {
         #[cfg(feature = "group-key-form")]
         if self.owes_join.next.asked.load(Ordering::Relaxed) & ASK_KEYEXPRS != 0 {
-            let dropped = (self.standing_at(row)).is_some_and(|slot| slot.list.owes_dropped());
+            let dropped = (self.standing_at(row)).is_some_and(|slot| slot.list().owes_dropped());
             if self.note_keys_told(row) && dropped {
                 if let Some(debt) = self.debt_at(row) {
                     debt.unheard();
@@ -5462,15 +5517,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// read from here on where they were not.
     #[cfg(feature = "group-key-form")]
     pub fn note_keys_told(&self, row: usize) -> bool {
-        let Some(slot) = self.standing_at(row).filter(|slot| slot.list.is_doubted()) else {
+        let Some(slot) = self
+            .standing_at(row)
+            .filter(|slot| slot.list().is_doubted())
+        else {
             return false;
         };
-        slot.list.heard_whole();
-        let told = !slot.list.is_doubted();
+        slot.list().heard_whole();
+        let told = !slot.list().is_doubted();
         // The keys are the node's, wherever it answers: one that numbers none itself does at no address.
         if let Some(zid) = slot.rx.zid().filter(|_| told && self.debt_of(slot).many) {
             let others = self.addresses_of(zid).filter_map(|at| self.peers.get(at));
-            others.for_each(|peer| peer.list.heard_whole());
+            others.for_each(|peer| peer.list().heard_whole());
         }
         told
     }
@@ -5534,7 +5592,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         // One whose numbers go unread is asked for its keys ([`Self::note_dropped`]), and says this behind
         // them.
         #[cfg(wz_hears_lists)]
-        let doubted = |peer: &PeerSlot<W>| self.key_list.is_some() && peer.list.is_doubted();
+        let doubted = |peer: &PeerSlot<W>| self.key_list.is_some() && peer.list().is_doubted();
         #[cfg(not(wz_hears_lists))]
         let doubted = |_: &PeerSlot<W>| false;
         if let Some(peer) = self.standing_at(row).filter(|peer| !doubted(peer)) {
@@ -5554,9 +5612,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let Some(slot) = self.standing_at(row) else {
             return;
         };
-        let first = slot.list.drops_number();
+        let first = slot.list().drops_number();
         let debt = self.debt_of(slot);
-        if self.key_list.is_some() && slot.list.is_doubted() && !debt.owed() {
+        if self.key_list.is_some() && slot.list().is_doubted() && !debt.owed() {
             debt.unheard();
             debt.join();
             self.begins(debt, NodeDebt::BEATS, false);
@@ -5758,7 +5816,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.debt_of(slot).lost();
             slot.standing.has_no(Standing::WHOLE);
             #[cfg(feature = "group-key-form")]
-            slot.list.missed();
+            slot.list().missed();
         } else if head.reliable && self.debt_of(slot).is_doubted() {
             self.note_number_again(peer_idx, slot, verdict, now_ms);
         }
@@ -5932,6 +5990,33 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             None => false,
         }
+    }
+
+    /// End what stood at `src`, which a session that begins there says is over: its departure is the one a
+    /// Close announces, and its row remembers its node all the same, as the word may have come behind what
+    /// the new life said, which ends with it here. The node met next is one that returned, so what it
+    /// declares is asked for and is news, however soon after this session joined. It goes on in no life
+    /// before: the row keeps none of its numbers.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn ends_former(
+        &mut self,
+        src: SocketAddr,
+        on_evict: impl FnOnce(usize, &mut W::Chains),
+    ) -> Option<MulticastPeerLost> {
+        let idx = self.find_by_src(src)?;
+        let lost = self.let_go_row(idx, MulticastPeerLostReason::Replaced, on_evict);
+        if let Some(peer) = self.peers.get(idx) {
+            peer.rx.gates().clear();
+        }
+        lost.map(|lost| MulticastPeerLost {
+            reason: MulticastPeerLostReason::Closed,
+            ..lost
+        })
     }
 
     /// Let the member in row `idx` go for `reason`: its address leaves the index, its machine is
@@ -7185,7 +7270,7 @@ mod tests {
         d.note_asked(false);
         d.note_keyexprs_asked(false);
         let row = d.peers.get(0).expect("its row");
-        row.list.hears(Evidence::Declared);
+        row.list().hears(Evidence::Declared);
         assert!(d.note_answered(0), "it says what it declares");
         assert!(!reads(&d) && !d.asks_keyexprs(), "for its life");
     }

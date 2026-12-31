@@ -590,7 +590,7 @@ impl<'a> ReplyParts<'a> {
 
 /// The key a session's reply prints are taken under ([`ReplyParts::print`]), its own for its life: which
 /// replies would share a print is then nothing a program or a peer can choose.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct ReplyKey([u64; 2]);
 
 impl ReplyKey {

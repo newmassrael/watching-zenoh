@@ -58,6 +58,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Wake, Waker};
 
+#[cfg(feature = "model")]
+use wz_host_sync::model::Handover;
+
 #[cfg(all(
     wz_owners,
     feature = "driven-reader",
@@ -220,14 +223,7 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     any(
         feature = "router",
         feature = "local-queryable",
-        all(
-            feature = "push",
-            feature = "listen",
-            any(
-                feature = "lease-beside-read",
-                all(feature = "close-tells-peers", feature = "query")
-            )
-        )
+        all(feature = "push", feature = "listen", feature = "lease-beside-read")
     )
 ))]
 pub(super) fn drawn_schedules(test: impl Fn(&Sim) + Sync + Send + 'static) {
@@ -327,7 +323,7 @@ fn search_owners() {
 fn in_a_world(test: impl Fn(&Sim) + Sync + Send + 'static) -> impl Fn() + Sync + Send + 'static {
     use wz_host_test_support::seeds::SEEDS;
 
-    move || test(&Sim::new(SEEDS[0]))
+    move || test(&Sim::searched(SEEDS[0]))
 }
 
 /// The search of [`every_schedule`], or its drawn sample alone where not `bounded`.
@@ -517,10 +513,35 @@ impl EntropySource for SeededEntropy {
 
 impl wz_session_core::entropy::EntropyHolding for SeededEntropy {}
 
-/// One datagram waiting at an end: who sent it and what it carries.
+/// What the network orders for a run of the checker (`wz_host_sync::model::Handover`): nothing in a build
+/// without it.
+#[cfg(not(feature = "model"))]
+#[derive(Default)]
+struct Handover(());
+
+#[cfg(not(feature = "model"))]
+impl Handover {
+    fn give(&mut self) {}
+    fn take(&self) {}
+}
+
+/// One datagram waiting at an end: who sent it, what it carries, and what its sender did before.
 struct Datagram {
     from: SocketAddr,
     bytes: Vec<u8>,
+    carried: Handover,
+}
+
+impl Datagram {
+    fn sent(from: SocketAddr, bytes: &[u8]) -> Self {
+        let mut carried = Handover::default();
+        carried.give();
+        Self {
+            from,
+            bytes: bytes.to_vec(),
+            carried,
+        }
+    }
 }
 
 /// Where an end is bound.
@@ -558,6 +579,8 @@ struct StreamEnd {
     acked: u32,
     /// Those whose acknowledgement never came ([`Sim::lose_acknowledgements`]).
     held: u32,
+    /// What was done before the last bytes, or the end, came here.
+    carried: Handover,
 }
 
 impl StreamEnd {
@@ -573,6 +596,7 @@ impl StreamEnd {
             peer_shut: false,
             acked: 0,
             held: 0,
+            carried: Handover::default(),
         }
     }
 
@@ -637,6 +661,29 @@ pub(super) struct DialCount {
     pub(super) made: usize,
     /// The dials begun once one was made: what an endpoint answered is dialled again for.
     pub(super) after_made: usize,
+}
+
+/// The datagrams a host's sockets refuse (`Sim::refuse_datagrams_of`): of those longer than `past`
+/// bytes, `times` past the first `after`, each for the host's number `errno`.
+#[cfg(any(
+    all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ),
+    all(
+        feature = "query",
+        feature = "declaration-refusal-excludes",
+        not(wz_told_at_once)
+    )
+))]
+struct Refusals {
+    past: usize,
+    after: usize,
+    times: usize,
+    errno: i32,
 }
 
 /// A socket that sends to a multicast group: the group, and what a full one still takes. A
@@ -715,6 +762,17 @@ struct NetState {
     /// again at (`Sim::fill_group_for`).
     #[cfg(feature = "group")]
     full_groups: BTreeMap<SocketAddr, u64>,
+    /// The group whose senders' sockets fill once they took so many datagrams more, and for how
+    /// long they then are full, in microseconds (`Sim::fill_group_behind`).
+    #[cfg(all(
+        feature = "group",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ))]
+    fills_behind: Option<(SocketAddr, usize, u64)>,
     /// The hosts whose datagram sockets have no room for a datagram, each with the time of the clock
     /// they have room again at (`Sim::fill_datagrams_for`).
     #[cfg(feature = "push")]
@@ -776,8 +834,8 @@ struct NetState {
     full_stack: Option<FullStack>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
-    /// The hosts whose sockets refuse their next datagram longer than a length, each with that
-    /// length and the host's number for the refusal (`Sim::refuse_next_datagram_of`).
+    /// The hosts whose sockets refuse datagrams, each with those it refuses
+    /// (`Sim::refuse_next_datagram_of`, `Sim::refuse_datagrams_of`).
     #[cfg(any(
         all(
             feature = "push",
@@ -792,7 +850,7 @@ struct NetState {
             not(wz_told_at_once)
         )
     ))]
-    refused: BTreeMap<IpAddr, (usize, i32)>,
+    refused: BTreeMap<IpAddr, Refusals>,
     /// Each datagram sent since `Sim::time_datagrams`: the clock when it was sent, where to, and
     /// its first byte, the header of the transport message it begins with.
     #[cfg(feature = "fragment-pacing")]
@@ -1573,8 +1631,9 @@ impl NetState {
         self.stream_claims.insert(dialled, local);
         self.streams
             .insert(dialled, StreamEnd::new(local, to, accepted));
-        self.streams
-            .insert(accepted, StreamEnd::new(to, local, dialled));
+        let mut end = StreamEnd::new(to, local, dialled);
+        end.carried.give();
+        self.streams.insert(accepted, end);
         if let Some(listening) = self.listeners.get_mut(&listener) {
             listening.backlog.push_back(accepted);
         }
@@ -1629,10 +1688,7 @@ impl NetState {
     fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
         #[cfg(wz_two_ways)]
         if let Some((_, held)) = self.late.as_mut().filter(|(at, _)| *at == to) {
-            held.push(Datagram {
-                from,
-                bytes: bytes.to_vec(),
-            });
+            held.push(Datagram::sent(from, bytes));
             return;
         }
         if let Some(queue) = self.queues.get_mut(&to) {
@@ -1649,13 +1705,7 @@ impl NetState {
             let at = queue
                 .len()
                 .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
-            queue.insert(
-                at,
-                Datagram {
-                    from,
-                    bytes: bytes.to_vec(),
-                },
-            );
+            queue.insert(at, Datagram::sent(from, bytes));
         }
     }
 
@@ -1707,6 +1757,7 @@ impl NetState {
     fn accept(&mut self, listener: usize) -> Option<(usize, SocketAddr, SocketAddr)> {
         let id = self.listeners.get_mut(&listener)?.backlog.pop_front()?;
         let end = self.streams.get(&id)?;
+        end.carried.take();
         self.moves += 1;
         Some((id, end.local, end.peer))
     }
@@ -1799,6 +1850,7 @@ impl NetState {
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
+        other.carried.give();
         #[cfg(all(
             any(
                 feature = "transport-lowlatency",
@@ -1830,6 +1882,9 @@ impl NetState {
             return None;
         }
         let end = self.streams.get_mut(&id)?;
+        if end.readable() {
+            end.carried.take();
+        }
         if end.inbox.is_empty() {
             end.end_read |= end.sends_ended();
             return end.sends_ended().then_some(0);
@@ -1854,6 +1909,7 @@ impl NetState {
         let told = !self.silenced.contains(&other);
         if let Some(other) = self.streams.get_mut(&other).filter(|_| told) {
             other.ended = true;
+            other.carried.give();
         }
         if !was_ended {
             self.moves += 1;
@@ -1875,6 +1931,7 @@ impl NetState {
             let other = self.streams.get(&id).map(|end| end.other);
             if let Some(other) = other.and_then(|other| self.streams.get_mut(&other)) {
                 other.peer_shut = true;
+                other.carried.give();
                 self.moves += 1;
             }
             return;
@@ -1884,6 +1941,7 @@ impl NetState {
             let other = self.streams.get(&id).map(|end| end.other);
             if let Some(other) = other.and_then(|other| self.streams.get_mut(&other)) {
                 other.ended = true;
+                other.carried.give();
                 self.moves += 1;
             }
             return;
@@ -2199,6 +2257,7 @@ impl Net {
         let datagram = {
             let mut state = self.state();
             let datagram = state.queues.get_mut(&at)?.pop_front()?;
+            datagram.carried.take();
             state.moves += 1;
             datagram
         };
@@ -2397,6 +2456,7 @@ impl SimEnd {
             let datagram = {
                 let mut state = self.net.state();
                 let datagram = state.queues.get_mut(&self.local)?.pop_front()?;
+                datagram.carried.take();
                 state.moves += 1;
                 datagram
             };
@@ -2864,7 +2924,11 @@ pub(super) fn room_again(peer: SocketAddr) {
         feature = "queryable",
         feature = "std"
     ),
-    all(feature = "group", wz_behind_waiters)
+    all(
+        feature = "group",
+        wz_behind_waiters,
+        any(feature = "liveliness", not(wz_lock_held_in_room_wait))
+    )
 ))]
 pub(super) fn names_closed() -> usize {
     WORLD.with(World::net).state().names_closed
@@ -4429,6 +4493,22 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
         uncounted(|| {
             let mut state = self.net.state();
             *state.sent_to_groups.entry(sender.group).or_default() += 1;
+            #[cfg(all(
+                feature = "group",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                any(feature = "threads", feature = "link-facts"),
+                feature = "udp-listen"
+            ))]
+            if let Some((group, takes, us)) = state.fills_behind.filter(|at| at.0 == sender.group) {
+                let left = takes - 1;
+                state.fills_behind = (left > 0).then_some((group, left, us));
+                if left == 0 {
+                    let until = state.clock.now_us().saturating_add(us);
+                    state.full_groups.insert(group, until);
+                }
+            }
         });
         true
     }
@@ -4471,10 +4551,18 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         {
             let mut state = self.net.state();
             let host = self.local.ip();
-            let refused = state.refused.get(&host).copied();
-            if let Some((_, errno)) = refused.filter(|(past, _)| bytes.len() > *past) {
-                state.refused.remove(&host);
-                return Err(SocketRefused::Host(errno));
+            let refused = state.refused.get_mut(&host);
+            if let Some(refused) = refused.filter(|refused| bytes.len() > refused.past) {
+                if refused.after > 0 {
+                    refused.after -= 1;
+                } else {
+                    let errno = refused.errno;
+                    refused.times -= 1;
+                    if refused.times == 0 {
+                        state.refused.remove(&host);
+                    }
+                    return Err(SocketRefused::Host(errno));
+                }
             }
         }
         #[cfg(feature = "push")]
@@ -5743,6 +5831,8 @@ pub(super) struct Sim {
     net: Net,
     clock: SetClock,
     seed: u64,
+    /// What the sessions it opens reserve their arenas from.
+    memory: crate::arena::AnyMemory,
 }
 
 impl Sim {
@@ -5799,7 +5889,31 @@ impl Sim {
         let net = Net::default();
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();
-        Self { net, clock, seed }
+        Self {
+            net,
+            clock,
+            seed,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
+        }
+    }
+
+    /// [`Self::new`] of a run of a search, whose sessions' arenas are the system's fresh pages, as a
+    /// host ABI's are (`crate::arena::HostPages`): an open writes the rows it uses alone, where
+    /// over the allocator's bytes it writes those of every link the build admits, in each of a
+    /// search's hundreds of runs.
+    #[cfg(all(feature = "threads", feature = "model"))]
+    fn searched(seed: u64) -> Self {
+        let mut sim = Self::new(seed);
+        sim.memory = crate::arena::AnyMemory::of(&crate::arena::HostPages);
+        sim
+    }
+
+    /// What a session of the world is laid out over.
+    fn storage(&self) -> crate::arena::OpenStorage<crate::arena::NoRegions> {
+        crate::arena::OpenStorage {
+            memory: self.memory,
+            plan: crate::arena::PlanFrom::config(),
+        }
     }
 
     /// Have each stand-in made from here on hold `ids`, as its handshake announces: a node of the
@@ -5922,10 +6036,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -5949,10 +6060,7 @@ impl Sim {
             config,
             policy,
             key_ids,
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -6020,10 +6128,7 @@ impl Sim {
     {
         opening(&config);
         use crate::open_source::OpenSource;
-        let storage = crate::arena::OpenStorage {
-            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-            plan: crate::arena::PlanFrom::config(),
-        };
+        let storage = self.storage();
         let engine = config
             .open_with(|input| {
                 Session::assemble(
@@ -6131,10 +6236,7 @@ impl Sim {
     {
         opening(&config);
         use crate::open_source::OpenSource;
-        let storage = crate::arena::OpenStorage {
-            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-            plan: crate::arena::PlanFrom::config(),
-        };
+        let storage = self.storage();
         let engine = config
             .open_with(|input| {
                 Session::assemble(
@@ -6221,10 +6323,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )?;
         opened_on(&engine, SESSION_HOST);
         Ok(engine)
@@ -6252,7 +6351,19 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] of `config` whose links read the statements `statements`.
-    #[cfg(all(feature = "link-settings", any(feature = "push", feature = "listen")))]
+    #[cfg(all(
+        feature = "link-settings",
+        any(
+            feature = "push",
+            all(
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads",
+                feature = "link-times"
+            )
+        )
+    ))]
     pub(super) fn open_ip_stating(
         &self,
         config: crate::tests::Stated,
@@ -6267,10 +6378,7 @@ impl Sim {
             config.stating(statements),
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
@@ -6278,7 +6386,17 @@ impl Sim {
     }
 
     /// [`Self::open_ip`] under `policy`, the snapshot of the session's policies a test selected.
-    #[cfg(any(feature = "push", feature = "link-sets", wz_owes_answers))]
+    #[cfg(any(
+        feature = "push",
+        feature = "link-sets",
+        wz_owes_answers,
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "local-queryable"
+        )
+    ))]
     pub(super) fn open_ip_under(
         &self,
         config: crate::tests::Stated,
@@ -6373,10 +6491,7 @@ impl Sim {
             config,
             policy,
             key_ids,
-            crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                plan: crate::arena::PlanFrom::config(),
-            },
+            self.storage(),
         )
         .inspect(|engine| opened_on(engine, host))
     }
@@ -7636,6 +7751,7 @@ impl Sim {
         let mut net = self.net.state();
         if let Some(end) = net.streams.values_mut().find(|end| end.local == at) {
             end.inbox.extend(bytes);
+            end.carried.give();
             net.moves += 1;
         }
     }
@@ -7977,7 +8093,41 @@ impl Sim {
         )
     ))]
     pub(super) fn refuse_next_datagram_of(&self, host: IpAddr, past: usize, errno: i32) {
-        self.net.state().refused.insert(host, (past, errno));
+        self.refuse_datagrams_of(host, past, (0, 1), errno);
+    }
+
+    /// Of the datagrams longer than `past` bytes the sockets of `host` send, the first `after` go and
+    /// the next `times`, one at least, are refused for `errno`, as [`Self::refuse_next_datagram_of`]
+    /// refuses one: a socket whose send buffer has room for so many and fills there.
+    #[cfg(any(
+        all(
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            any(feature = "threads", feature = "link-facts"),
+            feature = "udp-listen"
+        ),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
+    ))]
+    pub(super) fn refuse_datagrams_of(
+        &self,
+        host: IpAddr,
+        past: usize,
+        (after, times): (usize, usize),
+        errno: i32,
+    ) {
+        assert!(times > 0, "a refusal is one datagram's at least");
+        let refusals = Refusals {
+            past,
+            after,
+            times,
+            errno,
+        };
+        self.net.state().refused.insert(host, refusals);
     }
 
     /// Whether a refusal [`Self::refuse_next_datagram_of`] set for `host` still waits for its
@@ -8080,6 +8230,24 @@ impl Sim {
             });
     }
 
+    /// The sockets that send to `group` take `datagrams` more and have then no room for `us` of the
+    /// world's clock ([`Self::fill_group_for`]), as a host's whose send buffer holds so many.
+    #[cfg(all(
+        feature = "group",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ))]
+    pub(super) fn fill_group_behind(&self, group: SocketAddr, datagrams: usize, us: u64) {
+        if datagrams == 0 {
+            self.fill_group_for(group, us);
+        } else {
+            self.net.state().fills_behind = Some((group, datagrams, us));
+        }
+    }
+
     /// [`Self::fill_group_for`], until the group is given its room back.
     #[cfg(feature = "group")]
     pub(super) fn fill_group(&self, group: SocketAddr) {
@@ -8175,7 +8343,13 @@ impl Sim {
     /// The sockets that receive what is sent to `group`.
     #[cfg(all(
         feature = "group",
-        any(feature = "multicast-send-hold", wz_behind_waiters)
+        any(
+            feature = "multicast-send-hold",
+            all(
+                wz_behind_waiters,
+                any(feature = "liveliness", not(wz_lock_held_in_room_wait))
+            )
+        )
     ))]
     pub(super) fn receivers_of_group(&self, group: SocketAddr) -> usize {
         self.net
@@ -8430,6 +8604,18 @@ impl Sim {
                         wz_face_places
                     )
                 )
+            ),
+            // A put beside a group, in every form that keeps one for the groups
+            // (`tests::host_app::puts_beside_a_group`).
+            all(
+                unix,
+                feature = "app-transport",
+                feature = "group",
+                feature = "multicast-beside-unicast",
+                feature = "prepared-group-puts",
+                feature = "push",
+                feature = "threads",
+                wz_prepared_puts
             )
         )
     ))]
@@ -8866,12 +9052,7 @@ impl Sim {
 
     /// [`Self::turns_until`], the clock moved on by `step_ms` after each turn.
     #[cfg(any(
-        all(
-            feature = "listen",
-            feature = "query",
-            feature = "queryable",
-            any(feature = "threads", wz_owes_answers)
-        ),
+        all(feature = "listen", feature = "query", feature = "queryable"),
         feature = "push"
     ))]
     pub(super) fn turns_with_time(&self, step_ms: u64, what: &str, done: impl FnMut() -> bool) {
@@ -9129,12 +9310,7 @@ impl Sim {
     /// How often a link of the world waited for its own peer's input: each such wait leaves every
     /// other link its thread reads unread.
     #[cfg(any(
-        all(
-            feature = "listen",
-            feature = "query",
-            feature = "queryable",
-            feature = "threads"
-        ),
+        all(feature = "listen", feature = "query", feature = "queryable"),
         all(feature = "listen", feature = "push", not(feature = "threads"))
     ))]
     pub(super) fn waits_on_one_stream(&self) -> usize {
@@ -9195,7 +9371,7 @@ impl Sim {
     /// (`Session::read_as_its_own`), as its read task makes it, or, in a build of one thread, a spin: a
     /// callback's reply waits for room there, and in no step of the program's
     /// (`Session::steps_for_program`).
-    #[cfg(wz_replies_wait)]
+    #[cfg(all(wz_replies_wait, any(feature = "push", feature = "replay-cache")))]
     pub(super) fn reads_for_itself(&self, itself: bool) {
         WORLD.with(|world| world.own_reads.set(itself));
     }
@@ -10163,22 +10339,20 @@ impl StandIn {
     /// Turn the stand-in alone, no session and no other stand-in turned: what it was told to send
     /// is at its peer's end before any session reads again, whatever the schedule of the world's
     /// next turn draws.
-    #[cfg(any(
-        all(
-            feature = "push",
-            any(
-                wz_one_lock,
-                all(feature = "connectivity", feature = "listen"),
-                all(
-                    feature = "udp-listen",
-                    feature = "query",
-                    feature = "queryable",
-                    feature = "threads",
-                    not(wz_owners)
-                )
-            )
-        ),
-        all(wz_reads_on, feature = "listen")
+    #[cfg(all(
+        feature = "push",
+        any(
+            wz_one_lock,
+            all(feature = "connectivity", feature = "listen"),
+            all(
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads",
+                not(wz_owners)
+            ),
+            all(wz_reads_on, feature = "listen")
+        )
     ))]
     pub(super) fn turn_alone(&self) {
         self.inner.turn();

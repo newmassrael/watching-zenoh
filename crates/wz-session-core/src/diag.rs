@@ -52,7 +52,7 @@ pub use log as __log;
         feature = "storage-profile",
         feature = "session-unicast"
     ),
-    all(feature = "group-key-form", wz_group_frames)
+    all(feature = "group-key-form", feature = "session-multicast")
 ))]
 pub(crate) struct PeerId<'a>(pub(crate) Option<&'a [u8]>);
 
@@ -62,7 +62,7 @@ pub(crate) struct PeerId<'a>(pub(crate) Option<&'a [u8]>);
         feature = "storage-profile",
         feature = "session-unicast"
     ),
-    all(feature = "group-key-form", wz_group_frames)
+    all(feature = "group-key-form", feature = "session-multicast")
 ))]
 impl core::fmt::Display for PeerId<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

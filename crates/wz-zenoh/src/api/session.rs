@@ -1370,13 +1370,13 @@ mod open_document {
 #[cfg(feature = "engine-coop")]
 mod coop_engine;
 // What the engine is handed and hands back through the port.
-#[cfg(wz_engine)]
+#[cfg(feature = "engine-coop")]
 mod port_glue;
 // The engine and the readings zenoh-ext hosts its advanced entities through
 // (`zenoh::internal::advanced_host`).
 #[cfg(feature = "advanced-host")]
 pub(crate) mod advanced_host;
-#[cfg(wz_engine)]
+#[cfg(feature = "engine-coop")]
 mod query_glue;
 
 /// A querier of a session: its id, which is the engine's for its interest, and the place that

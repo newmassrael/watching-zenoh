@@ -164,11 +164,11 @@ together judge what the hosted job judges.
 
 Layer Cmut is the second. Its parts are the scopes of `deploy/mutation_ratchet.json`, read in
 the table's order from the table itself (`--scope-parts`), each a crate's files mutated one change at a time
-and the crate's tests run against each, which takes hours a scope. A part is a whole
-scope and not a shard of one (cargo-mutants' `--shard k/n`): a shard takes the mutants
-at its positions in the list of all of them, so one mutant added anywhere moves every
-later one to another shard, and no shard's counts can be held to a row run after run.
-A scope's row is held in the unit that measures the whole scope.
+and the crate's tests run against each, which takes hours a scope. A part is a scope, or one of
+the `shards` its mutants are dealt in (cargo-mutants' `--shard k/n`, `<scope>-shard-<k>-of-<n>`).
+One mutant added anywhere moves later ones to another shard, so nothing is held to a shard's counts:
+the row names the mutants the scope's tests miss, and each part judges the ones it ran by their names
+(docs/mutation-testing.md, 5).
 
 Layer C1cs is the third. Its parts are its cases, one a part (`capability_cost_gate.py --parts`,
 `case-<id>`): the units of the cases run side by side across the machines, and a red case runs
@@ -432,14 +432,20 @@ LISTER_BUILDS = ("scripts/wz-verify.sh",)
 
 
 def scope_parts(text: str) -> list[str]:
-    """The names of the `scopes` object of a JSON table, in its order: the parts of Layer Cmut,
-    read without the gate that judges the table. ValueError when the text is no object with a
-    `scopes` object."""
+    """The parts of Layer Cmut, read off its table without the gate that judges it: each scope of the
+    `scopes` object in its order, by its name or, where its `shards` is over 1, a name for each of them.
+    ValueError when the text is no object with a `scopes` object, or a scope states no such count."""
     doc = json.loads(text)
     scopes = doc.get("scopes") if isinstance(doc, dict) else None
     if not isinstance(scopes, dict):
         raise ValueError("the table is no JSON object with a scopes object")
-    return list(scopes)
+    parts: list[str] = []
+    for name, scope in scopes.items():
+        shards = scope.get("shards") if isinstance(scope, dict) else None
+        if type(shards) is not int or shards < 1:
+            raise ValueError(f"scope {name} states no shards of 1 or more")
+        parts += [name] if shards == 1 else [f"{name}-shard-{k}-of-{shards}" for k in range(shards)]
+    return parts
 
 
 #: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
@@ -1678,8 +1684,10 @@ def selftest() -> int:
     cases += 1
     # Red if the scopes are read out of their order or from the wrong key, or a table with no
     # scopes object is read as one with none.
-    assert scope_parts('{"cargo_mutants_version": "1", "scopes": {"b-x": {}, "a-y": {}}}') == ["b-x", "a-y"]
-    for bad in ('{"scopes": []}', "[]", '{"cargo_mutants_version": "1"}'):
+    assert scope_parts('{"cargo_mutants_version": "1", "scopes": {"b-x": {"shards": 1}, "a-y": {"shards": 2}}}') == [
+        "b-x", "a-y-shard-0-of-2", "a-y-shard-1-of-2"]
+    for bad in ('{"scopes": []}', "[]", '{"cargo_mutants_version": "1"}', '{"scopes": {"a": {}}}',
+                '{"scopes": {"a": {"shards": 0}}}', '{"scopes": {"a": {"shards": true}}}', '{"scopes": {"a": 2}}'):
         try:
             scope_parts(bad)
         except ValueError:
@@ -2316,7 +2324,7 @@ def main() -> int:
     ap.add_argument("--weights", metavar="FILE",
                     help="with --leg-shard: <leg> <seconds> a line (test_sets.py --timed), for the balance")
     ap.add_argument("--scope-parts", metavar="TABLE",
-                    help="print the scope names of a JSON table, one per line (Cmut's lister in PARTED_LANES)")
+                    help="print the parts of the scopes of a JSON table, one per line (Cmut's lister in PARTED_LANES)")
     args = ap.parse_args()
     if args.part is not None and args.layer is None:
         ap.error("--part runs a part of the lane --layer names, and no --layer was given")

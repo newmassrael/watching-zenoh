@@ -7,7 +7,6 @@ use wz_session_core::sample::SourceInfo;
 #[cfg(feature = "owed-answers")]
 mod owed;
 
-/// The caches of a session in the places of its subscribers nobody holds.
 pub(super) mod borrowed;
 
 /// A recorded source identity `(zid_prefix, eid, sn)`, or `None` when the

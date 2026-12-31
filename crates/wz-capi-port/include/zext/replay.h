@@ -485,9 +485,7 @@ zext_replay_subscriber_loan(const zext_owned_replay_subscriber_t *this_);
 ZEXT_API zext_moved_replay_subscriber_t *ZEXT_CALL
 zext_replay_subscriber_move(zext_owned_replay_subscriber_t *this_);
 /* Nothing is handed on after this returns; the closure's drop has run, and the
- * queries still in flight are ended. A library built beside the core, which has
- * these functions in place of it, leaves them to end at their deadline and tells
- * nothing of them. */
+ * queries still in flight are ended. */
 ZEXT_API void ZEXT_CALL
 zext_replay_subscriber_drop(zext_moved_replay_subscriber_t *this_);
 ZEXT_API void ZEXT_CALL
