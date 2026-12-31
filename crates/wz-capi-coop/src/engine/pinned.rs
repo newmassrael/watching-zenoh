@@ -201,8 +201,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut known: Vec<(u64, String)> = Vec::new();
         let mut seen = alloc::collections::BTreeSet::new();
         let mut cursor = registry::HistoryCursor::START;
-        while let Some((key, _)) =
-            registry::next_known_token(&self.app, &self.faces, reads, &mut cursor)
+        let keys = LentKeys::from(self.keys);
+        while let Some(key) =
+            registry::next_known_token(&self.app, &self.faces, &keys, reads, &mut cursor)
         {
             if seen.insert(key) {
                 known.push((cursor.token_id(), key.to_owned()));

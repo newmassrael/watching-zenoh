@@ -169,7 +169,7 @@ fn main() {
     }
     // The C's debug information names the directories of the build by the tokens the library's Rust
     // is remapped to, so the symbols the link writes hold no path of the build.
-    let path_maps = wz_cdylib_build::target_c_path_map_flags();
+    let path_maps = wz_cdylib_build::target_c_path_map_flags(&[&manifest_dir, &mbedtls, &crypto]);
     for flag in &path_maps {
         cmake_config.cflag(wz_cdylib_build::cmake_flags_word(flag));
     }

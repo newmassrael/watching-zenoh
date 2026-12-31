@@ -111,7 +111,7 @@ const MEMBER_CELLS: usize = crate::arena::GROUP_MEMBERS;
 const MEMBER_CELLS: usize = 0;
 
 /// The seats of the plane's queue of the changes held untold, which the session's plan lends it
-/// (`SessionRows::face_seats`), for a session of `places` places of faces that joins `groups`
+/// (`LaidPlan::face_seats`), for a session of `places` places of faces that joins `groups`
 /// groups: two for each cell ([`SEATS_PER_CELL`]). A cell is given to no other
 /// face or member while its departure is untold and takes an arrival only while it holds nothing
 /// untold, so no cell holds more than its arrival and its departure, and the queue, which holds a

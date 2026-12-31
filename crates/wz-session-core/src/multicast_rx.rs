@@ -904,11 +904,12 @@ where
     }
 }
 
-/// Keep what `frame`, read at `now_ms`, declares in the place `chains` borrow for it, its records
-/// `records` judged by `rules` as they are shown to a look by the walk of `on_event`, which is handed
-/// none: the declarations that answer no Interest, where no number of the `ring` is missing ahead of
-/// the frame. With one there is no room or no place for, or a frame that does not decode, goes all that
-/// was kept of its node.
+/// Keep what `frame`, one of the reliable channel from an address no member holds, declares in the place
+/// `chains` borrow for it: its records' bytes, with where it came from and when, and its number and
+/// priority. They are judged by `rules` as they are shown to a look by the walk of `on_event`, which is
+/// handed none: the declarations that answer no Interest, where no number is missing ahead of the frame.
+/// With one there is no room or no place for, or a frame that does not decode, goes all that was kept
+/// of its node. A fragment is followed by its number as a frame of no records.
 #[cfg(wz_keeps_unmet)]
 #[cold]
 #[inline(never)]
@@ -916,10 +917,19 @@ fn keep_unmet<X, M: MemberChains<X>, F: EventSink + ?Sized>(
     chains: &mut M,
     on_event: &mut Held<'_, F>,
     rules: crate::ext_admit::ChainRules,
-    frame: crate::unmet::UnmetFrame,
-    (ring, now_ms): (crate::sn::Sn, u64),
-    records: &[u8],
+    params: &MulticastParams,
+    frame: GroupDatagram<&[u8]>,
+    (sn, priority): (u64, crate::qos::Priority),
 ) {
+    let GroupDatagram { bytes, src, now_ms } = frame;
+    let ring = crate::sn::mask_from_res(params.seq_num_res);
+    let frame = crate::unmet::UnmetFrame::new(
+        src,
+        now_ms.saturating_add(params.join_interval_ms),
+        priority,
+        crate::sn::from_wire(sn) & ring,
+        on_event.given(),
+    );
     let kept = core::cell::Cell::new(false);
     let look = |record: &crate::driver_loop::InPlaceRecord<'_, '_>| {
         use wz_codecs::declare::DeclareViewVariant as V;
@@ -933,21 +943,23 @@ fn keep_unmet<X, M: MemberChains<X>, F: EventSink + ?Sized>(
     };
     let look: &crate::driver_loop::Look<'_> = &look;
     if let Some(mut unmet) = chains.unmet(false) {
-        unmet.outlive(now_ms);
-        if !unmet.follow(&frame, ring) {
+        if !unmet.follow(&frame, ring, now_ms) {
             return;
         }
     }
-    let mut rest = records;
-    loop {
+    let mut rest = bytes;
+    let whole = loop {
+        if rest.is_empty() {
+            break true;
+        }
         #[cfg(feature = "transport-stats")]
         let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
         let mut walk = crate::driver_loop::LentWalk::new(
             rules,
             rest,
             true,
-            crate::sn::to_wire(frame.sn),
-            frame.priority,
+            sn,
+            priority,
             false,
             #[cfg(feature = "transport-stats")]
             &mut uncounted,
@@ -959,7 +971,7 @@ fn keep_unmet<X, M: MemberChains<X>, F: EventSink + ?Sized>(
             .ok()
             .and_then(|(read, more)| Some((more, rest.split_at_checked(read)?)))
         else {
-            break;
+            break false;
         };
         // A frame that declares nothing borrows no place.
         if kept.get()
@@ -967,56 +979,64 @@ fn keep_unmet<X, M: MemberChains<X>, F: EventSink + ?Sized>(
                 .unmet(true)
                 .is_some_and(|mut unmet| unmet.keep(&frame, record))
         {
-            break;
+            break false;
         }
         if !more || record.is_empty() {
-            chains.settle_unmet();
-            return;
+            break true;
         }
         rest = behind;
-    }
-    if let Some(mut unmet) = chains.unmet(false) {
-        unmet.forget(frame.src);
+    };
+    if let Some(mut unmet) = chains.unmet(false).filter(|_| !whole) {
+        unmet.let_go(now_ms, Some(&frame));
     }
     chains.settle_unmet();
 }
 
-/// Read what `unmet` keeps of the node at `src`, whose JOIN was just read: each run of declarations
+/// Read what `chains` keep of the node at `src`, one whose JOIN was heard: each run of declarations
 /// that ends at the number before the one the JOIN says comes next, as its frames came, told `on_event`
 /// with when they did ([`EventSink::came_after`]). Nothing where the JOIN made it no member, whose
 /// declarations stay for another.
 #[cfg(wz_keeps_unmet)]
 #[cold]
 #[inline(never)]
-fn hand_unmet<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
+fn hand_unmet<M, F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
-    mut unmet: crate::unmet::Unmet<'_>,
+    chains: &mut M,
     src: SocketAddr,
     now_ms: u64,
     on_event: &mut F,
     stats: &R,
 ) where
+    M: MemberChains<W::Chains>,
     F: EventSink + ?Sized,
     R: MulticastStatsRecorder + ?Sized,
 {
     let held = Held::of(&mut *on_event);
-    let Some(row) = dispatcher.get(held.hold()).row_of(src) else {
+    let row = dispatcher.get(held.hold()).row_of(src);
+    let (Some(row), Some(mut unmet)) = (row, chains.unmet(false)) else {
         return;
     };
-    unmet.outlive(now_ms);
-    for (frame, records) in unmet.of(src) {
-        let mut held = Held::of(&mut *on_event);
-        let last = dispatcher.get(held.hold()).last_heard(row, frame.priority);
-        if last != Some(frame.sn) {
-            continue;
+    let node = crate::unmet::UnmetFrame::node(src);
+    {
+        let mut kept = unmet.of(&node, now_ms);
+        loop {
+            let mut held = Held::of(&mut *on_event);
+            let Some((frame, records)) = kept.next() else {
+                held.came_after(crate::wire_id::EntityId::MAX);
+                break;
+            };
+            let (sn, priority) = (frame.sn(), frame.priority());
+            if dispatcher.get(held.hold()).last_heard(row, priority) != Some(sn) {
+                continue;
+            }
+            held.came_after(frame.given());
+            let place = (true, crate::sn::to_wire(sn), priority);
+            // Each was read whole as it was kept.
+            let _ = lend_member_records(dispatcher, Some(row), records, place, false, held, stats);
         }
-        held.came_after(frame.given);
-        let place = (true, crate::sn::to_wire(frame.sn), frame.priority);
-        // Each was read whole as it was kept.
-        let _ = lend_member_records(dispatcher, Some(row), records, place, false, held, stats);
     }
-    Held::of(on_event).came_after(crate::wire_id::EntityId::MAX);
-    unmet.forget(src);
+    unmet.let_go(now_ms, Some(&node));
+    chains.settle_unmet();
 }
 
 /// Lend `records`, the records of a frame the member in row `peer_idx` of the table sent (`None`
@@ -1770,22 +1790,16 @@ where
                 }
                 #[cfg(wz_keeps_unmet)]
                 if read.unmet && reliable {
-                    let ring = crate::sn::mask_from_res(params.seq_num_res);
-                    let mut held = Held::of(&mut *on_event);
-                    let given = held.given();
                     keep_unmet::<W::Chains, M, F>(
                         reasm,
-                        &mut held,
+                        &mut Held::of(&mut *on_event),
                         rules,
-                        crate::unmet::UnmetFrame {
-                            src,
-                            until_ms: now_ms.saturating_add(params.join_interval_ms),
-                            priority,
-                            sn: crate::sn::from_wire(sn) & ring,
-                            given,
+                        params,
+                        GroupDatagram {
+                            bytes: msg.get(payload_at..).unwrap_or_default(),
+                            ..message
                         },
-                        (ring, now_ms),
-                        msg.get(payload_at..).unwrap_or_default(),
+                        (sn, priority),
                     );
                 }
                 match read.next {
@@ -1797,17 +1811,18 @@ where
                 stats.transport_message_received();
                 // Nothing of it is kept, and what was kept of its node still runs up to its number.
                 #[cfg(wz_keeps_unmet)]
-                if let Some(mut unmet) = reasm.unmet(false).filter(|_| head.reliable) {
-                    let ring = crate::sn::mask_from_res(params.seq_num_res);
-                    let frame = crate::unmet::UnmetFrame {
-                        src,
-                        until_ms: 0,
-                        priority: head.priority(),
-                        sn: crate::sn::from_wire(head.sn) & ring,
-                        given: 0,
-                    };
-                    unmet.follow(&frame, ring);
-                    reasm.settle_unmet();
+                if head.reliable && reasm.unmet(false).is_some() {
+                    keep_unmet::<W::Chains, M, F>(
+                        reasm,
+                        &mut held,
+                        rules,
+                        params,
+                        GroupDatagram {
+                            bytes: &[],
+                            ..message
+                        },
+                        (head.sn, head.priority()),
+                    );
                 }
                 stage_member_fragment::<_, MAX_PEERS, _, _, _, _>(
                     dispatcher,
@@ -1839,9 +1854,8 @@ where
                     }
                     _ => {
                         #[cfg(wz_keeps_unmet)]
-                        if let Some(unmet) = reasm.unmet(false).filter(|unmet| unmet.holds(src)) {
-                            hand_unmet(dispatcher, unmet, src, now_ms, on_event, stats);
-                            reasm.settle_unmet();
+                        if reasm.unmet(false).is_some() {
+                            hand_unmet(dispatcher, reasm, src, now_ms, on_event, stats);
                         }
                         read.step(msg).unwrap_or(msg.len())
                     }

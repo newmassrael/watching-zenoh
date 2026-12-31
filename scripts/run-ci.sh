@@ -353,7 +353,7 @@
 #   Layer Cmut — the tests notice a change to the code they test: each
 #              scope of deploy/mutation_ratchet.json mutated by cargo-mutants
 #              in a copy of the workspace, its crate's tests run against each
-#              mutant, and its counts held to the committed row. Opt-in via
+#              mutant, and what they miss held to the committed list. Opt-in via
 #              `--layer Cmut` or `WZ_RUN_LAYER_CMUT=1`; hosted nightly
 #              (docs/mutation-testing.md).
 #   Layer C1nh — the pico C ABI on the cooperative engine and what it
@@ -7260,16 +7260,16 @@ layer_c0mut_verdict_legs() {
 # Layer C0mut mutates the analyzer's verdict legs; this lane mutates general code. Each scope of
 # deploy/mutation_ratchet.json (a crate and files of it) is handed to cargo-mutants, which changes
 # the files one mutant at a time in a copy of the cargo workspace and runs the crate's own tests
-# against each change. tools/wz-verify/wz-verify/src/gates/mutation_ratchet_gate.rs then holds the scope's counts to its
-# committed row: a kill rate that falls or a missed count that rises fails, a better one prints the
-# row to commit, and every missed mutant is printed as the test it asks for
-# (docs/mutation-testing.md).
+# against each change. tools/wz-verify/wz-verify/src/gates/mutation_ratchet_gate.rs then holds the
+# mutants the tests missed to the scope's committed list of them: one it does not hold fails, one
+# of it that is caught now is printed as a line to take off, and every missed mutant is printed as
+# the test it asks for (docs/mutation-testing.md).
 #
 # Opt-in, as Layer S is: a scope takes hours, so a full sweep skips the lane unless it is asked for
-# (`--layer Cmut` or `WZ_RUN_LAYER_CMUT=1`). `WZ_CMUT_PART=<scope>` runs one scope, which is a
-# fleet unit (scripts/lib/runci_plan.py); unset, every scope runs in turn and the gate reads them
-# together. `WZ_CMUT_JOBS` is how many mutants cargo-mutants builds at once, each in a copy of its
-# own (1). Hosted, the lane runs nightly, a scope a job (.github/workflows/mutation.yml).
+# (`--layer Cmut` or `WZ_RUN_LAYER_CMUT=1`). `WZ_CMUT_PART=<part>` runs one part, a scope or
+# a shard of its mutants, which is a fleet unit (scripts/lib/runci_plan.py); unset, every part runs
+# in turn. `WZ_CMUT_JOBS` is how many mutants cargo-mutants builds at once, each in a copy of its
+# own (1). Hosted, the lane runs nightly, a part a job (.github/workflows/mutation.yml).
 #
 # THE COPY. cargo-mutants builds a copy of the workspace, never the checkout: no `--in-place`. The
 # workspace's root is the repository's, so the copy holds every file a build reaches by relative
@@ -7288,7 +7288,7 @@ layer_c0mut_verdict_legs() {
 layer_cmut_code_mutation() {
     local want="${WZ_CMUT_PART:-}" jobs="${WZ_CMUT_JOBS:-1}"
     local pin have parts part work rc n=0 fail=0
-    local -a argv=() outcomes=() scopes_run=()
+    local -a argv=() runs=()
     if [[ "$ONLY_LAYER" != "Cmut" && "${WZ_RUN_LAYER_CMUT:-0}" != "1" ]]; then
         _runci_skip not-asked "Layer Cmut SKIP (opt-in mutation lane; --layer Cmut or WZ_RUN_LAYER_CMUT=1)"
         return 0
@@ -7297,9 +7297,10 @@ layer_cmut_code_mutation() {
         echo "  Cmut FAIL: WZ_CMUT_JOBS=$jobs is not a count of at least 1" >&2
         return 1
     fi
-    # The scopes the table lists, each through cargo-mutants in a copy of the workspace: what the
-    # gate reads after it. A scope that measured nothing fails the leg, and the others still run.
-    _cmut_scopes() {
+    # The parts the table lists, each through cargo-mutants in a copy of the workspace: what the
+    # gate reads after it, with the listing of the whole scope it names each mutant by. A part that
+    # measured nothing fails the leg, and the others still run.
+    _cmut_parts() {
         pin="$(bash scripts/wz-verify.sh mutation_ratchet_gate --tool-version)" || return 1
         have="$(cargo-mutants mutants --version 2>/dev/null)" || have=""
         if [[ "$have" != "cargo-mutants $pin" ]]; then
@@ -7309,19 +7310,27 @@ layer_cmut_code_mutation() {
         fi
         parts="$(bash scripts/wz-verify.sh mutation_ratchet_gate --parts)" || return 1
         if [[ -n "$want" ]] && ! awk -v want="$want" '$1 == want { found = 1 } END { exit !found }' <<< "$parts"; then
-            echo "  Cmut FAIL — WZ_CMUT_PART=$want is none of the table's scopes:" >&2
+            echo "  Cmut FAIL — WZ_CMUT_PART=$want is none of the table's parts:" >&2
             awk '{ print "    " $1 }' <<< "$parts" >&2
             return 1
         fi
         # Read through descriptor 3: the builds and tests inside inherit stdin, and one that read it
-        # would take the scopes still to come.
+        # would take the parts still to come.
         while read -r part _ <&3; do
             [[ -z "$want" || "$part" == "$want" ]] || continue
             n=$((n + 1))
             work="$WZ_ARTIFACTS/target/cmut/$part"
             rm -rf "$work"
-            if ! mkdir -p "$work/copy"; then
+            if ! mkdir -p "$work/copy" "$work/out"; then
                 echo "  Cmut $part FAIL — $work/copy, where the workspace's copy is made, could not be made" >&2
+                fail=1
+                continue
+            fi
+            bash scripts/wz-verify.sh mutation_ratchet_gate --argv "$part" --listing >"$work/argv" \
+                || { fail=1; continue; }
+            mapfile -d '' -t argv <"$work/argv"
+            if ! env -u CARGO cargo-mutants "${argv[@]}" >"$work/out/listed.json"; then
+                echo "  Cmut $part FAIL — cargo-mutants listed none of the scope's mutants" >&2
                 fail=1
                 continue
             fi
@@ -7337,8 +7346,7 @@ layer_cmut_code_mutation() {
             # nothing (4: the unmutated tests failed in the copy; 1: the arguments were refused).
             case "$rc" in
                 0 | 2 | 3)
-                    outcomes+=("$work/out/mutants.out/outcomes.json")
-                    scopes_run+=("$part")
+                    runs+=("$part=$work/out")
                     ;;
                 *)
                     echo "  Cmut $part FAIL — cargo-mutants exited $rc and measured nothing" >&2
@@ -7347,7 +7355,7 @@ layer_cmut_code_mutation() {
             esac
         done 3<<< "$parts"
         if (( n == 0 )); then
-            echo "  Cmut FAIL — the table lists no scope to run" >&2
+            echo "  Cmut FAIL — the table lists no part to run" >&2
             return 1
         fi
         (( fail == 0 ))
@@ -7356,11 +7364,10 @@ layer_cmut_code_mutation() {
     _runci_leg mutation_ratchet_gate.selftest -- bash scripts/wz-verify.sh mutation_ratchet_gate --selftest
     _runci_leg mutation_ratchet_gate.declared --after mutation_ratchet_gate.selftest -- \
         bash scripts/wz-verify.sh mutation_ratchet_gate --declared
-    _runci_leg scopes --after mutation_ratchet_gate.selftest -- _cmut_scopes
-    if (( ${#scopes_run[@]} > 0 )); then
+    _runci_leg scopes --after mutation_ratchet_gate.selftest -- _cmut_parts
+    if (( ${#runs[@]} > 0 )); then
         _runci_leg mutation_ratchet_gate --after mutation_ratchet_gate.selftest -- \
-            bash scripts/wz-verify.sh mutation_ratchet_gate --check "${outcomes[@]}" \
-            --expect "$(IFS=,; printf '%s' "${scopes_run[*]}")"
+            bash scripts/wz-verify.sh mutation_ratchet_gate --check "${runs[@]}"
     fi
     _runci_legs_close
 }
@@ -29639,6 +29646,9 @@ layer_qz_zephyr_boot() {
 
     _runci_leg app.build -- _qz_west_build Qz deploy/zephyr-app mps2/an385 "$qz/app" qz-west-build.log
     _runci_leg app.boot --after app.build -- _qz_boot_sentinel deploy/zephyr-app "$qz/app" ZEPHYR-WZ 40 350
+    # The pin with the patch queue: a send that may not wait comes back at once from a stack with no
+    # packet left (deploy/zephyr-patches, 0004).
+    _runci_leg send-wait -- bash scripts/zephyr-send-wait-witness.sh "$qz/send-wait"
 
     # The secure-listener witness (decision D12 of docs/session-lifecycle-intent.md): the same
     # toolchain and the same board, a second image. A node on Zephyr's own sockets listens, drops

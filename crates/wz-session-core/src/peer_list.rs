@@ -18,7 +18,7 @@
 //!   or another.
 //! - A peer that says none and names a key by a number it was not heard to declare holds the list,
 //!   where all it had said before was heard: a peer that holds none declares each number ahead of
-//!   its first use, on the same channel. A link that loses nothing hears all of it.
+//!   its first use, on the same channel. A number missing there is a loss whatever carries it.
 //! - A member that says none and declares a number of the list, or a key of it under a number of its
 //!   own, numbers its keys itself, as long as it lives. A key outside the list it declares under a
 //!   number outside it shows nothing: a node that holds the list names such a key so too, and asks its

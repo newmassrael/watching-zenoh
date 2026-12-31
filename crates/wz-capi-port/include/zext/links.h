@@ -846,6 +846,21 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * listens is stated by its zid in the config's document (zext/key-ids/holders,
  * zext_config_set_key_ids).
  *
+ * A session keeps the tokens the members of its group declare. A member whose
+ * first JOIN heard says that it sent nothing yet is read as one that has said
+ * nothing and holds no token: the session makes no ask of its own for those that
+ * stand there, and hears each as the member declares it. A node that begins again
+ * is such a member.
+ *
+ * What a member may have said unheard the session asks the group for. Where
+ * several members have the same to ask at one time, one that hears another's ask
+ * takes it as its own and does not ask again: an answer goes to the whole group.
+ *
+ * An ask for the tokens that stand declares its key under a number of the
+ * session's that no list of keys holds, 65535 where that is free, names it by
+ * that number and takes the number back, in one frame. So a member may see a key
+ * declared and taken back that no program of the session declared.
+ *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
  * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast

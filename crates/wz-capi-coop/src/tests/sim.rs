@@ -2924,7 +2924,11 @@ pub(super) fn room_again(peer: SocketAddr) {
         feature = "queryable",
         feature = "std"
     ),
-    all(feature = "group", wz_behind_waiters)
+    all(
+        feature = "group",
+        wz_behind_waiters,
+        any(feature = "liveliness", not(wz_lock_held_in_room_wait))
+    )
 ))]
 pub(super) fn names_closed() -> usize {
     WORLD.with(World::net).state().names_closed
@@ -8340,7 +8344,13 @@ impl Sim {
     /// The sockets that receive what is sent to `group`.
     #[cfg(all(
         feature = "group",
-        any(feature = "multicast-send-hold", wz_behind_waiters)
+        any(
+            feature = "multicast-send-hold",
+            all(
+                wz_behind_waiters,
+                any(feature = "liveliness", not(wz_lock_held_in_room_wait))
+            )
+        )
     ))]
     pub(super) fn receivers_of_group(&self, group: SocketAddr) -> usize {
         self.net

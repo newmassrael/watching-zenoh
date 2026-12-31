@@ -638,7 +638,7 @@ pub enum DictionaryRead {
     /// whole (`LinkKeys::goes_whole`), so a number there is one of the peer's own.
     Said,
     /// Every one, as the peer may hold the dictionary for all it said, over a link that loses no
-    /// declaration of a number. A reader that hears what the first such number shows of the peer
+    /// declaration of a number and on which none of the peer's was missing (`LinkKeys::miss`). A reader that hears what the first such number shows of the peer
     /// (`LinkKeys::hear_number`) reads them as `Self::Said` until then
     /// ([`KeyTableReading::until_shown`]).
     Vouched,
@@ -1797,20 +1797,30 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// [`Self::push_key`], [`Self::request_key`], [`Self::response_key`] and the lends of it say; the
     /// view it was read by, which is lent on and copied nowhere, still names it as it was sent. Whether
     /// it was lent: a record of any other kind, and a Request handed by its view alone, is not.
-    // Cold and out of line: what an ask is written anew in is in this frame, which no shorter key
-    // enters.
+    // Cold and out of line: no shorter key enters it.
     #[cold]
     #[inline(never)]
     pub fn under_key(&self, key: &'f str, hand: &mut dyn FnMut(&InPlaceRecord<'_, 'f>)) -> bool {
         let mut named = |record: RecordView<'_, 'f>| {
-            hand(&InPlaceRecord {
-                record,
-                #[cfg(feature = "multicast-declarations")]
-                literal: None,
-                ..*self
-            });
+            self.hand_as(record, hand);
             true
         };
+        // An ask is named where it lies, and by what it was sent with again before `key` may go.
+        #[cfg(any(wz_asked_requests, wz_asked_replies))]
+        let asked = match self.record {
+            #[cfg(wz_asked_requests)]
+            RecordView::Asked(ask, _) => Some((ask.named_by(), RecordView::Asked(ask, None))),
+            #[cfg(wz_asked_replies)]
+            RecordView::Replied(Ok(ask)) => Some((ask.named_by(), self.record)),
+            _ => None,
+        };
+        #[cfg(any(wz_asked_requests, wz_asked_replies))]
+        if let Some((name, record)) = asked {
+            let sent = name.replace(crate::wireexpr_resolve::ViewedParts::whole(key));
+            let handed = named(record);
+            name.set(sent);
+            return handed;
+        }
         #[cfg(all(
             feature = "storage-profile",
             feature = "codec-push",
@@ -1820,24 +1830,29 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         if let Some(push) = self.push_read() {
             return named(RecordView::NamedPush(&NamedPush { push, key }));
         }
-        match self.record {
-            #[cfg(wz_asked_requests)]
-            RecordView::Asked(ask, _) => named(RecordView::Asked(&ask.under(key), None)),
-            #[cfg(wz_asked_replies)]
-            RecordView::Replied(Ok(ask)) => named(RecordView::Replied(Ok(&ask.under(key)))),
-            _ => {
-                #[cfg(all(
-                    feature = "storage-profile",
-                    feature = "codec-response",
-                    feature = "rx-response"
-                ))]
-                if let Some(response) = self.response_read() {
-                    return named(RecordView::NamedReply(&NamedReply { response, key }));
-                }
-                let _ = (key, &mut named);
-                false
-            }
+        #[cfg(all(
+            feature = "storage-profile",
+            feature = "codec-response",
+            feature = "rx-response"
+        ))]
+        if let Some(response) = self.response_read() {
+            return named(RecordView::NamedReply(&NamedReply { response, key }));
         }
+        let _ = (key, &mut named);
+        false
+    }
+
+    /// Lend `record` to `hand` in this one's place, with no literal beside it.
+    // Out of line: each kind [`Self::under_key`] writes anew would make a record of its own.
+    #[cold]
+    #[inline(never)]
+    fn hand_as(&self, record: RecordView<'_, 'f>, hand: &mut dyn FnMut(&InPlaceRecord<'_, 'f>)) {
+        hand(&InPlaceRecord {
+            record,
+            #[cfg(feature = "multicast-declarations")]
+            literal: None,
+            ..*self
+        });
     }
 
     /// The Response, read as its view where its frame lies: a few words and the bytes
