@@ -10713,6 +10713,10 @@
 # link's ring, taken from there once it completes, is compiled only with it, and so is the test
 # stream whose writes stand (`stream_link::tests`). NOT YET MEASURED.
 #
+# `sends-wait` joins: a host's links wait for room without it (the cfg `wz_sends_wait`), so here it
+# adds no code; the wait's tests (`udp_link::tests`) run with it named, as a stack names it.
+# NOT YET MEASURED.
+#
 # `secure-stream` joins: a link its owner waits on asks its stream for input of the stream's
 # own (a secure channel's), and a stream port asks its listener whether a handshake is under
 # way, only with it, and so do the test stream that holds some and the test listener.
@@ -10754,6 +10758,7 @@
 "wz-runtime-coop:*:d530eef8 resource-snapshot" = ""
 "wz-runtime-coop:*:d530eef8 scouting-static" = ""
 "wz-runtime-coop:*:d530eef8 secure-stream" = ""
+"wz-runtime-coop:*:d530eef8 sends-wait" = ""
 "wz-runtime-coop:*:d530eef8 serial" = ""
 "wz-runtime-coop:*:d530eef8 session-unicast" = ""
 "wz-runtime-coop:*:d530eef8 session-unicast-accept" = ""
