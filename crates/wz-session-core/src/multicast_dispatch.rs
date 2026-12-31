@@ -5755,12 +5755,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let row = usize::from(peer.standing.debt);
         let debt = self.debt_of(peer);
         let shown = debt.shown();
-        let (beside, many) = {
-            let zid = zid.iter().filter(|_| debt.many);
-            let rows = zid.flat_map(|zid| self.addresses_of(zid));
-            let mut others = rows.filter(|at| *at != idx);
+        let (beside, many) = zid.filter(|_| debt.many).map_or((None, false), |zid| {
+            let mut others = self.addresses_of(&zid).filter(|at| *at != idx);
             (others.next(), others.next().is_some())
-        };
+        });
         if let Some(addr) = addr {
             self.by_src.left(&addr);
         }
