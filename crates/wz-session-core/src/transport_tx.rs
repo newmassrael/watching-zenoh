@@ -3600,6 +3600,10 @@ pub struct OutboundMessage<'a> {
     /// interest's so in a client's session alone; and always a queryable's own reply's. No other
     /// message has a caller that waits for the answer.
     pub told: LossAnswer,
+    /// Whether its keys are written whole under the namespace of its session, which then writes them
+    /// so no more: a body of several messages is, as only one is read back to be decorated.
+    #[cfg(feature = "routing-namespace")]
+    pub under_namespace: bool,
     /// The encoder of the network message the frame carries.
     pub body: crate::tx_buf::WireWriter<'a>,
 }
@@ -3629,6 +3633,8 @@ impl<'a> OutboundMessage<'a> {
             outbound,
             count: TxCount::new(class),
             told,
+            #[cfg(feature = "routing-namespace")]
+            under_namespace: false,
             body,
         }
     }

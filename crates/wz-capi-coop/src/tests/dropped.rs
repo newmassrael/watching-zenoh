@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the log says of a message of the link's peer the session drops with the link kept: a
-//! network message whose id names no kind, as an error, and a reply or the end of the replies to a
-//! request no get waits for, as a warning; and a declaration its face's rows have no place for, or a
+//! What the log says of a message of the link's peer the session drops with the link kept: a reply or
+//! the end of the replies to a request no get waits for, as a warning; and a declaration its face's rows have no place for, or a
 //! query past those the session keeps, as a warning too, and so is a message in fragments longer than
 //! the longest the session rejoins. Each is told once with the link it came by, a repeat at each doubling, and the link goes on: the CONTROL of each test is a get the peer answers after it, whose own
 //! reply and Final are told of nowhere.
 //!
-//! No build sends a kind it does not know, so the world rewrites one on its way
-//! (`Sim::rewrite_next`): the peer's ResponseFinal becomes a message of the same length whose id
-//! names no kind.
+//! A network message whose id names no kind ends the link instead. No build sends one, so the world
+//! rewrites the peer's ResponseFinal on its way (`Sim::rewrite_next`) as one of the same length.
 
 use super::get::{ask, remote_get, settle};
 use super::sim::{each_seed, Sim, SimEngine, StandIn};
@@ -83,15 +81,11 @@ fn answers_on(sim: &Sim, engine: &EngineHold<SimEngine>) {
     );
 }
 
-/// The one line written since the last look, an error where `error` and a warning elsewhere, and
-/// none at the other level: it names a link, and `what` it dropped.
-fn told(error: bool, what: &str) {
-    let (warned, other) = if error {
-        (warnings::take_errors(), warnings::take())
-    } else {
-        (warnings::take(), warnings::take_errors())
-    };
-    assert_eq!(other, [""; 0], "{what}: not at the other level");
+/// The one line written since the last look, a warning, and no error: it names a link, and `what` it
+/// dropped.
+fn told(what: &str) {
+    let warned = warnings::take();
+    assert_eq!(warnings::take_errors(), [""; 0], "{what}: not an error");
     assert_eq!(warned.len(), 1, "{what}: {warned:?}");
     assert!(
         warned[0].starts_with("link to ") && warned[0].contains(what),
@@ -99,25 +93,28 @@ fn told(error: bool, what: &str) {
     );
 }
 
-/// A message of each of two ids that name no kind is told as an error with its id and its bytes,
-/// and counted, and the link reads on. Turned red by a walk that passes over the message and tells nothing
-/// (`EachRecord::leave_undecoded`), by an engine that hands the event to its planes
-/// (`DirectSink::event`), or by one that tells it as a warning (`dropped::tell`).
+/// A message of an id that names no kind ends the datagram link it came by, as it does in both
+/// originals (`tests::link_faults` cites them), and is told as no message dropped from a link that was
+/// kept. CONTROL: the same message under its own id keeps the link. Turned red by a walk that passes
+/// over the message (`network_message::pull::lend_next`).
 #[test]
-fn an_id_that_names_no_kind_is_told_as_an_error_with_the_link_it_came_by() {
+fn an_id_that_names_no_kind_ends_the_link_it_came_by() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim);
-        for (so_far, kind) in (1..).zip([0x17, 0x18]) {
-            sim.rewrite_next(&FINAL, &[kind, FINAL[1], FINAL[2]]);
+        for kind in [0x08, 0x17, 0x18] {
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
             settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
-            told(
-                true,
-                &format!("a network message of id {kind:#04x}, which names no kind"),
+            assert_eq!(engine.faces_up(), 1, "CONTROL: the link reads on");
+            warnings::take();
+            sim.rewrite_next(&FINAL, &[kind, FINAL[1], FINAL[2]]);
+            router.send(Command::EndReplies(UNASKED));
+            sim.reads_until(&engine, "the link to end", || engine.faces_up() == 0);
+            let told = [warnings::take(), warnings::take_errors()].concat();
+            assert!(
+                !told.iter().any(|line| line.contains("dropped")),
+                "id {kind:#04x}: {told:?}"
             );
-            counted(&engine, so_far);
         }
-        answers_on(&sim, &engine);
     });
 }
 
@@ -131,10 +128,10 @@ fn an_answer_nobody_waits_for_is_told_with_its_request() {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim);
         settle(&sim, &router, &engine, Command::TellTimeout(UNASKED));
-        told(false, "a reply to request 999,");
+        told("a reply to request 999,");
         counted(&engine, 1);
         settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
-        told(false, "the end of the replies to request 999,");
+        told("the end of the replies to request 999,");
         counted(&engine, 1);
         answers_on(&sim, &engine);
     });
@@ -174,10 +171,10 @@ fn a_declaration_past_the_rows_is_told_with_its_kind() {
             assert_eq!(warnings::take(), [""; 0], "CONTROL: {named}, held");
             counted(&engine, 0);
             settle(&sim, &router, &engine, declares(2, "demo/past"));
-            told(false, &format!("kept no row of a peer's {named} ("));
+            told(&format!("kept no row of a peer's {named} ("));
             counted(&engine, 1);
             settle(&sim, &router, &engine, declares(3, "demo/past/more"));
-            told(false, "; 2 so far");
+            told("; 2 so far");
             settle(&sim, &router, &engine, declares(4, "demo/past/again"));
             assert_eq!(warnings::take(), [""; 0], "{named}: between two doublings");
             counted(&engine, 3);
@@ -211,10 +208,10 @@ fn a_query_past_those_kept_is_told_with_its_request_and_the_limit() {
         assert_eq!(warnings::take(), [""; 0], "CONTROL: told of nowhere");
         counted(&engine, 0);
         settle(&sim, &router, &engine, Command::Query(2, "demo/kept"));
-        told(false, "refused the query of request 2,");
+        told("refused the query of request 2,");
         counted(&engine, 1);
         settle(&sim, &router, &engine, Command::Query(3, "demo/kept"));
-        told(false, "(MAX_PENDING_FINALS)");
+        told("(MAX_PENDING_FINALS)");
         counted(&engine, 2);
         let row = kept.lock().unwrap().take().expect("the kept query");
         engine.release_query(row);
@@ -423,7 +420,7 @@ fn a_message_the_session_cannot_read_is_told_and_counted_once() {
         counted(&engine, 0);
         query(2, 5);
         assert_eq!(*asked.lock().unwrap(), 1, "past the bound");
-        told(false, UNREAD);
+        told(UNREAD);
         counted(&engine, 1);
 
         settle(&sim, &router, &engine, Command::Silence);
@@ -445,7 +442,7 @@ fn a_message_the_session_cannot_read_is_told_and_counted_once() {
         assert_eq!(warnings::take(), [""; 0], "CONTROL: read");
         counted(&engine, 1);
         replies(long);
-        told(false, "for which the session's keys have no room left");
+        told("for which the session's keys have no room left");
         counted(&engine, 2);
         settle(&sim, &router, &engine, Command::EndReplies(rid));
         let leg = leg.lock().unwrap();
@@ -479,7 +476,7 @@ fn bounded(config: &mut Stated) {
 /// The line of a message past the bound names the limit that states it, and `dropped` messages
 /// received were dropped in all.
 fn told_overlong(engine: &EngineHold<SimEngine>, dropped: u64) {
-    told(false, "(PICO_FRAG_MAX_BYTES, ");
+    told("(PICO_FRAG_MAX_BYTES, ");
     counted(engine, dropped);
 }
 
@@ -553,7 +550,7 @@ fn a_put_past_the_longest_rejoined_is_told_and_counted_and_one_within_is_heard()
         settle(&sim, &router, &engine, Command::Push("demo/in", &PAST));
         told_overlong(&engine, 1);
         settle(&sim, &router, &engine, Command::Push("demo/in", &PAST));
-        told(false, "; 2 so far");
+        told("; 2 so far");
         settle(&sim, &router, &engine, Command::Push("demo/in", &PAST));
         assert_eq!(warnings::take(), [""; 0], "between two doublings");
         counted(&engine, 3);

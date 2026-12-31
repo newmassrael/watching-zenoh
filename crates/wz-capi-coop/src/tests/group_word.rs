@@ -26,6 +26,7 @@ use wz_session_core::join_decode::read_join;
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::multicast_dispatch::RowRead;
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::transport_profile::owned::DeclareOwnedVariant;
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core_test_support as fx;
 
@@ -135,6 +136,13 @@ struct Node {
     /// Whether the session did not hear all it said of its tokens while it held the node for one that
     /// stands, and heard no answer to an ask for them since.
     untold: bool,
+    /// Whether the session heard it answer the group's ask for all tokens with one in this life: it says
+    /// those it holds as it is asked so, and the end of its answer ends the rest. An ask on the key of
+    /// a subscriber has another form, and shows nothing of this one.
+    shows: bool,
+    /// The keys of the tokens it took back where the session did not hear, never having shown so: its
+    /// answer is that of a node that says none as it is asked, whose tokens stand until its life ends.
+    kept: [bool; 2],
 }
 
 struct Group {
@@ -350,6 +358,8 @@ impl Group {
                 opened.before = opened.heard.clone();
                 opened.let_go.clear();
                 opened.untold = false;
+                opened.shows = false;
+                opened.kept = [false; 2];
                 self.joins(node, 0);
                 for (id, key) in self.nodes[node].tokens.clone() {
                     self.says(node, id, key, None);
@@ -396,6 +406,8 @@ impl Group {
                 own[key] = 1;
                 if !self.is_heard(node) {
                     self.misses(node);
+                    let node = &mut self.nodes[node];
+                    node.kept[key] = !self.reads && !node.shows;
                 }
                 self.declares(
                     node,
@@ -431,6 +443,7 @@ impl Group {
                     node.heard.clear();
                     node.before.clear();
                     node.let_go.clear();
+                    node.shows = false;
                 }
             }
             Does::Lapse(deaf) => {
@@ -551,6 +564,16 @@ impl Group {
     fn hears(&mut self) {
         let datagrams = self.network.datagrams.lock().unwrap();
         for (_, datagram) in &datagrams[self.read..] {
+            // A key an ask names by a number is declared ahead of it, where it is asked.
+            let mut numbers = Vec::new();
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Declare(declare)) = message {
+                    if let DeclareOwnedVariant::CodecZenohDeclKexpr(key) = &declare.body {
+                        let (_, text) = id_and_suffix(&key.keyexpr.body);
+                        numbers.push((key.id, text.unwrap_or_default().to_owned()));
+                    }
+                }
+            });
             for node in self.nodes.iter_mut().filter(|node| node.at.is_some()) {
                 if read_join(datagram).is_some() {
                     node.knows = true;
@@ -568,8 +591,10 @@ impl Group {
                         return;
                     };
                     let key = body.keyexpr.as_option().map(|key| {
-                        let (_, suffix) = id_and_suffix(&key.body);
-                        suffix.unwrap_or_default().to_owned()
+                        let (number, suffix) = id_and_suffix(&key.body);
+                        let named = numbers.iter().find(|(id, _)| *id == u64::from(number));
+                        let named = named.map_or("", |(_, text)| text);
+                        [named, suffix.unwrap_or_default()].concat()
                     });
                     node.asked.push(Asked { ask, key });
                 });
@@ -580,12 +605,17 @@ impl Group {
 
     fn answers(&mut self, node: usize) {
         for Asked { ask, key: on } in core::mem::take(&mut self.nodes[node].asked) {
-            if ask.tokens && on.is_none() && self.is_heard(node) {
+            let every = on.as_ref().is_none_or(|on| on == "**");
+            if ask.tokens && every && self.is_heard(node) {
                 self.nodes[node].untold = false;
             }
             for (id, key) in self.nodes[node].tokens.clone() {
                 let meets = |asked: &String| keyexpr_intersects(asked, KEYS[key]);
                 if ask.tokens && on.as_ref().is_none_or(meets) {
+                    if every && ask.named().is_some() && self.is_heard(node) {
+                        self.nodes[node].shows = true;
+                        self.nodes[node].kept = [false; 2];
+                    }
                     self.says(node, id, key, Some(ask));
                 }
             }
@@ -682,7 +712,9 @@ impl Group {
                 let holds = node.tokens.iter().any(|t| t.1 == key);
                 node.at.is_some() && (node.untold || self.is_doubted(at)) && (holds || !held)
             };
-            if held != self.alive[key] && !(0..NODES).any(excused) {
+            let kept = |node: &Node| node.at.is_some() && node.kept[key];
+            let excused = (0..NODES).any(excused) || !held && self.nodes.iter().any(kept);
+            if held != self.alive[key] && !excused {
                 let what = if held { "unknown" } else { "still alive" };
                 return Err(format!("{what} at rest"));
             }
@@ -813,6 +845,8 @@ impl Group {
                     node.unheard,
                     node.hidden,
                     node.untold,
+                    node.shows,
+                    keys.map(|key| node.kept[key]),
                 );
                 (
                     nodes[at],
@@ -928,8 +962,12 @@ fn every_way_of_two_nodes_is_told_as_they_stand() {
 }
 
 /// The same of two that read no ask to say their tokens again, as zenoh-pico's do: what they said in a
-/// lost datagram is asked for of the whole group, and stays unknown where it was not. Turned red as the
-/// walk beside it is, or by a token said again at another address told anew (`pinned::said_by_node`).
+/// lost datagram is asked for of the whole group, and stays unknown where it was not. One that took a
+/// token back in such a datagram, and never answered with one, is told to hold it until its life ends: a
+/// node that says its tokens by its own word alone answers the same, byte for byte, and holds them
+/// (`WholeKnown` of `docs/formal/group-tokens/GroupMemberKnowledge.tla`). Turned red as the walk beside it is, by a token
+/// said again at another address told anew (`pinned::said_by_node`), or by the answers of a node that
+/// showed it says its tokens let go of none (`MulticastDispatcher::told_tokens`).
 #[test]
 fn every_way_of_two_nodes_that_say_it_all_as_they_open_is_told_as_they_stand() {
     walks_every_way(false);
