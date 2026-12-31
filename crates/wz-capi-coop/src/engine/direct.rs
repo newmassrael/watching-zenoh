@@ -19876,7 +19876,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 super::group::KeptDue::Nothing
             };
             #[cfg(all(test, wz_host_listen_tests))]
-            super::run_debts_hold();
+            super::run_debts_hold(self.debts_of());
             let waits = self.rooms.waits();
             let due_us = pump.due_us(
                 #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
@@ -22617,7 +22617,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.begin_pump_due(face);
         let debts = face.words.owes.word();
         #[cfg(all(test, wz_host_listen_tests))]
-        super::run_debts_hold();
+        super::run_debts_hold(self.debts_of());
         let taken = read.taken().wrapping_sub(before);
         // What the step came to: the link's flow is read only where it took nothing.
         took.and(Took::of_step(taken, walked == Walked::Held, || {
@@ -31464,6 +31464,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let holds = records_of(slot).is_some() || slot.rx().placed.is_some();
             (pump, holds)
         }))
+    }
+
+    /// Have the next step of a link or a group of this session run `hold` once, on this thread
+    /// (`super::hold_debts_with`).
+    #[cfg(all(test, wz_host_listen_tests))]
+    pub(crate) fn hold_debts_with(&self, hold: impl FnOnce() + 'static) {
+        super::hold_debts_with(self.debts_of(), std::boxed::Box::new(hold));
+    }
+
+    /// The session as a hold of its steps names it.
+    #[cfg(all(test, wz_host_listen_tests))]
+    fn debts_of(&self) -> super::DebtsOf {
+        core::ptr::from_ref(self).cast()
     }
 
     /// Have each face up and each group's row due and its reader woken, as a cause of its due on
