@@ -2508,10 +2508,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sent: Result<usize, FanoutError>,
         told: impl FnOnce() -> bool,
     ) -> Result<usize, FanoutError> {
-        if sent != Err(FanoutError::HeldConduit) || told() {
-            return sent;
+        match sent {
+            Err(FanoutError::HeldConduit) if !told() => self.goes_on_past_a_drop(),
+            sent => sent,
         }
-        self.goes_on_past_a_drop()
     }
 
     /// [`Self::past_its_drop`] of a put its links dropped, by whose session it is.
