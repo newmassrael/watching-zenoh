@@ -53,6 +53,22 @@ use super::sim::{each_seed, SetClock, Sim, SimUdpSocket, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use crate::EngineHold;
 
+// Searched by `sim::drawn_schedules`, which is of these builds.
+#[cfg(all(
+    wz_lays_on_groups,
+    not(wz_put_marks),
+    feature = "app-transport",
+    feature = "lease-beside-read",
+    feature = "link-facts",
+    feature = "listen",
+    feature = "liveliness",
+    feature = "model",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod laid;
 #[cfg(all(
     feature = "push",
     feature = "listen",

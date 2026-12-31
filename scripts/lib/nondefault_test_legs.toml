@@ -3433,6 +3433,25 @@
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d std" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d threads" = ""
 
+# A join that ends with a droppable put laid for its group, in a build that lays one (`wz_lays_on_groups`):
+# a group whose rules judge what it sends, as every feature together has it, lays none.
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3" = "wz-capi-coop|lane|tests::group::a_put_laid_for_a_join|"
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 app-transport" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 declare" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 group" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 host-pages" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 lease-beside-read" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 link-facts" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 listen" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 liveliness" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 model" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 push" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 query" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 queryable" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 send-wait" = ""
+"wz-capi-coop:tests::group::a_put_laid_for_a_join:24105ba3 threads" = ""
+
 # A group whose place a send holds, met by the keep-alives an ABI's own thread sends beside the
 # read (`paced-window`): that thread is woken as the place is let go of.
 "wz-capi-coop:tests::group::a_turn_beside_the_read_that_finds_a_group_held:fbbaf4b6" = "wz-capi-coop|hook|tests::group::a_turn_beside_the_read_that_finds_a_group_held|"
@@ -3748,6 +3767,25 @@
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 group" = ""
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 listen" = ""
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 std" = ""
+
+# The droppable puts laid for a group whose place another thread holds, their orders searched by the
+# model checker, in a build that lays them (`wz_lays_on_groups`).
+"wz-capi-coop:tests::group_congested::laid:::24105ba3" = "wz-capi-coop|lane|tests::group_congested::laid::|"
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 app-transport" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 declare" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 group" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 host-pages" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 lease-beside-read" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 link-facts" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 listen" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 liveliness" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 model" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 push" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 query" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 queryable" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 send-wait" = ""
+"wz-capi-coop:tests::group_congested::laid:::24105ba3 threads" = ""
 
 # A member's answer the group's socket refused part of, without `group-answer-resume` (a default
 # of the crate) and with the send socket's hold, as the zenoh-pico preset builds it: the answer stops

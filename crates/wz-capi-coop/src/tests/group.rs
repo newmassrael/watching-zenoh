@@ -2938,6 +2938,57 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place() {
     SessionDrive::close(&*member);
 }
 
+/// A put laid for a group whose place another thread holds, and whose join ends before that thread lets go,
+/// is counted lost once and heard by nobody, on the join made after it neither. The CONTROL is the put
+/// answered as sent. Turned red by a join let go of with what is laid for it uncounted (`let_go_laid`), or
+/// by one whose puts the next join sends (`GroupTx::send_laid`).
+#[cfg(all(
+    wz_lays_on_groups,
+    not(wz_put_marks),
+    feature = "link-facts",
+    feature = "std",
+    feature = "listen",
+    feature = "query"
+))]
+#[test]
+fn a_put_laid_for_a_join_that_ended_is_counted_lost_once() {
+    use wz_session_core::qos::CongestionControl;
+
+    let network = Arc::new(Network::default());
+    let member = quiet_member(&network);
+    let engine: &Engine = &member;
+    std::thread::scope(|threads| {
+        engine
+            .holding_the_group_place(|| {
+                let other = threads.spawn(|| {
+                    engine.publish_on_wire_all(
+                        "demo/group/laid",
+                        &WireKey::literal(),
+                        b"laid-for-the-join",
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(CongestionControl::Drop),
+                    )
+                });
+                assert_eq!(other.join().expect("the put returns"), Ok(0), "CONTROL");
+                network.cut(1);
+            })
+            .expect("the group's row holds its send part");
+    });
+    SessionDrive::start_read_task(engine).expect("the read task starts");
+    until("the group to be joined again", || network.joins_of(1) == 2);
+    put(engine, "demo/group/after", b"for-the-next-join");
+    let heard = |payload: &[u8]| {
+        let sent = network.datagrams.lock().unwrap();
+        let holds = |datagram: &[u8]| datagram.windows(payload.len()).any(|seen| seen == payload);
+        sent.iter().filter(|(_, datagram)| holds(datagram)).count()
+    };
+    assert_eq!(heard(b"for-the-next-join"), 1);
+    assert_eq!(heard(b"laid-for-the-join"), 0);
+    assert_eq!(engine.messages_lost_on_the_books(), 1);
+    SessionDrive::close(engine);
+}
+
 /// A put on a group is written with the session free: the group's leg holds the group row's send
 /// place alone, the one reach of the group's transmit state, so the stack, asked as it sends each
 /// datagram of the put whether the session's lock could be taken, finds it free every time. The

@@ -12958,6 +12958,33 @@ where
     Ok(actions)
 }
 
+/// Take back the generation of the join the group's row `face` holds, as a link's end does
+/// (`DirectIo::lose`), and count lost each put that lies laid for it, whose caller was answered: the writer
+/// of one laid meanwhile reads the generation behind the fence of its own (`Session::laid_for`), so one of the
+/// two finds the other.
+#[cfg(wz_lays_on_groups)]
+fn let_go_laid<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    state: &mut EngineState<L, C, Abi>,
+    face: &DirectFace<L, C, Abi>,
+    answers_owed: &owed::OwedAnswers,
+) {
+    face.words.generation.store(0, Ordering::Relaxed);
+    crate::atomic::fence(Ordering::SeqCst);
+    let laid = answers_owed.let_go_laid_at(face.at(), &face.words.owes);
+    #[cfg(feature = "link-facts")]
+    if laid != 0 {
+        use wz_session_core::link::NeverLeft;
+        let links = &mut state.engine.transport.links;
+        links.retire_lost(laid.into());
+        links.retire_never_left(NeverLeft {
+            messages: laid.into(),
+            ..NeverLeft::default()
+        });
+    }
+    #[cfg(not(feature = "link-facts"))]
+    let _ = (state, laid);
+}
+
 /// Let go of the join the group's row `face` holds, `slot` its read slot, in the row and in the
 /// group's face, under `placing` as `DirectFace::drop_join` lets go of its link. One that did not
 /// open, whose session wrote no end to read, leaves the session what it counted here.
@@ -12969,21 +12996,10 @@ fn let_go_join<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: En
     #[cfg(wz_lays_on_groups)] answers_owed: &owed::OwedAnswers,
     #[cfg(wz_place_waits)] placing: Option<&mut DirectPlacing<'_, L, C, Abi>>,
 ) {
-    // As a link's end lets go of what is laid for it (`DirectIo::lose`), counted while the join's
-    // counts are its own.
-    #[cfg(feature = "queryable")]
-    face.words.generation.store(0, Ordering::Relaxed);
     #[cfg(wz_lays_on_groups)]
-    {
-        crate::atomic::fence(Ordering::SeqCst);
-        let laid = answers_owed.let_go_laid_at(face.at(), &face.words.owes);
-        #[cfg(feature = "link-facts")]
-        for _ in 0..laid {
-            super::room_wait::count_missed_in(state, face.at());
-        }
-        #[cfg(not(feature = "link-facts"))]
-        let _ = laid;
-    }
+    let_go_laid(state, face, answers_owed);
+    #[cfg(all(feature = "queryable", not(wz_lays_on_groups)))]
+    face.words.generation.store(0, Ordering::Relaxed);
     #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
     if super::group_at(&state.faces, face.at()).is_some_and(super::group::GroupFace::give_up) {
         state.retire_join(face.at());
@@ -21271,6 +21287,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 false,
             );
         }
+        #[cfg(wz_lays_on_groups)]
+        let_go_laid(&mut self.lock_called().0, face, &self.answers_owed);
         let_group_go(slot);
     }
 
@@ -25854,6 +25872,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let held = self.lock_called();
                 let _ = held.0.engine.transport.links.write_owed_now(&held.0.faces);
             }
+            #[cfg(wz_lays_on_groups)]
+            wait.wait_for_groups(self.groups_laid_for());
             match self.look_at_owed(&mut wait) {
                 NextLook::Now => {}
                 NextLook::After(us) => {
@@ -25878,6 +25898,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             last_writes::say_left(links, messages);
         }
         wait.left_us(self.read_out_clock_us())
+    }
+
+    /// How many groups puts lie laid for whose room comes while the close waits, of no call of the program's.
+    #[cfg(wz_lays_on_groups)]
+    fn groups_laid_for(&self) -> usize {
+        if self.program_drives() {
+            return 0;
+        }
+        let laid = |(_, row): &(_, &DirectFace<L, C, Abi>)| row.words.owes.holds_laid();
+        self.direct.group_rows().filter(laid).count()
     }
 
     /// Lay `leg` in the ring of `face`, the one at place `at`, for the link the take that read `reached`

@@ -82,6 +82,12 @@ impl LinksWait {
         }
     }
 
+    /// `groups` wait for the room of their links, which a look at the links says nothing of.
+    #[cfg(wz_lays_on_groups)]
+    pub(in crate::engine) fn wait_for_groups(&mut self, groups: usize) {
+        self.groups = groups;
+    }
+
     /// The close rested for `us` between two looks.
     pub(in crate::engine) fn rested(&mut self, us: u64) {
         self.clock.waited(us);
