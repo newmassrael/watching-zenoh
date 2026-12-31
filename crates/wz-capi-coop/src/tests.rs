@@ -9310,6 +9310,16 @@ mod group_late;
     )
 ))]
 mod group_wire;
+// The one Close a session begins in its group with, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "session-counts"
+))]
+mod group_first_close;
 // What a put no join of the group carries is counted as, in both forms of the engine's calls.
 #[cfg(all(
     feature = "group",
