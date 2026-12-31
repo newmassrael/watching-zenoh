@@ -269,16 +269,16 @@ DocTransitions == <<
     Transition("Here", {<<"node", "join">>}, "_event.data.life === Verdict.other on node.join", <<>>, "states.Here.transitions[1]"),
     Transition("Here", {<<"node", "join">>}, "_event.data.life === Verdict.unknown_named on node.join", <<>>, "states.Here.transitions[2]"),
     Transition("Here", {<<"node", "join">>}, "!proved && _event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown on node.join", <<>>, "states.Here.transitions[3]"),
-    Transition("Here", {<<"node", "join">>}, "proved && _event.data.life === Verdict.unknown on node.join", <<>>, "states.Here.transitions[4]"),
-    Transition("Here", {<<"node", "join">>}, "!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.join", <<>>, "states.Here.transitions[5]"),
-    Transition("Here", {<<"node", "join">>}, "!proved && _event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.join", <<>>, "states.Here.transitions[6]"),
+    Transition("Here", {<<"node", "join">>}, "_event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown on node.join", <<>>, "states.Here.transitions[4]"),
+    Transition("Here", {<<"node", "join">>}, "_event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.join", <<>>, "states.Here.transitions[5]"),
+    Transition("Here", {<<"node", "join">>}, "_event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.join", <<>>, "states.Here.transitions[6]"),
     Transition("Here", {<<"node", "join">>}, "_event.data.life === Verdict.same_missed on node.join", <<>>, "states.Here.transitions[7]"),
     Transition("Here", {<<"node", "join">>}, "adrift || _event.data.life === Verdict.same_skipped on node.join", <<>>, "states.Here.transitions[8]"),
     Transition("Here", {<<"node", "join">>}, NoCond, <<>>, "states.Here.transitions[9]"),
     Transition("Here", {<<"node", "frame">>}, "named && before && (adrift || _event.data.life !== Verdict.same) on node.frame", <<>>, "states.Here.transitions[10]"),
-    Transition("Here", {<<"node", "frame">>}, "_event.data.life === Verdict.unknown && (proved || _event.data.was === Verdict.unknown) on node.frame", <<>>, "states.Here.transitions[11]"),
-    Transition("Here", {<<"node", "frame">>}, "!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.frame", <<>>, "states.Here.transitions[12]"),
-    Transition("Here", {<<"node", "frame">>}, "!proved && _event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.frame", <<>>, "states.Here.transitions[13]"),
+    Transition("Here", {<<"node", "frame">>}, "_event.data.life === Verdict.unknown && (named || _event.data.was === Verdict.unknown) on node.frame", <<>>, "states.Here.transitions[11]"),
+    Transition("Here", {<<"node", "frame">>}, "_event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.frame", <<>>, "states.Here.transitions[12]"),
+    Transition("Here", {<<"node", "frame">>}, "_event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.frame", <<>>, "states.Here.transitions[13]"),
     Transition("Here", {<<"node", "frame">>}, "named && _event.data.life === Verdict.same_missed on node.frame", <<>>, "states.Here.transitions[14]"),
     Transition("Here", {<<"node", "frame">>}, "_event.data.life === Verdict.same_missed on node.frame", <<>>, "states.Here.transitions[15]"),
     Transition("Here", {<<"node", "frame">>}, NoCond, <<>>, "states.Here.transitions[16]"),
@@ -289,16 +289,16 @@ DocTransitions == <<
     Transition("Doubt", {<<"node", "join">>}, "_event.data.life === Verdict.other on node.join", <<"Here">>, "states.Doubt.transitions[1]"),
     Transition("Doubt", {<<"node", "join">>}, "_event.data.life === Verdict.unknown_named on node.join", <<"Here">>, "states.Doubt.transitions[2]"),
     Transition("Doubt", {<<"node", "join">>}, "!proved && _event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown on node.join", <<"Here">>, "states.Doubt.transitions[3]"),
-    Transition("Doubt", {<<"node", "join">>}, "proved && _event.data.life === Verdict.unknown on node.join", <<"Here">>, "states.Doubt.transitions[4]"),
-    Transition("Doubt", {<<"node", "join">>}, "!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.join", <<"Here">>, "states.Doubt.transitions[5]"),
-    Transition("Doubt", {<<"node", "join">>}, "!proved && _event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.join", <<"Here">>, "states.Doubt.transitions[6]"),
+    Transition("Doubt", {<<"node", "join">>}, "_event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown on node.join", <<"Here">>, "states.Doubt.transitions[4]"),
+    Transition("Doubt", {<<"node", "join">>}, "_event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.join", <<"Here">>, "states.Doubt.transitions[5]"),
+    Transition("Doubt", {<<"node", "join">>}, "_event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.join", <<"Here">>, "states.Doubt.transitions[6]"),
     Transition("Doubt", {<<"node", "join">>}, "_event.data.far || _event.data.life === Verdict.same_missed on node.join", <<"Here">>, "states.Doubt.transitions[7]"),
     Transition("Doubt", {<<"node", "join">>}, "adrift || _event.data.life === Verdict.same_skipped on node.join", <<"Here">>, "states.Doubt.transitions[8]"),
     Transition("Doubt", {<<"node", "join">>}, NoCond, <<"Here">>, "states.Doubt.transitions[9]"),
     Transition("Doubt", {<<"node", "frame">>}, "named && before && (adrift || _event.data.life !== Verdict.same) on node.frame", <<>>, "states.Doubt.transitions[10]"),
-    Transition("Doubt", {<<"node", "frame">>}, "_event.data.life === Verdict.unknown && (proved || _event.data.was === Verdict.unknown) on node.frame", <<>>, "states.Doubt.transitions[11]"),
-    Transition("Doubt", {<<"node", "frame">>}, "!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.frame", <<"Here">>, "states.Doubt.transitions[12]"),
-    Transition("Doubt", {<<"node", "frame">>}, "!proved && _event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.frame", <<"Here">>, "states.Doubt.transitions[13]"),
+    Transition("Doubt", {<<"node", "frame">>}, "_event.data.life === Verdict.unknown && (named || _event.data.was === Verdict.unknown) on node.frame", <<>>, "states.Doubt.transitions[11]"),
+    Transition("Doubt", {<<"node", "frame">>}, "_event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.frame", <<"Here">>, "states.Doubt.transitions[12]"),
+    Transition("Doubt", {<<"node", "frame">>}, "_event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.frame", <<"Here">>, "states.Doubt.transitions[13]"),
     Transition("Doubt", {<<"node", "frame">>}, "named && !_event.data.far && _event.data.life === Verdict.same_missed on node.frame", <<"Here">>, "states.Doubt.transitions[14]"),
     Transition("Doubt", {<<"node", "frame">>}, "_event.data.far || _event.data.life === Verdict.same_missed on node.frame", <<"Here">>, "states.Doubt.transitions[15]"),
     Transition("Doubt", {<<"node", "frame">>}, NoCond, <<"Here">>, "states.Doubt.transitions[16]"),
@@ -473,20 +473,20 @@ DocGuard(cond, data, event, conf) ==
       [] cond = "_event.data.life === Verdict.before on node.join" -> Holds((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "before"))
       [] cond = "_event.data.life === Verdict.other on node.join" -> Holds((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "other"))
       [] cond = "!proved && _event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown on node.join" -> Holds((((~data.proved) /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "unknown")) /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "unknown")))
-      [] cond = "proved && _event.data.life === Verdict.unknown on node.join" -> Holds((data.proved /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "unknown")))
-      [] cond = "!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.join" -> Holds((((~data.proved) /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same")) /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "same")))
-      [] cond = "!proved && _event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.join" -> Holds((((~data.proved) /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same")) /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).was # "unknown")))
+      [] cond = "_event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown on node.join" -> Holds(((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "unknown") /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "unknown")))
+      [] cond = "_event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.join" -> Holds(((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same") /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "same")))
+      [] cond = "_event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.join" -> Holds(((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same") /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).was # "unknown")))
       [] cond = "_event.data.life === Verdict.same_missed on node.join" -> Holds((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "same_missed"))
       [] cond = "adrift || _event.data.life === Verdict.same_skipped on node.join" -> Holds((data.adrift \/ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "same_skipped")))
       [] cond = "named && before && (adrift || _event.data.life !== Verdict.same) on node.frame" -> Holds(((data.named /\ data.before) /\ (data.adrift \/ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same"))))
-      [] cond = "_event.data.life === Verdict.unknown && (proved || _event.data.was === Verdict.unknown) on node.frame" -> Holds(((VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "unknown") /\ (data.proved \/ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "unknown"))))
-      [] cond = "!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.frame" -> Holds((((~data.proved) /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same")) /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "same")))
-      [] cond = "!proved && _event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.frame" -> Holds((((~data.proved) /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same")) /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).was # "unknown")))
+      [] cond = "_event.data.life === Verdict.unknown && (named || _event.data.was === Verdict.unknown) on node.frame" -> Holds(((VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "unknown") /\ (data.named \/ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "unknown"))))
+      [] cond = "_event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.frame" -> Holds(((VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same") /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "same")))
+      [] cond = "_event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.frame" -> Holds(((VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same") /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).was # "unknown")))
       [] cond = "named && _event.data.life === Verdict.same_missed on node.frame" -> Holds((data.named /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "same_missed")))
       [] cond = "_event.data.life === Verdict.same_missed on node.frame" -> Holds((VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "same_missed"))
-      [] cond = "!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.join" -> Holds(((((~data.proved) /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same")) /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "same")) /\ (~VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).far)))
+      [] cond = "_event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.join" -> Holds((((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same") /\ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "same")) /\ (~VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).far)))
       [] cond = "_event.data.far || _event.data.life === Verdict.same_missed on node.join" -> Holds((VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).far \/ (VariantGetOrElse("Ev_node_2ejoin", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "same_missed")))
-      [] cond = "!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.frame" -> Holds(((((~data.proved) /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same")) /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "same")) /\ (~VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).far)))
+      [] cond = "_event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.frame" -> Holds((((VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life # "same") /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).was = "same")) /\ (~VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).far)))
       [] cond = "named && !_event.data.far && _event.data.life === Verdict.same_missed on node.frame" -> Holds(((data.named /\ (~VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).far)) /\ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "same_missed")))
       [] cond = "_event.data.far || _event.data.life === Verdict.same_missed on node.frame" -> Holds((VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).far \/ (VariantGetOrElse("Ev_node_2eframe", event, [life |-> "same", was |-> "same", far |-> FALSE]).life = "same_missed")))
       [] cond = "recent" -> Holds(data.recent)
@@ -900,30 +900,30 @@ SelectTransitions(e, m) ==
         ev_c9 == DocGuard("_event.data.life === Verdict.other on node.join", m.data, m.event, m.conf)
         ev_c10 == DocGuard("_event.data.life === Verdict.unknown_named on node.join", m.data, m.event, m.conf)
         ev_c11 == DocGuard("!proved && _event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown on node.join", m.data, m.event, m.conf)
-        ev_c12 == DocGuard("proved && _event.data.life === Verdict.unknown on node.join", m.data, m.event, m.conf)
-        ev_c13 == DocGuard("!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.join", m.data, m.event, m.conf)
-        ev_c14 == DocGuard("!proved && _event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.join", m.data, m.event, m.conf)
+        ev_c12 == DocGuard("_event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown on node.join", m.data, m.event, m.conf)
+        ev_c13 == DocGuard("_event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.join", m.data, m.event, m.conf)
+        ev_c14 == DocGuard("_event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.join", m.data, m.event, m.conf)
         ev_c15 == DocGuard("_event.data.life === Verdict.same_missed on node.join", m.data, m.event, m.conf)
         ev_c16 == DocGuard("adrift || _event.data.life === Verdict.same_skipped on node.join", m.data, m.event, m.conf)
         ev_c18 == DocGuard("named && before && (adrift || _event.data.life !== Verdict.same) on node.frame", m.data, m.event, m.conf)
-        ev_c19 == DocGuard("_event.data.life === Verdict.unknown && (proved || _event.data.was === Verdict.unknown) on node.frame", m.data, m.event, m.conf)
-        ev_c20 == DocGuard("!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.frame", m.data, m.event, m.conf)
-        ev_c21 == DocGuard("!proved && _event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.frame", m.data, m.event, m.conf)
+        ev_c19 == DocGuard("_event.data.life === Verdict.unknown && (named || _event.data.was === Verdict.unknown) on node.frame", m.data, m.event, m.conf)
+        ev_c20 == DocGuard("_event.data.life !== Verdict.same && _event.data.was === Verdict.same on node.frame", m.data, m.event, m.conf)
+        ev_c21 == DocGuard("_event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.frame", m.data, m.event, m.conf)
         ev_c22 == DocGuard("named && _event.data.life === Verdict.same_missed on node.frame", m.data, m.event, m.conf)
         ev_c23 == DocGuard("_event.data.life === Verdict.same_missed on node.frame", m.data, m.event, m.conf)
         ev_c28 == DocGuard("_event.data.life === Verdict.before on node.join", m.data, m.event, m.conf)
         ev_c29 == DocGuard("_event.data.life === Verdict.other on node.join", m.data, m.event, m.conf)
         ev_c30 == DocGuard("_event.data.life === Verdict.unknown_named on node.join", m.data, m.event, m.conf)
         ev_c31 == DocGuard("!proved && _event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown on node.join", m.data, m.event, m.conf)
-        ev_c32 == DocGuard("proved && _event.data.life === Verdict.unknown on node.join", m.data, m.event, m.conf)
-        ev_c33 == DocGuard("!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.join", m.data, m.event, m.conf)
-        ev_c34 == DocGuard("!proved && _event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.join", m.data, m.event, m.conf)
+        ev_c32 == DocGuard("_event.data.life === Verdict.unknown && _event.data.was === Verdict.unknown on node.join", m.data, m.event, m.conf)
+        ev_c33 == DocGuard("_event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.join", m.data, m.event, m.conf)
+        ev_c34 == DocGuard("_event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.join", m.data, m.event, m.conf)
         ev_c35 == DocGuard("_event.data.far || _event.data.life === Verdict.same_missed on node.join", m.data, m.event, m.conf)
         ev_c36 == DocGuard("adrift || _event.data.life === Verdict.same_skipped on node.join", m.data, m.event, m.conf)
         ev_c38 == DocGuard("named && before && (adrift || _event.data.life !== Verdict.same) on node.frame", m.data, m.event, m.conf)
-        ev_c39 == DocGuard("_event.data.life === Verdict.unknown && (proved || _event.data.was === Verdict.unknown) on node.frame", m.data, m.event, m.conf)
-        ev_c40 == DocGuard("!proved && _event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.frame", m.data, m.event, m.conf)
-        ev_c41 == DocGuard("!proved && _event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.frame", m.data, m.event, m.conf)
+        ev_c39 == DocGuard("_event.data.life === Verdict.unknown && (named || _event.data.was === Verdict.unknown) on node.frame", m.data, m.event, m.conf)
+        ev_c40 == DocGuard("_event.data.life !== Verdict.same && _event.data.was === Verdict.same && !_event.data.far on node.frame", m.data, m.event, m.conf)
+        ev_c41 == DocGuard("_event.data.life !== Verdict.same && _event.data.was !== Verdict.unknown on node.frame", m.data, m.event, m.conf)
         ev_c42 == DocGuard("named && !_event.data.far && _event.data.life === Verdict.same_missed on node.frame", m.data, m.event, m.conf)
         ev_c43 == DocGuard("_event.data.far || _event.data.life === Verdict.same_missed on node.frame", m.data, m.event, m.conf)
         ev_c55 == DocGuard("recent", m.data, m.event, m.conf)
