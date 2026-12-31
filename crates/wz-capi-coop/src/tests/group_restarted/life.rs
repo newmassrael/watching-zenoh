@@ -143,7 +143,8 @@ fn retraction(sn: u64, id: u64) -> Vec<u8> {
     encode_frame_with_declare(sn, fx::stamped(said), true)
 }
 
-/// The nodes go on for `ms`: how often the session asked its group for tokens.
+/// The nodes go on for `ms`: at how many moments the session asked its group for tokens, by as many
+/// Interests as it takes.
 fn go_on(world: &mut Hears, nodes: &mut [Living], ms: u64) -> usize {
     let mut asked = 0;
     for ms in 1..=ms {
@@ -151,8 +152,9 @@ fn go_on(world: &mut Hears, nodes: &mut [Living], ms: u64) -> usize {
         if ms % BEACON_MS == 0 {
             nodes.iter().for_each(|node| node.beacons(world));
         }
-        for ask in world.takes_asked() {
-            asked += usize::from(ask.tokens);
+        let asks = world.takes_asked();
+        asked += usize::from(asks.iter().any(|ask| ask.tokens));
+        for ask in asks {
             for node in &mut *nodes {
                 node.answers(world, ask);
             }
