@@ -1943,6 +1943,41 @@ fn a_close_ends_a_joined_link_under_the_place_its_faces_sends_hold() {
     });
 }
 
+/// What a session its program drives writes last, for what other threads left on a link that joined a
+/// face, is written under that face's send place too, the one a put on the face holds as it writes on
+/// the link: here a put another thread made on a face that goes on over its joined link, its own link
+/// lost. The CONTROL is that put, heard. Turned red by a last write that holds the joined row's own
+/// place alone (`Session::write_left`), which the lockset check fails as it does an end told so.
+#[cfg(all(wz_joins_apart, feature = "app-transport", debug_assertions))]
+#[test]
+fn the_last_writes_of_a_joined_link_are_made_under_the_place_its_faces_sends_hold() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _) = lose_the_first_of_two(&sim);
+        let heard = hear(&listener, "lab/**");
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"over-the-joined");
+        let engine: &IpEngine = &client;
+        engine.driven_by_program();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let remote = PublishOptions::put().with_locality(Locality::Remote);
+                engine
+                    .publish_on_wire_all("lab/rig", &WireKey::literal(), b"beside", &remote)
+                    .expect("the face takes the put");
+            });
+        });
+        sim.turns_until("CONTROL: the other thread's put to be heard", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, got)| got == b"beside")
+        });
+        wz_capi_port::SessionDrive::close(engine);
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+    });
+}
+
 /// How many Close messages, each a batch of its own on its stream, `bytes` holds.
 #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
 fn closes_in(mut bytes: &[u8]) -> usize {

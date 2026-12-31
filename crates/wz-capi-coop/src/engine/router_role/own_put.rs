@@ -216,18 +216,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let buffer = put.shm;
         #[cfg(not(feature = "transport-shm"))]
         let buffer: Option<Infallible> = None;
-        let sends = match buffer {
-            #[cfg(feature = "transport-shm")]
-            Some(buffer) => router
-                .publish_shm_own(keyexpr, buffer.clone(), &remote, &own)
-                .map_err(|_| FanoutError::ExceedsCapacity),
-            #[cfg(not(feature = "transport-shm"))]
-            Some(buffer) => match buffer {},
-            None => router
-                .publish_own(keyexpr, put.payload, &remote, &own)
-                .map_err(|_| FanoutError::ExceedsCapacity),
-        }?;
-        let answered = self.routed_answer(droppable && !apart, &wait, sends, failed.get());
+        let routed = || -> Result<_, FanoutError> {
+            let sends = match buffer {
+                #[cfg(feature = "transport-shm")]
+                Some(buffer) => router
+                    .publish_shm_own(keyexpr, buffer.clone(), &remote, &own)
+                    .map_err(|_| FanoutError::ExceedsCapacity),
+                #[cfg(not(feature = "transport-shm"))]
+                Some(buffer) => match buffer {},
+                None => router
+                    .publish_own(keyexpr, put.payload, &remote, &own)
+                    .map_err(|_| FanoutError::ExceedsCapacity),
+            }?;
+            Ok(self.routed_answer(droppable && !apart, &wait, sends, failed.get()))
+        };
+        // The router's own sends say whether another link took it, past the wait of those made here.
+        let answered = self.judged_at_its_end(&wait, routed)?;
         // One of a run that puts what its program held back comes again for the faces it lacked.
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         if comes_back {
@@ -280,6 +284,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let sender = self.chain_sender();
         let mut kept = None;
+        // The faces whose link refused the put past its wait.
+        #[cfg(wz_counts_refused)]
+        let mut refused = DroppedOn::none(0);
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             for leg in &mut legs {
                 let at = leg.face.face().row();
@@ -305,6 +312,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if sent.fate == LegFate::NoRoom {
                     no_room.insert(at);
                 }
+                #[cfg(wz_counts_refused)]
+                if sent.fate == LegFate::Refused {
+                    refused.insert(at);
+                }
                 wait.failed_on(sent.failed);
                 kept = sent.failed.or(kept);
             }
@@ -327,7 +338,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.hold_for_the_wait(send, wait);
             }
         }
-        self.until_room(
+        let failed = self.until_room(
             0,
             wait,
             (first, no_room),
@@ -339,7 +350,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 Some(why)
             },
-        )
+        );
+        #[cfg(wz_counts_refused)]
+        self.lost_on(wait, &refused);
+        failed
     }
 
     /// The rows of the faces `legs` go to.
@@ -365,6 +379,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
     ) -> LegSent {
         let (ask, room) = match spent {
+            // What a link refuses past the wait is counted once the message's passes are done.
+            #[cfg(wz_counts_refused)]
+            true => (EgressAsk::Qos, RoomAsk::SpentUncounted),
+            #[cfg(not(wz_counts_refused))]
             true => (EgressAsk::Qos, RoomAsk::Spent),
             false if leg.admitted => (EgressAsk::Qos, RoomAsk::Tries),
             false => (EgressAsk::Admission, RoomAsk::Tries),
@@ -433,8 +451,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if by.report().is_some() {
                             let _ = actions.take_untold_drop();
                         }
-                        // The link counts what it lost past the wait itself.
-                        let sent = super::push::leg_sent(actions, send(), false);
+                        let sent = super::push::leg_sent(actions, send(), cfg!(wz_counts_refused));
                         #[cfg(wz_write_reports)]
                         if let Some(report) = by.report() {
                             report.settle_on(at, sent.fate, sent.failed, actions);

@@ -12514,14 +12514,13 @@ fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
     });
 }
 
-/// A member's put by an id it never declared names the dictionary's key in a group of the `shared`
-/// form, which says that its members hold the dictionary, and no key in a group of the declared
-/// one. The CONTROL is the put on a literal key after it, which both hear. Turned red by a group's
-/// face that reads the dictionary whatever the group's form, or by one never told its form
-/// (`FaceLinks::link_tables`).
+/// A member's put by an id it never declared names the dictionary's key in a group of either form: the
+/// form says how the session names what it sends. The CONTROLs are the put on a literal key after it,
+/// and the session that holds no dictionary, which hears that one alone. Turned red by a group's
+/// face that reads the dictionary as its form says, or by one never told it (`FaceLinks::link_tables`).
 #[cfg(all(feature = "shared-key-ids", feature = "push"))]
 #[test]
-fn an_undeclared_id_names_the_dictionarys_key_only_in_a_group_of_the_shared_form() {
+fn an_undeclared_id_names_the_dictionarys_key_in_a_group_of_either_form() {
     use wz_session_core::frame_encode::encode_frame_with_push;
     use wz_session_core::policy::KeyWireForm;
     use wz_session_core::push_build::{build_push_aliased, build_push_literal};
@@ -12531,13 +12530,19 @@ fn an_undeclared_id_names_the_dictionarys_key_only_in_a_group_of_the_shared_form
 
     const NAMED: &str = "demo/dictionary/key";
     each_seed(|seed| {
-        for (form, expected) in [
-            (KeyWireForm::Shared, vec![b"by-id".to_vec()]),
-            (KeyWireForm::Declared, vec![]),
+        for (form, held) in [
+            (KeyWireForm::Shared, true),
+            (KeyWireForm::Declared, true),
+            (KeyWireForm::Declared, false),
         ] {
+            let expected = if held {
+                vec![b"by-id".to_vec()]
+            } else {
+                vec![]
+            };
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
-            let ids = KeyIds::new([(41, NAMED)]).expect("a valid dictionary");
+            let ids = held.then(|| KeyIds::new([(41, NAMED)]).expect("a valid dictionary"));
             let session = turns
                 .open_holding(
                     &network,
@@ -12545,7 +12550,7 @@ fn an_undeclared_id_names_the_dictionarys_key_only_in_a_group_of_the_shared_form
                     member_config(1, GROUP),
                     crate::OpenKeyIds::new(KeyIdsAtOpen {
                         holders: Default::default(),
-                        ids: Some(ids),
+                        ids,
                         links: vec![(GROUP.to_owned(), form)],
                     }),
                 )
@@ -12564,7 +12569,7 @@ fn an_undeclared_id_names_the_dictionarys_key_only_in_a_group_of_the_shared_form
             assert_eq!(
                 *on_named.lock().unwrap(),
                 expected,
-                "a group under {form:?} (seed {seed:#x})"
+                "a group under {form:?}, held: {held} (seed {seed:#x})"
             );
             SessionDrive::close(&*session);
         }

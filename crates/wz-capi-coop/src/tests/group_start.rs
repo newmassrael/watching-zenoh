@@ -846,11 +846,11 @@ fn a_late_nodes_first_get_is_answered_soon_in_a_group_of_many() {
 
 /// What a get heard: the kind and the payload of each reply, and whether it ended.
 #[cfg(all(feature = "query", feature = "queryable"))]
-type Heard = Arc<Mutex<(Vec<(wz_session_core::reply_sink::ReplyKind, Vec<u8>)>, bool)>>;
+pub(super) type Heard = Arc<Mutex<(Vec<(wz_session_core::reply_sink::ReplyKind, Vec<u8>)>, bool)>>;
 
 /// Issue the get of `of` on `key` from `session`.
 #[cfg(all(feature = "query", feature = "queryable"))]
-fn get(session: &WorldMember, key: &str, of: wz_capi_port::GetOf<'_>) -> Heard {
+pub(super) fn get(session: &WorldMember, key: &str, of: wz_capi_port::GetOf<'_>) -> Heard {
     /// Owned by the get's callback: the get is over once it is dropped.
     struct Ends(Heard);
     impl Drop for Ends {

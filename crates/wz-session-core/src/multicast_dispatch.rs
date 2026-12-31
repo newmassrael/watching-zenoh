@@ -137,6 +137,13 @@ use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU8, Ordering};
 
+// The bits [`Untold`] holds are set and cleared by a read-modify-write, which a core with no
+// compare-and-swap (`thumbv6m`) has not, so its byte is portable-atomic's there.
+#[cfg(all(feature = "interest-answer", target_has_atomic = "8"))]
+use core::sync::atomic::AtomicU8 as SharedBits;
+#[cfg(all(feature = "interest-answer", not(target_has_atomic = "8")))]
+use portable_atomic::AtomicU8 as SharedBits;
+
 #[cfg(all(feature = "group-key-form", wz_group_frames))]
 use crate::peer_list::Shown;
 #[cfg(feature = "group-key-form")]
@@ -1436,12 +1443,12 @@ fn join_due_ms(owes: &JoinDebt, paused_ms: u64, lease_ms: u64) -> u64 {
 /// ([`MulticastDispatcher::owe_kinds`]), the bits of `crate::interest_build::InterestKinds`. A word
 /// shared for writes, as the member's debt is; zero in a row no member holds.
 #[cfg(feature = "interest-answer")]
-struct Untold(AtomicU8);
+struct Untold(SharedBits);
 
 #[cfg(feature = "interest-answer")]
 impl Untold {
     const fn none() -> Self {
-        Self(AtomicU8::new(0))
+        Self(SharedBits::new(0))
     }
 
     fn owes(&self) -> u8 {
@@ -2534,6 +2541,8 @@ pub struct MulticastDispatcher<
     /// of each. The next node admitted that no row remembers is held one of them
     /// ([`Self::takes_back`]).
     forgotten: u16,
+    /// How many of [`Self::members`] are a node's at one more address: the rows of each past its first.
+    besides: u16,
     /// How many JOINs found no free row in the peer table ([`JoinRefuse::PeerTableFull`]) since this
     /// dispatcher was built. A peer that is turned away announces itself again each join interval,
     /// so this counts beacons and not peers: it says the table is full, which nothing else does.
@@ -2553,7 +2562,9 @@ pub struct MulticastDispatcher<
     /// asks for none.
     ///
     /// [`EventSink::room_for_member`]: crate::driver_loop::EventSink::room_for_member
-    seated: u32,
+    // In the 16 bits that name a row, beside the two counts of rows above: a count of 32 took the
+    // table a word further.
+    seated: u16,
     /// §5.21 routing-namespace — the per-session EGRESS prefix (the master
     /// namespace value). `None` until [`Self::set_namespace`] installs it at
     /// bring-up (mirrors the unicast `SessionLinkActions::set_namespace`
@@ -3211,6 +3222,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 stood_until_ms: _,
                 asks_from_ms: _,
                 forgotten: _,
+                besides: _,
                 join_refusals: _,
                 #[cfg(wz_group_counts_loss)]
                     turned_away: _,
@@ -3260,6 +3272,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).stood_until_ms).write(0);
             addr_of_mut!((*at).asks_from_ms).write(0);
             addr_of_mut!((*at).forgotten).write(0);
+            addr_of_mut!((*at).besides).write(0);
             addr_of_mut!((*at).join_refusals).write(0);
             #[cfg(wz_group_counts_loss)]
             addr_of_mut!((*at).turned_away).write(false);
@@ -3314,7 +3327,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         // every reader of its keys is handed.
         #[cfg(feature = "group-key-form")]
         if let (Some(list), Some(slot)) = (&self.key_list, self.peers.get(peer_idx)) {
-            if !slot.list.is_read(list.forms().reads_silent) {
+            // A build that hears nothing of what its members show cannot tell a loss that matters.
+            let vouched = list.forms().vouched || cfg!(not(wz_hears_lists));
+            if !slot.list.is_read(vouched) {
                 return sender.map(|sender| sender | crate::wire_id::HOLDS_NO_LIST);
             }
         }
@@ -3379,7 +3394,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ) -> bool {
         use crate::peer_list::Evidence;
         let Some((list, slot)) = (self.key_list.as_ref().zip(self.peers.get(row)))
-            .filter(|(list, slot)| list.forms().names || slot.list.is_stated())
+            .filter(|(list, slot)| list.forms().listens() || slot.list.is_stated())
         else {
             return false;
         };
@@ -3420,7 +3435,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[inline]
     pub(crate) fn awaits_shown(&self, row: usize) -> bool {
         (self.key_list.as_ref().zip(self.peers.get(row))).is_some_and(|(list, slot)| {
-            (list.forms().names || slot.list.is_stated()) && slot.list.awaits()
+            (list.forms().listens() || slot.list.is_stated()) && slot.list.awaits()
         })
     }
 
@@ -3462,12 +3477,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the member at row `row` is held to name its group's keys by the list this session reads
-    /// them by.
+    /// them by, and not only read by it: it showed that it holds the list, or says none and the
+    /// deployment vouches for it.
     #[cfg(feature = "group-key-form")]
     pub fn shares_list(&self, row: usize) -> bool {
         (self.key_list.as_ref())
             .zip(self.standing_at(row))
-            .is_some_and(|(list, peer)| peer.list.is_read(list.forms().reads_silent))
+            .is_some_and(|(list, peer)| {
+                let vouched = list.forms().vouched && peer.list.said() == Said::Silent;
+                vouched || peer.list.shown() == Shown::Holds
+            })
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -3847,6 +3866,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The row of the first other address past row `after` the node in row `row` stands at: `None`
     /// for one that stands at one address, as nearly every one does.
+    // Out of line: every word about a node at two addresses is read by this one walk of the rows.
+    #[inline(never)]
     pub fn row_beside(&self, row: usize, after: Option<usize>) -> Option<usize> {
         let peer = self.standing_at(row)?;
         if !self.debt_of(peer).many {
@@ -4134,6 +4155,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             self.by_src.cleared();
             self.members = 0;
+            self.besides = 0;
             #[cfg(feature = "group-key-form")]
             self.naming.moved();
         }
@@ -4576,6 +4598,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.by_src.admitted(src, idx);
                 self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
+                self.besides = (self.besides).saturating_add(u16::from(stands.is_some()));
                 #[cfg(wz_group_counts_loss)]
                 {
                     self.turned_away &= !self.has_room();
@@ -4663,6 +4686,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             stood_until_ms,
             asks_from_ms,
             forgotten: _,
+            besides: _,
             join_refusals,
             #[cfg(wz_group_counts_loss)]
             turned_away,
@@ -5207,9 +5231,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.owes_join.again.tells()
     }
 
-    /// How many members stand beside this session.
+    /// How many nodes stand beside this session, each one at however many addresses: a node says one end
+    /// of an answer, and what the rows count ([`Self::active_peers`]) is of each address.
     pub fn members_met(&self) -> usize {
-        self.members
+        self.members.saturating_sub(usize::from(self.besides))
     }
 
     /// Whether a node asked for what it declares had till now to answer ([`Self::next_overdue`]):
@@ -5507,7 +5532,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     fn added_row(&mut self, room: impl FnOnce() -> bool) -> Option<usize> {
         if Grow::GROWS {
             let grown = self.peers.len().saturating_sub(MAX_PEERS);
-            if grown >= self.seated as usize {
+            if grown >= usize::from(self.seated) {
                 if !room() {
                     return None;
                 }
@@ -5763,12 +5788,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let row = usize::from(peer.standing.debt);
         let debt = self.debt_of(peer);
         let shown = debt.shown();
-        let (beside, many) = {
-            let zid = zid.iter().filter(|_| debt.many);
-            let rows = zid.flat_map(|zid| self.addresses_of(zid));
-            let mut others = rows.filter(|at| *at != idx);
+        let (beside, many) = zid.filter(|_| debt.many).map_or((None, false), |zid| {
+            let mut others = self.addresses_of(&zid).filter(|at| *at != idx);
             (others.next(), others.next().is_some())
-        };
+        });
         if let Some(addr) = addr {
             self.by_src.left(&addr);
         }
@@ -5789,6 +5812,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             return lost;
         };
+        self.besides = self.besides.saturating_sub(1);
         let moved = zid.is_some_and(|zid| {
             let mut rows = self.addresses_of(&zid).filter_map(|at| self.peers.get(at));
             rows.any(|peer| {
@@ -6818,9 +6842,8 @@ mod tests {
 
     /// Whether a member's numbers are read by the session's list follows what the last JOIN of the
     /// member said, and is said beside its tag, which stays the row's: the same list is read, whether the
-    /// session names its own keys by it or not, another is not, one that says none is by a session that
-    /// holds its members to share the list alone, and one that was heard say nothing yet is not, the
-    /// next member of its row among them. The CONTROL is the group with no list, whose tags carry no
+    /// session names its own keys by it or not, another is not, one that says none is by either session,
+    /// and one that was heard say nothing yet is not, the next member of its row among them. The CONTROL is the group with no list, whose tags carry no
     /// mark. Turned red by a row that keeps what its last member said
     /// (`PeerSlot::leave`), or by a member read before it said (`Said::Unheard`).
     #[cfg(all(feature = "group-key-form", feature = "alloc", wz_group_frames))]
@@ -6843,7 +6866,7 @@ mod tests {
             assert!(!marked(&d), "CONTROL: a group of no list marks nobody");
             let forms = GroupForms {
                 names,
-                reads_silent: names,
+                vouched: names,
                 asks_keys: false,
             };
             d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
@@ -6851,11 +6874,13 @@ mod tests {
             for (told, reads) in [
                 (Some(digest), true),
                 (Some(digest ^ 1), false),
-                (None, names),
+                (None, true),
                 (Some(digest), true),
             ] {
                 d.hear_list(SRC_A, told);
                 assert_eq!(!marked(&d), reads, "{told:?}");
+                let shares = told == Some(digest) || (told.is_none() && names);
+                assert_eq!(d.shares_list(row), shares, "{told:?}");
                 assert_eq!(d.holds_another_list(row), told == Some(digest ^ 1));
             }
             d.hear_list(SRC_B, Some(digest));
@@ -6886,7 +6911,7 @@ mod tests {
             let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
             let forms = GroupForms {
                 names,
-                reads_silent: false,
+                vouched: false,
                 asks_keys: false,
             };
             d.set_key_list(Some(
@@ -10934,6 +10959,34 @@ mod tests {
             });
             assert_eq!(told, [says; 2], "{case}");
         }
+    }
+
+    /// A node that stands at more than one address is met once, whichever of them ends first, and every
+    /// one with the session. The CONTROL is another node. Turned red by a node counted by its addresses,
+    /// or by one uncounted as one of them ends (`MulticastDispatcher::members_met`).
+    #[test]
+    fn a_node_at_more_than_one_address_is_met_once() {
+        let lease_ms = sn0().lease_ms;
+        let mut d = running_dispatcher::<4>(lease_ms);
+        let counts = |d: &MulticastDispatcher<4>| (d.active_peers(), d.members_met());
+        for (at_ms, zid, src, met) in [
+            (0, ZID_A, SRC_A, (1, 1)),
+            (1_000, ZID_A, SRC_B, (2, 1)),
+            (2_000, ZID_A, SRC_C, (3, 1)),
+        ] {
+            let outcome = d.ingest_join(zid, src, sn0(), at_ms);
+            assert_eq!(outcome, JoinOutcome::Admitted);
+            assert_eq!(counts(&d), met);
+        }
+        assert_eq!(d.sweep(lease_ms + 1), 1, "the first ends");
+        assert_eq!(counts(&d), (2, 1));
+        let other = d.ingest_join(ZID_B, SRC_A, sn0(), lease_ms + 2);
+        assert_eq!(other, JoinOutcome::Admitted, "CONTROL");
+        assert_eq!(counts(&d), (3, 2));
+        assert_eq!(d.sweep(lease_ms + 1_001), 1, "the second ends");
+        assert_eq!(counts(&d), (2, 2));
+        assert_eq!(d.sweep(lease_ms + 2_001), 1, "and the last");
+        assert_eq!(counts(&d), (1, 1));
     }
 
     /// A node is asked for its other addresses only while it stands at one, however many it was met at

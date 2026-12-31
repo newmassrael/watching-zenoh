@@ -52,6 +52,8 @@ use super::*;
 use crate::interest_broker::{CurrentInterest, PendingCurrentInterests};
 use crate::router_engine::RouterEngine;
 use crate::router_locks::{LockCell, RouterLocks};
+#[cfg(feature = "routing-token-tables")]
+use wz_session_core::interest_build::InterestAsk;
 use wz_session_core::interest_build::{
     build_interest_final_propagated, build_interest_propagated, build_interest_propagated_as,
     InterestKinds,
@@ -336,17 +338,20 @@ impl<
     /// id, and the last end of them, or the deadline, ends it there
     /// ([`super::LocalFaceEvent::InterestFinal`]). A router tells a peer below it no token it was
     /// not asked for, so a node that only read its own tables would not see a token beyond its
-    /// router. Answers how many nodes were asked.
+    /// router. It asks for the key expressions too where the node's liveliness interests do
+    /// (`liveliness-interest-keyexprs`). Answers how many nodes were asked.
     #[cfg(feature = "routing-token-tables")]
     pub(super) fn ask_upstreams_current_tokens(&self, interest_id: u64, target: &str) -> usize {
         if !self.tables.routes_interest_north() {
             return 0;
         }
         let upstreams = self.interest_upstreams(super::LOCAL_FACE, InterestKinds::TOKENS, false);
+        let asked =
+            InterestAsk::tokens(true, false).wire_kinds(self.policy.liveliness_interest_keyexprs());
         self.propagate_current_kinds(
             super::LOCAL_FACE,
             interest_id,
-            InterestKinds::TOKENS,
+            asked,
             false,
             false,
             Some(target),
@@ -559,17 +564,20 @@ impl<
                 .asked(&tables.keys)
                 .map(|asked| (InterestKinds::TOKENS, asked)),
         );
-        for (kinds, (face, id, target, aggregate)) in asked {
+        for (plane, (face, id, target, asked)) in asked {
             let key = (face, id);
             let told_beside = held[..beside].binary_search_by_key(&key, |(key, _)| *key);
             if self.brokers_for(face) && told_beside.is_err() {
-                let target = Some(target.to_owned());
+                let kinds = match asked.keyexprs {
+                    true => InterestKinds::KEYEXPRS | plane,
+                    false => plane,
+                };
                 held.push((
                     key,
                     FaceAsk {
                         kinds,
-                        aggregate,
-                        target,
+                        aggregate: asked.aggregate,
+                        target: Some(target.to_owned()),
                     },
                 ));
             }

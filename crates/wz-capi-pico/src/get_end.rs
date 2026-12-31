@@ -79,13 +79,20 @@ pub const ZEXT_GET_CLOSED: zext_get_end_t = 3;
 #[cfg(feature = "get-options")]
 pub const ZEXT_GET_REFUSED: zext_get_end_t = 4;
 
+/// How a get's destination no link reaches is asked (`ZEXT_GET_FALLBACK_*`).
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
+pub type zext_get_fallback_t = u8;
 /// `fallback`: a destination no link reaches is asked of nobody.
 #[cfg(any(
     feature = "get-options",
     feature = "get-to-peer",
     feature = "switch-doors"
 ))]
-pub const ZEXT_GET_FALLBACK_NONE: u8 = 0;
+pub const ZEXT_GET_FALLBACK_NONE: zext_get_fallback_t = 0;
 /// `fallback`: a destination no link reaches is asked of each group whose members include it,
 /// and that member's replies and Final alone are taken (`get-to-peer`).
 #[cfg(any(
@@ -93,7 +100,7 @@ pub const ZEXT_GET_FALLBACK_NONE: u8 = 0;
     feature = "get-to-peer",
     feature = "switch-doors"
 ))]
-pub const ZEXT_GET_FALLBACK_GROUP: u8 = 1;
+pub const ZEXT_GET_FALLBACK_GROUP: zext_get_fallback_t = 1;
 /// `fallback`: a destination no link reaches is asked of each group whose members include it, as
 /// under `ZEXT_GET_FALLBACK_GROUP`, and the replies and Finals of every member of those groups are
 /// taken (`get-to-peer`).
@@ -102,7 +109,7 @@ pub const ZEXT_GET_FALLBACK_GROUP: u8 = 1;
     feature = "get-to-peer",
     feature = "switch-doors"
 ))]
-pub const ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER: u8 = 2;
+pub const ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER: zext_get_fallback_t = 2;
 
 /// What a wz door adds to its upstream twin's door of a get (`crate::get::get_on_session`,
 /// `crate::get::snapshot_on_session`):
@@ -225,7 +232,7 @@ pub struct zext_get_options_t {
     pub destination: *const crate::zid::z_id_t,
     /// How a destination no link reaches is asked: `ZEXT_GET_FALLBACK_NONE`, or
     /// `ZEXT_GET_FALLBACK_GROUP` with a destination (`get-to-peer`).
-    pub fallback: u8,
+    pub fallback: zext_get_fallback_t,
     /// Zero.
     pub reserved: [u8; 7],
     /// Where what became of each send of the get is written, link by link; NULL for no report
@@ -283,7 +290,7 @@ pub struct zext_liveliness_get_options_t {
     /// (`get-to-peer`).
     pub destination: *const crate::zid::z_id_t,
     /// Only `0`, none, is taken (`zext_liveliness_get`).
-    pub fallback: u8,
+    pub fallback: zext_get_fallback_t,
     /// Zero.
     pub reserved: [u8; 7],
     /// The set of links the snapshot is asked on; one of no slot states none (`switch-doors`).

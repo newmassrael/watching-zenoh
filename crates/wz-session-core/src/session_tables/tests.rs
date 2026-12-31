@@ -1113,14 +1113,15 @@ fn a_key_expression_declaration_names_its_row() {
 }
 
 /// The session a hold of these tests is given back to: it counts the holds that reach it, each the
-/// last of its declaration, which the tables let go of.
+/// last of its declaration, which the tables let go of, and answers each as a link that took no
+/// retraction does, an answer a hold makes of itself for none.
 #[derive(Default)]
 pub(super) struct GivenBack(core::sync::atomic::AtomicUsize);
 
 impl KeyHolds for GivenBack {
-    fn release_keyexpr(&self, _: KeyexprHandle) -> bool {
+    fn release_keyexpr(&self, _: KeyexprHandle) -> crate::declare_refusal::Retraction {
         self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        false
+        crate::declare_refusal::Retraction::Unsent
     }
 
     fn declared_prefix(&self, _: KeyexprHandle, _: &str) -> Option<(ExprId, usize)> {
@@ -1181,8 +1182,13 @@ fn a_hold_kept_across_the_tables_writes<P: crate::bounded::Storage>(
     let held = unsafe { SessionTables::<Calls, P>::row_held(first.at) };
     assert_eq!(held.key(), "demo/held", "the key read at the row's address");
     let session = GivenBack::default();
-    copy.release(&session);
-    hold.release(&session);
+    for held in [copy, hold] {
+        assert_eq!(
+            held.release(&session),
+            crate::declare_refusal::Retraction::Retracted,
+            "a hold that is not the last leaves nothing untold"
+        );
+    }
     assert_eq!(
         session.0.load(core::sync::atomic::Ordering::Relaxed),
         0,
@@ -7174,22 +7180,22 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
     assert_eq!(told(Ends::TimedOut), Some(b"Timeout".to_vec()));
 }
 
-/// The own tokens a snapshot's issue left are found once no call of it runs, and the last handed ends
-/// the leg they are owed on, which one that left none keeps for its issue; a snapshot that ended
-/// meanwhile, and one whose row keeps no key to read them on, leaves none. Turned red by a mark nobody reads
-/// (`SessionTables::next_own_tokens_left`), by one found beside the call that runs, or by a leg ended
+/// The tokens a snapshot's issue left are found once no call of it runs, and the last handed end
+/// the legs they are owed on, the session's own first and then the peers', which one that left none keeps
+/// for its issue; a snapshot that ended meanwhile leaves none. Turned red by a mark nobody reads
+/// (`SessionTables::next_tokens_left`), by one found beside the call that runs, or by a leg ended
 /// for a snapshot that left none (`SessionTables::own_tokens_over`).
 #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
 #[test]
-fn own_tokens_left_by_the_issue_are_found_as_the_call_ends() {
-    let own_at = ASKED_AT + 1;
+fn tokens_left_by_the_issue_are_found_as_the_call_ends() {
+    let (own_at, known_at) = (ASKED_AT + 1, ASKED_AT + 2);
     let mut tables = keys_open(latched_tables());
-    let begun = |tables: &mut LatchedTables, accept| {
+    let begun = |tables: &mut LatchedTables| {
         let get = tables
             .begin_get(
                 PendingGetAsk {
                     kind: GetKind::Snapshot,
-                    accept,
+                    accept: ReplyAcceptance::Matching("k"),
                     mode: ConsolidationMode::None,
                     deadline: u64::MAX,
                 },
@@ -7197,36 +7203,78 @@ fn own_tokens_left_by_the_issue_are_found_as_the_call_ends() {
             )
             .expect("a snapshot's row")
             .handle;
-        for at in [ASKED_AT, own_at] {
+        for at in [ASKED_AT, own_at, known_at] {
             assert!(tables.owe_leg(get, at, crate::get_legs::LegOwes::Final));
         }
         tables.answer_by_own_tokens(get, Some(0));
         get
     };
-    let left = begun(&mut tables, ReplyAcceptance::Matching("k"));
+    let left = begun(&mut tables);
     let running = tables.begin_reply(left).expect("a call of the get");
-    assert_eq!(tables.next_own_tokens_left(), None, "none was left yet");
-    assert!(tables.leave_own_tokens(left));
-    assert_eq!(tables.next_own_tokens_left(), None, "beside its call");
+    assert_eq!(tables.next_tokens_left(), None, "none was left yet");
+    tables.leave_tokens(left);
+    assert_eq!(tables.next_tokens_left(), None, "beside its call");
     let _ = ended(running);
     let interest = tables.snapshot_interest(left).expect("a snapshot");
-    assert_eq!(tables.next_own_tokens_left(), Some((interest, left)));
+    assert_eq!(tables.next_tokens_left(), Some((interest, left)));
     assert_eq!(tables.own_tokens_over(left, own_at), Some(LegEnded::Owed));
-    assert_eq!(tables.next_own_tokens_left(), None, "all were handed");
+    assert_eq!(
+        tables.next_tokens_left(),
+        Some((interest, left)),
+        "a peer's are still to be handed"
+    );
+    assert_eq!(
+        tables.left_tokens_over(left, &[1 << known_at]),
+        Some(LegEnded::Owed)
+    );
+    assert_eq!(tables.next_tokens_left(), None, "all were handed");
     assert_eq!(tables.answer_leg(left, ASKED_AT), Some(LegEnded::Over));
 
-    let kept = begun(&mut tables, ReplyAcceptance::Matching("k"));
+    let kept = begun(&mut tables);
     assert_eq!(tables.own_tokens_over(kept, own_at), None);
     assert_eq!(tables.answer_leg(kept, ASKED_AT), Some(LegEnded::Owed));
 
-    let ends = begun(&mut tables, ReplyAcceptance::Matching("k"));
-    assert!(tables.leave_own_tokens(ends));
+    let ends = begun(&mut tables);
+    tables.leave_tokens(ends);
     assert!(tables.time_out_get(ends));
-    assert_eq!(tables.next_own_tokens_left(), None, "it ended meanwhile");
+    assert_eq!(tables.next_tokens_left(), None, "it ended meanwhile");
+}
 
-    let keyless = begun(&mut tables, ReplyAcceptance::Any);
-    assert!(!tables.leave_own_tokens(keyless));
-    assert_eq!(tables.next_own_tokens_left(), None);
+/// The tokens a peer's tables hold for a snapshot are handed in one call, begun where none of it runs;
+/// beside one that runs they are left, and that call is told so as it ends; and a snapshot that ended is
+/// begun none. Turned red by a call begun beside another (`SessionTables::begin_tokens`), by tokens refused a
+/// call and left to nobody, or by a call that ends told of nothing.
+#[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+#[test]
+fn the_tokens_of_a_peers_tables_take_one_call_or_are_left_to_the_one_that_runs() {
+    let mut tables = keys_open(latched_tables());
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Unjudged("k"),
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            },
+            latched(1),
+        )
+        .expect("a snapshot's row")
+        .handle;
+    assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+    let AnswerPlace::Taken(Reserved::Call(call)) = tables.begin_tokens(get) else {
+        panic!("no call of it runs");
+    };
+    assert!(matches!(tables.begin_tokens(get), AnswerPlace::Full));
+    assert_eq!(tables.next_tokens_left(), None, "beside the call that runs");
+    // SAFETY: the tables were not moved while the call ran.
+    let end = unsafe { call.finish() };
+    assert_eq!(end, crate::row_callback::Finish::Again, "told of them");
+    assert_eq!(tables.next_tokens_left().map(|(_, left)| left), Some(get));
+    assert_eq!(
+        tables.left_tokens_over(get, &[1 << ASKED_AT]),
+        Some(LegEnded::Over)
+    );
+    assert!(matches!(tables.begin_tokens(get), AnswerPlace::Unneeded));
 }
 
 /// A get is told at its end that a reply was lost where a face that owes it an answer lost one, and is

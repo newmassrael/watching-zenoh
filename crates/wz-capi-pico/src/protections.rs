@@ -559,7 +559,8 @@ impl core::fmt::Display for Unkept {
     }
 }
 
-#[cfg(test)]
+// The open refuses an endpoint of a link the build lacks before it asks for these.
+#[cfg(all(test, any(feature = "link-tcp", feature = "link-udp")))]
 mod tests {
     use super::*;
     use crate::config::Z_CONFIG_CONNECT_KEY;
@@ -571,9 +572,14 @@ mod tests {
     /// by a key held in silence, by an empty text taken for a user, or by a value in the line.
     #[test]
     fn a_user_or_a_password_refuses_the_open_and_an_empty_one_does_not() {
+        let endpoint = if cfg!(feature = "link-tcp") {
+            "tcp/127.0.0.1:7447"
+        } else {
+            "udp/127.0.0.1:7447"
+        };
         let refusal = |keys: &[(u8, &str)]| {
             let mut cfg = ConfigState::default();
-            assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"), Z_OK);
+            assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, endpoint), Z_OK);
             for (key, value) in keys {
                 assert_eq!(cfg.insert(*key, value), Z_OK);
             }

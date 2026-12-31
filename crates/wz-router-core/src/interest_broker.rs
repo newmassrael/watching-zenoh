@@ -62,8 +62,8 @@ use crate::tick::Tick;
 /// What a face asks of the node by an interest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FaceAsk {
-    /// The kinds of declaration it asks for, the key expressions left out where it asks for
-    /// another: alone they ask nothing a node answers.
+    /// The kinds of declaration it asks for, the key expressions among them where it asks for
+    /// those: alone they ask nothing a node answers, and they are sent on to a gateway as asked.
     pub kinds: InterestKinds,
     /// Whether an answer stands for all it matches, as admitted: cleared where the dispatcher
     /// clears it.

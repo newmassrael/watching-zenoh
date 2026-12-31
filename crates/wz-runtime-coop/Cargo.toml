@@ -165,6 +165,12 @@ placed-reads = []
 # names. A build without it carries none of a posted write's table entries or paths, and refuses
 # such a stream where its table is made.
 posted-writes = []
+# A send a datagram link's socket had no room for is offered again for as long as its sender may wait
+# (`stream_link`'s `sent_after_room`), the socket holding the sender between two tries
+# (`DatagramSocket::wait_to_send`): what a stack whose sockets answer a send at once and can hold a
+# thread names. A build for a host, and one whose groups have links, waits so without it (the cfg
+# `wz_sends_wait` of build.rs); any other loses such a datagram at the first refusal.
+sends-wait = []
 # R311ih — static scouting mode on the MCU profile. The MCU session
 # runtime reaches the runtime-agnostic core (wz-session-core) the same way
 # the AP runtime (wz-runtime-tokio) does: facade -> runtime -> core. This

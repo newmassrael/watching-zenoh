@@ -1753,7 +1753,9 @@ new byte. This step (`AO-warm-pages`) lets the plan choose the place instead of 
   build and not a measurement.
 
 The count is of every page the open and its first link write, in a session of one face, from the
-block's first byte: seven at most, in each shipped form. A first form of it counted from the page the
+block's first byte: seven at most, in each shipped form, and eight in a build with rustls, serial or
+unixpipe links, whose listeners are longer than those of zenoh-pico's links and lie by value in the
+port's row (`WIDER_STACK`). A first form of it counted from the page the
 arena starts in, four at most, and rose where a state grew shorter: the arena then starts a page
 earlier, and a page the engine fills anyway is counted. By that count the single-threaded extended
 form had five. By this one it has seven, before and after its state lost 1,312 B.

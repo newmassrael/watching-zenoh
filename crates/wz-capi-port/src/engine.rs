@@ -24,6 +24,7 @@ use alloc::vec::Vec;
 use core::ops::Deref;
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+use wz_session_core::declare_refusal::Retraction;
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
@@ -126,41 +127,6 @@ pub enum ChangeRefusal {
     NotOfKind,
     /// The session had no room for what the change declares to the peers on the entity's behalf.
     NoRoom,
-}
-
-/// What an undeclaration found of the entity it was asked to retract
-/// ([`SessionApi::undeclare_entity`]), which an ABI answers its caller with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Retraction {
-    /// The entity stood, and this undeclaration ended it.
-    Retracted,
-    /// The entity stood and this undeclaration ended it, but the one link of a client's session
-    /// took no retraction of it: refused, ended, or with no room within the wait of a message that
-    /// may not be dropped. Its peer may hold it still, as zenoh-pico's undeclaration whose send
-    /// fails takes the entity out and answers the failure
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
-    Unsent,
-    /// A close of the session had ended it, or came before a peer was told that this undeclaration
-    /// did: the call returns as one that ended it does, once its last call has returned and its
-    /// callback has been let go of.
-    Closed,
-    /// The session holds no such entity on an open session: one already retracted, or never
-    /// declared.
-    Unknown,
-}
-
-impl Retraction {
-    /// The answer of an undeclaration that ended the entity (`ended`), or found none of it: on a
-    /// session `closed` says is closed, one a close let go of ([`Self::Closed`]).
-    pub fn found(ended: bool, closed: impl FnOnce() -> bool) -> Self {
-        if ended {
-            Self::Retracted
-        } else if closed() {
-            Self::Closed
-        } else {
-            Self::Unknown
-        }
-    }
 }
 
 /// The periodic jobs a session runs ([`crate::Ticker`]). Apart from [`SessionApi`] for the
