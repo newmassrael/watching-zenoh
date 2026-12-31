@@ -8042,7 +8042,8 @@ impl<
     }
 
     /// Whether the link was laid again since this was last asked: a set that waits on the group's
-    /// socket forgot the one closed, whose number the new one has.
+    /// socket holds the one closed no more, whose number the new one has, and one that waits on the
+    /// host's notices beside it holds them still.
     #[cfg(wz_owners)]
     pub(super) fn take_laid_again(&mut self) -> bool {
         core::mem::take(&mut self.laid_again)
