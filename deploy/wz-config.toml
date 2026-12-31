@@ -12881,11 +12881,13 @@ number on: that its list is another, or a shorter one, cannot be told. No
 number of a member that says another list is read.
 The value says nothing of how the session reads: with either, one that holds a
 list reads by it a number of a member whose JOIN says none, until the member
-shows that it does not hold it. Where a message of a member met as it started was
-lost before it named a key by a number, the number may be of a declaration that
-was lost, and only `shared`, here or as the group's key-wire-form, or a statement
-that the node holds the list, has it read. Of a member that stood before the
-session joined, what it declared is not known, and its numbers are read.
+declares a key by such a number or takes one back. Where a message of the member
+was lost before it named a key by a number, or it stood before the session joined,
+the number may be of a declaration that was not heard. Only `shared`, here or as
+the group's key-wire-form, or a statement that the node holds the list, has it
+read all the same; without either, what the member says by such a number is
+dropped and counted until it ended an answer to the session's ask for the keys it
+numbers.
 The log says when the group goes over to numbers or back, with how many members
 hold it back and the first of them, and warns of a member that says another
 list, each at the first, the second, the fourth and each doubling of the times.

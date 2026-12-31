@@ -866,7 +866,9 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * id, as over a datagram's link or in a group one may be, the declaration of the
  * id may be what was lost: the id is read there only where the deployment says
  * that the peer holds the dictionary, by shared for its endpoint or among
- * zext/key-ids/holders, below.
+ * zext/key-ids/holders, below. In a group so is that of a member that stood
+ * before the session joined, and either is read again once the member ended an
+ * answer to the session's ask for the keys it numbers.
  *
  * Under shared such a peer is sent the declaration of an
  * entry once, before the first message that names a key by it, and of no other
