@@ -6931,6 +6931,16 @@ impl<
         member_tag(self.member_table()?.next_overdue(past)?)
     }
 
+    /// The tag of the first member past the one tagged `after` whose tokens its loss told gone wait for
+    /// the words kept for its JOIN (`MulticastDispatcher::next_held_back`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn next_held_back(&self, after: u64) -> Option<u64> {
+        // A tag is its row counted from one, so the row past it is the tag itself.
+        let past = usize::try_from(after).ok()?;
+        member_tag(self.member_table()?.next_held_back(past)?)
+    }
+
     /// Whether the node of the member tagged `sender` was heard no more at its address that ended once
     /// it was met at another (`MulticastDispatcher::moved_to`). Under the session's lock.
     #[cold]

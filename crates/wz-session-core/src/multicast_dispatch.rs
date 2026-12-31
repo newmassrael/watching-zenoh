@@ -1148,6 +1148,13 @@ impl NodeDebt {
             && !self.has_word(Self::KNOWS | Self::IN_VAIN)
     }
 
+    /// Whether what its loss told gone waits for the words of it that are kept for its JOIN: it goes on in
+    /// the life it was let go of in, having sent what this node did not hear.
+    fn is_held_back(&self) -> bool {
+        const BACK: u8 = NodeDebt::WHY_RETURNED | NodeDebt::WHY_LOST;
+        self.why() & BACK == BACK && self.owed()
+    }
+
     /// Whether that ask or its answer was lost: it ended none, and reads such an ask.
     fn lost_tokens(&self) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
@@ -4924,6 +4931,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// may have said of its tokens meanwhile. One of another life says its own as it opens.
     pub fn owes_tokens(&self) -> bool {
         self.peers.iter().any(|peer| peer.debt.owes_tokens())
+    }
+
+    /// The first row from `from` on of a member whose tokens its loss told gone are told again behind
+    /// the words kept for its JOIN: it goes on in that life past what this node did not hear.
+    pub fn next_held_back(&self, from: usize) -> Option<usize> {
+        let mut rows = self.peers.iter().enumerate().skip(from);
+        rows.find(|(_, peer)| peer.stands() && self.debt_of(peer).is_held_back())
+            .map(|(row, _)| row)
     }
 
     /// Whether the member at row `row` may have taken back what it is held to declare where this node
@@ -10478,6 +10493,57 @@ mod tests {
             let row = d.row_of(src).expect("it stands");
             let told = d.told_tokens(row) == TokensTold::Asked;
             assert_eq!(told, says, "{case}");
+        }
+    }
+
+    /// A member met again in the life it was let go of in is held back from what its loss told gone where
+    /// it sent what was not heard, till it answers, whether or not it is known to: the answer to an ask
+    /// may be lost however often. The CONTROLs are one that sent nothing, and one of another life. Turned
+    /// red by a member held back whatever its JOIN states, or by one known to answer that is not
+    /// (`NodeDebt::is_held_back`).
+    #[cfg(feature = "liveliness-subscriber")]
+    #[test]
+    fn a_member_met_again_is_held_back_by_what_was_not_heard_of_it() {
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        // Whether it answered the ask to say its tokens again, or said one in answer to any.
+        for (states, (knows, says), held) in [
+            (3, (false, false), false),
+            (5, (false, false), true),
+            (5, (true, false), true),
+            (5, (false, true), true),
+            (0, (false, false), false),
+        ] {
+            let case = alloc::format!("at {states}, knows {knows}, says {says}");
+            let mut d = running_dispatcher::<2>(5_000);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(0), 0);
+            let _ = d.ingest_join(ZID_A, SRC_A, at(3), 1_000);
+            assert_eq!(d.next_held_back(0), None, "CONTROL: it stands, {case}");
+            assert!(d.may_have_said_at(0), "CONTROL: a loss, {case}");
+            if says {
+                d.note_said_in_answer(0);
+            }
+            if knows {
+                d.note_asked(false);
+                d.note_tokens_asked();
+                d.note_tokens_told(0);
+                assert!(d.note_answered(0), "CONTROL: {case}");
+                assert!(!d.may_have_said_at(0), "answered, {case}");
+            }
+            assert_eq!(d.sweep(100_000), 1, "CONTROL: its lease ran out, {case}");
+            assert_eq!(d.next_held_back(0), None, "none stands, {case}");
+            let _ = d.ingest_join(ZID_A, SRC_A, at(states), 100_000);
+            assert_eq!(d.next_held_back(0), held.then_some(0), "{case}");
+            assert_eq!(d.next_held_back(1), None, "past it, {case}");
+            if held {
+                d.note_asked(false);
+                d.note_tokens_asked();
+                d.note_tokens_told(0);
+                assert!(d.note_answered(0), "CONTROL: {case}");
+                assert_eq!(d.next_held_back(0), None, "it answered, {case}");
+            }
         }
     }
 
