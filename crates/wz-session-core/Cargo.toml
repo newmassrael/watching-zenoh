@@ -658,7 +658,8 @@ rx-key-plans = []
 # so a test reaches its last value without that many moves; `TxRegion::park`, which leaves a
 # frame in a link's ring for a later write where the build's rings hold one batch; and what a walk
 # over every way a group can go tells its states apart by (`MulticastDispatcher::rows_read` and
-# `asked_read`, `TableView::unheard` of a peer's tokens). No packaged build names it.
+# `asked_read`, `TableView::unheard` of a peer's tokens); and the answer a peer makes to a close's
+# question (`CloseQuestion::answer`). No packaged build names it.
 test-doors = []
 
 # `key-wire-forms` compiles in how each link names its keys (`shared_key_ids`): the values of the

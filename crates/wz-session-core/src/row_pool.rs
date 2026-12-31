@@ -123,6 +123,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::{align_of, needs_drop, size_of};
+use core::ops::RangeInclusive;
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};

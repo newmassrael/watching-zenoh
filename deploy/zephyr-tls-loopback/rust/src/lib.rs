@@ -118,6 +118,10 @@ impl StreamSocket for SteppingSocket {
     type Error = ZephyrNetError;
     type Carried = wz_runtime_coop::erased_socket::Present;
 
+    fn lost_cause_of(error: &ZephyrNetError) -> wz_session_core::link::LostCause {
+        ZephyrTcpSocket::lost_cause_of(error)
+    }
+
     fn ends(&self) -> StreamEnds<'_> {
         self.inner.ends()
     }

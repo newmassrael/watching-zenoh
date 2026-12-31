@@ -38,6 +38,8 @@ type Asked = Arc<Mutex<Vec<(String, String)>>>;
 /// A plugin that refuses a configuration whose volume is `refused`.
 struct Volumes(Asked);
 
+impl crate::internal::plugins::PluginControl for Volumes {}
+
 impl crate::internal::plugins::RunningPluginTrait for Volumes {
     fn plugin_version(&self) -> &'static str {
         "0.0.1"

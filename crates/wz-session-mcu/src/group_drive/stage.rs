@@ -1214,7 +1214,7 @@ mod tests {
     }
 
     /// Without the hold, a put the socket has no room for waits on the host inside the send and
-    /// leaves there, as zenoh-pico's group send blocks on its socket: nothing is held, so the
+    /// leaves there once the socket has some, within its own wait: nothing is held, so the
     /// counts tell of none, no reply slot is taken, and the JOIN advertises past the put. Turned red
     /// by a put that returns on a full socket, or a held frame a build without the hold answers.
     #[cfg(not(feature = "multicast-send-hold"))]

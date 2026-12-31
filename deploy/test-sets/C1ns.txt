@@ -158,7 +158,7 @@
 "C1ns test.wz-capi-pico :: wz-capi-pico|src/lib.rs|endpoint::tests::a_handed_text_past_the_bound_is_refused" = ""
 "C1ns test.wz-capi-pico :: wz-capi-pico|src/lib.rs|endpoint::tests::a_link_timeout_that_is_no_number_is_refused" = ""
 "C1ns test.wz-capi-pico :: wz-capi-pico|src/lib.rs|endpoint::tests::a_malformed_config_is_refused_and_an_unread_scheme_goes_as_written" = ""
-"C1ns test.wz-capi-pico :: wz-capi-pico|src/lib.rs|endpoint::tests::a_plain_text_is_handed_where_it_lies_up_to_the_bound" = ""
+"C1ns test.wz-capi-pico :: wz-capi-pico|src/lib.rs|endpoint::tests::a_plain_text_is_taken_up_to_the_bound" = ""
 "C1ns test.wz-capi-pico :: wz-capi-pico|src/lib.rs|endpoint::tests::a_scheme_without_a_link_in_this_build_is_unknown" = ""
 "C1ns test.wz-capi-pico :: wz-capi-pico|src/lib.rs|endpoint::tests::a_text_with_no_scheme_or_no_address_is_no_endpoint" = ""
 "C1ns test.wz-capi-pico :: wz-capi-pico|src/lib.rs|endpoint::tests::a_udp_endpoint_to_listen_on_names_no_link_where_nothing_listens_on_one" = ""

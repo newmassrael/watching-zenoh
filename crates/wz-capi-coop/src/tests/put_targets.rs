@@ -410,6 +410,10 @@ fn put_from(
 /// the listener is read, which `Sim::withhold_room` names.
 struct TwoClients {
     listener: HandedSession,
+    #[cfg_attr(
+        not(feature = "transport-stats"),
+        expect(dead_code, reason = "held for its sessions, which one test sends from")
+    )]
     clients: [HandedSession; 2],
     heard: [Keys; 2],
     reads_at: [SocketAddr; 2],

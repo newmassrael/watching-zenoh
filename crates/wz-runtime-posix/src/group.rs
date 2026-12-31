@@ -25,7 +25,7 @@
 use core::fmt;
 use core::net::{IpAddr, SocketAddr};
 
-use wz_runtime_coop::group_transport::{GroupInterface, GroupTransport};
+use wz_runtime_coop::group_transport::{GroupInterface, GroupSend, GroupTransport};
 #[cfg(any(windows, test))]
 use wz_runtime_coop::udp_link::unspecified_like;
 use wz_runtime_coop::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
@@ -130,13 +130,7 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
 
     /// Make every call of the socket return at once: a send that finds no room fails, which
     /// [`Self::found_no_room`] tells apart, where a blocking one would hold the session's step.
-    #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), Self::Error>;
-
-    /// Make a send of the socket that finds no room wait for it again, as a socket is made and as
-    /// zenoh-pico's group send does, where [`Self::make_nonblocking`] made it return at once.
-    #[cfg(feature = "host-multicast")]
-    fn make_blocking(&self) -> Result<(), Self::Error>;
 
     /// Ask the host for a receive buffer of `bytes` bytes: one it holds to less, or refuses, leaves the
     /// socket as open as it was, and what it holds is read back ([`DatagramSocket::receive_room`]).
@@ -324,13 +318,11 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     /// Whether `error`, from a send of a socket made non-blocking, says the socket had no room
     /// for the datagram (or a signal cut the call short): nothing was sent, and the same datagram
     /// may be offered again.
-    #[cfg(feature = "host-multicast")]
     fn found_no_room(error: &Self::Error) -> bool;
 
     /// Wait up to `timeout_us` microseconds for the socket to take another datagram: `true` once
     /// it will, or once it has failed, which the send that follows reports; `false` when the time
     /// is up first.
-    #[cfg(feature = "host-multicast")]
     fn wait_writable(&self, timeout_us: u64) -> bool;
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -374,7 +366,7 @@ fn wildcard(group: &SocketAddr, port: u16) -> SocketAddr {
 /// so the source of every datagram it sends is one the receiver can tell as its own. It sends with
 /// the hop limit `hops` when one is stated and the system's own otherwise (no option is set then).
 /// A routing that names no source for the group sends nothing either, and the sender then binds
-/// the wildcard.
+/// the wildcard. A send that finds no room on it returns.
 #[cfg(any(windows, test))]
 fn sender<S: MulticastSocket>(
     group: &SocketAddr,
@@ -391,6 +383,7 @@ fn sender<S: MulticastSocket>(
     if let Some(hops) = hops {
         egress.set_multicast_hops(hops)?;
     }
+    egress.make_nonblocking()?;
     Ok(egress)
 }
 
@@ -524,14 +517,8 @@ impl MulticastSocket for PosixUdpSocket {
         PosixNetError::InterfaceFamily
     }
 
-    #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), PosixNetError> {
         PosixUdpSocket::make_nonblocking(self)
-    }
-
-    #[cfg(feature = "host-multicast")]
-    fn make_blocking(&self) -> Result<(), PosixNetError> {
-        PosixUdpSocket::make_blocking(self)
     }
 
     #[cfg(feature = "host-multicast")]
@@ -648,13 +635,11 @@ impl MulticastSocket for PosixUdpSocket {
     }
 
     // `EWOULDBLOCK` is `EAGAIN` on every POSIX kernel this crate is built for.
-    #[cfg(feature = "host-multicast")]
     fn found_no_room(error: &PosixNetError) -> bool {
         matches!(error, PosixNetError::Send(sent, errno)
             if *sent < 0 && matches!(*errno, libc::EAGAIN | libc::EINTR))
     }
 
-    #[cfg(feature = "host-multicast")]
     fn wait_writable(&self, timeout_us: u64) -> bool {
         PosixUdpSocket::wait_writable(self, timeout_us)
     }
@@ -727,19 +712,37 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
 
     fn send_to_group(&mut self, datagram: &[u8]) {
         // Best-effort, as the trait says: multicast UDP has no acknowledgement and the next
-        // cadence retries. A refusal that loses the datagram alone is that; any other is a socket
-        // that sends no more, read by the one table of refused datagram sends.
-        if let Some(socket) = &self.egress {
-            if let Err(e) = socket.send_to(self.group, datagram) {
-                if S::lost_datagram(&e).is_none() {
-                    wz_session_core::diag_warn!(
-                        "group {}: its socket refused a send for good, which ends the link: {}",
-                        wz_session_core::text_out::AddrText(self.group),
-                        CallText(e)
-                    );
-                    self.failure = Some(e);
-                }
+        // cadence retries.
+        let _ = self.try_send_to_group(datagram);
+    }
+
+    fn try_send_to_group(&mut self, datagram: &[u8]) -> GroupSend {
+        let Some(socket) = &self.egress else {
+            return GroupSend::Failed;
+        };
+        match socket.send_to(self.group, datagram) {
+            Ok(()) => GroupSend::Sent,
+            Err(e) if S::found_no_room(&e) => GroupSend::Full,
+            // A refusal that loses the datagram alone, as the one table of refused datagram sends
+            // reads it.
+            Err(e) if S::lost_datagram(&e).is_some() => GroupSend::Failed,
+            Err(e) => {
+                wz_session_core::diag_warn!(
+                    "group {}: its socket refused a send for good, which ends the link: {}",
+                    wz_session_core::text_out::AddrText(self.group),
+                    CallText(e)
+                );
+                self.failure = Some(e);
+                GroupSend::Lost
             }
+        }
+    }
+
+    fn wait_for_room(&self, timeout_us: u64) -> bool {
+        match &self.egress {
+            Some(socket) => socket.wait_writable(timeout_us),
+            // Released: the send that follows fails.
+            None => true,
         }
     }
 

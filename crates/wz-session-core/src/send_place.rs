@@ -20,9 +20,10 @@
 //! buffer still holds.
 //!
 //! The link is reached through [`PlaceWire`], which its holder implements over the link and the
-//! host's wait (zenoh-pico's `_z_link_send_wbuf`). A link with no room for the batch either waits
-//! until it takes it, as zenoh-pico's send blocks on its socket, or, under the `multicast-send-hold` policy, keeps
-//! it in the buffer and answers the message sent; while it is kept a message waits for room within
+//! host's wait (zenoh-pico's `_z_link_send_wbuf`). A link with no room for the batch is waited on
+//! until it takes it, no longer than the message's sender may wait, where zenoh-pico's send blocks
+//! on its socket for good, or, under the `multicast-send-hold` policy, keeps it in the buffer and
+//! answers the message sent; while it is kept a message waits for room within
 //! its own wait, and is dropped as congested past it. A link's place keeps the batch its link
 //! cannot begin yet, as a stream link still writing the rest of an earlier frame cannot. The bytes the batch is written into are
 //! lent by the place's [`BatchLend`], one batch at a time: a buffer the place holds itself
@@ -1455,24 +1456,24 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
 
     /// Close the batch window and send what the batch holds (zenoh-pico `zp_batch_stop`).
     #[cfg(feature = "transport-batching")]
-    pub fn batch_stop<W: PlaceWire + ?Sized>(&mut self, wire: &W)
+    pub fn batch_stop<W: PlaceWire + ?Sized>(&mut self, wire: &W, wait_us: u64)
     where
         L: BatchLend<W>,
     {
         self.state.window = false;
-        let _ = self.flush(wire);
+        let _ = self.flush(wire, wait_us);
     }
 
-    /// Send what the batch holds, waiting on the socket as a send of the group does; a kept
-    /// datagram is offered once more instead (zenoh-pico `zp_batch_flush`). Whether the link
-    /// failed it, which loses what it held; a batch still kept is not lost.
-    pub fn flush<W: PlaceWire + ?Sized>(&mut self, wire: &W) -> bool
+    /// Send what the batch holds, waiting at most `wait_us` for the socket's room and giving it up
+    /// past that; a kept datagram is offered once more instead (zenoh-pico `zp_batch_flush`).
+    /// Whether the link failed it, which loses what it held; a batch still kept is not lost.
+    pub fn flush<W: PlaceWire + ?Sized>(&mut self, wire: &W, wait_us: u64) -> bool
     where
         L: BatchLend<W>,
     {
         let (state, mut io) = self.io(wire);
         state.lost = false;
-        state.flush(&mut io);
+        state.flush(&mut io, wait_us);
         W::TELLS_LOSS && state.take_lost()
     }
 
@@ -1516,19 +1517,24 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     }
 
     /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to
-    /// the socket now, behind what the batch holds, which leaves first (@
-    /// `// Send batch if needed`): whether the socket took it. Nothing is kept of it. It rides the
+    /// the socket now, behind what the batch holds, which leaves first as [`Self::flush`] sends it,
+    /// waiting at most `wait_us` (@ `// Send batch if needed`): whether the socket took it. Nothing is kept of it. It rides the
     /// control conduit's reliable channel, as a transport message is no network message's. A
     /// compressing group sends it in a batch of its own, the `BatchHeader` in front, as upstream's
     /// group link writes every transport message through a batch
     /// (`io/zenoh-transport/src/multicast/link.rs` @ `let mut batch = WBatch::new(self.inner.config.batch);`):
     /// a member of the group drops a datagram without one.
-    pub fn send_unframed<W: PlaceWire + ?Sized>(&mut self, wire: &W, datagram: &[u8]) -> bool
+    pub fn send_unframed<W: PlaceWire + ?Sized>(
+        &mut self,
+        wire: &W,
+        datagram: &[u8],
+        wait_us: u64,
+    ) -> bool
     where
         L: BatchLend<W>,
     {
         let (state, mut io) = self.io(wire);
-        state.send_unframed(&mut io, datagram)
+        state.send_unframed(&mut io, datagram, wait_us)
     }
 
     /// Whether the place holds a batch open for the messages after it.
@@ -1651,13 +1657,14 @@ impl PlaceState {
     fn flush<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
+        wait_us: u64,
     ) {
         #[cfg(wz_place_keeps)]
         if self.held() {
             let _ = self.offer_held(io);
             return;
         }
-        let _ = self.send_batch(io, true, 0);
+        let _ = self.send_batch(io, wait_us, 0);
     }
 
     /// [`SendPlace::offer_held`].
@@ -1715,8 +1722,9 @@ impl PlaceState {
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
         datagram: &[u8],
+        wait_us: u64,
     ) -> bool {
-        self.flush(io);
+        self.flush(io, wait_us);
         if self.held() {
             return false;
         }
@@ -1776,8 +1784,9 @@ impl PlaceState {
     }
 
     /// Send the batch (@ `static z_result_t _z_transport_tx_flush_buffer(`): a socket with no
-    /// room keeps it where the place holds, and is otherwise waited on until it takes it, where
-    /// the sender may wait, or the session ends. Whether it was given up for want of room, which
+    /// room keeps it where the place holds, and is otherwise waited on until it takes it, for
+    /// `wait_us` at most, where the sender may wait, or the session ends: zenoh-pico's send waits
+    /// in its socket's write, for good where that takes nothing. Whether it was given up for want of room, which
     /// the push that sent it answers (`Self::pushed`), as zenoh-pico's send answers the write its
     /// socket refused (@ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
     /// Where the batch holds the message of the push that sends it (`own`, how many its body lays
@@ -1789,12 +1798,13 @@ impl PlaceState {
     fn send_batch<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
-        may_wait: bool,
+        wait_us: u64,
         own: u32,
     ) -> bool {
         if self.len == 0 || self.held() {
             return false;
         }
+        let mut left_us = wait_us;
         // One offer in the loop: a lender whose offer never finds the socket full (a link's) has
         // the offer inlined here, and the wait compiled out with it.
         let offered = loop {
@@ -1808,10 +1818,22 @@ impl PlaceState {
                 self.open = false;
                 return false;
             }
-            if !may_wait || io.wire.ended() {
+            if left_us == 0 || io.wire.ended() {
                 break offered;
             }
-            let _ = io.wire.wait_room(u64::MAX);
+            // The gap of a fragment its link paces is no want of room: the policy that states it
+            // bounds it, and none of it is the sender's wait.
+            #[cfg(feature = "fragment-pacing")]
+            if io.wire.paced_due_us().is_some() {
+                let _ = io.wire.wait_room(u64::MAX);
+                continue;
+            }
+            // At least a microsecond spent, so room its next offer does not find ends the wait too.
+            let waited = io.wire.wait_room(left_us);
+            left_us = match waited.room {
+                true => left_us.saturating_sub(waited.waited_us.max(1)),
+                false => 0,
+            };
         };
         let given_up = offered.given_up();
         #[cfg(all(wz_place_loss, wz_data_send))]
@@ -2084,7 +2106,7 @@ impl PlaceState {
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
     ) -> bool {
-        self.send_batch(io, false, self.messages)
+        self.send_batch(io, 0, self.messages)
     }
 
     /// [`Self::send_batch`] of a batch a window filled, which the lender's link may leave in its
@@ -2095,21 +2117,21 @@ impl PlaceState {
     fn park_batch<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
-        may_wait: bool,
+        wait_us: u64,
     ) -> bool {
         if self.len == 0 || self.held() {
             return false;
         }
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
-            return self.send_batch(io, may_wait, 0);
+            return self.send_batch(io, wait_us, 0);
         }
         let lane = self.lane();
         let offered = io
             .lend
             .offer_parked(io.wire, self.len, lane.priority, lane.reliable);
         if offered == PlaceOffer::Full {
-            return self.send_batch(io, may_wait, 0);
+            return self.send_batch(io, wait_us, 0);
         }
         self.settle(io, offered, 0);
         offered.let_go_for_room()
@@ -2165,8 +2187,8 @@ impl PlaceState {
                     }
                     #[cfg(feature = "link-loss-detail")]
                     self.loss.joined();
-                    let may_wait = || deadline.made().ask().wait_us() > 0;
-                    return Ok(self.written(io, message, ride.in_window, may_wait));
+                    let wait_us = || deadline.made().ask().wait_us();
+                    return Ok(self.written(io, message, ride.in_window, wait_us));
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
@@ -2175,7 +2197,11 @@ impl PlaceState {
             }
         }
         let reserved = KEEPS && ride.reserved;
-        let may_wait = L::OFFERS_FULL && deadline.made().ask().wait_us() > 0;
+        let wait_us = if L::OFFERS_FULL {
+            deadline.made().ask().wait_us()
+        } else {
+            0
+        };
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
         if self.len != 0 {
@@ -2186,8 +2212,8 @@ impl PlaceState {
             let given_up = match told {
                 Some(given_up) => given_up,
                 #[cfg(any(wz_link_parks, test))]
-                None if ride.in_window => self.park_batch(io, may_wait),
-                None => self.send_batch(io, may_wait, 0),
+                None if ride.in_window => self.park_batch(io, wait_us),
+                None => self.send_batch(io, wait_us, 0),
             };
             #[cfg(wz_bands_share_ring)]
             if ride.in_window {
@@ -2259,7 +2285,7 @@ impl PlaceState {
                 self.opened(message.rides);
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
-                Ok(self.written(io, message, ride.in_window, || may_wait))
+                Ok(self.written(io, message, ride.in_window, || wait_us))
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
             // hold a whole batch, so it asks its link for none of its own. Bytes that end before
@@ -2525,8 +2551,7 @@ impl PlaceState {
         if !self.room(io, deadline) {
             return Ok(PushOutcome::Congested);
         }
-        let may_wait = deadline.ask().wait_us() > 0;
-        let given_up = self.send_batch(io, may_wait, 0);
+        let given_up = self.send_batch(io, deadline.ask().wait_us(), 0);
         if given_up || !self.room(io, deadline) {
             return Ok(PushOutcome::Congested);
         }
@@ -2547,7 +2572,8 @@ impl PlaceState {
                 self.opened(message.rides);
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
-                let given_up = self.send_batch(io, may_wait, message.rides.messages());
+                let given_up =
+                    self.send_batch(io, deadline.ask().wait_us(), message.rides.messages());
                 Ok(self.pushed(io, given_up))
             }
             // A lean message is never cut: one past bytes that end before the batch does is the
@@ -2583,16 +2609,16 @@ impl PlaceState {
 
     /// `message` was written into the batch: the batch leaves now unless the window it rides
     /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`),
-    /// where `may_wait` is asked whether its link may be waited for.
+    /// where `wait_us` is asked how long its link may be waited for.
     fn written<L: BatchLend<W>, W: PlaceWire + ?Sized, S: Counts + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W, S>,
         message: PlaceMessage,
         in_window: bool,
-        may_wait: impl FnOnce() -> bool,
+        wait_us: impl FnOnce() -> u64,
     ) -> PushOutcome {
         let given_up = (message.express || !in_window || !io.lend.keeps_open())
-            && self.send_batch(io, may_wait(), message.rides.messages());
+            && self.send_batch(io, wait_us(), message.rides.messages());
         self.pushed(io, given_up)
     }
 
@@ -2871,7 +2897,7 @@ impl PlaceState {
             self.open = false;
             #[cfg(wz_place_loss)]
             self.loss.fragment(span.first, span.more);
-            let may_wait = deadline.ask().wait_us() > 0;
+            let wait_us = deadline.ask().wait_us();
             // Nothing of a chain goes out behind a fragment of it its link lost, or its socket had
             // no room for and the place gave up: the receiver lets go of what it staged at the
             // first number missing, and zenoh-pico's chain ends there
@@ -2881,7 +2907,7 @@ impl PlaceState {
             // with no stop, which the socket that refused it would refuse: the next chain tells
             // the peer. A chain none of which left is the caller's, as one that found no room for
             // its first is.
-            let given_up = self.send_batch(io, may_wait, 1);
+            let given_up = self.send_batch(io, wait_us, 1);
             // Kept from there for a sender that comes back, as one with no room before it is written.
             #[cfg(feature = "tx-kept-chain")]
             if given_up && KEEPS && !span.first && deadline.keeps_chain() {
@@ -3202,7 +3228,7 @@ impl PlaceState {
         self.open = false;
         #[cfg(any(not(wz_ring_place), test))]
         io.lend.began();
-        let _ = self.send_batch(io, false, 0);
+        let _ = self.send_batch(io, 0, 0);
     }
 
     /// A build that cuts no chain, or has no buffer to cut one from, refuses a message past the
@@ -3382,6 +3408,8 @@ mod tests {
         seen: RefCell<Vec<Vec<u8>>>,
         room: Cell<usize>,
         frees: Cell<usize>,
+        /// Whether a wait answers room its next offer does not find.
+        tells_room: Cell<bool>,
         waits: Cell<usize>,
         fail: Cell<bool>,
         closed: Cell<bool>,
@@ -3449,7 +3477,7 @@ mod tests {
             self.waits.set(self.waits.get() + 1);
             self.room.set(self.room.get() + self.frees.get());
             Waited {
-                room: self.frees.get() > 0,
+                room: self.frees.get() > 0 || self.tells_room.get(),
                 waited_us: wait_us.min(1),
             }
         }
@@ -3679,7 +3707,7 @@ mod tests {
             push(&mut place, &socket, message(true, false), b"b"),
             PushOutcome::Pushed
         );
-        assert!(place.send_unframed(&socket, b"x"));
+        assert!(place.send_unframed(&socket, b"x", 1_000));
         assert_eq!(
             *socket.lanes.borrow(),
             [
@@ -4009,8 +4037,8 @@ mod tests {
                 PushOutcome::Pushed,
                 "it waits in the window"
             );
-            assert_eq!(place.flush(&socket), lost, "its link fails: {fails}");
-            assert!(!place.flush(&socket), "nothing left to send");
+            assert_eq!(place.flush(&socket, 1_000), lost, "its link fails: {fails}");
+            assert!(!place.flush(&socket, 1_000), "nothing left to send");
         }
         socket.fail.set(true);
         let express = PlaceMessage {
@@ -4018,7 +4046,7 @@ mod tests {
             ..message(true, false)
         };
         assert_eq!(push(&mut place, &socket, express, b"b"), PushOutcome::Lost);
-        assert!(!place.flush(&socket), "the push answered it");
+        assert!(!place.flush(&socket, 1_000), "the push answered it");
     }
 
     /// The socket of [`Socket`] reached through a wire that tells its sender no loss, as a
@@ -4092,8 +4120,44 @@ mod tests {
                 PushOutcome::Pushed,
                 "it waits in the window"
             );
-            assert!(!place.flush(&untelling), "its failed batch answers no loss");
+            assert!(
+                !place.flush(&untelling, 1_000),
+                "its failed batch answers no loss"
+            );
             assert_eq!(socket.given_up.get(), 3);
+        }
+    }
+
+    /// A batch its socket never takes is waited on for no longer than its sender may wait, and
+    /// given up once: a push for its message's own wait, a flush for the one it states, each told
+    /// room it does not find as each finds none at once. Turned red by a send that waits until its
+    /// socket takes the batch, which never returns here.
+    #[test]
+    fn a_batch_its_socket_never_takes_is_given_up_within_its_wait() {
+        for (tells_room, waited) in [(false, 1), (true, 5)] {
+            let socket = Socket::with_room(0);
+            socket.tells_room.set(tells_room);
+            let mut place = place(64, false);
+            let a = body(b"a");
+            assert_eq!(
+                place.push(&socket, message(true, true), WireWriter::new(&a), &waits(5)),
+                Ok(PushOutcome::Congested)
+            );
+            assert_eq!((socket.waits.get(), socket.given_up.get()), (waited, 1));
+
+            #[cfg(feature = "transport-batching")]
+            {
+                place.batch_start();
+                assert_eq!(
+                    place.push(&socket, message(true, true), WireWriter::new(&a), &waits(5)),
+                    Ok(PushOutcome::Pushed),
+                    "it waits in the window"
+                );
+                assert!(!place.flush(&socket, 5), "given up, which is no loss");
+                let both = (2 * waited, 2);
+                assert_eq!((socket.waits.get(), socket.given_up.get()), both);
+            }
+            assert!(socket.seen().is_empty());
         }
     }
 
@@ -4154,11 +4218,11 @@ mod tests {
             push(&mut place, &socket, message(true, false), b"a"),
             PushOutcome::Pushed
         );
-        assert!(!place.send_unframed(&socket, b"join"));
+        assert!(!place.send_unframed(&socket, b"join", 1_000));
         assert!(socket.seen().is_empty());
 
         socket.room.set(2);
-        assert!(place.send_unframed(&socket, b"join"));
+        assert!(place.send_unframed(&socket, b"join", 1_000));
         assert_eq!(socket.seen(), [frame(true, 0, &[b"a"]), b"join".to_vec()]);
     }
 
@@ -4172,13 +4236,13 @@ mod tests {
         let close = [crate::wire_const::T_MID_CLOSE, 0x00];
         let socket = Socket::with_room(2);
         let mut plain = place(64, false);
-        assert!(plain.send_unframed(&socket, &close));
+        assert!(plain.send_unframed(&socket, &close, 1_000));
         let compresses = GroupTxLimits {
             compresses: true,
             ..limits(64)
         };
         let mut compressing = SendPlace::new(OwnBatch::new(vec![0; 256]), compresses, false);
-        assert!(compressing.send_unframed(&socket, &close));
+        assert!(compressing.send_unframed(&socket, &close, 1_000));
         assert_eq!(
             socket.seen(),
             [
@@ -4239,7 +4303,7 @@ mod tests {
             frame(true, 1, &[b"ghij"]),
             "the full frame left"
         );
-        place.batch_stop(&socket);
+        place.batch_stop(&socket, 1_000);
         assert_eq!(socket.seen()[3], frame(true, 2, &[b"klmn"]));
         assert_eq!(advertised(&place), (3, 1));
     }
@@ -4282,11 +4346,11 @@ mod tests {
         #[cfg(wz_close_asks)]
         assert_eq!(place.next_behind(mask_from_res(0x02), true), 1);
         socket.fail.set(true);
-        assert!(place.flush(&socket), "CONTROL: its link failed it");
+        assert!(place.flush(&socket, 1_000), "CONTROL: its link failed it");
         assert_eq!(place.next_sn(Priority::DEFAULT, true), 0);
         socket.fail.set(false);
         open(&mut place, b"b");
-        assert!(!place.flush(&socket));
+        assert!(!place.flush(&socket, 1_000));
         assert_eq!(socket.seen(), [frame(true, 0, &[b"b"])]);
         assert_eq!(place.next_sn(Priority::DEFAULT, true), 1);
         #[cfg(wz_close_asks)]
@@ -4443,7 +4507,7 @@ mod tests {
                 &waits(0),
             );
             assert_eq!(pushed.expect("no chain is refused"), PushOutcome::Pushed);
-            place.batch_stop(&socket);
+            place.batch_stop(&socket, 1_000);
             let seen = socket.seen();
             assert_eq!(seen.len(), frames, "{past} byte(s) past the open frame");
             assert_eq!(seen[0].len(), if past == 0 { BATCH } else { 4 });
@@ -6656,7 +6720,7 @@ mod tests {
             );
         }
         assert!(ring.holds_reservation(), "the second lane's batch is open");
-        place.flush(&socket);
+        place.flush(&socket, 1_000);
         assert!(!ring.holds_reservation());
         assert_eq!(
             drain(&ring),
@@ -6746,7 +6810,7 @@ mod tests {
                     Ok(PushOutcome::Pushed)
                 );
             }
-            place.flush(&socket);
+            place.flush(&socket, 1_000);
             let expected: &[bool] = if in_window {
                 &[true, true, false]
             } else {
@@ -7140,7 +7204,7 @@ mod tests {
             );
             assert_eq!(makes.get(), made_by, "{bytes:?}");
         }
-        assert!(!place.flush(&socket), "nothing lost");
+        assert!(!place.flush(&socket, 1_000), "nothing lost");
         assert_eq!(socket.seen(), [frame(true, 0, &[b"a", b"b", b"c"])]);
     }
 
@@ -7301,7 +7365,7 @@ mod tests {
             ),
             Ok(PushOutcome::Pushed)
         );
-        place.flush(&socket);
+        place.flush(&socket, 1_000);
         assert_eq!(
             push(&mut place, &socket, message(true, false), b"b"),
             PushOutcome::Pushed
@@ -7720,7 +7784,7 @@ mod tests {
             socket.room_asks.get() > asks,
             "another lane's message opens a frame, asking its room"
         );
-        place.flush(&socket);
+        place.flush(&socket, 1_000);
         assert_eq!(
             socket.seen(),
             [frame(true, 0, &[b"a", b"b"]), frame(false, 0, &[b"c"])]
@@ -7754,7 +7818,7 @@ mod tests {
             );
             assert_eq!(place.open_messages(), counted);
         }
-        place.flush(&socket);
+        place.flush(&socket, 1_000);
         assert_eq!(place.open_messages(), 0, "the frame left");
     }
 
@@ -7878,7 +7942,7 @@ mod tests {
             );
         }
         socket.fail.set(true);
-        assert!(window.flush(&socket));
+        assert!(window.flush(&socket, 1_000));
         assert_eq!(socket.lost.get(), 3, "each message of the frame");
         assert_eq!(
             ride(&mut window, &socket, message(true, false), b"d", ALONE),
@@ -7930,7 +7994,7 @@ mod tests {
         };
         let mut flushed = window();
         socket.fail.set(true);
-        assert!(flushed.flush(&socket));
+        assert!(flushed.flush(&socket, 1_000));
         assert_eq!(socket.lost.get(), 3, "CONTROL: the frame its link failed");
 
         let mut left = window();
@@ -7939,7 +8003,7 @@ mod tests {
         assert_eq!((lost.all, lost.own, lost.bytes), (3, 0, held));
         let after = left.lose_batch_with_link();
         assert_eq!((after.all, after.own, after.bytes), (0, 0, 0));
-        assert!(!left.flush(&socket), "nothing of it is left to send");
+        assert!(!left.flush(&socket, 1_000), "nothing of it is left to send");
         assert_eq!(socket.lost.get(), 3, "and none is counted again");
     }
 
@@ -7994,7 +8058,7 @@ mod tests {
                 );
             }
             socket.fail.set(true);
-            assert!(window.flush(&socket));
+            assert!(window.flush(&socket, 1_000));
             assert_eq!(socket.lost.get(), held);
             assert_eq!(
                 ride(&mut window, &socket, pair, b"d", ALONE),
@@ -8110,7 +8174,7 @@ mod tests {
                 let answer = ride(&mut window, &socket, message(true, false), bytes, windowed);
                 answers.push(answer.expect("a typed outcome"));
             }
-            window.flush(&socket);
+            window.flush(&socket, 1_000);
             let seen = socket.seen();
             let reached = |bytes: &[u8]| {
                 seen.iter()
@@ -8162,7 +8226,7 @@ mod tests {
                 );
             }
             socket.fail.set(true);
-            window.flush(&socket);
+            window.flush(&socket, 1_000);
             assert_eq!(socket.lost.get(), 3, "CONTROL: each message of the frame");
             assert_eq!(socket.framed_data_lost.get(), data);
             assert_eq!(

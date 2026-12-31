@@ -260,6 +260,12 @@ impl ListHolders {
         crate::credential_identity::lowercase_hex(digits?)
     }
 
+    /// The nodes, each the sixteen bytes of its zid as one little-endian number, in the order they
+    /// were stated.
+    pub fn zids(&self) -> &[u128] {
+        self.zids.as_ref().map_or(&[], |zids| zids.as_slice())
+    }
+
     /// Whether none is stated.
     pub fn is_empty(&self) -> bool {
         self.zids.is_none()

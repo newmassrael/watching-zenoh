@@ -2132,6 +2132,7 @@ fn the_interests_pool_keeps_sixteen_a_face_and_shares_the_hosts_bound() {
 /// pools lie beside one another over (`BESIDE_ROWS`), which parts them.
 #[cfg(all(
     feature = "host-pages",
+    wz_links_lent,
     wz_face_spans,
     any(feature = "listen", feature = "group")
 ))]
@@ -3856,7 +3857,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         plan.lay_program_rows(wz_session_core::app_link_table::QueueRows::of(2, 1, queue));
     }
     #[cfg(wz_queues_parted)]
-    plan.lay_program_queues(0);
+    plan.lay_program_queues();
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
@@ -5477,7 +5478,7 @@ fn a_sessions_first_link_writes_one_page_for_each_run_of_its_rows() {
             plan.opened_pages(arena_at, 1) - ahead.div_ceil(crate::arena::BLOCK_PAGE)
         };
         let fewest = (0..crate::arena::BLOCK_PAGE)
-            .step_by(crate::arena::ARENA_ALIGN)
+            .step_by(wz_session_core::bounded::ARENA_ALIGN)
             .map(runs)
             .min();
         assert_eq!(

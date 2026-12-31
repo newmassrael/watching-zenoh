@@ -1016,6 +1016,7 @@ pub(crate) const TABLES_BESIDE: bool = ROWS_BESIDE && !cfg!(windows);
 /// Whether the links' buffers lie right past the peers' pools, whose slots lie down from them
 /// ([`ROWS_BESIDE`]), so what a first peer declares and what its link reads and sends first share
 /// the page [`ArenaPlan::place_on_pages`] places them in.
+#[cfg(wz_links_lent)]
 pub(crate) const POOLS_MEET_LINKS: bool = ROWS_BESIDE && cfg!(wz_face_spans) && SHARES_ROWS;
 
 /// The page a session's block is made of, the system's.
@@ -8362,7 +8363,7 @@ mod tests {
             plan.transport.meeting().sends,
             "CONTROL: one run of buffers"
         );
-        let pages = |plan: &ArenaPlan, arena_at| {
+        let pages = |plan: &ArenaPlan, arena_at: usize| {
             (arena_at + plan.bytes_before_faces()).div_ceil(BLOCK_PAGE)
         };
         let rx = plan.transport.rx_at.offset();

@@ -4014,7 +4014,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// Whether every group the stack joins holds a sender that waits on its socket for a group
     /// that paces its fragments (`group_transport::GroupJoiner::HOLDS`): `true` for a stack that
-    /// joins no group. A session whose group's sends wait on the socket (its
+    /// joins no group. A session whose group keeps nothing its socket refused (its
     /// `multicast-send-hold` policy off) refuses the `datagram-fragment-pacing` policy over a
     /// stack that answers `false`.
     #[cfg(feature = "fragment-pacing")]

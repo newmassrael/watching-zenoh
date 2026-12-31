@@ -617,6 +617,10 @@ impl Drop for Line {
 impl crate::serial_link::SerialDevice for Line {
     type Error = Broken;
 
+    fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::OsError(5)
+    }
+
     fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
         self.journal.borrow_mut().push(("line", "write"));
         if bytes.is_empty() {
@@ -647,8 +651,8 @@ impl crate::serial_link::SerialDevice for Line {
 
 /// A serial line held in its place is a stream of bytes with no connection: its reads and writes
 /// reach the line, it names no ends, has nothing to make or end, and a failure ends the link for
-/// a cause the line names no number for; it is dropped once. Turned red by a line table that
-/// forwards a call to another of the trait's, answers ends, or reaches the line on a shutdown.
+/// the cause the line names; it is dropped once. Turned red by a line table that forwards a call
+/// to another of the trait's, answers ends, reaches the line on a shutdown, or drops the cause.
 #[cfg(feature = "serial")]
 #[test]
 fn a_serial_line_is_held_as_a_stream_with_no_connection() {
@@ -681,7 +685,7 @@ fn a_serial_line_is_held_as_a_stream_with_no_connection() {
     assert_eq!(
         line.write(b""),
         Err(SocketFault {
-            lost: Some(LostCause::OsError(0)),
+            lost: Some(LostCause::OsError(5)),
             lost_datagram: None,
         })
     );
@@ -722,6 +726,10 @@ fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
     impl StreamSocket for Shared {
         type Error = Broken;
         type Carried = crate::erased_socket::Present;
+        fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
                 proto: LinkProto::Tcp,
@@ -783,6 +791,10 @@ struct Other(Probe);
 impl StreamSocket for Other {
     type Error = Broken;
     type Carried = crate::erased_socket::Present;
+
+    fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::OsError(0)
+    }
 
     fn ends(&self) -> StreamEnds<'_> {
         self.0.ends()

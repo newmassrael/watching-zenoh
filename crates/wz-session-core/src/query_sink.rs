@@ -541,6 +541,17 @@ impl<'a> AnswerParts<'a> {
         self
     }
 
+    /// These parts with `buffer` the payload, read where it lies in place of the one they name. A Del
+    /// has none.
+    #[cfg(feature = "transport-shm")]
+    pub(crate) fn over(self, buffer: &'a crate::extshm::ShmSendHandle) -> Self {
+        let body = match self.body {
+            PartsBody::Del => PartsBody::Del,
+            _ => PartsBody::Shared(buffer),
+        };
+        Self { body, ..self }
+    }
+
     /// Whether the node's clock is asked for this answer's timestamp: it asks to be stamped and
     /// states none.
     #[cfg(feature = "storage-profile")]
@@ -784,6 +795,15 @@ impl<'a> ErrParts<'a> {
             payload,
         }
     }
+
+    /// These parts with the bytes of `buffer` the payload, in place of the one they name.
+    #[cfg(feature = "transport-shm")]
+    pub(crate) fn over(self, buffer: &'a crate::extshm::ShmSendHandle) -> Self {
+        Self {
+            payload: buffer.bytes(),
+            ..self
+        }
+    }
 }
 
 /// One answer to a query as plain data, of either kind a responder stages, read where its maker laid
@@ -809,7 +829,8 @@ impl QueryAnswer<'_> {
     }
 
     /// Stage the answer into `out` as `from` names it: its responder and its timestamp stack set
-    /// on `out` first, where `from` names them, as a responder object's caller sets them.
+    /// on `out` first, where `from` names them, as a responder object's caller sets them, and the
+    /// buffer `from` gives, handed on with the answer.
     pub fn write_as(&self, from: ReplyFrom<'_>, out: &mut dyn ReplyOut) -> Result<(), ReplyError> {
         if let Some((zid, eid)) = from.responder {
             out.with_responder(zid, eid);
@@ -818,14 +839,19 @@ impl QueryAnswer<'_> {
         if let Some(stack) = from.ts_stack {
             out.with_ts_stack(stack);
         }
+        #[cfg(feature = "transport-shm")]
+        if let Some(buffer) = from.buffer {
+            return out.send_buffer(*self, buffer);
+        }
         self.write_to(out)
     }
 }
 
 /// What an answer handed by value carries beside its parts ([`QueryAnswer`]): the responder it
 /// names and the timestamp stack it goes out with, which a responder object holds from its
-/// `with_responder` and `with_ts_stack` on. None of either by default.
-#[derive(Clone, Copy, Default)]
+/// `with_responder` and `with_ts_stack` on, and the buffer of shared memory its maker gives with it.
+/// None of any by default. Not `Clone`: a buffer is given once.
+#[derive(Default)]
 pub struct ReplyFrom<'a> {
     /// The node and the entity that answer, `(zid, eid)`, as the Response's responder extension
     /// names them.
@@ -837,6 +863,10 @@ pub struct ReplyFrom<'a> {
     /// answer up itself where it does not ([`ReplyOut::goes_on`]).
     #[cfg(feature = "replay-cache")]
     pub goes_on: bool,
+    /// The answer's payload as a buffer of shared memory its maker gives up
+    /// ([`ReplyOut::send_buffer`]).
+    #[cfg(feature = "transport-shm")]
+    pub buffer: Option<crate::extshm::ShmSendHandle>,
 }
 
 impl<'a> ReplyFrom<'a> {
@@ -848,6 +878,8 @@ impl<'a> ReplyFrom<'a> {
             ts_stack: None,
             #[cfg(feature = "replay-cache")]
             goes_on: false,
+            #[cfg(feature = "transport-shm")]
+            buffer: None,
         }
     }
 }
@@ -924,13 +956,19 @@ impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ByValu
         }
     }
 
-    fn hand(&mut self, answer: QueryAnswer<'_>) -> Result<(), ReplyError> {
+    fn hand(
+        &mut self,
+        answer: QueryAnswer<'_>,
+        #[cfg(feature = "transport-shm")] buffer: Option<crate::extshm::ShmSendHandle>,
+    ) -> Result<(), ReplyError> {
         let from = ReplyFrom {
             responder: self.responder.parts(),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.ts_stack.as_ref(),
             #[cfg(feature = "replay-cache")]
             goes_on: self.goes_on,
+            #[cfg(feature = "transport-shm")]
+            buffer,
         };
         let handed = (self.reply)(&answer, from);
         self.no_query |= handed == Err(ReplyError::NoQuery);
@@ -940,11 +978,28 @@ impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ByValu
 
 impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ReplyOut for ByValue<F> {
     fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
-        self.hand((&parts).into())
+        self.hand(
+            (&parts).into(),
+            #[cfg(feature = "transport-shm")]
+            None,
+        )
     }
 
     fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
-        self.hand((&parts).into())
+        self.hand(
+            (&parts).into(),
+            #[cfg(feature = "transport-shm")]
+            None,
+        )
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn send_buffer(
+        &mut self,
+        answer: QueryAnswer<'_>,
+        buffer: crate::extshm::ShmSendHandle,
+    ) -> Result<(), ReplyError> {
+        self.hand(answer, Some(buffer))
     }
 
     fn with_responder(&mut self, zid: &[u8], eid: u32) {
@@ -1007,6 +1062,23 @@ pub trait ReplyOut {
     /// Stage the Err answer `parts` describe, under the query's own key. Refused as
     /// [`Self::send`] is for room.
     fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError>;
+    /// Send `answer`, a Put or an Err, whose payload is `buffer`, a buffer of shared memory its maker
+    /// gives up: the payload the answer's parts name is not read. The session's own get holds the
+    /// buffer alone while it is handed the reply, where the maker kept no other reference, as upstream
+    /// moves a reply's payload there; a link is sent what it is sent of a buffer lent
+    /// ([`PartsBody::Shared`]), and an Err's bytes. A responder that reads an answer before it returns
+    /// is lent the buffer, which is the default.
+    #[cfg(feature = "transport-shm")]
+    fn send_buffer(
+        &mut self,
+        answer: QueryAnswer<'_>,
+        buffer: crate::extshm::ShmSendHandle,
+    ) -> Result<(), ReplyError> {
+        match answer {
+            QueryAnswer::Sample(parts) => self.send(parts.over(&buffer)),
+            QueryAnswer::Err(parts) => self.send_err(parts.over(&buffer)),
+        }
+    }
     /// Attach a responder identity (`zid` + entity id) to every
     /// subsequent answer.
     fn with_responder(&mut self, zid: &[u8], eid: u32);
@@ -1659,6 +1731,70 @@ mod tests {
             ByValue::new(|_: &QueryAnswer<'_>, _: ReplyFrom<'_>| Err(ReplyError::NoQuery));
         assert_eq!(out.send(AnswerParts::put(b"v")), Err(ReplyError::NoQuery));
         assert_eq!(out.answered(), Err(ReplyError::NoQuery));
+    }
+
+    /// A buffer given with an answer reaches a responder told of no gift as the payload of the
+    /// answer, of a Put and of an Err, and of a Del none; so does one an answer handed by value
+    /// carries; and a responder that hands each answer by value hands the buffer on with it, and none
+    /// with an answer sent with none. Turned red by a responder that stages the payload the parts name,
+    /// or a buffer dropped on the way.
+    #[cfg(feature = "transport-shm")]
+    #[test]
+    fn a_given_buffer_is_the_payload_of_its_answer() {
+        use crate::extshm::{ShmReservation, ShmSendBuffer, ShmSendHandle};
+        use alloc::boxed::Box;
+        use alloc::sync::Arc;
+
+        struct Three;
+        impl ShmSendBuffer for Three {
+            fn bytes(&self) -> &[u8] {
+                b"shm"
+            }
+            fn protocol(&self) -> u32 {
+                0
+            }
+            fn receiver_view(&self) -> Option<crate::link::RxBytes> {
+                None
+            }
+            fn reserve_for_receiver(self: Arc<Self>) -> Box<dyn ShmReservation> {
+                unreachable!("no link is sent the answer")
+            }
+        }
+        let given = || ShmSendHandle::new(Arc::new(Three));
+        let put = AnswerParts::keyed("demo/a", b"");
+        let del = AnswerParts::keyed_del("demo/bb");
+        let err = ErrParts::new(Some(5), None, b"");
+        type Told = (
+            Option<(Option<usize>, Option<usize>)>,
+            Option<(Option<u32>, usize)>,
+        );
+        let cases: [(QueryAnswer<'_>, Told); 3] = [
+            ((&put).into(), (Some((Some(6), Some(3))), None)),
+            ((&del).into(), (Some((Some(7), None)), None)),
+            ((&err).into(), (None, Some((Some(5), 3)))),
+        ];
+        for (answer, told) in cases {
+            let mut out = Staged::default();
+            assert_eq!(out.send_buffer(answer, given()), Ok(()));
+            assert_eq!((out.sent, out.errs), told, "the default");
+            let mut out = Staged::default();
+            let from = ReplyFrom {
+                buffer: Some(given()),
+                ..ReplyFrom::default()
+            };
+            assert_eq!(answer.write_as(from, &mut out), Ok(()));
+            assert_eq!((out.sent, out.errs), told, "carried by value");
+        }
+
+        let handed = core::cell::Cell::new(None);
+        let mut out = ByValue::new(|_: &QueryAnswer<'_>, from: ReplyFrom<'_>| {
+            handed.set(Some(from.buffer.map(|buffer| buffer.bytes().len())));
+            Ok(())
+        });
+        assert_eq!(out.send_buffer((&put).into(), given()), Ok(()));
+        assert_eq!(handed.take(), Some(Some(3)));
+        assert_eq!(out.send(put), Ok(()));
+        assert_eq!(handed.take(), Some(None), "CONTROL: none given");
     }
 }
 

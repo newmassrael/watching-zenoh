@@ -128,8 +128,21 @@ impl GroupOptions {
     }
 }
 
+/// The code of a stated loopback, which [`loopback_of`] reads.
+#[cfg(feature = "open-table-tool")]
+pub(crate) fn loopback_code(loopback: Option<MulticastLoopback>) -> zext_group_loopback_t {
+    match loopback {
+        None => ZEXT_GROUP_LOOPBACK_SESSION,
+        Some(MulticastLoopback::OsDefault) => ZEXT_GROUP_LOOPBACK_OS_DEFAULT,
+        Some(MulticastLoopback::On) => ZEXT_GROUP_LOOPBACK_ON,
+        Some(MulticastLoopback::Off) => ZEXT_GROUP_LOOPBACK_OFF,
+    }
+}
+
 /// The loopback a code names, `None` for the session's, `Z_EINVAL` for a code no constant names.
-fn loopback_of(code: zext_group_loopback_t) -> Result<Option<MulticastLoopback>, ZResult> {
+pub(crate) fn loopback_of(
+    code: zext_group_loopback_t,
+) -> Result<Option<MulticastLoopback>, ZResult> {
     match code {
         ZEXT_GROUP_LOOPBACK_SESSION => Ok(None),
         ZEXT_GROUP_LOOPBACK_OS_DEFAULT => Ok(Some(MulticastLoopback::OsDefault)),
