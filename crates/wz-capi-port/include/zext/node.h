@@ -581,26 +581,18 @@ ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
  * when the program says its time has moved on: zext_time_base_advanced. Call
  * it each time the time moves on, whichever build the program links.
  *
- * WHO OWNS WHAT. The program makes the time base (zext_time_base_new_in) and
- * holds it. A config given it holds a reference, and so does a session opened
- * from that config, for as long as the session runs; the program's own
- * reference goes with zext_time_base_drop. The program's drop(context),
- * when it is not NULL, runs once, after the last read, when the last
- * reference goes.
- *
- * WHERE IT LIES. The time base lies in storage the program gives
- * zext_time_base_new_in, so making one takes no memory of the library's:
- * zext_time_base_storage_size answers how many bytes. Ask it at run time, as a
- * later library may take another number. The storage may start at any address
- * and hold anything: nothing in it is read before it is written. The program
- * keeps it where it is and uses it for nothing else until the time base's
- * drop(context) is called, after the last session that ran on it let go of it:
- * from that call on nothing of the library's reads it, and the storage is the
- * program's again, to free or to give another zext_time_base_new_in. Storage
- * a time base still lies in is not to be given again: the library cannot tell.
- * A time base made with a NULL drop never tells the program its storage is
- * free, so its storage is the library's for as long as the program runs. The
- * handle is the time base's address, so moving the handle moves no time base.
+ * WHO OWNS WHAT. The program makes the time base (zext_time_base_new_in) in
+ * storage of its own and holds it until zext_time_base_drop. STORAGE OF THE
+ * PROGRAM'S (zext.h) says where it may lie, what holds it beside the program
+ * and when the storage is free. Beside a config and a session, each of these
+ * holds a time base given to it, until the call named has returned:
+ *   a stream supervisor     zext_stream_supervisor_drop
+ *   a replay subscriber     zext_replay_subscriber_drop
+ *   a transfer receiver     zext_transfer_receiver_drop
+ *   a bound transfer endpoint
+ *                           zext_transfer_endpoint_drop
+ * The table's drop(context), when it is not NULL, runs once, after the last
+ * read, when the last of them let go.
  */
 #if defined(ZEXT_FEATURE_TIME_BASE) && ZEXT_FEATURE_TIME_BASE == 1
 /* The bytes of storage a time base takes, wherever the storage starts, written
@@ -666,23 +658,12 @@ zext_internal_time_base_check(const zext_owned_time_base_t *this_);
  * session, possibly several at once, and must be safe to call that way; it
  * must not drop the source.
  *
- * WHO OWNS WHAT. As with a time base: the program makes the source
- * (zext_entropy_new_in) and holds it. A config given it holds a reference, and
- * so does a session opened from that config, for as long as the session
- * runs; the program's own reference goes with zext_entropy_drop. The
- * program's drop(context), when it is not NULL, runs once, after the last
- * fill, when the last reference goes.
- *
- * WHERE IT LIES. As with a time base: the source lies in storage the program
- * gives zext_entropy_new_in, as many bytes as zext_entropy_storage_size
- * answers, at any address and holding anything. The program keeps it where it
- * is and uses it for nothing else until the source's drop(context) is called:
- * from that call on the storage is the program's again, to free or to give
- * another zext_entropy_new_in. Storage a source still lies in is not to be
- * given again: the library cannot tell. A source made with a NULL drop never
- * tells the program its storage is free, so its storage is the library's for
- * as long as the program runs. The handle is the source's address, so moving
- * the handle moves no source.
+ * WHO OWNS WHAT. The program makes the source (zext_entropy_new_in) in storage
+ * of its own and holds it until zext_entropy_drop. STORAGE OF THE PROGRAM'S
+ * (zext.h) says where it may lie, what holds it beside the program and when
+ * the storage is free: a config and a session hold a source, and nothing
+ * else does. The table's drop(context), when it is not NULL, runs once, after
+ * the last fill, when the last of them let go.
  */
 #if defined(ZEXT_FEATURE_ENTROPY_SOURCE) && ZEXT_FEATURE_ENTROPY_SOURCE == 1
 /* The bytes of storage an entropy source takes, wherever the storage starts,

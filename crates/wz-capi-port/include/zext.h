@@ -54,6 +54,52 @@
  * length says how many of them name the node and the array may be copied to or
  * from a z_id_t whole.
  *
+ * STORAGE OF THE PROGRAM'S. A time base, an entropy source and a transport of
+ * the program's (zext_time_base_new_in, zext_entropy_new_in,
+ * zext_transport_new_in) each lie in storage the program gives, and the
+ * library takes no memory of its own for one. The object's
+ * zext_*_storage_size answers how many bytes: one number for as long as the
+ * process runs, which another library may answer otherwise, so ask it at run
+ * time. The storage may start at any address and hold anything. Nothing it
+ * holds is read, so an object that lies there still is written over and not
+ * refused: give storage again only once it is free. The handle is the
+ * object's address, so moving the handle moves nothing in the storage.
+ *
+ * The storage is free, to release or to give again, once the program's own
+ * handle went with zext_time_base_drop, zext_entropy_drop or
+ * zext_transport_drop and nothing else holds the object, whether its table
+ * has a drop or not. Nothing of the library's reads the storage, calls the
+ * table's functions or passes its context after that. What may hold an
+ * object, each until the call named here has returned:
+ *   a config given it, a clone of one too
+ *                      z_config_drop, or the call that took the config: an
+ *                      open leaves the hold to the session it opened, and to
+ *                      nothing where it was refused
+ *   a session on it    z_session_drop, called outside every callback of the
+ *                      session's. z_close is not enough, nor is any answer
+ *                      of zext_close
+ *   what else is named at the object, by the text of its WHO OWNS WHAT.
+ * @arm(multi-threaded)
+ * A session dropped inside a callback that a thread of the library's runs
+ * holds the object until that thread has left the session. The table's drop
+ * tells it, on that thread, and nothing does where the drop is NULL.
+ * @arm-end
+ * @arm(single-threaded)
+ * A session dropped while another session of the program is open may stand,
+ * with what it holds, until its peers read its links to their ends: at the
+ * latest until the last session of the program is dropped. What it holds last
+ * then goes inside a call of another session.
+ * @arm-end
+ *
+ * The table's drop(context), a member of the table and not the handle's
+ * zext_*_drop, tells the same moment. Where it is not NULL it is called once,
+ * by the thread whose call let go last and inside that call, which may be any
+ * call named above or at the object. The storage and the context are the
+ * program's from that call on, so it may release both itself, or give the
+ * storage to another zext_*_new_in. It calls no other function of the library,
+ * and the program holds no lock it takes around a call that may let go last.
+ * A zext_*_new_in that was refused does not call it.
+ *
  * An options struct's *_default writes the library's defaults no further than
  * struct_size, leaving struct_size and the program's bytes past the library's
  * struct as they were, and writes nothing for a struct_size short of the
