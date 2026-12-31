@@ -327,8 +327,8 @@ pub unsafe extern "C" fn zext_open_from(
 /// Write what `config` states as a table into `table`, which owns the bytes; `config` is lent and
 /// stays as it was. `flags` is 0 or `ZEXT_OPEN_TABLE_BOUND`.
 ///
-/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a flag it does not take;
-/// `Z_ERR_CONFIG_INVALID_VALUE` for a config that states a secret, the log naming its key and never its
+/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a flag only a table's own head holds, and
+/// `ZEXT_ERR_UNSUPPORTED` for one this library does not name; `Z_ERR_CONFIG_INVALID_VALUE` for a config that states a secret, the log naming its key and never its
 /// value; the code `z_open` refuses the config with. What only the device brings is judged at the open
 /// alone: a config that names a value of a device's, one that waits for a transport it was not handed,
 /// an own address it does not have, and the material of its TLS files. The slice is null on every
@@ -351,6 +351,9 @@ pub unsafe extern "C" fn zext_open_table_from_config(
         let Some(state) = crate::abi::handle_ref::<z_loaned_config_t, ConfigState>(config) else {
             return Z_ERR_NULL;
         };
+        if flags & !super::frame::KNOWN_FLAGS != 0 {
+            return ZEXT_ERR_UNSUPPORTED;
+        }
         if flags & !ZEXT_OPEN_TABLE_BOUND != 0 {
             return Z_EINVAL;
         }

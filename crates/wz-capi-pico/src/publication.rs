@@ -602,8 +602,8 @@ impl Stated {
     }
 
     /// What `members`, options this build reads whole, state: `ZEXT_ERR_UNSUPPORTED` for a QoS
-    /// bit, a fallback or a way to send to a set this build does not know, `Z_EINVAL` for a value
-    /// out of its range and for a node stated beside a set of them.
+    /// bit this build does not know and for a fallback, or the library's choice, with no node,
+    /// `Z_EINVAL` for a value that names nothing and for a node stated beside a set of them.
     ///
     /// # Safety
     /// The destination of `members` is null or a readable id, and its set null or that many.
@@ -621,12 +621,12 @@ impl Stated {
             Some(id) => Some(node_of(id)?),
             None => None,
         };
-        // Read before the set it says how to read: another value states nothing this build sends.
+        // Read before the set it says how to read.
         #[cfg(feature = "publication-reached-targets")]
         let reached = match members.targets_mode {
             ZEXT_TARGETS_ALL_OR_NONE => false,
             ZEXT_TARGETS_REACHED => true,
-            _ => return Err(ZEXT_ERR_UNSUPPORTED),
+            _ => return Err(Z_EINVAL),
         };
         // SAFETY: the caller's: null or `target_count` readable ids.
         #[cfg(feature = "publication-targets")]
@@ -647,20 +647,22 @@ impl Stated {
         };
         #[cfg(not(feature = "publication-targets"))]
         let everyone = Reach::Everyone;
-        // A fallback falls back from the one node a write is addressed to: another value, or one
-        // with no node, states nothing this build sends.
+        // A fallback falls back from the one node a write is addressed to: one with no node
+        // states nothing this build sends.
         #[cfg(feature = "publication-fallback")]
         let fallback = match members.fallback {
             ZEXT_WRITE_FALLBACK_NONE => NodeFallback::Nothing,
             ZEXT_WRITE_FALLBACK_GROUP if destination.is_some() => NodeFallback::Groups,
-            _ => return Err(ZEXT_ERR_UNSUPPORTED),
+            ZEXT_WRITE_FALLBACK_GROUP => return Err(ZEXT_ERR_UNSUPPORTED),
+            _ => return Err(Z_EINVAL),
         };
         // Whose choice the one node was says nothing of a write to none.
         #[cfg(feature = "publication-fallback")]
         let by_library = match members.destination_by {
             ZEXT_DESTINATION_BY_PROGRAM => false,
             ZEXT_DESTINATION_BY_LIBRARY if destination.is_some() => true,
-            _ => return Err(ZEXT_ERR_UNSUPPORTED),
+            ZEXT_DESTINATION_BY_LIBRARY => return Err(ZEXT_ERR_UNSUPPORTED),
+            _ => return Err(Z_EINVAL),
         };
         let to = destination.map_or(everyone, |zid| {
             Reach::Node(StatedNode {
@@ -3380,8 +3382,8 @@ mod tests {
 
     /// A write's fallback falls back from the one node it is addressed to: the groups' fallback
     /// with a destination is read and laid on the write, and so is no fallback; the groups'
-    /// fallback with no destination, a value this library has no meaning for, or a reserved byte
-    /// past the set is `ZEXT_ERR_UNSUPPORTED`. A report of the sends is read, lent to the write
+    /// fallback with no destination, or a reserved byte past the set, is `ZEXT_ERR_UNSUPPORTED`, and
+    /// a value that names no fallback `Z_EINVAL`, with a destination and without. A report of the sends is read, lent to the write
     /// and counts nothing; one the door cannot fill is the code its read
     /// answered, the CONTROL its counts untouched. Turned red by a fallback taken with no node, an
     /// unknown value read as none, a report not laid on the write, or counts the program left
@@ -3429,11 +3431,13 @@ mod tests {
             ZEXT_ERR_UNSUPPORTED,
             "a fallback with no node to fall back from"
         );
-        assert_eq!(
-            answer(&falling(2, &node), policy),
-            ZEXT_ERR_UNSUPPORTED,
-            "a fallback this library has no meaning for"
-        );
+        for destination in [core::ptr::null(), core::ptr::from_ref(&node)] {
+            assert_eq!(
+                answer(&falling(ZEXT_WRITE_FALLBACK_GROUP + 1, destination), policy),
+                Z_EINVAL,
+                "a value that names no fallback"
+            );
+        }
         let reserved = zext_put_options_t {
             reserved_fallback: [0, 1, 0, 0, 0, 0],
             ..falling(ZEXT_WRITE_FALLBACK_NONE, &node)
@@ -3475,9 +3479,9 @@ mod tests {
 
     /// A put to a node the library chose itself is made while the session's `targeted-publication`
     /// is off, which says what a program may name; the CONTROL, the same node of the program's, is
-    /// refused. With no node, or at a value this library has no meaning for, it is
-    /// `ZEXT_ERR_UNSUPPORTED`. Turned red by the policy asked of the library's choice, or by the
-    /// choice read with no node.
+    /// refused. With no node it is `ZEXT_ERR_UNSUPPORTED`, and a value that names no chooser
+    /// `Z_EINVAL`. Turned red by the policy asked of the library's choice, or by the choice read
+    /// with no node.
     #[cfg(feature = "publication-fallback")]
     #[test]
     fn a_node_the_library_chose_is_put_to_whatever_the_policy_says() {
@@ -3505,7 +3509,10 @@ mod tests {
         );
         let nobody = chosen(ZEXT_DESTINATION_BY_LIBRARY, core::ptr::null());
         assert_eq!(answer(&nobody, policy), ZEXT_ERR_UNSUPPORTED);
-        assert_eq!(answer(&chosen(2, &node), policy), ZEXT_ERR_UNSUPPORTED);
+        let unnamed = ZEXT_DESTINATION_BY_LIBRARY + 1;
+        for destination in [core::ptr::null(), core::ptr::from_ref(&node)] {
+            assert_eq!(answer(&chosen(unnamed, destination), policy), Z_EINVAL);
+        }
     }
 
     /// Put options naming `count` ids at `at`, nothing else stated.
@@ -3585,9 +3592,8 @@ mod tests {
 
     /// A list sent to the nodes reached alone may be empty, lie nowhere and name a node twice, and is
     /// laid on the write as such with a report of its sends whether or not the program handed one; a
-    /// count over a null array is `Z_ERR_NULL`, an all-zero id, or a list beside a destination,
-    /// `Z_EINVAL`, and a mode this library has no meaning for, or a reserved byte,
-    /// `ZEXT_ERR_UNSUPPORTED`. The CONTROL is the same repeated ids as a set, refused. Turned red by a
+    /// count over a null array is `Z_ERR_NULL`, an all-zero id, a list beside a destination or a
+    /// value that names no mode `Z_EINVAL`, and a reserved byte `ZEXT_ERR_UNSUPPORTED`. The CONTROL is the same repeated ids as a set, refused. Turned red by a
     /// list read as a set, by an empty one read as no set, which goes to every node, or by a set
     /// read as a list.
     #[cfg(feature = "publication-reached-targets")]
@@ -3640,10 +3646,10 @@ mod tests {
         };
         assert_eq!(answer(&both, policy), Z_EINVAL, "one node and a list");
         let unknown = zext_put_options_t {
-            targets_mode: 2,
+            targets_mode: ZEXT_TARGETS_REACHED + 1,
             ..addressed_to(twice.as_ptr(), 1)
         };
-        assert_eq!(answer(&unknown, policy), ZEXT_ERR_UNSUPPORTED);
+        assert_eq!(answer(&unknown, policy), Z_EINVAL);
         let reserved = zext_put_options_t {
             reserved_targets_mode: [0, 0, 0, 0, 0, 0, 1],
             ..listed(twice.as_ptr(), 1)

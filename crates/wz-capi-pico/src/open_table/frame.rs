@@ -40,7 +40,7 @@ pub(crate) const ASKS_TRANSPORT: u32 = 1 << 1;
 /// It names values the device brings.
 pub(crate) const ASKS_VALUES: u32 = 1 << 2;
 /// Every flag this library knows.
-const KNOWN_FLAGS: u32 = BOUND | ASKS_TRANSPORT | ASKS_VALUES;
+pub(crate) const KNOWN_FLAGS: u32 = BOUND | ASKS_TRANSPORT | ASKS_VALUES;
 
 /// The mark of a part that a library which does not know it refuses, in the half of the part's first
 /// word above its number.

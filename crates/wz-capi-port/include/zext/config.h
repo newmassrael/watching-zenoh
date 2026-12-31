@@ -403,7 +403,8 @@ zext_runtime_limits_apply_document(const char *json5);
  * config is lent and stays as it was. flags is 0 or ZEXT_OPEN_TABLE_BOUND: what
  * the table asks is the config's to say.
  *
- * Z_OK; ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a flag it does not take;
+ * Z_OK; ZEXT_ERR_NULL for a NULL argument; Z_EINVAL for a flag only a table's own
+ * head holds; ZEXT_ERR_UNSUPPORTED for a bit no ZEXT_OPEN_TABLE_* names;
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a config that states a secret, the log naming
  * its key and never its value; the code z_open refuses the config with. What only
  * the device brings is judged at the open alone: the whole of a config that names

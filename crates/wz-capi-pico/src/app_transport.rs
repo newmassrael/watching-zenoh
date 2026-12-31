@@ -247,9 +247,10 @@ pub unsafe extern "C" fn zext_transport_storage_size(out: *mut usize) -> ZResult
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `this_`, `storage` or `transport`, or a NULL `open`, `send` or
 /// `close`;
-/// Z_EINVAL for a `struct_size` short of `close`, a `datagram_facts` bit no
-/// `ZEXT_DATAGRAM_FACT_*` names, or a `len` short of what `zext_transport_storage_size` says;
-/// ZEXT_ERR_UNSUPPORTED for a `reserved` that is not 0, or for a `struct_size` past this build's
+/// Z_EINVAL for a `struct_size` short of `close`, or a `len` short of what
+/// `zext_transport_storage_size` says;
+/// ZEXT_ERR_UNSUPPORTED for a `datagram_facts` bit no `ZEXT_DATAGRAM_FACT_*` names, for a
+/// `reserved` that is not 0, or for a `struct_size` past this build's
 /// table with a call set this build does not have.
 ///
 /// # Safety
@@ -283,7 +284,7 @@ pub unsafe extern "C" fn zext_transport_new_in(
             return crate::result::ZEXT_ERR_UNSUPPORTED;
         }
         let Some(facts) = DatagramFacts::from_bits(calls.datagram_facts) else {
-            return Z_EINVAL;
+            return crate::result::ZEXT_ERR_UNSUPPORTED;
         };
         // Judged before the calls are taken, whose drop is the program's.
         let Some(at) = Lent::lay_in(storage, len, TransportHold::LAYOUT) else {
@@ -1185,7 +1186,11 @@ mod tests {
             unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
         }
         let (code, this) = transport_stating(4);
-        assert_eq!(code, Z_EINVAL, "a fact this build does not read");
+        assert_eq!(
+            code,
+            crate::result::ZEXT_ERR_UNSUPPORTED,
+            "a fact this build does not read"
+        );
         // SAFETY: `this` is a slot the door wrote.
         assert!(!unsafe { zext_internal_transport_check(&this) });
     }

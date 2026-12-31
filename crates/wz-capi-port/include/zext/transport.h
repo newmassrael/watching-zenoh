@@ -465,11 +465,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_transport_storage_size(size_t *out);
  * bytes at storage (WHO OWNS WHAT). this_ holds the null state on every error,
  * and storage is then untouched. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage
  * or transport, or a NULL open, send or close; Z_EINVAL for a struct_size
- * short of the end of close, a datagram_facts bit no ZEXT_DATAGRAM_FACT_*
- * names, or a len under what zext_transport_storage_size answers;
- * ZEXT_ERR_UNSUPPORTED for a reserved that is not 0, or for a struct_size past
- * this library's table whose bytes past it are not all zero. Since revision
- * @abi-revision(storage-told-its-length).
+ * short of the end of close, or a len under what zext_transport_storage_size
+ * answers; ZEXT_ERR_UNSUPPORTED for a datagram_facts bit no
+ * ZEXT_DATAGRAM_FACT_* names (since revision
+ * @abi-revision(unnamed-values-answers)), for a reserved that is not 0, or
+ * for a struct_size past this library's table whose bytes past it are not all
+ * zero. Since revision @abi-revision(storage-told-its-length).
  *
  * THE SIZE OF A TABLE. A table of the program's calls (this one and
  * zext_time_base_t) is read no further than its struct_size; a call past it

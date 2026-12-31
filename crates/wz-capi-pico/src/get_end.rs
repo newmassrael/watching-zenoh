@@ -325,11 +325,12 @@ unsafe impl crate::sized_in::SizedIn for zext_liveliness_get_options_t {
     feature = "switch-doors"
 ))]
 impl zext_get_options_t {
-    /// How the options ask their destination where no link reaches it, or `ZEXT_ERR_UNSUPPORTED`
-    /// for options that ask what this build does not do: a fallback it does not ask (any but none,
-    /// or the groups' with a destination under `get-to-peer`), a reserved byte set, or a member of
-    /// a capability it lacks (`ended` without `get-options`, a set of links without
-    /// `switch-doors`, a report without `link-report`). A destination without `get-to-peer` is
+    /// How the options ask their destination where no link reaches it; `ZEXT_ERR_UNSUPPORTED` for
+    /// options that ask what this build does not do: a fallback it does not ask (any but none, or
+    /// the groups' with a destination under `get-to-peer`), a reserved byte set, or a member of a
+    /// capability it lacks (`ended` without `get-options`, a set of links without
+    /// `switch-doors`, a report without `link-report`); and `Z_EINVAL` for a value that names no
+    /// fallback. A destination without `get-to-peer` is
     /// refused where it is addressed (`addressed_to`).
     fn fallback_asked(&self) -> Result<wz_session_core::peer_target::NodeFallback, ZResult> {
         use wz_session_core::peer_target::NodeFallback;
@@ -352,7 +353,10 @@ impl zext_get_options_t {
             {
                 Ok(NodeFallback::GroupsEveryMember)
             }
-            _ => Err(crate::result::ZEXT_ERR_UNSUPPORTED),
+            ZEXT_GET_FALLBACK_GROUP | ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER => {
+                Err(crate::result::ZEXT_ERR_UNSUPPORTED)
+            }
+            _ => Err(crate::result::Z_EINVAL),
         }
     }
 }
@@ -496,8 +500,8 @@ fn told_door(
 /// asked on, the one node it is asked of, admitted as `crate::get_to_peer::target_of` admits it,
 /// and where its end is told. With NULL `ext`, `z_get`. `ext`'s own refusals (the size rule's
 /// codes, `ZEXT_ERR_UNSUPPORTED` for a fallback this build does not ask, a reserved byte or a member
-/// of a capability the build lacks set), a refused destination and a refused set are answered once the closure and the
-/// options are consumed, `ended` told `ZEXT_GET_REFUSED` where the build tells an end.
+/// of a capability the build lacks set, `Z_EINVAL` for a value that names no fallback), a refused
+/// destination and a refused set are answered once the closure and the options are consumed, `ended` told `ZEXT_GET_REFUSED` where the build tells an end.
 ///
 /// # Safety
 /// As `z_get`; `ext` is null or points at options of their `struct_size`.
@@ -628,7 +632,7 @@ unsafe fn links_of(
 ///
 /// A fallback is `ZEXT_ERR_UNSUPPORTED` with a destination or without: it states that the groups
 /// holding the node are asked where no link reaches it, and a liveliness get addressed to one node
-/// is asked of no group. zenoh-pico's twin has neither member.
+/// is asked of no group. A value that names no fallback is `Z_EINVAL`. zenoh-pico's twin has neither member.
 ///
 /// # Safety
 /// As `z_liveliness_get`; `ext` is null or points at options of their `struct_size`.
@@ -653,12 +657,15 @@ pub unsafe extern "C" fn zext_liveliness_get(
                 zext_liveliness_get_options_t::default()
             }
         };
-        if asked.fallback != 0
-            || asked.reserved != [0; 7]
+        let unread = asked.reserved != [0; 7]
             || asked.reserved_size.iter().any(|byte| *byte != 0)
-            || (cfg!(not(feature = "switch-doors")) && asked.links.slots != 0)
-        {
-            refused = crate::result::ZEXT_ERR_UNSUPPORTED;
+            || (cfg!(not(feature = "switch-doors")) && asked.links.slots != 0);
+        match asked.fallback {
+            ZEXT_GET_FALLBACK_NONE if !unread => {}
+            fallback if unread || fallback <= ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER => {
+                refused = crate::result::ZEXT_ERR_UNSUPPORTED;
+            }
+            _ => refused = crate::result::Z_EINVAL,
         }
         let addressed = if asked.destination.is_null() {
             Ok(None)
@@ -919,8 +926,9 @@ mod members {
     }
 
     /// Each groups' fallback is read with a destination in a build that addresses gets, and
-    /// refused with the options without a destination, in a build that cannot address one, and as
-    /// any value past the three; none with a destination is the CONTROL. Turned red by
+    /// `ZEXT_ERR_UNSUPPORTED` without a destination and in a build that cannot address one; a value
+    /// that names none is `Z_EINVAL`, with a destination and without, and none with a destination is
+    /// the CONTROL. Turned red by
     /// `fallback_asked` taking a groups' fallback without a destination, refusing it with one
     /// under `get-to-peer`, or reading the every-member one as the node's alone.
     #[test]
@@ -971,10 +979,12 @@ mod members {
                 "no destination to fall back from: {fallback}"
             );
         }
-        assert_eq!(
-            read(ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER + 1, &node),
-            Err(ZEXT_ERR_UNSUPPORTED)
-        );
+        for destination in [core::ptr::null(), core::ptr::from_ref(&node)] {
+            assert_eq!(
+                read(ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER + 1, destination),
+                Err(crate::result::Z_EINVAL)
+            );
+        }
     }
 }
 
@@ -1304,7 +1314,14 @@ mod tests {
             code
         };
         for destination in [core::ptr::null(), core::ptr::from_ref(&node)] {
-            assert_eq!(asked(1, destination), ZEXT_ERR_UNSUPPORTED);
+            for named in [
+                ZEXT_GET_FALLBACK_GROUP,
+                ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER,
+            ] {
+                assert_eq!(asked(named, destination), ZEXT_ERR_UNSUPPORTED);
+            }
+            let unnamed = ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER + 1;
+            assert_eq!(asked(unnamed, destination), Z_EINVAL);
         }
         let to_node = if cfg!(feature = "get-to-peer") {
             Z_ERR_NULL
