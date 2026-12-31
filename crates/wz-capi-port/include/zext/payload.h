@@ -104,16 +104,12 @@ typedef struct zext_moved_instance_keyer_t {
   zext_owned_instance_keyer_t _this;
 } zext_moved_instance_keyer_t;
 
-/* The options of a keyer, read by zext_instance_keyer_new under SIZED
- * STRUCTS (zext.h): the storage of the last value of each instance. The
+/* The options of a keyer, read by the functions that size and make one under
+ * SIZED STRUCTS (zext.h): the last value it keeps of each instance. The
  * program takes the defaults from zext_instance_keyer_options_default. */
 typedef struct zext_instance_keyer_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-  uint8_t *storage;      /* the last values, value_capacity bytes per
-                            instance; the program's, valid and untouched until
-                            the keyer is dropped */
-  size_t storage_len;
-  size_t value_capacity; /* 0 keeps no last values */
+  size_t value_capacity; /* the longest last value kept; 0 keeps none */
 } zext_instance_keyer_options_t;
 
 /* What a keyer read of one sample, written by the functions that key a
@@ -148,38 +144,56 @@ typedef struct zext_instance_keyer_counts_t {
 } zext_instance_keyer_counts_t;
 
 /* Write the defaults of a keyer's options no further than struct_size: no
- * storage, so no last values kept. */
+ * last values kept. */
 #if defined(ZEXT_FEATURE_INSTANCE_KEY) && ZEXT_FEATURE_INSTANCE_KEY == 1
 ZEXT_API void ZEXT_CALL
 zext_instance_keyer_options_default(zext_instance_keyer_options_t *this_);
 
-/* A keyer of the message description names, over the schema in the len
- * bytes at bytes, a FileDescriptorSet. description is JSON:
+/* The storage a keyer of instances takes under options, wherever it starts:
+ * the room of each instance's last value, 0 for a keyer that keeps none, as
+ * for NULL options. instances is the product of the lists of the description;
+ * zext_instance_keyer_get_instances answers it of a keyer made with no last
+ * values. *out is 0 on every error. Z_OK; Z_EINVAL for no instance;
+ * ZEXT_ERR_NULL for a NULL out; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past
+ * what an object may take.
+ * Since revision @abi-revision(keyer-storage-told-its-length). */
+ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_storage_size(
+    size_t instances, const zext_instance_keyer_options_t *options,
+    size_t *out);
+
+/* A keyer built in the storage_len bytes at storage, which may start at any
+ * address and hold anything, and are the program's again once the keyer is
+ * dropped; not read, and may be NULL, for a keyer that keeps no last values.
+ * It is of the message description names, over the schema in the len bytes at
+ * bytes, a FileDescriptorSet. description is JSON:
  *   {"message": "<full name, package included>",
  *    "fields": [{"path": "<field>" or "<holder>.<field>",
  *                "values": [<integer>, {"range": [<low>, <high>]}, ...]
  *                          or ["<string>", ...]}, ...],
  *    "report_interval_ms": <n>}
  * options may be NULL (no last values). On ZEXT_ERR_CONFIG_INVALID_VALUE (-89),
- * for a schema, a description or storage that is refused, refusal (which may
- * be NULL) holds the reason, beginning schema, description or storage, or
- * naming the limit exceeded. ZEXT_ERR_NULL (-127) for a NULL argument the call
+ * for a schema or a description that is refused, refusal (which may be NULL)
+ * holds the reason, beginning schema or description, or naming the limit
+ * exceeded. ZEXT_ERR_NULL (-127) for a NULL argument the call
  * needs, NULL bytes with a length, or NULL storage with a value_capacity;
- * Z_EINVAL (-75) for a description that is not UTF-8;
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY (-78), refusal left null, when the heap has no
- * room for the keyer or for the reason. */
+ * Z_EINVAL (-75) for a description that is not UTF-8, or a storage_len short
+ * of what zext_instance_keyer_storage_size answers for the instances of the
+ * description; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY (-78), refusal left null, when the
+ * heap has no room for the keyer or for the reason.
+ * Since revision @abi-revision(keyer-storage-told-its-length). */
 ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_from_descriptor_set(
-    zext_owned_instance_keyer_t *this_, const uint8_t *bytes, size_t len,
-    const char *description, const zext_instance_keyer_options_t *options,
-    z_owned_string_t *refusal);
+    zext_owned_instance_keyer_t *this_, void *storage, size_t storage_len,
+    const uint8_t *bytes, size_t len, const char *description,
+    const zext_instance_keyer_options_t *options, z_owned_string_t *refusal);
 #if defined(ZEXT_FEATURE_PROTO_TEXT) && ZEXT_FEATURE_PROTO_TEXT == 1
-/* The same keyer over the file_count .proto files (every one is read, with
- * what it imports), in a build with proto-text. ZEXT_ERR_NULL also for NULL files
+/* The same keyer, in the len bytes at storage, over the file_count .proto
+ * files (every one is read, with what it imports), in a build with proto-text. ZEXT_ERR_NULL also for NULL files
  * with a count or a file with a NULL name or text; Z_EINVAL for any text that
- * is not UTF-8. */
-ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_new(
-    zext_owned_instance_keyer_t *this_, const zext_proto_file_t *files,
-    size_t file_count, const char *description,
+ * is not UTF-8.
+ * Since revision @abi-revision(keyer-storage-told-its-length). */
+ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_new_in(
+    zext_owned_instance_keyer_t *this_, void *storage, size_t len,
+    const zext_proto_file_t *files, size_t file_count, const char *description,
     const zext_instance_keyer_options_t *options, z_owned_string_t *refusal);
 #endif
 /* How many instances the keyer's lists make: the streams a receiver or a
@@ -523,13 +537,16 @@ zext_internal_message_payload_check(const zext_owned_message_payload_t *this_);
 
 typedef void (ZEXT_CALL *zext_pfn_instance_keyer_options_default_t)(
     zext_instance_keyer_options_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_storage_size_t)(
+    size_t instances, const zext_instance_keyer_options_t *options,
+    size_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_from_descriptor_set_t)(
-    zext_owned_instance_keyer_t *this_, const uint8_t *bytes, size_t len,
-    const char *description, const zext_instance_keyer_options_t *options,
-    z_owned_string_t *refusal);
-typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_new_t)(
-    zext_owned_instance_keyer_t *this_, const zext_proto_file_t *files,
-    size_t file_count, const char *description,
+    zext_owned_instance_keyer_t *this_, void *storage, size_t storage_len,
+    const uint8_t *bytes, size_t len, const char *description,
+    const zext_instance_keyer_options_t *options, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_new_in_t)(
+    zext_owned_instance_keyer_t *this_, void *storage, size_t len,
+    const zext_proto_file_t *files, size_t file_count, const char *description,
     const zext_instance_keyer_options_t *options, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_instance_keyer_get_instances_t)(
     const zext_loaned_instance_keyer_t *this_, size_t *out);

@@ -822,7 +822,7 @@
 "off_axis wz-capi-pico placed-channels" = ""
 
 # `proto-text` gates the doors `zext_payload_schema_new` (inside `message-payload`'s
-# module) and `zext_instance_keyer_new` (inside `instance-key`'s), which read a schema
+# module) and `zext_instance_keyer_new_in` (inside `instance-key`'s), which read a schema
 # from `.proto` text, and, beside either of those two, `pub mod proto_file`, whose one
 # public item is the `zext_proto_file_t` struct both take, declared in `zext.h`; off
 # by default, as upstream has no such doors and a schema is otherwise read from the

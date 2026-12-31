@@ -946,7 +946,7 @@ instance-key = [
 # serializer refuses no value; without it the serializer keeps no quota and links none of it.
 serialize-quota = ["wz-session-core/serialize-quota"]
 # `proto-text`: the doors that read a schema from the `.proto` text the program hands over when it
-# runs (`zext_payload_schema_new`, `zext_instance_keyer_new`, `zext_proto_file_t`), over the
+# runs (`zext_payload_schema_new`, `zext_instance_keyer_new_in`, `zext_proto_file_t`), over the
 # text reader of `wz-app-frame` (its tokenizer, parser and linker). Without it a schema is read
 # only from the `FileDescriptorSet` `protoc` compiled the files into when the program was built
 # (`zext_payload_schema_from_descriptor_set`, `zext_instance_keyer_from_descriptor_set`) and

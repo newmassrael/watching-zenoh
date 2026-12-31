@@ -758,6 +758,7 @@ mod last_timestamp;
     all(
         not(wz_additional_apart),
         any(
+            feature = "instance-key",
             feature = "message-payload",
             feature = "replay-cache",
             feature = "transfer-receiver"

@@ -82,7 +82,7 @@ typedef uint16_t zext_event_source_t;
                                                      channel's, 0 where it has
                                                      none */
 /* An instance key reported the samples it dropped (a build with the
- * instance-key capability too; see zext_instance_keyer_new). Three integers:
+ * instance-key capability too; see zext_instance_keyer_new_in). Three integers:
  * why the latest of them was dropped, which key field, and how many were
  * dropped since the last report. */
 #define ZEXT_EVENT_SOURCE_INSTANCE_KEY_DROPPED ((zext_event_source_t)0xFF02)

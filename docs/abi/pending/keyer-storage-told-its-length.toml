@@ -1,0 +1,11 @@
+summary = '''
+`zext_instance_keyer_new_in` takes the place of `zext_instance_keyer_new`, and it and
+`zext_instance_keyer_from_descriptor_set` take the storage of the last values with its length as arguments;
+`zext_instance_keyer_storage_size` answers the bytes to give for as many instances under the keyer's options.
+The members `storage` and `storage_len` of `zext_instance_keyer_options_t` are gone. Storage shorter than the
+answer is refused with `Z_EINVAL` and a null `refusal`, where it was `ZEXT_ERR_CONFIG_INVALID_VALUE` with a
+reason.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

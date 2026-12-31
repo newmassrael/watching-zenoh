@@ -967,23 +967,20 @@ mod additional {
         let set = compiled::set();
         let null = core::ptr::null_mut();
         let mut kept = [0u8; 64];
+        let (at, len) = (kept.as_mut_ptr().cast(), kept.len());
         let options = zext_instance_keyer_options_t {
-            storage: kept.as_mut_ptr(),
-            storage_len: kept.len(),
             value_capacity: 16,
             ..zext_instance_keyer_options_t::default()
         };
-        let short = zext_instance_keyer_options_t {
-            value_capacity: 17,
-            ..options
-        };
         type Options = zext_instance_keyer_options_t;
         let make = |this: &mut Keyer, key: &CStr, options: &Options, reason| {
-            // SAFETY: the set is readable for its length, the description a C string, the options'
-            // storage longer-lived than the keyer, and the slot null or writable.
+            // SAFETY: the set is readable for its length, the description a C string, the storage
+            // longer-lived than the keyer, and the slot null or writable.
             unsafe {
                 zext_instance_keyer_from_descriptor_set(
                     this,
+                    at,
+                    len,
                     set.as_ptr(),
                     set.len(),
                     key.as_ptr(),
@@ -1013,8 +1010,10 @@ mod additional {
                 let files = proto_files_of(&texts);
                 // SAFETY: as above; the files and their texts outlive the call.
                 unsafe {
-                    zext_instance_keyer_new(
+                    zext_instance_keyer_new_in(
                         this,
+                        at,
+                        len,
                         files.as_ptr(),
                         files.len(),
                         KEY.as_ptr(),
@@ -1039,10 +1038,6 @@ mod additional {
                 make(&mut unsafe { core::mem::zeroed() }, key, &options, reason)
             });
         }
-        each_refused_of_a_refusal(&"a storage too short", |reason| {
-            // SAFETY: as above.
-            make(&mut unsafe { core::mem::zeroed() }, KEY, &short, reason)
-        });
 
         // SAFETY: the keyer is this frame's, made over what outlives it and dropped here.
         unsafe {

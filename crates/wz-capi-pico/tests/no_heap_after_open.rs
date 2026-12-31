@@ -1554,11 +1554,13 @@ impl Keyed {
         assert_eq!(
             zext_instance_keyer_from_descriptor_set(
                 &mut keyer,
+                std::ptr::null_mut(),
+                0,
                 INSTANCE_SET.as_ptr(),
                 INSTANCE_SET.len(),
                 INSTANCE_DESCRIPTION.as_ptr(),
                 std::ptr::null(),
-                std::ptr::null_mut(),
+                std::ptr::null_mut()
             ),
             Z_OK,
             "a keyer of the synthetic schema is made"

@@ -200,25 +200,27 @@ int main(void) {
 
     /* The keyer: the program's compiled schema (every file it imports is in the set too), the
      * description of the key, and the storage of the last values, VALUE_ROOM bytes for each
-     * instance, which stays the program's memory. */
+     * instance, which stays the program's memory: zext_instance_keyer_storage_size answers how
+     * much a keyer of as many instances takes. */
     zext_instance_keyer_options_t options = {.struct_size = sizeof(zext_instance_keyer_options_t)};
     zext_instance_keyer_options_default(&options);
-    options.storage = last_values;
-    options.storage_len = sizeof last_values;
     options.value_capacity = VALUE_ROOM;
+    size_t needed = 0;
+    CHECK(zext_instance_keyer_storage_size(INSTANCES, &options, &needed) == Z_OK && needed <= sizeof last_values,
+          "%zu bytes hold no last value of each instance", sizeof last_values);
 
     /* Refused by name: a description that names a field the message does not have. */
     zext_owned_instance_keyer_t wrong;
     z_owned_string_t refusal;
-    z_result_t rc = zext_instance_keyer_from_descriptor_set(&wrong, SCHEMA, sizeof SCHEMA, WRONG_DESCRIPTION,
-                                                              &options, &refusal);
+    z_result_t rc = zext_instance_keyer_from_descriptor_set(&wrong, last_values, sizeof last_values, SCHEMA,
+                                                            sizeof SCHEMA, WRONG_DESCRIPTION, &options, &refusal);
     show_refusal("zext_instance_keyer_from_descriptor_set", &refusal);
     CHECK(rc == _Z_ERR_CONFIG_INVALID_VALUE, "a description of a field the schema lacks was not refused (rc %d)",
           (int)rc);
     CHECK(!zext_internal_instance_keyer_check(&wrong), "a refused keyer is not the null state");
 
-    rc = zext_instance_keyer_from_descriptor_set(&keyer, SCHEMA, sizeof SCHEMA, DESCRIPTION, &options,
-                                                   &refusal);
+    rc = zext_instance_keyer_from_descriptor_set(&keyer, last_values, sizeof last_values, SCHEMA, sizeof SCHEMA,
+                                                 DESCRIPTION, &options, &refusal);
     show_refusal("zext_instance_keyer_from_descriptor_set", &refusal);
     CHECK(rc == Z_OK, "the keyer was refused (rc %d)", (int)rc);
     if (!zext_internal_instance_keyer_check(&keyer)) return ex_finish();

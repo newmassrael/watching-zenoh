@@ -439,12 +439,12 @@ fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
         let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
         options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
         zext_instance_keyer_options_default(&mut options);
-        options.storage = storage.as_mut_ptr();
-        options.storage_len = storage.len();
         options.value_capacity = ROOM;
         let mut keyer: zext_owned_instance_keyer_t = std::mem::zeroed();
         let rc = zext_instance_keyer_from_descriptor_set(
             &mut keyer,
+            storage.as_mut_ptr().cast(),
+            storage.len(),
             KEYED_SET.as_ptr(),
             KEYED_SET.len(),
             description.as_ptr(),
