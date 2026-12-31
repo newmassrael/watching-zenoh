@@ -3,24 +3,17 @@
 
 //! A real loadable storage volume, written the way a third party would write one.
 //!
-//! Its whole dependency list is `wz-volume-abi`. That is the demonstration: the
-//! ABI crate is sufficient to author a volume, with no session, no runtime and no
-//! wz internals behind it. If this file ever needs another wz crate to compile,
-//! the ABI has leaked and the leak is the bug.
+//! Its whole dependency list is the ABI's two crates: `wz-library-abi`, which every loaded
+//! library shares, and `wz-volume-abi`. That is the demonstration: they are sufficient to author a
+//! volume, with no session, no runtime and no wz internals behind it. If this file ever needs
+//! another wz crate to compile, the ABI has leaked and the leak is the bug.
 //!
 //! ## Why it is durable
 //!
-//! The host keeps an in-memory read mirror over any backend, because the in-tree
-//! `StorageBackend::get` returns a BORROWED value and a store that deserialised
-//! on every read could not satisfy that borrow. A consequence is that a volatile
-//! volume's proof is weak: every read inside one process is answered by the
-//! host's mirror, so "the host called through the vtable" and "the host answered
-//! itself" look identical.
-//!
-//! Surviving a PROCESS restart is not like that. Only the `.so` can supply a
-//! value the previous process stored, and it can only reach the new host through
-//! `store_entries`. So this volume writes one file per key under a root the host
-//! hands it in `configure`, and the witness discriminates on the restart.
+//! The host answers reads from a copy it keeps of what a volume holds, so within one process a read
+//! says nothing of the volume. A value stored by a process that has ended is told by the volume
+//! alone, through `store_entries`: this volume writes a file for each key under the directory it is
+//! opened over, and a test reads them back after a restart, or looks at the files themselves.
 //!
 //! ## Format
 //!
@@ -33,140 +26,113 @@
 //! Each file is a little-endian record of the fields
 //! [`wz_volume_abi::StoredEntry`] carries. Writes go to a temp file and are
 //! renamed into place, so a reader never observes a half-written value.
-//!
-//! ## Observability, out of band
-//!
-//! [`wz_volume_example_puts`] and [`wz_volume_example_creates`] are exported
-//! counters that are deliberately NOT in the vtable. A test that read them
-//! THROUGH the vtable would be asking the mechanism under test to vouch for
-//! itself; resolving a separate symbol makes the count evidence about the vtable
-//! rather than evidence from it.
 
 #[cfg(test)]
 use wz_test_panics as _;
 
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::c_int;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
 
+use wz_library_abi::{
+    read_sized, Entry, HostTable, Instance, Line, Sink, Text, ERR, LOG_INFO, OK, STATUS_SPACE,
+};
 use wz_volume_abi::{
-    EntrySink, StoreConfig, StoreHandle, StoredEntry, VolumeCapability, VolumeEntry, VolumeVTable,
-    DELETED, ERR, HISTORY_LATEST, INSERTED, OK, PERSISTENCE_DURABLE, PERSISTENCE_VOLATILE,
-    REPLACED,
+    StoreConfig, StoredEntry, VolumeCapability, VolumeTable, DELETED, HISTORY_LATEST, INSERTED,
+    PERSISTENCE_DURABLE, REPLACED,
 };
 
-const ID: &[u8] = b"wzvol_example\0";
-const NAME: &[u8] = b"wz-volume-example (durable file volume)\0";
-const VERSION: &[u8] = b"0.1.0\0";
+/// One open volume: the directory its stores live under. The host may open several of one library.
+struct Volume {
+    root: PathBuf,
+    /// The host's table, which stands until the volume is closed.
+    host: *const HostTable,
+}
 
-/// Times `store_put` completed a write. Read via [`wz_volume_example_puts`].
-static PUTS: AtomicU32 = AtomicU32::new(0);
-/// Times `create_store` handed back a live store.
-static CREATES: AtomicU32 = AtomicU32::new(0);
-
-/// The configured root, or `None` until `configure` has been called with one.
-///
-/// A `Mutex` rather than a `OnceLock`: the host may load the same `.so` into a
-/// process that reconfigures it, and a write-once cell would make the second
-/// configuration silently ineffective instead of visible.
-static ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-/// One live store — a directory the keys of one hosted storage live under.
+/// One live store: the directory the keys of one hosted storage live under.
 struct Store {
     dir: PathBuf,
 }
 
-unsafe extern "C" fn id() -> *const c_char {
-    ID.as_ptr().cast()
-}
-
-unsafe extern "C" fn name() -> *const c_char {
-    NAME.as_ptr().cast()
-}
-
-unsafe extern "C" fn version() -> *const c_char {
-    VERSION.as_ptr().cast()
-}
-
-/// This volume is durable ONLY once it has somewhere to write.
+/// Writes one line to the host's log.
 ///
-/// Reporting `Durable` with no root would be a claim the volume cannot keep, and
-/// the host reads this to decide whether the storage above it may skip a
-/// newer-wins pass — so an unconfigured volume reports `Volatile` and means it.
-unsafe extern "C" fn capability() -> VolumeCapability {
-    let configured = ROOT.lock().map(|guard| guard.is_some()).unwrap_or(false);
-    VolumeCapability {
-        persistence: if configured {
-            PERSISTENCE_DURABLE
-        } else {
-            PERSISTENCE_VOLATILE
-        },
-        history: HISTORY_LATEST,
+/// # Safety
+/// `host` is the table the host hands `open`, of a volume that is not closed.
+unsafe fn tell(host: *const HostTable, level: u32, line: &str) {
+    // SAFETY: the caller's contract; a table says its size in its first field.
+    let host = unsafe { read_sized(host, (&raw const (*host).size).read()) };
+    if let Some(log) = host.log {
+        // SAFETY: the host's, called while its table stands.
+        unsafe { log(host.ctx, level, Text::lend(line)) };
     }
 }
 
-/// Read a NUL-terminated C string, or `None` for a null pointer.
+/// Says `reason` to the host and refuses.
 ///
 /// # Safety
-/// `ptr` is null or points at a NUL-terminated string valid for this call.
-unsafe fn opt_str(ptr: *const c_char) -> Option<String> {
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract — NUL-terminated and valid for the call.
-    let raw = unsafe { CStr::from_ptr(ptr) };
-    raw.to_str().ok().map(str::to_owned)
-}
-
-/// Take the operator's root directory.
-///
-/// # Safety
-/// `config` is null or a NUL-terminated C string valid for this call.
-unsafe extern "C" fn configure(config: *const c_char) -> c_int {
-    // SAFETY: the caller's contract, delegated to `opt_str`.
-    let Some(text) = (unsafe { opt_str(config) }) else {
-        // No root: refuse rather than silently become a volatile in-memory
-        // volume. A host that asked for THIS volume asked for durability, and
-        // quietly not providing it is the failure mode that is discovered later,
-        // by data loss, instead of now.
-        return ERR;
+/// `why` is the sink of a call that has not returned.
+unsafe fn refuse(why: Sink<Line>, reason: &str) -> c_int {
+    let line = Line {
+        size: size_of::<Line>() as u32,
+        key: Text::NONE,
+        value: Text::lend(reason),
     };
-    let text = text.trim();
-    // The refusal path, driven by the host's own config rather than a build flag,
-    // so ONE loaded `.so` can exercise both arms of the loader's configure-failure
-    // handling in one test process.
-    //
-    // A REFUSAL FAILS CLOSED: any previously configured root is cleared before
-    // returning. A volume that kept writing to a root the operator has since
-    // replaced — because the replacement was rejected — would be persisting data
-    // somewhere nobody named any more, which is worse than persisting none.
-    if text.is_empty() || text == "refuse" {
-        clear_root();
-        return ERR;
+    // SAFETY: the caller's contract; the line outlives the call.
+    unsafe { (why.say)(why.ctx, &line) };
+    ERR
+}
+
+/// Opens a volume over the directory `config` names.
+///
+/// One with nowhere to write is refused: who asks for this volume asks for durability, and one that
+/// quietly kept nothing would be found out by the loss.
+unsafe extern "C" fn open(
+    host: *const HostTable,
+    config: Text,
+    why: Sink<Line>,
+    out: *mut Instance,
+) -> c_int {
+    // SAFETY: the host's text, of this call.
+    let root = unsafe { config.as_str() }.map_or("", str::trim);
+    if root.is_empty() {
+        // SAFETY: this call's sink.
+        return unsafe { refuse(why, "the configuration names no directory") };
     }
-    let root = PathBuf::from(text);
-    if fs::create_dir_all(&root).is_err() {
-        clear_root();
-        return ERR;
+    if let Err(error) = fs::create_dir_all(root) {
+        // SAFETY: this call's sink.
+        return unsafe { refuse(why, &format!("{root} cannot be made: {error}")) };
     }
-    match ROOT.lock() {
-        Ok(mut guard) => {
-            *guard = Some(root);
-            OK
-        }
-        Err(_) => ERR,
+    // SAFETY: the table of the volume being opened.
+    unsafe { tell(host, LOG_INFO, &format!("opened over {root}")) };
+    let volume = Box::new(Volume {
+        root: PathBuf::from(root),
+        host,
+    });
+    // SAFETY: `out` is the host's place for the instance.
+    unsafe { out.write(Box::into_raw(volume).cast()) };
+    OK
+}
+
+/// Closes a volume.
+unsafe extern "C" fn close(volume: Instance) {
+    // SAFETY: `open` made it of a `Box`, and the host closes it once.
+    let volume = unsafe { Box::from_raw(volume.cast::<Volume>()) };
+    // SAFETY: the host's table stands until this call returns.
+    unsafe {
+        tell(
+            volume.host,
+            LOG_INFO,
+            &format!("closed over {}", volume.root.display()),
+        );
     }
 }
 
-/// Forget the configured root, so [`capability`] reports Volatile and
-/// [`create_store`] refuses. Used by every `configure` failure path — see the
-/// fail-closed note there.
-fn clear_root() {
-    if let Ok(mut guard) = ROOT.lock() {
-        *guard = None;
+/// Durable: a volume that is open has somewhere to write.
+unsafe extern "C" fn capability(_volume: Instance) -> VolumeCapability {
+    VolumeCapability {
+        persistence: PERSISTENCE_DURABLE,
+        history: HISTORY_LATEST,
     }
 }
 
@@ -225,52 +191,55 @@ fn take_block<'a>(buf: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
     Some(body)
 }
 
-/// Serialise one value. Field order mirrors [`StoredEntry`]'s declaration so the
-/// two stay easy to read against each other.
-fn encode(entry: &StoredEntry, payload: &[u8], zid: &[u8], schema: Option<&str>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(payload.len() + zid.len() + 32);
+/// What a file says of the value's encoding. A schema that is empty is not one that is absent.
+const NO_ENCODING: u8 = 0;
+const ENCODING: u8 = 1;
+const ENCODING_WITH_SCHEMA: u8 = 2;
+
+/// Serialise one value, its fields in the order [`decode`] reads them.
+fn encode(entry: &StoredEntry, value: &Lent<'_>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.payload.len() + value.zid.len() + 32);
     out.extend_from_slice(&entry.ts_time.to_le_bytes());
-    put_block(&mut out, zid);
-    out.push(u8::from(entry.has_encoding != 0));
+    put_block(&mut out, value.zid);
+    out.push(match (entry.has_encoding != 0, value.schema) {
+        (false, _) => NO_ENCODING,
+        (true, None) => ENCODING,
+        (true, Some(_)) => ENCODING_WITH_SCHEMA,
+    });
     out.extend_from_slice(&entry.encoding_packed_id.to_le_bytes());
-    put_block(&mut out, schema.unwrap_or("").as_bytes());
-    put_block(&mut out, payload);
+    put_block(&mut out, value.schema.unwrap_or_default());
+    put_block(&mut out, value.payload);
     out
 }
 
-/// One decoded value, owned so the sink call borrows from locals.
-struct Decoded {
+/// One decoded value, borrowed of the file's bytes.
+struct Decoded<'a> {
     ts_time: u64,
-    zid: Vec<u8>,
+    zid: &'a [u8],
     has_encoding: bool,
     packed_id: u32,
-    schema: Option<String>,
-    payload: Vec<u8>,
+    schema: Option<&'a [u8]>,
+    payload: &'a [u8],
 }
 
-fn decode(buf: &[u8]) -> Option<Decoded> {
+fn decode(buf: &[u8]) -> Option<Decoded<'_>> {
     let mut at = 0usize;
     let ts_time = u64::from_le_bytes(buf.get(0..8)?.try_into().ok()?);
     at += 8;
-    let zid = take_block(buf, &mut at)?.to_vec();
-    let has_encoding = *buf.get(at)? != 0;
+    let zid = take_block(buf, &mut at)?;
+    let encoding = *buf.get(at)?;
     at += 1;
     let end = at.checked_add(4)?;
     let packed_id = u32::from_le_bytes(buf.get(at..end)?.try_into().ok()?);
     at = end;
-    let schema_bytes = take_block(buf, &mut at)?;
-    let schema = if schema_bytes.is_empty() {
-        None
-    } else {
-        Some(String::from_utf8(schema_bytes.to_vec()).ok()?)
-    };
-    let payload = take_block(buf, &mut at)?.to_vec();
+    let schema = take_block(buf, &mut at)?;
+    let payload = take_block(buf, &mut at)?;
     Some(Decoded {
         ts_time,
         zid,
-        has_encoding,
+        has_encoding: encoding != NO_ENCODING,
         packed_id,
-        schema,
+        schema: (encoding == ENCODING_WITH_SCHEMA).then_some(schema),
         payload,
     })
 }
@@ -293,28 +262,21 @@ fn key_path(dir: &Path, key: Option<&str>) -> PathBuf {
     dir.join(format!("{}.wzv", file_stem(key)))
 }
 
-/// Create one store, or null.
-///
-/// # Safety
-/// `config` points at a valid [`StoreConfig`] whose string fields are
-/// NUL-terminated and valid for this call.
-unsafe extern "C" fn create_store(config: *const StoreConfig) -> StoreHandle {
-    if config.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: non-null per the check above, and valid per the caller's contract.
-    let cfg = unsafe { &*config };
-    // SAFETY: the config's `name` is NUL-terminated per the ABI.
-    let Some(name) = (unsafe { opt_str(cfg.name) }) else {
-        return std::ptr::null_mut();
-    };
-    let Ok(guard) = ROOT.lock() else {
-        return std::ptr::null_mut();
-    };
-    let Some(root) = guard.as_ref() else {
-        // Unconfigured: refuse. This is the same position `configure` takes —
-        // never quietly serve a store with nowhere to persist it.
-        return std::ptr::null_mut();
+/// Makes one store under the volume's root.
+unsafe extern "C" fn create_store(
+    volume: Instance,
+    config: *const StoreConfig,
+    why: Sink<Line>,
+    out: *mut Instance,
+) -> c_int {
+    // SAFETY: `open` made the volume, and it is not closed.
+    let volume = unsafe { &*volume.cast::<Volume>() };
+    // SAFETY: the host's record, of this call, which says its size in its first field.
+    let config = unsafe { read_sized(config, (&raw const (*config).size).read()) };
+    // SAFETY: the host's text, of this call.
+    let Some(name) = (unsafe { config.name.as_str() }) else {
+        // SAFETY: this call's sink.
+        return unsafe { refuse(why, "the storage states no name") };
     };
     // The storage NAME picks the subdirectory, so two storages on one volume do
     // not share a key space. Non-alphanumerics are mapped rather than rejected:
@@ -324,82 +286,69 @@ unsafe extern "C" fn create_store(config: *const StoreConfig) -> StoreHandle {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    let dir = root.join(safe);
-    if fs::create_dir_all(&dir).is_err() {
-        return std::ptr::null_mut();
+    let dir = volume.root.join(safe);
+    if let Err(error) = fs::create_dir_all(&dir) {
+        // SAFETY: this call's sink.
+        return unsafe { refuse(why, &format!("{} cannot be made: {error}", dir.display())) };
     }
-    CREATES.fetch_add(1, Ordering::SeqCst);
-    Box::into_raw(Box::new(Store { dir })).cast()
+    // SAFETY: `out` is the host's place for the instance.
+    unsafe { out.write(Box::into_raw(Box::new(Store { dir })).cast()) };
+    OK
 }
 
-/// Borrow a store from its handle.
-///
-/// The returned lifetime is the CALLER's choice, not `'static`: the allocation
-/// does outlive any one call (it is a leaked `Box`), but it ends at `store_drop`,
-/// and claiming `'static` would say otherwise.
-///
-/// # Safety
-/// `handle` is a live handle from [`create_store`] that has not been dropped.
-unsafe fn store_of<'a>(handle: StoreHandle) -> Option<&'a Store> {
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract — a live `Box<Store>` leaked as a raw
-    // pointer, whose lifetime the host manages via `store_drop`.
-    Some(unsafe { &*handle.cast::<Store>() })
+/// What a record of the host points at, lent for one call.
+struct Lent<'a> {
+    key: Option<&'a str>,
+    payload: &'a [u8],
+    zid: &'a [u8],
+    schema: Option<&'a [u8]>,
 }
 
-/// The three borrowed slices a [`StoredEntry`] carries, extracted once.
-///
-/// The slices borrow for as long as the `entry` reference does, which is exactly
-/// the ABI's guarantee — the host owns those buffers for the duration of the call
-/// and no longer.
+/// The `len` bytes at `from`, which may be null where there are none.
 ///
 /// # Safety
-/// `entry` is a valid [`StoredEntry`] whose pointers are valid for this call.
-unsafe fn entry_parts(entry: &StoredEntry) -> (Option<String>, &[u8], &[u8]) {
-    // SAFETY: NUL-terminated or null per the ABI.
-    let key = unsafe { opt_str(entry.key) };
-    let payload = if entry.payload.is_null() || entry.payload_len == 0 {
-        &[][..]
-    } else {
-        // SAFETY: `payload_len` bytes at a non-null pointer, per the ABI, valid
-        // for the duration of the call — which is all this is used for.
-        unsafe { std::slice::from_raw_parts(entry.payload, entry.payload_len) }
-    };
-    let zid = if entry.ts_zid.is_null() || entry.ts_zid_len == 0 {
-        &[][..]
-    } else {
-        // SAFETY: as above, for the timestamp's zid prefix.
-        unsafe { std::slice::from_raw_parts(entry.ts_zid, entry.ts_zid_len) }
-    };
-    (key, payload, zid)
+/// As [`Text::bytes`]'s.
+unsafe fn lent_bytes<'a>(from: *const u8, len: usize) -> &'a [u8] {
+    // SAFETY: the caller's contract.
+    unsafe { Text { ptr: from, len }.bytes() }.unwrap_or_default()
 }
 
-/// Store one value.
+/// The host's record and what it points at, or `None` where the key is no UTF-8: a value kept under
+/// another key than its own is worse than one refused.
 ///
 /// # Safety
-/// `handle` is live and `entry` is valid for this call.
-unsafe extern "C" fn store_put(handle: StoreHandle, entry: *const StoredEntry) -> c_int {
-    if entry.is_null() {
-        return ERR;
+/// `entry` is the host's, of a call that has not returned.
+unsafe fn read_entry<'a>(entry: *const StoredEntry) -> Option<(StoredEntry, Lent<'a>)> {
+    // SAFETY: the caller's contract, for the record, which says its size in its first field, and for
+    // what it points at.
+    unsafe {
+        let entry = read_sized(entry, (&raw const (*entry).size).read());
+        let key = match entry.key.bytes() {
+            None => None,
+            Some(bytes) => Some(std::str::from_utf8(bytes).ok()?),
+        };
+        let lent = Lent {
+            key,
+            payload: lent_bytes(entry.payload, entry.payload_len),
+            zid: lent_bytes(entry.ts_zid, entry.ts_zid_len),
+            schema: entry.encoding_schema.bytes(),
+        };
+        Some((entry, lent))
     }
-    // SAFETY: non-null per the check, valid per the caller's contract.
-    let e = unsafe { &*entry };
-    // SAFETY: the caller's contract, delegated.
-    let Some(store) = (unsafe { store_of(handle) }) else {
+}
+
+/// Stores one value.
+unsafe extern "C" fn store_put(store: Instance, entry: *const StoredEntry) -> c_int {
+    // SAFETY: `create_store` made the store, and it is not dropped; the record is this call's.
+    let (store, read) = unsafe { (&*store.cast::<Store>(), read_entry(entry)) };
+    let Some((entry, value)) = read else {
         return ERR;
     };
-    // SAFETY: as above.
-    let (key, payload, zid) = unsafe { entry_parts(e) };
-    // SAFETY: NUL-terminated or null per the ABI.
-    let schema = unsafe { opt_str(e.encoding_schema) };
-    let path = key_path(&store.dir, key.as_deref());
+    let path = key_path(&store.dir, value.key);
     let existed = path.exists();
-    if write_atomically(&path, &encode(e, payload, zid, schema.as_deref())).is_err() {
+    if write_atomically(&path, &encode(&entry, &value)).is_err() {
         return ERR;
     }
-    PUTS.fetch_add(1, Ordering::SeqCst);
     if existed {
         REPLACED
     } else {
@@ -407,24 +356,14 @@ unsafe extern "C" fn store_put(handle: StoreHandle, entry: *const StoredEntry) -
     }
 }
 
-/// Remove one key. [`DELETED`] even when absent — the in-tree seam's contract.
-///
-/// # Safety
-/// `handle` is live and `entry` is valid for this call.
-unsafe extern "C" fn store_delete(handle: StoreHandle, entry: *const StoredEntry) -> c_int {
-    if entry.is_null() {
-        return ERR;
-    }
-    // SAFETY: non-null per the check, valid per the caller's contract.
-    let e = unsafe { &*entry };
-    // SAFETY: the caller's contract, delegated.
-    let Some(store) = (unsafe { store_of(handle) }) else {
+/// Deletes one key.
+unsafe extern "C" fn store_delete(store: Instance, entry: *const StoredEntry) -> c_int {
+    // SAFETY: as `store_put`'s.
+    let (store, read) = unsafe { (&*store.cast::<Store>(), read_entry(entry)) };
+    let Some((_, value)) = read else {
         return ERR;
     };
-    // SAFETY: NUL-terminated or null per the ABI.
-    let key = unsafe { opt_str(e.key) };
-    let path = key_path(&store.dir, key.as_deref());
-    match fs::remove_file(&path) {
+    match fs::remove_file(key_path(&store.dir, value.key)) {
         Ok(()) => DELETED,
         // An absent key is still Deleted; anything else is a real I/O failure.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => DELETED,
@@ -432,19 +371,10 @@ unsafe extern "C" fn store_delete(handle: StoreHandle, entry: *const StoredEntry
     }
 }
 
-/// Report every stored value through `sink`.
-///
-/// # Safety
-/// `handle` is live, and `sink` is a valid function pointer that does not unwind.
-unsafe extern "C" fn store_entries(
-    handle: StoreHandle,
-    sink: EntrySink,
-    ctx: *mut c_void,
-) -> c_int {
-    // SAFETY: the caller's contract, delegated.
-    let Some(store) = (unsafe { store_of(handle) }) else {
-        return ERR;
-    };
+/// Tells every value the store holds.
+unsafe extern "C" fn store_entries(store: Instance, to: Sink<StoredEntry>) -> c_int {
+    // SAFETY: `create_store` made the store, and it is not dropped.
+    let store = unsafe { &*store.cast::<Store>() };
     let Ok(entries) = fs::read_dir(&store.dir) else {
         return ERR;
     };
@@ -466,96 +396,100 @@ unsafe extern "C" fn store_entries(
         let Ok(bytes) = fs::read(&path) else {
             continue;
         };
-        let Some(d) = decode(&bytes) else {
+        let Some(value) = decode(&bytes) else {
             continue;
         };
-        // The C strings must outlive the sink call, so they are built into locals
-        // here rather than in a helper that would drop them at its own return.
-        let key_c = key.as_ref().map(|k| {
-            let mut v = k.clone().into_bytes();
-            v.push(0);
-            v
-        });
-        let schema_c = d.schema.as_ref().map(|s| {
-            let mut v = s.clone().into_bytes();
-            v.push(0);
-            v
-        });
-        let out = StoredEntry {
-            key: key_c
-                .as_ref()
-                .map_or(std::ptr::null(), |v| v.as_ptr().cast()),
-            payload: d.payload.as_ptr(),
-            payload_len: d.payload.len(),
-            has_encoding: c_int::from(d.has_encoding),
-            encoding_packed_id: d.packed_id,
-            encoding_schema: schema_c
-                .as_ref()
-                .map_or(std::ptr::null(), |v| v.as_ptr().cast()),
-            ts_time: d.ts_time,
-            ts_zid: d.zid.as_ptr(),
-            ts_zid_len: d.zid.len(),
+        let entry = StoredEntry {
+            size: size_of::<StoredEntry>() as u32,
+            has_encoding: c_int::from(value.has_encoding),
+            encoding_packed_id: value.packed_id,
+            ts_time: value.ts_time,
+            key: key.as_deref().map_or(Text::NONE, Text::lend),
+            payload: value.payload.as_ptr(),
+            payload_len: value.payload.len(),
+            encoding_schema: value.schema.map_or(Text::NONE, |schema| Text {
+                ptr: schema.as_ptr(),
+                len: schema.len(),
+            }),
+            ts_zid: value.zid.as_ptr(),
+            ts_zid_len: value.zid.len(),
         };
-        // SAFETY: `sink` is the host's, per the ABI; `out`'s pointers borrow
-        // locals that outlive this call.
-        unsafe { sink(ctx, &out as *const StoredEntry) };
+        // SAFETY: the host's sink, of this call; what the record points at outlives it.
+        if unsafe { (to.say)(to.ctx, &entry) } != OK {
+            return ERR;
+        }
     }
     OK
 }
 
-/// Release a store.
-///
-/// # Safety
-/// `handle` came from [`create_store`] and is dropped exactly once.
-unsafe extern "C" fn store_drop(handle: StoreHandle) {
-    if handle.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract — reclaim the `Box` `create_store` leaked.
-    drop(unsafe { Box::from_raw(handle.cast::<Store>()) });
+/// Drops a store. Its files stay.
+unsafe extern "C" fn store_drop(store: Instance) {
+    // SAFETY: `create_store` made it of a `Box`, and the host drops it once.
+    drop(unsafe { Box::from_raw(store.cast::<Store>()) });
 }
 
-static VTABLE: VolumeVTable = VolumeVTable {
-    id,
-    name,
-    version,
-    capability,
-    configure,
-    create_store,
-    store_put,
-    store_delete,
-    store_entries,
-    store_drop,
+/// `text` as JSON writes one.
+fn json(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Says the directory the volume is over and its version, as upstream's filesystem volume does
+/// (`zenoh-backend-filesystem`'s `get_admin_status`).
+unsafe extern "C" fn status(
+    volume: Instance,
+    of: u32,
+    _query: Text,
+    _root: Text,
+    to: Sink<Line>,
+) -> c_int {
+    if of != STATUS_SPACE {
+        return ERR;
+    }
+    // SAFETY: `open` made the volume, and it is not closed.
+    let volume = unsafe { &*volume.cast::<Volume>() };
+    let value = format!(
+        "{{\"root\":{},\"version\":{}}}",
+        json(&volume.root.to_string_lossy()),
+        json(env!("CARGO_PKG_VERSION"))
+    );
+    let line = Line {
+        size: size_of::<Line>() as u32,
+        key: Text::NONE,
+        value: Text::lend(&value),
+    };
+    // SAFETY: the host's sink, of this call; the line outlives it.
+    unsafe { (to.say)(to.ctx, &line) }
+}
+
+static TABLE: VolumeTable = VolumeTable {
+    id: Text::from_static("wzvol_example"),
+    name: Text::from_static("wz-volume-example (durable file volume)"),
+    version: Text::from_static(env!("CARGO_PKG_VERSION")),
+    long_version: Text::NONE,
+    open: Some(open),
+    close: Some(close),
+    capability: Some(capability),
+    create_store: Some(create_store),
+    store_put: Some(store_put),
+    store_delete: Some(store_delete),
+    store_entries: Some(store_entries),
+    store_drop: Some(store_drop),
+    status: Some(status),
 };
 
-static ENTRY: VolumeEntry = VolumeEntry::new(&VTABLE as *const VolumeVTable);
+static ENTRY: Entry<VolumeTable> = Entry::new(&TABLE);
 
-/// The one symbol the host resolves. See `wz_volume_abi::ENTRY_SYMBOL`.
-///
-/// # Safety
-/// Returns a pointer to a `static`, so it is valid for as long as this library
-/// stays loaded — the lifetime the ABI contract requires.
+/// The one symbol the host resolves ([`wz_volume_abi::ENTRY_SYMBOL`]).
 #[no_mangle]
-pub unsafe extern "C" fn wz_volume_entry() -> *const VolumeEntry {
-    &ENTRY as *const VolumeEntry
-}
-
-/// Out-of-band witness: how many values this volume has written.
-///
-/// Deliberately NOT part of the vtable — see the module doc.
-///
-/// # Safety
-/// Reads a `static` atomic; safe to call from any thread at any time.
-#[no_mangle]
-pub unsafe extern "C" fn wz_volume_example_puts() -> u32 {
-    PUTS.load(Ordering::SeqCst)
-}
-
-/// Out-of-band witness: how many stores this volume has created.
-///
-/// # Safety
-/// As [`wz_volume_example_puts`].
-#[no_mangle]
-pub unsafe extern "C" fn wz_volume_example_creates() -> u32 {
-    CREATES.load(Ordering::SeqCst)
+pub extern "C" fn wz_volume_entry() -> *const Entry<VolumeTable> {
+    &ENTRY
 }
