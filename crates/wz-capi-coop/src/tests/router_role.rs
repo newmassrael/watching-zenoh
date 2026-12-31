@@ -3816,16 +3816,19 @@ mod routed_queries {
 
     /// A get a subscriber's column owns, asked of C by the router while C's link has no room, stands
     /// until the link has some and ends then as one a node was not asked by, C counted as the node
-    /// to ask again, as where the session asks its links itself. Turned red by a face the router
-    /// asked that the issue does not leave unasked (`left_by_router` in `Session::issue_order`: the
-    /// get ends at once).
+    /// to ask again, as where the session asks its links itself; where C's link is lost instead it
+    /// ends as one a link left. Turned red by a face the router asked that the issue does not leave
+    /// unasked (`left_by_router` in `Session::issue_order`: the get ends at once), or by one whose
+    /// link owes the get no leg of its own (`unasked::leave_unasked`: its loss ends nothing).
     #[cfg(wz_asks_again)]
     #[test]
     fn a_columns_get_the_router_asks_stands_until_the_face_it_did_not_ask_has_room() {
         use crate::tests::unasked::{a_column, ended, of_a_column};
         use wz_capi_port::{Comers, GetOutcome, NextNode};
 
-        each_seed(|seed| {
+        let scene = |seed: u64, lost: bool| {
+            let case = format!("seed {seed:#x}, lost {lost}");
+            let tag = seed.wrapping_mul(2) | u64::from(lost);
             let world = Answerers::new(seed, false);
             // The column's get asks a key of its own.
             let node = &world.nodes[0];
@@ -3846,24 +3849,41 @@ mod routed_queries {
             world.fill();
             while put_riding(&world.hub, KEY, b"", CongestionControl::Block).is_ok() {}
             let since = world.hub.nodes_came();
-            assert_eq!(of_a_column(&world.hub, &column, seed, 600_000), Ok(1));
+            assert_eq!(of_a_column(&world.hub, &column, tag, 600_000), Ok(1));
             for _ in 0..50 {
                 world.sim.turn();
                 world.sim.advance_ms(10);
             }
-            assert_eq!(ended(seed), None, "seed {seed:#x}: it stands");
-            world.sim.give_room(world.to_c);
+            assert_eq!(ended(tag), None, "{case}: it stands");
+            if lost {
+                crate::tests::sim::leave_stream_beside(
+                    world.to_c,
+                    crate::tests::sim::Leaves::Reset,
+                );
+            } else {
+                world.sim.give_room(world.to_c);
+            }
             world
                 .sim
-                .turns_with_time(1, "the get to end", || ended(seed).is_some());
-            assert_eq!(ended(seed), Some(GetOutcome::Unasked));
+                .turns_with_time(1, "the get to end", || ended(tag).is_some());
+            if lost {
+                assert_eq!(ended(tag), Some(GetOutcome::CUT), "{case}");
+                return;
+            }
+            assert_eq!(ended(tag), Some(GetOutcome::UNASKED), "{case}");
+            // Named where a get may be asked of one node (`Session::node_after`).
+            let c = config_zid(0xc3).filter(|_| cfg!(feature = "get-to-peer"));
             assert!(
                 matches!(
                     world.hub.node_after(since, Comers::Roomed),
-                    NextNode::Came { node, .. } if node == config_zid(0xc3)
+                    NextNode::Came { node, .. } if node == c
                 ),
-                "seed {seed:#x}: C is to be asked again"
+                "{case}: C is to be asked again"
             );
+        };
+        each_seed(|seed| {
+            scene(seed, false);
+            scene(seed, true);
         });
     }
 
