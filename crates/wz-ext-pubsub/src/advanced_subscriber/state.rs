@@ -6171,6 +6171,10 @@ impl State {
                 came = came.max(state.owes(source, held.as_ref()));
             }
         }
+        // A node nothing names may be another than those all of whose histories came.
+        if of.is_none() && came == CameOf::Whole {
+            came = CameOf::Nothing;
+        }
         self.count_owed(came);
     }
 
