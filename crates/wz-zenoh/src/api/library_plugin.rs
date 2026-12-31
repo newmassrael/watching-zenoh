@@ -33,16 +33,17 @@ use std::{
 };
 
 use serde::de::DeserializeOwned;
-use wz_library_abi::{Instance, Line, Sink, Text, STATUS_PLUGINS, STATUS_REPORT, STATUS_SPACE};
+#[cfg(any(wz_engine, test))]
+use wz_library_abi::STATUS_SPACE;
+use wz_library_abi::{Instance, Line, Sink, Text, STATUS_PLUGINS, STATUS_REPORT};
 use wz_library_host::{Opened, Refused, Running, Said};
 use wz_plugin_abi::PluginTable;
 use zenoh_keyexpr::keyexpr;
 use zenoh_result::{bail, ZResult};
 
-use crate::api::{
-    plugin_control::{PluginControl, PluginReport, PluginStatusRec},
-    plugins::Response,
-};
+use crate::api::plugin_control::{PluginControl, PluginReport, PluginStatusRec};
+#[cfg(any(wz_engine, test))]
+use crate::api::plugins::Response;
 
 /// A plugin a library runs, by its key in the `plugins` section, until [`Self::stop`].
 #[derive(Debug)]
@@ -82,6 +83,7 @@ impl LibraryPlugin {
     }
 
     /// The plugin's part of the admin space below `root` that `query` names.
+    #[cfg(any(wz_engine, test))]
     pub(crate) fn space(&self, query: &keyexpr, root: &str) -> Vec<Response> {
         responses(&self.id, self.said(STATUS_SPACE, Some(query), Some(root)))
     }
@@ -194,6 +196,7 @@ fn parts(id: &str, lines: Vec<Said>) -> Vec<PluginStatusRec<'static>> {
 }
 
 /// The answers `lines` state, each under the key it is said under.
+#[cfg(any(wz_engine, test))]
 fn responses(id: &str, lines: Vec<Said>) -> Vec<Response> {
     lines
         .iter()
