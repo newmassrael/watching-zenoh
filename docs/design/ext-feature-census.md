@@ -196,7 +196,7 @@ them (`advanced`).
 | `identity-make` | 1 | door ×1: `crates/wz-capi-c/src/identity.rs:394` `wz_capi_c_identity_make` | none | none | — | none |
 | `lifecycle-doors` | 2 | door ×2: `crates/wz-capi-c/src/lifecycle.rs:304` `wz_capi_c_lifecycle_key` | none | none | — | none |
 | `segment-sender` | 10 | C ×1: `crates/wz-capi-c/tests/c_segment_sender_consumer.c:100` `wz_capi_c_segment_sender_new` | none | none | — | none |
-| `time-base` | 8 | door ×3: `crates/wz-capi-c/src/session/coop_engine.rs:6529` `wz_capi_c_time_base_new` | none | none | — | none |
+| `time-base` | 8 | door ×3: `crates/wz-capi-c/src/session/coop_engine.rs:6529` `wz_capi_c_time_base_new_in` | none | none | — | none |
 | `shared-key-ids` | — | form ×3: `crates/wz-capi-c/src/config.rs:2426` | not ×1: `crates/wz-capi-c/src/config.rs:2472` | no door | — | none |
 | `rx-callback-offload` | 3 | door ×3: `crates/wz-capi-c/src/offload.rs:652` `wz_capi_c_offload_options_default` | none | none | — | none |
 | `switch-doors` | 13 | door ×4: `crates/wz-capi-c/src/session/coop_engine.rs:7864` `wz_capi_c_put_ext` | none | none | — | none |
