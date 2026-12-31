@@ -3753,6 +3753,21 @@ mod tests {
         }
     }
 
+    /// A token's row keeps the last id its session handed out, wherever the session counts from and
+    /// for a long count after: one kept short is of a token a subscriber declared before it is told
+    /// twice, as news and as history. Turned red by a mark in a bit those ids reach (`IN_DOUBT`), or by
+    /// a start that leaves the count no room (`RequestNames::entities_from`).
+    #[test]
+    fn a_tokens_row_keeps_each_id_a_session_counts_to() {
+        use crate::wire_id::RequestNames;
+        for drawn in (0..64).map(|part| part << 26) {
+            let from = RequestNames::entities_from(&[1; 4], drawn);
+            for given in [from, from + 1, from + (1 << 28)] {
+                assert_eq!(RowSaid::token(given).given(), given, "from {from:#x}");
+            }
+        }
+    }
+
     /// What a row states beside its key is read back as its kind wrote it, in the room an entity's
     /// two facts take: a token's id across both halves, a queryable's completeness and answer each
     /// from its own. Turned red by a half read for the other, or a room as wide as an id beside the
