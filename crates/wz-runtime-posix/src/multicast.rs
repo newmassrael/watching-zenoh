@@ -1373,15 +1373,17 @@ pub fn lay_link<S: MulticastSocket>(
     port: u16,
     cfg: &SocketConfig<'_>,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
-    lay_link_told(group, port, cfg, Told::OwnGroups)
+    lay_link_told(group, port, cfg, Told::OwnGroups, true)
 }
 
-/// [`lay_link`] whose joined socket tells what `told` says.
+/// [`lay_link`] whose joined socket tells what `told` says, and whose receive waits where it
+/// `waits`.
 fn lay_link_told<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
     cfg: &SocketConfig<'_>,
     told: Told,
+    waits: bool,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
     let mut plan = Plan::unpinned(group);
     let hops = plan.link_into(cfg)?;
@@ -1437,6 +1439,11 @@ fn lay_link_told<S: MulticastSocket>(
         }
         _ => Destinations::unjudged(),
     };
+    if !waits {
+        read.socket
+            .make_nonblocking()
+            .map_err(MulticastError::Socket)?;
+    }
     Ok(LinkSockets {
         read: read.socket,
         write: write.socket,
@@ -1541,11 +1548,7 @@ fn bind_link_told<S: MulticastSocket>(
     cfg: &SocketConfig<'_>,
     told: Told,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
-    let link = lay_link_told::<S>(group, port, cfg, told)?;
-    link.read
-        .make_nonblocking()
-        .map_err(MulticastError::Socket)?;
-    Ok(link)
+    lay_link_told(group, port, cfg, told, false)
 }
 
 /// The joined socket of `plan` bound shared at `at`: every group of the plan joined
