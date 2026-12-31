@@ -2925,7 +2925,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sends_owed = false;
         // Each link whose socket the sleep names is held from the look that named it to the sleep's
         // end, and let go of after the session's lock.
-        #[cfg(any(wz_reads_on, wz_runtime_link_owes))]
+        #[cfg(wz_waits_beside)]
         let mut held = HeldLinks::none(self);
         #[cfg(all(wz_reads_on, not(wz_holds_reads)))]
         let left_us = match wait.reads_on() {
@@ -2972,7 +2972,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(feature = "group")]
                 if group {
-                    unnamed |= !self.names_group(&core.0, at, &mut on);
+                    // Held as a link's socket is: the group's link lies in the row's place too.
+                    unnamed |= !(held.hold(at) && self.names_group(&core.0, at, &mut on));
                     continue;
                 }
                 #[cfg(wz_runtime_link_owes)]

@@ -996,8 +996,10 @@ fn main() {
         println!("cargo:rustc-cfg=wz_held_waits");
     }
     // A send waits for its link's room with nothing of the session held while another thread may take
-    // the link apart: it names the link's socket under a hold of the link (`HeldLinks`).
-    let waits_beside = threads && (window_waits || (pushes && held_waits));
+    // the link apart: it names the link's socket under a hold of the link (`HeldLinks`), as a send and a
+    // close name the socket a full group sends by.
+    let waits_beside =
+        threads && (window_waits || (pushes && held_waits) || set("CARGO_FEATURE_GROUP"));
     if waits_beside {
         println!("cargo:rustc-cfg=wz_waits_beside");
     }
