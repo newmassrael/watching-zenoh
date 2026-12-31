@@ -1280,14 +1280,18 @@ typedef struct zext_session_counts_t {
                                 - a reply on a key its get does not ask for, or
                                   on a text that is no key expression, to a get
                                   that takes the replies on its own key alone;
-                                - a kind the library does not read, with what
+                                - a kind the protocol assigns and the library
+                                  does not read, with what
                                   followed it in its frame, one for all of it;
                                 - a put or a delete on a text that is no key
                                   expression, as "a//b": no subscriber meets it;
-                                - one that does not decode, of a group's member
+                                - one that does not decode, or whose id the
+                                  protocol assigns to no message (0x08 to 0x18),
+                                  of a group's member
                                   or sent in fragments, with what followed it,
-                                  one for all of it (in a link's frame it ends
-                                  the link, and is not counted).
+                                  one for all of it (in a link's frame what came
+                                  before it is handed on, and it ends
+                                  the link and is not counted).
                                 NOT counted: what the program's own settings
                                 leave out (a reply a get's consolidation leaves
                                 out, what an access rule or a filter refuses); a
