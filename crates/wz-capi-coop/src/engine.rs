@@ -8853,6 +8853,16 @@ impl AtWrite {
         #[cfg(not(wz_plans))]
         false
     }
+
+    /// What an operation that tells rows already declared answers, `told` being what it came to
+    /// (`Session::planned_whole`): `closed` where the close came first, whatever was decided.
+    fn answer<T, E>(told: Option<(Result<T, E>, Self)>, closed: E) -> Result<T, E> {
+        match told {
+            Some((Ok(_), at_write)) if at_write.is_closed() => Err(closed),
+            Some((decided, _)) => decided,
+            None => Err(closed),
+        }
+    }
 }
 
 /// A subscriber's row of the session's tables, as they tell it to the engine's lists (`published`).
@@ -23397,23 +23407,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// [`Self::planned_with`] of an operation that declares rows and fails for no link's refusal: told
-    /// straight to the faces owed nothing, where the tables keep what each face was told.
-    #[inline(always)]
-    fn planned_rows<U>(
-        &self,
-        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
-    ) -> Option<U> {
-        #[cfg(wz_told_at_once)]
-        {
-            self.planned_with(None, decide)
-        }
-        #[cfg(not(wz_told_at_once))]
-        {
-            self.planned_whole("", decide).map(|(decided, _)| decided)
-        }
-    }
-
     /// Count a publish dropped before it reached a link (`transport-stats`): once, whatever the
     /// faces it was dropped on, and only once its write filter let it through (`Self::way_of`),
     /// as a put its filter holds back is dropped by nothing.
@@ -23986,7 +23979,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // it by its id.
         let held = if held.0.key_awaits_telling() {
             drop(held);
-            let _ = self.planned_rows(|core, legs| core.tell_matched_keys(legs));
+            // No call answers for these: a key the close came before is told to no one after it.
+            let _ = self.planned_whole("", |core, legs| core.tell_matched_keys(legs));
             let Some(held) = self.live() else {
                 return;
             };
@@ -29211,7 +29205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first call of the listener, begun under the hold and made after it.
         let mut first = None;
         let mut moved = false;
-        let declared = self.planned_rows(|core, legs| -> Result<MatchId, Declined> {
+        let declared = self.planned_whole("", |core, legs| -> Result<_, Declined> {
             let on = match on {
                 MatchingOn::Key {
                     plane,
@@ -29242,26 +29236,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             first = tables(&core.app).begin_owed(watching.handle);
             // One on a filter is named by its word, as an entity is (`SessionTables::entity_word`),
             // so the one undeclaration of every entity retracts it; one on a key by its handle's.
-            Ok(if on_filter {
-                tables(&core.app)
-                    .entity_word(DeclaredRow::of(watching.handle))
-                    .unwrap_or(0)
+            let row = DeclaredRow::of(watching.handle);
+            let id = if on_filter {
+                tables(&core.app).entity_word(row).unwrap_or(0)
             } else {
                 watching.handle.to_word()
-            })
+            };
+            Ok((row, id))
         });
         drop(refused_call);
-        match declared {
-            Some(Ok(id)) => {
-                match first {
-                    Some((call, matching)) => self.call_listener(call, matching, moved),
-                    None => self.tell_matching(moved),
-                }
-                Ok(id)
+        let (declared, at_write) = declared.ok_or(Declined::Closed)?;
+        let (row, id) = declared?;
+        // The close came before its Interest was asked: taken back as a declaration is, its first
+        // call ended unmade, which the undeclaration would wait for.
+        if at_write.is_closed() {
+            cold_path();
+            if let Some((call, _)) = first {
+                // SAFETY: the call was begun on its row by the hold above and is ended once, here,
+                // with no lock held.
+                let end = unsafe { finish(call) };
+                self.entity_call_ended(end);
             }
-            Some(Err(why)) => Err(why),
-            None => Err(Declined::Closed),
+            self.undeclare_row(row);
+            return Err(Declined::Closed);
         }
+        match first {
+            Some((call, matching)) => self.call_listener(call, matching, moved),
+            None => self.tell_matching(moved),
+        }
+        Ok(id)
     }
 
     /// Judge the filters by what the peers and the session itself declare now, the status of each
@@ -31379,8 +31382,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_capi_port::RedeclareRefusal;
         // Every kind is a row of the one table of entities; a word no row writes names none, and
         // one of a session closed before names that session's close.
-        self.planned_rows(|core, legs| core.reannounce(Self::told_row(core, row)?, legs))
-            .unwrap_or(Err(RedeclareRefusal::Closed))
+        AtWrite::answer(
+            self.planned_whole("", |core, legs| {
+                core.reannounce(Self::told_row(core, row)?, legs)
+            }),
+            RedeclareRefusal::Closed,
+        )
     }
 
     /// The row `row` names in the tables of `core`, for a telling of its declaration.
@@ -31479,149 +31486,146 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut retired: Vec<DeclaredRow> = Vec::new();
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
-        let changed = self
-            .planned_rows(|core, legs| -> Result<(), ChangeRefusal> {
-                // The word names the row at its whole generation, which the row read off its low
-                // half above may not be.
-                tables(&core.app)
-                    .row_of_entity_word(row.bits())
-                    .map_err(change_refusal)?;
-                // A subscriber moved off every origin a peer's traffic comes from leaves the aggregate
-                // it stood on; one moved onto such an origin stands on the aggregate its key falls
-                // under, made now where none stands, as its declaration would (`declare_row`).
-                #[cfg(feature = "open-plan")]
-                let mut leaves = false;
-                #[cfg(feature = "open-plan")]
-                let mut stands_on: Option<String> = None;
-                #[cfg(feature = "open-plan")]
-                if let (Some(origin), DeclaredTable::Subscribers) = (change.origin, declared.table)
-                {
-                    let tables = tables(&core.app);
-                    let Some(found) =
-                        wz_session_core::session_tables::SubscriberHandle::from_bits(declared.row)
-                            .and_then(|handle| tables.subscriber(handle))
-                            .filter(|found| found.callback().kind() == ListenerKind::Samples)
-                    else {
-                        return Err(ChangeRefusal::Undeclared);
-                    };
-                    if found.untold() && !origin.allows_remote() {
-                        leaves = true;
-                    } else if !found.untold() && !found.origin().allows_remote() {
-                        stands_on = core
-                            .engine
-                            .aggregation
-                            .subscriber_aggregate(origin, found.key().as_str())
-                            .map(String::from);
-                    }
-                }
-                #[cfg(feature = "open-plan")]
-                if let Some(aggregate) = &stands_on {
-                    match core.stand_on_aggregate(
-                        aggregation::Side::Subscribers,
-                        aggregate,
-                        declared,
-                        legs,
-                    ) {
-                        // A node's router hosts the aggregate's row and not the subscriber on it.
-                        #[cfg(feature = "router")]
-                        Ok(made_now) => {
-                            host_aggregate = made_now.map(|made_now| (made_now, aggregate.clone()));
-                        }
-                        #[cfg(not(feature = "router"))]
-                        Ok(_) => {}
-                        Err(_) => return Err(ChangeRefusal::NoRoom),
-                    }
-                }
-                #[cfg(feature = "open-plan")]
-                let untold = if leaves {
-                    Some(false)
-                } else {
-                    stands_on.as_ref().map(|_| true)
+        let told = self.planned_whole("", |core, legs| -> Result<(), ChangeRefusal> {
+            // The word names the row at its whole generation, which the row read off its low
+            // half above may not be.
+            tables(&core.app)
+                .row_of_entity_word(row.bits())
+                .map_err(change_refusal)?;
+            // A subscriber moved off every origin a peer's traffic comes from leaves the aggregate
+            // it stood on; one moved onto such an origin stands on the aggregate its key falls
+            // under, made now where none stands, as its declaration would (`declare_row`).
+            #[cfg(feature = "open-plan")]
+            let mut leaves = false;
+            #[cfg(feature = "open-plan")]
+            let mut stands_on: Option<String> = None;
+            #[cfg(feature = "open-plan")]
+            if let (Some(origin), DeclaredTable::Subscribers) = (change.origin, declared.table) {
+                let tables = tables(&core.app);
+                let Some(found) =
+                    wz_session_core::session_tables::SubscriberHandle::from_bits(declared.row)
+                        .and_then(|handle| tables.subscriber(handle))
+                        .filter(|found| found.callback().kind() == ListenerKind::Samples)
+                else {
+                    return Err(ChangeRefusal::Undeclared);
                 };
-                let ask = EntityChange::NONE
-                    .with_origin(change.origin)
-                    .with_complete(change.complete);
-                #[cfg(feature = "open-plan")]
-                let ask = ask.with_untold(untold);
-                let changed = tables_mut(&mut core.app)
-                    .change_entity(declared, ask)
-                    .map_err(|why| match why {
-                        ChangeRefused::Undeclared => ChangeRefusal::Undeclared,
-                        ChangeRefused::NotOfKind => ChangeRefusal::NotOfKind,
-                    })?;
-                match changed.told {
-                    ToldChange::Same => {}
-                    // Told as a key step tells a declaration again (`Replays::announce_again`).
-                    ToldChange::Again => {
-                        core.announce_again(declared, false, legs);
-                    }
-                    ToldChange::Withdrawn(facts) => {
-                        #[cfg(wz_told_at_once)]
-                        {
-                            let gone = retraction_of(declared.table, changed.id, Some(&facts));
-                            core.retract(declared, gone, changed.links.into(), legs);
-                        }
-                        // The faces' writer finds the retraction each face it was told to is owed,
-                        // and so does a group's; the router speaks for the session on the faces
-                        // where it is made, and on no group.
-                        #[cfg(feature = "router")]
-                        let tells = core.engine.speaks_on_faces()
-                            || cfg!(feature = "group") && replay::joins_a_group(&core.faces);
-                        #[cfg(not(feature = "router"))]
-                        let tells = true;
-                        #[cfg(all(feature = "group", not(wz_told_at_once)))]
-                        core.hold_answered(declared, None);
-                        if tells {
-                            tables_mut(&mut core.app).owe_withdrawals();
-                        }
-                        // One of the session's keys, let go of under the lock.
-                        drop(facts);
-                    }
+                if found.untold() && !origin.allows_remote() {
+                    leaves = true;
+                } else if !found.untold() && !found.origin().allows_remote() {
+                    stands_on = core
+                        .engine
+                        .aggregation
+                        .subscriber_aggregate(origin, found.key().as_str())
+                        .map(String::from);
                 }
-                #[cfg(feature = "open-plan")]
-                if leaves {
-                    if let aggregation::Left::Last(aggregate) =
-                        core.engine.aggregation.leave(declared)
-                    {
-                        // Its row calls nothing, so nothing of it is handed back.
-                        let _ = core.undo(aggregate, None, Going::Told, false, &mut None, legs);
-                    }
+            }
+            #[cfg(feature = "open-plan")]
+            if let Some(aggregate) = &stands_on {
+                match core.stand_on_aggregate(
+                    aggregation::Side::Subscribers,
+                    aggregate,
+                    declared,
+                    legs,
+                ) {
+                    // A node's router hosts the aggregate's row and not the subscriber on it.
                     #[cfg(feature = "router")]
-                    retired.extend(core.engine.aggregation.take_retired());
+                    Ok(made_now) => {
+                        host_aggregate = made_now.map(|made_now| (made_now, aggregate.clone()));
+                    }
+                    #[cfg(not(feature = "router"))]
+                    Ok(_) => {}
+                    Err(_) => return Err(ChangeRefusal::NoRoom),
+                }
+            }
+            #[cfg(feature = "open-plan")]
+            let untold = if leaves {
+                Some(false)
+            } else {
+                stands_on.as_ref().map(|_| true)
+            };
+            let ask = EntityChange::NONE
+                .with_origin(change.origin)
+                .with_complete(change.complete);
+            #[cfg(feature = "open-plan")]
+            let ask = ask.with_untold(untold);
+            let changed = tables_mut(&mut core.app)
+                .change_entity(declared, ask)
+                .map_err(|why| match why {
+                    ChangeRefused::Undeclared => ChangeRefusal::Undeclared,
+                    ChangeRefused::NotOfKind => ChangeRefusal::NotOfKind,
+                })?;
+            match changed.told {
+                ToldChange::Same => {}
+                // Told as a key step tells a declaration again (`Replays::announce_again`).
+                ToldChange::Again => {
+                    core.announce_again(declared, false, legs);
+                }
+                ToldChange::Withdrawn(facts) => {
+                    #[cfg(wz_told_at_once)]
+                    {
+                        let gone = retraction_of(declared.table, changed.id, Some(&facts));
+                        core.retract(declared, gone, changed.links.into(), legs);
+                    }
+                    // The faces' writer finds the retraction each face it was told to is owed,
+                    // and so does a group's; the router speaks for the session on the faces
+                    // where it is made, and on no group.
+                    #[cfg(feature = "router")]
+                    let tells = core.engine.speaks_on_faces()
+                        || cfg!(feature = "group") && replay::joins_a_group(&core.faces);
+                    #[cfg(not(feature = "router"))]
+                    let tells = true;
+                    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+                    core.hold_answered(declared, None);
+                    if tells {
+                        tables_mut(&mut core.app).owe_withdrawals();
+                    }
+                    // One of the session's keys, let go of under the lock.
+                    drop(facts);
+                }
+            }
+            #[cfg(feature = "open-plan")]
+            if leaves {
+                if let aggregation::Left::Last(aggregate) = core.engine.aggregation.leave(declared)
+                {
+                    // Its row calls nothing, so nothing of it is handed back.
+                    let _ = core.undo(aggregate, None, Going::Told, false, &mut None, legs);
                 }
                 #[cfg(feature = "router")]
+                retired.extend(core.engine.aggregation.take_retired());
+            }
+            #[cfg(feature = "router")]
+            {
+                let tables = tables(&core.app);
+                if let Some(found) =
+                    wz_session_core::session_tables::SubscriberHandle::from_bits(declared.row)
+                        .and_then(|handle| tables.subscriber(handle))
                 {
-                    let tables = tables(&core.app);
-                    if let Some(found) =
-                        wz_session_core::session_tables::SubscriberHandle::from_bits(declared.row)
-                            .and_then(|handle| tables.subscriber(handle))
-                    {
-                        #[cfg(feature = "open-plan")]
-                        let untold = found.untold();
-                        #[cfg(not(feature = "open-plan"))]
-                        let untold = false;
-                        let kind = match found.callback().kind() {
-                            #[cfg(feature = "queryable")]
-                            ListenerKind::Queries => router_role::HostAs::Queryable {
-                                complete: found.complete(),
-                            },
-                            _ => router_role::HostAs::Subscriber,
-                        };
-                        let hosted = (found.origin().allows_remote() && !untold)
-                            .then(|| (found.origin(), kind));
-                        rehost = Some(Rehost {
-                            id: found.id(),
-                            keyexpr: String::from(found.key().as_str()),
-                            hosted,
-                        });
-                    }
+                    #[cfg(feature = "open-plan")]
+                    let untold = found.untold();
+                    #[cfg(not(feature = "open-plan"))]
+                    let untold = false;
+                    let kind = match found.callback().kind() {
+                        #[cfg(feature = "queryable")]
+                        ListenerKind::Queries => router_role::HostAs::Queryable {
+                            complete: found.complete(),
+                        },
+                        _ => router_role::HostAs::Subscriber,
+                    };
+                    let hosted =
+                        (found.origin().allows_remote() && !untold).then(|| (found.origin(), kind));
+                    rehost = Some(Rehost {
+                        id: found.id(),
+                        keyexpr: String::from(found.key().as_str()),
+                        hosted,
+                    });
                 }
-                if self.counted_locally(declared.table) {
-                    matched = self.matching_moved(core);
-                }
-                Ok(())
-            })
-            .unwrap_or(Err(ChangeRefusal::Closed));
+            }
+            if self.counted_locally(declared.table) {
+                matched = self.matching_moved(core);
+            }
+            Ok(())
+        });
+        let changed = AtWrite::answer(told, ChangeRefusal::Closed);
         #[cfg(all(feature = "router", feature = "open-plan"))]
         for aggregate in retired {
             self.unhost_in_router(aggregate);
