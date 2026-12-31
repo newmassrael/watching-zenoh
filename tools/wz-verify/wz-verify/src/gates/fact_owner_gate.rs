@@ -879,6 +879,8 @@ fn is_scalar(shape: &Shape, names: Names, depth: usize) -> bool {
                 })
         }
         Shape::Ptr(_) | Shape::FnPtr | Shape::Ref { .. } => true,
+        // The unit holds nothing, however many there are.
+        Shape::Tuple(elems) if elems.is_empty() => true,
         Shape::Tuple(_) | Shape::Array(_) | Shape::Slice(_) | Shape::Opaque => false,
     }
 }
@@ -2621,6 +2623,22 @@ fn cases() -> Vec<Case> {
             Some("wz-capi-demo::engine::Kept.last keeps rows (Told = Row = Vec)"),
         ),
         case(
+            "an alias of rows named by its path",
+            |f| {
+                append(f, CAPI_LINK, "pub type Owing = Vec<Sub>;\n");
+                append(f, ENGINE, "pub struct Reached {\n    last: crate::link::Owing,\n}\n");
+            },
+            Some("wz-capi-demo::engine::Reached.last keeps rows (Owing = Vec)"),
+        ),
+        case(
+            "an array of units, which keeps nothing",
+            |f| {
+                append(f, CAPI_LINK, "pub type Width = <[(); 4] as Wide>::Unsigned;\n");
+                append(f, ENGINE, "pub struct Cells {\n    mode: crate::link::Width,\n}\n");
+            },
+            None,
+        ),
+        case(
             "a type of the crate that has the name of a row store of another",
             |f| append(f, ENGINE, "mod own {\n    pub struct SlotMap {\n        bits: u32,\n    }\n    pub struct Mapped {\n        slots: SlotMap,\n    }\n}\n"),
             None,
@@ -2931,7 +2949,7 @@ mod tests {
         for (name, change, want) in cases() {
             assert_eq!(case_failure(name, change, want), None, "{name}");
         }
-        assert_eq!(cases().len(), 45);
+        assert_eq!(cases().len(), 47);
     }
 
     #[test]
