@@ -8604,8 +8604,10 @@ mod tests {
     /// at two addresses under one id, are answered by JOINs twice as far apart at each, up to
     /// [`JOIN_APART_MS`], and a node never met before is answered at once beside them. After a while
     /// without an answer the next leaves at once, as does one behind a beacon, which holds none
-    /// back. Turned red by an interval that stays (`JoinDebt::widen`), one that stays wide
-    /// (`JoinDebt::rest`), or one that holds a new node back (`JoinDebt::owe`).
+    /// back; and what the session says takes each ahead, however lately the last left. Turned red by an
+    /// interval that stays (`JoinDebt::widen`), one that stays wide (`JoinDebt::rest`), one that
+    /// holds a new node back (`JoinDebt::owe`), or one no message takes ahead
+    /// (`MulticastDispatcher::tells_owed_join`).
     #[test]
     fn nodes_that_open_again_and_again_are_answered_further_and_further_apart() {
         for renamed in [false, true] {
@@ -8627,6 +8629,7 @@ mod tests {
             opens(&mut d, now_ms);
             let mut apart = std::vec::Vec::new();
             for _ in 0..7 {
+                assert_eq!(d.tells_owed_join(), Some(true), "a put takes each ahead");
                 let due_ms = d.join_due_ms();
                 apart.push(due_ms - now_ms);
                 now_ms = due_ms;
@@ -8651,6 +8654,265 @@ mod tests {
             d.note_joined(now_ms, true);
             opens(&mut d, now_ms);
             assert_eq!(d.join_due_ms(), 0, "past the storm, right behind a beacon");
+        }
+    }
+
+    /// A node of a group as its holder drives it: it says a JOIN at once where one is owed at once, at its
+    /// time, and ahead of what it says where a member waits for one.
+    struct Driven<const N: usize> {
+        d: MulticastDispatcher<N>,
+        zid: SessionZid,
+        src: SocketAddr,
+        /// The next number it sends.
+        next: u64,
+        /// Whether a member that was met waits for a JOIN.
+        waits: bool,
+        /// How many JOINs left for such a member, and how many more for an ask alone.
+        joins: usize,
+        asks: usize,
+    }
+
+    /// What a node says to the group: its JOIN or a frame, by its next number.
+    #[derive(Clone, Copy)]
+    struct Said {
+        zid: SessionZid,
+        src: SocketAddr,
+        next: u64,
+        joins: bool,
+    }
+
+    impl<const N: usize> Driven<N> {
+        fn opens(node: u8, port: u16) -> Self {
+            Self {
+                d: running_dispatcher::<N>(10_000),
+                zid: SessionZid::from_array([node; 16]),
+                src: SocketAddr::from(([10, 0, 0, node], port)),
+                next: 0,
+                waits: false,
+                joins: 0,
+                asks: 0,
+            }
+        }
+
+        fn says(&mut self, joins: bool) -> Said {
+            let (zid, src, next) = (self.zid, self.src, self.next);
+            self.next += u64::from(!joins);
+            Said {
+                zid,
+                src,
+                next,
+                joins,
+            }
+        }
+
+        fn says_join(&mut self, now_ms: u64) -> Said {
+            if core::mem::take(&mut self.waits) {
+                self.joins += 1;
+            } else {
+                self.asks += 1;
+            }
+            self.d.note_joined(now_ms, true);
+            self.says(true)
+        }
+
+        /// The JOIN it says ahead of a message.
+        fn ahead(&mut self, now_ms: u64) -> Option<Said> {
+            self.waits.then(|| self.says_join(now_ms))
+        }
+
+        /// The JOIN it says at its time.
+        fn due(&mut self, now_ms: u64) -> Option<Said> {
+            let due = self.d.owes_join() && now_ms >= self.d.join_due_ms();
+            due.then(|| self.says_join(now_ms))
+        }
+
+        /// The JOIN it answers `said` with at once.
+        fn hears(&mut self, said: Said, now_ms: u64) -> Option<Said> {
+            if !said.joins {
+                self.d
+                    .admit_member_head(said.src, frame_head(true, said.next), now_ms);
+                return None;
+            }
+            let states = JoinBaseline {
+                next_sn_reliable: said.next,
+                next_sn_best_effort: said.next,
+                lease_ms: 10_000,
+                ..sn0()
+            };
+            self.d.ingest_join(said.zid, said.src, states, now_ms);
+            self.waits |= self.d.tells_owed_join() == Some(true);
+            self.d.take_owed_join().then(|| self.says_join(now_ms))
+        }
+    }
+
+    /// Two nodes that open anew, at their address or at another, speak, beacon, and lose or overtake
+    /// each other's words in every way of five such steps say no JOIN without end to each other: each
+    /// JOIN on its way is answered by one, and that one by one, at the most, and then there is none.
+    /// The CONTROL is that some way has them answer. Turned red by a JOIN owed to a member known
+    /// already (`MulticastDispatcher::meet_join_seated`).
+    #[test]
+    fn two_nodes_answer_no_join_of_each_other_without_end() {
+        const STEPS: u32 = 5;
+        /// Each of both: open at the address, or at another, speak, beacon; then of the words on their
+        /// way: the first comes, is lost, or is overtaken by the one behind it.
+        const DOES: usize = 11;
+        let mut answered = 0;
+        for way in 0..DOES.pow(STEPS) {
+            let mut nodes = [Driven::<4>::opens(1, 1), Driven::<4>::opens(2, 1)];
+            let mut words = std::collections::VecDeque::new();
+            let mut now_ms = 1_000;
+            for at in 0..2 {
+                let said = nodes[at].says_join(now_ms);
+                words.push_back((1 - at, said));
+            }
+            let comes = |nodes: &mut [Driven<4>; 2],
+                         words: &mut std::collections::VecDeque<(usize, Said)>,
+                         now_ms| {
+                if let Some((to, said)) = words.pop_front() {
+                    let answer = nodes[to].hears(said, now_ms);
+                    words.extend(answer.map(|said| (1 - to, said)));
+                }
+            };
+            while !words.is_empty() {
+                comes(&mut nodes, &mut words, now_ms);
+            }
+            let mut rest = way;
+            for _ in 0..STEPS {
+                now_ms += 1;
+                let (does, at) = (rest % DOES, rest % DOES % 2);
+                rest /= DOES;
+                match does {
+                    0..4 => {
+                        let port = nodes[at].src.port();
+                        let port = if does < 2 { port } else { port + 1 };
+                        let node = u8::try_from(at + 1).expect("one of two");
+                        nodes[at] = Driven::opens(node, port);
+                        let said = nodes[at].says_join(now_ms);
+                        words.push_back((1 - at, said));
+                    }
+                    4..6 => {
+                        let ahead = nodes[at].ahead(now_ms);
+                        words.extend(ahead.map(|said| (1 - at, said)));
+                        let said = nodes[at].says(false);
+                        words.push_back((1 - at, said));
+                    }
+                    6..8 => {
+                        let said = nodes[at].says_join(now_ms);
+                        words.push_back((1 - at, said));
+                    }
+                    8 => comes(&mut nodes, &mut words, now_ms),
+                    9 => drop(words.pop_front()),
+                    _ if words.len() > 1 => words.swap(0, 1),
+                    _ => {}
+                }
+            }
+            let said = |nodes: &[Driven<4>; 2]| nodes[0].joins + nodes[1].joins;
+            let before = said(&nodes);
+            let waits = nodes.iter().filter(|node| node.waits).count();
+            let on_their_way = words.iter().filter(|(_, said)| said.joins).count();
+            // Twice the time the widest of the debts waits.
+            for _ in 0..2 * JOIN_APART_MS {
+                let mut turns = 0;
+                while !words.is_empty() {
+                    comes(&mut nodes, &mut words, now_ms);
+                    turns += 1;
+                    assert!(turns < 64, "way {way}");
+                }
+                now_ms += 1;
+                for (at, node) in nodes.iter_mut().enumerate() {
+                    words.extend(node.due(now_ms).map(|said| (1 - at, said)));
+                }
+            }
+            let answers = said(&nodes) - before;
+            // One that waits leaves, and then each on its way has two behind it at the most.
+            assert!(
+                answers <= 2 * on_their_way + 3 * waits,
+                "way {way}: {answers}"
+            );
+            assert!(
+                words.is_empty() && !nodes.iter().any(|node| node.waits),
+                "way {way}"
+            );
+            answered += answers;
+        }
+        assert!(answered > 0, "CONTROL");
+    }
+
+    /// The JOINs of a group beside nodes that each open anew fifty times a second, at another address
+    /// each time: a member that says nothing says one an interval of [`JOIN_APART_MS`], and one that
+    /// speaks one more for each message at the most, and never more than there were openings. The
+    /// CONTROL is that they answer at all. Turned red by one at once for each opening
+    /// (`JoinDebt::owe`), or by a member that answers the JOIN of another it knows
+    /// (`MulticastDispatcher::meet_join_seated`). Its counts are read with `--nocapture`.
+    #[test]
+    fn a_group_beside_nodes_that_open_all_the_while_says_few_joins() {
+        const LASTS_MS: u64 = 1_000;
+        const OPENS_MS: u64 = 20;
+        for count in [8, 32, 100u8] {
+            for openers in [1, 4u8] {
+                for says_ms in [None, Some(100), Some(10)] {
+                    let mut nodes: std::vec::Vec<_> = (1..=count)
+                        .map(|node| std::boxed::Box::new(Driven::<128>::opens(node, 1)))
+                        .collect();
+                    let mut now_ms = 1_000;
+                    let mut words: std::vec::Vec<(usize, Said)> = std::vec::Vec::new();
+                    let carry = |nodes: &mut std::vec::Vec<std::boxed::Box<Driven<128>>>,
+                                 words: &mut std::vec::Vec<(usize, Said)>,
+                                 now_ms| {
+                        while let Some((from, said)) = words.pop() {
+                            for at in (0..nodes.len()).filter(|at| *at != from) {
+                                let answer = nodes[at].hears(said, now_ms);
+                                words.extend(answer.map(|said| (at, said)));
+                            }
+                        }
+                    };
+                    for at in 0..nodes.len() {
+                        words.push((at, nodes[at].says_join(now_ms)));
+                        carry(&mut nodes, &mut words, now_ms);
+                    }
+                    now_ms += 1_000;
+                    let before: usize = nodes.iter().map(|node| node.joins).sum();
+                    for ms in 0..LASTS_MS {
+                        now_ms += 1;
+                        for opener in 0..openers {
+                            if ms % OPENS_MS != u64::from(opener) * OPENS_MS / u64::from(openers) {
+                                continue;
+                            }
+                            let port = 2 + u16::try_from(ms / OPENS_MS).expect("a few");
+                            let said = Driven::<4>::opens(200 + opener, port).says(true);
+                            words.push((usize::MAX, said));
+                        }
+                        carry(&mut nodes, &mut words, now_ms);
+                        for at in 0..nodes.len() {
+                            let node = &mut nodes[at];
+                            words.extend(node.due(now_ms).map(|said| (at, said)));
+                            let says = says_ms.is_some_and(|says_ms| {
+                                ms % says_ms == u64::try_from(at).expect("few") % says_ms
+                            });
+                            if says {
+                                words.extend(node.ahead(now_ms).map(|said| (at, said)));
+                                // Read by none here: what is counted is the JOINs.
+                                let _ = node.says(false);
+                            }
+                        }
+                        carry(&mut nodes, &mut words, now_ms);
+                    }
+                    let joins = nodes.iter().map(|node| node.joins).sum::<usize>() - before;
+                    let openings = usize::from(openers) * (LASTS_MS / OPENS_MS) as usize;
+                    let each = joins.div_ceil(nodes.len());
+                    std::println!(
+                        "{count} members, {openers} that open, a message each {says_ms:?} ms: \
+                         {joins} JOINs a second, {each} each, of {openings} openings"
+                    );
+                    let apart = (LASTS_MS / JOIN_APART_MS) as usize + 7;
+                    let messages = says_ms.map_or(0, |says_ms| (LASTS_MS / says_ms) as usize);
+                    assert!(
+                        each <= openings.min(apart + messages),
+                        "{count} {openers} {says_ms:?}"
+                    );
+                    assert!(each >= apart / 2, "CONTROL: {each}");
+                }
+            }
         }
     }
 
@@ -9457,6 +9719,11 @@ mod tests {
             d.note_handed_on(1);
             let soon = d.join_due_ms() <= lease_ms + JOIN_APART_MS;
             assert!(soon, "not at its next");
+            assert_eq!(
+                d.tells_owed_join(),
+                Some(false),
+                "an ask alone waits for it"
+            );
             assert!(!d.note_answered(1), "of an ask ahead of it");
             assert!(!d.note_owed(1), "asked for already");
             d.note_asked(false);

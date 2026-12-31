@@ -18,7 +18,7 @@ use wz_codecs::declare::DeclareVariantIn;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::frame_encode::encode_frame_with_interest;
 use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
-use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
+use wz_session_core::interest_build::{build_interest_exact, build_interest_final, InterestKinds};
 use wz_session_core::join_decode::read_join;
 use wz_session_core::multicast_dispatch::{JOIN_AGAIN_MS, JOIN_APART_MS};
 use wz_session_core::network_message::NetworkMessage;
@@ -1254,15 +1254,14 @@ fn a_node_of_either_upstream_is_answered_whole_behind_one_join_of_each_member() 
     });
 }
 
-/// Members that open their transports anew at their addresses again and again, each asking the group
-/// right behind its JOIN, are answered by JOINs that come to stand one interval apart, not by one
-/// each, and each ask is answered whole behind it: the three ask under one id for different keys. A
+/// Members that open their transports anew at their addresses again and again are answered by JOINs that
+/// come to stand one interval apart, not by one each, where nothing is said to them meanwhile. Beside a
+/// program that puts all the while each put takes one ahead, and where each asks the group right behind
+/// its JOIN each ask is answered at once behind one, and whole: the three ask under one id for different
+/// keys. Nor are there more than were met by then. A
 /// member that says its JOIN again without opening anew is answered by none, and one that opens once
-/// the storm is over is answered as the first was. So it is beside a program that puts all the
-/// while, whose puts take the JOIN ahead, and of nodes that have another id each time. A build that
-/// keeps no ask to answer later (no `interest-answer`) says a JOIN ahead of each answer, and no more
-/// of them than there are asks. The CONTROL is one that opens alone, long after the last JOIN, met
-/// with one at once. Turned red by a debt
+/// the storm is over is answered as the first was. So it is of nodes that have another id each time.
+/// The CONTROL is one that opens alone, long after the last JOIN, met with one at once. Turned red by a debt
 /// whose interval does not widen (`multicast_dispatch::JoinDebt::widen`) or never narrows again
 /// (`JoinDebt::rest`), by a node of another id at a known address held for one never met
 /// (`MulticastDispatcher::meet_join_seated`), by one for each put (`GroupTx::join_met`), by an
@@ -1276,11 +1275,14 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
         (STOCK + 2, "demo/**"),
     ];
     each_seed(|seed| {
-        for (reseeds, puts, renamed, lasts_ms) in [
-            (true, false, false, 12_000),
-            (false, false, false, 2_000),
-            (true, true, false, 2_000),
-            (true, false, true, 2_000),
+        for (reseeds, puts, renamed, asks, lasts_ms) in [
+            (true, false, false, false, 12_000),
+            (true, false, true, false, 2_000),
+            (true, true, false, false, 2_000),
+            (true, false, false, true, 2_000),
+            (false, false, false, true, 2_000),
+            (true, true, false, true, 2_000),
+            (true, false, true, true, 2_000),
         ] {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
@@ -1290,7 +1292,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
             let joins = || network.beacons_of(1);
             // The number whose id the next node opens under, another at each opening.
             let named = Cell::new(0);
-            let opens = |stock: u8, key: &str| {
+            let opens = |stock: u8, key: &str, asks: bool| {
                 let id = if renamed {
                     named.set((named.get() + 1) % 100);
                     100 + named.get()
@@ -1298,6 +1300,12 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                     stock
                 };
                 hand_in(&network, 1, stock, &beacon(id));
+                if !asks {
+                    // What it says itself tells its next JOIN from one said again.
+                    let ends = encode_frame_with_interest(0, build_interest_final(1), true);
+                    hand_in(&network, 1, stock, &ends);
+                    return;
+                }
                 let asked = build_interest_exact(
                     1,
                     InterestKinds::TOKENS,
@@ -1315,7 +1323,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
             };
 
             let before = joins();
-            opens(STOCK, "demo/alive/**");
+            opens(STOCK, "demo/alive/**", true);
             turns.for_ms(TURN_MS);
             assert_eq!(joins() - before, 1, "CONTROL: one that opens alone");
 
@@ -1325,7 +1333,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
             for now_ms in (0..lasts_ms).step_by(TURN_MS as usize) {
                 read = STOCKS.map(|_| Stock::opens(&network, reseeds)).into();
                 for (stock, key) in STOCKS {
-                    opens(stock, key);
+                    opens(stock, key, asks);
                 }
                 let before = joins();
                 #[cfg(feature = "push")]
@@ -1344,7 +1352,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 turns.for_ms(TURN_MS);
                 left_ms.extend((before..joins()).map(|_| now_ms));
             }
-            if cfg!(feature = "interest-answer") {
+            if !puts && !asks {
                 let apart: Vec<u64> = left_ms.windows(2).map(|two| two[1] - two[0]).collect();
                 // The interval doubles from the shortest to the widest.
                 let widens = (JOIN_APART_MS / JOIN_AGAIN_MS).ilog2() as usize + 2;
@@ -1356,11 +1364,12 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                     "JOINs at {left_ms:?}"
                 );
             } else {
-                // No more in one turn than there were asks in it.
+                // One for each put, and no more in one turn than there were asks in it.
+                let most = if asks { STOCKS.len() } else { 1 };
                 assert!(
                     left_ms
-                        .windows(STOCKS.len() + 1)
-                        .all(|joins| joins[0] < joins[STOCKS.len()]),
+                        .windows(most + 1)
+                        .all(|joins| joins[0] < joins[most]),
                     "JOINs at {left_ms:?}"
                 );
             }
@@ -1369,7 +1378,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 "CONTROL: each interval has its JOIN, at {left_ms:?}"
             );
             turns.for_ms(2 * JOIN_APART_MS);
-            for stock in &mut read {
+            for stock in read.iter_mut().filter(|_| asks) {
                 stock.reads(&network);
                 // Of every ask, as each names the one id: whole answers behind the last JOIN, and
                 // behind one before it where that left as the node opened.
@@ -1389,7 +1398,7 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 turns.for_ms(TURN_MS);
             }
             assert_eq!(joins(), before, "a JOIN said again");
-            opens(STOCK, "demo/alive/**");
+            opens(STOCK, "demo/alive/**", true);
             turns.for_ms(TURN_MS);
             assert_eq!(joins() - before, 1, "one that opens past the storm");
             SessionDrive::close(&*members[0]);
@@ -3171,6 +3180,65 @@ fn a_node_that_opens_anew_all_the_while_hears_what_is_said_to_it() {
         assert_eq!(joins(), before, "the node stays, seed {seed:#x}");
         for session in &members {
             SessionDrive::close(&**session);
+        }
+    });
+}
+
+/// What a program says from a callback on a value goes behind a JOIN where the node that put the value
+/// opened anew just before it, at its address or at another, and both are read in one step. Turned red
+/// by a member met whose JOIN no message takes ahead before the step ends
+/// (`GroupNotes::awaits_join`). Run under each seed of `SEEDS`.
+#[cfg(feature = "push")]
+#[test]
+fn what_a_callback_says_to_a_node_that_opened_anew_goes_behind_a_join() {
+    use wz_capi_port::SubscriberSink;
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::push_build::build_push_literal;
+    const LIVES: u16 = 20;
+    each_seed(|seed| {
+        for moves in [false, true] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let members = open_members(&turns, &network, 1, 0, 60_000);
+            let weak = EngineHold::downgrade(&members[0]);
+            let answers =
+                SubscriberSink::shared(move |_: &wz_session_core::sink::SampleRef<'_>| {
+                    let options = wz_session_core::publish_options::PublishOptions::put()
+                        .with_locality(Locality::Remote);
+                    let session = weak.upgrade().expect("the session stands");
+                    (session.publish_on_wire_all(
+                        "demo/said",
+                        &WireKey::literal(),
+                        b"said",
+                        &options,
+                    ))
+                    .expect("a put the group carries");
+                });
+            let ask = ListenerAsk::subscriber(Locality::Remote, answers);
+            (members[0].declare_entity_on_wire("demo/heard", WireKey::literal(), None, ask))
+                .expect("a row is free");
+            turns.for_ms(1_000);
+            let mut missed = Vec::new();
+            for life in 0..LIVES {
+                let mut stock = Stock::opens(&network, true);
+                let port = 10_000 + if moves { life } else { 0 };
+                let from = format!("udp/192.0.2.{STOCK}:{port}");
+                let put = build_push_literal("demo/heard", b"heard").expect("a put");
+                hand_in_from(&network, 1, &from, &beacon(STOCK));
+                hand_in_from(&network, 1, &from, &encode_frame_with_push(0, put, true));
+                turns.turn_of(6, 1);
+                stock.reads(&network);
+                if stock.puts != 1 {
+                    missed.push(life);
+                }
+            }
+            assert!(
+                missed.is_empty(),
+                "moves {moves}, seed {seed:#x}: {missed:?}"
+            );
+            SessionDrive::close(&*members[0]);
         }
     });
 }
