@@ -3379,9 +3379,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return false;
         }
         // Whatever the Interest but its end asks, its CURRENT half answered or not, it is of a member
-        // that takes nothing of this session before a JOIN of it. One owed goes ahead of the answer;
-        // one whose time is yet to come has the Interest kept for behind it, and one with no room to
-        // be kept in is told what this session declares then.
+        // that takes nothing of this session before a JOIN of it. One owed goes ahead of the answer,
+        // its time come or not. One an ask alone waits for has the Interest kept for behind it, and one
+        // with no room to be kept in is told what this session declares then.
         let asks = record
             .interest()
             .is_some_and(|asked| asked.c() || asked.f());
@@ -3399,6 +3399,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
             joins = group.notes.take_owed_join();
             awaits = !joins && group.notes.awaits_join();
+            joins |= awaits && group.notes.joins_ahead();
         }
         // One of a member that heard a JOIN waits for those the others make meanwhile.
         #[cfg(feature = "interest-answer")]

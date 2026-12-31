@@ -152,15 +152,27 @@ impl<W: WordCell> PeerCommon<W> {
     }
 
     /// Name `zid` in a row that holds no peer: the peer it held, let go of while it may still
-    /// stand, which its table knows by it when it is met again, and by `at`, what its table makes of
-    /// the address it stood at and of the peer. The next admission writes over both.
-    pub fn remember(&mut self, zid: SessionZid, at: u64) {
+    /// stand, which its table knows by it when it is met again, by `at`, what its table makes of the
+    /// address it stood at and of the peer, and by `until_ms`, when its lease ran out
+    /// ([`Self::lapse_due_ms`]). The next admission writes over all three.
+    pub fn remember(&mut self, zid: SessionZid, at: u64, until_ms: u64) {
         self.zid = Some(zid);
         self.heard_ms.store(at, Ordering::Relaxed);
+        self.lease_ms.store(until_ms, Ordering::Relaxed);
     }
 
     /// What [`Self::remember`] was told of the peer the row remembers.
     pub fn remembered_at(&self) -> u64 {
+        self.heard_ms.load(Ordering::Relaxed)
+    }
+
+    /// When the lease of the peer the row remembers ran out, as [`Self::remember`] was told.
+    pub fn remembered_until_ms(&self) -> u64 {
+        self.lease_ms.load(Ordering::Relaxed)
+    }
+
+    /// The millisecond the peer the row holds was last heard in.
+    pub fn heard_at_ms(&self) -> u64 {
         self.heard_ms.load(Ordering::Relaxed)
     }
 
