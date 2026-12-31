@@ -588,7 +588,7 @@ fi
 
 # ─── gate 1b — main holds no pending ABI record (docs/abi/pending) ──
 # grades: pushed-range
-# preflight: no -- the filing writes what it reads, on the candidate
+# preflight: no -- the filing writes what it reads, on the candidate; what it would refuse is gate `abi` there
 # A pending record of the pico C ABI is numbered and deleted on the candidate by the landing's
 # `abi-file` action (scripts/abi-file.sh, docs/design/abi-revision-at-landing.md), so the commit
 # that lands on main holds none. One that does reached main without the filing: its change would
@@ -627,7 +627,7 @@ fi
 
 # ─── gate 1d — main holds no gate header waiting for its landing's round ──
 # grades: pushed-range
-# preflight: no -- the filing writes what it reads, on the candidate
+# preflight: no -- the filing writes what it reads, on the candidate; whether one does is `rounds_owed` there
 # A gate written before its landing cites `R<landing> (<item>)`, because the round's number is
 # the store's on the candidate; the landing's `file-round` action files the round and writes it
 # as the gate's row of deploy/gate-landings.toml (scripts/file-round.sh,

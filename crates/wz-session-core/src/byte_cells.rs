@@ -811,9 +811,9 @@ pub trait ByteSource {
 impl<const SIZE: usize, const N: usize> ByteSource for ByteCells<SIZE, N> {
     fn claim(&'static self) -> Option<ByteBuf> {
         let class = self.class();
+        let base = class.take_place()?;
         Some(ByteBuf {
-            base: class.take_place()?,
-            class,
+            cell: LentCell { class, base },
             len: SIZE,
         })
     }
@@ -991,9 +991,16 @@ impl<F: CellFlag> LentByteCells<F> {
     /// Lend a free buffer, or `None` when every one is out.
     pub fn claim(&self) -> Option<ByteBuf<F>> {
         Some(ByteBuf {
+            cell: self.lend()?,
+            len: self.class.size(),
+        })
+    }
+
+    /// [`Self::claim`] for a holder that keeps what it wrote there, and so no length of the buffer's.
+    pub fn lend(&self) -> Option<LentCell<F>> {
+        Some(LentCell {
             base: self.class.take_place()?,
             class: self.class,
-            len: self.class.size(),
         })
     }
 
@@ -1384,40 +1391,67 @@ impl<F: CellFlag> Drop for OwnBuf<F> {
     }
 }
 
-/// A buffer lent by a [`ByteCells`] table or a [`LentByteCells`] one, until it is dropped. Of a
-/// table of one task's form it is not `Send`: it belongs to the task that claimed it. Of a table
-/// of the atomic form it may be given back on another thread.
-pub struct ByteBuf<F: CellFlag = Cell<bool>> {
+/// A cell lent by a table, until it is dropped, its length the table's to say: a word less than a
+/// [`ByteBuf`], for the many that are kept and seldom read (a chain's in each row of a group's
+/// members), as each read of its bytes asks the table's record, a line its claims write. Of a table
+/// of one task's form it is not `Send`: it belongs to the task that claimed it. Of a table of the
+/// atomic form it may be given back on another thread.
+pub struct LentCell<F: CellFlag = Cell<bool>> {
     /// The class the cell was lent from, whose memory outlives the claim.
     class: CellClass<F>,
     base: NonNull<u8>,
-    len: usize,
 }
 
 // SAFETY: the bytes are reached only through this claim, which moves with them, and the cell is
 // given back by a `Release` swap of an atomic head that the table's claims read with an `Acquire`,
 // so the thread that drops the claim need not be the one that took it.
-unsafe impl<F: AtomicFlag> Send for ByteBuf<F> {}
+unsafe impl<F: AtomicFlag> Send for LentCell<F> {}
+
+impl<F: CellFlag> LentCell<F> {
+    /// The cell's bytes, mutably. The claim is the only way to them, so there is no other reference
+    /// to alias.
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: a cell of the class is `size` bytes from `base`, in a table whose memory outlives
+        // the claim, lent to this claim alone until it drops, and `&mut self` makes this the only
+        // borrow of them.
+        unsafe { core::slice::from_raw_parts_mut(self.base.as_ptr(), self.class.size()) }
+    }
+
+    /// The cell's bytes.
+    pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: as `as_mut_slice`; `&self` lets the caller hold only shared borrows of them.
+        unsafe { core::slice::from_raw_parts(self.base.as_ptr(), self.class.size()) }
+    }
+}
+
+/// A buffer lent by a [`ByteCells`] table or a [`LentByteCells`] one, until it is dropped: a
+/// [`LentCell`] and its length beside it, which a read of its bytes takes from the claim alone. It is
+/// `Send` where the cell is.
+pub struct ByteBuf<F: CellFlag = Cell<bool>> {
+    cell: LentCell<F>,
+    /// The length of each cell of the table.
+    len: usize,
+}
 
 impl<F: CellFlag> ByteBuf<F> {
     /// The buffer's bytes, mutably. The claim is the only way to them, so there is no other
     /// reference to alias.
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: `base` and `len` are a cell of a table whose memory outlives the claim, lent to
-        // this claim alone until it drops, and `&mut self` makes this the only borrow of them.
-        unsafe { core::slice::from_raw_parts_mut(self.base.as_ptr(), self.len) }
+        // SAFETY: the cell is `len` bytes from its `base` (`Self::len`), lent to this claim alone
+        // until it drops, and `&mut self` makes this the only borrow of them.
+        unsafe { core::slice::from_raw_parts_mut(self.cell.base.as_ptr(), self.len) }
     }
 
     /// The buffer's bytes.
     pub fn as_slice(&self) -> &[u8] {
         // SAFETY: as `as_mut_slice`; `&self` lets the caller hold only shared borrows of them.
-        unsafe { core::slice::from_raw_parts(self.base.as_ptr(), self.len) }
+        unsafe { core::slice::from_raw_parts(self.cell.base.as_ptr(), self.len) }
     }
 
     /// The buffer's first byte and its length, for a user that hands the memory on (a frame
     /// encoded in place). Valid for as long as the claim is.
     pub fn raw(&self) -> (*mut u8, usize) {
-        (self.base.as_ptr(), self.len)
+        (self.cell.base.as_ptr(), self.len)
     }
 }
 
@@ -1433,7 +1467,7 @@ impl<F: CellFlag> AsMut<[u8]> for ByteBuf<F> {
     }
 }
 
-impl<F: CellFlag> Drop for ByteBuf<F> {
+impl<F: CellFlag> Drop for LentCell<F> {
     fn drop(&mut self) {
         // The cell's free list takes it back by where it starts: a swap of the head, a `Release`
         // where the head is atomic, so the claim that takes the cell next comes after every write
@@ -1482,18 +1516,18 @@ pub struct KeptBytes<F: CellFlag = Cell<bool>> {
 /// What keeps the bytes of a [`KeptBytes`] where they lie.
 enum Held<F: CellFlag> {
     /// The first `len` bytes of a table's cell.
-    Cell { buf: ByteBuf<F>, len: usize },
+    Cell { cell: LentCell<F>, len: usize },
     /// A buffer of the allocator a table lent, as long as what it keeps.
     #[cfg(feature = "alloc")]
     Own(F::Own),
 }
 
 impl<F: CellFlag> KeptBytes<F> {
-    /// The first `len` bytes of `buf`, at most the whole buffer.
-    pub fn of(buf: ByteBuf<F>, len: usize) -> Self {
-        let len = len.min(buf.len);
+    /// The first `len` bytes of `cell`, at most the whole cell.
+    pub fn of(cell: LentCell<F>, len: usize) -> Self {
+        let len = len.min(cell.class.size());
         Self {
-            held: Held::Cell { buf, len },
+            held: Held::Cell { cell, len },
         }
     }
 
@@ -1509,7 +1543,7 @@ impl<F: CellFlag> KeptBytes<F> {
     /// The bytes kept.
     pub fn as_slice(&self) -> &[u8] {
         match &self.held {
-            Held::Cell { buf, len } => buf.as_slice().get(..*len).unwrap_or_default(),
+            Held::Cell { cell, len } => cell.as_slice().get(..*len).unwrap_or_default(),
             #[cfg(feature = "alloc")]
             Held::Own(bytes) => bytes.kept(),
         }
@@ -1986,7 +2020,7 @@ mod tests {
         buf.as_mut_slice()
             .copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         let base = buf.raw().0.cast_const();
-        let kept = KeptBytes::of(buf, 3);
+        let kept = KeptBytes::of(buf.cell, 3);
         assert_eq!(kept.as_slice(), &[1, 2, 3]);
         assert_eq!(kept.as_slice().as_ptr(), base, "read where the claim lies");
         assert!(
@@ -1994,7 +2028,7 @@ mod tests {
             "the cell is lent to no other claim"
         );
         drop(kept);
-        let whole = KeptBytes::of(CELLS.claim().expect("the cell, given back"), 9);
+        let whole = KeptBytes::of(CELLS.claim().expect("the cell, given back").cell, 9);
         assert_eq!(whole.as_slice().len(), 8, "at most the whole buffer");
         assert_eq!(
             whole.as_slice(),

@@ -2361,6 +2361,9 @@ pub(super) struct JoinParams {
     lease_ms: u64,
     tx_queue: TxQueueConf,
     key: CookieKey,
+    /// The generation of the join (`JoinFacts::generation`).
+    #[cfg(feature = "queryable")]
+    pub(super) generation: u64,
 }
 
 impl JoinParams {
@@ -2385,6 +2388,8 @@ impl JoinParams {
             lease_ms,
             tx_queue,
             key,
+            #[cfg(feature = "queryable")]
+                generation: _,
         } = self;
         let mut params = engine.link_params(key, place);
         #[cfg(feature = "link-settings")]
@@ -2673,6 +2678,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 ..params.tx_queue
             },
             key: self.engine.link_key()?,
+            #[cfg(feature = "queryable")]
+            generation,
         };
         let transport = halves.transport;
         let receive = halves.receive;
@@ -4297,8 +4304,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let room = self.join_if_awaited();
         #[cfg(wz_owes_answers)]
         let room = room && (self.row.finals.is_empty() || self.send_finals());
+        #[cfg(wz_lays_on_groups)]
+        if room && self.steps.wake.laid.any() {
+            let _ = self.send_laid(RoomAsk::Tries);
+        }
         let numbered = self.actions.frames_numbered();
         self.actions.begin_told_window(room);
+        #[cfg(wz_lays_on_groups)]
+        let said = self.steps.wake.laid.with_none_among(say);
+        #[cfg(not(wz_lays_on_groups))]
         let said = say();
         let all = self.actions.end_told_window();
         self.arm_if_lost();
@@ -4346,18 +4360,67 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[inline(always)]
     fn send_here(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         #[cfg(wz_owes_answers)]
-        if !self.ends_first() && ask == RoomAsk::Tries {
+        if !self.owed_first(message.outbound.conduit.priority, ask) && ask == RoomAsk::Tries {
             return PushOutcome::Congested;
         }
         self.write(message, ask)
     }
 
-    /// Whether nothing the group owes its members stands before a message sent now: the ends it owes
-    /// left, or wait behind a chain the group's link keeps, which its sender goes on with first.
+    /// Whether nothing the group owes its members stands before a message of `priority` sent now, what it
+    /// owes offered to its link first: the ends it owes left, or wait behind a chain the group's link
+    /// keeps, which its sender goes on with first, and so did the puts of that priority laid for it
+    /// ([`Self::send_laid`]), asking for room as `ask` says.
     #[cfg(wz_owes_answers)]
     #[inline(always)]
-    fn ends_first(&self) -> bool {
-        self.row.finals.is_empty() || self.send_finals() || self.keeps_a_chain()
+    fn owed_first(&self, priority: Priority, ask: RoomAsk) -> bool {
+        let first = self.row.finals.is_empty() || self.send_finals() || self.keeps_a_chain();
+        #[cfg(wz_lays_on_groups)]
+        if self.steps.wake.laid.any() {
+            return !self.send_laid(ask).has(priority) && first;
+        }
+        let _ = (priority, ask);
+        first
+    }
+
+    /// Send the puts laid for the group while another held its row's send place
+    /// (`Session::laid_on_group`), in the order they were laid: the priorities whose first found no room,
+    /// the rest of which stays laid behind it. One a group that carries nothing was to send, or made for
+    /// a join before, is counted dropped. Under the row's send place.
+    #[cfg(wz_lays_on_groups)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn send_laid(&self, ask: RoomAsk) -> super::laid::Priorities {
+        let mut past = super::laid::Priorities::NONE;
+        while let Some(mut hand) = self.steps.wake.laid.first(past) {
+            let put = hand.put();
+            if put.generation != self.facts().generation || !self.is_live() {
+                self.cells().count_told_drop();
+                hand.sent();
+                continue;
+            }
+            if super::direct::goes_behind_a_chain(&self.actions, &put) {
+                break;
+            }
+            let named = (self.actions).set_chain_sender(super::room_wait::KEPT_PUTS);
+            let sent = (put.written).with_message(hand.bytes(), |message| {
+                self.leaving_open(|| self.write(message, ask))
+            });
+            self.actions.set_chain_sender(named);
+            match sent {
+                // The link counts what it lost.
+                PushOutcome::Pushed | PushOutcome::Lost => {}
+                PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held
+                    if ask == RoomAsk::Tries =>
+                {
+                    past.add(put.written.send.priority);
+                    hand.note_offered();
+                    continue;
+                }
+                _ => self.cells().count_told_drop(),
+            }
+            hand.sent();
+        }
+        past
     }
 
     /// Whether the group's link keeps a chain its sender goes on with, which nothing the group owes its
@@ -5142,7 +5205,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             return Ok(LegRoom::NoRoom);
         }
         #[cfg(wz_owes_answers)]
-        if !self.ends_first() {
+        if !self.owed_first(leg.put.send.priority, RoomAsk::Tries) {
             return Ok(LegRoom::NoRoom);
         }
         let put = leg.put;
@@ -8622,7 +8685,7 @@ impl<
     /// held in the row's word, no later than the group's interface is to be asked for (`Looks`), nor
     /// than the first frame its link keeps is due (`kept`), nor than the group's tick (`GroupRow::tick_us`)
     /// while the group owes a member the rest of an answer (`RowCells::owed`) or its members what it had no room for
-    /// (`RowCells::untold`), which the row's next walk goes on with, or while a
+    /// (`RowCells::untold`), which the row's next walk goes on with, or while puts are `laid` for it, or while a
     /// frame a message left open is owed a step whose try of the row's place found it held
     /// (`RowCells::owes_drive`), or while another holder of that place keeps the due of what the link keeps
     /// from being read ([`KeptDue::Held`]), or while a JOIN the socket refused is asked of its next step.
@@ -8634,6 +8697,7 @@ impl<
     pub(super) fn due_us(
         &self,
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))] kept: KeptDue,
+        #[cfg(wz_lays_on_groups)] laid: bool,
         has_room: impl FnOnce(Option<WaitOn>) -> bool,
     ) -> u64 {
         if self.came == Came::Ended {
@@ -8660,7 +8724,10 @@ impl<
             let keeps_asks = cells.keeps_asks();
             #[cfg(not(feature = "interest-answer"))]
             let keeps_asks = false;
-            (self.owes_members() || cells.awaits(JOIN_ASKED), keeps_asks)
+            let owes = self.owes_members() || cells.awaits(JOIN_ASKED);
+            #[cfg(wz_lays_on_groups)]
+            let owes = owes || laid;
+            (owes, keeps_asks)
         };
         // What the group had no room for goes behind what its link keeps, so the program's room is
         // what both wait for.

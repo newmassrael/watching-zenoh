@@ -868,7 +868,8 @@ zext_queryable_set_settings(const z_loaned_queryable_t *queryable,
  * build's, an id it did not declare is read in the dictionary under every form,
  * over a link and in a group, until the peer declares another key under one of
  * the ids. Where a message of the peer's was lost before it named a key by an
- * id, as over a datagram's link or in a group one may be, the declaration of the
+ * id, as a number missing from those of its reliable messages shows over any
+ * link and in a group, the declaration of the
  * id may be what was lost: the id is read there only where the deployment says
  * that the peer holds the dictionary, by shared for its endpoint or among
  * zext/key-ids/holders, below.

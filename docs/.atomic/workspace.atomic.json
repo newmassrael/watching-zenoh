@@ -5912,6 +5912,49 @@
         "Where a node that declared nothing stands beside it, a member lost at its lease before our link ended is not asked for its tokens; it says them itself",
         "Where three or more new nodes take rows before a node that was cut comes back, its tokens are not asked for; a get finds them. So it was at c7495f6a393"
       ]
+    },
+    "Round 8555": {
+      "decision_summary": "The check of the Windows DLL that runs on Linux builds none of the C the library links, and tells the linker to\nwrite the DLL with whatever is unresolved. So a call MSVC makes by itself, a 64-bit shift of a 32-bit program,\nhad nothing to define it and the check stayed green; the DLL failed to link only on Windows. This is step 1 of 2.\nIt adds the reader: on Windows, it compiles that C for both widths, reads the objects, and writes the names they\ncall and define, with a digest of the C they were read of. Its check holds each called name to a label of the\nMSVC runtime or an import the build declares. The hole is still open after this step: no table has been read, so\nnothing is held to one. Step 2 brings the table, the check in Layer C0, and a link that refuses a missing name.",
+      "changes_bullets": [
+        "scripts/lib/pico_windows_c_names.py: --read, --check, --selftest; runtime_labels moves there from pico_windows_package.py.",
+        "scripts/lib/pico_upstream_windows_run.py: --run-c-names; bx.toml: the command pico-windows-c-names.",
+        "scripts/run-ci.sh: the leg pico_windows_c_names.selftest; scripts/lib/tool_budgets.toml: its two rows."
+      ],
+      "verification_bullets": [
+        "Selftests exit 0: pico_windows_c_names.py (17 arms, on objects the test makes), pico_windows_package.py, pico_upstream_windows_run.py (128 arms). pico_windows_package.py --check exits 0. The 18 static gates exit 0.",
+        "With a stand-in table made from the runtime's own labels, never committed, and the runtime as it was before its 64-bit shifts: --check is red on __allshl, __allshr and __aullshr of the x86 DLL. With today's runtime it is green. This shows the check works, not what MSVC calls.",
+        "Not run: the reading on Windows, so the reader has met no object MSVC wrote; the leg in run-ci.sh."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Step 2 waits for the table that command writes. pico_windows_c_names.py --check exits 2 until then, and no lane runs it."
+      ]
+    },
+    "Round 8556": {
+      "decision_summary": "MSVC's cl is given one map for each path of the C a library compiles, so a build of the Windows DLL no longer stops at its own check of the build's directories.\n\ncl read both options and mapped every object, and named the objects under the target directory by the checkout's token: _checkout\\target\\... It was given the target directory's map before and after the checkout's around it, on the reasoning that the first or the last map decides. Neither does, and the rule is written nowhere. So no two maps hold one path now: a directory with another mapped one in it is not given, and the source trees the C is compiled from are given in its place, each by the name the rule makes of it.\n\nThe refusal said the compiler had not taken the options, which was not what the bytes showed. It now says which of the two it was, and the member, the section, the offset and how many of the objects name a directory.",
+      "changes_bullets": [
+        "crates/wz-cdylib-build/src/c_names.rs, c_paths.rs: msvc_path_map_flags and target_c_path_map_flags take the source trees and give no two maps of one path; names_by_token says where it read the name and why it stands",
+        "crates/wz-tls-mbedtls/build.rs: hands its own directory and the two vendored trees over",
+        "scripts/lib/build_path_independence.py, docs/design/capi-library-build.md: the call and the note"
+      ],
+      "verification_bullets": [
+        "Before, at 27ea459046: the package's build ended in the check of mbedtls.lib on Windows, x64 and x86, cl 19.52.37029",
+        "wz-cdylib-build c_names: 7 passed; the one that takes any map holding a path fails with the outer directory given again",
+        "clippy --all-targets with warnings refused, wz-cdylib-build and wz-tls-mbedtls (vendored): exit 0",
+        "build_path_independence.py --selftest and --check, and fourteen static gates: exit 0",
+        "Not run: a Windows build, and the four gates of tools/wz-verify",
+        "Miri after the change was not run; the night run judges it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Which map cl takes for a path two of them hold is not known; no build asks it now.",
+        "A source tree with the target directory inside it is given no map, and a library that names it is refused."
+      ]
     }
   },
   "inventory_entries": {

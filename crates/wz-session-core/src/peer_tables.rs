@@ -579,7 +579,10 @@ impl<P: crate::bounded::LaidOut> PeerTables<P> {
 
     /// The lines that lend the rows of the queries answered and those of the replies refused of them,
     /// the tables at `at`: for every plan.
-    pub const fn finals_places(at: usize) -> [crate::bounded::SeqPlace; 2] {
+    pub const fn finals_places(at: usize) -> [crate::bounded::SeqPlace; 2]
+    where
+        P: crate::bounded::Storage<RefusedReplies = crate::session_tables::Present>,
+    {
         let finals = at.wrapping_add(core::mem::offset_of!(Self, finals));
         [
             FinalHolds::<P>::place(finals),
