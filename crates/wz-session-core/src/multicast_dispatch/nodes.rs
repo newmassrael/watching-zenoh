@@ -271,23 +271,34 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// whose host keeps no member's declarations apart ([`MulticastConfig::scope_members`]). A session that
     /// holds no link asks nothing and hears no answer, so the node's silence alone goes on.
     pub(super) fn node_due_ms(&self, home: usize, now_ms: u64) -> Option<u64> {
-        let seat = self.seat(home)?;
-        if !self.running {
-            return self.silent_ms(home, seat);
+        let (_, mut times) = self.node_times(home, now_ms)?;
+        let due_ms = &mut times[2];
+        if self.seat(home)?.node.due().0 == Due::Ask {
+            if !self.config.scope_members {
+                *due_ms = None;
+            } else if due_ms.is_some_and(|due_ms| due_ms <= now_ms) {
+                self.wants_ask();
+                *due_ms = None;
+            }
         }
-        let mut due_ms = seat.node.due_ms(self.lease_of(seat), now_ms);
-        if seat.node.due().0 == Due::Ask && !self.config.scope_members {
-            due_ms = None;
-        } else if self.asks_by(seat, now_ms) {
-            self.wants_ask();
-            due_ms = None;
-        }
-        let times = [
-            due_ms,
-            seat.node.former_ms(now_ms),
-            self.silent_ms(home, seat),
-        ];
         times.into_iter().flatten().min()
+    }
+
+    /// The times of the node of seat `home`, the one that is given it first where more than one came:
+    /// when the lease of a life before is over, when its silence is, and when what it is due next
+    /// is ([`MemberNode::due`]). `None` for each that is none; none but the second runs while the
+    /// session holds no link.
+    #[inline(never)]
+    fn node_times(&self, home: usize, now_ms: u64) -> Option<(&NodeSeat, [Option<u64>; 3])> {
+        let seat = self.seat(home)?;
+        let silent_ms = self.silent_ms(home, seat);
+        let times = if self.running {
+            let due_ms = seat.node.due_ms(self.lease_of(seat), now_ms);
+            [seat.node.former_ms(now_ms), silent_ms, due_ms]
+        } else {
+            [None, silent_ms, None]
+        };
+        Some((seat, times))
     }
 
     /// The lease of the node: the one its last JOIN stated.
@@ -326,28 +337,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Give the node of seat `home` the event of a time of its that came by `now_ms`: `None` where none
     /// did.
     pub(super) fn node_time(&self, home: usize, now_ms: u64) -> Option<NodeDuties> {
-        let seat = self.seat(home)?;
-        let came = |at_ms: Option<u64>| at_ms.is_some_and(|at_ms| at_ms <= now_ms);
-        if self.running && came(seat.node.former_ms(now_ms)) {
-            let event = NodeEvent::Bare(GroupMemberEvent::FormerOver);
-            let duties = self.turn(home, now_ms, event);
-            seat.node.former_ended();
-            return Some(duties);
-        }
-        if came(self.silent_ms(home, seat)) {
-            let event = NodeEvent::Bare(GroupMemberEvent::NodeSilent);
-            return Some(self.turn(home, now_ms, event));
-        }
-        if !self.running {
-            return None;
-        }
-        let event = match seat.node.due().0 {
-            Due::Window => GroupMemberEvent::WindowOver,
-            Due::Beat => GroupMemberEvent::BeatOver,
-            Due::None | Due::Ask => return None,
+        let (seat, times) = self.node_times(home, now_ms)?;
+        let came = |at_ms: &Option<u64>| at_ms.is_some_and(|at_ms| at_ms <= now_ms);
+        let event = match (times.iter().position(came)?, seat.node.due().0) {
+            (0, _) => GroupMemberEvent::FormerOver,
+            (1, _) => GroupMemberEvent::NodeSilent,
+            (_, Due::Window) => GroupMemberEvent::WindowOver,
+            (_, Due::Beat) => GroupMemberEvent::BeatOver,
+            (_, Due::None | Due::Ask) => return None,
         };
-        came(seat.node.due_ms(self.lease_of(seat), now_ms))
-            .then(|| self.turn(home, now_ms, NodeEvent::Bare(event)))
+        let duties = self.turn(home, now_ms, NodeEvent::Bare(event));
+        if event == GroupMemberEvent::FormerOver {
+            seat.node.former_ended();
+        }
+        Some(duties)
     }
 
     /// A free seat for a node about to be met in row `own`: that row's, or the first of no node. There is
@@ -391,11 +394,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Every node is forgotten, its row's told column kept.
     pub(super) fn forget_nodes(&mut self) {
-        for slot in self.peers.iter_mut() {
-            slot.falls(Ear::Stands);
-            slot.rx.clear();
-            slot.src = None;
-            slot.seat.taken = false;
+        for row in 0..self.peers.len() {
+            self.empties(row);
+            if let Some(slot) = self.peers.get_mut(row) {
+                slot.seat.taken = false;
+            }
         }
         self.by_src.cleared();
     }
@@ -1143,7 +1146,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.owes_join.next.has(NextAsk::HELD, true);
         }
         let event = NodeEvent::TokensHeard(GroupMemberTokensHeardRef { stand });
-        self.gives_each(from, now_ms, event, |_| true)
+        self.gives_next((from, false), now_ms, event)
     }
 
     /// The group is asked at `now_ms` for what its members declare: what that is to the first node past
@@ -1151,19 +1154,27 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// the ask is sure to leave, and before a word of its answers is read.
     pub fn asks_node(&self, from: usize, now_ms: u64) -> Option<(usize, NodeDuties)> {
         let event = NodeEvent::Bare(GroupMemberEvent::AskDue);
-        self.gives_each(from, now_ms, event, |seat| self.asks_by(seat, now_ms))
+        self.gives_next((from, true), now_ms, event)
     }
 
-    fn gives_each(
+    /// Give `event` to the node of the first seat from `from` on, of those to be asked by `now_ms` where
+    /// `asked`: what it has the session do, and the seat past it.
+    fn gives_next(
         &self,
-        from: usize,
+        (from, asked): (usize, bool),
         now_ms: u64,
         event: NodeEvent,
-        which: impl Fn(&NodeSeat) -> bool,
     ) -> Option<(usize, NodeDuties)> {
-        let mut homes = from..self.peers.len();
-        let home = homes.find(|home| self.seat(*home).is_some_and(&which))?;
+        let home = self.next_seat(from, asked.then_some(now_ms))?;
         Some((home.saturating_add(1), self.give(home, now_ms, event)))
+    }
+
+    /// The first seat a node has from `from` on, of those to be asked by `by_ms` where one is stated.
+    #[inline(never)]
+    fn next_seat(&self, from: usize, by_ms: Option<u64>) -> Option<usize> {
+        let which = |seat: &NodeSeat| by_ms.is_none_or(|by_ms| self.asks_by(seat, by_ms));
+        let mut homes = from..self.peers.len();
+        homes.find(|home| self.seat(*home).is_some_and(which))
     }
 
     /// Whether the group is to be asked at `now_ms` for what its members declare: a node is to be, the
@@ -1180,9 +1191,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if !next.is(EITHER) {
             return false;
         }
-        let homes = 0..self.peers.len();
-        let mut seats = homes.filter_map(|home| self.seat(home));
-        if !seats.any(|seat| self.asks_by(seat, now_ms)) {
+        if self.next_seat(0, Some(now_ms)).is_none() {
             next.has(EITHER, false);
             return false;
         }
@@ -1211,11 +1220,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Whether a node is to be asked at `now_ms` for what it declares, those the last ask was given to and
     /// left out, and whether one of them for its tokens too: `None` where none is to be.
     pub fn ask_due(&self, now_ms: u64) -> Option<bool> {
-        let homes = 0..self.peers.len();
-        let seats = homes.filter_map(|home| self.seat(home));
-        let mut asked = seats.filter(|seat| self.asks_by(seat, now_ms));
-        let tokens = |seat: &NodeSeat| seat.node.held().tokens();
-        asked.next().map(|first| tokens(first) || asked.any(tokens))
+        let mut home = self.next_seat(0, Some(now_ms))?;
+        while !self.seat(home)?.node.held().tokens() {
+            let Some(next) = self.next_seat(home.saturating_add(1), Some(now_ms)) else {
+                return Some(false);
+            };
+            home = next;
+        }
+        Some(true)
     }
 
     /// The group is to be asked, after the pause since the last ask: a node is to be, or the ask that was
