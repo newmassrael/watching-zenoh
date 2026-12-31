@@ -17133,6 +17133,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .count()
     }
 
+    /// The owner that holds the face of row `at`.
+    // Called by the owned faces' tests alone (`tests::owned_faces`), built where they are.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_owners,
+        wz_reads_on,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn owner_of_row(&self, at: usize) -> Option<usize> {
+        self.owners.owner_of(at)
+    }
+
     /// Row `at`, `from`'s of the run `run`, is `to`'s from here on, moved under its read slot:
     /// `false` where the slot is held, which a turn of the face holds, or the row is not `from`'s.
     #[cfg(wz_owners)]

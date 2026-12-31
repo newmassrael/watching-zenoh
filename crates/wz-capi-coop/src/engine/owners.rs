@@ -2014,6 +2014,26 @@ impl OwnerPool {
         place.word.store(was, Ordering::Release);
     }
 
+    /// The callback the owner `member` waits in returned ([`Self::marked_as`]): the owner is marked no
+    /// more.
+    #[cfg(all(
+        test,
+        wz_owners,
+        wz_reads_on,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads"
+    ))]
+    pub(crate) fn call_returned(&self, member: usize) {
+        self.places()[member]
+            .blocked
+            .store(false, Ordering::Release);
+    }
+
     /// Have the owner `member` look at its rows again where it waits in a callback, one of them given to
     /// it now: it sleeps on what it read on (`Session::sleep_for_room`), which a row given after names
     /// nothing of. Asked under the lock the marks are made under (`Self::mark_here`), the row's read slot
