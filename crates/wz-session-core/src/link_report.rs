@@ -78,7 +78,8 @@ pub trait LinkReport: Sync {
         outcome: LinkOutcome,
     ) -> Option<usize>;
 
-    /// The send of entry `entry`, which `Self::note` answered, came to `outcome`.
+    /// The send of entry `entry`, which `Self::note` answered, came to `outcome`: told once its end
+    /// is known and never of one that still waits, so a report may count what it is told.
     fn settle(&self, entry: usize, outcome: LinkOutcome);
 
     /// Whether a group's send is noted once for each member its table holds as the send is

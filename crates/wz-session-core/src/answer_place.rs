@@ -235,6 +235,9 @@ mod tests {
     use super::{AnswerPlace, AnswerRun};
     use crate::query_sink::ReplyError;
 
+    /// What the queryable was told of each answer it gave: `None` for one it was not asked for.
+    type Told = [Option<Result<(), ReplyError>>; 8];
+
     /// A dispatch over a link with room for `room` messages, of a queryable that gives `answers`
     /// answers and may be asked again where `again`: the answers that left, whether the `Final` did,
     /// what the queryable was told of each, and the place.
@@ -244,14 +247,9 @@ mod tests {
         again: bool,
         answers: usize,
         mut room: usize,
-    ) -> (
-        usize,
-        bool,
-        [Option<Result<(), ReplyError>>; 8],
-        AnswerPlace,
-    ) {
+    ) -> (usize, bool, Told, AnswerPlace) {
         let run = AnswerRun::from(place, comes);
-        let mut told = [None; 8];
+        let mut told: Told = [None; 8];
         let mut left = 0;
         let mut send = || {
             if room == 0 {

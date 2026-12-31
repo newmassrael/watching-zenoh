@@ -2961,7 +2961,7 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
 
 /// An established session of `params` over a link of `kind` to a peer that says it is `role`, which
 /// dialled it where `accepted`.
-#[cfg(wz_close_asks)]
+#[cfg(all(wz_close_asks, feature = "codec-init-body"))]
 fn bundle_beside(
     params: SessionInitParams,
     kind: crate::link::LinkKind,
@@ -2994,7 +2994,7 @@ fn bundle_beside(
 /// nobody reads an answer for, is asked nothing. Turned red by a question made of what the tell
 /// moves (`SessionLinkActions::end_question`), one behind the Close, or an end that asks
 /// (`SessionLinkActions::end_link_beside_others`).
-#[cfg(wz_close_asks)]
+#[cfg(all(wz_close_asks, feature = "codec-init-body"))]
 #[test]
 fn a_question_goes_ahead_of_the_close_the_link_is_told() {
     use crate::close_reason::CloseReason;
@@ -3033,7 +3033,7 @@ fn a_question_goes_ahead_of_the_close_the_link_is_told() {
 /// whose ids are narrower than the question's, one of a session that says nothing at its links' ends
 /// or states nothing of `close-confirm`, and one of a transport of another form. The CONTROL is the peer
 /// that is. Turned red by `SessionLinkActions::end_question` leaving any of them out.
-#[cfg(wz_close_asks)]
+#[cfg(all(wz_close_asks, feature = "codec-init-body"))]
 #[test]
 fn a_question_is_asked_of_no_other_peer() {
     use crate::link::LinkKind::{Tcp, Udp};
@@ -3075,7 +3075,7 @@ fn a_question_is_asked_of_no_other_peer() {
 }
 
 /// The parameters of a session that asks at its links' ends (`close-confirm`).
-#[cfg(wz_close_asks)]
+#[cfg(all(wz_close_asks, feature = "codec-init-body"))]
 fn params_asking() -> SessionInitParams {
     let mut params = params();
     params

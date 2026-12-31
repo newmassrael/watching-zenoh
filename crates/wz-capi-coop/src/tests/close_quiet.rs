@@ -510,6 +510,7 @@ fn a_peer_that_speaks_without_pause_and_reads_late_loses_no_put_to_the_close() {
 /// that dialled it from `at` and does with its socket as zenoh-pico's does
 /// ([`Sim::keeps_its_socket`]): that peer has its turn in each wait from `reads_at_ms` on, behind
 /// `reads`.
+#[cfg(feature = "query")]
 fn closed_beside_a_kept_socket(
     sim: &Sim,
     engine: &EngineHold<IpEngine>,
@@ -538,7 +539,7 @@ fn closed_beside_a_kept_socket(
 }
 
 /// The most waits a close makes of a peer that answers what it asked: the peer's turn, and the read.
-#[cfg(feature = "query")]
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
 const ROUND_TRIP_MS: u64 = 4;
 
 /// The default lease, as zenoh-pico's peer states it, which is as long as the close's linger.
@@ -548,7 +549,7 @@ const PICO: Peer = Peer::Dialled {
 };
 
 /// Have the session ask its peer, as it closes, what it read (`close-confirm`).
-#[cfg(feature = "query")]
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
 fn asking(policy: &mut SessionPolicy) {
     policy
         .select_close_confirm(wz_session_core::policy::CloseConfirm::Query)
@@ -560,7 +561,7 @@ fn asking(policy: &mut SessionPolicy) {
 /// it behind the last put. The CONTROL is the puts, read before the close.
 /// Turned red by a close that waits for the end of the stream alone (`SessionLinkActions::end_question`),
 /// which that peer never writes: it takes the whole linger.
-#[cfg(feature = "query")]
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
 #[test]
 fn a_close_beside_a_peer_that_read_all_and_keeps_its_socket_takes_a_round_trip() {
     each_seed(|seed| {
@@ -581,7 +582,7 @@ fn a_close_beside_a_peer_that_read_all_and_keeps_its_socket_takes_a_round_trip()
 /// close returns a round trip after the peer read.
 /// Turned red by a close that waits for the end of the stream alone, which takes the whole linger, or
 /// by one that lets go of the peer before its answer, whose stack then throws the puts away.
-#[cfg(feature = "query")]
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
 #[test]
 fn a_close_waits_until_a_peer_that_keeps_its_socket_has_read_all() {
     const READS_AT_MS: u64 = 3_000;
@@ -603,7 +604,7 @@ fn a_close_waits_until_a_peer_that_keeps_its_socket_has_read_all() {
 
 /// A peer that reads all and answers no query, as a zenoh-pico built without queryables, is waited for
 /// as one that says nothing: for the linger of the close, and no longer.
-#[cfg(feature = "query")]
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
 #[test]
 fn a_close_beside_a_peer_that_answers_no_query_takes_its_linger() {
     let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
@@ -621,7 +622,7 @@ fn a_close_beside_a_peer_that_answers_no_query_takes_its_linger() {
 /// CONTROL is the write the stream refused before the close.
 /// Turned red by a link that keeps no question it has no room for (`StreamFlow::tx_last` in
 /// `wz-runtime-coop`): the peer is then waited for for the whole linger.
-#[cfg(feature = "query")]
+#[cfg(all(feature = "close-tells-peers", feature = "query"))]
 #[test]
 fn a_close_over_a_stream_that_takes_nothing_asks_once_it_does() {
     const TAKES_AFTER_US: u64 = 50_000;
@@ -670,7 +671,11 @@ fn a_close_that_waits_alone_beside_such_a_peer_takes_its_linger() {
 /// CONTROL is the queries the queryables hold, those of the session's gets and no other.
 /// Turned red by a question asked on a key that `**` meets (`wz_root::CLOSE_KEY`), which the peer's
 /// program is handed and answers when it likes.
-#[cfg(all(feature = "query", feature = "queryable"))]
+#[cfg(all(
+    feature = "close-tells-peers",
+    feature = "query",
+    feature = "queryable"
+))]
 #[test]
 fn a_question_of_the_close_reaches_no_queryable_and_waits_for_none() {
     use std::sync::{Arc, Mutex};

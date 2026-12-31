@@ -88,6 +88,11 @@ fn token(sn: u64, held: (u64, &str), asked: Option<u64>) -> Vec<u8> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Token,
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "filter-listeners",
+        feature = "push"
+    ))]
     Subscriber,
 }
 
@@ -95,6 +100,11 @@ enum Kind {
 fn says(sn: u64, kind: Kind, (id, key): (u64, &str), asked: Option<u64>) -> Vec<u8> {
     let said = match kind {
         Kind::Token => fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(key))),
+        #[cfg(all(
+            feature = "connectivity",
+            feature = "filter-listeners",
+            feature = "push"
+        ))]
         Kind::Subscriber => {
             fx::declare_envelope_decl_subscriber(fx::decl_subscriber(id, 0, Some(key)))
         }
@@ -339,7 +349,7 @@ const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
 /// JOIN tells from the next by the node's answer for its tokens, where it gives one. Turned red by a token of the address that ended held at the new one
 /// (`MulticastDispatcher::moved_to`), by a life
 /// begun again where the old one was asked of at a JOIN alone (`DirectSink::hear_anew`), or by the
-/// old one's id said on another key read as the old one said again (`registry::name_token`).
+/// old one's id said on another key read as the old one said again (`registry::name_entity`).
 #[test]
 fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
     let mut wrong = Vec::new();
@@ -418,7 +428,7 @@ fn the_end_of_a_life_no_answer_names_comes_from_its_lease() {
 /// A node that starts again within its lease, in place or at another address, and whose answer comes but
 /// for its end: what its old life said is told gone as that life's lease ends at the latest, whatever of
 /// the asks and answers is out by then, whenever in the lease it starts again. Turned red by a time to
-/// answer counted in beats of the asks (`NodeDebt::former_ends`), or by a token of an address that ended
+/// answer counted in beats of the asks (`Standing::former_ends`), or by a token of an address that ended
 /// held at the other until an answer comes whole (`MulticastDispatcher::moved_to`).
 #[test]
 fn a_life_whose_answer_lost_its_end_is_over_by_its_lease() {
@@ -695,7 +705,8 @@ impl Deaf {
             Self::For(0) => SOON_MS,
             Self::FirstAsk => lease_ms / 4 + SOON_MS,
             Self::For(ms) if ms < lease_ms => ms + lease_ms / 4 + SOON_MS,
-            Self::For(ms) => ms + lease_ms.max(JOIN_MS) + SOON_MS,
+            // The asks lie four of them apart at the most.
+            Self::For(ms) => ms + 4 * lease_ms.max(JOIN_MS) + SOON_MS,
         }
     }
 }
@@ -1118,4 +1129,273 @@ fn the_last_life_of_a_node_met_at_another_address_is_gone_by_the_second_ask() {
         }
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// What a node says from more than one address: a node goes to another within the lease of the one it
+/// stood at, or a word of it from there comes late, and nothing on the wire says which.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+mod at_addresses {
+    use super::*;
+
+    const LEASE_MS: u64 = PICO_LEASE_MS;
+    const BEAT_MS: u64 = LEASE_MS / 8;
+    const THIRD_AT: &str = "udp/198.51.100.7:40003";
+    const THIRD: &str = "demo/alive/third";
+    const KINDS: [Kind; 2] = [Kind::Token, Kind::Subscriber];
+    /// The number an entity is said by, 0 of one its key alone names, and whether its retraction names
+    /// its key.
+    const NAMES: [(u64, bool); 3] = [(3, false), (3, true), (0, true)];
+
+    /// The frame `sn` that takes back the `kind` said by `id`, on `key` where it names one.
+    fn unsays(sn: u64, kind: Kind, id: u64, key: Option<&str>) -> Vec<u8> {
+        let said = match (kind, key) {
+            (Kind::Token, None) => fx::declare_envelope_undecl_token(fx::undecl_token(id)),
+            (Kind::Token, Some(key)) => {
+                fx::declare_envelope_undecl_token(fx::undecl_token_naming(id, 0, key))
+            }
+            (Kind::Subscriber, None) => {
+                fx::declare_envelope_undecl_subscriber(fx::undecl_subscriber(id))
+            }
+            (Kind::Subscriber, Some(key)) => {
+                fx::declare_envelope_undecl_subscriber(fx::undecl_subscriber_naming(id, 0, key))
+            }
+        };
+        encode_frame_with_declare(sn, fx::stamped(said), true)
+    }
+
+    /// A session that is told of what the others say of `kind` on [`OLD`].
+    fn opens(kind: Kind) -> Hears {
+        let mut world = if kind == Kind::Token {
+            Hears::opens(LEASE_MS)
+        } else {
+            let world = Hears::opens_deaf(LEASE_MS);
+            world.watches_subscribers(OLD);
+            world
+        };
+        world.passes(1_500);
+        world
+    }
+
+    /// The node met at `at`, whose numbers start there.
+    fn met(world: &Hears, at: &'static str, holds: Option<(u64, &'static str)>) -> Node {
+        let node = Node { at, next: 0, holds };
+        world.hears(&node, &join(LEASE_MS, 0));
+        node
+    }
+
+    fn sends(world: &Hears, node: &mut Node, frame: impl Fn(u64) -> Vec<u8>) {
+        world.hears(node, &frame(node.next));
+        node.next += 1;
+    }
+
+    /// The node stands at its address for `ms` and answers what it is asked by what it holds of
+    /// `kind`: how many asks it answered.
+    fn stands(world: &mut Hears, node: &mut Node, kind: Kind, ms: u64) -> usize {
+        let mut answered = 0;
+        for ms in 0..ms {
+            if ms % 100 == 0 {
+                world.hears(node, &[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+            }
+            world.passes_heard(1);
+            for ask in world.takes_asked() {
+                let of_kind = ask.tokens == (kind == Kind::Token);
+                if let Some(held) = node.holds.filter(|_| of_kind) {
+                    sends(world, node, |sn| says(sn, kind, held, ask.named()));
+                }
+                sends(world, node, |sn| ends(sn, ask.id));
+                answered += 1;
+            }
+        }
+        answered
+    }
+
+    /// A retraction from the address a node left ends nothing it said since at the one it was met at
+    /// last, as it may be of a life before; the node is asked, and its answer tells. The CONTROL is what
+    /// was declared, told once of both addresses. Turned red by such a word taken for one of the life the
+    /// node is in (`MulticastDispatcher::is_met_last`), or by one that asks for nothing
+    /// (`registry::name_entity`).
+    #[test]
+    fn a_retraction_from_an_address_left_behind_is_asked_about() {
+        let mut wrong = Vec::new();
+        for kind in KINDS {
+            for (id, named) in NAMES {
+                for holds in [true, false] {
+                    let case = format!("{kind:?} {id}, key named {named}, still held {holds}");
+                    let mut world = opens(kind);
+                    let mut left = met(&world, OLD_AT, None);
+                    sends(&world, &mut left, |sn| says(sn, kind, (id, OLD), None));
+                    let mut node = met(&world, NEW_AT, Some((id, OLD)));
+                    sends(&world, &mut node, |sn| says(sn, kind, (id, OLD), None));
+                    stands(&mut world, &mut node, kind, 2 * BEAT_MS);
+                    let told = world.takes_told();
+                    assert!(
+                        matches!(&told[..], [(_, Put, key)] if key == OLD),
+                        "CONTROL: {case}: {told:?}"
+                    );
+                    let key = named.then_some(OLD);
+                    sends(&world, &mut left, |sn| unsays(sn, kind, id, key));
+                    node.holds = node.holds.filter(|_| holds);
+                    let asked = stands(&mut world, &mut node, kind, 3 * BEAT_MS);
+                    let told = world.takes_told();
+                    let right = if holds {
+                        told.is_empty()
+                    } else {
+                        matches!(&told[..], [(_, Delete, key)] if key == OLD)
+                    };
+                    if asked == 0 || !right {
+                        wrong.push(format!("{case}: asked {asked} times: {told:?}"));
+                    }
+                    SessionDrive::close(&*world.session);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    }
+
+    /// What a node takes back at the address it was met at last ends at once whichever of its addresses
+    /// it said it at, by its number or by its key, said again there or not, and so does what it said there
+    /// before it began again. A token taken back by a number no word of it said there is left to an answer,
+    /// as nothing says which it is. The CONTROL is what it declared, told. Turned red by an entity held
+    /// once for each address that says it (`registry::name_entity`), or by one sought at the address of
+    /// the word alone (`registry::named_alike`).
+    #[test]
+    fn what_a_node_takes_back_where_it_was_met_last_ends_at_once() {
+        let mut wrong = Vec::new();
+        for kind in KINDS {
+            for (id, named) in NAMES {
+                for (at, again) in [
+                    (NEW_AT, false),
+                    (NEW_AT, true),
+                    (OLD_AT, false),
+                    (OLD_AT, true),
+                ] {
+                    if kind == Kind::Token && !named && !again {
+                        continue;
+                    }
+                    let case = format!("{kind:?} {id}, key named {named}, at {at}, again {again}");
+                    let mut world = opens(kind);
+                    let mut node = met(&world, OLD_AT, Some((id, OLD)));
+                    sends(&world, &mut node, |sn| says(sn, kind, (id, OLD), None));
+                    stands(&mut world, &mut node, kind, 2 * BEAT_MS);
+                    let told = world.takes_told();
+                    assert!(
+                        matches!(&told[..], [(_, Put, key)] if key == OLD),
+                        "CONTROL: {case}: {told:?}"
+                    );
+                    let mut node = met(&world, at, None);
+                    if again {
+                        sends(&world, &mut node, |sn| says(sn, kind, (id, OLD), None));
+                    }
+                    let key = named.then_some(OLD);
+                    sends(&world, &mut node, |sn| unsays(sn, kind, id, key));
+                    world.passes_heard(SOON_MS);
+                    let told = world.takes_told();
+                    if !matches!(&told[..], [(_, Delete, key)] if key == OLD) {
+                        wrong.push(format!("{case}: at once {told:?}"));
+                    }
+                    stands(&mut world, &mut node, kind, 2 * BEAT_MS);
+                    let told = world.takes_told();
+                    if !told.is_empty() {
+                        wrong.push(format!("{case}: later {told:?}"));
+                    }
+                    SessionDrive::close(&*world.session);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    }
+
+    /// What a node says by turns from two addresses is one entity, and stands on as the one it said it
+    /// from last ends, while the node stands at the other and says so as it is asked. The CONTROL is that
+    /// end, told of a node that answers with nothing. Turned red by what is said at an address let go of with
+    /// it while its node spoke there since it was met at another (`MulticastDispatcher::moved_to`).
+    #[test]
+    fn what_a_node_says_by_turns_from_two_addresses_stands_on_at_one() {
+        let mut wrong = Vec::new();
+        for kind in KINDS {
+            for (id, holds) in [(3, true), (0, true), (3, false)] {
+                let case = format!("{kind:?} {id}, still held {holds}");
+                let mut world = opens(kind);
+                let mut first = met(&world, OLD_AT, None);
+                sends(&world, &mut first, |sn| says(sn, kind, (id, OLD), None));
+                let mut other = met(&world, NEW_AT, Some((id, OLD)));
+                for _ in 0..3 {
+                    sends(&world, &mut other, |sn| says(sn, kind, (id, OLD), None));
+                    stands(&mut world, &mut other, kind, BEAT_MS);
+                    sends(&world, &mut first, |sn| says(sn, kind, (id, OLD), None));
+                }
+                let told = world.takes_told();
+                assert!(
+                    matches!(&told[..], [(_, Put, key)] if key == OLD),
+                    "CONTROL: {case}: {told:?}"
+                );
+                other.holds = other.holds.filter(|_| holds);
+                stands(&mut world, &mut other, kind, LEASE_MS + 3 * BEAT_MS);
+                let told = world.takes_told();
+                let right = if holds {
+                    told.is_empty()
+                } else {
+                    matches!(&told[..], [(_, Delete, key)] if key == OLD)
+                };
+                if !right {
+                    wrong.push(format!("{case}: {told:?}"));
+                }
+                SessionDrive::close(&*world.session);
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    }
+
+    /// Of a node that goes from address to address within a lease, and answers no ask, what it said at each
+    /// that it says at none since is gone by that one's lease, and what it says at the last stands on. The
+    /// CONTROL is each told as it is said. Turned red by one end kept of all the addresses a node left, the
+    /// first of them or the last (`Standing::former`).
+    #[test]
+    fn what_a_node_said_at_each_address_it_left_ends_by_the_lease_of_that_one() {
+        let mut world = Hears::opens(LEASE_MS);
+        world.passes(1_500);
+        world.takes_told();
+        let mut ends_by = Vec::new();
+        let mut now = 0;
+        let mut last = None;
+        for (id, at, key) in [(1, OLD_AT, OLD), (2, NEW_AT, NEW), (3, THIRD_AT, THIRD)] {
+            let mut node = met(&world, at, None);
+            sends(&world, &mut node, |sn| {
+                says(sn, Kind::Token, (id, key), None)
+            });
+            ends_by.push((key, now + LEASE_MS + GONE_MS));
+            last = Some(node);
+            world.passes_heard(BEAT_MS);
+            now += BEAT_MS;
+        }
+        ends_by.pop();
+        let node = last.expect("it stands at the last");
+        for ms in 0..2 * LEASE_MS {
+            if ms % 100 == 0 {
+                world.hears(&node, &[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+            }
+            world.passes_heard(1);
+        }
+        let told = world.takes_told();
+        let of = |key: &str, kind| {
+            let of = told.iter().filter(|told| told.2 == key && told.1 == kind);
+            of.map(|told| told.0).collect::<Vec<_>>()
+        };
+        for key in [OLD, NEW, THIRD] {
+            assert_eq!(of(key, Put).len(), 1, "CONTROL: {key}: {told:?}");
+        }
+        for (key, by) in ends_by {
+            let gone = of(key, Delete);
+            assert!(
+                matches!(gone[..], [at] if at <= by),
+                "{key} by {by}: {told:?}"
+            );
+        }
+        assert!(of(THIRD, Delete).is_empty(), "it stands: {told:?}");
+        SessionDrive::close(&*world.session);
+    }
 }

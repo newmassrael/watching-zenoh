@@ -29,20 +29,10 @@ use crate::arena::{AllocatorMemory, AnyMemory, SessionArena};
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use crate::engine::RoomPlace;
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
-use crate::engine::{LinkRooms, RoomPlaces};
-// Who holds the session, and what a publish that found it held is told of the faces: no build
-// whose publish waits for its turn on the send lock asks either.
-#[cfg(any(
-    wz_held_rooms,
-    all(any(feature = "group", feature = "listen"), not(wz_lock_turns))
-))]
-use crate::engine::Room;
+use crate::engine::{LinkRooms, Room, RoomPlaces};
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_session_core::bounded::Arena;
-#[cfg(any(
-    wz_held_rooms,
-    all(any(feature = "group", feature = "listen"), not(wz_lock_turns))
-))]
+#[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_session_core::face_send::Holder;
 
 /// One face's handle in a test stack: the room it answers, as the test set it, and how long each
@@ -72,10 +62,6 @@ impl Answers {
     }
 
     /// How long each ask of `handle` was for.
-    #[cfg(any(
-        wz_held_rooms,
-        all(any(feature = "group", feature = "listen"), not(wz_lock_turns))
-    ))]
     fn asked(&self, handle: usize) -> Vec<u64> {
         self.0
             .lock()
@@ -183,7 +169,7 @@ fn an_open_writes_no_place_of_the_rooms() {
 }
 
 /// The places of the faces `room` names congested, or `None` for another answer.
-#[cfg(wz_held_rooms)]
+#[cfg(wz_held_waits)]
 fn congested(room: Room) -> Option<Vec<usize>> {
     match room {
         Room::Congested(set) => Some((0..64).filter(|at| set.contains(*at)).collect()),
@@ -192,7 +178,7 @@ fn congested(room: Room) -> Option<Vec<usize>> {
 }
 
 /// A session none of whose links gives a wait cannot be asked: the publish waits for the session.
-#[cfg(wz_held_rooms)]
+#[cfg(wz_held_waits)]
 #[test]
 fn a_session_whose_links_give_no_wait_is_not_asked() {
     assert_eq!(rooms(&Answers::default()).within(1_000), Room::Unasked);
@@ -200,7 +186,7 @@ fn a_session_whose_links_give_no_wait_is_not_asked() {
 
 /// Each link that is up is asked, for the wait it is handed, and one that takes no bytes within it
 /// is the congestion; with room on every link, whoever holds the session is not waiting on one.
-#[cfg(wz_held_rooms)]
+#[cfg(wz_held_waits)]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn each_link_is_asked_and_one_without_room_is_congestion() {
@@ -226,7 +212,7 @@ fn each_link_is_asked_and_one_without_room_is_congestion() {
 /// The congestion is the faces without room and no other: a face with room beside a full one is
 /// not dropped on. The first face without room spends the wait, and the faces asked after it are
 /// asked without one, so the publish spends one deadline however many faces the session has.
-#[cfg(wz_held_rooms)]
+#[cfg(wz_held_waits)]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn only_the_faces_without_room_are_the_congestion() {
@@ -251,7 +237,7 @@ fn only_the_faces_without_room_are_the_congestion() {
 /// the drop names the face the holder sends on and no other. A session held by a publish between
 /// its sends is tried again, and one held by what is not a publish (a read step, a timer) is waited
 /// for, blocked, with nothing asked either. Under zenoh's profile the same publish asks the link.
-#[cfg(wz_held_rooms)]
+#[cfg(wz_held_waits)]
 #[test]
 fn under_the_pico_profile_a_held_session_drops_without_asking() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -285,7 +271,7 @@ fn under_the_pico_profile_a_held_session_drops_without_asking() {
 /// with no link asked for room: the read holds no send and lets go within its take, so zenoh's
 /// profile has no room to ask after and pico's nothing to wait for blocked. CONTROL: zenoh's
 /// profile behind a read step asks the link.
-#[cfg(wz_held_rooms)]
+#[cfg(wz_held_waits)]
 #[test]
 fn a_session_held_by_a_read_working_out_its_wait_is_tried_again_without_asking() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -317,7 +303,7 @@ fn a_session_held_by_a_read_working_out_its_wait_is_tried_again_without_asking()
 /// tries the session again behind a send on another. CONTROL: a publish that holds no face asks
 /// every face. Turned red by a leg that asks every face's room, where a full face it is not sent
 /// on drops it, or by one dropped behind another face's send.
-#[cfg(wz_held_rooms)]
+#[cfg(wz_held_waits)]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
@@ -410,7 +396,7 @@ fn a_held_face_place_answers_as_a_send_on_that_face() {
 /// behind a step waits for the session, a leg held alone is dropped only behind a send on its own
 /// face, and no link is asked for room. Turned red by `for_held` asking a face's room in this
 /// build, or answering zenoh's profile otherwise than pico's.
-#[cfg(not(any(wz_held_rooms, wz_lock_turns)))]
+#[cfg(not(wz_held_waits))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_every_profile_answers_as_pico() {
@@ -498,7 +484,7 @@ fn without_the_held_wait_a_held_face_place_drops_at_once() {
 /// A face whose link was lost is not asked: its handle is let go of with the link, and what is
 /// left is a session with no wait to ask; a face's link made again names its handle anew, in place
 /// of the one before. Turned red by a handle kept past its link, or held twice for one face.
-#[cfg(wz_held_rooms)]
+#[cfg(wz_held_waits)]
 #[test]
 fn a_link_that_has_gone_is_not_asked() {
     let answers = Answers::default();
@@ -525,7 +511,7 @@ fn a_link_that_has_gone_is_not_asked() {
 /// A face's room lies at the face's own place, which its tables and its link keep, whatever
 /// places are free before it: a drop on it names that place. Turned red by a room put at the
 /// first free place of the table.
-#[cfg(wz_held_rooms)]
+#[cfg(wz_held_waits)]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_faces_room_lies_at_its_own_place() {
@@ -548,7 +534,7 @@ fn a_faces_room_lies_at_its_own_place() {
 /// publish is not sent it. A face that holds no place is named as every face, which drops the
 /// publish on all. Turned red by a place reused without its mark, or a face with no place the set
 /// leaves out.
-#[cfg(all(wz_one_lock, wz_held_rooms, any(feature = "listen", feature = "group")))]
+#[cfg(all(wz_one_lock, wz_held_waits, any(feature = "listen", feature = "group")))]
 #[test]
 fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
     let answers = Answers::default();

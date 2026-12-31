@@ -9,14 +9,12 @@
 //! reads it is what reads any config, and a filled value is judged as one written there. A `$` that
 //! begins no such name is a `$`.
 
-use alloc::borrow::Cow;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use core::ffi::{c_char, CStr};
 use core::marker::PhantomData;
 
-use wz_session_core::bounded::{push_heap_row, push_heap_text};
+use wz_session_core::bounded::push_heap_row;
 
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 
@@ -81,6 +79,14 @@ fn pieces(text: &str) -> impl Iterator<Item = Result<Piece<'_>, ()>> + Clone {
 #[cfg(feature = "open-table-tool")]
 pub(crate) fn names_a_value(text: &str) -> bool {
     text.contains(OPEN)
+}
+
+/// Whether `text` is one the device fills: it names a value of the device's, and no name in it is
+/// none. What reads a config judges the text once it is filled, where the table is opened.
+#[cfg(feature = "open-table-tool")]
+pub(crate) fn is_the_devices_to_fill(text: &str) -> bool {
+    let pieces = pieces(text);
+    names_a_value(text) && pieces.clone().all(|piece| piece.is_ok())
 }
 
 /// Whether `text` is a value of the device's and nothing beside it.
@@ -196,14 +202,23 @@ impl<'v> Values<'v> {
         Ok(())
     }
 
-    /// `text` with the device's values in their places, itself where it names none.
-    pub(crate) fn filled<'t>(&self, text: &'t str) -> Result<Cow<'t, str>, ZResult> {
+    /// `text` with the device's values in their places, itself where it names none: a locator a
+    /// table names a link or a group by.
+    #[cfg(any(
+        test,
+        feature = "key-wire-forms",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    pub(crate) fn filled<'t>(&self, text: &'t str) -> Result<alloc::borrow::Cow<'t, str>, ZResult> {
+        use alloc::borrow::Cow;
         if !text.contains(OPEN) {
             return Ok(Cow::Borrowed(text));
         }
-        let mut made = String::new();
+        let mut made = alloc::string::String::new();
         self.fill(text, |piece| {
-            push_heap_text(&mut made, piece).map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
+            wz_session_core::bounded::push_heap_text(&mut made, piece)
+                .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
         })?;
         Ok(Cow::Owned(made))
     }
@@ -224,6 +239,7 @@ impl<'v> Values<'v> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::borrow::Cow;
     use alloc::string::ToString;
 
     /// The values `rows` lays out, each a name and its text.

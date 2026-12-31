@@ -67,6 +67,8 @@ use wz_capi_port::{
     Comers, EngineHolder, EntityRow, GetOutcome, ListenerAsk, MadeLiveliness, MadeReply,
     MadeSample, NextNode, Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
+#[cfg(any(test, feature = "cache-heap"))]
+use wz_heap::Block;
 use wz_session_core::bounded::{left_empty, ZeroEmpty};
 use wz_session_core::cache_arena::CacheTable;
 use wz_session_core::callbacks::AbiCallbacks;
@@ -86,8 +88,6 @@ use wz_session_core::text_out::FixedText;
 use wz_session_core::timestamp_visibility::ExposeTimestamp;
 
 use super::held::Held;
-#[cfg(any(test, feature = "cache-heap"))]
-use super::held::Leaked;
 use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
 use super::plans::{
     heartbeat_number, parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource,
@@ -128,8 +128,8 @@ pub enum HostError {
     /// The engine refused the subscriber, or a declaration it is made of, for this cause: a
     /// session closed, a key longer than a session stores, a table with no row left.
     Declined(Refusal),
-    /// The heap had no room for what the subscriber's callbacks and jobs share, so nothing was
-    /// declared.
+    /// The heap had no room for what the subscriber's callbacks and jobs share, or for the span it
+    /// holds samples back in, so nothing was declared.
     NoRoom,
     /// The history of each new link was asked of a subscriber that asks no history, so nothing was
     /// declared.
@@ -258,7 +258,7 @@ enum HoldOwner {
     Lent(LateAt),
     /// A span of the heap the part keeps, freed with it.
     #[cfg(any(test, feature = "cache-heap"))]
-    Heap { _span: Leaked<PendingSpan> },
+    Heap { _span: Block<PendingSpan> },
 }
 
 /// The hold-back a subscriber's machine holds samples back in, read by its walks with the state
@@ -362,15 +362,8 @@ impl<E: SubscriberHost> Shared<E> {
                     (late_table(span, late.read()), HoldOwner::Lent(late))
                 }
                 #[cfg(any(test, feature = "cache-heap"))]
-                HoldFrom::Heap => {
-                    // SAFETY: zeroes are a span, as any bytes are. A test's span is none of them, as
-                    // an arena's holder promises nothing of what it held.
-                    let span = Leaked::<PendingSpan>::zeroed(|span| {
-                        if cfg!(test) {
-                            span.write_bytes(0xA5, 1);
-                        }
-                    });
-                    let share = lent_table(PendingSpan::at(span.at()));
+                HoldFrom::Heap(mut span) => {
+                    let share = lent_table(PendingSpan::at(NonNull::from(&mut *span)));
                     (share, HoldOwner::Heap { _span: span })
                 }
             };
@@ -744,10 +737,10 @@ unsafe fn let_go_part<E: SubscriberHost>(at: *mut c_void) {
 }
 
 /// Where a subscriber whose host lent it no memory holds samples back: a span its part keeps,
-/// where the build keeps samples on the heap.
+/// where the build keeps samples on the heap, taken before anything is made for the subscriber.
 fn own_hold_back() -> Result<HoldBack, HostError> {
     #[cfg(any(test, feature = "cache-heap"))]
-    return Ok(HoldBack::heap());
+    return HoldBack::heap().ok_or(HostError::NoRoom);
     #[cfg(not(any(test, feature = "cache-heap")))]
     Err(HostError::Refused(
         "the host lends no memory to hold an advanced subscriber's samples back in",
