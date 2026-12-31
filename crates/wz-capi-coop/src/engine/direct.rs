@@ -14079,7 +14079,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     DirectIo<'_, '_, L, C, Abi>
 {
     /// What a link whose handshake completed at this end comes to, where the session runs the
-    /// multilink extension (`CoopConfig::max_links`) and another face is up to the link's peer:
+    /// multilink extension (`OpenAsks::max_links`) and another face is up to the link's peer:
     /// it joins that face, as upstream's transport adds a link to the transport it holds to the
     /// peer (`io/zenoh-transport/src/unicast/manager.rs` @
     /// `async fn init_existing_transport_unicast(`), or it is closed with why. Either way it is no

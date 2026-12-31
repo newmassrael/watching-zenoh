@@ -2593,9 +2593,12 @@ fn a_third_nodes_value_is_heard_within_a_round_on_one_thread() {
                 sim.config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        dial_set: crate::DialSet::Every,
                         lease_ms: 60_000,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        dial_set: crate::DialSet::Every,
+                        ..asks
                     })
                     .dial(hosts.map(|(at, _)| format!("tcp/{at}"))),
             );

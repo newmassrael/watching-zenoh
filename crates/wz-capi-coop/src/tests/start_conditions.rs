@@ -27,13 +27,16 @@ fn node(role: WhatAmI, id: u8, dial: Option<&str>) -> super::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: role,
-            zid: config_zid(id),
             initial_final: InitialFinal::EVERY_PEER_LINK,
             gossip: Some(GossipAsk {
                 policy: GossipPolicy::shipped(role),
                 start_window_ms: 0,
             }),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(id),
+            ..asks
         })
         .dial(dial.map(|at| vec![at.to_owned()]).unwrap_or_default())
 }

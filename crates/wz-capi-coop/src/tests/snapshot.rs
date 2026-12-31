@@ -341,9 +341,12 @@ fn a_third_nodes_value_is_heard_within_a_round_of_a_snapshots_calls() {
             sim.config()
                 .with(|config| CoopConfig {
                     whatami: wz_session_core::WhatAmI::Peer,
-                    dial_set: crate::DialSet::Every,
                     lease_ms: 60_000,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    dial_set: crate::DialSet::Every,
+                    ..asks
                 })
                 .dial(hosts.map(|(at, _)| format!("tcp/{at}"))),
         );
@@ -1848,10 +1851,13 @@ fn a_snapshot_is_handed_a_token_its_node_tells_over_two_links_once() {
                 super::client_config()
                     .with(|config| CoopConfig {
                         whatami: wz_session_core::WhatAmI::Peer,
-                        zid: super::config_zid(0xa1),
                         max_faces: 3,
                         lease_ms: 60_000,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: super::config_zid(0xa1),
+                        ..asks
                     })
                     .listen(vec![format!("tcp/{}:0", super::sim::SESSION_HOST)]),
             );

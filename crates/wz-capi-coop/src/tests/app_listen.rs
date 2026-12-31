@@ -134,12 +134,12 @@ mod lent_rows {
     fn stated() -> (crate::tests::Stated, SessionPolicy) {
         let config = client_config()
             .with(|config| CoopConfig {
-                zid: None,
                 // Two faces and one handshake: the count of rows is judged, not its size.
                 max_faces: 2,
                 accept_pending: 1,
                 ..config
             })
+            .asking(|asks| crate::OpenAsks { zid: None, ..asks })
             .listen(vec!["tcp/127.0.0.1:7447".to_owned()]);
         let mut policy = SessionPolicy::defaults();
         policy
@@ -2981,17 +2981,20 @@ mod under_way {
                 let config = client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa1),
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xa1),
+                        ..asks
                     })
                     .listen(vec![AT.to_owned()]);
                 let links = owned(&listening.0, &config);
                 let listener = open_over(sim, links, config).expect("the listener opens");
                 let dialling = bound_to(carry, false);
                 let config = client_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(0xc1),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![AT.to_owned()]);
                 let links = owned(&dialling.0, &config);

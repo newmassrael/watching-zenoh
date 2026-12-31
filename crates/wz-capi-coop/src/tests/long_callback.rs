@@ -87,10 +87,13 @@ fn linked_to<const LINKS: usize>(
             .with(|given| {
                 config(CoopConfig {
                     whatami: WhatAmI::Peer,
-                    dial_set: crate::DialSet::Every,
                     lease_ms: LEASE_MS,
                     ..given
                 })
+            })
+            .asking(|asks| crate::OpenAsks {
+                dial_set: crate::DialSet::Every,
+                ..asks
             })
             .dial(hosts.map(|(at, _)| format!("tcp/{at}"))),
     );

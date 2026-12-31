@@ -23,8 +23,11 @@ fn listening_on(endpoint: String) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
-            zid: config_zid(0x6c),
             ..config
+        })
+        .asking(|asks| crate::OpenAsks {
+            zid: config_zid(0x6c),
+            ..asks
         })
         .listen(vec![endpoint])
 }

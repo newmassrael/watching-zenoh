@@ -639,7 +639,7 @@ engine: e1 the extension, e2 the transport.
   `pub(crate) async fn del_link(`, then `if is_last {`).
 
 **e1, the extension.** A session whose
-`CoopConfig::max_links` is above one makes its key at the open (`wz_runtime_coop::peer_links`), and
+`OpenAsks::max_links` is above one makes its key at the open (`wz_runtime_coop::peer_links`), and
 each link it dials or takes runs the session core's `MultiLinkDispatch` over `wz-auth`'s method,
 so the peer's key is learned and latched (`SessionLinkActions::multilink_pubkey`). A link whose peer
 offers none runs without it. The open plan carries the document's count (`OpenPlan::max_links`), and

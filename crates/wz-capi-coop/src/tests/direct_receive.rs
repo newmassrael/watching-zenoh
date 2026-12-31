@@ -2458,9 +2458,12 @@ fn a_keep_alive_due_in_a_callback_leaves_after_the_run_and_one_unit() {
         let engine = sim.open_ip(
             sim.config()
                 .with(|config| CoopConfig {
-                    zid: super::config_zid(0xd5),
                     lease_ms: LEASE_MS,
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: super::config_zid(0xd5),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -2639,9 +2642,9 @@ fn a_run_of_declarations_is_read_under_one_hold() {
         let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: super::config_zid(0xd1),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
@@ -2692,9 +2695,9 @@ fn a_run_of_declarations_holds_nothing_past_itself() {
         let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(
             sim.config()
-                .with(|config| CoopConfig {
+                .asking(|asks| crate::OpenAsks {
                     zid: super::config_zid(0xd3),
-                    ..config
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );

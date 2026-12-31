@@ -216,8 +216,11 @@ mod port_during_open {
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .dial(vec![format!("tcp/{router_at}")])
                 .listen(vec![format!("tcp/{listen_at}")]),

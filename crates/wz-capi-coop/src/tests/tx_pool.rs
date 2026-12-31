@@ -99,9 +99,9 @@ fn open_slow(endpoint: String) -> EngineHold<Session<SlowLinks, host::Clock>> {
         host::Clock,
         host::Entropy,
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xc2),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint]),
     )
@@ -176,9 +176,12 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 tx_queue,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
     );
@@ -189,9 +192,9 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
     let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let good = stepped(
         client_config()
-            .with(|config| CoopConfig {
+            .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xc1),
-                ..config
+                ..asks
             })
             .dial(vec![endpoint.clone()]),
     );
@@ -449,13 +452,16 @@ fn a_droppable_publish_of_one_thread_reaches_the_good_peer_while_a_slow_link_owe
             client_config()
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
                     tx_queue: TxQueueConf {
                         wait_before_drop_us: DROP_WAIT_US,
                         wait_before_close_us: 30_000_000,
                         ..client_config().tx_queue
                     },
                     ..config
+                })
+                .asking(|asks| crate::OpenAsks {
+                    zid: config_zid(0xa1),
+                    ..asks
                 })
                 .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
         )
@@ -470,9 +476,9 @@ fn a_droppable_publish_of_one_thread_reaches_the_good_peer_while_a_slow_link_owe
         OwnThread::open(move || {
             open_with(
                 client_config()
-                    .with(|config| CoopConfig {
+                    .asking(|asks| crate::OpenAsks {
                         zid: config_zid(id),
-                        ..config
+                        ..asks
                     })
                     .dial(vec![endpoint]),
             )

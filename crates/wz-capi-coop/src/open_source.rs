@@ -22,7 +22,7 @@ use wz_session_core::locator_directory::{LocatorText, LOCATOR_TEXT_BYTES};
 use wz_session_core::placed::{ValuePlace, ValueWritten};
 
 use crate::arena::{ArenaLimit, ArenaRefused};
-use crate::engine::{CoopConfig, EndpointRefusal, OpenError, Refusal};
+use crate::engine::{CoopConfig, EndpointRefusal, OpenAsks, OpenError, Refusal};
 
 /// Which of a session's endpoints a text is: one it dials, or one it listens on.
 pub use wz_runtime_coop::faces::EndpointRole;
@@ -504,14 +504,17 @@ fn refused(role: EndpointRole, row: usize, why: Refusal) -> OpenError {
     }
 }
 
-/// What an engine is opened from, a value of no type of the ABI's: the config, which counts the
-/// endpoints and holds none of their texts, and where the texts are kept. The open moves the
+/// What an engine is opened from, a value of no type of the ABI's: the config and what the open
+/// asks beside it, which count the endpoints and hold none of their texts, and where the texts are
+/// kept. The open moves the
 /// config into the session, where the ABI did not write it there itself
 /// (`crate::open_ahead`), and writes the texts into the rows it lends for them before it dials
 /// or binds anything.
 pub struct OpenInput<'a> {
     /// The session's config, where the ABI wrote it.
     pub config: ValueWritten<'a, CoopConfig>,
+    /// What the open asks of the ABI's config beside it, which the open lets go of as it ends.
+    pub asks: OpenAsks,
     /// The session limits the ABI resolved for the session, which its tables are held to, where
     /// the ABI holds them: the open writes them once, into the session.
     /// `SessionLimits::defaults()` for an ABI that states none.
@@ -534,12 +537,13 @@ pub struct OpenInput<'a> {
 }
 
 impl<'a> OpenInput<'a> {
-    /// The input of `config`, written at `place`, under `limits` whose endpoints' texts are `dial`
-    /// and `listen`, held as views by the ABI, in the order the session dials and listens on them,
-    /// and which joins no group and states no link apart from the session's. The config counts the
-    /// lists as they are, so its count is never another list's.
+    /// The input of `config`, written at `place`, and `asks`, under `limits` whose endpoints' texts
+    /// are `dial` and `listen`, held as views by the ABI, in the order the session dials and listens
+    /// on them, and which joins no group and states no link apart from the session's. The two count
+    /// the lists as they are, so neither's count is another list's.
     pub fn of(
         config: CoopConfig,
+        asks: OpenAsks,
         place: &'a mut core::mem::MaybeUninit<CoopConfig>,
         limits: &'a SessionLimits,
         dial: &'a [RowText<'a>],
@@ -552,12 +556,15 @@ impl<'a> OpenInput<'a> {
         };
         let judged = endpoints.judge(TextBatch::of(config.batch_size));
         let config = ValuePlace::new(place).write(CoopConfig {
-            endpoints: Counted::of(dial.iter().map(RowText::written)),
             listen: Counted::of(listen.iter().map(RowText::written)),
             groups: 0,
             ..config
         });
-        Self::judged(config, limits, endpoints, judged)
+        let asks = OpenAsks {
+            endpoints: Counted::of(dial.iter().map(RowText::written)),
+            ..asks
+        };
+        Self::judged(config, asks, limits, endpoints, judged)
     }
 
     /// The input of a config the ABI wrote itself, whose `endpoints` it had judged before
@@ -567,12 +574,14 @@ impl<'a> OpenInput<'a> {
     #[inline(always)]
     pub fn judged(
         config: ValueWritten<'a, CoopConfig>,
+        asks: OpenAsks,
         limits: &'a SessionLimits,
         endpoints: OpenEndpoints<'a>,
         judged: JudgedTexts,
     ) -> Self {
         Self {
             config,
+            asks,
             limits,
             endpoints,
             #[cfg(feature = "link-settings")]

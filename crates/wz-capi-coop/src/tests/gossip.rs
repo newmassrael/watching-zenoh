@@ -111,10 +111,13 @@ fn peer_with(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(id),
                 gossip,
                 tx_queue: queues(config.tx_queue),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(id),
+                ..asks
             })
             .dial(
                 dial.map(|endpoint| vec![endpoint.to_owned()])
@@ -270,10 +273,13 @@ fn a_peer_told_of_a_node_at_an_endpoint_it_dials_holds_one_face_to_it() {
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xc3),
                         gossip: shipped(),
-                        dial_set: DialSet::Every,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xc3),
+                        dial_set: DialSet::Every,
+                        ..asks
                     })
                     .dial(vec![hub_at, b_at]),
             ),
@@ -338,9 +344,12 @@ fn an_open_returns_with_the_node_its_hub_names_reached_within_its_window() {
                     client_config()
                         .with(|config| CoopConfig {
                             whatami: WhatAmI::Peer,
-                            zid: config_zid(0xc3),
                             gossip,
                             ..config
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xc3),
+                            ..asks
                         })
                         .dial(vec![hub_at]),
                 ),
@@ -381,10 +390,13 @@ pub(super) fn each_locator_of_a_node_told_of_is_dialled_once(
                         .with(|config| {
                             stated(CoopConfig {
                                 whatami: WhatAmI::Peer,
-                                zid: config_zid(0xc3),
                                 gossip: shipped_with_no_window(),
                                 ..config
                             })
+                        })
+                        .asking(|asks| crate::OpenAsks {
+                            zid: config_zid(0xc3),
+                            ..asks
                         })
                         .dial(vec![hub_at]),
                 ),
@@ -431,9 +443,12 @@ fn a_face_counted(seed: u64, whatami: WhatAmI, gossip: Option<GossipAsk>) -> u64
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
                 gossip,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
             })
             .listen(vec![format!("tcp/{at}:0")]),
     );
@@ -508,9 +523,12 @@ fn an_introduction_counted(seed: u64, gossip: Option<GossipAsk>) -> u64 {
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xb2),
                 gossip,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xb2),
+                ..asks
             })
             .dial(vec![hub_at.clone()])
             .listen(vec![format!("tcp/{at}:0")]),
@@ -588,11 +606,14 @@ fn opened_beside(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(0xc3),
                 gossip,
-                dial_set: DialSet::Every,
                 open_timeout_ms: DIAL_MS,
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xc3),
+                dial_set: DialSet::Every,
+                ..asks
             })
             .dial(vec![hub_at.to_owned(), b_at.to_owned()]),
     );
@@ -675,9 +696,12 @@ fn an_open_waits_for_a_hub_that_tells_no_list_no_longer_than_its_scouting_delay(
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xa1),
                         initial_final: ends,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xa1),
+                        ..asks
                     })
                     .listen(vec![format!("tcp/{}:0", host(2))]),
             );
@@ -692,9 +716,12 @@ fn an_open_waits_for_a_hub_that_tells_no_list_no_longer_than_its_scouting_delay(
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
-                        zid: config_zid(0xc3),
                         gossip,
                         ..config
+                    })
+                    .asking(|asks| crate::OpenAsks {
+                        zid: config_zid(0xc3),
+                        ..asks
                     })
                     .dial(vec![hub_at]),
             );
@@ -1052,12 +1079,16 @@ fn a_list_told_beside_a_paced_replay_takes_no_turn_of_it() {
     let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let config = client_config().with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(0xa1),
-            gossip: told_of_every_node(),
-            ..config
-        });
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                gossip: told_of_every_node(),
+                ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(0xa1),
+                ..asks
+            });
         let config = config.listen(vec![format!("tcp/{}:0", host(2))]);
         let m = sim.open_handed_under(host(2), config.under(limits), policy);
         for _ in 0..3 {

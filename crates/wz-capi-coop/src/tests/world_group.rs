@@ -473,8 +473,11 @@ fn try_open_member_by(
         let mut config = client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
-                zid: config_zid(id),
                 ..config
+            })
+            .asking(|asks| crate::OpenAsks {
+                zid: config_zid(id),
+                ..asks
             })
             .joining(vec![GroupJoin {
                 endpoint: GROUP.to_owned(),
