@@ -12,9 +12,9 @@
 
 use super::*;
 use crate::group_member::{
-    GroupMemberAnswerEndRef, GroupMemberCompiled, GroupMemberDueEnum as Due, GroupMemberEvent,
-    GroupMemberNodeFrameRef, GroupMemberNodeJoinRef, GroupMemberTokensHeardRef,
-    GroupMemberWordEndRef, GroupMemberWordTokenRef,
+    GroupMemberAddressOverRef, GroupMemberAnswerEndRef, GroupMemberCompiled,
+    GroupMemberDueEnum as Due, GroupMemberEvent, GroupMemberNodeFrameRef, GroupMemberNodeJoinRef,
+    GroupMemberTokensHeardRef, GroupMemberWordEndRef, GroupMemberWordTokenRef,
 };
 use crate::member_duty::{Duty, NodeDuties};
 use crate::member_life::{judge_frame, judge_join, Held, Judged, MemberLife, Numbers, SaidLife};
@@ -963,6 +963,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         let unshared = reason == MulticastPeerLostReason::CapabilitiesChanged;
         slot.falls(if unshared { Ear::Unshared } else { Ear::Fell });
+        let here = self.is_met_last(row);
         let beside = self.moves_from(row, PeerSlot::stands);
         let duties = if beside || how == Departs::Moves {
             if let Some(seat) = self.seat(home) {
@@ -972,7 +973,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             // Of an address it stood at no more it was told by then.
             if lost.is_some() {
                 self.give(home, now_ms, |node| {
-                    node.process_event(GroupMemberEvent::AddressOver);
+                    node.process_address_over_with(GroupMemberAddressOverRef { here });
                 })
             } else {
                 NodeDuties::NONE
