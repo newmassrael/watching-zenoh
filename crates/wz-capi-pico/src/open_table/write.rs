@@ -482,3 +482,26 @@ fn write_path(out: &mut Out, path: &wz_session_core::link_settings::LinkPath) {
         Put::Text(dispatch_overload.id()),
     ]);
 }
+
+#[cfg(all(test, feature = "peer-slots", feature = "key-set-closed"))]
+mod tests {
+    use super::*;
+    use crate::open_table::door::zext_open_device_t;
+    use crate::open_table::tests::{
+        counted, joined, key_set, part, peer_slot, stated, table, words,
+    };
+
+    /// The rows a config borrows, of its key set and of its peers, are written as their bytes lie: the
+    /// table made of the config is the one it borrows them of. Turned red by an array written short of
+    /// its elements, or beside where they are.
+    #[test]
+    fn the_rows_a_config_borrows_are_written_as_they_lie() {
+        let table = table(&[
+            part(18, &[key_set()]),
+            part(19, &[joined(&[counted(&peer_slot())])]),
+        ]);
+        let config = stated(&table, &zext_open_device_t::NOTHING).expect("both are taken");
+        let made = table_of(config.state(), 0).expect("a config that states no secret");
+        assert_eq!(words(made), table);
+    }
+}
