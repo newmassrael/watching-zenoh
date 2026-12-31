@@ -2,14 +2,15 @@
 
 A session of a multicast group keeps a copy of the tokens each member declares. This page says how the
 copy is kept right, what the group is asked for it, and in what form. The tests cite its rows and rules
-by number. The models are in [`docs/formal/group-tokens`](formal/group-tokens/README.md).
+by number. The models are in [`docs/formal/group-tokens`](formal/group-tokens/README.md), and the
+judgement itself is `sources/session/proposed/group_member.scxml`, which the engine runs.
 
 A member writes what it declares, and numbers each frame that says so. What it says is a **record** of
 its state, its answer to an ask is a **picture** of it, and this session's rows are a **copy**. Where no
 number of the record is missing the copy goes on from it. Where one is, one picture replaces it.
 
-Each row says two things apart: whether the member **confirmed** the token since the last hole, and
-whether the program **was told** it alive.
+Each row says three things apart: whether the member **confirmed** the token since the last hole, which
+**life** of the member said it, and whether the program **was told** it alive.
 
 ## Rows
 
@@ -18,19 +19,25 @@ What happens, and what is done with the rows of the member it is of.
 | Row | What happens | What is done |
 |---|---|---|
 | 1 | A hole: a frame, or a JOIN's number, shows that one is missing | None is confirmed any more; the member is to be asked for |
-| 2 | The member is back in the life it was in | What its loss told gone is told alive again, before it answers; the member is to be asked for |
-| 3 | A member is met, or met again, and which life it is in is not known | None is confirmed; what an earlier life said ends as row 11 says; the member is to be asked for |
+| 2 | The member is back in the life it was in | What its loss told gone is told alive again, before it answers; the member is to be asked for where a number of its is missing |
+| 3 | A member is met, or met again, and which life it is in is not known | What stands is confirmed no more and ends as row 11 says; the member is to be asked for where it sent something before |
 | 4 | The time to ask has come | The group is asked, as the rules below say |
 | 5 | The member says a token, in an answer or by itself | It is confirmed, and told alive where it was not |
 | 6 | The member takes a token back | It is told gone, and its row is let go of |
 | 7 | An answer to the last ask ends, known to be whole | What it was asked for and did not say is told gone |
 | 8 | An answer to the last ask ends, not known to be whole | Nothing is told gone; the ask is over |
 | 9 | An answer to another ask ends | Nothing |
-| 10 | The time to answer is over | The group is asked again, further apart each time |
+| 10 | The time to answer is over | The group is asked again, at one, three and nine eighths of the member's lease past the first ask, and then no more till the next hole; a member known to answer whole is asked on, as each such time begins anew |
 | 11 | The time an earlier life had is over | What that life said and this one did not is told gone |
 
 One node may stand at two addresses. The end of one of them is no end of the node: what it declared
-stays, and is asked for as row 1 has it. It is told gone with the last address.
+stays, and is asked for as row 1 has it. It is told gone with the last address. Where the node may have
+begun a life at the other address, nothing is asked: what it said at the one that ended is of the life
+before, and row 11 ends it. A token said from an address that is not the one the node was met at last
+may be of that life too: it is held as one of it, and one confirmed before stays so.
+
+The end of the session's own link says nothing of a member: what it declared is told gone as the
+member's own lease ends, and stands where the session joins again within it.
 
 ## Rules
 
@@ -54,8 +61,8 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
    of it is unheard. Nodes of zenoh-pico count their tokens
    from one and hold those of others by that number alone, so the answers of two of them to rule 3 have
    a third open its transport anew. Asked for as it begins, it would do so without end.
-7. **An answer is known to be whole** where it is one to rule 5, or where the member said a token in
-   answer to rule 3 in the life it is in. A node that names its keys by a list ends its answer to rule 3
+7. **An answer is known to be whole** where it is one to rule 5, where the member's JOINs say which life
+   it is in (rule 10), or where it said a token in answer to rule 3 in that life. A node that names its keys by a list ends its answer to rule 3
    with no token though it holds some, in the same bytes as one that holds none.
 8. **A number said again shows another life.** A JOIN that states what the one before it did is the first
    word of a life begun again, or came late. The frame behind it says which: a node says no number twice
@@ -63,6 +70,22 @@ stays, and is asked for as row 1 has it. It is told gone with the last address.
 9. **What a member may have taken back unheard stands** until it says so, its answer is whole, or its
    life ends. No rule keeps both every token that stands and none that was taken back, for a member
    that never answers whole.
+10. **A JOIN that says which life the member is in decides alone.** It says the number of that life and
+    how many of its declarations it made or took back in it (extension `0x9`,
+    `sources/codecs/join_life.scxml`): each one that names no Interest, those that found no link to go
+    out on too, and none that names one, as an answer to an ask does.
+    - Another number is another life. What the member said up to its last JOIN is told gone at once, with
+      no lease waited for. What it said since that JOIN may be of either life, and is asked for.
+    - The number of the life before is of a JOIN that came late, and says nothing.
+    - A count past the one heard is a hole, as row 1 has it: the member is asked for. With the same count
+      a missing number took no declaration with it, and nothing is asked.
+    - After another life was shown, a frame that does not carry the next number is read by no one until
+      the next JOIN says which of the two it is of. A token said from an address the member was not met
+      at last is not read either, and is asked for.
+    - A member whose JOINs say none of it is judged by its numbers alone, as rules 6 to 8 have it.
+11. **What is not confirmed is told to no program that comes after.** A subscriber's history, and
+    a get where the copy answers it, read one mark of the row. A subscriber that was told of the token hears of it again only by its end,
+    and one that came since hears of it as the member confirms it.
 
 ## What stays open
 
@@ -76,5 +99,5 @@ what the group just heard, which a node that holds tokens by their number alone 
 It is not to be made where two nodes are known to give one number to two keys.
 
 The ask of rule 3 after a loss does that harm still, at each ask. It is made where a member may have
-said something unheard, and again, further apart, until that member ends its answer (row 10). A node that
-begins again at it has none made for that (rule 6).
+said something unheard, and as row 10 has it. A node that begins again at it has none made for that
+(rule 6).

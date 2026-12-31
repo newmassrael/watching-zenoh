@@ -8056,12 +8056,12 @@ mod alive {
     }
 
     /// What a member did not say again as it opened its transport anew is told gone by a lease after the
-    /// address it said it at ended, and nothing else of it, whether or not it answers what it is asked
-    /// (`docs/group-token-knowledge.md`, row 11): the group is asked for no token that stands, as each thing
-    /// it said since it began was heard (rule 6). What it did say again stands until the member goes. The CONTROLs are nothing told gone while the address it left is within
-    /// its lease, and what stands told gone at last. Turned red by what a member declared taken for
-    /// said at each of its addresses (`DirectSink::end_former_tokens`), or by what it said at the one it
-    /// left told gone with it (`DirectSink::retract_member`). Run under each seed of `SEEDS`.
+    /// address it said it at ended, and nothing else of it (`docs/group-token-knowledge.md`, row 11): the
+    /// group is asked for nothing, as each thing it said since it began was heard (rule 6). What it did
+    /// say again stands until the member goes. The CONTROLs are nothing told gone while the address it left
+    /// is within its lease, and what stands told gone at last. Turned red by what a member declared taken
+    /// for said at each of its addresses (`Duty::SweepFormer`), or by what it said at the one it
+    /// left told gone with it. Run under each seed of `SEEDS`.
     #[test]
     fn what_a_member_does_not_say_again_as_it_opens_anew_is_told_gone() {
         use LivelinessSampleKind::{Delete, Put};
@@ -8069,49 +8069,36 @@ mod alive {
         /// Four JOINs in the lease the member states.
         const JOIN_MS: u64 = 2_500;
         each_seed(|seed| {
-            for answers in [false, true] {
-                let turns = Turns::new(seed);
-                let network = Arc::new(Network::default());
-                let session = turns
-                    .open(&network, 1, member_config(1, GROUP))
-                    .expect("the member joins");
-                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
-                turns.for_ms(50);
-                let own = token_asks_of(&network, 1);
-                assert_eq!(own.len(), 1, "CONTROL: the subscriber's");
-                opens_anew(&network, MEMBER, 0, &[(4, SHARED), (5, OF_TWO)]);
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
+            turns.for_ms(50);
+            let own = token_asks_of(&network, 1);
+            assert_eq!(own.len(), 1, "CONTROL: the subscriber's");
+            opens_anew(&network, MEMBER, 0, &[(4, SHARED), (5, OF_TWO)]);
+            turns.for_ms(JOIN_MS);
+            assert_eq!(
+                taken(&heard),
+                [(Put, SHARED.to_owned()), (Put, OF_TWO.to_owned())]
+            );
+            let asked = asks_of(&network, 1, true);
+            opens_anew(&network, MEMBER, 1, &[(4, SHARED)]);
+            turns.for_ms(WITHIN_BEAT_MS);
+            assert_eq!(taken(&heard), [], "CONTROL: within its lease");
+            let from = moved_to(MEMBER, 1);
+            for _ in 0..8 {
+                hand_in_from(&network, 1, &from, &beacon_at(MEMBER, 1));
                 turns.for_ms(JOIN_MS);
-                assert_eq!(
-                    taken(&heard),
-                    [(Put, SHARED.to_owned()), (Put, OF_TWO.to_owned())]
-                );
-                let before = asks_of(&network, 1, true).len();
-                opens_anew(&network, MEMBER, 1, &[(4, SHARED)]);
-                turns.until("the ask of what it declares", || {
-                    asks_of(&network, 1, true).len() > before
-                });
-                turns.for_ms(WITHIN_BEAT_MS);
-                assert_eq!(taken(&heard), [], "CONTROL: within its lease, {answers}");
-                let from = moved_to(MEMBER, 1);
-                let mut next = 1;
-                if answers {
-                    let ask = asks_of(&network, 1, true)[before];
-                    let end = fx::declare_envelope_decl_final_with_interest(ask);
-                    let end = encode_frame_with_declare(next.into(), fx::stamped(end), true);
-                    hand_in_from(&network, 1, &from, &end);
-                    next += 1;
-                }
-                for _ in 0..8 {
-                    hand_in_from(&network, 1, &from, &beacon_at(MEMBER, next));
-                    turns.for_ms(JOIN_MS);
-                }
-                assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "{answers}");
-                assert_eq!(token_asks_of(&network, 1), own, "{answers}");
-                turns.for_ms(8 * JOIN_MS);
-                let gone = [(Delete, SHARED.to_owned())];
-                assert_eq!(taken(&heard), gone, "CONTROL: {answers}");
-                SessionDrive::close(&*session);
             }
+            assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())]);
+            assert_eq!(token_asks_of(&network, 1), own, "for no token");
+            assert_eq!(asks_of(&network, 1, true), asked, "nor for the rest");
+            turns.for_ms(8 * JOIN_MS);
+            assert_eq!(taken(&heard), [(Delete, SHARED.to_owned())], "CONTROL");
+            SessionDrive::close(&*session);
         });
     }
 
