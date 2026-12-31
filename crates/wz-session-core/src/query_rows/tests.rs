@@ -1565,7 +1565,7 @@ fn on_use_rows_take_their_bound_and_keep_their_count() {
     let bound = caps::MAX_PENDING_FINALS;
     rows_take_their_bound_and_keep_their_count(FinalHolds::<OnUse>::over(
         BoundedVec::counted(bound),
-        BoundedVec::counted(bound),
+        AbsentTable::new(),
     ));
 }
 
@@ -1579,7 +1579,7 @@ fn on_use_rows_take_their_memory_at_the_first_request_and_hold_their_count() {
         // A build of one row cannot tell a count of one from its bound.
         return;
     }
-    let mut rows = FinalHolds::<OnUse>::over(BoundedVec::counted(1), BoundedVec::counted(1));
+    let mut rows = FinalHolds::<OnUse>::over(BoundedVec::counted(1), AbsentTable::new());
     assert!(!rows.holds.holds_rows());
     assert!(rows.arrive(1, 1, 0));
     assert!(rows.holds.holds_rows(), "the first request took the rows");
