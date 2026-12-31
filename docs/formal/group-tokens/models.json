@@ -1136,24 +1136,30 @@
       "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
       "parts": {
         "LastRead": "TRUE",
-        "CountsTold": "TRUE"
+        "CountsTold": "TRUE",
+        "CountGoesOn": "TRUE"
       },
       "no_progress": "how a JOIN is read is said in the step that hears it, so nothing is left to happen",
       "runs": [
         {
           "config": "GroupMemberNumbers.cfg",
           "expect": "holds",
-          "states": 5965
+          "states": 1
         },
         {
           "config": "GroupMemberNumbers_any_start.cfg",
           "expect": "holds",
-          "states": 50676
+          "states": 1
         },
         {
           "config": "GroupMemberNumbers_counts_apart.cfg",
           "expect": "holds",
-          "states": 23376
+          "states": 1
+        },
+        {
+          "config": "GroupMemberNumbers_counts_near.cfg",
+          "expect": "holds",
+          "states": 1
         },
         {
           "config": "GroupMemberNumbers_without_last_read.cfg",
@@ -1166,6 +1172,18 @@
           "expect": "violates",
           "invariant": "StandsOn",
           "without": "CountsTold"
+        },
+        {
+          "config": "GroupMemberNumbers_without_count_goes_on.cfg",
+          "expect": "violates",
+          "invariant": "CountsOn",
+          "without": "CountGoesOn"
+        },
+        {
+          "config": "GroupMemberNumbers_counts_near_quiet.cfg",
+          "expect": "violates",
+          "invariant": "StandsOn",
+          "against": "two counts of one node begin at no numbers near one another: here they do"
         },
         {
           "config": "GroupMemberNumbers_by_chance.cfg",

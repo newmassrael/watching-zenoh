@@ -10,13 +10,15 @@
 (* A node says from two addresses. Most go by one count, whatever address  *)
 (* they say from, and go from one to the other as they please. A node of   *)
 (* zenoh with two links to the group counts at each apart, from any        *)
-(* number, and says each word at both (CountsApart). None says which of    *)
-(* the two it is.                                                          *)
+(* number, and says a word at either or at both (CountsApart). None says    *)
+(* which of the two it is.                                                 *)
 (*                                                                         *)
 (* Back at an address, a node goes on there (StandsOn) or began again      *)
 (* (EndsSeen). The number held there tells of neither alone: of one count  *)
 (* the number at the other address is the later one, and one behind that   *)
-(* began again (LastRead). Of two counts it says nothing (CountsTold).     *)
+(* began again (LastRead). Of two counts it says nothing (CountsTold), and *)
+(* of two that lie near one another the one that went on at its own        *)
+(* address tells that by itself (CountGoesOn).                             *)
 (*                                                                         *)
 (* Taken as given:                                                         *)
 (*   A node says a JOIN ahead of all else of its life.                     *)
@@ -31,13 +33,14 @@ CONSTANTS
     Size,         \* the numbers of the ring
     Near,         \* how far a node counts while its row is kept (member_near.scxml)
     Starts,       \* the numbers a life may begin at
-    CountsApart,  \* the node counts apart at each address, and says each word at both
+    CountsApart,  \* the node counts apart at each address
     Chance,       \* a life may begin near a number that is held
     Lives,        \* the lives of the node (bounds the exploration)
     Says,         \* the words of a life (bounds it)
     Losses,       \* the words of a life that are lost (bounds it)
     LastRead,     \* back at an address, the number held at the last is read as well
-    CountsTold    \* but only where the two lie as near as one count leaves them
+    CountsTold,   \* but only where the two lie as near as one count leaves them
+    CountGoesOn   \* and only where the number held there did not go on by itself
 
 Addresses == {1, 2}
 Ring == 0..(Size - 1)
@@ -56,7 +59,8 @@ VARIABLES
 vars == <<count, life, joined, row, last, says, losses, of, held, read>>
 
 None == [heard |-> -1, stated |-> -1]
-NotRead == [verdict |-> "none", back |-> FALSE, goesOn |-> FALSE, own |-> FALSE, past |-> FALSE]
+NotRead == [verdict |-> "none", back |-> FALSE, goesOn |-> FALSE, own |-> FALSE, on |-> FALSE,
+            past |-> FALSE]
 
 -----------------------------------------------------------------------------
 \* The rule.
@@ -73,6 +77,9 @@ Life(sent, r) ==
          [] behind <= Near /\ since > 0 /\ since <= Near -> "same"
          [] OTHER -> "unknown"
 
+\* Past all that is held of the address. A life states the number it begins at first.
+WentOn(sent, r) == sent # r.stated /\ Past(sent, r.heard) \in 1..Near
+
 OneCount(a, b) == Past(a.heard, b.heard) <= Near \/ Past(b.heard, a.heard) <= Near
 
 \* member_join_was.scxml, of an address the node was not met at last; where it was, the number held
@@ -81,6 +88,7 @@ Verdict(sent, at) ==
     IF row[at] = None THEN "new"
     ELSE IF /\ LastRead /\ last # at
             /\ OneCount(row[last], row[at]) \/ ~CountsTold
+            /\ ~CountGoesOn \/ ~WentOn(sent, row[at])
             /\ Life(sent, row[last]) = "unknown"
     THEN "unknown"
     ELSE Life(sent, row[at])
@@ -122,10 +130,11 @@ Join(at) ==
                    back |-> verdict # "new" /\ last # at,
                    goesOn |-> held = life,
                    own |-> last # 0 /\ of[at] = life /\ of[last] = life,
+                   on |-> sent # row[at].stated,
                    past |-> last # 0 /\ Past(sent, row[last].heard) \in 1..Near]
        /\ UNCHANGED <<count, life, says, losses>>
 
-\* A word, said at one address or, of a node of two links, at both. One of a life that is not known
+\* A word, said at one address or, of a node that counts apart, at both. One of a life that is not known
 \* is not read.
 Say(ways, lost) ==
     /\ joined /\ says < Says
@@ -134,7 +143,8 @@ Say(ways, lost) ==
        IN /\ row' = [a \in Addresses |-> IF a \in heard THEN [row[a] EXCEPT !.heard = count[a]]
                                         ELSE row[a]]
           /\ of' = [a \in Addresses |-> IF a \in heard THEN life ELSE of[a]]
-    /\ count' = [a \in Addresses |-> (count[a] + 1) % Size]
+    /\ count' = [a \in Addresses |-> IF CountsApart /\ a \notin ways THEN count[a]
+                                      ELSE (count[a] + 1) % Size]
     /\ says' = says + 1
     /\ losses' = IF lost THEN losses + 1 ELSE losses
     /\ read' = NotRead
@@ -151,7 +161,7 @@ BeginAgain ==
     /\ UNCHANGED <<row, last, of, held>>
 
 Next == \/ \E at \in Addresses : Join(at)
-        \/ \E ways \in (IF CountsApart THEN {Addresses} ELSE {{1}, {2}}), lost \in BOOLEAN :
+        \/ \E ways \in {{1}, {2}} \cup (IF CountsApart THEN {Addresses} ELSE {}), lost \in BOOLEAN :
                 Say(ways, lost)
         \/ BeginAgain
 
@@ -161,6 +171,9 @@ Spec == Init /\ [][Next]_vars
 \* A node back at an address in the life held is not read as in another, where the numbers held are
 \* of that life.
 StandsOn == read.back /\ read.goesOn /\ read.own => read.verdict # "unknown"
+
+\* So of one that said a word there since its last JOIN there, however near its two counts lie.
+CountsOn == read.back /\ read.goesOn /\ read.own /\ read.on => read.verdict # "unknown"
 
 \* One that began again is not read as in the life held, unless by chance its number is one that
 \* life would have come to.

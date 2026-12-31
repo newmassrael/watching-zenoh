@@ -25,8 +25,8 @@ others of `docs/formal` are.
 | `GroupMemberChart.tla` and its `.cfg`, `_without_entry_order`, `_below_queue_cutoff` | The chart given each event of the engine with each data it may carry. It keeps SCXML's order and its queue holds what it raises. `ChildrenExitFirst` is not checked: the chart has no final state and each of its transitions leaves a state for one beside it, so none leaves a parent, and the run without `ExitOrder` would hold as this one does. |
 | `GroupMemberAsChart.tla` | Joins the two: at each step of `GroupMemberKnowledge` the chart is given the events of it, and must come to the same row and wait for the same time. The end of the part of an answer that is of what a node declares beside its tokens (`sweep_rest`) is outside it where the ask was for its tokens too, and only `GroupMemberChart` walks it. |
 | `GroupMemberNumbers.tla` | What a JOIN says of the life by the numbers held at two addresses, which the others take as given: the rule of `member_life.scxml` and `member_join_was.scxml` on a small ring, against what was the case. |
-| `GroupMemberNumbers.cfg`, `_any_start`, `_counts_apart` | A node of one count, its lives beginning at 0 or at any number, and one of zenoh with two links to the group, which counts apart at each. |
-| `GroupMemberNumbers_by_chance.cfg` | Violates: a life that begins near a number that is held (section 3). |
+| `GroupMemberNumbers.cfg`, `_any_start`, `_counts_apart`, `_counts_near` | A node of one count, its lives beginning at 0 or at any number, and one of zenoh with two links to the group, which counts apart at each, from numbers far from one another or near. |
+| `GroupMemberNumbers_by_chance.cfg`, `_counts_near_quiet` | Violates: a life that begins near a number that is held, and a node of two counts near one another that says nothing at one (section 3). |
 | `GroupMemberKnowledge_live_named*.cfg` | A member that says the number of its life, alone and among lives of the other classes; `_lag` one whose JOIN says a count from before its last change. |
 | `GroupMemberKnowledge_live_strays*.cfg`, `_live_ghosts.cfg` | A word heard by another address than its member was met at last: one of this life, and one of the life before. |
 | `GroupMemberKnowledge_live_unkeyed.cfg`, `_live_beside.cfg` | A token on a key whose number was not heard, and a number missing of a channel no token goes by. |
@@ -140,6 +140,7 @@ Of the numbers (`GroupMemberNumbers`):
 |------|---------------|---------------------------|
 | `LastRead` | a node back at an address goes on there only where it goes on from what it said at the last as well | one that begins again at 0 read as the life held, so what that life said ends by an answer alone (`EndsSeen`) |
 | `CountsTold` | but where the numbers of the two are of one count, which lie near one another | a node of zenoh with two links, which counts apart at each: every JOIN of it read as another life, and the node asked for each (`StandsOn`) |
+| `CountGoesOn` | and only where the node states no number past those held at the address itself | a node whose two counts lie near one another read as another life at each JOIN of the one behind (`CountsOn`) |
 
 Of the time (`GroupAskBeat`): the four asks of a beat come 0, 1, 3 and 9 eighths of the lease after the
 first. An answer that was swallowed by a cut may have been followed by a word of the member within the
@@ -221,7 +222,11 @@ Of the store (`GroupRowStore`):
 - **A life that begins near a number held.** A node that says no number of its life, and begins at any
   number, may begin near one it left at an address: it is read as that life there, once in 2048 on a ring
   of 28 bits (`GroupMemberNumbers_by_chance`). As often two counts of one node lie near one another, and
-  its JOINs by turns read as lives that begin: it is asked, and what it answers stands.
+  a JOIN of the one behind that says nothing new reads as a life that begins: it is asked, and what it
+  answers stands (`GroupMemberNumbers_counts_near_quiet`).
+- **A first JOIN that is lost.** A node that begins again and is first heard, at an address it left, by a
+  JOIN that states a number past those held there is read as the life it had there. The models take the
+  first word heard of a life to be the JOIN it begins with.
 
 ## 4. How the models are bounded
 
