@@ -489,12 +489,19 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
 
     /// The send part of the group's row (`GroupTx`) for the join whose link's actions are
     /// `actions`, `wake` what it leaves the row due by: placed beside the link it sends on, and let
-    /// go of with it. What the join is, and its cells, it reaches where the group's row holds them.
+    /// go of with it. What the join is, and its cells, it reaches where the group's row holds them. The
+    /// link's frames are numbered on from the last join's, which the group's place holds until the
+    /// join's session is written there.
     pub(super) fn send_part(
         &self,
         actions: super::LinkHandle<C, K>,
         wake: super::direct::RowWake,
     ) -> GroupTx<K, C> {
+        // SAFETY: a part is made as its row is joined, under the session's lock with no step of the
+        // group under way, so no reference that changes the place is live.
+        if let Some(numbers) = unsafe { self.place().as_ref() }.left() {
+            actions.go_on_from(numbers);
+        }
         GroupTx {
             actions,
             // SAFETY: the row lies in the session's table of groups, where the open made it, and
@@ -2771,11 +2778,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         let counted = actions.clone();
         // A read that hands each record out as it is read needs no room for it: no input gate.
         // SAFETY: as the look at the place above, no other reference to it live.
-        let place = unsafe { slot.place().as_mut() };
-        if let Some(numbers) = place.left() {
-            actions.go_on_from(numbers);
-        }
-        place.join(GroupSide::new(actions, receive));
+        unsafe { slot.place().as_mut() }.join(GroupSide::new(actions, receive));
         // The row's read slot is given the group at its first join and keeps it: a join again is
         // found in the group's row, and its session opened there (`GroupPump::open_join`).
         if !*column.written {
