@@ -492,9 +492,10 @@ fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() 
 /// Close, and zenoh hands the first, ends the frame there and fails to read the id as a transport
 /// message (`io/zenoh-transport/src/unicast/universal/rx.rs` @
 /// `.map_err(|_| zerror!("{}: decoding error", link.link))?;`), with nothing on the wire. The CONTROL is
-/// the same frame without the record, both puts heard and the link kept. Turned red by a record passed
-/// over with the rest of its frame (`network_message::pull::lend_next`), or by a Close written for it
-/// (`drive::end_by`).
+/// the same frame without the record, both puts heard and the link kept; and one with a record that is
+/// cut short, which ends the link for the same cause and is dialled again as soon, with a Close. Turned
+/// red by a record passed over with the rest of its frame (`network_message::pull::lend_next`), or by a
+/// Close written for it (`drive::end_by`).
 #[test]
 fn a_record_of_neither_space_ends_its_link_behind_the_ones_before_it() {
     use wz_session_core::frame_encode::encode_frame_with_push;
@@ -506,11 +507,14 @@ fn a_record_of_neither_space_ends_its_link_behind_the_ones_before_it() {
     // The records of a frame follow its header and its number of one byte.
     let last = framed(b"last").split_off(2);
     each_seed(|seed| {
-        for (record, ends) in [
-            (&[][..], false),
-            (&[0x08, 0x01], true),
-            (&[0x17], true),
-            (&[0x18, 0x01], true),
+        // A Push of a key longer than the frame.
+        const CUT: &[u8] = &[0x3D, 0x00, 0xFF, 0x7F];
+        for (record, ends, closes) in [
+            (&[][..], false, false),
+            (CUT, true, true),
+            (&[0x08, 0x01], true, false),
+            (&[0x17], true, false),
+            (&[0x18, 0x01], true, false),
         ] {
             let what = format!("seed {seed:#x}: {record:02x?}");
             let sim = Sim::new(seed);
@@ -540,6 +544,9 @@ fn a_record_of_neither_space_ends_its_link_behind_the_ones_before_it() {
             let unit = [&[batch.len() as u8, 0][..], &batch].concat();
             sim.write_into(at, &unit);
             sim.turns_to_rest();
+            // The link is dialled again once its departure was told.
+            sim.advance_ms(1);
+            sim.turns_to_rest();
             let both = [b"first".to_vec(), b"last".to_vec()];
             assert_eq!(
                 heard_of(&heard),
@@ -553,8 +560,8 @@ fn a_record_of_neither_space_ends_its_link_behind_the_ones_before_it() {
             );
             assert_eq!(
                 closes_in(&sim.recorded_writes()[0]),
-                (0, false),
-                "{what}: no Close"
+                (usize::from(closes), closes),
+                "{what}: the Close written"
             );
             #[cfg(feature = "connectivity")]
             {
