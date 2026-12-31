@@ -136,7 +136,7 @@ pub struct wz_capi_c_transport_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
 // context, a NULL call, no fact).
-crate::sized::sized_in!(unsafe wz_capi_c_transport_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_transport_t);
 
 /// What the program hands with one datagram (`wz_capi_c_transport_received_meta`): the locator it
 /// came from, the address it was sent to and the interface it arrived on, each NUL-terminated or
@@ -152,7 +152,7 @@ pub struct wz_capi_c_datagram_meta_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a NULL
 // string).
-crate::sized::sized_in!(unsafe wz_capi_c_datagram_meta_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_datagram_meta_t);
 
 /// The kind of a link's cause (`WZ_CAPI_C_LINK_CAUSE_*`), the numbers of the one table every engine
 /// reads a socket's failure through (`wz_session_core::link::LinkCauseKind`).
@@ -204,7 +204,7 @@ impl wz_capi_c_link_cause_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are an unstated cause.
-crate::sized::sized_in!(unsafe wz_capi_c_link_cause_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_link_cause_t);
 
 /// The bytes of a transport's storage, which the program gives `wz_capi_c_transport_new`.
 pub const WZ_CAPI_C_TRANSPORT_STORAGE_SIZE: usize = TRANSPORT_STORAGE_BYTES;

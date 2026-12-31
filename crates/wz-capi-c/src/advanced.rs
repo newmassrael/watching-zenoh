@@ -805,7 +805,7 @@ pub struct wz_capi_c_advanced_publisher_ext_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero is a valid value that states nothing.
-crate::sized::sized_in!(unsafe wz_capi_c_advanced_publisher_ext_t);
+crate::sized_in::sized_in!(unsafe wz_capi_c_advanced_publisher_ext_t);
 
 /// `ze_declare_advanced_publisher`, stating more than its options do (`ext`, null for nothing).
 /// With `link_history_ms` above 0, each link that comes up after the declaration carries none of

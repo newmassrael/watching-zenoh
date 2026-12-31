@@ -31,7 +31,6 @@ pub(crate) unsafe trait SizedOut: Copy {
 /// State that a door writes the struct named into memory the program sized, by the base its row of
 /// `crate::struct_bases` holds, with the check that a program of that base is written. The check
 /// has the struct's name, or the one after `as` where the module reads the struct too.
-#[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
 #[allow(unused_macros)]
 macro_rules! sized_out {
     (unsafe $name:ident) => {
@@ -54,7 +53,6 @@ macro_rules! sized_out {
         }
     };
 }
-#[cfg(any(feature = "session-step", feature = "transfer-endpoint"))]
 #[allow(unused_imports)]
 pub(crate) use sized_out;
 
@@ -100,6 +98,19 @@ impl<T: SizedOut> Out<T> {
             );
             self.at.cast::<usize>().write_unaligned(self.room);
         }
+    }
+}
+
+/// What `sized_out!` checks of each struct: one a program built at the base hands, in memory exactly
+/// that long, is written as far as it goes, and one a byte shorter is refused.
+#[cfg(test)]
+pub(crate) fn a_struct_of_the_base_is_taken<T: SizedOut>() {
+    let mut held = vec![0u8; T::BASE].into_boxed_slice();
+    for (size, taken) in [(T::BASE, Ok(T::BASE)), (T::BASE - 1, Err(Z_EINVAL))] {
+        held[..size_of::<usize>()].copy_from_slice(&size.to_ne_bytes());
+        // SAFETY: `held` is no shorter than `struct_size`, its first word.
+        let out = unsafe { Out::of(held.as_mut_ptr().cast::<T>()) };
+        assert_eq!(out.map(|out| out.room), taken, "a struct_size of {size}");
     }
 }
 

@@ -63,8 +63,8 @@ use crate::publisher::{put_answering, z_publisher_put_options_default, z_publish
 use crate::result::{
     publish_refusal, ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized::Out;
+use crate::sized_in::read_in;
 use crate::string::{clear_refusal, give_refusal};
 use crate::timestamp::z_timestamp_t;
 
@@ -128,10 +128,7 @@ impl Default for wz_capi_c_segment_result_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for wz_capi_c_segment_result_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_segment_result_t;
-}
+crate::sized::sized_out!(unsafe wz_capi_c_segment_result_t);
 
 /// The options of [`wz_capi_c_segment_sender_put`], sized by the program (`crate::sized_in`).
 #[repr(C)]
@@ -152,10 +149,7 @@ impl Default for wz_capi_c_segment_put_options_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and a null timestamp is the absent one.
-unsafe impl SizedIn for wz_capi_c_segment_put_options_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_segment_put_options_t;
-}
+crate::sized_in::sized_in!(unsafe wz_capi_c_segment_put_options_t);
 
 // The members lie where `wz_capi_c.h` lays them, no byte of either struct is padding, and each base
 // ends with a member.
@@ -166,11 +160,11 @@ const _: () = {
     assert!(offset_of!(wz_capi_c_segment_result_t, pieces) == 16);
     assert!(
         offset_of!(wz_capi_c_segment_result_t, sent) + WORD
-            == <wz_capi_c_segment_result_t as SizedOut>::BASE
+            == crate::struct_bases::wz_capi_c_segment_result_t
     );
     assert!(
         offset_of!(wz_capi_c_segment_put_options_t, timestamp) + WORD
-            == <wz_capi_c_segment_put_options_t as SizedIn>::BASE
+            == crate::struct_bases::wz_capi_c_segment_put_options_t
     );
 };
 

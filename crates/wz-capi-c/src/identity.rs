@@ -40,7 +40,7 @@ use wz_session_core::identity_provision::{
 };
 
 use crate::result::{ZResult, Z_EIO, Z_ENULL, Z_OK};
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The bytes the zid's text takes: at most 32 hex digits and its NUL.
 pub const WZ_CAPI_C_IDENTITY_ZID_MAX: usize = 33;
@@ -84,10 +84,7 @@ impl Default for wz_capi_c_identity_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for wz_capi_c_identity_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_identity_t;
-}
+crate::sized::sized_out!(unsafe wz_capi_c_identity_t);
 
 // No byte of the struct is padding, and its base ends with a member.
 const _: () = {
@@ -95,7 +92,7 @@ const _: () = {
     assert!(offset_of!(wz_capi_c_identity_t, made) == 3 * size_of::<usize>());
     assert!(offset_of!(wz_capi_c_identity_t, zid) == 3 * size_of::<usize>() + 1);
     assert!(
-        offset_of!(wz_capi_c_identity_t, reserved) + 6 == <wz_capi_c_identity_t as SizedOut>::BASE
+        offset_of!(wz_capi_c_identity_t, reserved) + 6 == crate::struct_bases::wz_capi_c_identity_t
     );
 };
 
@@ -451,7 +448,7 @@ mod tests {
         let dir = Dir::new("sized");
         let (cert, key) = (dir.c_path("me.crt"), dir.c_path("me.key"));
         let mut short = wz_capi_c_identity_t {
-            struct_size: <wz_capi_c_identity_t as SizedOut>::BASE - 1,
+            struct_size: crate::struct_bases::wz_capi_c_identity_t - 1,
             ..Default::default()
         };
         // SAFETY: two live C strings and a struct of more bytes than its `struct_size`.

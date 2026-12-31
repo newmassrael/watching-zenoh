@@ -29,7 +29,7 @@ use crate::ffi::guarded;
 use crate::result::{
     ZResult, WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_OPEN, WZ_CAPI_C_E_RELEASED, Z_ENULL, Z_OK,
 };
-use crate::sized::{Out, SizedOut};
+use crate::sized::Out;
 
 /// The code of a refusal of the log: its state's by name, a full log's `WZ_CAPI_C_E_FULL`.
 fn refused(refusal: LogRefusal) -> ZResult {
@@ -99,10 +99,7 @@ impl Default for wz_capi_c_event_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for wz_capi_c_event_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_event_t;
-}
+crate::sized::sized_out!(unsafe wz_capi_c_event_t);
 
 // The members lie where `wz_capi_c.h` lays them on every target, no byte of the struct is padding,
 // and the base ends with a member.
@@ -111,7 +108,7 @@ const _: () = {
     assert!(offset_of!(wz_capi_c_event_t, kind) == 8);
     assert!(offset_of!(wz_capi_c_event_t, source) == 12);
     assert!(offset_of!(wz_capi_c_event_t, sequence) == 16);
-    assert!(offset_of!(wz_capi_c_event_t, timestamp) + 8 == <wz_capi_c_event_t as SizedOut>::BASE);
+    assert!(offset_of!(wz_capi_c_event_t, timestamp) + 8 == crate::struct_bases::wz_capi_c_event_t);
 };
 
 /// Write an event: `args` is `arg_count` integers (null when it is 0), of which the log keeps as

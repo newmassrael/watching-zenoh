@@ -29,7 +29,7 @@ use crate::abi::{z_loaned_config_t, Handle};
 use crate::config::config_state;
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized_in::read_in;
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing. Called from
 /// whichever thread reads a session's clock, possibly several at once.
@@ -49,19 +49,14 @@ pub struct wz_capi_c_time_base_t {
     pub drop: Option<wz_capi_c_time_base_drop_fn>,
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
-// context, no call).
-unsafe impl SizedIn for wz_capi_c_time_base_t {
-    // Through `now_ns`, as the pico ABI's table: a `drop` may be absent.
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_time_base_t;
-}
+crate::sized_in::sized_in!(unsafe wz_capi_c_time_base_t);
 
 // The base ends with `now_ns`, and no byte of the struct is padding.
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(
         offset_of!(wz_capi_c_time_base_t, now_ns) + size_of::<usize>()
-            == <wz_capi_c_time_base_t as SizedIn>::BASE
+            == crate::struct_bases::wz_capi_c_time_base_t
     );
     assert!(size_of::<wz_capi_c_time_base_t>() == 4 * size_of::<usize>());
 };

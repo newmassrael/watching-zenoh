@@ -27,9 +27,37 @@ use crate::result::{ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_ENULL, Z_OK};
 /// zero bytes is a valid one, each field's absent value.
 pub(crate) unsafe trait SizedIn: Sized {
     /// The bytes of the fields every program of this struct has; a field added later lies past
-    /// them. At least `struct_size` itself.
+    /// them. At least `struct_size` itself: `sized_in!` reads it from the table.
     const BASE: usize;
 }
+
+/// State that a door reads the struct named from memory the program sized, by the base its row of
+/// `crate::struct_bases` holds, with the check that a program of that base is read. The check has
+/// the struct's name, or the one after `as` where the module writes the struct too.
+#[allow(unused_macros)]
+macro_rules! sized_in {
+    (unsafe $name:ident) => {
+        $crate::sized_in::sized_in!(unsafe $name as $name);
+    };
+    (unsafe $name:ident as $check:ident) => {
+        // SAFETY: the invocation's, which spells `unsafe`.
+        unsafe impl $crate::sized_in::SizedIn for $name {
+            const BASE: usize = $crate::struct_bases::$name;
+        }
+        const _: () = assert!(
+            core::mem::offset_of!($name, struct_size) == 0
+                && $crate::struct_bases::$name >= core::mem::size_of::<usize>()
+                && $crate::struct_bases::$name <= core::mem::size_of::<$name>()
+        );
+        #[cfg(test)]
+        #[test]
+        fn $check() {
+            $crate::sized_in::a_struct_of_the_base_is_read::<$name>();
+        }
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use sized_in;
 
 /// The program's struct at `at`, read no further than its `struct_size` into a struct of this
 /// build's layout whose fields past it are zero: `Z_ENULL` for a null `at`, `Z_EINVAL` for a
@@ -151,6 +179,18 @@ pub(crate) fn the_size_rule_holds<T: SizedIn>(
     for short in [T::BASE - 1, 0] {
         assert_eq!(answered(short, own, 0), Z_EINVAL, "{short} bytes");
     }
+}
+
+/// What `sized_in!` checks of each struct: the rule over the reading itself, a struct of all zero
+/// bytes at the base, at this build's size and past it.
+#[cfg(test)]
+pub(crate) fn a_struct_of_the_base_is_read<T: SizedIn>() {
+    // SAFETY: all-zero bytes are a `T` (`SizedIn`).
+    let full: T = unsafe { core::mem::zeroed() };
+    the_size_rule_holds(&full, Z_OK, |at| {
+        // SAFETY: the rule's buffers hold their `struct_size` bytes.
+        unsafe { read_in(at) }.err().unwrap_or(Z_OK)
+    });
 }
 
 #[cfg(test)]

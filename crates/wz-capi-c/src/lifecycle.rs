@@ -31,8 +31,8 @@ use wz_session_core::lifecycle_wire::{
 use wz_session_core::text_out::FixedText;
 
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
-use crate::sized::{Out, SizedOut};
-use crate::sized_in::{none_set, read_in, SizedIn};
+use crate::sized::Out;
+use crate::sized_in::{none_set, read_in};
 
 /// The bytes a key buffer needs: the longest key and its NUL.
 pub const WZ_CAPI_C_LIFECYCLE_KEY_MAX: usize = VERB_KEY_MAX_BYTES + 1;
@@ -79,11 +79,7 @@ impl Default for wz_capi_c_lifecycle_words_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a NULL
-// word, no generation).
-unsafe impl SizedIn for wz_capi_c_lifecycle_words_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_lifecycle_words_t;
-}
+crate::sized_in::sized_in!(unsafe wz_capi_c_lifecycle_words_t);
 
 /// What an answer was read as.
 pub type wz_capi_c_lifecycle_kind_t = i32;
@@ -161,10 +157,7 @@ impl From<AnswerReading> for wz_capi_c_lifecycle_read_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for wz_capi_c_lifecycle_read_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_lifecycle_read_t;
-}
+crate::sized::sized_out!(unsafe wz_capi_c_lifecycle_read_t);
 
 // No byte of either struct is padding, and each base ends with a member.
 const _: () = {
@@ -173,14 +166,14 @@ const _: () = {
     assert!(offset_of!(wz_capi_c_lifecycle_words_t, has_generation) == 6 * WORD);
     assert!(
         offset_of!(wz_capi_c_lifecycle_words_t, generation) + 8
-            == <wz_capi_c_lifecycle_words_t as SizedIn>::BASE
+            == crate::struct_bases::wz_capi_c_lifecycle_words_t
     );
     assert!(offset_of!(wz_capi_c_lifecycle_read_t, generation) == 4 * WORD);
     assert!(offset_of!(wz_capi_c_lifecycle_read_t, has_links) == 4 * WORD + 24);
     assert!(offset_of!(wz_capi_c_lifecycle_read_t, zid) == 4 * WORD + 29);
     assert!(
         offset_of!(wz_capi_c_lifecycle_read_t, reserved) + 2
-            == <wz_capi_c_lifecycle_read_t as SizedOut>::BASE
+            == crate::struct_bases::wz_capi_c_lifecycle_read_t
     );
 };
 

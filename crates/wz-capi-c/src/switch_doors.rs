@@ -176,21 +176,11 @@ impl Default for wz_capi_c_query_ext_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value: a
-// statement of nothing.
-unsafe impl SizedIn for wz_capi_c_entity_ext_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_entity_ext_t;
-}
+crate::sized_in::sized_in!(unsafe wz_capi_c_entity_ext_t);
 
-// SAFETY: as above.
-unsafe impl SizedIn for wz_capi_c_publish_ext_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_publish_ext_t;
-}
+crate::sized_in::sized_in!(unsafe wz_capi_c_publish_ext_t);
 
-// SAFETY: as above.
-unsafe impl SizedIn for wz_capi_c_query_ext_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_query_ext_t;
-}
+crate::sized_in::sized_in!(unsafe wz_capi_c_query_ext_t);
 
 // The members lie where `wz_capi_c.h` lays them on every target, no byte of a struct is padding,
 // and each base ends with a member.
@@ -198,7 +188,7 @@ const _: () = {
     use core::mem::offset_of;
     assert!(
         offset_of!(wz_capi_c_entity_ext_t, link_mask) + 8
-            == <wz_capi_c_entity_ext_t as SizedIn>::BASE
+            == crate::struct_bases::wz_capi_c_entity_ext_t
     );
     assert!(offset_of!(wz_capi_c_publish_ext_t, link_mask) == 8);
     assert!(offset_of!(wz_capi_c_publish_ext_t, attempts) == 16);
@@ -206,13 +196,14 @@ const _: () = {
     assert!(offset_of!(wz_capi_c_publish_ext_t, all_or_none) == 24);
     assert!(
         offset_of!(wz_capi_c_publish_ext_t, reserved) + 7
-            == <wz_capi_c_publish_ext_t as SizedIn>::BASE
+            == crate::struct_bases::wz_capi_c_publish_ext_t
     );
     assert!(offset_of!(wz_capi_c_query_ext_t, link_mask) == 8);
     assert!(offset_of!(wz_capi_c_query_ext_t, has_target) == 16);
     assert!(offset_of!(wz_capi_c_query_ext_t, target) == 17);
     assert!(
-        offset_of!(wz_capi_c_query_ext_t, reserved) + 7 == <wz_capi_c_query_ext_t as SizedIn>::BASE
+        offset_of!(wz_capi_c_query_ext_t, reserved) + 7
+            == crate::struct_bases::wz_capi_c_query_ext_t
     );
 };
 

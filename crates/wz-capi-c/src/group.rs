@@ -67,7 +67,7 @@ use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::publisher::{priority_of, z_priority_t};
 use crate::result::{ZResult, Z_EBUSY_MUTEX, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::{session_handle, SessionHandle};
-use crate::sized_in::{none_set, read_held, SizedIn};
+use crate::sized_in::{none_set, read_held};
 use crate::string::{take_moved_string, view_string_over};
 
 // ---------------------------------------------------------------------------
@@ -139,11 +139,7 @@ impl Default for wz_capi_c_member_options_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are options; the base has every
-// field, so a door reads none of them as absent.
-unsafe impl SizedIn for wz_capi_c_member_options_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_member_options_t;
-}
+crate::sized_in::sized_in!(unsafe wz_capi_c_member_options_t);
 
 // No byte of the struct is padding, and its base ends with a member.
 const _: () = {
@@ -153,7 +149,7 @@ const _: () = {
     assert!(offset_of!(wz_capi_c_member_options_t, priority) == 2 * WORD + 16);
     assert!(
         offset_of!(wz_capi_c_member_options_t, reserved) + 4
-            == <wz_capi_c_member_options_t as SizedIn>::BASE
+            == crate::struct_bases::wz_capi_c_member_options_t
     );
 };
 

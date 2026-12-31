@@ -49,8 +49,8 @@ use crate::abi::{
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
-use crate::sized::{Out, SizedOut};
-use crate::sized_in::{none_set, read_in, SizedIn};
+use crate::sized::Out;
+use crate::sized_in::{none_set, read_in};
 use crate::sub::{declare_subscriber_delivered, offload_of, z_subscriber_options_t, Delivery};
 
 use wz_host_sync::{Condvar, Mutex, MutexGuard, Thread, ThreadRole};
@@ -100,11 +100,7 @@ impl Default for wz_capi_c_offload_options_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a statement; the base has every
-// field, so a door reads none of them as absent.
-unsafe impl SizedIn for wz_capi_c_offload_options_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_offload_options_t;
-}
+crate::sized_in::sized_in!(unsafe wz_capi_c_offload_options_t);
 
 /// A snapshot of an offloaded subscriber's lane, sized by the program (`crate::sized`).
 #[repr(C)]
@@ -163,10 +159,7 @@ impl Default for wz_capi_c_offload_stats_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first.
-unsafe impl SizedOut for wz_capi_c_offload_stats_t {
-    const BASE: usize = wz_capi_port::struct_bases::wz_capi_c_offload_stats_t;
-}
+crate::sized::sized_out!(unsafe wz_capi_c_offload_stats_t);
 
 // The members lie where `wz_capi_c.h` lays them, no byte of either struct is padding, and each base
 // ends with a member.
@@ -174,13 +167,13 @@ const _: () = {
     use core::mem::offset_of;
     assert!(
         offset_of!(wz_capi_c_offload_options_t, reserved) + 7
-            == <wz_capi_c_offload_options_t as SizedIn>::BASE
+            == crate::struct_bases::wz_capi_c_offload_options_t
     );
     assert!(offset_of!(wz_capi_c_offload_stats_t, queued_events) == 8);
     assert!(offset_of!(wz_capi_c_offload_stats_t, overload) == 88);
     assert!(
         offset_of!(wz_capi_c_offload_stats_t, reserved) + 7
-            == <wz_capi_c_offload_stats_t as SizedOut>::BASE
+            == crate::struct_bases::wz_capi_c_offload_stats_t
     );
 };
 
