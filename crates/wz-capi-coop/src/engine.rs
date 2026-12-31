@@ -8368,7 +8368,7 @@ fn decided_apart<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
 /// What `f` comes to, run in a frame of its own that has returned before its caller goes on: what an
 /// operation is worked out in then lies under none of the sends it makes after. Where no face's send
 /// is held apart, `f` is run where its caller lies.
-#[cfg(any(feature = "query", wz_face_places))]
+#[cfg(feature = "query")]
 #[cfg_attr(any(wz_request_after_take, wz_face_places), inline(never))]
 #[cfg_attr(not(any(wz_request_after_take, wz_face_places)), inline(always))]
 fn in_its_own_frame<U>(f: impl FnOnce() -> U) -> U {
