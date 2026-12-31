@@ -401,7 +401,15 @@ pub(super) fn open_member_under(
 }
 
 /// [`open_member_under`], the session holding `key_ids`.
-#[cfg(all(feature = "group-key-form", wz_two_ways, feature = "listen"))]
+#[cfg(all(
+    feature = "group-key-form",
+    wz_two_ways,
+    feature = "app-transport",
+    feature = "listen",
+    feature = "liveliness",
+    feature = "query",
+    feature = "queryable"
+))]
 pub(super) fn open_member_holding(
     sim: &Sim,
     host: IpAddr,

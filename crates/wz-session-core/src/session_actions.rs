@@ -12998,8 +12998,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cold]
     #[inline(never)]
     pub fn note_send_failed(&self, otherwise: crate::link::LinkCauseKind) {
-        use crate::link::LinkCause;
+        use crate::link::{LinkCause, LinkCauseKind};
         let lost = Some(self.lost_for()).filter(|lost| lost.is_stated());
+        // A link that stands and lacked room alone met no refusal of its own but one for room: any
+        // other the thread keeps is of a send whose sender asked no reason, on whichever link.
+        if matches!(otherwise, LinkCauseKind::SendRoom) && lost.is_none() && self.sends_open() {
+            crate::write_failure::no_room(true);
+        }
         let cause = lost.or_else(|| {
             self.sends_open()
                 .then(crate::write_failure::refusal)

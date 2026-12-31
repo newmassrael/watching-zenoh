@@ -8544,6 +8544,11 @@ const HELD_AT_LEAST: u32 = 256;
 /// [`HELD_AT_LEAST`], in microseconds: a socket a program gave more room holds more.
 const HELD_FOR_US: u64 = 1_000;
 
+/// The most units a read that waits for nothing takes, whatever its clock says: a program that moves
+/// the clock itself moves it in no step, so no time ends one there. A socket given sixteen times the
+/// usual room is still read whole in one step.
+const HELD_AT_MOST: u32 = 16 * HELD_AT_LEAST;
+
 /// What a read's wait leaves its turn of the rows (`Session::pump`), what its wait found
 /// ready lent for `'r` from the pump's set. What the wait found was marked where its readers read
 /// it as it ended (`Session::mark_found`), and nothing after reads the reader's rows.
@@ -13745,8 +13750,8 @@ pub(super) fn took_nothing(read: Result<Took, StepRefused>) -> Result<Took, Sess
 struct ReadPasses {
     /// Until when they go on, on the session's clock in microseconds: 0 where nothing says so yet.
     until_us: u64,
-    /// How many units more a read that has no time may take past that.
-    may_hold: u32,
+    /// How many units they took: what ends a read that has no time.
+    units: u32,
     /// What they came to.
     took: Took,
 }
@@ -15654,8 +15659,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// They end with the read's time. One that has none, a step of no wait or in a session whose program
     /// drives it, ends once it read what a socket held as it began ([`HELD_AT_LEAST`],
-    /// [`HELD_FOR_US`]), and a read asked for one unit with the pass that read it. What they leave is
-    /// told held (`Self::report_read`). The clock is read once a pass, which is the pass's own reading.
+    /// [`HELD_FOR_US`]) or [`HELD_AT_MOST`], and a read asked for one unit with the pass that read it.
+    /// What they leave is told held (`Self::report_read`). The clock is read once a pass, which is the pass's own reading.
     #[inline(never)]
     pub(super) fn read_what_is_there(
         &self,
@@ -15666,7 +15671,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What is kept from pass to pass lies under every callback of the read.
         let mut passes = ReadPasses {
             until_us: 0,
-            may_hold: 0,
+            units: 0,
             took: Took::NONE,
         };
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -15720,11 +15725,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let timed = passes.until_us != 0 && wait_us != 0;
         if passes.until_us == 0 {
             passes.until_us = now_us.saturating_add(HELD_FOR_US);
-            passes.may_hold = HELD_AT_LEAST;
         }
         let left_us = passes.until_us.saturating_sub(now_us);
-        passes.may_hold = passes.may_hold.saturating_sub(last.units);
-        if left_us == 0 && passes.may_hold == 0 {
+        let (least, most) = if timed {
+            (0, u32::MAX)
+        } else {
+            (HELD_AT_LEAST, HELD_AT_MOST)
+        };
+        passes.units = passes.units.saturating_add(last.units);
+        if passes.units >= most || (left_us == 0 && passes.units >= least) {
             return None;
         }
         *at = StepRead::default();
@@ -32343,7 +32352,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_peer_progress,
         wz_runtime_link_owes,
         wz_place_waits,
+        wz_owes_answers,
+        not(wz_one_link),
         not(wz_dial_alone),
+        feature = "push",
         feature = "tx-lend-only"
     ))]
     pub(crate) fn with_place_held<R>(&self, at: usize, f: impl FnOnce() -> R) -> R {

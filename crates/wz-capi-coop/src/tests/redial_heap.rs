@@ -335,9 +335,9 @@ pub(crate) fn refusal_owed() -> bool {
 /// a caller that counts `given` up from 0 until it was not reached has met each allocation of
 /// `f` refused alone. One an infallible door asks for ends the test's program.
 #[cfg(any(
-    feature = "link-dispatch",
     feature = "tls-mbedtls",
-    feature = "tls-rustls"
+    feature = "tls-rustls",
+    all(feature = "link-dispatch", any(feature = "open-plan", wz_owners))
 ))]
 pub(crate) fn refused_at(given: usize, f: impl FnOnce()) -> (i64, bool) {
     GIVEN.with(|left| left.set(Some(given)));
