@@ -24537,7 +24537,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "queryable"))]
                 let owed_first = || false;
                 if asks_room
-                    && self.passes_over_owing(at, again, owed_first, || {
+                    && self.passes_over_owing(at, again, fan.droppable, owed_first, || {
                         actions.keeps_chain_for(sender)
                     })
                 {
@@ -25021,7 +25021,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if !direct::SessionRow::reached_by(face, to, at) {
                         return None;
                     }
-                    if self.passes_over(at, again, || actions.keeps_chain_for(sender)) {
+                    if self.passes_over(at, again, false, || actions.keeps_chain_for(sender)) {
                         return Some(LegFate::NoRoom);
                     }
                     let kept = again.and_then(|_| actions.kept_chain_sent(sender));
@@ -25161,7 +25161,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     continue;
                 };
                 let keeps_chain = || keeps_chain_through(&wire, tx, sender);
-                if self.passes_over(at, again, keeps_chain) {
+                if self.passes_over(at, again, false, keeps_chain) {
                     if let Some(no_room) = fan.no_room.as_deref_mut() {
                         no_room.insert(at);
                     }

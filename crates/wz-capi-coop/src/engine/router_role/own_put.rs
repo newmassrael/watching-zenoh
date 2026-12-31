@@ -299,6 +299,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.passes_over_owing(
                     at,
                     again,
+                    false,
                     || self.owed_first(at),
                     || keeps().unwrap_or(false),
                 ) {
