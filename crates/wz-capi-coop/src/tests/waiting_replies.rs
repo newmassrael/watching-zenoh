@@ -1422,7 +1422,7 @@ fn a_stopped_peer_holds_callbacks_up_once_and_no_other_link() {
 /// is handed over inside the callback, and all of it once the callback returned, in the order it was put.
 /// Where the peer closes its session behind what it put, the link ends once all of that was heard. The
 /// CONTROLS are the wait, and that the peer put as much as the session had room for. Turned red by a link
-/// that is left to its stack once its own buffer is full (`parked::KeptRequests::keep_input`), by one
+/// that is left to its stack once its own buffer is full (`parked::KeptRecords::keep_input`), by one
 /// whose stack is read before what was kept of it, or by one that ends with values yet to hand over.
 #[cfg(all(feature = "listen", wz_reads_on))]
 #[test]

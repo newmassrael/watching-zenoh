@@ -426,8 +426,17 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
     println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
+    // Whether the receive buffers the links share past the first lie past the transmit rings
+    // (`src/arena.rs`, `TransportRows::rx_rest_at`), so what commits a block in parts may leave them
+    // out: lent buffers, where the block's untouched pages are the system's to keep.
+    println!("cargo:rustc-check-cfg=cfg(wz_buffers_apart)");
     match link_supply() {
-        LinkSupply::Lent => println!("cargo:rustc-cfg=wz_links_lent"),
+        LinkSupply::Lent => {
+            println!("cargo:rustc-cfg=wz_links_lent");
+            if set("CARGO_FEATURE_HOST_PAGES") {
+                println!("cargo:rustc-cfg=wz_buffers_apart");
+            }
+        }
         LinkSupply::Pipeline => println!("cargo:rustc-cfg=wz_link_pipeline"),
     }
     // Where the faces' places lie: lent as one run of the session's arena wherever the faces come

@@ -149,8 +149,8 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 
 [features]
 # The default build is the zenoh-pico preset on the cooperative engine (docs/c-abi-engine-and-memory.md,
-# E1 and P1): every capability of zenoh-pico's own default build and nothing beyond it, over
-# `os-host`, a session's tables taken at its open (docs/size/steps/tables-at-open.md). Each
+# E1 and P1): every capability of zenoh-pico's own default build, those that mend a judged defect of
+# it (`defect` in deploy/wz-config.toml), and nothing beyond them, over `os-host`, a session's tables taken at its open (docs/size/steps/tables-at-open.md). Each
 # extension of wz's is on only where a build names it (owner, 2026-12-07; deploy/wz-config.toml).
 # Its limits are the build environment's (`WZ_LIMIT_*`), not a feature's. One zenoh-pico bounds
 # itself is at that bound where none is stated (`[limit.pico_preset]`), in a graph whose session core
@@ -170,6 +170,7 @@ default = [
     "liveliness-get",
     "multi-thread",
     "lease-expiry-close",
+    "lost-declarations-asked",
 ]
 # The ENGINE that runs a session is the cooperative one (`wz-capi-coop`, one session the program
 # steps with `zp_read` and `zp_spin_once` and a read task that is a thread stepping it), named by
@@ -1267,6 +1268,15 @@ unheld-token-retraction = [
 declaration-repeats-once = [
     "wz-capi-coop?/declaration-repeats-once",
 ]
+# `lost-declarations-asked`: a session asks its peer for the key of a number whose declaration the link
+# lost and, where the `reliable-gap-reconnect` policy reads gaps, for what else the peer declares, and
+# says the key of a number of its own a peer asks for. On in a build that names nothing: zenoh-pico's
+# session drops what names a number it was never told, for as long as the link stands, a judged defect
+# of it (deploy/capi-pico-differential/cells.toml, `z_declare_subscriber 0 scene-a-key-number-never-said`). The
+# session core's feature of the same name, through the cooperative engine's.
+lost-declarations-asked = [
+    "wz-capi-coop?/lost-declarations-asked",
+]
 # `sourced-tokens`: a token a peer declares by its keyexpr (id `0`) is held for each keyexpr and
 # found again by it, as zenoh's session holds it. Off in the zenoh-pico preset, whose session keeps a
 # token by the id it came by (`vendor/zenoh-pico/src/session/liveliness.c` @
@@ -2305,6 +2315,7 @@ pinning-lock = [
     "declaration-refusal-excludes",
     "unheld-token-retraction",
     "declaration-repeats-once",
+    "lost-declarations-asked",
     "sourced-tokens",
     "unknown-retraction-count",
     "link-peer",

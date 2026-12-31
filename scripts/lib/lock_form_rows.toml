@@ -127,6 +127,7 @@
 "class local-queryable" = "none"
 "class local-subscriber" = "none"
 "class lookup-walk" = "none"
+"class lost-declarations-asked" = "none"
 "class memory-rows" = "memory"
 "class metrics-gzip" = "none"
 "class model" = "none"
