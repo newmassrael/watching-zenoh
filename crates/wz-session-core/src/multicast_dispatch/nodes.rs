@@ -1139,6 +1139,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
+    /// The node of the tag `sender` asked its group by a number of its own, which it declares and takes
+    /// back around the ask in one frame (`crate::interest_build::asks_by_own_number`): its JOINs count
+    /// neither, so neither is counted here.
+    pub fn ask_heard(&self, sender: u64) {
+        let seat = self.home_tagged(sender).and_then(|home| self.seat(home));
+        if let Some(seat) = seat {
+            seat.node.life.set(seat.node.life.get().asked());
+        }
+    }
+
     /// The session heeds the tokens of its group from now on, or those of more keys, `stand` where it
     /// asked the group for those that stand there: what that has it do of the first node past seat `from`,
     /// and the seat to go on from. `None` past the last.

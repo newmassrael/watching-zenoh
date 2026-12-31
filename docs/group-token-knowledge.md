@@ -79,7 +79,9 @@ what it declared alive again as the member is heard (row 2).
 10. **A JOIN that says which life the member is in decides alone.** It says the number of that life and
     how many of its declarations it made or took back in it (extension `0x9`,
     `sources/codecs/join_life.scxml`): each one that names no Interest, those that found no link to go
-    out on too, and none that names one, as an answer to an ask does.
+    out on too, and none that names one, as an answer to an ask does. The key an ask of rule 2 declares
+    and takes back is the ask's own: neither end counts it, or the two counts part and a declaration that
+    is lost is hidden by them.
     - Another number is another life. What the member said up to its last JOIN is told gone at once, with
       no lease waited for. What it said since that JOIN may be of either life, and is asked for.
     - The number of the life before is of a JOIN that came late, and says nothing.

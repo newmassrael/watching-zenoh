@@ -250,7 +250,7 @@ impl Group {
             .holds
             .filter(|_| ask.tokens && node.answers != Answers::Ends);
         if let Some(token) = said {
-            self.says(at, alive(token, ask.named()));
+            self.says(at, alive(token, Some(ask.id)));
         }
         self.says(at, fx::declare_envelope_decl_final_with_interest(ask.id));
     }

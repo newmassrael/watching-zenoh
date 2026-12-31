@@ -150,8 +150,7 @@ pub(super) struct Ask {
     /// Whether for its tokens, among others or alone.
     pub(super) tokens: bool,
     /// Whether it is the one a session makes its group where it may have missed something of a token:
-    /// zenoh-pico's members answer it nothing, and wz's say their tokens again with no id of an
-    /// Interest, and the end of the answer.
+    /// zenoh-pico's members answer it nothing, and wz's say their tokens again.
     pub(super) again: bool,
 }
 
@@ -173,11 +172,6 @@ impl Ask {
             tokens: body.to(),
             again,
         })
-    }
-
-    /// The Interest a token said in answer names.
-    pub(super) fn named(self) -> Option<u64> {
-        (!self.again).then_some(self.id)
     }
 }
 

@@ -587,14 +587,16 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
 
 /// A group carries no more, as its members come and each puts once, than twice what one carried whose
 /// members asked it once each and no more, and no socket of the size a host gives overflows: one
-/// member asks for all that want what stands and each answers all that ask meanwhile together.
+/// ask of a member's is for all it misses, and each answers all that ask meanwhile together.
 /// Every token and value is heard; where datagrams are lost, every token still, and the asks for what
 /// they bore go with the number of the members: which are lost is drawn, so the seeds are held to it
 /// by their mean ([`hold_on_the_mean`]) and one alone to twice the asks. The CONTROL is the members'
-/// own values. Turned red by a member that takes no other's ask as its own
-/// (`MulticastDispatcher::takes_anothers`), by an answer to each ask (`GroupNotes::keep_asked`), or by
-/// an asker that answers ahead of its last ask (`Groups::ask_returned`), which the others read as
-/// one that lost its end. Run under each seed of `SEEDS`.
+/// own values. Turned red by a word of an answer counted as a change (`WrittenDeclaration::is_change`),
+/// as each one lost is asked for again, by the key of an ask counted as one
+/// (`MulticastDispatcher::ask_heard`), which hides a token lost, by an answer to each ask
+/// (`GroupNotes::keep_asked`), or by an asker that answers ahead of its last ask
+/// (`Groups::ask_returned`), which the others read as one that lost its end. Run under each seed of
+/// `SEEDS`.
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 #[test]
 fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
@@ -1946,7 +1948,7 @@ fn a_return_beside_a_node_that_listens_is_asked_for_in_the_form_that_ends_none()
 /// as it goes on in its life, and once. A session whose own link went and came within the leases let go
 /// of nobody: it asks the same and tells nothing. The
 /// CONTROLs are the token told alive and gone, and the ask for the rest as the first is met again.
-/// Turned red by an ask held back for the other (`MulticastDispatcher::asks_tokens_again`), or by a token
+/// Turned red by an ask held back for the other (`MulticastDispatcher::takes_ask`), or by a token
 /// that waits for an answer. Run under each seed of `SEEDS`.
 #[test]
 fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_for_it() {

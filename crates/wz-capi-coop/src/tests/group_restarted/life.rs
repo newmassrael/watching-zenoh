@@ -27,8 +27,7 @@ struct Living {
     /// Whether its JOINs say its life.
     named: bool,
     life: u32,
-    /// How many declarations and retractions it made in this life that named no Interest, heard or not:
-    /// an answer to [`Ask::again`] names none, so whoever hears it takes it for one of these.
+    /// How many declarations and retractions it made in this life that named no Interest, heard or not.
     changes: u32,
     /// The next number of its reliable channel.
     next: u64,
@@ -112,11 +111,7 @@ impl Living {
             return;
         }
         for held in self.holds.clone().into_iter().filter(|_| ask.tokens) {
-            if ask.named().is_none() {
-                self.says_again(world, held, true);
-            } else {
-                self.says(world, true, |sn| token(sn, held, ask.named()));
-            }
+            self.says(world, true, |sn| token(sn, held, Some(ask.id)));
         }
         self.says(world, true, |sn| ends(sn, ask.id));
     }
@@ -390,6 +385,34 @@ fn a_token_said_again_hides_no_end_of_it_that_is_lost() {
     assert_eq!(asked.len(), 1, "and of its end: {asked:?}");
     assert_eq!(kinds(&world.takes_told()), [(Delete, NEW)]);
     SessionDrive::close(&*world.session);
+}
+
+/// The key a node declares for an ask of its own and takes back behind it is no change of what it
+/// declares: its JOINs count none, so whoever hears the ask counts none either, and a token of its lost
+/// behind any number of asks is asked for and told. The CONTROL is the same with no ask heard. Turned red
+/// by the two words counted as heard (`MulticastDispatcher::ask_heard`), or by the ask not told from
+/// others (`interest_build::asks_by_own_number`).
+#[test]
+fn a_nodes_own_asks_hide_no_token_of_it_that_is_lost() {
+    // The key `**` declared under a number, asked for tokens on, and taken back, in one frame.
+    const ASK: &[u8] =
+        b"\x1e\x20\xff\xff\x03\x00\x02**\x39\x05\x58\xff\xff\x03\x1e\x01\xff\xff\x03";
+    for asks in 0..3 {
+        let (mut world, mut node) = settled_one(true);
+        for _ in 0..asks {
+            node.says(&world, true, |sn| {
+                let sn = u8::try_from(sn).ok().filter(|sn| *sn < 0x80);
+                [&[0x25, sn.expect("a number of one byte")], ASK].concat()
+            });
+        }
+        let asked = goes_on(&mut world, &mut node, LEASE_MS);
+        assert_eq!(asked, [], "{asks}: an ask of the node's is no change");
+        node.declares(&world, (2, NEW), false);
+        let asked = goes_on(&mut world, &mut node, LEASE_MS);
+        assert_eq!(kinds(&world.takes_told()), [(Put, NEW)], "{asks}");
+        assert_eq!(asked.len(), 1, "{asks}: {asked:?}");
+        SessionDrive::close(&*world.session);
+    }
 }
 
 /// What a node declared or took back while it had no link to say it by took no number, and its count
