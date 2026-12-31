@@ -1112,3 +1112,72 @@ fn the_link_in_the_place_of_one_that_went_is_passed_over_by_no_put() {
         }
     });
 }
+
+/// In the one-lock form a droppable put that finds the session held by a send on one face is dropped on
+/// that face and kept for the others: one left to the nodes is kept for no link a node keeps it for, which
+/// that node's run sends it, once and behind what it kept before. Held on that link itself the put is dropped on
+/// none, and its caller told so. The CONTROL is what the other link hears. Turned red by a put handed to
+/// the next holder of the session that names no link nodes stand for (`Session::dropped_leg`), which
+/// goes there ahead of what it follows and again in the run.
+#[cfg(all(feature = "listen", feature = "std", wz_one_lock))]
+#[test]
+fn a_put_handed_to_the_sessions_next_holder_passes_over_the_link_a_node_stands_for() {
+    each_seed(|seed| {
+        for door in DOORS {
+            // The place of the face a send holds the session on: the node's link, and the other.
+            for held in [0, 1] {
+                let two = Two::new(seed, door, CongestionControl::Drop);
+                let (sim, engine) = (&two.sim, &two.engine);
+                let program = Beside::on(engine, two.publisher);
+                let node = program.node();
+                let _closes = Closes(engine);
+                // SAFETY: both stand until the session is closed.
+                assert_eq!(
+                    unsafe { program.stands(engine, two.rows[0], &node) },
+                    Ok(())
+                );
+                program.put_beside(engine, b"first");
+                sim.rest(engine);
+                let publisher = two.publisher.left(1);
+                let mut told = None;
+                std::thread::scope(|scope| {
+                    engine.holding_as_a_send_on(held, || {
+                        let put = scope.spawn(|| publisher.put(engine, b"handed"));
+                        told = Some(put.join().expect("the put returns"));
+                    });
+                });
+                let is_kept = held == 0;
+                assert_eq!(
+                    told,
+                    Some(if is_kept {
+                        Ok(0)
+                    } else {
+                        Err(FanoutError::HeldConduit)
+                    }),
+                    "{door:?}, held on {held}"
+                );
+                program.waits.borrow_mut().push_back(b"handed".to_vec());
+                program.put_beside(engine, b"last");
+                sim.rest(engine);
+                let all = [b"first".to_vec(), b"handed".to_vec(), b"last".to_vec()];
+                let mut others = all.to_vec();
+                if !is_kept {
+                    others.remove(1);
+                }
+                assert!(
+                    two.heard() == [vec![], others.clone()],
+                    "{door:?}, held on {held}: {:?}",
+                    two.heard()
+                );
+                program.lets_go.set(true);
+                engine.release_query(two.rows[0]);
+                sim.rest(engine);
+                assert!(
+                    two.heard() == [all.to_vec(), others],
+                    "{door:?}, held on {held}: {:?}",
+                    two.heard()
+                );
+            }
+        }
+    });
+}
