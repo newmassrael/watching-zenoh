@@ -5713,6 +5713,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             assert!(
                 core::mem::offset_of!(Self, state) == 0,
                 "the session's state lies at its start"
+            );
+            assert!(
+                core::mem::offset_of!(EngineState<L, C, Abi>, app) == 0,
+                "the word nearly every hold reads leads the state"
             )
         };
         // SAFETY: the caller's: the field's place lies inside `at`, so it is not null, and no
@@ -10689,10 +10693,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
 }
 
 /// The engine's state under its one lock: the session's state of the engine's parts
-/// ([`StateParts`]), whose first part is the engine's half ([`EngineHalf`]: the links and what
-/// they run on, the config, the policies, the places), so a link is let go of before the tables
-/// and keys its declarations name, and whose last is what is held only to be dropped after every
-/// other ([`StateHolds`]), the arena last.
+/// ([`StateParts`]). Its drop names each part (`open::let_go_state`): the engine's half first
+/// ([`EngineHalf`]: the links and what they run on, the config, the policies, the places), so a
+/// link is let go of before the tables and keys its declarations name, and what is held only to be
+/// dropped after every other last ([`StateHolds`]), the arena at the end.
 type EngineState<L, C, Abi> =
     SessionState<FaceRec<C, L, Abi>, Abi, EngineHalf<L, C, Abi>, StateHolds<L, C, Abi>>;
 
