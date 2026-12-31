@@ -5656,7 +5656,9 @@ impl State {
     /// increments without testing: repeated tokens from unidentifiable
     /// publishers each cost a GET. De-duplicating on the token key expression
     /// would be a wz invention rather than a mirror, so it is not taken here.
+    // Out of line: each asker of a history had the walk of the sources laid out for itself.
     #[cfg(feature = "advanced-history")]
+    #[inline(never)]
     pub fn open_global_history_slot(&mut self) {
         #[cfg(feature = "engine-host")]
         {

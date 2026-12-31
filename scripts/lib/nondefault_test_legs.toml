@@ -11681,6 +11681,7 @@
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 alloc" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 close-tells-peers" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 session-unicast" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:70044ab6 session-unicast-accept" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/carries-close-tells-peers" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/codec-close" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/codec-frame" = ""
@@ -11688,7 +11689,6 @@
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/codec-open-body" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/codec-response-final" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/request-query" = ""
-"wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/session-unicast-accept" = ""
 "wz-runtime-coop:stream_link::tests::a_question_:70044ab6 wz-session-core/storage-profile" = ""
 
 # The window a session's own senders write for a link with no writer (`paced-window`): a burst
@@ -14820,6 +14820,15 @@
 "wz-session-core:shared_key_ids::forms_tests:::643275c1" = "wz-session-core|hook|shared_key_ids::forms_tests::|"
 "wz-session-core:shared_key_ids::forms_tests:::643275c1 key-wire-forms" = ""
 
+# How a link names keys to a peer that holds another dictionary, where the build's one form is
+# `shared` (`WZ_POLICY_DOMAINS=defaults`): the one build in which a fallback read as the build's
+# form would name them by ids the peer never read. NOT YET MEASURED.
+"wz-session-core:shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed:7b40d59d" = "wz-session-core|hook|shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed|"
+"wz-session-core:shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed:7b40d59d @env:WZ_POLICY_DOMAINS=defaults" = ""
+"wz-session-core:shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed:7b40d59d @env:WZ_POLICY_KEY_WIRE_FORM=shared" = ""
+"wz-session-core:shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed:7b40d59d declare-keyexpr" = ""
+"wz-session-core:shared_key_ids::link_keys_tests::a_link_names_keys_to_its_peer_by_what_the_peer_showed:7b40d59d shared-key-ids" = ""
+
 # The cookie MAC's SHA-256 compiled small (`sha256-compact`: `sha2`'s rolled compression in
 # place of its unrolled one and of the SHA-NI form it picks at run time), which the pico ABI's
 # `os-host` selects. It moves how the digest is computed and not its value, so no `cfg` of the
@@ -15799,6 +15808,13 @@
 # of the surface): the one test of the reader behind it.
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 shared-key-ids" = ""
+
+# A plugin that runs from a library, as the node asks it and stops it (`plugin-dynamic-loading`), in the
+# build of the leg below.
+"zenoh:api::library_plugin:::8fa37c02" = "zenoh|hook|api::library_plugin::|"
+"zenoh:api::library_plugin:::8fa37c02 internal" = ""
+"zenoh:api::library_plugin:::8fa37c02 plugin-dynamic-loading" = ""
+"zenoh:api::library_plugin:::8fa37c02 unstable" = ""
 
 # The plugins a node loads from the libraries its section names (`plugin-dynamic-loading`): the
 # requests the section makes, the search of the named directories, and the example library's life.

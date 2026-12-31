@@ -13,9 +13,12 @@
 //!
 //! So one scenario (`crates/wz-capi-pico/tests/c/additional_split_scenario.c`: the interface
 //! version, an end-to-end sender and receiver, a replay cache served to a subscriber that comes
-//! later) is compiled against each form and run through a recording relay between its two
-//! sessions, and the network messages each side sent are compared. The zenoh ids are fixed in the
-//! scenario, so the ids and the sequence numbers derived from them are the same in every run.
+//! later, a subscriber let go of while its query stands) is compiled against each form and run
+//! through a recording relay between its two sessions, and the network messages each side sent are
+//! compared. The zenoh ids are fixed in the scenario, so the sequence numbers derived from them are
+//! the same in every run. A session opened under an id of the program's numbers its entities from a
+//! place it draws, so its life is told apart from the one before under that id; an entity is named
+//! here by how far its number lies from the least its side states.
 //!
 //! The messages of each side are compared as a multiset, each with its channel (reliability and
 //! priority), and not in their order: a session sends from the program's calls and from its own
@@ -32,10 +35,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use wz_capture::Dissection;
+use wz_codecs::declare::DeclareOwnedVariant;
 use wz_integration_tests::bounded::{BoundedOutput as _, BoundedStatus as _};
 use wz_integration_tests::common::{artifact, baked_library_dir, read_captured, PortReservation};
 use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Side};
 use wz_session_core::inbound::InboundFrame;
+use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::passive::{Carried, Direction, PassiveFrame};
 
 /// The synthesised endpoint ports; only their order matters to the dissector.
@@ -140,6 +145,22 @@ fn dialer_direction(frames: &[&PassiveFrame]) -> Direction {
     }
 }
 
+/// The number a side declares an entity under, or takes one back by; `None` for any other message.
+fn entity_number(message: &NetworkMessage) -> Option<u64> {
+    let NetworkMessage::Declare(declare) = message else {
+        return None;
+    };
+    match &declare.body {
+        DeclareOwnedVariant::CodecZenohDeclSubscriber(of) => Some(of.id),
+        DeclareOwnedVariant::CodecZenohUndeclSubscriber(of) => Some(of.id),
+        DeclareOwnedVariant::CodecZenohDeclQueryable(of) => Some(of.id),
+        DeclareOwnedVariant::CodecZenohUndeclQueryable(of) => Some(of.id),
+        DeclareOwnedVariant::CodecZenohDeclToken(of) => Some(of.id),
+        DeclareOwnedVariant::CodecZenohUndeclToken(of) => Some(of.id),
+        _ => None,
+    }
+}
+
 /// Each network message either side sent, with its side and channel, and how many times.
 fn messages(segments: &[(Side, Vec<u8>)]) -> BTreeMap<String, usize> {
     let pcap = synthesise_pcap(segments, DIALER_PORT, LISTENER_PORT);
@@ -149,7 +170,7 @@ fn messages(segments: &[(Side, Vec<u8>)]) -> BTreeMap<String, usize> {
     let rows: Vec<_> = flows[0].frames().iter().collect();
     let frames: Vec<&PassiveFrame> = rows.iter().map(|row| &**row).collect();
     let dialer = dialer_direction(&frames);
-    let mut seen = BTreeMap::new();
+    let mut sent = Vec::new();
     for frame in &frames {
         let Carried::Batch(batch) = &frame.carried else {
             continue;
@@ -170,10 +191,26 @@ fn messages(segments: &[(Side, Vec<u8>)]) -> BTreeMap<String, usize> {
             _ => String::from("not a frame"),
         };
         for message in &batch.messages {
-            *seen
-                .entry(format!("{side} [{channel}] {message:?}"))
-                .or_insert(0) += 1;
+            sent.push((side, channel.clone(), message));
         }
+    }
+    let mut firsts = BTreeMap::new();
+    for (side, _, message) in &sent {
+        if let Some(number) = entity_number(message) {
+            let first = firsts.entry(*side).or_insert(number);
+            *first = number.min(*first);
+        }
+    }
+    let mut seen = BTreeMap::new();
+    for (side, channel, message) in &sent {
+        let mut said = format!("{message:?}");
+        if let Some(number) = entity_number(message) {
+            let named = format!(" id: first + {},", number - firsts[side]);
+            said = said.replacen(&format!(" id: {number},"), &named, 1);
+        }
+        *seen
+            .entry(format!("{side} [{channel}] {said}"))
+            .or_insert(0) += 1;
     }
     seen
 }

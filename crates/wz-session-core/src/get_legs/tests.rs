@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-#[cfg(feature = "session-multicast")]
 use std::vec::Vec;
 
 use super::{first_bit_from, LegColumn, LegNote, LegNotes, LegOwes, LegPlaces, OwedLegs};
@@ -126,6 +125,42 @@ fn a_set_holds_the_places_put_in_it_and_no_other() {
     assert_eq!((set.len(), set.words()), (2, &[1 << 3, 1 << 63][..]));
     set.insert_all(&[1 << 3 | 1 << 9, 0, 1]);
     assert_eq!(set, set_of(&[3, 9, 127]));
+}
+
+/// A set of one word, which holds no loop over its words, does as a wider one: it takes each place of its
+/// word, the last among them, and none past it, joins and takes out the word beside its own and no word
+/// past that, and is narrowed in place. Turned red by a one-word set that skips its word or reads past it.
+#[test]
+fn a_set_of_one_word_does_as_a_wider_one() {
+    fn told<const WORDS: usize>() -> (Vec<usize>, [bool; 3], Vec<usize>, Vec<usize>, bool) {
+        let places = |set: &LegPlaces<WORDS>| {
+            let next = |at: &usize| set.next_from(at + 1);
+            core::iter::successors(set.next_from(0), next).collect::<Vec<_>>()
+        };
+        let mut set = set_of::<WORDS>(&[0, 9, 63]);
+        let put = [set.insert(9), set.contains(63), set.contains(10)];
+        set.insert_all(&[1 << 4]);
+        let all = places(&set);
+        let less = set.less(&set_of(&[0, 63]));
+        let left = places(&less);
+        let one = set.narrow(true, |at| at > 4);
+        assert_eq!((less.len(), less.is_empty()), (2, false));
+        assert!(less.less(&less).is_empty());
+        (all, put, left, places(&set), one)
+    }
+    let one = told::<1>();
+    assert_eq!(one.0, [0, 4, 9, 63]);
+    assert_eq!(one.1, [false, true, false]);
+    assert_eq!(
+        (one.2.as_slice(), one.3.as_slice()),
+        (&[4, 9][..], &[9][..])
+    );
+    assert!(one.4, "the first place kept alone");
+    assert_eq!(one, told::<2>());
+    let mut set = set_of::<1>(&[63]);
+    assert!(!set.insert(64) && !set.contains(64), "past its word");
+    set.insert_all(&[0, 1]);
+    assert_eq!(set, set_of(&[63]), "and a word past its own is none of it");
 }
 
 /// A set less another keeps the places the other does not hold, across the words, and counts its
