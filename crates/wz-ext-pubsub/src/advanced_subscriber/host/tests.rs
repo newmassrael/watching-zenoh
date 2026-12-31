@@ -8596,9 +8596,15 @@ fn a_history_asked_more_than_once_is_counted_by_what_its_answers_brought() {
                             }
                             let heard = delivered.lock().unwrap().clone();
                             let short = losses.load(Ordering::SeqCst);
-                            let before = heard.iter().any(|&sn| u32::from(sn) < LIVE[0]);
-                            let missing = (1..=AFTER[1] as u8).filter(|sn| !heard.contains(sn));
-                            let expected = if before { missing.count() as u64 } else { 1 };
+                            let brought =
+                                first
+                                    .iter()
+                                    .chain(if next > from + 1 { later } else { &[] });
+                            let missing = |&oldest: &u32| {
+                                let put = oldest..=AFTER[1];
+                                put.filter(|&sn| !heard.contains(&(sn as u8))).count() as u64
+                            };
+                            let expected = brought.min().map_or(1, missing);
                             let live = LIVE.into_iter().chain(AFTER);
                             let in_order = heard.is_sorted_by(|a, b| a < b)
                                 && live.into_iter().all(|sn| heard.contains(&(sn as u8)));

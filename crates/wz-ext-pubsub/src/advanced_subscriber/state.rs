@@ -1667,8 +1667,6 @@ impl SourceState {
         #[cfg(feature = "engine-host")]
         self.links.set(Self::HISTORY, true);
         if self.delivers() {
-            #[cfg(feature = "engine-host")]
-            self.links.set(Self::TELLS, true);
             self.marks.set(Self::RENEWED, true);
             #[cfg(feature = "engine-host")]
             self.went.set(Self::SILENT, false);
@@ -5795,9 +5793,6 @@ impl State {
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             let came = state.delivers() || state.held.len() != 0;
             match source {
-                SourceKey::Sequenced(_) if came && !state.links.has(SourceState::TELLS) => {
-                    timed = true;
-                }
                 SourceKey::Sequenced(_) if came => {
                     state.went.set(SourceState::UNHEARD, true);
                     numbered = true;
@@ -5839,12 +5834,24 @@ impl State {
     /// out nothing.
     #[cfg(feature = "engine-host")]
     pub(super) fn numbers_tell(&mut self, source: &SourceKey) {
-        let marked = (self.sources.get_mut(source))
-            .is_some_and(|(_, state)| state.went.take(SourceState::UNHEARD));
-        let mut slot = 0;
-        if !marked || !self.unheard.has(Self::NUMBERED) {
+        if !self.unheard.has(Self::NUMBERED) {
             return;
         }
+        let out = self.global_pending_queries;
+        let Some((_, state)) = self.sources.get_mut(source) else {
+            return;
+        };
+        if !state.links.has(SourceState::TELLS) {
+            // No answer is to come that tells what was before its first.
+            if state.went.has(SourceState::UNHEARD) && out == 0 && state.pending_queries == 0 {
+                self.unheard.set(Self::NUMBERED, false);
+            }
+            return;
+        }
+        if !state.went.take(SourceState::UNHEARD) {
+            return;
+        }
+        let mut slot = 0;
         while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
             if state.went.has(SourceState::UNHEARD) {
                 return;
@@ -5897,8 +5904,8 @@ impl State {
         }
         slot = 0;
         while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
-            state.went.set(SourceState::UNHEARD, false);
-            if state.delivers() {
+            // What was before its first is counted by the one that stands.
+            if state.went.take(SourceState::UNHEARD) {
                 state.links.set(SourceState::TELLS, true);
             }
         }
@@ -6279,9 +6286,13 @@ impl State {
             && matches!(end, GetOutcome::Answered | GetOutcome::HOLED_EARLIER)
             && (!every || self.every_out() <= 1);
         let mut slot = 0;
-        while let Some((tag, _, state)) = self.sources.next_held(&mut slot) {
+        while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
             if of.is_some_and(|of| of != tag) {
                 continue;
+            }
+            // Its cache gave all it has, so nothing is before its first.
+            if heard && !every && !state.asks_hole(source) {
+                state.links.set(SourceState::TELLS, true);
             }
             let ends =
                 state.links.take(speaks) && heard && !(every && state.links.has(SourceState::LOST));
