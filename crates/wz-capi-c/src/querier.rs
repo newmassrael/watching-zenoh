@@ -15,8 +15,6 @@
 
 use std::ffi::{c_char, c_int};
 
-use wz_host_sync::Mutex;
-
 use wz_session_core::bounded::heap_box;
 use wz_session_core::query_options::QueryOptions;
 #[cfg(all(
@@ -33,7 +31,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::get::{issue_get, z_query_consolidation_t, CReplyClosure, Carried};
 use crate::keyexpr::keyexpr_str;
 use crate::matching::{
-    matching_sink, z_moved_closure_matching_status_t, CMatchClosure, MatchingHold,
+    matching_sink, z_moved_closure_matching_status_t, CMatchClosure, MatchingFilter,
 };
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
@@ -211,10 +209,8 @@ pub(crate) struct QuerierState {
     keyexpr: crate::abi::z_loaned_keyexpr_t,
     /// The per-declaration options every `z_querier_get` starts from.
     base: QueryOptions,
-    /// A background matching listener, held so it is undeclared when the
-    /// querier is. `Mutex` because the C side may attach one after declaring,
-    /// from a different thread than the one that declared.
-    matching: Mutex<Option<MatchingHold>>,
+    /// What the matching listeners declared in the background on this querier stand on.
+    matching: MatchingFilter,
     /// What the session copies a large value into its provider by, kept from the declaration
     /// because a get on the querier is made without the session handle; `None` for a session
     /// opened without a provider.
@@ -265,12 +261,6 @@ impl QuerierState {
         // SAFETY: the engine lent the key in the record's words as it made it, which keep the
         // text at one address while the record stands, as it does while the querier does.
         unsafe { wz_session_core::session_tables::KeyLoan::lent_text(words) }
-    }
-
-    /// Attach a matching listener, replacing (and so undeclaring) any previous.
-    fn attach_matching(&self, hold: MatchingHold) {
-        let mut slot = self.matching.lock();
-        *slot = Some(hold);
     }
 }
 
@@ -428,7 +418,7 @@ pub(crate) unsafe fn declare_querier_stated(
             filter,
             keyexpr,
             base,
-            matching: Mutex::new(None),
+            matching: MatchingFilter::new(),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
@@ -703,12 +693,8 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
         let (Some(cclosure), Some(held)) = (taken, unsafe { querier_handle(querier) }) else {
             return Z_ENULL;
         };
-        let sink = matching_sink(cclosure);
-        let Ok(hold) = MatchingHold::listen(held.match_subject(), sink) else {
-            return Z_EGENERIC;
-        };
-        held.attach_matching(hold);
-        Z_OK
+        held.matching
+            .listen(held.match_subject(), matching_sink(cclosure))
     })
 }
 

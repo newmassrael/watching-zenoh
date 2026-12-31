@@ -128,6 +128,7 @@ impl Ledger {
         test,
         wz_plans,
         wz_request_places,
+        wz_owners,
         feature = "gossip",
         feature = "scout-answer"
     ))]

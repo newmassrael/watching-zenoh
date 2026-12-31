@@ -1963,7 +1963,7 @@ mod interned {
 
         /// Whether no row of a table that lists its keys says this one: false where the build has no
         /// such list.
-        #[cfg(any(test, feature = "storage-profile"))]
+        #[cfg(feature = "storage-profile")]
         pub(crate) fn said_by_none(&self) -> bool {
             #[cfg(feature = "peer-row-pools")]
             return self.0.said_by_none();
@@ -1972,7 +1972,7 @@ mod interned {
         }
 
         /// Whether one row alone of those says this key.
-        #[cfg(any(test, feature = "storage-profile"))]
+        #[cfg(feature = "storage-profile")]
         pub(crate) fn said_by_one(&self) -> bool {
             #[cfg(feature = "peer-row-pools")]
             return self.0.said_by_one();
@@ -1982,7 +1982,7 @@ mod interned {
 
         /// List the row that keeps this key where it lies among those that say it
         /// (`super::postings`).
-        #[cfg(feature = "peer-row-pools")]
+        #[cfg(all(feature = "peer-row-pools", feature = "codec-declare"))]
         pub(crate) fn join(&self, posting: super::postings::Posting) {
             self.0.join(posting);
         }

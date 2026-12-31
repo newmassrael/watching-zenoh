@@ -67,6 +67,7 @@ use wz_capi_pico::{
     z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_loan, zp_config_insert, ZResult,
     Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
+use wz_host_test_support::free_port;
 use wz_host_test_support::kept_port::KeptPort;
 
 #[path = "support/pipe_pair.rs"]
@@ -632,8 +633,13 @@ fn run_once(call: Call, point: Option<Point>) {
 /// refused nothing and must open, so what a refused open left of the process's own is whole.
 #[cfg(feature = "link-tcp")]
 fn run_host_open(open: HostOpen, point: Option<Point>) {
-    let port = KeptPort::take();
-    let port = port.port();
+    // A port kept of TCP is any process's to bind of UDP, and no UDP listener binds beside one that
+    // is kept, so a datagram's is of the numbers the kernel hands to no one.
+    let kept_port = match open.way {
+        HostWay::ListenTcp | HostWay::DialTcp | HostWay::ListenTls => Some(KeptPort::take()),
+        HostWay::ListenUdp | HostWay::Group => None,
+    };
+    let port = kept_port.as_ref().map_or_else(free_port, KeptPort::port);
     // What the run with no failure left: what the process keeps for its life from its first open.
     let kept = std::env::var(KEPT_VARIABLE).map_or(0, |kept| {
         kept.parse()

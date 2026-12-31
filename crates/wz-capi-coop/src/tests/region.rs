@@ -903,6 +903,7 @@ fn an_open_writes_no_row_that_says_its_first_user_does() {
     let mut at = BLOCK.0.at.load(Ordering::SeqCst).wrapping_add(head);
     let span = |row: ArenaRow| row.span().expect("a row of the arena");
     // The bytes of the body the plan laid out ahead of the row of `part`, before it moved a run.
+    #[cfg(any(wz_links_lent, wz_rows_apart))]
     let laid = |part: ArenaPart| -> usize {
         let body = plan.rows().filter(|row| row.name.in_body());
         body.take_while(|row| row.name != part).map(span).sum()

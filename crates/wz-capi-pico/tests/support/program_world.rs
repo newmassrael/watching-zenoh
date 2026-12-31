@@ -143,6 +143,18 @@ impl World {
         unsafe { self.close_through(node, |session| z_close(session, core::ptr::null())) }
     }
 
+    /// The turns step `node`'s session no more, though it stands: a program that stopped, or whose one
+    /// thread is in a callback, whose own calls go on.
+    pub(crate) fn stands(&self, node: &Node) {
+        let key = node.key();
+        self.stepped.borrow_mut().retain(|&at| at != key);
+    }
+
+    /// The turns step `node`'s session again, which [`Self::stands`] had them leave out.
+    pub(crate) fn goes_on(&self, node: &Node) {
+        self.stepped.borrow_mut().push(node.key());
+    }
+
     /// [`Self::close_keeping`] through `close`, a door that closes a session as `z_close` does,
     /// such as a close that undoes the session's declarations first: what it answered.
     ///

@@ -2417,6 +2417,22 @@
 "wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31 group-host" = ""
 "wz-capi-coop:tests::arena::the_rows_of_a_sessions_group_take_these_bytes:2f720a31 std" = ""
 
+# The same publish where what a session's links and groups lost is counted (`session-counts`): one
+# answered as sent and sent to none is, and one whose retry is spent is its caller's still.
+"wz-capi-coop:tests::atomic_tx:::4af393fa" = "wz-capi-coop|hook|tests::atomic_tx::|"
+"wz-capi-coop:tests::atomic_tx:::4af393fa admission-retry" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa app-transport" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa atomic-tx" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa group" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa link-sets" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa listen" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa multicast-beside-unicast" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa multicast-send-hold" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa query" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa queryable" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa session-counts" = ""
+"wz-capi-coop:tests::atomic_tx:::4af393fa udp-listen" = ""
+
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that does
 # not, on a build that listens.
 # A session that admits a publish to all of its faces or none (`atomic-tx`) beside one that
@@ -3770,6 +3786,33 @@
 "wz-capi-coop:tests::group_congested::owed:::6a6e6738 push" = ""
 "wz-capi-coop:tests::group_congested::owed:::6a6e6738 std" = ""
 
+# What a session owes its group while the socket is full, beside a link and without the send
+# socket's hold (`tests::group_congested::own_sends::`): the form whose read, lease thread and puts
+# each send on the group's row, so each could offer the full socket again what it refused.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218" = "wz-capi-coop|hook|tests::group_congested::own_sends::|"
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 -default" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 app-transport" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 connectivity" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 engine-rows" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 face-send-places" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 group" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 interest-answer" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 keep-alive-after-send" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 lease-beside-read" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 link-facts" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 listen" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 liveliness" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 push" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 query" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 queryable" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 reader-never-waits" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 std" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 threads" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 tx-held-wait" = ""
+"wz-capi-coop:tests::group_congested::own_sends:::c0f35218 udp-listen" = ""
+
 # What another thread than the one that steps a session sends on its group past a batch
 # (`tests::group_congested::program_wait::held::`), over a transport the program supplies, in a build
 # of one thread and in one of threads: 7 s of tests on one thread.
@@ -3950,6 +3993,14 @@
 "wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 multicast-send-hold" = ""
 "wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 push" = ""
 "wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 std" = ""
+
+# The puts no join of a session's group carries, each counted lost once (`session-counts`), a join
+# given up among them (`group-join-retry`), on the build whose faces share one send lock.
+"wz-capi-coop:tests::group_unjoined:::95ae721c" = "wz-capi-coop|hook|tests::group_unjoined::|"
+"wz-capi-coop:tests::group_unjoined:::95ae721c app-transport" = ""
+"wz-capi-coop:tests::group_unjoined:::95ae721c group" = ""
+"wz-capi-coop:tests::group_unjoined:::95ae721c group-join-retry" = ""
+"wz-capi-coop:tests::group_unjoined:::95ae721c session-counts" = ""
 
 # The levels a session's links announce in place of its own (`handshake-offer`) and the axes each
 # face's handshake settled (`negotiated-axes`), read at both ends of a link of the simulated world.
@@ -8137,6 +8188,7 @@
 "wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 app-transport" = ""
 "wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 config-drive" = ""
 "wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 config-policy" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 get-to-peer" = ""
 "wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 link-udp" = ""
 "wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 multicast-transport" = ""
 "wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 object-pool" = ""
@@ -14578,6 +14630,9 @@
 "wz-session-core:tests::a_groups_member_is_heard_apart_:ebaaf0d6 session-multicast" = ""
 "wz-session-core:tests::a_loss_is_told_by_:b92d62fa" = "wz-session-core|hook|tests::a_loss_is_told_by_|"
 "wz-session-core:tests::a_loss_is_told_by_:b92d62fa reply-loss-marks" = ""
+"wz-session-core:tests::a_member_that_leaves_:ebaaf0d6" = "wz-session-core|hook|tests::a_member_that_leaves_|"
+"wz-session-core:tests::a_member_that_leaves_:ebaaf0d6 reply-loss-marks" = ""
+"wz-session-core:tests::a_member_that_leaves_:ebaaf0d6 session-multicast" = ""
 "wz-session-core:tests::a_part_of_an_answer_lost_:15ba3089" = "wz-session-core|hook|tests::a_part_of_an_answer_lost_|"
 "wz-session-core:tests::a_part_of_an_answer_lost_:15ba3089 reply-loss-marks" = ""
 "wz-session-core:text_out::tests:::912fb12d" = "wz-session-core|hook|text_out::tests::|"

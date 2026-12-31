@@ -20,9 +20,9 @@ Upstream's multicast manager makes no check either (`io/zenoh-transport/src/mult
 `pub async fn open_transport_multicast(`).
 
 A group's `#join=` key joins more groups on the same socket (`multicast.rs:315` and the joins
-after it), which is why
-binding a group's socket on the group's own address is no answer: it would drop the datagrams of
-the groups `#join=` adds.
+after it), so one socket bound on the group's own address would drop the datagrams of the groups
+`#join=` adds. wz binds a socket for each of them where the host can
+(`docs/design/pico-session-groups.md`, section 4).
 
 ## 2. What wz does
 

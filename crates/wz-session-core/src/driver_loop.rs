@@ -3374,21 +3374,6 @@ pub struct LentDeclare<'r, 'a, 'f: 'a> {
     record: &'r InPlaceRecord<'a, 'f>,
 }
 
-/// The number `declare` declares a key under (`true`) or takes one back of
-/// ([`LentDeclare::numbered_key`]).
-#[cfg(feature = "codec-declare")]
-fn numbered_key_in(
-    declare: &wz_codecs::declare::DeclareView<'_>,
-) -> Option<(crate::wire_id::ExprId, bool)> {
-    use wz_codecs::declare::DeclareViewVariant as V;
-    let (id, declares) = match &declare.body {
-        V::CodecZenohDeclKexpr(decl) => (decl.id, true),
-        V::CodecZenohUndeclKexpr(undecl) => (undecl.id, false),
-        _ => return None,
-    };
-    Some((crate::wire_id::ExprId::try_from(id).ok()?, declares))
-}
-
 /// Whether `named`, the key an undeclaration carries beside its id, is named by an id of the reader's own
 /// space.
 #[cfg(feature = "codec-declare")]
@@ -3448,7 +3433,13 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
     /// The number it declares a key under (`true`) or takes one back of, `None` for any other
     /// declaration and for a number no key is declared under.
     pub fn numbered_key(self) -> Option<(crate::wire_id::ExprId, bool)> {
-        numbered_key_in(self.declare)
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let (id, declares) = match &self.declare.body {
+            V::CodecZenohDeclKexpr(decl) => (decl.id, true),
+            V::CodecZenohUndeclKexpr(undecl) => (undecl.id, false),
+            _ => return None,
+        };
+        Some((crate::wire_id::ExprId::try_from(id).ok()?, declares))
     }
 
     /// The parts the subscriber, the queryable or the token it declares names its key by, `None` for
@@ -3549,12 +3540,19 @@ impl LineRecord<'_> {
     #[cold]
     #[inline(never)]
     pub fn numbered_key(&self) -> Option<(crate::wire_id::ExprId, bool)> {
-        use sce_forge_runtime::codec::SceCursor;
+        use wz_codecs::wire_const::{D_MID_KEXPR, D_MID_UNDECL_KEXPR};
         if !crate::network_message::declares(self.wire) {
             return None;
         }
-        let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(self.wire));
-        numbered_key_in(&declare.ok()?)
+        let mut body = crate::network_message::declared_body(self.wire)?;
+        let declares = match body.peek_u8().ok()? & 0x1F {
+            D_MID_KEXPR => true,
+            D_MID_UNDECL_KEXPR => false,
+            _ => return None,
+        };
+        body.advance(1).ok()?;
+        let id = body.read_vle_u64().ok()?;
+        Some((crate::wire_id::ExprId::try_from(id).ok()?, declares))
     }
 }
 
@@ -6739,6 +6737,7 @@ mod lending_walk_tests {
         handed: Vec<RecordKind>,
         events: usize,
         ended: usize,
+        #[cfg(feature = "codec-declare")]
         late: Vec<(u64, crate::wire_id::ExprId)>,
     }
 
@@ -6753,6 +6752,7 @@ mod lending_walk_tests {
                 handed: Vec::new(),
                 events: 0,
                 ended: 0,
+                #[cfg(feature = "codec-declare")]
                 late: Vec::new(),
             }
         }
@@ -7264,11 +7264,11 @@ mod line_tests {
 
     /// A record kept says the number it declares a key under or takes one back of, whatever its key is
     /// named by, and none where it is no such declaration. Turned red by either read as the other, or by
-    /// another declaration taken for one (`numbered_key_in`).
+    /// another declaration taken for one (`declared_body`).
     #[cfg(feature = "codec-declare")]
     #[test]
     fn a_record_kept_says_the_number_it_declares_a_key_under() {
-        use wz_codecs::wire_const::N_MID_DECLARE;
+        use wz_codecs::wire_const::{FLAG_N_DECLARE_I, FLAG_N_Z, N_MID_DECLARE};
         let put = push("demo/a");
         let said = |wire: &[u8]| {
             let record = LineRecord {
@@ -7284,6 +7284,22 @@ mod line_tests {
         for (wire, number) in [
             (&[N_MID_DECLARE, 0x20, 3, 0, 1, b'a'][..], Some((3, true))),
             (&[N_MID_DECLARE, 0x01, 3], Some((3, false))),
+            // Answering an Interest, behind the QoS it was declared with.
+            (
+                &[
+                    N_MID_DECLARE | FLAG_N_DECLARE_I | FLAG_N_Z,
+                    7,
+                    0x21,
+                    5,
+                    0x20,
+                    0x81,
+                    1,
+                    0,
+                    1,
+                    b'a',
+                ],
+                Some((129, true)),
+            ),
             (&[N_MID_DECLARE, 0x1a], None),
             (&put, None),
         ] {
@@ -7627,7 +7643,7 @@ mod kept_request_tests {
         };
         host.walk_lent(&mut LentWalk::kept(
             &query,
-            "demo/resolved",
+            &"demo/resolved",
             true,
             Priority::Data,
         ))

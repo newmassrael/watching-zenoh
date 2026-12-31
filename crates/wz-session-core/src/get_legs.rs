@@ -475,6 +475,18 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
         false
     }
 
+    /// Whether a face but those whose bit `links` sets owes the get a Final.
+    #[cfg(feature = "reply-loss-marks")]
+    fn owes_but(&self, links: &[u64]) -> bool {
+        let mut rest = *self;
+        rest.take_links(links);
+        !rest.is_empty()
+    }
+
+    /// The column's places as a bit for each that owes, a group's among them.
+    #[cfg(feature = "reply-loss-marks")]
+    fn links(&self) -> &[u64];
+
     /// The places the column has.
     const PLACES: usize;
 
@@ -516,6 +528,11 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
 impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROUPS> {
     fn owes(&self, at: usize) -> bool {
         self.owed.contains(at)
+    }
+
+    #[cfg(feature = "reply-loss-marks")]
+    fn links(&self) -> &[u64] {
+        self.words()
     }
 
     const PLACES: usize = WORDS.saturating_mul(u64::BITS as usize);
