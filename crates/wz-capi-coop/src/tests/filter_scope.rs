@@ -1601,3 +1601,207 @@ mod groups {
         });
     }
 }
+
+/// A peer lets its only subscriber of a publisher's key go and declares it again, another peer's
+/// subscriber of the key standing beside it.
+#[cfg(all(
+    wz_filter_matches,
+    wz_initial_final,
+    feature = "connectivity",
+    feature = "interest-answer"
+))]
+mod declared_again {
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{EntityRow, FilteredWrite, ListenerAsk, SubscriberSink};
+    use wz_session_core::sink::SampleRef;
+
+    use super::super::sim::HandedSession;
+    use super::super::transport_mode::hear;
+    use super::*;
+    use crate::{CoopConfig, InitialFinal, OpenAsks};
+
+    /// What the peer puts behind its declaration, on the link that carried it.
+    const BEHIND_IT: &str = "demo/scope/behind";
+
+    /// Put as the new declaration returned to its program, before the link carried it.
+    const AS_IT_RETURNED: u8 = 2;
+
+    /// Put once the publisher heard what the peer put behind the new declaration.
+    const ONCE_TOLD: u8 = 3;
+
+    /// Which of the two calls the program makes first.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum First {
+        /// The retraction, which reaches the publisher before the declaration is made.
+        Retracts,
+        /// The declaration, the retraction right behind it.
+        Declares,
+    }
+
+    fn host(last: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
+    }
+
+    /// The peer at `host(last)` under `policy`, which ends its initial declarations to every peer
+    /// where `ends` says so.
+    fn peer(
+        sim: &Sim,
+        last: u8,
+        stated: super::super::Stated,
+        policy: SessionPolicy,
+        ends: bool,
+    ) -> HandedSession {
+        sim.open_handed_under(
+            host(last),
+            stated
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    initial_final: if ends {
+                        InitialFinal::EVERY_PEER_LINK
+                    } else {
+                        config.initial_final
+                    },
+                    ..config
+                })
+                .asking(|asks| OpenAsks {
+                    zid: super::super::config_zid(0xa0 | last),
+                    ..asks
+                }),
+            policy,
+        )
+    }
+
+    /// A subscriber of `session` on [`KEY`], and the values it hears.
+    fn subscribes(session: &HandedSession) -> (EntityRow, Arc<Mutex<Vec<u8>>>) {
+        let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let into = heard.clone();
+        let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            into.lock().unwrap().extend_from_slice(sample.payload);
+        });
+        let row = session
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(Locality::Any, sink),
+            )
+            .expect("the subscriber is declared")
+            .id;
+        (row, heard)
+    }
+
+    /// What the subscriber declared again hears of [`AS_IT_RETURNED`] and [`ONCE_TOLD`], the
+    /// publisher's session under `scope` and the peers ending their initial declarations where
+    /// `ends` says so. The other peer's subscriber hears both under each.
+    fn heard_again(seed: u64, scope: WriteFilterScope, ends: bool, first: First) -> Vec<u8> {
+        let sim = Sim::new(seed);
+        let policy = under(scope);
+        let client = super::super::client_config;
+        let publisher = peer(
+            &sim,
+            2,
+            client().listen(vec![format!("tcp/{}:0", host(2))]),
+            policy,
+            ends,
+        );
+        let to = crate::tests::listened(&publisher)
+            .pop()
+            .expect("one port is bound");
+        let one = peer(&sim, 3, client().dial(vec![to.clone()]), policy, ends);
+        let other = peer(&sim, 4, client().dial(vec![to]), policy, ends);
+        sim.turns_until("both peers to be up", || publisher.faces_up() == 2);
+        let (row, _) = subscribes(&one);
+        let (_, beside) = subscribes(&other);
+        let behind = hear(&publisher, BEHIND_IT);
+        let filter = publisher_filter(&publisher);
+        sim.turns_to_rest();
+        let put = |value: u8| {
+            let sent = publisher.publish_filtered(
+                filter,
+                &[value],
+                FilteredWrite::Options(&PublishOptions::put()),
+            );
+            assert!(matches!(sent, FilteredPut::Sent(Ok(_))), "{sent:?}");
+        };
+        let again = match first {
+            First::Retracts => {
+                let _ = one.undeclare_entity(row);
+                sim.turns_to_rest();
+                subscribes(&one).1
+            }
+            First::Declares => {
+                let again = subscribes(&one).1;
+                let _ = one.undeclare_entity(row);
+                again
+            }
+        };
+        put(AS_IT_RETURNED);
+        one.publish_on_wire_all(
+            BEHIND_IT,
+            &WireKey::literal(),
+            b"behind",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("the link carries the put");
+        sim.turns_until(
+            "the publisher to hear the put behind the declaration",
+            || !behind.lock().unwrap().is_empty(),
+        );
+        put(ONCE_TOLD);
+        sim.turns_to_rest();
+        assert_eq!(
+            *beside.lock().unwrap(),
+            [AS_IT_RETURNED, ONCE_TOLD],
+            "{scope:?}: the other peer's subscriber"
+        );
+        let heard = again.lock().unwrap().clone();
+        heard
+    }
+
+    /// Once the publisher heard anything the peer sent behind its new declaration, every put
+    /// reaches the subscriber, under each scope. A put made before the declaration arrived goes to
+    /// a peer that said it holds nothing more where the scope sends to it all the same: under
+    /// `session`, open for the other peer's subscriber, and under `link` to a peer that did not say
+    /// it told all it holds. `link` and `peer-told` pass over a peer that said so.
+    #[test]
+    fn a_put_reaches_a_subscriber_declared_again_from_its_declaration_on() {
+        each_seed(|seed| {
+            for (scope, ends, heard) in [
+                (WriteFilterScope::Link, true, &[ONCE_TOLD][..]),
+                (WriteFilterScope::PeerTold, true, &[ONCE_TOLD]),
+                (WriteFilterScope::Link, false, &[AS_IT_RETURNED, ONCE_TOLD]),
+                (
+                    WriteFilterScope::Session,
+                    true,
+                    &[AS_IT_RETURNED, ONCE_TOLD],
+                ),
+            ] {
+                assert_eq!(
+                    heard_again(seed, scope, ends, First::Retracts),
+                    heard,
+                    "{scope:?}, the initial declarations ended: {ends}"
+                );
+            }
+        });
+    }
+
+    /// A program that declares the new subscriber before it lets the old one go misses nothing,
+    /// under each scope: the peer has a subscriber of the key declared all along.
+    #[test]
+    fn a_subscriber_declared_before_the_old_one_goes_misses_no_put() {
+        each_seed(|seed| {
+            for scope in [
+                WriteFilterScope::Link,
+                WriteFilterScope::PeerTold,
+                WriteFilterScope::Session,
+            ] {
+                assert_eq!(
+                    heard_again(seed, scope, true, First::Declares),
+                    [AS_IT_RETURNED, ONCE_TOLD],
+                    "{scope:?}"
+                );
+            }
+        });
+    }
+}
