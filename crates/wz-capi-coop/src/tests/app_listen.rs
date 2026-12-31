@@ -3103,10 +3103,8 @@ mod under_way {
 
         /// A face a listener took stands, and a put each way over it is heard, all the while a port
         /// beside its own is refused after the open, waits, is listened on again and listens, which then
-        /// takes a connection of its own. A port that takes connections listens, and one that listened and
-        /// ends is let go of and never listened on again (`Accepted::Broken`), so no face stands on a port
-        /// being listened on again: the face's own port is ended last, asked for no second open, and the
-        /// face stands. CONTROL: not listened on again before the first wait. Turned red by a refused
+        /// takes a connection of its own. The face's own port is ended last: it is listened on again after
+        /// the first wait too, and the face stands. CONTROL: not listened on again before the first wait. Turned red by a refused
         /// port that ends the session it is to be listened on again for (`LinkPlan::port_refused`), or by a
         /// listen again that lets the session's faces go.
         #[cfg(feature = "listen-in-background")]
@@ -3207,15 +3205,17 @@ mod under_way {
             let own = carry.port.lock().unwrap().expect("the face's own port");
             program.event(own, ProgramEvent::Closed).unwrap();
             sides.round();
-            sim.advance_ms(1_000);
-            sides.round();
             assert_eq!(listened(), [BESIDE], "its own port is let go of");
-            assert_eq!(
+            both_ways("its own port gone");
+            sim.advance_ms(100);
+            sides.round();
+            assert_eq!(listened(), [AT, BESIDE], "and listened on again");
+            assert_ne!(
                 *carry.port.lock().unwrap(),
                 Some(own),
-                "and asked for no second open"
+                "by a second open asked of the program"
             );
-            both_ways("its own port gone");
+            both_ways("its own port listening again");
             sides.end();
         }
 

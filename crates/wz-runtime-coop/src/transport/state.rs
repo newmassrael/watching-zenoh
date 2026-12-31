@@ -1521,10 +1521,9 @@ impl<T: TransportFaces> TransportState<T> {
     /// with the row of the endpoint its port is stated for and the port's row in the list the session listens
     /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
     /// for one just now is passed, and looked at again on the next step; one that is broken for
-    /// good is let go of, its row left free, and passed. A port whose open, under way
-    /// when the session listened, was refused is let go of too, and answered as the
-    /// [`TransportRefusal::Listen`] of its endpoint, which the session judges as its open judges a
-    /// port it could not listen on. `None` once every port was looked at.
+    /// good ([`Refusal::PortBroke`]), and one whose open, under way when the session listened, was
+    /// refused, is answered as the [`TransportRefusal::Listen`] of its endpoint, which the session
+    /// judges. `None` once every port was looked at.
     #[cfg(feature = "listen")]
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
@@ -1551,8 +1550,14 @@ impl<T: TransportFaces> TransportState<T> {
                 };
             match accepted {
                 Accepted::Link(opened, endpoint, row) => return Some(Ok((opened, endpoint, row))),
-                Accepted::Idle | Accepted::Broken if found_row.is_some() => found.pass(),
-                Accepted::Idle | Accepted::Broken => *at = at.saturating_add(1),
+                Accepted::Idle if found_row.is_some() => found.pass(),
+                Accepted::Idle => *at = at.saturating_add(1),
+                Accepted::Broken(row) => {
+                    return Some(Err(TransportRefusal::Listen(EndpointRefusal::new(
+                        EndpointAt::Listen(row),
+                        Refusal::PortBroke,
+                    ))))
+                }
                 Accepted::Refused(row, why) => {
                     return Some(Err(TransportRefusal::Listen(EndpointRefusal::new(
                         EndpointAt::Listen(row),
