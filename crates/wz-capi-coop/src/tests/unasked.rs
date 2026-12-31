@@ -961,6 +961,64 @@ fn what_a_spent_retry_left_no_room_for_is_lost_on_that_link() {
     });
 }
 
+/// A droppable put that states an admission retry and finds each link's place held by another send, its
+/// wait none, is one drop of the session, as one that states none is, and one loss of each link. Turned
+/// red by a retry that counts the put dropped once for each link (`Session::walk_ends`).
+#[cfg(all(
+    feature = "admission-retry",
+    feature = "link-facts",
+    feature = "std",
+    feature = "transport-stats",
+    feature = "tx-lend-only",
+    wz_face_places,
+    wz_owes_answers,
+    wz_peer_progress,
+    wz_place_waits,
+    wz_runtime_link_owes,
+    not(wz_dial_alone),
+    not(wz_one_link)
+))]
+#[test]
+fn a_retried_put_dropped_behind_each_links_holder_is_one_drop_of_the_session() {
+    use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::policy::PublisherAdmissionRetry;
+
+    each_seed(|seed| {
+        let world = World::between(seed, WhatAmI::Peer, 0, |config| {
+            let mut policy = crate::engine::resolve_policy(config);
+            policy
+                .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                .expect("the test build's domain holds every value");
+            policy
+        });
+        let engine = &world.engine;
+        let counts = || {
+            let lost =
+                wz_capi_port::SessionApi::session_link_counts(&**engine).messages_lost_this_life;
+            (lost, engine.transport_stats().tx.n_dropped)
+        };
+        let ordinary = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Drop);
+        let retried =
+            (ordinary.clone()).with_admission_retry(AdmissionRetry::new(3, 1_000).expect("passes"));
+        for (of, options) in [("ordinary", ordinary), ("retried", retried)] {
+            let before = counts();
+            let answer = engine.with_place_held(0, || {
+                engine.with_place_held(1, || {
+                    engine.publish_on_wire_all("demo/fill", &WireKey::literal(), b"held", &options)
+                })
+            });
+            let after = counts();
+            assert_eq!(
+                (after.0 - before.0, after.1 - before.1),
+                (2, 1),
+                "seed {seed:#x}, {of}, answered {answer:?}"
+            );
+        }
+    });
+}
+
 /// A get made inside a reply callback, on the session's reader, which waits for no link's room
 /// either, is told of the peer whose link is full as any other. Turned red as
 /// [`a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full`] is.
