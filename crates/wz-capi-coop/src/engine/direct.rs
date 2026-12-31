@@ -559,12 +559,14 @@ fn places_below(left: usize) -> u64 {
     }
 }
 
-pub(super) use row_site::{PlaceKey, RowSite};
 #[allow(
     unused_imports,
     reason = "a form with one thread and no group waits for no place"
 )]
-pub(super) use row_site::{Waiter, Waits};
+pub(super) use row_site::Waiter;
+#[cfg(any(feature = "group", wz_lends_actions))]
+use row_site::Waits;
+pub(super) use row_site::{PlaceKey, RowSite};
 
 #[cfg(feature = "queryable")]
 use wz_session_core::driver_loop::{AskPlace, AskRoom};
