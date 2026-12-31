@@ -3795,12 +3795,13 @@ mod tests {
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::policy::KeepAlivePace::{self, Tick};
     use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::session_init_params::{self, TxQueueConf};
+    use wz_session_core::session_init_params::TxQueueConf;
     use wz_session_core::tx_deadline::PushDeadline;
 
     /// zenoh-pico's keep-alive, three in a lease.
     #[cfg(any(feature = "push", not(feature = "link-settings")))]
-    const PICO: session_init_params::KeepAliveConf = session_init_params::KeepAliveConf::PICO;
+    const PICO: wz_session_core::session_init_params::KeepAliveConf =
+        wz_session_core::session_init_params::KeepAliveConf::PICO;
 
     /// A droppable message's wait is one: what it waited behind another's is spent of what it waits
     /// for itself, and a wait that did not begin before is whole. Turned red by a wait of its own at

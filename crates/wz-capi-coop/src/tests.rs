@@ -457,21 +457,18 @@ enum Command {
     Say(Box<NetworkMessage>),
     /// Declare queryable `.0` on the key, complete as `.2` says. Declared only: it answers
     /// nothing, which is all a test of what matches needs. Only the builds whose tests watch or
-    /// match a peer's queryables send it: a key's matching listener, the faces' table of a listener
-    /// with local queryables, the names of keys by shared ids, a declaration watch of the queryables.
+    /// match a peer's queryables send it: a key's matching listener, a querier's key told as it first
+    /// matches, the names of keys by shared ids, a declaration watch of the queryables.
     #[cfg(any(
         feature = "key-matching-listener",
         all(
+            feature = "push",
             feature = "listen",
             feature = "query",
             feature = "queryable",
             any(
                 feature = "local-queryable",
-                all(
-                    feature = "shared-key-ids",
-                    feature = "push",
-                    feature = "liveliness-get"
-                )
+                all(feature = "shared-key-ids", feature = "liveliness-get")
             )
         ),
         all(
@@ -2643,16 +2640,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(any(
                 feature = "key-matching-listener",
                 all(
+                    feature = "push",
                     feature = "listen",
                     feature = "query",
                     feature = "queryable",
                     any(
                         feature = "local-queryable",
-                        all(
-                            feature = "shared-key-ids",
-                            feature = "push",
-                            feature = "liveliness-get"
-                        )
+                        all(feature = "shared-key-ids", feature = "liveliness-get")
                     )
                 ),
                 all(
