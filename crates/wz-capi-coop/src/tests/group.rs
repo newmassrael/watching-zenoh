@@ -6570,12 +6570,6 @@ mod alive {
     /// The Interests `member` sent on the group in turn that ask for the tokens held and none to come, as
     /// the ask of what a member returned with a gap declared does, each by its id.
     fn token_asks_of(network: &Network, member: u8) -> Vec<u64> {
-        token_asks(network, member, false)
-    }
-
-    /// [`token_asks_of`], or those that ask for the tokens held and those `to_come`, as a liveliness
-    /// subscriber with history does.
-    fn token_asks(network: &Network, member: u8, to_come: bool) -> Vec<u64> {
         use wz_session_core::interest_build::interest_body;
         use wz_session_core::network_message::NetworkMessage;
         let mut ids = Vec::new();
@@ -6586,10 +6580,40 @@ mod alive {
             walk_datagram(datagram, |message| {
                 if let Some(NetworkMessage::Interest(asked)) = message {
                     let held = asked.c()
-                        && asked.f() == to_come
+                        && !asked.f()
                         && interest_body(&asked.header_c_or_f).is_some_and(|body| body.to());
                     ids.extend(held.then_some(asked.interest_id));
                 }
+            });
+        }
+        ids
+    }
+
+    /// The Interests `member` sent on the group in turn that ask for the tokens held in a form a node
+    /// that names keys by a list it was given leaves the group for (`wz_session_core::group_ask`): on no
+    /// key, on one spelt, or on one by the number `listed` of that list. Each by its id.
+    fn token_asks_one_leaves_for(network: &Network, member: u8, listed: u16) -> Vec<u64> {
+        use wz_session_core::interest_build::interest_body;
+        use wz_session_core::network_message::NetworkMessage;
+        use wz_session_core::wireexpr_resolve::id_and_suffix;
+        let mut ids = Vec::new();
+        for (from, datagram) in &*network.datagrams.lock().unwrap() {
+            if *from != member {
+                continue;
+            }
+            walk_datagram(datagram, |message| {
+                let Some(NetworkMessage::Interest(asked)) = message else {
+                    return;
+                };
+                let body = interest_body(&asked.header_c_or_f);
+                let Some(body) = body.filter(|body| asked.c() && body.to()) else {
+                    return;
+                };
+                let by_its_own = body.keyexpr.as_option().is_some_and(|key| {
+                    let (number, spelt) = id_and_suffix(&key.body);
+                    number != 0 && number != listed.into() && spelt.is_none()
+                });
+                ids.extend((!by_its_own).then_some(asked.interest_id));
             });
         }
         ids
@@ -6951,17 +6975,16 @@ mod alive {
         });
     }
 
-    /// An ask for the tokens that stand is heard by the whole group, and a node that holds none may
-    /// leave the group for it where it names keys by the numbers of a list it holds. So the tokens of
-    /// a member the session lost are asked for beside no such node, one it lost and has yet to meet
-    /// again too, whichever way it lost them: by the end of its own link, by the lease with something of
-    /// the member unheard since, or by the lease with the member begun again. Beside a node that
-    /// declared nothing it asks for them but by the end of its own link. It asks for none of a member
-    /// that sent nothing since, whose token is told there again with its JOIN. Where it asks, the token
-    /// is told there again by the answer. The CONTROLs are the token told alive and gone, and the ask for the rest of
-    /// what the members declared, made in each case. Turned red by an ask for tokens beside a node that
-    /// may leave (`MulticastDispatcher::token_ask`), or by a declaration read for none of what it shows
-    /// (`DirectSink::note_member`). Run under each seed of `SEEDS`.
+    /// An ask for the tokens that stand is heard by the whole group, and a node that names keys by the
+    /// numbers of a list it holds may leave the group for it, but in one form. So the tokens of a member
+    /// the session lost are asked for in that form alone, whatever the node beside it said and whichever
+    /// way it lost them: by the end of its own link, by the lease, with something of the member unheard
+    /// since or nothing, or by the lease with the member begun again. The token is told there again
+    /// once: with the JOIN of a member that goes on in its life, and by the answer of one begun again.
+    /// The CONTROLs are the token told alive and gone, and the ask for the rest of what the members
+    /// declared, made in each case. Turned red by an ask for tokens in another form
+    /// (`GroupAsk::Tokens`), or by one held back beside a node that said nothing it holds
+    /// (`MulticastDispatcher::asks_tokens_again`). Run under each seed of `SEEDS`.
     #[test]
     fn a_lost_members_tokens_are_asked_for_where_no_node_may_leave_for_it() {
         use LivelinessSampleKind::{Delete, Put};
@@ -7062,15 +7085,9 @@ mod alive {
                     turns.for_ms(PAST_LEASE_MS);
                 }
                 assert_eq!(of_shared(), [Delete], "CONTROL: {case}");
-                assert_eq!(token_asks_of(&network, 1), [], "CONTROL: {case}");
+                let before = token_asks_of(&network, 1).len();
                 let asked = asks_of(&network, 1, true).len();
 
-                let asks = match other {
-                    _ if lost == Lost::PastALeaseAlone => false,
-                    Other::Absent | Other::HoldsByNumber | Other::Spells => true,
-                    Other::Nothing => lost != Lost::WithTheLink,
-                    Other::Numbers | Other::TookItBack => false,
-                };
                 let next = match lost {
                     Lost::WithTheLink | Lost::PastALeaseAlone => 1,
                     Lost::PastALeaseAndAGap => 2,
@@ -7078,14 +7095,17 @@ mod alive {
                 };
                 hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
                 turns.for_ms(turn_ms);
-                let of_tokens = token_asks_of(&network, 1);
-                assert_eq!(!of_tokens.is_empty(), asks, "ahead of the other, {case}");
-                let told: &[_] = if lost == Lost::PastALeaseAlone {
-                    &[Put]
-                } else {
-                    &[]
+                let of_tokens = token_asks_of(&network, 1).len();
+                assert!(of_tokens > before, "ahead of the other, {case}");
+                let goes_on = lost != Lost::PastALeaseAndAnew;
+                let of_life = |goes: bool| -> &[_] {
+                    if goes {
+                        &[Put]
+                    } else {
+                        &[]
+                    }
                 };
-                assert_eq!(of_shared(), told, "with the JOIN, {case}");
+                assert_eq!(of_shared(), of_life(goes_on), "with the JOIN, {case}");
                 // Both are heard on, and neither answers.
                 for _ in 0..6 {
                     if other != Other::Absent {
@@ -7096,25 +7116,23 @@ mod alive {
                 }
                 let rest = asks_of(&network, 1, true).len();
                 assert!(rest > asked, "CONTROL: asked for the rest, {case}");
-                let of_tokens = token_asks_of(&network, 1);
-                assert_eq!(!of_tokens.is_empty(), asks, "{case}");
-                if let Some(ask) = of_tokens.last() {
-                    answer(&network, MEMBER, *ask, next.into(), &[(4, SHARED)]);
-                    turns.for_ms(BEAT_MS);
-                    assert_eq!(of_shared(), [Put], "{case}");
-                }
+                let ask = *token_asks_of(&network, 1).last().expect("one ask at least");
+                answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
+                turns.for_ms(BEAT_MS);
+                assert_eq!(of_shared(), of_life(!goes_on), "by the answer, {case}");
+                let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
+                assert_eq!(leaves_for, [], "{case}");
                 SessionDrive::close(&*session);
             }
         });
     }
 
-    /// A liveliness subscriber with history asks its group for the tokens held each time the session
-    /// joins it, beside a node that never declared anything too: one that is heard on and one that is
-    /// silent since. So the token of a member the session lost with its own link is told there again
-    /// by the answer to that ask, though the session asks the member for none itself. The CONTROLs are
-    /// the token told alive and gone, and no ask of the session's own for tokens. Turned red by a
-    /// subscriber's ask not said again as the group is joined anew (`Session::ask_group`). Run under
-    /// each seed of `SEEDS`.
+    /// A session that has a liveliness subscriber with history asks its group for the tokens held each
+    /// time it joins it, beside a node that never declared anything too: one that is heard on and one
+    /// that is silent since. The token of a member it lost with its own link is told there again with the
+    /// member's JOIN, and by the answer no more. The CONTROL is the token told alive and gone. Turned red
+    /// by an ask not made again as the group is joined anew (`GroupRow::asked_none`), or by a token told
+    /// again though it was. Run under each seed of `SEEDS`.
     #[test]
     fn a_history_has_a_lost_members_token_beside_nodes_that_declared_nothing() {
         use LivelinessSampleKind::{Delete, Put};
@@ -7129,7 +7147,7 @@ mod alive {
                 .expect("the member joins");
             let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
             turns.until("the subscriber's ask", || {
-                token_asks(&network, 1, true).len() == 1
+                token_asks_of(&network, 1).len() == 1
             });
             for node in [MEMBER, HEARD_ON, SILENT] {
                 hand_in(&network, 1, node, &beacon(node));
@@ -7150,33 +7168,28 @@ mod alive {
             turns.until("the session to join its group again", || {
                 network.joins_of(1) > joins
             });
-            turns.until("the subscriber's ask again", || {
-                token_asks(&network, 1, true).len() == 2
-            });
+            turns.until("the ask again", || token_asks_of(&network, 1).len() == 2);
             assert_eq!(told(), [Delete], "CONTROL: seed {seed:#x}");
             hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, 1));
             hand_in(&network, 1, HEARD_ON, &beacon(HEARD_ON));
             turns.for_ms(BEAT_MS);
-            let own = token_asks_of(&network, 1);
-            assert_eq!(own, [], "CONTROL: seed {seed:#x}");
-            let ask = token_asks(&network, 1, true)[1];
+            assert_eq!(told(), [Put], "with its JOIN, seed {seed:#x}");
+            let ask = *token_asks_of(&network, 1).last().expect("two at least");
             answer(&network, MEMBER, ask, 1, &[(4, SHARED)]);
             turns.for_ms(BEAT_MS);
-            assert_eq!(told(), [Put], "seed {seed:#x}");
+            assert_eq!(told(), [], "once, seed {seed:#x}");
             SessionDrive::close(&*session);
         });
     }
 
     /// A node that names keys by numbers alone and left the group for good holds back no ask for the
-    /// tokens of a member lost later: the member's token is told alive again however long the node has
-    /// been gone, whether the member was lost by its lease, by the end of the session's own link, or by
-    /// the one ahead of the other. After both, a member that sent nothing since is asked for too, and
-    /// one that declared nothing leaves the group asked for no token, as after that end alone. The
-    /// CONTROLs are the node lost with the member, beside which the group is asked for no token, the
-    /// one that declared nothing lost by its lease alone, and the token told alive and gone. Turned red
-    /// by a node read as one that stands for as long as its row remembers it
-    /// (`MulticastDispatcher::token_ask`), or by the end of the link marked on the members that stand
-    /// alone (`MulticastDispatcher::session_duties`). Run under each seed of `SEEDS`.
+    /// tokens of a member lost later, and neither does one lost with the member: the member's token is
+    /// told alive again, once, however long the node has been gone, whether the member was lost by its
+    /// lease, by the end of the session's own link, or by the one ahead of the other. The group is asked
+    /// in the one form such a node stays for, and so it is for a member that sent nothing since or that
+    /// declared nothing. The CONTROL is the token told alive and gone. Turned red by an ask held back
+    /// beside such a node (`MulticastDispatcher::asks_tokens_again`), or by one in another form
+    /// (`GroupAsk::Tokens`). Run under each seed of `SEEDS`.
     #[test]
     fn a_node_gone_for_good_holds_back_no_lost_members_token() {
         use LivelinessSampleKind::{Delete, Put};
@@ -7193,21 +7206,21 @@ mod alive {
             LeaseThenOwnLink,
         }
         // How long the node is gone as the member is lost, where there is one; how it is lost, whether
-        // it holds a token and how many numbers it sent unheard; and whether the group is asked.
+        // it holds a token and how many numbers it sent unheard.
         let cases = [
-            (Some(0), Lost::Lease, true, 1, false),
-            (Some(0), Lost::OwnLink, true, 1, false),
-            (Some(0), Lost::LeaseThenOwnLink, true, 1, false),
-            (Some(30_000), Lost::Lease, true, 1, true),
-            (Some(30_000), Lost::OwnLink, true, 1, true),
-            (Some(30_000), Lost::LeaseThenOwnLink, true, 1, true),
-            (Some(120_000), Lost::Lease, true, 1, true),
-            (None, Lost::LeaseThenOwnLink, true, 0, true),
-            (None, Lost::Lease, false, 1, true),
-            (None, Lost::LeaseThenOwnLink, false, 1, false),
+            (Some(0), Lost::Lease, true, 1),
+            (Some(0), Lost::OwnLink, true, 1),
+            (Some(0), Lost::LeaseThenOwnLink, true, 1),
+            (Some(30_000), Lost::Lease, true, 1),
+            (Some(30_000), Lost::OwnLink, true, 1),
+            (Some(30_000), Lost::LeaseThenOwnLink, true, 1),
+            (Some(120_000), Lost::Lease, true, 1),
+            (None, Lost::LeaseThenOwnLink, true, 0),
+            (None, Lost::Lease, false, 1),
+            (None, Lost::LeaseThenOwnLink, false, 1),
         ];
         each_seed(|seed| {
-            for (gone_ms, lost, holds, unheard, asks) in cases {
+            for (gone_ms, lost, holds, unheard) in cases {
                 let case = format!(
                     "gone {gone_ms:?} ms, {lost:?}, holds {holds}, unheard {unheard}, seed {seed:#x}"
                 );
@@ -7262,7 +7275,7 @@ mod alive {
                 }
                 turns.for_ms(BEAT_MS);
                 assert_eq!(of_shared(), once(Delete), "CONTROL: {case}");
-                assert_eq!(token_asks_of(&network, 1), [], "CONTROL: {case}");
+                let before = token_asks_of(&network, 1).len();
 
                 let next = next + unheard;
                 for _ in 0..3 {
@@ -7270,13 +7283,13 @@ mod alive {
                     turns.for_ms(BEAT_MS);
                 }
                 let of_tokens = token_asks_of(&network, 1);
-                assert_eq!(!of_tokens.is_empty(), asks, "{case}");
-                if let Some(ask) = of_tokens.last() {
-                    answer(&network, MEMBER, *ask, next.into(), tokens);
-                    turns.for_ms(BEAT_MS);
-                }
-                let told = if asks { once(Put) } else { vec![] };
-                assert_eq!(of_shared(), told, "{case}");
+                assert!(of_tokens.len() > before, "{case}");
+                let ask = *of_tokens.last().expect("one more than before");
+                answer(&network, MEMBER, ask, next.into(), tokens);
+                turns.for_ms(BEAT_MS);
+                assert_eq!(of_shared(), once(Put), "{case}");
+                let leaves_for = token_asks_one_leaves_for(&network, 1, NUMBER);
+                assert_eq!(leaves_for, [], "{case}");
                 SessionDrive::close(&*session);
             }
         });

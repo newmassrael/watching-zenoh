@@ -897,8 +897,10 @@ enum Before {
     Lost,
     /// It named a key by a number, and the next message was lost.
     NumberedThenLost,
-    /// It declared a key of its own.
-    Declared,
+    /// It declared a key outside the list by a number outside it.
+    DeclaredOutside,
+    /// It declared a key of the list by a number of its own.
+    DeclaredListed,
 }
 
 /// What a session that holds the list and states no form of its keys heard of [`KEY`] from member 9,
@@ -945,8 +947,10 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
             says(&put(sn));
             sn += 2;
         }
-        Before::Declared => {
-            let own = fx::declare_envelope_decl_kexpr(fx::decl_kexpr(2, ELSE));
+        Before::DeclaredOutside | Before::DeclaredListed => {
+            let listed = matches!(before, Before::DeclaredListed);
+            let key = if listed { KEY } else { ELSE };
+            let own = fx::declare_envelope_decl_kexpr(fx::decl_kexpr(2, key));
             says(&frames::encode_frame_with_declare(
                 sn,
                 fx::stamped(own),
@@ -981,10 +985,13 @@ fn heard_unstated(seed: u64, before: Before) -> Vec<(&'static str, String)> {
 /// A session that was handed the list and states no form of its keys hears a member that says no list by
 /// the numbers of it, a put, a token and a query, whether it stood before the session joined or not: how
 /// a node names what it sends says nothing of how it reads. A number the member may have declared as a
-/// key of its own names nothing: of one that declared a key, and of one whose first message was lost
-/// before it named any, while a loss after that takes nothing back. Turned red by a reading that asks
-/// for the form (`MulticastDispatcher::member_sender`), or by one that goes on past the declaration or
-/// the loss (`PeerList::is_read`).
+/// key of its own names nothing: of one that declared a key of the list by such a number, and of one
+/// whose first message was lost before it named any, while a loss after that takes nothing back. A key
+/// outside the list declared by a number outside it is none of that: a node that holds the list names
+/// such a key so too, as it does to ask its group for tokens (`wz_session_core::group_ask`, and what a
+/// member's declaration shows in `wz_session_core::peer_list`). Turned red by a reading that asks for the
+/// form (`MulticastDispatcher::member_sender`), by one that goes on past the declaration or the loss
+/// (`PeerList::is_read`), or by any key declared read as one that shows no list (`Evidence::of`).
 #[test]
 fn a_session_that_states_no_form_reads_a_member_by_the_list_it_holds() {
     each_seed(|seed| {
@@ -994,7 +1001,8 @@ fn a_session_that_states_no_form_reads_a_member_by_the_list_it_holds() {
             (Before::StoodThenLost, true),
             (Before::NumberedThenLost, true),
             (Before::Lost, false),
-            (Before::Declared, false),
+            (Before::DeclaredOutside, true),
+            (Before::DeclaredListed, false),
         ] {
             let expected = match reads {
                 true => ["put", "token", "query"]

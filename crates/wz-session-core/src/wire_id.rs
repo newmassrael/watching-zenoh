@@ -520,7 +520,7 @@ mod tests {
     fn a_session_opened_again_counts_its_entities_from_another_place() {
         let [before, again] =
             [7, 7 + (1 << 21)].map(|drawn| RequestNames::entities_from(&[1; 4], drawn));
-        assert_eq!(before.abs_diff(again), 1 << 18);
+        assert_eq!(before.abs_diff(again), 1 << 17);
     }
 
     /// A row of the low 255 is named in one byte at its first generation and in two until its

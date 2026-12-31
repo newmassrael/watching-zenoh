@@ -1939,14 +1939,13 @@ fn no_return_beside_a_node_that_may_leave_asks_for_the_tokens_that_stand() {
 }
 
 /// A session that heard nothing of its group for longer than the leases lets go of every member, and
-/// asks the group for the tokens of the first it meets again beside no other that it has yet to meet
-/// and that may leave for the ask: the other hears it though the session does not know that it stands
-/// there still. So the first has its token told there again as it stands, as beside one that stands
-/// and after its own link too, and is asked where the other counts from 0, or was not there; and once the other is met again, only
-/// where it is told to hold a token. Losing them with its own link makes none of it another. The CONTROLs are the tokens told gone, and the ask
-/// for the rest as the first is met again. Turned red by a member read for what it showed while it
-/// stands alone (`MulticastDispatcher::next_shy`), or by a token it held as it was let go of read as
-/// one it holds (`may_leave`). Run under each seed of `SEEDS`.
+/// asks the group for the tokens of the first it meets again beside another that it has yet to meet:
+/// the other hears it though the session does not know that it stands there still, and stays for the one
+/// form it is asked in, whatever it said before. The first has its token told there again with its JOIN,
+/// as it goes on in its life, and once. Losing them with its own link makes none of it another. The
+/// CONTROLs are the token told alive and gone, and the ask for the rest as the first is met again.
+/// Turned red by an ask held back for the other (`MulticastDispatcher::asks_tokens_again`), or by a token
+/// that waits for an answer. Run under each seed of `SEEDS`.
 #[test]
 fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_for_it() {
     use super::group_wire::hand_in_from;
@@ -2032,16 +2031,11 @@ fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_fo
                 "CONTROL: {case}"
             );
             let asked = asks_of(&network, 1);
+            let of_tokens = standing_tokens_asks(&network);
 
             // It sent four this session did not hear, and answers nothing.
             holder(5);
             turns.for_ms(4 * TURN_MS);
-            let free = matches!(beside, Beside::Absent | Beside::CountsFromZero);
-            let there: &[_] = if free {
-                &[]
-            } else {
-                &[LivelinessSampleKind::Put]
-            };
             let with_its_join = of_holder();
             for _ in 0..6 {
                 turns.for_ms(BEAT_MS);
@@ -2049,7 +2043,8 @@ fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_fo
             }
             assert!(asks_of(&network, 1) > asked, "CONTROL: {case}");
             let stand = standing_tokens_asks(&network);
-            assert_eq!(stand != 0, free, "ahead of the other, {case}");
+            assert!(stand > of_tokens, "ahead of the other, {case}");
+            let there = [LivelinessSampleKind::Put];
             assert_eq!(with_its_join, there, "with its JOIN, {case}");
             if beside != Beside::Absent {
                 for _ in 0..15 {
@@ -2058,9 +2053,6 @@ fn a_member_met_again_first_is_asked_for_no_token_ahead_of_one_that_may_leave_fo
                     holder(5);
                 }
             }
-            let asks = free || beside == Beside::Holds;
-            let stand = standing_tokens_asks(&network);
-            assert_eq!(stand != 0, asks, "the other met again, {case}");
             assert_eq!(of_holder(), [], "and no more, {case}");
             SessionDrive::close(&*session);
         }
