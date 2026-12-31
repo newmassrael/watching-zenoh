@@ -33,7 +33,9 @@
     node.same    - a JOIN of the node, or a frame of one that is doubted, goes on in the life held with
                    nothing before it missed (`../../algorithms/member_life.scxml`)
     node.missed  - the same, and a number before it was not heard; or an address of the node's, of
-                   more than one it stands at, fell silent, which ends what was said there alone
+                   more than one it stands at, fell silent, which ends what was said there alone. No
+                   address of a node in doubt does, as each has. One that stood at more than one is
+                   back by this and by no node.same: what it said at another is not known
     node.unknown - a JOIN of it that may be of another life; the first of a node met is one. A frame
                    that may be of another life says nothing and is dropped: a JOIN decides a life
     node.left    - it said Close at the last address it stood at, or another node took that address
@@ -59,7 +61,8 @@
   that is not there, nor while the session's own link to the group is down.
 
   What is a number is the row's and no state: how many asks of the beat are left, when the beat began,
-  the id of the ask that is out, and whether the node ever answered whole. A beat is four asks, at 0,
+  the id of the ask that is out, whether the node ever answered whole, and whether a word went on from
+  the JOIN the life held is of. A beat is four asks, at 0,
   1, 3 and 9 eighths of the lease: the last outlasts any silence no suspicion was made of, which would
   swallow four within a lease. A hole in a beat begins no new one: a whole answer does, another life,
   and the end of a lease since it began with no ask of it left. The ids are the session's and go on
@@ -75,7 +78,9 @@
   What the engine does for Knowledge, each a duty:
     lines_unsure   - no line of the node's is confirmed any more; what the program was told stands
     doubt_life     - the same, the lines are given the lease the held life had, a beat begins, and the
-                     node is not known to answer whole
+                     node is not known to answer whole. A line keeps whether this doubt or one before
+                     it gave it that lease; a doubt behind a JOIN no word went on from is that one's
+                     still, and the numbers held before it stay the ones former.back is read by
     say_ask        - the ask goes out, under the next id
     tell_held      - each line told gone by the lease alone is told there again
     stand_line     - the line of the token said is confirmed, and told there where it was not
@@ -84,7 +89,8 @@
                      the beat is over
     last_ask       - no ask follows the one that is out in this beat
     sweep_former   - each line of the life before that no word confirmed since is told gone
-    keep_former    - those lines are the life's that goes on, and no lease ends them
+    keep_former    - those the last doubt gave it are the life's that goes on, and no lease ends them.
+                     Those of a doubt before it are of a life that is over: they end by theirs
     drop_lines     - the lines are let go of, as is the ask that is out
     impossible     - the engine gave what it never gives: a debug build stops, and any other goes on
                      as it stands

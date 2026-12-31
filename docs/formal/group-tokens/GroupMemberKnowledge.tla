@@ -214,7 +214,8 @@ Counts(r, id) == /\ r.state = "waiting" \/ (LateCounts /\ r.state = "no way")
 Whole(r) ==
     LET gone == (IF CoveredOnly THEN r.lines \ Hidden ELSE r.lines) \ r.sure
     IN [r EXCEPT !.lines = @ \ gone, !.told = @ \ gone, !.former = @ \ gone,
-                 !.older = @ \ gone, !.state = "right", !.used = 0, !.since = 0, !.last = FALSE, !.spoke = FALSE]
+                 !.older = @ \ gone, !.state = "right", !.used = 0, !.since = 0,
+                 !.last = FALSE, !.spoke = FALSE]
 
 FinalOfFirst(r, id) ==
     IF ~Counts(r, id) THEN r

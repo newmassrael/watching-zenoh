@@ -21,6 +21,9 @@ others of `docs/formal` are.
 |------|------------|
 | `GroupTokenService.tla` | The promise: a token told alive was declared, and one that stands is told gone only as its whole node comes to be doubted. |
 | `GroupMemberKnowledge.tla` | One member and the row held of it: its lives, the copy of its tokens, the asks and their beat. `Refines` checks it against the promise. Its head says what it takes as given. |
+| `MemberChart.tla`, `MemberChartFlat.tla`, `MemberChartAssumptions.tla` | The chart of a member, `sources/session/proposed/group_member.scxml`, as SCE writes its model; `scripts/formal/regen-transport-models.sh` writes them, never a hand. The code is generated of the same document. |
+| `MemberChart.cfg`, `_without_entry_order`, `_below_queue_cutoff` | The chart keeps SCXML's order and its queue holds what it raises. |
+| `GroupMemberAsChart.tla` | Joins the two: at each step of `GroupMemberKnowledge` the chart is given the events of it, and must come to the same row. |
 | `GroupMemberKnowledge.cfg`, `_cut`, `_hidden` | What is never to happen, under a loss, a cut, a life that ends, and a token no ask covers. |
 | `GroupMemberKnowledge_live*.cfg` | What is to happen in the end, one bound opened at a time; one without the fairness, which violates. |
 | `GroupMemberKnowledge_alike.cfg`, `_far.cfg`, `_asks_all_lost.cfg` | Violate: the bounds of what is kept (section 3). |
@@ -64,6 +67,13 @@ The classes of member are what the nodes met in the field do: `both` is one of t
 of zenoh-pico, and one of an earlier wz, which answers alike; `final` a node that shares a list of key
 numbers and ends an ask with a Final alone, whatever tokens it holds; `mute` one that shares such a list
 and says nothing to an ask.
+
+Of the chart (`GroupMemberAsChart`): the model above is written by hand and the code is generated of the
+chart, so a promise of the one says something of the other only as far as they take the same steps. Each
+step is a function of the row and of what is read, and `AsTheChart` compares them at every row reached:
+where it holds, the chart keeps what `GroupMemberKnowledge` keeps at the same constants. Each part of
+that table is taken out of the model alone, and the two must then differ. Between them the runs pass
+every pair of a leaf and an event that can come about but `node.left`, which no member here says.
 
 Of the time (`GroupAskBeat`): the four asks of a beat come 0, 1, 3 and 9 eighths of the lease after the
 first. An answer that was swallowed by a cut may have been followed by a word of the member within the

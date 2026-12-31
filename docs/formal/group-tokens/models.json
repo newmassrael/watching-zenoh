@@ -269,6 +269,237 @@
       "refines": "GroupTokenService"
     },
     {
+      "module": "GroupMemberAsChart",
+      "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
+      "parts": {
+        "FrameReturns": "TRUE",
+        "AskNamed": "TRUE",
+        "HoleSpoils": "TRUE",
+        "WholeKnown": "TRUE",
+        "LateCounts": "TRUE",
+        "CoveredOnly": "TRUE",
+        "PutAgain": "TRUE",
+        "BackAsks": "TRUE",
+        "ZeroAsked": "TRUE",
+        "LateCancels": "TRUE",
+        "OlderKept": "TRUE",
+        "BeatEnds": "TRUE",
+        "HoleKeepsBeat": "TRUE",
+        "LifeBeats": "TRUE",
+        "AddressHoles": "TRUE",
+        "NumberKept": "TRUE"
+      },
+      "no_progress": "it states that two descriptions take the same steps, and what comes to pass by those steps is GroupMemberKnowledge's",
+      "runs": [
+        {
+          "config": "GroupMemberAsChart.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberAsChart_life.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberAsChart_late.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberAsChart_paths.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberAsChart_hidden.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberAsChart_at_once.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "GroupMemberAsChart_without_frame_returns.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "FrameReturns"
+        },
+        {
+          "config": "GroupMemberAsChart_without_ask_named.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "AskNamed"
+        },
+        {
+          "config": "GroupMemberAsChart_without_hole_spoils.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "HoleSpoils"
+        },
+        {
+          "config": "GroupMemberAsChart_without_whole_known.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "WholeKnown"
+        },
+        {
+          "config": "GroupMemberAsChart_without_late_counts.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "LateCounts"
+        },
+        {
+          "config": "GroupMemberAsChart_without_covered_only.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "CoveredOnly"
+        },
+        {
+          "config": "GroupMemberAsChart_without_put_again.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "PutAgain"
+        },
+        {
+          "config": "GroupMemberAsChart_without_back_asks.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "BackAsks"
+        },
+        {
+          "config": "GroupMemberAsChart_without_zero_asked.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "ZeroAsked"
+        },
+        {
+          "config": "GroupMemberAsChart_without_late_cancels.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "LateCancels"
+        },
+        {
+          "config": "GroupMemberAsChart_without_older_kept.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "OlderKept"
+        },
+        {
+          "config": "GroupMemberAsChart_without_beat_ends.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "BeatEnds"
+        },
+        {
+          "config": "GroupMemberAsChart_without_hole_keeps_beat.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "HoleKeepsBeat"
+        },
+        {
+          "config": "GroupMemberAsChart_without_life_beats.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "LifeBeats"
+        },
+        {
+          "config": "GroupMemberAsChart_without_address_holes.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "AddressHoles"
+        },
+        {
+          "config": "GroupMemberAsChart_without_number_kept.cfg",
+          "expect": "violates",
+          "property": "AsTheChart",
+          "without": "NumberKept"
+        }
+      ]
+    },
+    {
+      "module": "MemberChart",
+      "decision": "sources/session/proposed/group_member.scxml",
+      "parts": {
+        "EntryOrder": "TRUE"
+      },
+      "promise": "Refines",
+      "refines": "AppendixD",
+      "no_progress": "the chart waits for nothing of its own: each step follows an event of the engine, and what comes to pass by them is GroupMemberKnowledge's",
+      "runs": [
+        {
+          "config": "MemberChart.cfg",
+          "expect": "holds",
+          "outside": [
+            "ask.due",
+            "final.unsure",
+            "final.whole",
+            "former.back",
+            "former.over",
+            "node.left",
+            "node.missed",
+            "node.same",
+            "node.silent",
+            "node.unknown",
+            "row.taken",
+            "window.last",
+            "window.over",
+            "word.end",
+            "word.token"
+          ]
+        },
+        {
+          "config": "MemberChart_without_entry_order.cfg",
+          "expect": "violates",
+          "invariant": "ParentsEnterFirst",
+          "without": "EntryOrder",
+          "promise": "broken",
+          "outside": [
+            "ask.due",
+            "final.unsure",
+            "final.whole",
+            "former.back",
+            "former.over",
+            "node.left",
+            "node.missed",
+            "node.same",
+            "node.silent",
+            "node.unknown",
+            "row.taken",
+            "window.last",
+            "window.over",
+            "word.end",
+            "word.token"
+          ]
+        },
+        {
+          "config": "MemberChart_below_queue_cutoff.cfg",
+          "expect": "violates",
+          "invariant": "NoOverflow",
+          "against": "a capacity of events of 1, one below the two a member that is back with a number missing raises",
+          "promise": "broken",
+          "outside": [
+            "ask.due",
+            "final.unsure",
+            "final.whole",
+            "former.back",
+            "former.over",
+            "node.left",
+            "node.missed",
+            "node.same",
+            "node.silent",
+            "node.unknown",
+            "row.taken",
+            "window.last",
+            "window.over",
+            "word.end",
+            "word.token"
+          ]
+        }
+      ]
+    },
+    {
+      "module": "AppendixD",
+      "abstract": true,
+      "runs": []
+    },
+    {
       "module": "GroupTokenService",
       "decision": "how a node of a group knows what the others declare: whether a member stands, whether it is the same life, and whether what it said still holds; a design, of which no build holds the whole; docs/formal/group-tokens/README.md",
       "runs": [],

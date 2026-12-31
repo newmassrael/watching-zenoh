@@ -1630,12 +1630,13 @@ outputs = ["sources/features/wz-session-core.scxml"]
 rewrites = ["sources/features/wz-session-core.scxml"]
 cache = true
 
-# The transport chart's TLA+ modules (docs/formal/transport), written by the sce-codegen of the SCE
-# revision wz pins (scripts/formal/regen-transport-models.sh). The landing queue writes them on each
-# candidate that moves the document, what it imports or the pin, so a commit carries the source alone:
-# main's six were stale from 2026-12-15 on, since the commit that moved the source had to write them.
+# The TLA+ modules of the proposed charts, the transport's (docs/formal/transport) and a group member's
+# (docs/formal/group-tokens), written by the sce-codegen of the SCE revision wz pins
+# (scripts/formal/regen-transport-models.sh). The landing queue writes them on each
+# candidate that moves a document, what it imports or the pin, so a commit carries the source alone:
+# the transport's were stale on main from 2026-12-15 on, since the commit that moved the source had to write them.
 # What the judge is told of the model beside them (models.json, the configurations) is written by hand.
-# The inputs are the document and the feature model it imports (derive_outputs_gate.py holds them to its
+# The inputs are the documents and the feature model one imports (derive_outputs_gate.py holds them to its
 # imports), the generator as `sce-codegen` makes it, once for the fleet and laid at products/, and what
 # the run reads to name that build and to call it: the pinned SCE with its schemas, the toolchain pin and
 # the scripts it sources. It built the generator itself until 2026-12-26, and took 992 seconds once.
@@ -1663,10 +1664,14 @@ inputs = [
     "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "sources/features/wz-session-core.scxml",
+    "sources/session/proposed/group_member.scxml",
     "sources/session/proposed/transport.scxml",
     "vendor/sce/**",
 ]
 outputs = [
+    "docs/formal/group-tokens/MemberChart.tla",
+    "docs/formal/group-tokens/MemberChartAssumptions.tla",
+    "docs/formal/group-tokens/MemberChartFlat.tla",
     "docs/formal/transport/TransportChart.tla",
     "docs/formal/transport/TransportChartAssumptions.tla",
     "docs/formal/transport/TransportChartFlat.tla",
@@ -1675,6 +1680,9 @@ outputs = [
     "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
 ]
 rewrites = [
+    "docs/formal/group-tokens/MemberChart.tla",
+    "docs/formal/group-tokens/MemberChartAssumptions.tla",
+    "docs/formal/group-tokens/MemberChartFlat.tla",
     "docs/formal/transport/TransportChart.tla",
     "docs/formal/transport/TransportChartAssumptions.tla",
     "docs/formal/transport/TransportChartFlat.tla",
@@ -1715,7 +1723,10 @@ inputs = [
     "docs/formal/conn-events/**",
     "docs/formal/deliveries/**",
     "docs/formal/frame-numbers/**",
-    "docs/formal/group-tokens/**",
+    "docs/formal/group-tokens/*.cfg",
+    "docs/formal/group-tokens/*.json",
+    "docs/formal/group-tokens/*.md",
+    "docs/formal/group-tokens/Group*.tla",
     "docs/formal/line-in-order/**",
     "docs/formal/link-tag/**",
     "docs/formal/port-waits/**",
@@ -1743,6 +1754,9 @@ inputs = [
     "vendor/sce/**",
 ]
 bootstrap = [
+    "docs/formal/group-tokens/MemberChart.tla",
+    "docs/formal/group-tokens/MemberChartAssumptions.tla",
+    "docs/formal/group-tokens/MemberChartFlat.tla",
     "docs/formal/transport/TransportChart.tla",
     "docs/formal/transport/TransportChartAssumptions.tla",
     "docs/formal/transport/TransportChartFlat.tla",
@@ -3211,6 +3225,9 @@ paths  = [
     "deploy/zephyr-capi-pico/rust/Cargo.lock",
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "docs/formal/group-tokens/MemberChart.tla",
+    "docs/formal/group-tokens/MemberChartAssumptions.tla",
+    "docs/formal/group-tokens/MemberChartFlat.tla",
     "docs/formal/transport/TransportChart.tla",
     "docs/formal/transport/TransportChartAssumptions.tla",
     "docs/formal/transport/TransportChartFlat.tla",
