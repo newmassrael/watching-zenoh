@@ -250,6 +250,9 @@
 # PICO_CMP_OPPROF_INCLUSIVE=N (`opprofile`, `opcount`): beside the top functions by their own instructions, the
 # top N by the instructions of their calls too (callgrind_annotate --inclusive=yes), which names the body a cost
 # is spent under; unset or 0, none.
+# PICO_CMP_OPPROF_LINES=N (`opprofile`, `opcount`, `opcount-pair`): after an operation's functions, the N source lines
+# with the most of its instructions outside its waits, under the functions they were compiled in
+# (scripts/lib/opcount_waits.py --lines), for each arm of wz's own whose run is one file; unset or 0, none.
 # PICO_CMP_OPPROF_TOP=N (`opprofile`, `opcount`, `opcount-pair`): how many functions each such table lists by
 # their own instructions; unset, 20. One above the functions a run enters lists them all, so that two tables
 # add up to the difference of their cells.
@@ -3219,7 +3222,21 @@ opprofile_role() {
     [ "$op" != open ] || opprofile_parts "$op" "$variant" "$ops" "$lo.callgrind" "$hi.callgrind" "$run"
     echo "  op=$op arm=$variant role=op: top $OPPROF_TOP functions by Ir per operation, self (inclusive=no):"
     opprofile_tables "$ops" "$lo" "$hi" "$lo.callgrind" "$hi.callgrind"
+    opprofile_lines "$op" "$variant" "$ops" "$lo.callgrind" "$hi.callgrind"
     return 0
+}
+
+# opprofile_lines <op> <variant> <ops> <lo file> <hi file>: the source lines an operation of a wz arm executes most of
+# (PICO_CMP_OPPROF_LINES=N), nothing where none are asked for. A reading aid beside the line: a read the reader refuses
+# is said and changes no exit status.
+opprofile_lines() {
+    local op="$1" variant="$2" ops="$3" lo="$4" hi="$5" most="${PICO_CMP_OPPROF_LINES:-0}"
+    [ "$variant" != P ] || return 0
+    case "$most" in
+        '' | 0 | *[!0-9]*) return 0 ;;
+    esac
+    python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
+        --lines "$most" 2>&1 || echo "  op=$op arm=$variant role=op: its lines were not read"
 }
 
 # opprofile_waits <op> <variant> <role> <ops> <lo file> <hi file> <run>: the cell of a wz arm with its waits taken out
@@ -5226,6 +5243,11 @@ selftest() {
         "$(tr '\t' ' ' <"$dir/waits.tsv")" "get W op 180.0 1.000 22.86"
     selftest_check "opprofile_waits: the functions the operation is made of outside them" \
         "$(tr '\t' ' ' <"$dir/functions.tsv")" "get W op 180.000 pump"
+    held="$(PICO_CMP_OPPROF_LINES=5 opprofile_lines get W 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind")"
+    selftest_check "opprofile_lines: an operation's source lines, a wait's in none" \
+        "$(tr -s ' ' <<<"$held" | tail -n 2 | tr '\n' '/')" " 180.000 pump/ 180.000 ???:0/"
+    held="$(opprofile_lines get W 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind")"
+    selftest_check "opprofile_lines: none are printed unasked" "$held" ""
     held="$(opprofile_waits get P op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
     selftest_check "opprofile_waits: zenoh-pico's arm has none" "$held/$(wc -l <"$dir/waits.tsv")" "/1"
     held="$(opprofile_waits get W op 2 "$dir/calls.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"

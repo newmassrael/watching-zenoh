@@ -8034,8 +8034,9 @@ struct PassReading {
     #[cfg(any(feature = "listen", feature = "group"))]
     marked: bool,
     /// Whether the reader waits on the socket of each row the pass turns next, or gives the row back
-    /// to one that does (`Session::own_pass`).
-    #[cfg(wz_owners)]
+    /// to one that does: a read task's, which reads over and over (`Session::pump_wait`), and an
+    /// owner's (`Session::own_pass`). A read of the program's reads what is there and returns.
+    #[cfg(wz_leaders)]
     waits_next: bool,
 }
 
@@ -8072,6 +8073,21 @@ pub(crate) struct StepRead {
     /// (`Session::read_what_is_there`), so a read that ends with its first pass reads none for it.
     #[cfg(not(any(feature = "listen", feature = "group")))]
     began_us: u64,
+    /// Whether a read task makes the read, over and over (`PassReading::waits_next`).
+    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
+    by_task: bool,
+}
+
+impl StepRead {
+    /// What a read of a read task's begins with.
+    #[cfg(feature = "threads")]
+    pub(super) fn of_task() -> Self {
+        Self {
+            #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
+            by_task: true,
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -8141,7 +8157,7 @@ impl QuietPass<'_> {
     /// What the walks of the pass tell their links of its reader.
     #[inline(always)]
     fn walked_by(&self) -> WalkedBy {
-        #[cfg(wz_owners)]
+        #[cfg(wz_leaders)]
         if self.reading.get().waits_next {
             return WalkedBy::WAITER;
         }
@@ -12870,13 +12886,25 @@ fn made_in<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engine
     made_in
 }
 
+/// What the session lends the link of a group it joins, for as long as the join stands: nothing in a
+/// build whose one thread makes every call.
+#[cfg(feature = "group")]
+struct JoinLends {
+    /// What wakes the thread that keeps the group beside the read (`Session::lease_ringer`).
+    #[cfg(feature = "threads")]
+    ringer: Option<core::task::Waker>,
+    /// What a send that waits in the link reads the time left of the session's close from
+    /// (`Session::lent_close_time`).
+    #[cfg(wz_runtime_close_time)]
+    close_time: Option<wz_session_core::close_time::CloseTimeLend>,
+}
+
 /// Place `sender`, the half of a join that sends, in the row `face` of its group as the link of a
 /// face is placed (`Session::place_link_session`): the stack's datagram link over it written in the
 /// row's room, the link's actions over `params` written beside it, and the two put in the row's send
 /// place with the send part `part` makes of those actions, which are answered. The session of the
 /// group receives on the join's other half, so the link is given no pump, and a tell left to its
-/// place wakes `ringer`, the thread that keeps the group beside the read
-/// (`Session::lease_ringer`), and the read where it left something
+/// place wakes the thread `lends` names (`JoinLends::ringer`), and the read where it left something
 /// (`group::GroupTx::read_that_left`). The row holds no link:
 /// the join before let go of its own (`DirectRowOwn::drop_join`).
 #[cfg(feature = "group")]
@@ -12888,8 +12916,7 @@ fn place_group_link<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     state: &mut EngineState<L, C, Abi>,
     sender: GroupOf<L>,
     params: super::group::JoinParams,
-    #[cfg(feature = "threads")] ringer: Option<core::task::Waker>,
-    #[cfg(wz_runtime_close_time)] closes: Option<wz_session_core::close_time::CloseTimeLend>,
+    lends: JoinLends,
     part: impl FnOnce(LinkHandle<C, SinkOf<L>>) -> GroupTxOf<L, C>,
 ) -> Result<LinkHandle<C, SinkOf<L>>, LinkOpenError>
 where
@@ -12906,6 +12933,12 @@ where
     else {
         return Err(LinkOpenError::Exhausted);
     };
+    let JoinLends {
+        #[cfg(feature = "threads")]
+        ringer,
+        #[cfg(wz_runtime_close_time)]
+        close_time,
+    } = lends;
     let transport = &state.engine.transport;
     let links = transport.links.links();
     // Read of the session, as its links' policies are: what the socket refuses is the link's to keep.
@@ -12938,7 +12971,7 @@ where
                 wz_session_core::promise_word::PromiseLend::new(&face.words.promises)
             }),
             #[cfg(wz_runtime_close_time)]
-            close_time: closes,
+            close_time,
             session: face.session.place(),
             gate: &face.words.gate.0,
         },
@@ -14600,16 +14633,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let face = self.face;
         let wake = self.engine.row_wake(face);
-        #[cfg(wz_group_rings)]
-        let ringer = self.engine.lease_ringer(state);
-        #[cfg(all(feature = "threads", not(wz_group_rings)))]
-        let ringer = None;
+        let lends = JoinLends {
+            #[cfg(wz_group_rings)]
+            ringer: self.engine.lease_ringer(state),
+            #[cfg(all(feature = "threads", not(wz_group_rings)))]
+            ringer: None,
+            #[cfg(wz_runtime_close_time)]
+            close_time: self.engine.lent_close_time(),
+        };
         #[cfg(wz_place_waits)]
         let placing = &mut *self.placing;
         #[cfg(feature = "group-interface-auto")]
         let chosen = super::group::GroupInterface::choose_interface(state, row);
-        #[cfg(wz_runtime_close_time)]
-        let closes = self.engine.lent_close_time();
         let joined = state.join_group(
             HeldFace::new(at, id),
             row,
@@ -14622,10 +14657,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     state,
                     sender,
                     params,
-                    #[cfg(feature = "threads")]
-                    ringer,
-                    #[cfg(wz_runtime_close_time)]
-                    closes,
+                    lends,
                     |actions| {
                         #[cfg(feature = "call-cause")]
                         if let Some(nth) = super::group::NthGroup::at_place(at) {
@@ -16226,7 +16258,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`NO_STEP_BOUND_US`]), of the run of read tasks `run` the read's thread was made in.
     #[cfg(wz_leaders)]
     pub(super) fn lead_on_task(&self, run: usize) -> Result<(), SessionClosed> {
-        took_nothing(self.lead_read(NO_STEP_BOUND_US, Some(run), &mut StepRead::default()))
+        took_nothing(self.lead_read(NO_STEP_BOUND_US, Some(run), &mut StepRead::of_task()))
             .map(|_| ())
     }
 
@@ -16258,7 +16290,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(feature = "listen", feature = "group"))]
             Some(run),
             NO_STEP_BOUND_US,
-            &mut StepRead::default(),
+            &mut StepRead::of_task(),
         )
         .map(|_| ())
     }
@@ -18779,8 +18811,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         lent: impl RowsLent,
         at: &mut StepRead,
     ) -> ControlFlow<Result<(), SessionClosed>, Waited<'r>> {
-        // Only a test reads which read's wait this is, and a session's groups.
-        #[cfg(not(any(test, feature = "group")))]
+        // Which read's wait this is only a test reads, a session's groups, and the links of a build
+        // whose walks leave input to the next wait.
+        #[cfg(not(any(test, feature = "group", wz_leaders)))]
         let _ = task;
         // What a step that waits for nothing finds may stand for the steps after it, where its links'
         // stack marks what comes.
@@ -18965,7 +18998,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return ControlFlow::Break(Err(SessionClosed));
         }
         let ready: &ReadyRows = ready;
-        let pass = self.pass_at(*now_us, every, false).with(ready);
+        let reading = self.pass_at(*now_us, every, false);
+        // A face a read of the task claims goes back to the seat's next wait, whoever makes it.
+        #[cfg(wz_leaders)]
+        let reading = PassReading {
+            waits_next: task,
+            ..reading
+        };
+        let pass = reading.with(ready);
         at.turned();
         ControlFlow::Continue(Waited {
             pass,
@@ -19596,7 +19636,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         Some((
             QuietPass {
-                reading: core::cell::Cell::new(PassReading { now_us, now_ms }),
+                reading: core::cell::Cell::new(PassReading {
+                    now_us,
+                    now_ms,
+                    #[cfg(wz_leaders)]
+                    waits_next: at.by_task,
+                }),
                 lent: PhantomData,
             },
             jobs_due_ms,
@@ -20344,7 +20389,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             now_ms: now_us.saturating_sub(self.epoch_us) / 1000,
             every,
             marked,
-            #[cfg(wz_owners)]
+            #[cfg(wz_leaders)]
             waits_next: false,
         }
     }
