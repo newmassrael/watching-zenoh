@@ -675,7 +675,8 @@ impl NodeDebt {
     const SPELT: u8 = 1 << 1;
     /// It declared something by a number.
     const NUMBERED: u8 = 1 << 2;
-    /// Its member was let go of with this session's own link, and not at its lease.
+    /// This session's own link ended since its member stood, whether the member was let go of with it
+    /// or at its lease before.
     const LINK_ENDED: u8 = 1 << 3;
     /// Of a member let go of: its lease ran out before another that was let go of was heard last, so
     /// it had left by then ([`MulticastDispatcher::outlives`]).
@@ -1616,12 +1617,17 @@ const ASK_STEP: u8 = 0b11;
 /// Beside them: the last ask was for the members' tokens too.
 const ASK_TOKENS: u8 = 1 << 2;
 
+/// Beside the count of the members no row remembers (`MulticastDispatcher::forgotten`): this session's
+/// own link ended since one of them stood, so what each of them is asked for is as of one let go of
+/// with it ([`NodeDebt::LINK_ENDED`]).
+const FORGOTTEN_BY_LINK: u16 = 1 << 15;
+
 /// Whose tokens a group may be asked for ([`MulticastDispatcher::owes_tokens`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TokenAsk {
     Any,
-    /// Of a member its lease let go of, or that something was lost of since, and of none let go of with
-    /// the session's own link.
+    /// Of a member its lease let go of, or that something was lost of since, and of none let go of by
+    /// the end of the session's own link or before it.
     OfLeases,
     Never,
 }
@@ -2126,7 +2132,7 @@ pub struct MulticastDispatcher<
     asks_from_ms: u64,
     /// How many members that may still stand no row remembers any more: a new member took the row
     /// of each. The next node admitted that no row remembers is held one of them
-    /// ([`Self::takes_back`]).
+    /// ([`Self::takes_back`]). Beside the count: [`FORGOTTEN_BY_LINK`].
     forgotten: u16,
     /// How many JOINs found no free row in the peer table ([`JoinRefuse::PeerTableFull`]) since this
     /// dispatcher was built. A peer that is turned away announces itself again each join interval,
@@ -3364,7 +3370,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         (
             self.owes_join.asked.load(Ordering::Relaxed),
             again,
-            self.forgotten,
+            self.forgotten & !FORGOTTEN_BY_LINK,
         )
     }
 
@@ -3592,10 +3598,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let mut heard_ms = 0;
             for row in 0..self.peers.len() {
                 let said = self.debt_at(row).map_or(0, NodeDebt::said);
-                let Some(peer) = self.peers.get_mut(row).filter(|peer| peer.stands()) else {
+                let Some(peer) = self.peers.get_mut(row) else {
                     continue;
                 };
                 let zid = peer.rx.zid().copied();
+                if !peer.stands() {
+                    // Nor does one its lease let go of before: what the host kept of it for the life
+                    // it might go on with went with the link.
+                    if let Some(zid) = zid {
+                        let said = peer.remembered_said() | NodeDebt::LINK_ENDED;
+                        peer.remember(zid, 0, said, peer.rx.remembered_until_ms());
+                    }
+                    continue;
+                }
                 let until_ms = peer.rx.lapse_due_ms().unwrap_or(0);
                 heard_ms = heard_ms.max(peer.rx.heard_at_ms());
                 // A departure owed is dropped: the release is the one fact the host is told.
@@ -3606,6 +3621,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
             }
             self.outlives(heard_ms);
+            if self.forgotten != 0 {
+                self.forgotten |= FORGOTTEN_BY_LINK;
+            }
             for peer in self.peers.iter_mut() {
                 peer.debt = NodeDebt::free();
             }
@@ -3942,9 +3960,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     None => None,
                 };
                 // A free row is one of the table's, so its slot is there.
-                let Some((idx, remembers)) = row.and_then(|idx| {
+                let Some((idx, forgets)) = row.and_then(|idx| {
                     let peer = self.peers.get(idx)?;
-                    Some((idx, peer.rx.zid().is_some() && !peer.is_gone()))
+                    let remembers = peer.rx.zid().is_some() && !peer.is_gone();
+                    Some((idx, remembers.then(|| peer.remembered_said())))
                 }) else {
                     self.count_refusal();
                     return JoinMet {
@@ -3952,8 +3971,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                         outcome: JoinOutcome::Refused(JoinRefuse::PeerTableFull),
                     };
                 };
-                if remembers {
-                    self.forgotten = self.forgotten.saturating_add(1);
+                if let Some(said) = forgets {
+                    if self.forgotten & !FORGOTTEN_BY_LINK != !FORGOTTEN_BY_LINK {
+                        self.forgotten = self.forgotten.saturating_add(1);
+                    }
+                    if said & NodeDebt::LINK_ENDED != 0 {
+                        self.forgotten |= FORGOTTEN_BY_LINK;
+                    }
                 }
                 #[cfg(feature = "group-key-form")]
                 let bands = qos_next_sns.is_some();
@@ -4190,8 +4214,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             row.rx.clear();
         }
         if back.is_none() && self.forgotten != 0 {
-            self.forgotten = self.forgotten.saturating_sub(1);
-            back = Some((None, 0));
+            let by_link = self.forgotten & FORGOTTEN_BY_LINK;
+            let left = (self.forgotten & !FORGOTTEN_BY_LINK).saturating_sub(1);
+            self.forgotten = if left == 0 { 0 } else { left | by_link };
+            let said = if by_link == 0 {
+                0
+            } else {
+                NodeDebt::LINK_ENDED
+            };
+            back = Some((None, said));
         }
         back
     }
