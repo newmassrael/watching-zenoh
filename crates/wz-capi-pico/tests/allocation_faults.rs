@@ -67,7 +67,6 @@ use wz_capi_pico::{
     z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_loan, zp_config_insert, ZResult,
     Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_host_test_support::free_port;
 use wz_host_test_support::kept_port::KeptPort;
 
 #[path = "support/pipe_pair.rs"]
@@ -233,16 +232,19 @@ impl HostOpen {
         }
     }
 
-    /// The config of the open, its endpoint at `port` of the loopback.
+    /// The config of the open, its endpoint at `port` of the loopback, one the kernel picks for 0. A
+    /// group is told the number in its address: a port no kernel hands out, which any number of groups
+    /// bind, and members no other process of the sweep is heard by.
     #[cfg(feature = "link-tcp")]
     unsafe fn config(self, port: u16) -> z_owned_config_t {
+        let [high, low] = port.to_be_bytes();
         let (key, endpoint) = match self.way {
             HostWay::ListenTcp => (Z_CONFIG_LISTEN_KEY, format!("tcp/127.0.0.1:{port}")),
             HostWay::DialTcp => (Z_CONFIG_CONNECT_KEY, format!("tcp/127.0.0.1:{port}")),
             HostWay::ListenUdp => (Z_CONFIG_LISTEN_KEY, format!("udp/127.0.0.1:{port}")),
             HostWay::Group => (
                 Z_CONFIG_LISTEN_KEY,
-                format!("udp/224.0.0.231:{port}#iface=lo"),
+                format!("udp/239.231.{high}.{low}:7491#iface=lo"),
             ),
             HostWay::ListenTls => (
                 Z_CONFIG_LISTEN_KEY,
@@ -633,13 +635,10 @@ fn run_once(call: Call, point: Option<Point>) {
 /// refused nothing and must open, so what a refused open left of the process's own is whole.
 #[cfg(feature = "link-tcp")]
 fn run_host_open(open: HostOpen, point: Option<Point>) {
-    // A port kept of TCP is any process's to bind of UDP, and no UDP listener binds beside one that
-    // is kept, so a datagram's is of the numbers the kernel hands to no one.
-    let kept_port = match open.way {
-        HostWay::ListenTcp | HostWay::DialTcp | HostWay::ListenTls => Some(KeptPort::take()),
-        HostWay::ListenUdp | HostWay::Group => None,
-    };
-    let port = kept_port.as_ref().map_or_else(free_port, KeptPort::port);
+    // A port kept of TCP is any process's to bind of UDP, and nothing here dials a datagram's: the
+    // kernel picks that one as the open binds it.
+    let kept_port = (open.way != HostWay::ListenUdp).then(KeptPort::take);
+    let port = kept_port.as_ref().map_or(0, KeptPort::port);
     // What the run with no failure left: what the process keeps for its life from its first open.
     let kept = std::env::var(KEPT_VARIABLE).map_or(0, |kept| {
         kept.parse()

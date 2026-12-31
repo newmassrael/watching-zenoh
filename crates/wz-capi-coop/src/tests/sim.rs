@@ -250,8 +250,7 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
     search_schedules(false, test);
 }
 
-/// Run `test` in a world once, its threads' turns in the one order it names
-/// (`wz_host_sync::model::stand_back_after`): what it answered.
+/// [`in_one_order_of`] the first seed's world.
 /// Built where its users are (`close_told::calls::orders`, `local_query::searches`).
 #[cfg(all(
     feature = "listen",
@@ -272,14 +271,41 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
     )
 ))]
 pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Send + 'static) -> T {
-    use wz_host_test_support::seeds::SEEDS;
+    in_one_order_of(wz_host_test_support::seeds::SEEDS[0], test)
+}
 
+/// Run `test` in a world of `seed` once, its threads' turns in the one order it names
+/// (`wz_host_sync::model::stand_back_after`): what it answered.
+/// Built where its users are ([`in_one_order`], `ends_in_the_call::beside_a_close`).
+#[cfg(all(
+    feature = "listen",
+    feature = "model",
+    feature = "queryable",
+    feature = "threads",
+    any(
+        all(feature = "query", feature = "local-queryable"),
+        all(
+            feature = "app-transport",
+            feature = "declare",
+            feature = "interest-answer",
+            feature = "lease-beside-read",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query"
+        ),
+        all(feature = "push", wz_in_place, wz_send_lock, not(wz_runtime_link_owes))
+    )
+))]
+pub(super) fn in_one_order_of<T: Send + 'static>(
+    seed: u64,
+    test: impl FnOnce(&Sim) -> T + Send + 'static,
+) -> T {
     let answered = Arc::new(wz_host_sync::Mutex::new(None));
     let answer = Arc::clone(&answered);
     wz_host_sync::model::simulate(move || {
         #[cfg(wz_owners)]
         search_owners();
-        let sim = Sim::new(SEEDS[0]);
+        let sim = Sim::new(seed);
         wz_host_sync::model::in_one_order();
         *answer.lock() = Some(test(&sim));
     });
