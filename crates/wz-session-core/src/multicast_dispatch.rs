@@ -2541,8 +2541,8 @@ pub struct MulticastDispatcher<
     last_row: W::Word,
     /// How many rows hold a member, kept as a member is admitted and as one leaves: a group's step
     /// asks it to know whether a sweep is due, and every Join asks it against the cap, so neither
-    /// walks the rows.
-    members: usize,
+    /// walks the rows. Half a word, which leaves the counts below the room beside it.
+    members: u32,
     config: MulticastConfig,
     /// Set by the session machine's `enter_running` duty and cleared by its
     /// `release_multicast_link`: whether peers, frames and fragments are
@@ -3485,7 +3485,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         });
         if *members != 0 {
             if let Some(nth) = naming.tells(by_number, now_ms) {
-                tell_naming(*members, unshown().next(), unshown().count(), nth);
+                tell_naming(*members as usize, unshown().next(), unshown().count(), nth);
             }
         }
         Some(by_number)
@@ -3978,7 +3978,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn active_peers(&self) -> usize {
         // The count is the rows a walk finds, and the members an index that counts holds.
         debug_assert_eq!(
-            self.members,
+            self.members as usize,
             self.by_src.members().unwrap_or_else(|| self
                 .peers
                 .iter()
@@ -3986,7 +3986,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 .count()),
             "the member count drifted from the rows"
         );
-        self.members
+        self.members as usize
     }
 
     /// The per-peer FSM state for the peer with `zid`, or `None` if no slot
@@ -5242,7 +5242,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let next = &self.owes_join.next;
             let last_ms = next.at_ms(now_ms, lease_ms).min(now_ms);
             let from_ms = last_ms.saturating_add(NextAsk::pause_ms(next.made(), beat_ms));
-            let most_ms = NextAsk::apart_ms(self.members, beat_ms);
+            let most_ms = NextAsk::apart_ms(self.members as usize, beat_ms);
             let drawn = crate::text_hash::hash_apart(now_ms, own.as_slice());
             let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
             next.set_at(from_ms.max(now_ms).saturating_add(apart_ms), lease_ms);
@@ -5264,7 +5264,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// How many nodes stand beside this session, each one at however many addresses: a node says one end
     /// of an answer, and what the rows count ([`Self::active_peers`]) is of each address.
     pub fn members_met(&self) -> usize {
-        self.members.saturating_sub(usize::from(self.besides))
+        self.members.saturating_sub(u32::from(self.besides)) as usize
     }
 
     /// Whether a node asked for what it declares had till now to answer ([`Self::next_overdue`]):
