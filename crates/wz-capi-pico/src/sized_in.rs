@@ -204,7 +204,9 @@ pub(crate) fn the_size_rule_holds<T: SizedIn>(
 
 /// The program's struct at `at`, one of [`the_size_rule_holds`]'s, in memory as aligned as the
 /// struct and writable: for a door that reads it as a program places it, or writes into it.
-#[cfg(all(test, any(feature = "open-declared", feature = "link-report")))]
+#[cfg(test)]
+// This file is a module of another crate too, whose doors are among the ones that ask it or not.
+#[allow(dead_code)]
 pub(crate) fn in_its_place<T: SizedIn>(at: *const T) -> Vec<u64> {
     const { assert!(align_of::<T>() <= align_of::<u64>()) };
     let word = size_of::<usize>();
