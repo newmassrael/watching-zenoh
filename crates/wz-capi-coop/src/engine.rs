@@ -268,7 +268,6 @@ pub use wz_session_core::link_life::Reconnect;
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::link_life::{Effects, FaceLives, LifeCensus, LinkInput, LinkRole, LinkTimes};
 use wz_session_core::locality::Locality;
-use wz_session_core::process_limits::ProcessRows;
 use wz_session_core::transport_refusal::TransportRefusal;
 pub use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal};
 
@@ -984,10 +983,11 @@ pub struct OpenAsks {
     /// `None` for a session whose ABI stamps nothing. Always `None` in a build without
     /// `node-clock`, whose [`NodeClockAsk`] has no value.
     pub node_clock: Option<NodeClockAsk>,
-    /// What the process's runtime lends the machines the session's links make
-    /// (`wz_session_core::process_limits`): the snapshot the process holds, taken by the open of
-    /// an ABI that holds one, and `ProcessRows::BUILD` for an ABI that states none.
-    pub process_rows: ProcessRows,
+    /// What a link of the session keeps at most of the interfaces its stack names, all the open reads
+    /// of what the process's runtime lends (`wz_session_core::process_limits`): the bounds of the
+    /// snapshot the process holds, taken by the open of an ABI that holds one, and
+    /// `InterfaceBounds::BUILD` for an ABI that states none.
+    pub interfaces: wz_session_core::link::InterfaceBounds,
     /// The routing namespace of the session (zenoh's `namespace`), which each of its links
     /// carries from its making, and on a node its router's face for the session in their stead
     /// (`CoopConfig::link_namespace`): what the session originates goes out under it and what a
@@ -10219,7 +10219,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// session's rows (`endpoints`).
     config: CoopConfig,
     /// What a group's join keeps of the interfaces its stack names, as each link does: the bounds of
-    /// the process's runtime the open was handed ([`OpenAsks::process_rows`]).
+    /// the process's runtime the open was handed ([`OpenAsks::interfaces`]).
     #[cfg(feature = "access-acl-multicast")]
     interfaces: wz_session_core::link::InterfaceBounds,
     /// The session limits the ABI resolved for the session, which its tables are held to, read
@@ -19814,14 +19814,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 scout_answer: _,
                 endpoints: dialled,
                 dial_set,
-                process_rows,
+                interfaces,
                 usrpwd,
                 pubkey,
                 handshake_offer,
                 sample_judge,
             } = &mut *asks;
             // A build without what reads them states none.
-            let _ = (&dialled, &dial_set, &process_rows);
+            let _ = (&dialled, &dial_set, &interfaces);
             let _ = (&usrpwd, &pubkey, &handshake_offer, &sample_judge);
             // The authentication goes to the transport, which builds each link's dispatch from it,
             // once the plan has read the handshake its credentials make (`arena::PlanShape::of`),
@@ -19841,13 +19841,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .write(faces_added::Besides::at_open(*dial_set, dialled.count));
             // A link keeps no more of the interfaces its stack names than the process's runtime
             // lends, told before the session dials.
-            #[cfg(any(feature = "link-interfaces", feature = "access-acl-multicast"))]
-            let interfaces = wz_session_core::link::InterfaceBounds::of(process_rows);
             #[cfg(feature = "link-interfaces")]
             (*LinkSupervisor::links_at(addr_of_mut!((*transport).links)))
-                .hold_interfaces_to(interfaces);
+                .hold_interfaces_to(*interfaces);
             #[cfg(feature = "access-acl-multicast")]
-            addr_of_mut!((*at).engine.interfaces).write(interfaces);
+            addr_of_mut!((*at).engine.interfaces).write(*interfaces);
             // Nothing drops the input after, its config the engine's: what the open asked is let go
             // of here.
             core::ptr::drop_in_place(asks);
