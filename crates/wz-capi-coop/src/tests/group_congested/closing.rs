@@ -9,12 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_host_sync::model::scope;
+use wz_session_core::wire_const::T_MID_CLOSE;
 
 use super::super::sim::every_schedule;
 use super::*;
-
-/// The datagrams a close sends its group: the session's Close.
-const CLOSE: usize = 1;
 
 /// `put`, with what `ready` made before it, on a member's group beside its close, in every schedule: one
 /// answered as sent leaves on the group ahead of the Close, and any other is told the close. CONTROL:
@@ -28,14 +26,22 @@ fn beside_a_close<R: Sync>(
     every_schedule(move |sim| {
         let member = filling_member_of(sim, |_| {}, |_| {});
         let (ready, clock) = (ready(&member), sim.clock());
-        let before = sim.sent_to_group(GROUP_AT);
+        let mut group = group_reader();
         let sent = scope(|threads| {
             let putting = threads.spawn(|| put(&clock, &member, &ready));
             SessionDrive::close(&*member);
             putting.join()
         });
-        let left = sim.sent_to_group(GROUP_AT) - before - CLOSE;
-        assert_eq!(left, usize::from(sent.is_ok()), "answered {sent:?}");
+        let heard = read_all(&mut group);
+        let carries = |said: &Vec<u8>| said.windows(PAYLOAD.len()).any(|at| at == PAYLOAD);
+        let carried: Vec<bool> = heard.iter().map(carries).collect();
+        let kinds: Vec<u8> = heard.iter().map(|said| said[0] & 0x1f).collect();
+        assert_eq!(
+            carried.iter().filter(|carried| **carried).count(),
+            usize::from(sent.is_ok()),
+            "answered {sent:?}, the group heard {kinds:x?}"
+        );
+        assert_eq!(kinds.last(), Some(&T_MID_CLOSE), "the Close is the last");
         if let Err(told) = sent {
             assert_eq!(told, FanoutError::SessionClosed);
         }
