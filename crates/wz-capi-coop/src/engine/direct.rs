@@ -3422,7 +3422,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // The ask for a key the link lost the declaration of is the session's to answer whatever
             // it answers of other Interests.
             RecordKind::Interest
-                if wz_session_core::sn::LOST_DECLARATIONS_ARE_MENDED
+                if wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED
                     && self.answer_number(record) =>
             {
                 return false
@@ -5365,7 +5365,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handed = handed || self.records.answer.keeps_peer_key_interests();
         // Over a link that may lose a declaration the peer may ask for its key.
         let handed = handed
-            || (wz_session_core::sn::LOST_DECLARATIONS_ARE_MENDED
+            || (wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED
                 && self.records.answer.loses_declarations());
         #[cfg(test)]
         if !handed {
@@ -11796,7 +11796,7 @@ pub(super) struct DirectWords<
     /// How often in a row the links to a peer were closed for new ones
     /// (`wz_session_core::reask::Reopened`), whichever rows held them: the row's own peer may be
     /// another. Written under the session's lock.
-    reopened: [AtomicU32; wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED as usize],
+    reopened: [AtomicU32; wz_session_core::sn::GAPS_ARE_ASKED_AFTER as usize],
     /// Since when the peer of the row's link takes nothing of what it was sent, as the sends that
     /// find no room on it (`Session::progress_left_us`) and the read of what it is owed
     /// (`Session::owed_until`) read it.
@@ -25833,6 +25833,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     reask.ended(now_us, &pace)
                 }
+                // Only a gap told of closes a link for a new one.
+                Turn::Reopen(_) if !wz_session_core::sn::GAPS_ARE_ASKED_AFTER => {
+                    reask.stop();
+                    break;
+                }
                 Turn::Reopen(times) => {
                     let Some(lease_ms) = super::with_link(&wire, tx, |actions| {
                         actions.close_to_reopen();
@@ -25881,7 +25886,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &RecordsLent<'_, X, Abi>,
         event: IterationEvent<'_, '_>,
     ) {
-        let missed = wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED
+        let missed = wz_session_core::sn::GAPS_ARE_ASKED_AFTER
             && matches!(event, IterationEvent::DeclarationsMissed);
         records.dispatch(&mut held.0.hand(), event);
         if missed {

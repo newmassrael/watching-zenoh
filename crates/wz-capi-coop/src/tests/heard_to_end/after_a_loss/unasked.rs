@@ -12,7 +12,7 @@ use super::*;
 /// A value by a number the peer never said the key of is dropped, each time and whatever the session
 /// does at a gap: the peer is asked for nothing, however long it goes on, its link stands, and the key
 /// is heard once the peer says it. Turned red by an ask of a build that mends no loss
-/// (`sn::LOST_DECLARATIONS_ARE_MENDED`).
+/// (`sn::LOST_DECLARATIONS_ARE_ASKED`).
 #[test]
 fn a_key_whose_number_was_lost_is_asked_for_by_no_one() {
     each_seed(|seed| {

@@ -12638,9 +12638,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         peer: &crate::peer_row::PeerCommon<R::Word>,
         head: crate::peer_row::RxHead,
     ) -> bool {
-        if !crate::sn::LOST_DECLARATIONS_ARE_MENDED
-            || !head.reliable
-            || self.link.brings_each_once()
+        if !crate::sn::LOST_DECLARATIONS_ARE_ASKED || !head.reliable || self.link.brings_each_once()
         {
             return false;
         }
@@ -12666,7 +12664,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "codec-frame")]
     #[cold]
     pub fn note_key_taken_back(&self, sn: u64, priority: Priority) {
-        if crate::sn::LOST_DECLARATIONS_ARE_MENDED && !self.link.brings_each_once() {
+        if crate::sn::LOST_DECLARATIONS_ARE_ASKED && !self.link.brings_each_once() {
             self.with_facts(|facts| {
                 facts.handshake.peer_said = PeerSaid::TookKeyBack { sn, priority };
             });

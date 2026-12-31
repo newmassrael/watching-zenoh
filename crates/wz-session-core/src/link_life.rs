@@ -1251,7 +1251,7 @@ struct LinkData {
     /// Whether the endpoint of the link that is lost, or is to be, is dialled again for the time
     /// `pace` has, whatever the session does after a loss ([`UnicastLink::reopen`]). No room, and
     /// none of what reads it, in a build whose sessions close no link to hear its peer again.
-    reopens: [bool; crate::sn::LOST_DECLARATIONS_ARE_ASKED as usize],
+    reopens: [bool; crate::sn::GAPS_ARE_ASKED_AFTER as usize],
     /// The bound the dial owed now and the handshake after it are given from the dial's report,
     /// where its endpoint states one apart from the open's timeout ([`UnicastLink::bound_dial`]).
     #[cfg(feature = "link-settings")]
@@ -1875,7 +1875,7 @@ impl UnicastLink {
     /// session goes on, or ends, as it would have at the loss. Nothing for a link the session did not
     /// dial, whose peer dials it, and for one the session dials again whatever ended it.
     pub fn reopen(&mut self, now_us: u64, for_us: u64) {
-        if crate::sn::LOST_DECLARATIONS_ARE_ASKED
+        if crate::sn::GAPS_ARE_ASKED_AFTER
             && !self.data.redials()
             && self.data.endpoints > 0
             && matches!(self.data.role, LinkRole::Dial | LinkRole::Added { .. })
@@ -4599,7 +4599,7 @@ mod tests {
             link.reopen(10 * MS, 1_000 * MS);
             let mut now = 10 * MS;
             let dial = link.input(LinkInput::Ended, now);
-            if !crate::sn::LOST_DECLARATIONS_ARE_ASKED {
+            if !crate::sn::GAPS_ARE_ASKED_AFTER {
                 assert_eq!(dial.dial(), None, "{what}");
                 assert_eq!(dial.rests(), rests, "{what}");
                 assert_eq!(dial.ends_session(), !rests, "{what}");
