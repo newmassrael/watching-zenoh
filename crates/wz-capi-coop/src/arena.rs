@@ -728,7 +728,10 @@ impl ArenaPart {
             Self::PeerRowDirectory => (c"peer row directory", c""),
             Self::KeptRecords => (c"kept records", c""),
             #[cfg(wz_replies_by_link)]
-            Self::UnsentReplies => (c"unsent replies", c"MAX_FACES + 1, MAX_REPLY_PAYLOAD_BYTES"),
+            Self::UnsentReplies => (
+                c"unsent replies",
+                c"MAX_FACES + 1 + groups, MAX_REPLY_PAYLOAD_BYTES",
+            ),
             #[cfg(wz_links_lent)]
             Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
