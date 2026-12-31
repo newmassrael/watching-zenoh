@@ -63,6 +63,8 @@
     word.token   - the node says a token of its, of itself or in an answer to anyone
                    (member_token_schema.scxml)
     word.end     - it says one is over (member_token_end_schema.scxml)
+    word.unread  - it says something of what it declares that no row can read, as by the number of a key
+                   it was not heard to say
     answer.end   - it ends an answer (member_answer_schema.scxml)
     tokens.heard - a subscriber of the session's hears the tokens of the group from here on
                    (member_heard_schema.scxml)
@@ -106,7 +108,9 @@
   A node that says the number of its life in its JOINs (`named`) says with it how often what it
   declares changed. Its JOINs decide its life and its holes, and no lease ends the lines of a life of
   its that is over: the JOIN that says another number does. What the life before said may come behind
-  that JOIN, by the numbers of either (`before`), so a word that is not the next one waits.
+  that JOIN, by the numbers of either (`before`), so a word that is not the next one waits. A word
+  heard where it was not met last is of either life too, and is counted by no JOIN's count as heard: it
+  is not read, and what it said is asked for.
 
   What the engine does for Life, each a duty:
     came             - the node is a member again: listed, and its lease counted
@@ -137,6 +141,8 @@
                        was not
     stand_old        - the same, but that it may have stood before the session: only a subscriber that
                        asks for the tokens that stand is told
+    stand_former     - the same, but that the life before may have said it: the line is sure no more than
+                       it was, and ends as the lines of that life do
     end_line         - the line is told gone and let go of
     sweep_asked      - each line of a token that is asked for still is told gone and let go of
     sweep_rest       - the same of the lines of its subscribers and its queryables
@@ -466,6 +472,10 @@
           <assign location="proved" expr="true"/>
         </transition>
 
+        <!-- What it said there last its next JOIN counts, wherever that comes from. -->
+        <transition event="node.hole" cond="named">
+          <raise event="known.skipped"/>
+        </transition>
         <transition event="node.hole">
           <raise event="known.hole"/>
         </transition>
@@ -751,6 +761,18 @@
         <assign location="doubted" expr="false"/>
       </transition>
 
+      <!-- This life may not have said it: it was heard where the node was not met last. -->
+      <transition event="word.token"
+                  cond="!_event.data.here &amp;&amp; named"
+                  target="ToAsk" type="internal">
+        <assign location="missing" expr="true"/>
+      </transition>
+      <!-- As that address falls silent it is asked about. -->
+      <transition event="word.token"
+                  cond="!_event.data.here" type="internal">
+        <sce:action name="stand_former" effect="duty"/>
+        <assign location="said" expr="true"/>
+      </transition>
       <!-- One that says a token when asked shows by it that its answers are whole. What it says in an
            answer to anyone may have stood before the session where no more is known of it. -->
       <transition event="word.token"
@@ -779,11 +801,16 @@
         <assign location="said" expr="true"/>
       </transition>
       <transition event="word.end"
-                  cond="_event.data.here || named" type="internal">
+                  cond="_event.data.here" type="internal">
         <sce:action name="end_line" effect="duty"/>
       </transition>
-      <!-- This life may not have said it: it was heard where the node was not met last. -->
+      <!-- This life may not have said it. -->
       <transition event="word.end" target="ToAsk" type="internal">
+        <sce:action name="lines_unsure" effect="duty"/>
+        <assign location="missing" expr="true"/>
+      </transition>
+      <!-- It may have been the end of any line. -->
+      <transition event="word.unread" target="ToAsk" type="internal">
         <sce:action name="lines_unsure" effect="duty"/>
         <assign location="missing" expr="true"/>
       </transition>
