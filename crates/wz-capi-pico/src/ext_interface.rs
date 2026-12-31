@@ -551,7 +551,8 @@ const _: () = {
 ///
 /// Returns `Z_OK` once it is to run for `query`. Every refusal runs nothing for it, and leaves what
 /// `after` waits for besides: `ZEXT_ERR_UNSUPPORTED` where `ZEXT_AFTER_ANSWER_LINK` asks for the link
-/// of a query no link brought, or of a session whose puts a router sends, `link` zero then; `Z_ERR_NULL` for a null `query` or `after`, or no `run`;
+/// of a query no link brought, one a session's router handed it among them, `link` zero then;
+/// `Z_ERR_NULL` for a null `query` or `after`, or no `run`;
 /// `Z_ERR_GENERIC` for a query no session answers; `Z_ERR_SESSION_CLOSED` for a session closed or
 /// gone; `Z_ERR_ENTITY_UNKNOWN` for a query whose answer is over already; `Z_EINVAL` where `after`
 /// waits for `query` already or its `awaits` names nothing; `ZEXT_ERR_BUSY` where 32 other queries

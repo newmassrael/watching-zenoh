@@ -479,7 +479,7 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
     /// outcome puts it, the line's speech marked for the keepalive's tick, and a link whose writer
     /// went closed to the sends behind. What the sender's place makes of it: sent, lost to the
-    /// link, or, let go on a group's route for a cause it reads as want of room
+    /// link, or, let go for a cause its route reads as want of room
     /// ([`RouteGroup::gives_up`]), given up as one the place found no room for, which is charged
     /// message by message, by the sender its push answers congested and by the place for the rest,
     /// so one message is one drop.
@@ -502,9 +502,10 @@ impl<R: SessionRuntime> TransportTx<R> {
         let _ = (reliability, priority);
         let given_up = matches!(
             outcome,
-            crate::link::LinkSendOutcome::Dropped(cause) if group.gives_up(cause)
+            crate::link::LinkSendOutcome::Dropped(cause)
+                if group.gives_up(cause, R::SENDS_END_IN_CALL)
         );
-        #[cfg(not(any(feature = "transport-stats", feature = "session-multicast")))]
+        #[cfg(not(any(feature = "transport-stats", wz_room_let_go)))]
         let _ = given_up;
         #[cfg(feature = "transport-stats")]
         if !given_up {
@@ -602,7 +603,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                 }
             }
         }
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_room_let_go)]
         if given_up {
             #[cfg(feature = "call-cause")]
             crate::write_failure::gave_up();
@@ -1232,8 +1233,8 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// The frames the session handed this link that it did not write, its handshake's messages,
     /// KeepAlives and Close, which carry nothing of a message, apart: each write the driver
     /// answered dropped, whatever the cause (a writer gone, a frame past what one write holds, no
-    /// buffer to write it in), and each frame a lend-only send gave up after it was encoded for
-    /// the link; and each it answered sent and dropped unwritten, as a link that ends holding what
+    /// buffer to write it in, a socket with no room, whose message may leave in a later one), and each
+    /// frame a lend-only send gave up after it was encoded for the link; and each it answered sent and dropped unwritten, as a link that ends holding what
     /// its wire had not taken does (`Self::count_unwritten`). Kept across a reconnect's placement,
     /// as the link's place is. A word wide, so it does not wrap in any life a link has.
     #[cfg(feature = "link-loss-count")]
@@ -1719,9 +1720,8 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
 }
 
 /// What a send place makes of what a link made of a frame handed to it ([`TransportTx::told`]):
-/// sent, lost to the link, or, on a group's route, given up as one the place found no room for. A
-/// build that sends to no group has no frame given up, so its answer is one of two, as whether the
-/// link took the frame is.
+/// sent, lost to the link, or given up as one the place found no room for. A build with no route that
+/// gives one up (`wz_room_let_go`) has an answer of two, as whether the link took the frame is.
 #[cfg(any(wz_emits_bytes, wz_ring_place))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Took {
@@ -1729,8 +1729,8 @@ pub(crate) enum Took {
     Sent,
     /// The link did not, and the frame is lost to it.
     Lost,
-    /// A group's frame its link let go for want of room ([`RouteGroup::gives_up`]).
-    #[cfg(feature = "session-multicast")]
+    /// A frame its link let go for want of room ([`RouteGroup::gives_up`]).
+    #[cfg(wz_room_let_go)]
     GivenUp,
 }
 
@@ -1742,7 +1742,7 @@ impl Took {
         match self {
             Self::Sent => crate::send_place::PlaceOffer::Sent,
             Self::Lost => crate::send_place::PlaceOffer::Failed,
-            #[cfg(feature = "session-multicast")]
+            #[cfg(wz_room_let_go)]
             Self::GivenUp => crate::send_place::PlaceOffer::NoRoom,
         }
     }
@@ -1754,10 +1754,11 @@ impl Took {
 /// (`DispatchStage::of_group`, [`Self::of_message`]). A group's send place gives up a frame its
 /// link let go for want of room, as one it found no room for (`send_place::PlaceOffer::NoRoom`),
 /// which the push that sent it answers congested and its sender counts, and the place charges each
-/// other message of it: a group's send never closes for room. A unicast session's frame is lost to
-/// its link instead, its loss settled by its session. A build that sends to no group holds nothing
-/// here, and every reading of it is the constant `false`; one whose routes hand no frame to a link
-/// or a ring's record has no reading of it, nor a route this.
+/// other message of it: a group's send never closes for room. A unicast session's place gives it up
+/// so too over a host's sockets (`wz_unicast_lets_go`), but where each send ends in its call
+/// (`SessionRuntime::SENDS_END_IN_CALL`): there the frame is lost to its link, its loss settled by
+/// its session. A build that sends to no group holds nothing here; one whose routes hand no frame to
+/// a link or a ring's record has no reading of it, nor a route this.
 #[cfg(any(wz_emits_bytes, wz_ring_place))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct RouteGroup {
@@ -1809,17 +1810,25 @@ impl RouteGroup {
     }
 
     /// Whether the route's send places give up, as one they found no room for, a frame their link
-    /// let go for `cause`: a group's do for want of room, and where its host refused the one
-    /// datagram, whose message its sender then owes. A message offered again until there is room is
-    /// lost where its host refused it, since no wait has the host take it.
+    /// let go for `cause`, in a session whose sends end in their call or not (`ends_in_call`): a
+    /// group's do for want of room, and where its host refused the one datagram, whose message its
+    /// sender then owes. A message offered again until there is room is lost where its host refused
+    /// it, since no wait has the host take it. A unicast session's do for want of room alone, its
+    /// message offered again within its wait, where its sends do not end in their call.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     #[inline(always)]
-    pub(crate) const fn gives_up(self, cause: crate::link::LinkDropCause) -> bool {
+    pub(crate) const fn gives_up(
+        self,
+        cause: crate::link::LinkDropCause,
+        ends_in_call: bool,
+    ) -> bool {
+        use crate::link::LinkDropCause;
+        let unicast =
+            cfg!(wz_unicast_lets_go) && !ends_in_call && matches!(cause, LinkDropCause::NoRoom);
         #[cfg(feature = "session-multicast")]
         {
-            use crate::link::LinkDropCause;
             match self.of {
-                GroupWay::Not => false,
+                GroupWay::Not => unicast,
                 #[cfg(all(feature = "session-unicast", feature = "alloc", wz_data_send))]
                 GroupWay::Tried => matches!(cause, LinkDropCause::NoRoom),
                 _ => matches!(cause, LinkDropCause::NoRoom | LinkDropCause::Refused),
@@ -1827,8 +1836,7 @@ impl RouteGroup {
         }
         #[cfg(not(feature = "session-multicast"))]
         {
-            let _ = cause;
-            false
+            unicast
         }
     }
 }
@@ -6211,30 +6219,42 @@ mod group_conduit_tests {
         assert_eq!(limits(true).conduit_of(Priority::DataHigh), expected);
     }
 
-    /// Only a group's route gives up a frame its link let go for want of room, a group's message
-    /// dispatched in place as much as its own drive's, and a build that sends to no group holds no
-    /// byte of what a route is to a group, which reads `false` for every route there: nothing of a
-    /// give-up is compiled into its sends. A datagram the host refused is given up so too, but that
-    /// of a message offered again until there is room, which is lost. Turned red by a unicast
-    /// session's route that gives one up, a group's that does not, a refused datagram whose sender
-    /// waits for the host to take it, or a build with no group that holds the answer.
+    /// A group's route gives up a frame its link let go for want of room, a group's message
+    /// dispatched in place as much as its own drive's, and over a host's sockets a unicast session's
+    /// does where its sends do not end in their call, whose message is then offered again. A datagram
+    /// the host refused is given up so on a group's route alone, but that of a message offered again
+    /// until there is room, which is lost. A build that sends to no group holds no byte of what a
+    /// route is to a group. Turned red by a unicast session's route that loses a frame its link had
+    /// no room for or gives one up in a session whose sends end in their call, a group's that does
+    /// not, a refused datagram whose sender waits for the host to take it, or a build with no group
+    /// that holds the answer.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     #[test]
-    fn only_a_group_gives_up_a_frame_its_link_let_go_for_room() {
+    fn a_route_gives_up_a_frame_its_link_let_go_for_room() {
         use super::RouteGroup;
         use crate::link::LinkDropCause;
-        let gives_up = |route: RouteGroup| {
+        let gives_up = |route: RouteGroup, ends_in_call: bool| {
             [
                 LinkDropCause::NoRoom,
                 LinkDropCause::Refused,
                 LinkDropCause::Oversize,
                 LinkDropCause::WriterGone,
             ]
-            .map(|cause| route.gives_up(cause))
+            .map(|cause| route.gives_up(cause, ends_in_call))
         };
         let group = cfg!(feature = "session-multicast");
-        assert_eq!(gives_up(RouteGroup::default()), [false; 4]);
-        assert_eq!(gives_up(RouteGroup::GROUP), [group, group, false, false]);
+        let unicast = cfg!(wz_unicast_lets_go);
+        assert_eq!(
+            gives_up(RouteGroup::default(), false),
+            [unicast, false, false, false]
+        );
+        assert_eq!(gives_up(RouteGroup::default(), true), [false; 4]);
+        for ends_in_call in [false, true] {
+            assert_eq!(
+                gives_up(RouteGroup::GROUP, ends_in_call),
+                [group || (unicast && !ends_in_call), group, false, false]
+            );
+        }
         #[cfg(all(
             feature = "session-multicast",
             feature = "session-unicast",
@@ -6243,11 +6263,11 @@ mod group_conduit_tests {
         ))]
         {
             assert_eq!(
-                gives_up(RouteGroup::of_message(true, false)),
+                gives_up(RouteGroup::of_message(true, false), true),
                 [true, true, false, false]
             );
             assert_eq!(
-                gives_up(RouteGroup::of_message(true, true)),
+                gives_up(RouteGroup::of_message(true, true), false),
                 [true, false, false, false]
             );
             for tries in [false, true] {
@@ -6258,9 +6278,8 @@ mod group_conduit_tests {
         assert_eq!(core::mem::size_of::<RouteGroup>(), usize::from(groups));
     }
 
-    /// A send place reads a link's answer as it is: taken as sent, lost as failed, and a group's
-    /// frame given up as one found no room for, which a build that sends to no group has none
-    /// of. Turned red by an answer read as another, or a give-up a build with no group can make.
+    /// A send place reads a link's answer as it is: taken as sent, lost as failed, and a frame given
+    /// up as one found no room for. Turned red by an answer read as another.
     #[cfg(any(wz_data_send, wz_ring_place))]
     #[test]
     fn a_links_answer_is_read_as_the_places() {
@@ -6268,7 +6287,7 @@ mod group_conduit_tests {
         use crate::send_place::PlaceOffer;
         assert_eq!(Took::Sent.offer(), PlaceOffer::Sent);
         assert_eq!(Took::Lost.offer(), PlaceOffer::Failed);
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_room_let_go)]
         assert_eq!(Took::GivenUp.offer(), PlaceOffer::NoRoom);
     }
 }
