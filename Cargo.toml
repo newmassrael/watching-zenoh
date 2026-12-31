@@ -203,11 +203,8 @@ members = [
     "crates/wz-library-abi",
     # The host's side of it, for every kind of library: opened, judged, begun and ended.
     "crates/wz-library-host",
-    # R311y492 (§5.22 plugin-dynamic-loading) — the host<->plugin C ABI contract,
-    # linked INDEPENDENTLY by the loader and by every plugin cdylib. Its own crate
-    # rather than a wz-session-core module precisely so a third-party plugin author
-    # can depend on the ABI without a session implementation behind it. no_std,
-    # zero deps, all repr(C).
+    # The C ABI of a plugin a node loads as a library: its table of names and calls. The loader and
+    # every plugin link it on their own, so a plugin's author takes no session implementation.
     "crates/wz-plugin-abi",
     # The face a package implements to hand a build its values and behaviour
     # (docs/design/package-extension-points.md): no_std with no dependency. The slot, the place a
@@ -215,15 +212,11 @@ members = [
     "crates/wz-package-face",
     # R311y492 — a REAL loadable plugin, cdylib-only so nothing can link it
     # directly and skip the dlopen boundary the proof is about. Depends on
-    # wz-plugin-abi and nothing else, which is itself the demonstration that the
-    # ABI crate suffices to author a plugin.
+    # the ABI's two crates and nothing else, which is itself the demonstration that
+    # they suffice to author a plugin.
     "crates/wz-plugin-example",
-    # R311y497 (§5.24 storage-mgr-dynamic-volume-loading) — the host<->volume C
-    # ABI contract, the storage-side twin of wz-plugin-abi. Its own crate for the
-    # same reason, and NOT merged into wz-plugin-abi: a plugin is started and
-    # stopped while a volume creates stores that are put to and enumerated, so one
-    # crate would make every plugin author link a storage vtable they never fill
-    # and would tie the two ABI version numbers together.
+    # The C ABI of a storage volume a host loads as a library. Not one crate with the plugin's: a
+    # plugin's author would link a storage's calls, and the two would share one major.
     "crates/wz-volume-abi",
     # R311y497 — a REAL loadable volume, cdylib-only so nothing can link it
     # directly and skip the dlopen boundary. DURABLE (one file per key) because

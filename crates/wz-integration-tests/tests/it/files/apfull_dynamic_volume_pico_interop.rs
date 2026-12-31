@@ -101,6 +101,7 @@ fn volume_so() -> PathBuf {
 fn plugin_so() -> PathBuf {
     wz_codegen_build::data_dir("crates/wz-plugin-example");
     wz_codegen_build::data_dir("crates/wz-plugin-abi");
+    wz_codegen_build::data_dir("crates/wz-library-abi");
     wz_codegen_build::data_dir("crates/wz-cdylib-build");
     wz_codegen_build::ensure_fixture("wz-plugin-example")
 }
@@ -666,7 +667,7 @@ fn apfull_without_the_loaded_volume_the_same_payload_mounts_nothing() {
 /// The `.so` is the real `wz-plugin-example`: a loadable object that exports
 /// `wz_plugin_entry` and no `wz_volume_entry`. That makes this the leg which
 /// justifies the two ABIs having distinct entry symbols — were they shared, the
-/// volume loader would resolve a plugin's vtable, and the ABI gate would pass while
+/// volume loader would resolve a plugin's table, and the ABI gate would pass while
 /// doing it, because the plugin's descriptor carries the plugin's own layout
 /// numbers.
 ///
@@ -700,7 +701,7 @@ fn apfull_a_non_volume_shared_object_is_refused_and_the_node_survives() {
     assert!(
         refusal.contains("wz_volume_entry"),
         "the refusal must name the MISSING VOLUME ENTRY SYMBOL — any other cause \
-         means the loader got far enough to read a plugin's vtable as a \
+         means the loader got far enough to read a plugin's table as a \
          volume's\n--- host ---\n{refusal}"
     );
 

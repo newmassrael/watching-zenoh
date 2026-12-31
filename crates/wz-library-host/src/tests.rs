@@ -220,6 +220,38 @@ fn a_refusal_carries_the_librarys_reasons_and_ends_nothing() {
     });
 }
 
+/// An instance the library left null is one as any other.
+///
+/// Turned red by a host that takes null for no instance and does not end it.
+#[test]
+fn a_null_instance_is_ended_as_any_other_is() {
+    unsafe extern "C" fn begin_null(
+        _host: *const HostTable,
+        _config: Text,
+        _why: Sink<Line>,
+        _out: *mut Instance,
+    ) -> c_int {
+        OK
+    }
+    unsafe extern "C" fn end_null(instance: Instance) {
+        assert!(instance.is_null());
+        done(String::from("ended"));
+    }
+    let table = Kind {
+        begin: Some(begin_null),
+        end: Some(end_null),
+        ..TABLE
+    };
+    let running = judged(&Entry::new(&table))
+        .unwrap()
+        .begin("one", None)
+        .unwrap();
+    assert!(running.instance().is_null());
+    assert!(taken().is_empty());
+    drop(running);
+    assert_eq!(taken(), ["ended"]);
+}
+
 /// Turned red by a configuration cut at the NUL inside it, or refused for it.
 #[test]
 fn a_configuration_with_a_nul_inside_arrives_whole() {
@@ -299,6 +331,34 @@ fn a_level_the_host_does_not_know_is_an_info() {
                 Level::INFO
             ]
         );
+    });
+}
+
+/// A library may log from threads of its own while its instance runs, two at once.
+///
+/// Turned red by a line told under another name or lost.
+#[test]
+fn a_line_of_the_librarys_own_thread_is_told_under_its_name() {
+    struct Lent(*const HostTable);
+    // SAFETY: the ABI lets the host's log be called from any thread while the table stands.
+    unsafe impl Sync for Lent {}
+    impl Lent {
+        fn table(&self) -> *const HostTable {
+            self.0
+        }
+    }
+    let host = Host::of("one");
+    let lent = Lent(host.table());
+    std::thread::scope(|threads| {
+        for _ in 0..2 {
+            threads.spawn(|| {
+                with_lines(|lines| {
+                    // SAFETY: `host` is dropped after the threads ended.
+                    unsafe { tell(lent.table(), LOG_WARN, "line") };
+                    assert_eq!(lines.taken(), [(Level::WARN, String::from("`one`: line"))]);
+                });
+            });
+        }
     });
 }
 

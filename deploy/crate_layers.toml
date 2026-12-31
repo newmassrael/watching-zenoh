@@ -372,6 +372,10 @@ crate = "wz-storage-volumes"
 on = ["wz-library-host", "wz-storage-filesystem"]
 
 [[peer]]
+crate = "wz-plugin-abi"
+on = ["wz-library-abi"]
+
+[[peer]]
 crate = "wz-tls-record"
 on = ["wz-capture"]
 

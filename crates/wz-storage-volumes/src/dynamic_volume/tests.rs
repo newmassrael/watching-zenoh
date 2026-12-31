@@ -21,6 +21,7 @@ fn example_volume() -> PathBuf {
 fn example_plugin() -> PathBuf {
     wz_codegen_build::data_dir("crates/wz-plugin-example");
     wz_codegen_build::data_dir("crates/wz-plugin-abi");
+    wz_codegen_build::data_dir("crates/wz-library-abi");
     wz_codegen_build::data_dir("crates/wz-cdylib-build");
     wz_codegen_build::ensure_fixture("wz-plugin-example")
 }

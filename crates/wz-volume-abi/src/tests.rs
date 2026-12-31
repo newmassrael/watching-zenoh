@@ -79,6 +79,7 @@ fn a_matching_volume_passes() {
     assert_eq!(entry.compatibility(), Compatibility::Ok);
     assert_eq!((entry.abi_major, entry.abi_minor), (ABI_MAJOR, ABI_MINOR));
 }
+
 /// Turned red by the plugin's symbol, which would have one library's table read as the other's, or by
 /// one `dlsym` cannot take.
 #[test]

@@ -1104,7 +1104,7 @@ Where (b)'s plugins manager stands: under `plugin-dynamic-loading` a `wz-zenoh` 
 plugins its `plugins` section names from libraries, on either engine, as upstream's runtime loads
 them (`zenoh/src/api/loader.rs` @ `pub(crate) fn load_plugins(`): a plugin's `__path__`, or its
 name looked up in `plugins_loading/search_dirs` when `plugins_loading/enabled` is on, the ABI
-gate of `wz-plugin-abi` at the library's entry, a `__required__` plugin that does not load
+gate of `wz-library-abi` at the library's entry, a `__required__` plugin that does not load
 refusing the open, and each later change below `plugins` retried for every plugin that does not
 run and refused below one that does, as upstream's admin space brings the manager to each change
 it is told of (`crates/wz-zenoh/src/api/loader.rs`, `Libraries::apply`; the change reaches it as
