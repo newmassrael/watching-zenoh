@@ -4332,8 +4332,16 @@ fn what_a_callback_says_to_a_node_that_opened_anew_goes_behind_a_join() {
                 let port = 10_000 + if moves { life } else { 0 };
                 let from = format!("udp/192.0.2.{STOCK}:{port}");
                 let put = build_push_literal("demo/heard", b"heard").expect("a put");
-                hand_in_from(&network, 1, &from, &beacon(STOCK));
-                hand_in_from(&network, 1, &from, &encode_frame_with_push(0, put, true));
+                let mut opens = beacon(STOCK);
+                let put = encode_frame_with_push(0, put, true);
+                // In one datagram too, which no step ends inside of.
+                if life % 2 == 0 {
+                    opens.extend_from_slice(&put);
+                    hand_in_from(&network, 1, &from, &opens);
+                } else {
+                    hand_in_from(&network, 1, &from, &opens);
+                    hand_in_from(&network, 1, &from, &put);
+                }
                 turns.turn_of(6, 1);
                 stock.reads(&network);
                 if stock.puts != 1 {
