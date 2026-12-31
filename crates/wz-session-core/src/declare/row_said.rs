@@ -13,7 +13,7 @@ pub enum Word {
     /// Its node said it, and nothing it sent since is known to be missing: its end was not said.
     #[default]
     Sure,
-    /// The same, its peer asked since for all it declares over a link that may have lost a word.
+    /// The same, its node asked since for it: a whole answer that leaves it out ends it.
     Again,
     /// Something its node sent since is missing, and may have been its end.
     Unsure,
@@ -121,20 +121,21 @@ impl Audience {
 /// How many codes of [`Marks`] say no ask of a key: those an entity's row holds.
 const UNASKED_CODES: u32 = 12;
 
-/// The code of [`Word::Again`].
-const AGAIN_CODE: u32 = 20;
+/// How many codes of [`Marks`] say no ask of one that is not sure: those an entity's row holds, in the four
+/// bits it has for them. The ones from [`UNASKED_CODES`] on are of [`Word::Again`].
+const ENTITY_CODES: u32 = 16;
 
 /// How many codes there are.
-const CODES: u32 = 21;
+const CODES: u32 = 24;
 
 impl Marks {
     /// These, by a number below [`CODES`].
     const fn code(self) -> u32 {
         let life = self.life as u32;
+        let untold = self.untold as u32;
         match self.word {
-            Word::Again => AGAIN_CODE,
-            Word::Asked if self.untold => 16 | life,
-            Word::Asked => UNASKED_CODES | life,
+            Word::Again if !self.former() => UNASKED_CODES | untold << 1 | life,
+            Word::Asked => ENTITY_CODES | untold << 2 | life,
             word => {
                 // One of a life that may be over is unsure whatever it says.
                 let at = if self.former() {
@@ -161,18 +162,18 @@ impl Marks {
                 _ => Life::Before,
             }
         }
-        if code >= AGAIN_CODE {
+        if code >= ENTITY_CODES {
             return Self {
-                word: Word::Again,
-                life: Life::Now,
-                untold: false,
+                word: Word::Asked,
+                life: life(code & 3),
+                untold: code & 4 != 0,
             };
         }
         if code >= UNASKED_CODES {
             return Self {
-                word: Word::Asked,
-                life: life(code & 3),
-                untold: code >= 16,
+                word: Word::Again,
+                life: life(code & 1),
+                untold: code & 2 != 0,
             };
         }
         let at = code % 6;
@@ -224,12 +225,14 @@ impl Marks {
     }
 
     /// An ask went out, on its key or on none that meets it: what an answer to one before says of it is
-    /// no answer to this one. One that is sure needs none.
+    /// no answer to this one. One that is sure stays so, and is what its node says still stands: a whole
+    /// answer to this one says it again.
     pub const fn asked(self, on_its_key: bool) -> Self {
-        let word = match self.word {
-            Word::Unsure | Word::Asked if on_its_key => Word::Asked,
-            Word::Asked => Word::Unsure,
-            word => word,
+        let word = match (self.sure(), on_its_key) {
+            (false, true) => Word::Asked,
+            (false, false) => Word::Unsure,
+            (true, true) => Word::Again,
+            (true, false) => Word::Sure,
         };
         Self { word, ..self }
     }
@@ -321,7 +324,7 @@ pub(super) const LAST_GIVEN: EntityId = GIVEN_IDS - 1;
 
 /// However late a session starts to count, a row keeps the ids it hands out for as long as this many.
 const _: () = assert!(
-    LAST_GIVEN - crate::wire_id::RequestNames::LAST_START >= 1 << 26,
+    LAST_GIVEN - crate::wire_id::RequestNames::LAST_START >= 1 << 25,
     "a token's row keeps the ids a session hands out"
 );
 
@@ -457,8 +460,8 @@ impl RowSaid {
     }
 
     /// The same declaration of `kind`, of which `marks` is known. A token taken back over another link
-    /// carries none: its row stands for its own word alone. No ask is told apart by the row of a
-    /// subscriber or a queryable, which each ask is on.
+    /// carries none: its row stands for its own word alone. Of a subscriber or a queryable that is not
+    /// sure no ask is told apart, as each is on it.
     #[cfg_attr(feature = "session-multicast", inline(never))]
     pub fn marked(self, kind: DeclKind, marks: Marks) -> Self {
         if kind == DeclKind::Token {
@@ -469,12 +472,11 @@ impl RowSaid {
             let at = marks.code().wrapping_mul(GIVEN_IDS);
             return Self::of_word(at.wrapping_add(self.given()));
         }
-        let word = if marks.word == Word::Sure {
-            Word::Sure
-        } else {
-            Word::Unsure
+        let word = match marks.word {
+            Word::Asked => Word::Unsure,
+            word => word,
         };
-        // Below `UNASKED_CODES`, in four bits.
+        // Below `ENTITY_CODES`, in four bits.
         let code = Marks { word, ..marks }.code() as u16;
         Self([
             self.0[0] & !(3 << LOW_MARKS) | (code & 3) << LOW_MARKS,
@@ -681,7 +683,7 @@ mod tests {
         use crate::wire_id::RequestNames;
         for drawn in (0..64).map(|part| part << 26) {
             let from = RequestNames::entities_from(&[1; 4], drawn);
-            for given in [from, from + 1, from + (1 << 26)] {
+            for given in [from, from + 1, from + (1 << 25)] {
                 assert_eq!(RowSaid::token(given).given(), given, "from {from:#x}");
             }
         }
@@ -754,9 +756,12 @@ mod tests {
                     );
                     // Each ask is on every one of them.
                     let read = said.marks(kind);
-                    assert_eq!(read.sure(), marks.word == Word::Sure);
-                    assert_eq!((read.life, read.untold), (marks.life, marks.untold));
-                    assert_eq!(said.unheard(kind), !read.sure());
+                    let word = match marks.word {
+                        Word::Asked => Word::Unsure,
+                        word => word,
+                    };
+                    assert_eq!(read, Marks { word, ..marks });
+                    assert_eq!(said.unheard(kind), word != Word::Sure);
                 }
             }
         }
@@ -826,7 +831,7 @@ mod tests {
                 let asked = marks.asked(on);
                 assert_eq!(of(asked), as_it_was);
                 assert_eq!(asked.sure(), marks.sure());
-                assert_eq!(asked.word == Word::Asked, on && !marks.sure());
+                assert_eq!(matches!(asked.word, Word::Asked | Word::Again), on);
                 let again = marks.asked_again(on);
                 assert_eq!(of(again), as_it_was);
                 assert_eq!(
@@ -894,12 +899,17 @@ mod tests {
             assert_eq!(again.given(), 7, "as it came to be so");
             assert!(!again.stands(EntityId::MAX));
         }
-        let asked_again = sure.changed(kind, 7, |marks| marks.asked_again(true));
-        assert!(
-            asked_again.stands(5),
-            "CONTROL: nothing of it is known to be missing"
-        );
-        assert!(asked_again.unheard(kind));
+        for asks in [
+            |marks: Marks| marks.asked_again(true),
+            |marks: Marks| marks.asked(true),
+        ] {
+            let asked = sure.changed(kind, 7, asks);
+            assert!(
+                asked.stands(5) && asked.stands(9),
+                "CONTROL: nothing of it is known to be missing"
+            );
+            assert!(asked.unheard(kind));
+        }
         for gone in [
             sure.changed(kind, 7, |marks| marks.told(false)),
             unsure.changed(kind, 7, |marks| marks.told(false)),
@@ -930,8 +940,7 @@ mod tests {
             [true, false, true, true],
             [false, true, false, false],
         );
-        // A member's row is never asked for again while it is sure.
-        for marks in (every_mark().into_iter()).filter(|marks| marks.word != Word::Again) {
+        for marks in every_mark() {
             let said = RowSaid::token(7).marked(kind, marks);
             let told = if marks.sure() { every } else { held };
             for member in [true, false] {

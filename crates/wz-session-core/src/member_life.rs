@@ -112,6 +112,8 @@ pub(crate) struct Held {
     pub numbers: Option<Numbers>,
     /// Those held there before its last JOIN read as unknown, till a frame went on from that JOIN.
     pub was: Option<Numbers>,
+    /// Those held at the address it was met at last, where that is another.
+    pub since: Option<Numbers>,
 }
 
 /// What a JOIN or a frame says of the life held, as `group_member.scxml` is given it.
@@ -171,7 +173,12 @@ pub(crate) fn judge_join(said: Option<SaidLife>, sent: Sn, ring: Sn, held: Held)
         } else if held.last {
             member_life(ring, sent, held.was)
         } else {
-            member_life(ring, sent, held.numbers)
+            // A node counts what it says from all its addresses by one number: back at one, it goes on from
+            // what it said at the last as well, or began again.
+            match held.since.map(|since| member_life(ring, sent, Some(since))) {
+                Some(MemberLife::Unknown) => MemberLife::Unknown,
+                _ => member_life(ring, sent, held.numbers),
+            }
         },
     }
 }
@@ -368,6 +375,7 @@ mod tests {
                 last,
                 numbers,
                 was,
+                since: None,
             };
             let Judged { life, was } = judge_join(None, sn::from_wire(7), ring, held);
             (life, was)
@@ -387,9 +395,35 @@ mod tests {
             last: false,
             numbers: None,
             was: None,
+            since: None,
         };
         let met = judge_join(None, sn::from_wire(7), ring, held);
         assert_eq!((met.life, met.was), (Unknown, Unknown));
+    }
+
+    /// A node back at an address goes on there where what it states is past what it said at the address it
+    /// was met at since, or states no less than its last JOIN there with nothing said behind it. Turned red
+    /// by a JOIN read by the numbers of its own address alone.
+    #[test]
+    fn a_join_from_an_address_left_goes_on_from_what_was_said_since() {
+        let ring = sn::mask_from_res(2);
+        let read = |since| {
+            let held = Held {
+                life: Some(HeldLife::default()),
+                last: false,
+                numbers: numbers(6, 6),
+                was: None,
+                since,
+            };
+            judge_join(None, sn::from_wire(7), ring, held).was
+        };
+        use MemberLife::{Same, Unknown};
+        for goes_on in [None, numbers(5, 6), numbers(6, 7)] {
+            assert_eq!(read(goes_on), Same, "{goes_on:?}");
+        }
+        for over in [numbers(7, 7), numbers(9, 8), numbers(900, 800)] {
+            assert_eq!(read(over), Unknown, "{over:?}");
+        }
     }
 
     /// One that says the number is told by it at whichever address, and by no number of its channel but
@@ -405,6 +439,7 @@ mod tests {
                 last,
                 numbers,
                 was: None,
+                since: None,
             };
             let judged = judge_join(said, sn::from_wire(7), ring, held);
             assert_eq!(judged.was, Unknown);
@@ -440,6 +475,7 @@ mod tests {
             last: true,
             numbers: numbers(900, 901),
             was: numbers(6, 6),
+            since: None,
         };
         let read = |sent| judge_frame(sn::from_wire(sent), ring, held);
         assert_eq!(read(901).life, MemberLife::Same);

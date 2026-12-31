@@ -494,6 +494,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ) -> Judged {
         let seat = home.and_then(|home| self.seat(home));
         let last = row.is_some_and(|row| self.is_met_last(row));
+        let since = seat
+            .filter(|_| !last)
+            .map(|seat| usize::from(seat.last.get()));
         let held = Held {
             life: seat.map(|seat| seat.node.life.get()),
             last,
@@ -501,6 +504,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 .and_then(|row| self.peers.get(row))
                 .and_then(PeerSlot::numbers),
             was: seat.and_then(|seat| seat.was()).filter(|_| last),
+            since: since
+                .and_then(|row| self.peers.get(row))
+                .and_then(PeerSlot::numbers),
         };
         judge_join(said, sent, ring, held)
     }
@@ -783,9 +789,24 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The row the node `zid` was heard from least lately of those it stands at: `None` of one that stands
     /// at none, or whose row is kept for what is still to be told of it.
     pub(super) fn heard_first_at(&self, zid: &SessionZid) -> Option<usize> {
-        let rows = self.rows_of(self.home_of(zid)?);
-        rows.filter(|(_, slot)| slot.stands() && !slot.told.holds())
-            .min_by_key(|(_, slot)| slot.rx.lapse_due_ms())
+        self.first_heard(self.home_of(zid)?, |slot| !slot.told.holds())
+    }
+
+    /// The row whose lease is over first of those the node of row `row`, which stands there, stands at.
+    pub(super) fn fell_first(&self, row: usize) -> usize {
+        let first = self
+            .home_at(row)
+            .and_then(|at| self.first_heard(at, |_| true));
+        first.unwrap_or(row)
+    }
+
+    /// Of the rows the node of seat `home` stands at the one whose lease is over first, where `which`
+    /// holds of it.
+    fn first_heard(&self, home: usize, which: impl Fn(&PeerSlot<W>) -> bool) -> Option<usize> {
+        let rows = self
+            .rows_of(home)
+            .filter(|(_, slot)| slot.stands() && which(slot));
+        rows.min_by_key(|(_, slot)| slot.rx.lapse_due_ms())
             .map(|(at, _)| at)
     }
 
@@ -903,6 +924,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             last,
             numbers: before,
             was: seat.was(),
+            since: None,
         };
         let Judged { life, was } =
             judge_frame(sn::from_wire(head.sn), slot.rx.gates().ring(), held);
@@ -1610,6 +1632,44 @@ mod tests {
         assert!(walks(&mut d, ends_ms - 1).is_empty());
         let over = walks(&mut d, ends_ms);
         assert_eq!(over, [(false, [Duty::SweepFormer].into())]);
+    }
+
+    /// A node back at an address by the number it left it with is in the life it had there only where that
+    /// goes on from what it said at the address it was met at since: one behind that began again, and what
+    /// was said since ends with a lease. Turned red by a JOIN read by the numbers of its own address alone
+    /// (`judge_join`).
+    #[test]
+    fn a_node_back_behind_what_it_said_elsewhere_began_again() {
+        for (stated, back) in [
+            (0, vec![Duty::DoubtLife]),
+            (1, vec![Duty::KeepFormer, Duty::LinesUnsure]),
+        ] {
+            let mut d = table::<4>();
+            let _ = joins(&mut d, (ZID_A, SRC_A), None, 0, 1_000);
+            let _ = joins(&mut d, (ZID_A, SRC_B), None, 0, 2_000);
+            let said = says(&mut d, SRC_B, 0, 2_500);
+            assert_eq!(said.judged.verdict(), Some(RxAdmit::Accept));
+            let met = joins(&mut d, (ZID_A, SRC_A), None, stated, 3_000);
+            assert_eq!(told(met.duties), back, "{stated}");
+        }
+    }
+
+    /// Of a node whose addresses are both silent for a lease as one walk comes by, the one it was heard at
+    /// last is where it is met: a frame from there brings it back. Turned red by addresses let go of in the
+    /// order of their rows (`MulticastDispatcher::fell_first`).
+    #[test]
+    fn a_node_silent_at_two_addresses_is_left_at_the_last() {
+        let mut d = table::<4>();
+        let life = Some((7, 0));
+        for (src, now_ms) in [(SRC_A, 1_000), (SRC_B, 2_000), (SRC_A, 3_000)] {
+            let _ = joins(&mut d, (ZID_A, src), life, 0, now_ms);
+        }
+        let gone = walks(&mut d, 3_000 + LEASE_MS + 1);
+        assert_eq!(gone.len(), 2);
+        assert_eq!(gone[1], (true, [Duty::Went].into()));
+        let back = says(&mut d, SRC_A, 0, 12_000);
+        assert_eq!(back.judged.verdict(), Some(RxAdmit::Accept));
+        assert!(back.arrived.is_some());
     }
 
     /// A node a word of was lost is asked behind the JOIN it is owed, once, and the ask ends as the node's

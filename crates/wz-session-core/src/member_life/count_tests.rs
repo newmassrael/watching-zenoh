@@ -22,6 +22,7 @@ fn joins(said: SaidLife, life: HeldLife) -> (MemberLife, HeldLife) {
             stated: 6,
         }),
         was: None,
+        since: None,
     };
     let judged = judge_join(Some(said), sn::from_wire(7), sn::mask_from_res(2), held);
     (judged.life, life.after(Some(said), judged.life))

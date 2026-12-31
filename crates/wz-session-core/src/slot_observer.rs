@@ -3613,8 +3613,8 @@ mod tests {
     /// Of what a member did not say again as it was asked, one walk takes the tokens on a key it was asked
     /// for on, and another its subscribers and queryables; of one that began again both leave what it
     /// was in the life before to a third. The CONTROLs are a token said again and another member's.
-    /// Turned red by a mark that reads no key (`RemoteDeclPeer::asked_lines`), or by a walk that takes
-    /// what no ask was for (`MemberRows::next_in`).
+    /// Turned red by a mark that reads no key, or passes over what is sure (`RemoteDeclPeer::asked_lines`),
+    /// or by a walk that takes what no ask was for (`MemberRows::next_in`).
     #[cfg(all(
         feature = "alloc",
         feature = "rx-control",
@@ -3632,7 +3632,7 @@ mod tests {
     fn an_answer_lets_go_of_the_tokens_it_was_the_end_of_alone() {
         use crate::multicast_member_scope::MemberRows;
         let token = |id, key| fx::stamped(fx::declare(fx::decl_token(id, 0, Some(key))));
-        let id = |id: u64| (1 << 32) | id;
+        let id = |id: u64| crate::wire_id::sender_entity_id(1, id);
         let mut f = fixture(false);
         for declare in [
             fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some("@home/sub")))),
@@ -3652,18 +3652,32 @@ mod tests {
                 crate::thin_call::Consult::new(&|_: &str| false),
             );
         }
+        // Sure as the ask goes out: said ahead of it, they are the answer's to say again.
+        for declare in [
+            token(6, "home/sure"),
+            token(7, "home/@one/sure"),
+            fx::stamped(fx::declare(fx::decl_subscriber(8, 0, Some("home/sub")))),
+        ] {
+            take_from_member(&mut f, 1, &declare);
+        }
         f.peers.remote_mut().asked_lines(
             1,
             crate::thin_call::Consult::new(&|key: &str| !key.contains('@')),
         );
         take_from_member(&mut f, 1, &token(5, "home/again"));
+        let after = fx::stamped(fx::declare(fx::decl_queryable(9, 0, Some("home/ask/more"))));
+        take_from_member(&mut f, 1, &after);
         assert_eq!(
             retract(&mut f, MemberRows::asked_of(1, false)),
-            [("token", id(3), 1)]
+            [("token", id(3), 1), ("token", id(6), 1)]
         );
         assert_eq!(
             retract(&mut f, MemberRows::rest_of(1)),
-            [("subscriber", id(1), 1), ("queryable", id(2), 1)]
+            [
+                ("subscriber", id(1), 1),
+                ("subscriber", id(8), 1),
+                ("queryable", id(2), 1)
+            ]
         );
         assert!(retract(&mut f, MemberRows::former_of(1)).is_empty());
         let rest = MemberRows::asked_of(1, true);
@@ -3675,8 +3689,16 @@ mod tests {
             crate::thin_call::Consult::new(&|_: &str| false),
         );
         let former = retract(&mut f, MemberRows::former_of(1));
-        let nameless = crate::declare::remote::nameless(5);
-        assert_eq!(former, [("token", id(nameless), 1)]);
+        let nameless = |at| id(crate::declare::remote::nameless(at));
+        assert_eq!(
+            former,
+            [
+                ("queryable", nameless(9), 1),
+                ("token", nameless(5), 1),
+                ("token", nameless(7), 1)
+            ],
+            "CONTROL: said since, or on a key the ask was not for"
+        );
     }
 
     /// What a departed member still has declared is retracted kind by kind (its subscribers, its

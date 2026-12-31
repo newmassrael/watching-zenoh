@@ -1987,7 +1987,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     }
 
     /// The node tagged `sender` is asked for what it declares, its tokens on the keys `asked` answers
-    /// `true` of among that: what of it is not sure, a whole answer that leaves it out ends.
+    /// `true` of among that: a whole answer that leaves one of them out ends it, sure or not.
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-declare",
@@ -1998,7 +1998,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     pub fn asked_lines(&mut self, sender: u64, asked: Consult<'_, str>) {
         let (peer, keys) = self.parts();
         peer.change_member(keys, sender, 0, &mut |kind, key, marks| {
-            marks.asked(kind != DeclKind::Token || (!marks.sure() && asked.call(key)))
+            marks.asked(kind != DeclKind::Token || asked.call(key))
         });
     }
 
