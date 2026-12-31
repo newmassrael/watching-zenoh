@@ -105,7 +105,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait.goes_first(put.by.block_first());
         let failed = core::cell::Cell::new(None);
         #[cfg(wz_write_reports)]
-        let reported = put.reported();
+        let reported = put
+            .asks_report()
+            .map(crate::engine::link_report::ReportedLegs::new);
         // A program that drives the session makes again what no link took, so it is told of it.
         let told = droppable && self.program_drives();
         #[cfg(wz_write_reports)]
@@ -463,7 +465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 // Nobody comes back for what the link keeps of a request its get ended before it left
                 // whole.
-                #[cfg(all(feature = "query", wz_owes_answers))]
+                #[cfg(wz_request_waits)]
                 if matches!(by, OwedBy::Get(_)) && sent.fate == LegFate::NoRoom && wait.is_over() {
                     actions.give_chain(&|kept| kept == sender, 0);
                 }

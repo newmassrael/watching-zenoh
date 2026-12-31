@@ -1523,12 +1523,6 @@ fn put_riding(
     )
 }
 
-/// The messages the links of `session` lost.
-#[cfg(feature = "link-facts")]
-fn lost_on_links(session: &IpEngine) -> u64 {
-    wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
-}
-
 /// While the hub's face to C has no room, every put B sends reaches D, and none waits for C: the
 /// router writes each leg to C without waiting and holds what C's link has no room for. Once C's
 /// link has room again, what was held reaches C, in the order B sent it: the hub's read writes
@@ -3785,6 +3779,12 @@ mod routed_queries {
             assert_eq!(issued, Ok(1));
             assert_eq!(world.end(&leg), (vec![b"d".to_vec()], Vec::new()));
         });
+    }
+
+    /// The messages the links of `session` lost.
+    #[cfg(feature = "link-facts")]
+    fn lost_on_links(session: &IpEngine) -> u64 {
+        wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
     }
 
     /// What the routing session puts or asks is lost once on C's full link where D's took it, or where

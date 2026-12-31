@@ -221,14 +221,14 @@ const HANDS_AFTER: u8 = 0x04;
 #[cfg(feature = "reply-loss-marks")]
 const WAITS_ROOM: u8 = 0x40;
 
-/// In [`RepliesSaid`]: the issue of a snapshot left those of the session's own tokens that are ahead of
-/// it to the thread that ends the call of it that ran ([`GetRow::own_tokens_left`]).
+/// In [`RepliesSaid`]: the issue of a snapshot left the tokens its session knows that it had yet to hand
+/// it to the thread that ends the call of it that ran ([`GetRow::tokens_left`]).
 #[cfg(feature = "liveliness-get")]
-const OWN_LEFT: u8 = 0x80;
+const TOKENS_LEFT: u8 = 0x80;
 
 #[cfg(all(feature = "liveliness-get", feature = "reply-loss-marks"))]
 const _: () = assert!(
-    OWN_LEFT
+    TOKENS_LEFT
         & (1 | LOST_SINCE
             | HANDS_AFTER
             | WAITS_ROOM
@@ -241,7 +241,7 @@ const _: () = assert!(
 
 /// What a get's row says of its replies: whether they are handed with their timestamps
 /// (`entity-timestamp-opt-in`), read once as the get is asked, whether some are left to be handed
-/// ([`OWN_LEFT`]), and in a build a reader of it is in what a loss says of them ([`LOST_SINCE`],
+/// ([`TOKENS_LEFT`]), and in a build a reader of it is in what a loss says of them ([`LOST_SINCE`],
 /// [`HANDS_AFTER`]) and what the get is short of so far ([`ShortOf`], [`WAITS_ROOM`]), written with the
 /// session held and read by the call that runs.
 pub(super) struct RepliesSaid(AtomicU8);
@@ -494,16 +494,56 @@ impl MembersAsked {
     }
 }
 
+/// How a get judges the replies it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Judged {
+    /// By the key it was asked on, where its row keeps one, and consolidated so.
+    By(ConsolidationMode),
+    /// Not at all, though its row keeps the key it was asked on: a snapshot whose session hands each token
+    /// that answers it ([`crate::reply_acceptance::ReplyAcceptance::Unjudged`]).
+    #[cfg(feature = "liveliness-get")]
+    NotAtAll,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<Judged>() == core::mem::size_of::<ConsolidationMode>(),
+    "a row takes no byte more for it"
+);
+
+impl Judged {
+    /// How a get that accepts `accept` and consolidates by `mode` does.
+    pub(super) fn of(
+        accept: crate::reply_acceptance::ReplyAcceptance<'_>,
+        mode: ConsolidationMode,
+    ) -> Self {
+        match accept {
+            #[cfg(feature = "liveliness-get")]
+            crate::reply_acceptance::ReplyAcceptance::Unjudged(_) => Self::NotAtAll,
+            _ => Self::By(mode),
+        }
+    }
+
+    /// How the replies are consolidated.
+    pub(super) const fn mode(self) -> ConsolidationMode {
+        match self {
+            Self::By(mode) => mode,
+            #[cfg(feature = "liveliness-get")]
+            Self::NotAtAll => ConsolidationMode::None,
+        }
+    }
+}
+
 /// A get the session waits on, every column of it in one row: the key its replies must
 /// intersect, how they are consolidated over every leg, which faces still owe their Final, when
 /// it ends unanswered, how it stands, whether a reply is
 /// handed with its timestamp, whom it was asked for, and the callback. The request id its legs carry
 /// is its handle's ([`super::request_of`]) but where a link keeps the session to a narrower one.
 pub struct GetRow<Key, Cb, L> {
-    /// `None` for a get that takes a reply on any key (zenoh-pico's `_anyke`).
+    /// The key the get was asked on; `None` for a query that takes a reply on any key (zenoh-pico's
+    /// `_anyke`).
     pub(super) gate: Option<Key>,
-    /// One mode for the get, whatever leg a reply comes by.
-    pub(super) mode: ConsolidationMode,
+    /// How each reply is judged, whatever leg it comes by.
+    pub(super) mode: Judged,
     /// The faces whose legs owe it a Final: what the get waits on.
     pub(super) owed: L,
     /// Its deadline in the driver's clock, `u64::MAX` for a get that waits with none.
@@ -576,7 +616,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     ) -> Self {
         Self {
             gate,
-            mode,
+            mode: Judged::By(mode),
             owed,
             until,
             fate: FateCell::standing(),
@@ -681,7 +721,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
 
     /// How its replies are consolidated.
     pub fn mode(&self) -> ConsolidationMode {
-        self.mode
+        self.mode.mode()
     }
 
     /// The faces its legs are owed a Final by.
@@ -880,24 +920,18 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.beside == OWN_TOKENS_HANDED && !self.is_query()
     }
 
-    /// Whether the session's own tokens still ahead of the get, a snapshot, are left to be handed by the
-    /// thread that ends a call of it, with the leg they are owed on to end after them
-    /// (`SessionTables::leave_own_tokens`).
+    /// Whether the tokens its session knows are left to be handed to the get, a snapshot, by the thread
+    /// that ends a call of it, with the legs they are owed on to end after them
+    /// (`SessionTables::leave_tokens`).
     #[cfg(feature = "liveliness-get")]
-    pub fn own_tokens_left(&self) -> bool {
-        self.replies.has(OWN_LEFT) && self.own_tokens_ahead().is_some()
+    pub fn tokens_left(&self) -> bool {
+        self.replies.has(TOKENS_LEFT)
     }
 
-    /// Leave them so, with the session held.
+    /// Say whether they are, with the session held.
     #[cfg(feature = "liveliness-get")]
-    pub(super) fn leave_own_tokens(&self) {
-        self.replies.set(OWN_LEFT, true);
-    }
-
-    /// Whether they were left so, whether or not any is ahead still.
-    #[cfg(feature = "liveliness-get")]
-    pub(super) fn had_own_tokens_left(&self) -> bool {
-        self.replies.has(OWN_LEFT)
+    pub(super) fn leave_tokens(&self, left: bool) {
+        self.replies.set(TOKENS_LEFT, left);
     }
 
     /// The session's own tokens answer the get, a snapshot, those of the rows before `from` handed;
@@ -963,6 +997,16 @@ impl<Key, Cb, Lt: RowLatch, L> LatchedRow for GetRow<Key, Latched<Cb, Lt>, L> {
 impl<Key: KeyBacking, Cb, L> GetRow<Key, Cb, L> {
     /// The key a reply must intersect, `None` when any key is taken.
     pub fn gate(&self) -> Option<&str> {
+        match self.mode {
+            Judged::By(_) => self.gate.as_ref().map(KeyBacking::as_str),
+            #[cfg(feature = "liveliness-get")]
+            Judged::NotAtAll => None,
+        }
+    }
+
+    /// The key the get, a snapshot, was asked on, which the tokens its session knows are read by.
+    #[cfg(feature = "liveliness-get")]
+    pub fn asked_key(&self) -> Option<&str> {
         self.gate.as_ref().map(KeyBacking::as_str)
     }
 
@@ -1312,6 +1356,21 @@ mod tests {
         assert!(row.answered_by(Some(&[1, 2, 3])));
     }
 
+    /// A snapshot whose session hands each token that answers it takes one on another key than its own,
+    /// which its row keeps all the same. CONTROL: the same row judging by its key. Turned red by a key
+    /// kept that judges (`GetRow::gate`).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_key_kept_beside_no_judgement_refuses_no_reply() {
+        let off = crate::declare::liveliness_get::token_reply(9, "b");
+        let mut snapshot = row(Some("a")).asked_under(9);
+        assert!(!snapshot.admits(&off), "CONTROL");
+        snapshot.mode = Judged::NotAtAll;
+        assert_eq!((snapshot.gate(), snapshot.asked_key()), (None, Some("a")));
+        assert_eq!(snapshot.mode(), ConsolidationMode::None);
+        assert!(snapshot.admits(&off));
+    }
+
     #[cfg(feature = "liveliness-get")]
     #[test]
     fn a_row_asked_under_an_interest_is_a_snapshots() {
@@ -1336,13 +1395,14 @@ mod tests {
             assert!(!snapshot.own_tokens_handed(), "{from}");
             assert_eq!(snapshot.narrow(), 0, "{from}");
         }
-        assert!(!snapshot.own_tokens_left());
-        snapshot.leave_own_tokens();
-        assert!(snapshot.own_tokens_left());
+        assert!(!snapshot.tokens_left());
+        snapshot.leave_tokens(true);
+        assert!(snapshot.tokens_left());
         assert_eq!(snapshot.shows_time(), row(None).shows_time(), "a bit apart");
         snapshot.hand_own_tokens_from(None);
-        assert!(!snapshot.own_tokens_left(), "none is ahead");
-        assert!(snapshot.had_own_tokens_left());
+        assert!(snapshot.tokens_left(), "a peer's may be ahead");
+        snapshot.leave_tokens(false);
+        assert!(!snapshot.tokens_left());
         assert_eq!(snapshot.own_tokens_ahead(), None);
         assert!(snapshot.own_tokens_handed());
         assert_eq!(snapshot.narrow(), 0);

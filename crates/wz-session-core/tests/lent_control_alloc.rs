@@ -362,7 +362,7 @@ fn every_interest_writer_costs_the_heap_nothing_and_its_builder_costs_it_somethi
         )),
         owned_window!(owned_interest::build_interest_propagated(
             11,
-            InterestKinds::QUERYABLES,
+            InterestKinds::KEYEXPRS | InterestKinds::QUERYABLES,
             true,
             false,
             Some((0, Some(key)))

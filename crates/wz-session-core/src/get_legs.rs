@@ -126,7 +126,7 @@ pub(crate) fn owed_bit(at: usize) -> Option<(usize, u64)> {
 }
 
 /// Whether `owed` sets the bit of place `at`.
-fn bit_set(owed: &[u64], at: usize) -> bool {
+pub(crate) fn bit_set(owed: &[u64], at: usize) -> bool {
     owed_bit(at).is_some_and(|(word, bit)| owed.get(word).is_some_and(|held| held & bit != 0))
 }
 

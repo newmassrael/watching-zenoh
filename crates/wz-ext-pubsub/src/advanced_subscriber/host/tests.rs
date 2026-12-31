@@ -188,6 +188,10 @@ pub(crate) struct Script {
     behind: Mutex<Vec<SessionZid>>,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
+    /// Whether the node of an answer has one cache alone to answer with, and of whom and on what key that was
+    /// asked.
+    one_cache: AtomicBool,
+    caches_asked: Mutex<Vec<(Vec<u8>, String)>>,
     /// The nodes that gave all of their answer to each get that is out.
     answered: Mutex<Vec<SessionZid>>,
     /// The nodes a get that is out waits for.
@@ -508,8 +512,11 @@ impl Script {
 
 impl wz_capi_port::KeyHolds for Script {
     // The script declares no key (`acquire_keyexpr` above), so no hold reaches here.
-    fn release_keyexpr(&self, _row: wz_session_core::session_tables::KeyexprHandle) -> bool {
-        false
+    fn release_keyexpr(
+        &self,
+        _row: wz_session_core::session_tables::KeyexprHandle,
+    ) -> wz_capi_port::Retraction {
+        wz_capi_port::Retraction::Retracted
     }
 
     // The script declares no key, so no row is its.
@@ -987,6 +994,12 @@ impl wz_capi_port::SessionApi for Script {
         assert!(node != &ZID[..], "a publisher of this session");
         assert_eq!(since, self.links_moved(), "as they were at the declare");
         self.telling.load(Ordering::SeqCst)
+    }
+
+    fn one_answers(&self, node: &[u8], keyexpr: &str) -> bool {
+        let mut asked = self.caches_asked.lock().unwrap();
+        asked.push((node.to_vec(), keyexpr.to_owned()));
+        self.one_cache.load(Ordering::SeqCst)
     }
 
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
@@ -8148,6 +8161,161 @@ fn reading_its_count_in(
     runs(&script, &read, &losses);
     drop(subscriber);
     drop(script);
+}
+
+/// The live [`stamped`] of the same publisher's node.
+fn stamped_live(v: u8) -> Sample {
+    let mut sample = sample(0, v);
+    sample.source_info = None;
+    sample.timestamp = TimestampHint::new(u64::from(v) << 32, &[0x02]);
+    sample
+}
+
+/// A subscriber that asks for the history, of an engine that tells of room, the node of whose answers has
+/// one cache alone to answer with where `one`.
+fn asking_caches(one: bool) -> (Arc<Script>, Recorded) {
+    let script = Script::new(1);
+    script.tells_room.store(true, Ordering::SeqCst);
+    script.one_cache.store(one, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let recorded = recording(&script, options);
+    (script, recorded)
+}
+
+/// What the one cache of a node answers goes on as it comes, from the second sample on, which tells that
+/// the oldest come first; a live one waits for the answer's end, as one between two of the answer is
+/// older than what is still to come. The node is asked of once an answer, on the history's key. The
+/// CONTROL is a node of which nothing is known, whose samples all wait. Turned red by a source that waits
+/// for its history's end whoever answers (`SourceState::runs`), or by a live sample that goes on with
+/// the answer's.
+#[test]
+fn what_one_cache_answers_goes_on_as_it_comes() {
+    for one in [false, true] {
+        let (script, (_subscriber, delivered, _misses)) = asking_caches(one);
+        let so_far = |on: &[u8]| {
+            let on = if one { on } else { &[] };
+            assert_eq!(*delivered.lock().unwrap(), on, "one {one}");
+        };
+        script.reply(0, 0, &stamped(10));
+        so_far(&[]);
+        script.reply(0, 0, &stamped(20));
+        so_far(&[10, 20]);
+        script.callback(0)(&stamped_live(35).record());
+        script.reply(0, 0, &stamped(30));
+        so_far(&[10, 20, 30]);
+        script.reply(0, 0, &stamped(40));
+        so_far(&[10, 20, 30]);
+        script.answer_leg(0, 0);
+        assert_eq!(*delivered.lock().unwrap(), [10, 20, 30, 35, 40]);
+        let asked = script.caches_asked.lock().unwrap().clone();
+        assert_eq!(asked, [(vec![0x02], "demo/data/@adv/**".to_owned())]);
+    }
+}
+
+/// A cache that answers with the latest first tells it by its second sample: all of it waits for the end
+/// and goes on in the order of the times. Turned red by an answer handed on before two samples of it tell
+/// its order (`Held::ascends`).
+#[test]
+fn what_one_cache_answers_the_latest_first_waits_for_its_end() {
+    let (script, (_subscriber, delivered, _misses)) = asking_caches(true);
+    for v in [30, 20, 10] {
+        script.reply(0, 0, &stamped(v));
+    }
+    assert!(delivered.lock().unwrap().is_empty());
+    script.answer_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 20, 30]);
+}
+
+/// The end of the link amid what one cache answers leaves nothing of it held, and the next answer goes on
+/// from there as it comes, each sample once. Where the next link's node has another cache too, what comes
+/// waits for the end of the answer, whose older ones may be on their way. Turned red by a node taken for
+/// what it was over the link before (`State::note_alone`).
+#[test]
+fn what_one_cache_answered_before_its_link_ended_is_on_before_the_next() {
+    for still_one in [true, false] {
+        let (script, (_subscriber, delivered, _misses)) = asking_caches(true);
+        for v in [10, 20] {
+            script.reply(0, 0, &stamped(v));
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 20]);
+        script.cut_leg(0, 0);
+        script.one_cache.store(still_one, Ordering::SeqCst);
+        script.came.fetch_add(1, Ordering::SeqCst);
+        tell_room(&script, false);
+        assert_eq!(script.get_count(), 2, "CONTROL: asked again");
+        for v in [10, 20, 40, 50] {
+            script.reply(1, 0, &stamped(v));
+        }
+        let on: &[u8] = if still_one {
+            &[10, 20, 40, 50]
+        } else {
+            &[10, 20]
+        };
+        assert_eq!(*delivered.lock().unwrap(), on, "one still {still_one}");
+        if !still_one {
+            script.reply(1, 0, &stamped(30));
+            script.answer_leg(1, 0);
+            assert_eq!(*delivered.lock().unwrap(), [10, 20, 30, 40, 50]);
+        }
+    }
+}
+
+/// A second cache a node declares amid the answer of its one cache is asked by its token, and from the first
+/// sample of its own on what both answer waits for the end of both, with what is live: each is handed on
+/// once, in the order it was put. What went before is the older cache's, put before the second was there.
+/// Turned red by a node read once for all its answers (`Run::begins`).
+#[test]
+fn a_second_cache_declared_amid_the_answer_of_one_is_waited_for() {
+    let script = Script::new(1);
+    script.tells_room.store(true, Ordering::SeqCst);
+    script.one_cache.store(true, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, delivered, _misses) = recording(&script, options);
+    for v in [10, 20] {
+        script.reply(0, 0, &stamped(v));
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10, 20], "CONTROL: one cache");
+    script.one_cache.store(false, Ordering::SeqCst);
+    script.token_callback(0)(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &format!("demo/data/@adv/pub/{}/uhlc/_", publisher_hex()),
+        token_id: 1,
+    });
+    assert_eq!(script.get_count(), 2, "CONTROL: the second's is asked");
+    script.callback(0)(&stamped_live(45).record());
+    script.reply(1, 0, &stamped(35));
+    for v in [30, 40] {
+        script.reply(0, 0, &stamped(v));
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10, 20]);
+    script.end_leg(0, 0);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [10, 20],
+        "the second answers yet"
+    );
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 20, 30, 35, 40, 45]);
+}
+
+/// A node that had several caches as an answer to the subscriber began is not taken for one with one
+/// cache while it waits: what another gave may be on its way still, though its publisher is gone since.
+/// Turned red by the last word alone read (`Run::begins`).
+#[test]
+fn a_node_that_had_two_caches_is_waited_for_though_one_is_gone() {
+    let (script, (_subscriber, delivered, _misses)) = asking_caches(false);
+    script.reply(0, 0, &stamped(20));
+    script.cut_leg(0, 0);
+    script.one_cache.store(true, Ordering::SeqCst);
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    for v in [20, 30] {
+        script.reply(1, 0, &stamped(v));
+    }
+    assert!(delivered.lock().unwrap().is_empty());
+    script.answer_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [20, 30]);
 }
 
 /// A program that reads the count of losses from inside its sample callback reads what was lost before

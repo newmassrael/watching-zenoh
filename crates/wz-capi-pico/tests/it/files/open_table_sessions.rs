@@ -224,6 +224,7 @@ fn sent(document: &CStr, door: Door) -> Vec<Vec<u8>> {
 /// door of a table that opens its session by a body of its own.
 #[test]
 fn a_session_of_a_table_sends_what_one_of_its_config_sends() {
+    let _program = crate::programs::admit();
     let config = sent(STATED, Door::Config);
     assert!(
         config.len() >= 3,

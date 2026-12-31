@@ -1276,32 +1276,17 @@ mod tests {
     /// A bit that names nothing is refused in a struct at the very end of its page, nothing read past
     /// it, the library's own bit (`wz_capi_port::HELD`) among them. Turned red by that bit read as one
     /// of the longer struct, whose next field is on a page no one may read.
-    #[cfg(all(feature = "replay-cache", unix))]
+    #[cfg(feature = "replay-cache")]
     #[test]
     fn a_bit_that_names_nothing_is_refused_with_nothing_read_past_the_struct() {
         unsafe extern "C" fn never(_context: *mut c_void) {
             unreachable!("nothing is kept");
         }
-        // SAFETY: a constant of the host.
-        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a size");
-        // SAFETY: two new pages of this test's own, the second given no access.
-        let end = unsafe {
-            let two = libc::mmap(
-                core::ptr::null_mut(),
-                2 * page,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            );
-            assert_ne!(two, libc::MAP_FAILED);
-            let end = two.cast::<u8>().add(page);
-            assert_eq!(libc::mprotect(end.cast(), page, libc::PROT_NONE), 0);
-            end
-        };
-        // SAFETY: the last struct of the first page, zero as mapped.
-        let after = unsafe { end.cast::<zext_after_answer_t>().sub(1) };
-        // SAFETY: as above.
+        const SIZE: usize = core::mem::size_of::<zext_after_answer_t>();
+        let align = core::mem::align_of::<zext_after_answer_t>();
+        let held = wz_host_test_support::page_end::PageEnd::of(&[0; SIZE], align);
+        let after = held.at().cast::<zext_after_answer_t>();
+        // SAFETY: a whole struct of `held`'s bytes, all zero.
         unsafe { (*after).run = Some(never) };
         crate::query::tests::with_a_query_no_session_answers(|query| {
             for awaits in [
@@ -1318,8 +1303,6 @@ mod tests {
                 assert_eq!(code, Z_EINVAL, "{awaits:#x}");
             }
         });
-        // SAFETY: the two pages mapped above, which nothing names any more.
-        assert_eq!(unsafe { libc::munmap(end.sub(page).cast(), 2 * page) }, 0);
     }
 
     /// A null subscriber is refused before anything is read, and each answer of the engine has its

@@ -1263,6 +1263,12 @@ impl SourceState {
     #[cfg(all(feature = "advanced-recovery", not(feature = "engine-host")))]
     const SECOND_GET: Marks = Self::ANSWERS;
 
+    /// One cache alone answers for the node of this timestamped source, as its session read it at the first
+    /// sample of the answer walked ([`State::note_alone`]): what it brings is all there is, in its order,
+    /// and goes on as it comes ([`Self::runs`]). A mark of the numbered sources' alone otherwise.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const ALONE: Marks = Self::TELLS;
+
     /// This timestamped source's history is asked for again, for the samples a full hold-back let go
     /// of ([`Self::asks_again`]): a mark of the numbered sources' alone otherwise.
     #[cfg(feature = "advanced-history")]
@@ -1453,7 +1459,11 @@ impl SourceState {
             return;
         };
         // Two publishers whose answers name neither may have the one name, and nothing told so yet.
-        if repeats && of.0 as u32 == 0 && !held.notes(noted, of.0) {
+        #[cfg(feature = "engine-host")]
+        let several = !self.links.has(Self::ALONE);
+        #[cfg(not(feature = "engine-host"))]
+        let several = true;
+        if repeats && several && of.0 as u32 == 0 && !held.notes(noted, of.0) {
             self.went.set(Self::KEEPS_ALL, true);
         }
         if !held.note(noted, of, own, repeats, self.went.has(Self::KEEPS_ALL)) {
@@ -1516,6 +1526,19 @@ impl SourceState {
             && self.first_passes(held).is_some()
             && self.noted().is_some()
             && !self.went.has(Self::KEEPS_ALL)
+    }
+
+    /// Whether what this source holds back goes on as its answer brings it, though it waits: of one ordered
+    /// by time, whose node has one cache to answer with ([`Self::ALONE`]) that was seen to give the oldest
+    /// first. The merge of so many ordered runs hands on the least of their heads once each has one or is
+    /// over (Knuth, The Art of Computer Programming, volume 3, section 5.4.1): of one run, each as it comes.
+    /// How many runs there are is not told but by such a node, so the others wait for the end of all.
+    /// `name` is what the notes call the sample that came.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn runs(&self, source: &SourceKey, held: &Held, history_pending: bool, name: u64) -> bool {
+        self.links.has(Self::ALONE)
+            && self.passes(source, held, history_pending)
+            && self.noted().is_some_and(|noted| held.ascends(noted, name))
     }
 
     /// The time of the least sample this timestamped source holds back, where that may go on before the
@@ -2599,7 +2622,19 @@ pub(crate) struct Run {
     first: Option<Drain>,
     lent: Handed,
     then: Option<Drain>,
-    ask_after: Option<SourceTag>,
+    reads: Reads,
+}
+
+/// What is read once a step's state is let go of ([`Run`]).
+#[cfg(feature = "advanced-recovery")]
+#[derive(Clone, Copy)]
+enum Reads {
+    Nothing,
+    /// The recovery of the source, once what the step hands on went ([`State::recovery_after`]).
+    Recovery(SourceTag),
+    /// The caches of the source's node, before anything goes ([`State::note_alone`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    Caches(SourceTag),
 }
 
 /// Whether the sample a step was handed goes on ([`Run`]).
@@ -2634,7 +2669,7 @@ impl Run {
         first: None,
         lent: Handed::No,
         then: None,
-        ask_after: None,
+        reads: Reads::Nothing,
     };
 
     /// A step that hands on what `drain` takes out.
@@ -2668,10 +2703,23 @@ impl Run {
         matches!(self.lent, Handed::Again)
     }
 
+    /// The source ordered by time whose first sample of an answer the step was handed, where nothing said
+    /// yet that another cache answers for its node: what that has is read next ([`State::note_alone`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn begins(&self) -> Option<SourceTag> {
+        match self.reads {
+            Reads::Caches(tag) => Some(tag),
+            _ => None,
+        }
+    }
+
     /// The source whose recovery is read once the step handed on what it hands
     /// ([`State::recovery_after`]).
     pub(crate) fn ask_after(&self) -> Option<SourceTag> {
-        self.ask_after
+        match self.reads {
+            Reads::Recovery(tag) => Some(tag),
+            _ => None,
+        }
     }
 }
 
@@ -2726,6 +2774,22 @@ enum How {
     /// As [`How::Pass`], once that one was handed on.
     #[cfg(feature = "advanced-history")]
     Passed,
+    /// As [`How::Pass`], and those after it, of a source whose answer goes on as it comes
+    /// ([`SourceState::runs`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    Runs,
+}
+
+#[cfg(feature = "advanced-history")]
+impl How {
+    /// Whether what the drain leaves held waits still: it is of a source that waits.
+    fn passes(self) -> bool {
+        #[cfg(feature = "engine-host")]
+        if self == Self::Runs {
+            return true;
+        }
+        matches!(self, Self::Pass | Self::Passed)
+    }
 }
 
 #[cfg(feature = "advanced-recovery")]
@@ -2772,12 +2836,11 @@ fn next_of(
         }
         #[cfg(feature = "advanced-history")]
         How::Pass => {
-            let time = state.first_passes(held)?;
-            let kept = held.take_first(&mut state.held)?;
-            held.passed(state.noted()?, time);
             *how = How::Passed;
-            Some(Out { miss: None, kept })
+            pass(held, state)
         }
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        How::Runs => pass(held, state),
         #[cfg(feature = "advanced-history")]
         How::Passed => None,
         How::First | How::All | How::Asked | How::Rest => loop {
@@ -2816,6 +2879,16 @@ fn next_of(
             }
         },
     }
+}
+
+/// The least sample the source ordered by time whose state is `state` holds back in `held`, taken out while
+/// the source waits still ([`SourceState::first_passes`]) and noted as handed on.
+#[cfg(feature = "advanced-history")]
+fn pass(held: &mut Held, state: &mut SourceState) -> Option<Out> {
+    let time = state.first_passes(held)?;
+    let kept = held.take_first(&mut state.held)?;
+    held.passed(state.noted()?, time);
+    Some(Out { miss: None, kept })
 }
 
 /// The source a full hold-back makes room in for a sample of `bytes` bytes of the source `own` names,
@@ -3618,7 +3691,7 @@ impl State {
                 let (source, state) = self.sources.tagged_mut(*tag)?;
                 let out = next_of(&mut held, source, state, &mut drain.how);
                 #[cfg(feature = "advanced-history")]
-                if out.is_none() && !matches!(drain.how, How::Pass | How::Passed) {
+                if out.is_none() && !drain.how.passes() {
                     let (lost, rests) = state.drained(source, &mut held);
                     self.lost = self.lost.saturating_add(lost);
                     self.rests |= rests;
@@ -4140,6 +4213,8 @@ impl State {
         // What another source waits for is asked of its own marks.
         let history_pending = held_for_history;
         let held_for_history = state.behind(source.order(), history_pending);
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        let is_first = !state.marks.has(SourceState::ANSWERS);
         if !live && (held_for_history || state.pending_queries != 0) {
             state.marks.set(SourceState::ANSWERS, true);
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -4241,7 +4316,11 @@ impl State {
         // goes on or waits.
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
         if !live && !state.links.has(speaks) {
-            state.links.set(SourceState::TELLS, true);
+            let numbered = matches!(source, SourceKey::Sequenced(_));
+            if !numbered && (is_first || state.links.has(SourceState::ALONE)) {
+                run.reads = Reads::Caches(tag);
+            }
+            state.links.set(SourceState::TELLS, numbered);
             state.links.set(speaks, true);
         }
         #[cfg(feature = "engine-host")]
@@ -4416,6 +4495,10 @@ impl State {
                 Hold::Held | Hold::Again if notes => {
                     if let Some(held) = out.held.as_mut() {
                         state.note_came(held, (name, key), (own, repeats));
+                        #[cfg(feature = "engine-host")]
+                        if state.runs(&source, held, history_pending, name) {
+                            run.then = Some(Drain::one(tag, How::Runs));
+                        }
                     }
                 }
                 Hold::Held | Hold::Again if state.held.len() >= depth => {
@@ -4571,7 +4654,7 @@ impl State {
         // Sample-driven trigger, read once the sample and what follows it went on
         // ([`Self::recovery_after`]): none for what a history that ended is about to hand on.
         if live && retransmission && !waits_its_turn {
-            run.ask_after = Some(tag);
+            run.reads = Reads::Recovery(tag);
         }
         if refused {
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -4653,7 +4736,11 @@ impl State {
             }
             let how = if answered { self.at_an_end() } else { How::All };
             Run {
-                ask_after: answered.then_some(tag),
+                reads: if answered {
+                    Reads::Recovery(tag)
+                } else {
+                    Reads::Nothing
+                },
                 ..Run::draining(Drain::one(tag, how))
             }
         } else {
@@ -5708,6 +5795,22 @@ impl State {
         }
     }
 
+    /// The node of the source `tag` names has one cache alone to answer with, or it is not known to
+    /// (`alone`): read at the first sample of an answer ([`Run::begins`]), as every declaration the node
+    /// made before it answered came before that.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn note_alone(&mut self, tag: SourceTag, alone: bool) {
+        if let Some((_, state)) = self.sources.tagged_mut(tag) {
+            state.links.set(SourceState::ALONE, alone);
+        }
+    }
+
+    /// The source `tag` names.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn source_at(&mut self, tag: SourceTag) -> Option<SourceKey> {
+        (self.sources.tagged_mut(tag)).map(|(source, _)| source.clone())
+    }
+
     /// Each get of the subscriber waits `patience_ms` on its last answer.
     #[cfg(feature = "engine-host")]
     pub(super) fn waits_for(&mut self, patience_ms: u32) {
@@ -6394,7 +6497,8 @@ impl State {
                 continue;
             }
             // Its cache gave all it has, so nothing is before its first.
-            if heard && !every && !state.asks_hole(source) {
+            let numbered = matches!(source, SourceKey::Sequenced(_));
+            if heard && !every && numbered && !state.asks_hole(source) {
                 state.links.set(SourceState::TELLS, true);
             }
             let ends =

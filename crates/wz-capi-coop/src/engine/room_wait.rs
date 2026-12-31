@@ -1020,10 +1020,11 @@ impl SendWait {
         self.lost.get() == Some(true)
     }
 
-    /// Whether a link the message waited on, or the session, is gone, whatever the session answers.
+    /// Whether a link the message waited on, or the session, is gone with no link having taken the
+    /// message, whatever the session answers.
     #[cfg(all(feature = "publish-targets", wz_promises))]
     pub(super) fn gone(&self) -> bool {
-        self.lost.get().is_some()
+        self.lost.get().is_some() && !self.took.get()
     }
 
     /// A pass of the message is made to `legs` faces, those it waited on: each says what became of
@@ -1175,6 +1176,23 @@ impl SendWait {
         let lost = self.lost();
         #[cfg(not(wz_waits_find_lost))]
         let lost = false;
+        // Most messages fail on no link, and nothing of the rest is read for one of them.
+        if outcome.is_ok() && !lost && self.missed.get() == Missed::None {
+            return outcome;
+        }
+        self.answer_short(outcome, lost)
+    }
+
+    /// [`Self::answer`] of a message some link did not take, `lost` saying whether one it waited on
+    /// is gone.
+    #[cfg(all(feature = "push", not(wz_dial_alone)))]
+    #[cold]
+    #[inline(never)]
+    fn answer_short(
+        &self,
+        outcome: Result<usize, FanoutError>,
+        lost: bool,
+    ) -> Result<usize, FanoutError> {
         if self.took.get() {
             let missed = self.missed.get();
             if missed == Missed::Stands || self.misses(outcome.err()) {
@@ -1184,12 +1202,8 @@ impl SendWait {
                 return Err(FanoutError::LostInPart);
             }
         }
-        // Most messages fail on no link, and nothing below is of one of them.
-        if outcome.is_ok() {
-            if lost {
-                return Err(FanoutError::LinkLost);
-            }
-            return outcome;
+        if lost && outcome.is_ok() {
+            return Err(FanoutError::LinkLost);
         }
         folded(self.took.get(), outcome)
     }

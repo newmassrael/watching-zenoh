@@ -13,8 +13,8 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use super::frame::{
-    own_digest, Cell, Field, Kind, Part, Row, Rows, Stated, Table, ASKS_TRANSPORT, ASKS_VALUES,
-    BOUND, NO_TABLE,
+    Cell, Field, Kind, Part, Row, Rows, Stated, Table, ASKS_TRANSPORT, ASKS_VALUES, BOUND,
+    NO_TABLE, OWN_DIGEST,
 };
 use super::write::{secret_of, Secret};
 use crate::config_policy::PolicyStatements;
@@ -86,7 +86,7 @@ fn tell(table: &Table<'_>, len: usize, out: &mut Text) -> fmt::Result {
         "open table: format {format}, {len} bytes, made by sha256:"
     )?;
     hex(table.digest, out)?;
-    out.write_str(if *table.digest == own_digest() {
+    out.write_str(if *table.digest == OWN_DIGEST {
         ", this library's build\n"
     } else {
         ", another build\n"
