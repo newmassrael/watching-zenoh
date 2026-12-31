@@ -142,9 +142,10 @@ pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
     feature = "switch-doors"
 ))]
 pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
-/// Dropped for congestion: no link that was there had room for it. The door answers `Z_OK` where the
-/// session is a peer the library drives and whose `peer-drop-told` policy is off, whose own
-/// subscribers are handed it, and the failed send's code otherwise.
+/// Dropped for congestion: no link that was there had room for it. The door answers `Z_OK` where one
+/// of them was a link to a single node and the session is a peer the library drives and whose
+/// `peer-drop-told` policy is off, whose own subscribers are handed it, and the failed send's code
+/// otherwise, as where groups alone were there.
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
