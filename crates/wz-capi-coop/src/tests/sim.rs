@@ -58,6 +58,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Wake, Waker};
 
+#[cfg(feature = "model")]
+use wz_host_sync::model::Carried;
+
 #[cfg(all(
     wz_owners,
     feature = "driven-reader",
@@ -517,10 +520,35 @@ impl EntropySource for SeededEntropy {
 
 impl wz_session_core::entropy::EntropyHolding for SeededEntropy {}
 
-/// One datagram waiting at an end: who sent it and what it carries.
+/// What the network orders for a run of the checker (`wz_host_sync::model::Carried`): nothing in a build
+/// without it.
+#[cfg(not(feature = "model"))]
+#[derive(Default)]
+struct Carried;
+
+#[cfg(not(feature = "model"))]
+impl Carried {
+    fn give(&mut self) {}
+    fn take(&self) {}
+}
+
+/// One datagram waiting at an end: who sent it, what it carries, and what its sender did before.
 struct Datagram {
     from: SocketAddr,
     bytes: Vec<u8>,
+    carried: Carried,
+}
+
+impl Datagram {
+    fn sent(from: SocketAddr, bytes: &[u8]) -> Self {
+        let mut carried = Carried::default();
+        carried.give();
+        Self {
+            from,
+            bytes: bytes.to_vec(),
+            carried,
+        }
+    }
 }
 
 /// Where an end is bound.
@@ -558,6 +586,8 @@ struct StreamEnd {
     acked: u32,
     /// Those whose acknowledgement never came ([`Sim::lose_acknowledgements`]).
     held: u32,
+    /// What was done before the last bytes, or the end, came here.
+    carried: Carried,
 }
 
 impl StreamEnd {
@@ -573,6 +603,7 @@ impl StreamEnd {
             peer_shut: false,
             acked: 0,
             held: 0,
+            carried: Carried::default(),
         }
     }
 
@@ -1573,8 +1604,9 @@ impl NetState {
         self.stream_claims.insert(dialled, local);
         self.streams
             .insert(dialled, StreamEnd::new(local, to, accepted));
-        self.streams
-            .insert(accepted, StreamEnd::new(to, local, dialled));
+        let mut end = StreamEnd::new(to, local, dialled);
+        end.carried.give();
+        self.streams.insert(accepted, end);
         if let Some(listening) = self.listeners.get_mut(&listener) {
             listening.backlog.push_back(accepted);
         }
@@ -1629,10 +1661,7 @@ impl NetState {
     fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
         #[cfg(wz_two_ways)]
         if let Some((_, held)) = self.late.as_mut().filter(|(at, _)| *at == to) {
-            held.push(Datagram {
-                from,
-                bytes: bytes.to_vec(),
-            });
+            held.push(Datagram::sent(from, bytes));
             return;
         }
         if let Some(queue) = self.queues.get_mut(&to) {
@@ -1649,13 +1678,7 @@ impl NetState {
             let at = queue
                 .len()
                 .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
-            queue.insert(
-                at,
-                Datagram {
-                    from,
-                    bytes: bytes.to_vec(),
-                },
-            );
+            queue.insert(at, Datagram::sent(from, bytes));
         }
     }
 
@@ -1707,6 +1730,7 @@ impl NetState {
     fn accept(&mut self, listener: usize) -> Option<(usize, SocketAddr, SocketAddr)> {
         let id = self.listeners.get_mut(&listener)?.backlog.pop_front()?;
         let end = self.streams.get(&id)?;
+        end.carried.take();
         self.moves += 1;
         Some((id, end.local, end.peer))
     }
@@ -1799,6 +1823,7 @@ impl NetState {
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
+        other.carried.give();
         #[cfg(all(
             any(
                 feature = "transport-lowlatency",
@@ -1830,6 +1855,9 @@ impl NetState {
             return None;
         }
         let end = self.streams.get_mut(&id)?;
+        if end.readable() {
+            end.carried.take();
+        }
         if end.inbox.is_empty() {
             end.end_read |= end.sends_ended();
             return end.sends_ended().then_some(0);
@@ -1854,6 +1882,7 @@ impl NetState {
         let told = !self.silenced.contains(&other);
         if let Some(other) = self.streams.get_mut(&other).filter(|_| told) {
             other.ended = true;
+            other.carried.give();
         }
         if !was_ended {
             self.moves += 1;
@@ -1875,6 +1904,7 @@ impl NetState {
             let other = self.streams.get(&id).map(|end| end.other);
             if let Some(other) = other.and_then(|other| self.streams.get_mut(&other)) {
                 other.peer_shut = true;
+                other.carried.give();
                 self.moves += 1;
             }
             return;
@@ -1884,6 +1914,7 @@ impl NetState {
             let other = self.streams.get(&id).map(|end| end.other);
             if let Some(other) = other.and_then(|other| self.streams.get_mut(&other)) {
                 other.ended = true;
+                other.carried.give();
                 self.moves += 1;
             }
             return;
@@ -2199,6 +2230,7 @@ impl Net {
         let datagram = {
             let mut state = self.state();
             let datagram = state.queues.get_mut(&at)?.pop_front()?;
+            datagram.carried.take();
             state.moves += 1;
             datagram
         };
@@ -2397,6 +2429,7 @@ impl SimEnd {
             let datagram = {
                 let mut state = self.net.state();
                 let datagram = state.queues.get_mut(&self.local)?.pop_front()?;
+                datagram.carried.take();
                 state.moves += 1;
                 datagram
             };
@@ -7611,6 +7644,7 @@ impl Sim {
         let mut net = self.net.state();
         if let Some(end) = net.streams.values_mut().find(|end| end.local == at) {
             end.inbox.extend(bytes);
+            end.carried.give();
             net.moves += 1;
         }
     }

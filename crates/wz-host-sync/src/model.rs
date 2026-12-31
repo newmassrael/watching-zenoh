@@ -2012,6 +2012,36 @@ fn wait_for_good() -> ! {
     }
 }
 
+/// What a thread did before it gave something to a stack of the host's, for the thread that takes that
+/// from it. A network orders the two, as no atomic of theirs does: the kernel takes what is written
+/// under its own locks and hands it out under them, on the machine and past it, so nothing is read before
+/// what its sender did ahead of sending it. The world of a scenario that stands in for such a stack, whose
+/// own lock the checker does not see, keeps one beside what it carries: without it a run in which a
+/// thread reads the answer to what another asked, and a flag as it stood before the asking, would be a
+/// fault no host shows. Neither side is a point where another thread may run.
+#[derive(Clone, Debug, Default)]
+pub struct Carried(Vec<u64>);
+
+impl Carried {
+    /// The calling thread gives the stack something: what it did so far goes with it.
+    pub fn give(&mut self) {
+        let _ = in_run(|run, place| {
+            if let Some(clock) = run.clocks.get(place) {
+                joined(&mut self.0, clock);
+            }
+        });
+    }
+
+    /// The calling thread takes what was given: it comes after all that was done before.
+    pub fn take(&self) {
+        let _ = in_run(|run, place| {
+            if let Some(clock) = run.clocks.get_mut(place) {
+                joined(clock, &self.0);
+            }
+        });
+    }
+}
+
 /// A point where the checker may run another thread, for a test's own step between two reads or
 /// writes that it means to be taken apart.
 pub fn switch_point() {
