@@ -2957,7 +2957,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
 pub(crate) enum Admission {
     /// Dropped: the key is outside the closed key set.
     Refused,
-    /// Not looked up: an open table, or a message of the application's own. Delivered by matching.
+    /// Of no number: an open table, a message of the application's own, or a key the library derives
+    /// of an advanced entity's, admitted as that one is. Delivered by matching.
     Matched,
     /// A key of the closed key set, by number. Delivered by the selection of that key.
     Numbered(KeyId),
@@ -2987,7 +2988,7 @@ pub(crate) fn peer_admission(
     gate.admit_key_from(class, PeerOp::Publish, keyexpr)
         .map(|admitted| match admitted {
             Admitted::Key(key) => Admission::Numbered(key),
-            Admitted::Unchecked => Admission::Matched,
+            Admitted::Unchecked | Admitted::DerivedOf(_) => Admission::Matched,
         })
 }
 
@@ -4917,7 +4918,9 @@ impl<P: Storage> SubscriberPeer<P> {
         } else {
             None
         };
-        let spaces = self.mapping_spaces_over(keys, own).in_declarations();
+        let spaces = self
+            .mapping_spaces_over(keys, own)
+            .of_declarations(subs.declared_keys());
         #[cfg(feature = "shared-key-ids")]
         let spaces = spaces.or_shared(subs.key_ids_beside());
         spaces
@@ -6723,6 +6726,10 @@ pub trait LocalSubscribers {
         None
     }
 
+    /// The keys an entity a peer declares is taken on, by the gate over the session's keys
+    /// ([`KeyGate::declared_keys`]).
+    fn declared_keys(&self) -> crate::key_gate::DeclaredKeys<'static>;
+
     /// A count that moves after every registration and retirement: an answer read off the
     /// subscriptions while this read the same still holds.
     fn epoch(&self) -> u64;
@@ -6886,6 +6893,10 @@ impl<C, P: Storage, I: EntityIdSource> LocalSubscribers for SubscriberTable<C, P
     type Sink = C;
     type RowId = SubscriptionId;
     type OwnPolicy = P;
+
+    fn declared_keys(&self) -> crate::key_gate::DeclaredKeys<'static> {
+        self.key_gate.declared_keys()
+    }
 
     fn epoch(&self) -> u64 {
         self.epoch.get()

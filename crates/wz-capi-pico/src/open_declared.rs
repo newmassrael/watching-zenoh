@@ -911,7 +911,12 @@ pub unsafe extern "C" fn zext_open(
     } else {
         match crate::sized_in::read_in(ext) {
             Ok(stated) => stated,
-            Err(code) => return crate::ffi::guarded(|| refuse(code)),
+            Err(code) => {
+                return crate::ffi::guarded(|| {
+                    let _told = crate::ffi::HandsOn;
+                    refuse(code)
+                })
+            }
         }
     };
     let later = stated.starts_later();
@@ -919,6 +924,7 @@ pub unsafe extern "C" fn zext_open(
         return z_open(session, config, options);
     }
     crate::ffi::guarded(|| {
+        let _told = crate::ffi::HandsOn;
         let judged = elements(stated.declarations, stated.count).and_then(|elements| {
             let later = later?;
             elements.judged()?;
@@ -1045,6 +1051,7 @@ pub unsafe extern "C" fn zext_close(
         return z_close(session, options.cast());
     }
     crate::ffi::guarded(|| {
+        let _told = crate::ffi::HandsOn;
         if session.is_null() {
             return Z_ERR_NULL;
         }
@@ -1150,7 +1157,10 @@ unsafe fn close_stopped(session: *const z_loaned_session_t, on_failure: OnFailur
 #[no_mangle]
 pub unsafe extern "C" fn zext_session_start(session: *const z_loaned_session_t) -> ZResult {
     // SAFETY: the caller's.
-    crate::ffi::guarded(|| unsafe { crate::session::start_prepared(session) })
+    crate::ffi::guarded(|| unsafe {
+        let _told = crate::ffi::HandsOn;
+        crate::session::start_prepared(session)
+    })
 }
 
 #[cfg(test)]

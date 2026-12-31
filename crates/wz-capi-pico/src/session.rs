@@ -1536,7 +1536,8 @@ pub unsafe extern "C" fn z_open(
     options: *const z_open_options_t,
 ) -> ZResult {
     guarded(|| {
-        let opened = match taken_config(zs, config) {
+        let _told = crate::ffi::HandsOn;
+        match taken_config(zs, config) {
             Ok(cfg) => open_of(
                 zs,
                 OpenOf::Session(cfg),
@@ -1547,11 +1548,7 @@ pub unsafe extern "C" fn z_open(
                 None,
             ),
             Err(code) => code,
-        };
-        // What the open told the library's log is handed on as it returns, on the caller's
-        // thread, which holds nothing of the session now.
-        wz_session_core::diag::flush();
-        opened
+        }
     })
 }
 
@@ -1654,13 +1651,10 @@ pub(crate) unsafe fn open_before_links(
     start_later: bool,
     before: &mut dyn BeforeLinks,
 ) -> ZResult {
-    let opened = match taken_config(zs, config) {
+    match taken_config(zs, config) {
         Ok(cfg) => open_of(zs, OpenOf::Session(cfg), options, start_later, Some(before)),
         Err(code) => code,
-    };
-    // As `z_open` hands on what its open told the library's log.
-    wz_session_core::diag::flush();
-    opened
+    }
 }
 
 /// The config [`z_open`] is moved, taken out of the caller's place, or the code `z_open` answers
@@ -10752,6 +10746,8 @@ unsafe fn closing_handle<'a>(
 #[inline(always)]
 unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -> bool) -> ZResult {
     guarded(|| {
+        // The ends of the session's links are among what a close tells.
+        let _told = crate::ffi::HandsOn;
         let handle = match closing_handle(zs) {
             Ok(handle) => handle,
             Err(code) => return code,
@@ -10760,9 +10756,6 @@ unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }
         let_go_at_close(engine_held(handle));
-        // What the close told the library's log, the ends of the session's links among it, is
-        // handed on as it returns, on the caller's thread.
-        wz_session_core::diag::flush();
         Z_OK
     })
 }

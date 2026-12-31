@@ -594,6 +594,7 @@ unsafe fn declare_entity(
         links,
         crate::keyexpr::row_owner(engine),
         true,
+        false,
     )?;
     if out.is_null() {
         cold_path();
@@ -785,6 +786,7 @@ pub(crate) unsafe fn declare_prepared(
 /// left in its order's place, and so does a declaration that knows no role of a kind whose
 /// retraction reads one; a set the engine cannot honour answers `ZEXT_ERR_UNSUPPORTED`
 /// (`refusal::declare_refusal_code`).
+/// Where `derived`, the session's closed key set is not asked of the key ([`PartsOf::derived`]).
 // In the frame of the door's one body, and of the one body of every composite's parts.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
@@ -800,6 +802,7 @@ fn declare_by<'k>(
     links: EntityLinks,
     owner: *const (),
     needs_link: bool,
+    derived: bool,
 ) -> Result<(EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>), ZResult> {
     let Some(retracts) = facts.retraction.names_key(role) else {
         cold_path();
@@ -813,6 +816,10 @@ fn declare_by<'k>(
         owner,
         needs_link,
     );
+    let stated = KeyStated {
+        gated: !derived,
+        ..stated
+    };
     match engine.declare_row(keyexpr, stated, links, ask) {
         Ok(declared) => Ok(declared),
         Err(refused) => {
@@ -855,6 +862,10 @@ pub(crate) struct PartsOf<'a> {
     /// The session's role; `None` for a composite that keeps none, whose parts are of kinds whose
     /// retraction reads none.
     pub(crate) role: Option<WhatAmI>,
+    /// Whether the part's key is one the library makes of the composite's own. A closed key set
+    /// admits the composite on its own key and is not asked of such a part's, which holds ids no
+    /// set can state ahead.
+    pub(crate) derived: bool,
 }
 
 /// Declare a part of the composite `of` states, as the door of its kind declares a lone one: whose
@@ -877,7 +888,12 @@ pub(crate) fn declare_part<'k>(
     ask: RowAsk<'k, '_>,
     links: EntityLinks,
 ) -> Result<(EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>), ZResult> {
-    let PartsOf { engine, keys, role } = of;
+    let PartsOf {
+        engine,
+        keys,
+        role,
+        derived,
+    } = of;
     declare_by(
         facts,
         engine,
@@ -890,6 +906,7 @@ pub(crate) fn declare_part<'k>(
         links,
         crate::keyexpr::row_owner(engine),
         false,
+        derived,
     )
 }
 

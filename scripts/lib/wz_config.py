@@ -5443,6 +5443,8 @@ PICO_HEADER_ARMS = ROOT / "scripts" / "lib" / "pico_header_arms.toml"
 #: The forms of the builds lanes make that other files decide (`--emit lane-forms`), read beside
 #: scripts/lib/lane_forms.toml (`row_table.FORMS_TABLES`).
 LANE_FORMS_DERIVED = ROOT / "scripts" / "lib" / "lane_forms_derived.toml"
+#: The table of those a person writes.
+LANE_FORMS = ROOT / "scripts" / "lib" / "lane_forms.toml"
 #: The forms of the images (`--emit image-forms`): what capability_cost_gate.py builds a form's case
 #: with and the fact-owner gate (tools/wz-verify) resolves a form's crates with, so neither holds a
 #: copy of a profile's features or of a form's stated ones.
@@ -5784,6 +5786,50 @@ LANE_PROFILES = ("host-peer-all",)
 #: (`pico_windows_package.RELEASE_PROFILES`): what a landing compiles the library with before main takes it
 #: (`land_compiles.py`).
 SHIPPED_FORMS = "pico-shipped"
+#: The set of `LANE_FORMS_DERIVED` of the session core as a board's image is built with it, the set of
+#: scripts/lib/lane_forms.toml that says what the build of each asks of the image's own package, and the manifest
+#: of that package.
+IMAGE_CORE_FORMS = "image-session-core"
+IMAGE_SELECTION = "image-selection"
+IMAGE_MANIFESTS = {"zephyr-capi-pico": "deploy/zephyr-capi-pico/rust/Cargo.toml",
+                   "zephyr-client-fixed": "deploy/zephyr-admin-node/rust/Cargo.toml"}
+
+
+def image_core_features(manifest: str, selection: str) -> str:
+    """The features the session core has in a build of the image whose manifest holds the text `manifest`,
+    with the features `selection` names (`default` among them where the build takes that) and no other, as
+    Cargo resolves it (`features_turned_on`). The image's package is a workspace of its own, so its own edges are
+    read of the text alone; every crate it takes from the crates workspace is read there. A selection the
+    manifest does not have is refused: Cargo refuses the build."""
+    import lane_graph
+
+    model = lane_graph.feature_model(manifest, "")
+    if model is None:
+        raise PresetError("the image's manifest is not read")
+    asked = selection.split(",")
+    lost = sorted(set(asked) - set(model.features))
+    if lost:
+        raise PresetError(f"the image has no feature {', '.join(lost)}")
+    image = ""
+    crates = {dep.name: (dep.package, dep.optional, dep.default, list(dep.features)) for dep in model.deps
+              if dep.kind == "normal" and (ROOT / "crates" / dep.package / "Cargo.toml").is_file()}
+    on = features_turned_on(
+        image, ["", *asked], lambda of: crates if of == image else workspace_dependencies(of),
+        lambda of: model.features if of == image else manifest_features(ROOT / "crates" / of / "Cargo.toml"))
+    return ",".join(sorted(feature for of, feature in on if of == SESSION_CORE and feature))
+
+
+def image_core_forms(selections: str) -> dict[str, str]:
+    """The forms of `IMAGE_CORE_FORMS`: `image_core_features` of each image, with the selection the table
+    `selections` holds for it. An image one of the two names and the other does not is refused."""
+    import row_table
+
+    asked = dict(row_table.forms(row_table.parse(selections), IMAGE_SELECTION))
+    if set(asked) != set(IMAGE_MANIFESTS):
+        raise PresetError(f"the set `{IMAGE_SELECTION}` names {', '.join(sorted(asked))}, and the images with a manifest "
+                         f"here are {', '.join(sorted(IMAGE_MANIFESTS))}")
+    return {name: image_core_features((ROOT / path).read_text(encoding="utf-8"), asked[name])
+            for name, path in IMAGE_MANIFESTS.items()}
 
 
 def lane_profile_features(decl: dict, profile: str, standing: str, *, held_in: str = PROFILE_FORMS,
@@ -5837,6 +5883,13 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
             "the pico ABI crate in each profile a package for a host is built from",
             {profile: lane_profile_features(decl, profile, standing, held_in=SHIPPED_FORMS)
              for profile in pico_windows_package.RELEASE_PROFILES}),
+        IMAGE_CORE_FORMS: (
+            ("# The session core as each image of a board is built with it, whatever the board: the features Cargo",
+             "# resolves for it from the image's manifest under what its build asks (the set `image-selection` of",
+             "# scripts/lib/lane_forms.toml). A landing compiles the first of them for a board (land_compiles.py),",
+             "# and G.18 and G.19 hold Cargo's own answer to the rows."),
+            "the session core as each image of a board is built with it",
+            image_core_forms(LANE_FORMS.read_text(encoding="utf-8"))),
         "wz-domain-bundles": (
             ("# Each `domain-*` bundle of the facade (crates/wz/Cargo.toml), checked alone (C1cn).",),
             "each domain bundle of the facade",
@@ -5863,6 +5916,7 @@ def emit_lane_forms(decl: dict) -> str:
         "# `wz_config.py --check` fails when this file is stale. The forms of builds lanes make",
         "# that other files decide, read beside scripts/lib/lane_forms.toml, in its form: from",
         "# deploy/wz-config.toml, configs/profiles, crates/wz/Cargo.toml, crates/wz-zenoh/Cargo.toml,",
+        "# the manifests of the crates and of the images of the boards, that table's own selections,",
         "# scripts/lib/pico_header_arms.toml and the zenoh-pico submodule's CMake and config.h.in.",
     )
     rows = []
@@ -12965,7 +13019,20 @@ def cmd_selftest() -> int:
         # Red if the derived file is not a table of lane forms that holds every derived set.
         expect("the derived forms are a table of lane forms with each set",
                set(row_table.grouped(emitted, "forms"))
-               == {"pico-header-arms", PROFILE_FORMS, SHIPPED_FORMS, "wz-domain-bundles", "zenoh-examples"})
+               == {"pico-header-arms", PROFILE_FORMS, SHIPPED_FORMS, IMAGE_CORE_FORMS, "wz-domain-bundles", "zenoh-examples"})
+        # Red if an image's row leaves out what a feature of its manifest turns on in the core, or keeps what a feature
+        # its build does not ask for does, or if an image is left without a row.
+        client = (ROOT / IMAGE_MANIFESTS["zephyr-client-fixed"]).read_text(encoding="utf-8")
+        chosen = dict(row_table.forms(row_table.parse(LANE_FORMS.read_text(encoding="utf-8")), IMAGE_SELECTION))["zephyr-client-fixed"]
+        held, fewer = (set(image_core_features(client, asked).split(","))
+                       for asked in (chosen, ",".join(f for f in chosen.split(",") if f != "initial-sn-compact")))
+        expect("an image's core has what its build asks for and nothing else asked for",
+               "session-slot" in held and "alloc" not in held and held - fewer == {"initial-sn-compact"} and not fewer - held)
+        expect("the pico image's core allocates and reads a link's spoke by a swap",
+               {"alloc", "no_std", "codec-keep-alive"} <= set(row_table.form(emitted, IMAGE_CORE_FORMS, "zephyr-capi-pico").split(",")))
+        expect("a selection the image's manifest has not is refused, and an image no selection names",
+               refusal_text(lambda: image_core_features(client, "no-such-feature"))
+               and refusal_text(lambda: image_core_forms('# t\n\n"forms image-selection" = "x"\n"forms image-selection zephyr-capi-pico" = "default"\n')))
         # Red if a profile's row names other features than the resolver gives the profile, or stands
         # where a job requires the interpreter, or is made up where none stands.
         profile = LANE_PROFILES[0]

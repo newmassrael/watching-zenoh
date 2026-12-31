@@ -110,7 +110,9 @@ is a whole block.
 
 - Before Established each lend takes a block of its own of the record length the session sized
   (the configured batch, or the handshake's room where that is wider) and the block is let go once
-  written or aborted, as upstream writes each handshake message from its own batch. At most
+  written or aborted, as upstream writes each handshake message from its own batch, but for the
+  first of a link that opens a session: a handshake writes one message at a time, so its block is
+  made with the link and kept until the shape, and the heap refuses the link, never a message. At most
   `RING_RECORDS` such blocks live at once, the ring's bound.
 - At Established (`shape_tx_queue`) the lanes take the shape: one lane per priority where QoS was
   negotiated, one of the `DEFAULT` size otherwise; each block the frame of the negotiated batch

@@ -202,7 +202,8 @@ delivered later, by a thread that holds no lock of the library, one thread at a 
 each step of a session (in a session the application drives, on its drive thread, as the
 application-driven lane defines it: `zext_session_step`, `zp_read`, `zp_spin_once`; in a session the
 library drives, on its read task's thread at each pass, so a `write` that blocks stops that
-session's reading) and at the return of `z_open`, `z_close` and `z_scout` on the calling thread.
+session's reading) and, whatever it answers, at the return of a call that opens or closes a session
+or scouts, plans a config, or reads a document or an open table, on the calling thread.
 So in application-driven mode no record is delivered on any thread but a drive thread, and never
 inside a transport call. A delivery hands on the records the ring held when it began; one written
 from inside `write` waits for the next. `write` may call any door but the two above; a step of the

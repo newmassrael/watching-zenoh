@@ -40,6 +40,7 @@ const READS_SIZED: [&str; 22] = [
     "TIME_BASE",
     "ENTROPY_SOURCE",
     "SEGMENT_SENDER",
+    "SEND_WAIT",
     "GET_OPTIONS",
     "GET_TO_PEER",
     "SWITCH_DOORS",

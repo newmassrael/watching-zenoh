@@ -3330,7 +3330,9 @@ mod tests {
     use super::*;
     use crate::erased_socket::PlacedSockets;
     use crate::link_storage::{RxRegion, TxRegion};
-    use crate::session_drive::{AfterUnit, WalkedBy};
+    use crate::session_drive::AfterUnit;
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    use crate::session_drive::WalkedBy;
     use core::cell::Cell;
     use std::boxed::Box;
     use std::collections::VecDeque;
@@ -5506,6 +5508,9 @@ mod tests {
         waiting_reads: Cell<u32>,
         /// The receives with no wait that found nothing.
         empty_reads: Cell<u32>,
+        /// Whether the socket names what its link's owner waits on (`input_wait`).
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        named: bool,
         timeouts: bool,
         /// Whether `set_receive_timeout` takes a value, and the values it was asked to take.
         can_arm: bool,
@@ -5723,6 +5728,11 @@ mod tests {
 
         fn wait_readable(&self, _timeout_ms: c_int) {
             self.waits.set(self.waits.get() + 1);
+        }
+
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        fn input_wait(&self) -> Option<WaitOn> {
+            self.named.then_some(WaitOn::Socket(5))
         }
 
         fn times_out(&self) -> bool {
@@ -6400,6 +6410,11 @@ mod tests {
             !self.inbound.borrow().is_empty()
         }
 
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        fn input_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(6))
+        }
+
         fn lost_cause_of(_: &Refused) -> Option<wz_session_core::link::LostCause> {
             Some(LostCause::PeerClosed)
         }
@@ -6530,7 +6545,17 @@ mod tests {
         assert!(!link.holds_input(), "CONTROL: none queued after the second");
     }
 
+    /// A loop whose link's owner may wait on it.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn named() -> LoopState {
+        LoopState {
+            named: true,
+            ..LoopState::default()
+        }
+    }
+
     /// The datagrams one walk of `link` by the reader `by` reads, from the receive its wait let go.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn walked<P: PlacedSockets, C: CellFlag>(
         link: &crate::stream_link::StreamFlow<P, C>,
         by: WalkedBy,
@@ -6547,22 +6572,23 @@ mod tests {
     }
 
     /// A reader that waits on its link's socket next looks behind a datagram that came alone less and
-    /// less, at one in eight in the end, and what it left there the next receive finds: a burst that
-    /// follows is read whole and in order with a wait for each of seven datagrams at most, and the
+    /// less, and what it left there the next receive finds: a burst that follows is read whole and in
+    /// order with no more waits than the looks the lone ones were spared and a few, and the
     /// one after it with two. CONTROL: a reader that says nothing of what it does next looks behind each
     /// datagram and reads a burst in one walk, whatever the looks before found. Turned red by a link
     /// that looks behind each for a reader that waits (`StreamFlow::looks_behind`), by one whose looks
     /// stay rare though one found more, and by one that leaves a datagram for a reader that does not wait.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_link_leaves_what_lies_behind_a_lone_datagram_to_the_wait_that_follows() {
         const LONE: u8 = 64;
-        const BURST: u8 = 40;
+        const BURST: u8 = 100;
         let burst: Vec<Vec<u8>> = (0..BURST).map(|n| std::vec![n]).collect();
         for (by, looks, walks) in [
-            (WalkedBy::WAITER, 10, [8, 2]),
+            (WalkedBy::WAITER, 6, [63, 2]),
             (WalkedBy::READER, 64, [1, 1]),
         ] {
-            let link: DatagramLink = driver(LoopState::default());
+            let link: DatagramLink = driver(named()).waited_by_owner();
             for n in 0..LONE {
                 queued(link.looped(), &[n]);
                 assert_eq!(walked(&link, by), [[n]]);
@@ -6585,20 +6611,25 @@ mod tests {
     }
 
     /// A link leaves nothing its reader's wait would not find: one that answered a dial reads on behind
-    /// each datagram, as the socket may be its port's, whose waits end for every link's input, and one
+    /// each datagram, as the socket may be its port's, whose waits end for every link's input; so does
+    /// one that waits in its own loop, which no wait of its reader's names; and one
     /// whose socket says it holds a datagram reads it in the walk, though the look before found none.
-    /// Turned red by a gate asked of an accepting link or ahead of what the socket says
-    /// (`StreamFlow::looks_behind`).
+    /// Turned red by a gate asked of an accepting link, of one its owner does not wait on, or ahead of
+    /// what the socket says (`StreamFlow::looks_behind`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_link_leaves_a_wait_nothing_it_would_not_find() {
-        let accepts: DatagramLink = acceptor(LoopState::default());
-        for n in 1..=8 {
-            queued(accepts.looped(), SYN);
-            assert_eq!(walked(&accepts, WalkedBy::WAITER), [SYN]);
-            assert_eq!(accepts.looped().empty_reads.get(), n);
+        let accepts: DatagramLink = acceptor(named()).waited_by_owner();
+        let loops: DatagramLink = driver(named());
+        for link in [&accepts, &loops] {
+            for n in 1..=8 {
+                queued(link.looped(), SYN);
+                assert_eq!(walked(link, WalkedBy::WAITER), [SYN]);
+                assert_eq!(link.looped().empty_reads.get(), n);
+            }
         }
 
-        let link = lent_driver(Lending::default());
+        let link = lent_driver(Lending::default()).waited_by_owner();
         let put = |bytes: &[u8]| {
             let mut queue = link.held::<Lending>().inbound.borrow_mut();
             queue.push_back((bytes.to_vec(), PEER));
@@ -6797,6 +6828,39 @@ mod tests {
     }
     #[cfg(wz_sends_wait)]
     over_each_place!(room_a_send_does_not_find_spends_its_wait);
+
+    /// A datagram that waits for its socket's room as a close of its session stands waits no longer
+    /// than what is left of the close, which its wait is taken off, and is lost alone; the next one
+    /// waits for nothing. CONTROL: with no close begun it waits as long as its sender may, a look at
+    /// a time. Turned red by a wait made in one turn, or by one that is not taken off the close.
+    #[cfg(all(wz_sends_wait, wz_close_time))]
+    fn a_datagram_waits_no_longer_than_what_is_left_of_the_close<P: LoopPlace>() {
+        use wz_session_core::close_time::{CloseTime, CloseTimeLend};
+        const LOOK_US: u64 = CloseTime::LOOK_US;
+        let word = CloseTime::new();
+        let link = driver::<P>(LoopState::default());
+        // SAFETY: the word is dropped after the link's last send.
+        link.lend_close_time(unsafe { CloseTimeLend::new(&word) });
+        link.looped().refusing.set(Some(Refused::Full));
+        let put = || {
+            let wait_us = 3 * LOOK_US;
+            let answer = link.wait_for_room(Priority::Data, RoomWait::Block { wait_us });
+            assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+            assert_eq!(
+                link.send_blocking(b"put", Reliability::Reliable),
+                LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+            );
+            core::mem::take(&mut *link.looped().room_waits.borrow_mut())
+        };
+        assert_eq!(put(), [LOOK_US; 3], "CONTROL: no close began");
+        word.begin(LOOK_US + 5);
+        assert_eq!(put(), [LOOK_US + 5]);
+        assert_eq!(word.left_us(), Some(0));
+        assert_eq!(put(), [0], "nothing is left for the next");
+        assert_eq!(link.lost(), None, "lost alone");
+    }
+    #[cfg(all(wz_sends_wait, wz_close_time))]
+    over_each_place!(a_datagram_waits_no_longer_than_what_is_left_of_the_close);
 
     /// A batch offered to a link whose socket has no room stays its session's where the build's
     /// sessions keep one (`SESSION_KEEPS_REFUSED`): the slot stays lent, and the batch offered again

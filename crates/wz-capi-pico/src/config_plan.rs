@@ -165,14 +165,13 @@ pub unsafe extern "C" fn zext_config_get_plan(
     out: *mut zext_config_plan_t,
 ) -> ZResult {
     guarded(|| {
+        let _told = crate::ffi::HandsOn;
         let out = match Out::of(out) {
             Ok(out) => out,
             Err(code) => return code,
         };
         // SAFETY: the caller's.
-        let planned =
-            unsafe { measured(config) }.and_then(|(measure, code)| plan_of(&measure, code));
-        match planned {
+        match unsafe { measured(config) }.and_then(|(measure, code)| plan_of(&measure, code)) {
             Ok(plan) => {
                 out.put(&plan);
                 Z_OK

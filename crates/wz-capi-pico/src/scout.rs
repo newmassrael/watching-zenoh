@@ -1072,6 +1072,7 @@ unsafe fn scout_lent(
     options: *const z_scout_options_t,
     storage: Option<Lent<'_>>,
 ) -> ZResult {
+    let _told = crate::ffi::HandsOn;
     if config.is_null() || callback.is_null() {
         crate::z_config_drop(config);
         z_closure_hello_drop(callback);
@@ -1102,8 +1103,6 @@ unsafe fn scout_lent(
     if let Some(drop_fn) = user_drop {
         drop_fn(closure.context);
     }
-    // What the scout told the library's log is handed on as it returns, on the caller's thread.
-    wz_session_core::diag::flush();
     scouted
 }
 

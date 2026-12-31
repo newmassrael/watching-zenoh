@@ -651,12 +651,14 @@ struct NetState {
     /// The times a socket began to receive each group (`Sim::joins_of_group`).
     #[cfg(all(
         feature = "group",
-        feature = "app-transport",
+        any(
+            all(feature = "app-transport", feature = "std"),
+            all(feature = "session-counts", feature = "udp-listen")
+        ),
         feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "std",
         feature = "threads"
     ))]
     joins_of_groups: BTreeMap<SocketAddr, usize>,
@@ -687,6 +689,10 @@ struct NetState {
     /// The datagrams each group's senders sent, whoever received them (`Sim::sent_to_group`).
     #[cfg(feature = "group")]
     sent_to_groups: BTreeMap<SocketAddr, usize>,
+    /// The datagrams the full sockets that send to each group were offered and refused
+    /// (`Sim::refused_of_group`).
+    #[cfg(feature = "group")]
+    refused_of_groups: BTreeMap<SocketAddr, usize>,
     /// The hosts the resolver of the world answers, each with its addresses in the order it answers
     /// them, behind how many askings it answers with none first (`Sim::name_host_after`).
     named: BTreeMap<String, (usize, Vec<IpAddr>)>,
@@ -774,6 +780,19 @@ struct NetState {
     room_waits_at_once: bool,
     /// How many waits for room were asked while they ended at once.
     room_asked_at_once: usize,
+    /// How often the sockets that send to a group were asked for room by a wait that waits for none.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "multicast-beside-unicast",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_face_places,
+        wz_peer_progress
+    ))]
+    group_room_looks: usize,
     /// The bytes the next datagram that carries them is to carry others in the place of, beside
     /// those (`Sim::rewrite_next`).
     #[cfg(feature = "query")]
@@ -2221,6 +2240,16 @@ impl Net {
             let full = on.iter().filter_map(|&on| state.end_full_for_us(on)).min();
             #[cfg(not(feature = "push"))]
             let full = None;
+            #[cfg(feature = "group")]
+            let full = on
+                .iter()
+                .filter_map(|on| match on {
+                    WaitOn::Socket(id) => Some(state.group_full_for_us(*id)),
+                    _ => None,
+                })
+                .filter(|&left_us| left_us != u64::MAX)
+                .chain(full)
+                .min();
             state
                 .rooms_at
                 .iter()
@@ -2851,7 +2880,7 @@ pub(super) fn end_stream_beside(at: SocketAddr) {
     any(
         not(wz_in_place),
         not(feature = "threads"),
-        all(feature = "listen", feature = "query", feature = "queryable")
+        all(feature = "listen", feature = "query")
     )
 ))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2884,7 +2913,7 @@ pub(super) enum Leaves {
     any(
         not(wz_in_place),
         not(feature = "threads"),
-        all(feature = "listen", feature = "query", feature = "queryable")
+        all(feature = "listen", feature = "query")
     )
 ))]
 pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
@@ -3290,6 +3319,23 @@ impl LinkWaits for SimWaits {
                     state.room_asked_at_once
                 );
                 return true;
+            }
+        }
+        #[cfg(all(
+            feature = "app-transport",
+            feature = "multicast-beside-unicast",
+            feature = "listen",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            wz_face_places,
+            wz_peer_progress
+        ))]
+        if let WaitOn::Socket(id) = on {
+            let mut state = self.net.state();
+            if timeout_us == 0 && state.senders.contains_key(&id) {
+                state.group_room_looks += 1;
             }
         }
         let room = {
@@ -4183,12 +4229,14 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
             let mut state = self.net.state();
             state.members.entry(group).or_default().insert(self.local);
             #[cfg(all(
-                feature = "app-transport",
+                any(
+                    all(feature = "app-transport", feature = "std"),
+                    all(feature = "session-counts", feature = "udp-listen")
+                ),
                 feature = "push",
                 feature = "listen",
                 feature = "query",
                 feature = "queryable",
-                feature = "std",
                 feature = "threads"
             ))]
             {
@@ -4226,6 +4274,10 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
             return true;
         };
         if bytes > sender.fits && self.net.state().group_is_full(sender.group) {
+            uncounted(|| {
+                let mut state = self.net.state();
+                *state.refused_of_groups.entry(sender.group).or_default() += 1;
+            });
             return false;
         }
         uncounted(|| {
@@ -7126,11 +7178,13 @@ impl Sim {
             feature = "queryable",
             feature = "connectivity",
             feature = "liveliness",
-            feature = "interest-answer"
+            feature = "interest-answer",
+            feature = "lost-declarations-asked"
         ),
         all(
             feature = "group",
             feature = "multicast-beside-unicast",
+            feature = "push",
             feature = "udp-listen",
             feature = "liveliness",
             feature = "filter-listeners"
@@ -7885,6 +7939,23 @@ impl Sim {
         self.net.state().full_groups.remove(&group);
     }
 
+    /// How often the sockets that send to a group were asked for room by a wait that waits for none,
+    /// since the simulation began.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "multicast-beside-unicast",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        wz_face_places,
+        wz_peer_progress
+    ))]
+    pub(super) fn group_room_looks(&self) -> usize {
+        self.net.state().group_room_looks
+    }
+
     /// The datagrams the sockets that send to `group` took since the simulation began.
     #[cfg(feature = "group")]
     pub(super) fn sent_to_group(&self, group: SocketAddr) -> usize {
@@ -7892,15 +7963,37 @@ impl Sim {
         state.sent_to_groups.get(&group).copied().unwrap_or(0)
     }
 
+    /// The datagrams the sockets that send to `group` refused, full, since the simulation began.
+    #[cfg(all(
+        feature = "group",
+        feature = "link-facts",
+        feature = "listen",
+        feature = "multicast-beside-unicast",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "udp-listen",
+        wz_face_places,
+        wz_peer_progress,
+        not(feature = "multicast-send-hold")
+    ))]
+    pub(super) fn refused_of_group(&self, group: SocketAddr) -> usize {
+        let state = self.net.state();
+        state.refused_of_groups.get(&group).copied().unwrap_or(0)
+    }
+
     /// The times a member began to receive `group`, its first join and each join again.
     #[cfg(all(
         feature = "group",
-        feature = "app-transport",
+        any(
+            all(feature = "app-transport", feature = "std"),
+            all(feature = "session-counts", feature = "udp-listen")
+        ),
         feature = "push",
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "std",
         feature = "threads"
     ))]
     pub(super) fn joins_of_group(&self, group: SocketAddr) -> usize {
@@ -8352,7 +8445,13 @@ impl Sim {
 
     /// Whether the stream a wait names by the number asked is open yet, for a readiness set of a
     /// test's own, which holds no closed one, as a host's kernel does.
-    #[cfg(wz_owners)]
+    #[cfg(all(
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(super) fn open_streams(&self) -> impl Fn(WaitOn) -> bool + Send + Sync + 'static {
         let net = self.net.clone();
         move |on| {
@@ -9576,28 +9675,48 @@ impl TeamSession {
         self.engine.clone()
     }
 
-    /// The one owner of the team, taken from the world for a thread of a search to turn
-    /// ([`TurnedOwner::turn`]): the world turns none until it is given back
+    /// The owner of the team made first, taken from the world for the test, or a thread of a search,
+    /// to turn ([`TurnedOwner::turn`]): the world does not turn it until it is given back
     /// ([`Self::give_owner_back`]).
-    #[cfg(all(
-        feature = "model",
-        feature = "push",
-        wz_face_places,
-        wz_runtime_link_owes
+    #[cfg(any(
+        all(
+            feature = "model",
+            feature = "push",
+            wz_face_places,
+            wz_runtime_link_owes
+        ),
+        all(
+            feature = "ticker",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "std"
+        )
     ))]
     pub(super) fn take_owner(&self) -> TurnedOwner {
         let mut owners = self.owners.borrow_mut();
-        assert_eq!(owners.len(), 1, "the team has one owner");
+        assert!(!owners.is_empty(), "the pool made the team's owners");
         owners.remove(0)
     }
 
     /// Give the world back the owner [`Self::take_owner`] took, which it turns from here only
     /// where the wait of its last turn would end.
-    #[cfg(all(
-        feature = "model",
-        feature = "push",
-        wz_face_places,
-        wz_runtime_link_owes
+    #[cfg(any(
+        all(
+            feature = "model",
+            feature = "push",
+            wz_face_places,
+            wz_runtime_link_owes
+        ),
+        all(
+            feature = "ticker",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "std"
+        )
     ))]
     pub(super) fn give_owner_back(&self, owner: TurnedOwner) {
         self.owners.borrow_mut().push(owner);
@@ -9605,12 +9724,22 @@ impl TeamSession {
 
     /// End the driven read the team is armed in, as a driver its executor drops does: the world
     /// turns the seat no more, and the owners hold their faces still.
-    #[cfg(all(
-        feature = "model",
-        feature = "push",
-        feature = "local-subscriber",
-        wz_face_places,
-        wz_runtime_link_owes
+    #[cfg(any(
+        all(
+            feature = "model",
+            feature = "push",
+            feature = "local-subscriber",
+            wz_face_places,
+            wz_runtime_link_owes
+        ),
+        all(
+            feature = "ticker",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "std"
+        )
     ))]
     pub(super) fn end_driver(&self) {
         self.engine.end_driven_reader(self.run);

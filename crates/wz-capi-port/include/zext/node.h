@@ -416,7 +416,9 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * @arm(single-threaded)
  *     zp_read and zp_spin_once are such steps too;
  * @arm-end
- *   - at the return of z_open, z_close and z_scout, on the calling thread.
+ *   - at the return of a call that opens or closes a session or scouts, plans a
+ *     config, or reads a document or an open table, whatever it answers, on the
+ *     calling thread.
  * A delivery hands on the records the ring held when it began; a record
  * written from inside write is handed on by the next. write may call any
  * function but the two below, which answer ZEXT_ERR_LOG_REENTERED there; a

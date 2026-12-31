@@ -485,7 +485,10 @@ mod additional {
     #[cfg(feature = "message-catalog")]
     const CATALOG: &str = include_str!("../../wz-app-frame/catalog/synthetic.json5");
 
-    #[cfg(any(feature = "message-catalog", feature = "instance-key"))]
+    #[cfg(any(
+        feature = "message-catalog",
+        all(feature = "proto-text", feature = "instance-key")
+    ))]
     fn c_text(text: &str) -> alloc::ffi::CString {
         alloc::ffi::CString::new(text).expect("no NUL")
     }

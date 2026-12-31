@@ -251,7 +251,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.answered.settle(answered);
         }
         #[cfg(wz_peer_puts_go_on)]
-        let answered = self.past_its_drop(droppable, answered, || wait.dropped_as_one());
+        let answered = self.past_its_drop(answered, || !droppable || wait.dropped_as_one());
         answered
     }
 
@@ -299,6 +299,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if self.passes_over_owing(
                     at,
                     again,
+                    false,
                     || self.owed_first(at),
                     || keeps().unwrap_or(false),
                 ) {
@@ -465,7 +466,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 // Nobody comes back for what the link keeps of a request its get ended before it left
                 // whole.
-                #[cfg(all(feature = "query", wz_owes_answers))]
+                #[cfg(wz_request_waits)]
                 if matches!(by, OwedBy::Get(_)) && sent.fate == LegFate::NoRoom && wait.is_over() {
                     actions.give_chain(&|kept| kept == sender, 0);
                 }
