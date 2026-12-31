@@ -44,6 +44,10 @@ prepush_pids=()
 prepush_files=()
 # "<seconds> <gate>" of each command judged.
 prepush_took=()
+# The command judged last, and the gates that refused and that could not judge, each by its program.
+prepush_judged_last=""
+prepush_refused_by=()
+prepush_unjudged_by=()
 
 # Start a gate's command beside what follows, for `_prepush_judged` of the same words to read. A gate's
 # verdict, its message and its place among the others are its section's, which asks as if nothing had been
@@ -82,10 +86,9 @@ _prepush_end() {
     done
 }
 
-# Keep how many seconds a gate's command ran, under the gate's program: `_prepush_kept <seconds> <command...>`.
-_prepush_kept() {
-    local seconds="$1" name="$2" word
-    shift
+# The gate's program among the words of its command, left in `prepush_named`.
+_prepush_named() {
+    local name="$1" word
     for word in "$@"; do
         case "$word" in
             */wz-verify.sh) name="" ;;
@@ -93,7 +96,15 @@ _prepush_kept() {
             *) if [[ -z "$name" ]]; then name="$word"; break; fi ;;
         esac
     done
-    prepush_took+=("$seconds $name")
+    prepush_named="$name"
+}
+
+# Keep how many seconds a gate's command ran, under the gate's program: `_prepush_kept <seconds> <command...>`.
+_prepush_kept() {
+    local seconds="$1" prepush_named
+    shift
+    _prepush_named "$@"
+    prepush_took+=("$seconds $prepush_named")
 }
 
 # Say how long the hook took and each gate that took a second or more, longest first. Where gates were started
@@ -116,8 +127,10 @@ _prepush_times() {
 # it is gone, so a process the command leaves running must not be handed that pipe, or the push
 # waits for it after the hook has ended.
 _prepush_judged() {
-    local _prepush_said _prepush_key _prepush_n _prepush_from=$SECONDS
+    local _prepush_said _prepush_key _prepush_n _prepush_from=$SECONDS prepush_named
     prepush_status=0
+    _prepush_named "$@"
+    prepush_judged_last="$prepush_named"
     printf -v _prepush_key '%q ' "$@"
     for ((_prepush_n = 0; _prepush_n < prepush_count; _prepush_n++)); do
         if [[ -n "${prepush_pids[_prepush_n]}" && "${prepush_words[_prepush_n]}" == "$_prepush_key" ]]; then
@@ -170,19 +183,27 @@ _prepush_passed_before() {
     return 1
 }
 
-# Record that a gate did not pass. Its status is the argument, else the one `_prepush_judged` kept.
+# Record that a gate did not pass. Its status is the argument, else the one `_prepush_judged` kept, whose program
+# then names it; a gate that says its own status ran none and is named by the line that records it.
 _prepush_refuse() {
-    local status="${1:-$prepush_status}"
+    local status="${1:-$prepush_status}" by="$prepush_judged_last"
+    if (($# > 0)) || [[ -z "$by" ]]; then
+        by="the gate at line ${BASH_LINENO[0]}"
+    fi
     prepush_status=0
     if ((status == 2 || status >= 126)); then
         prepush_unjudged=$((prepush_unjudged + 1))
+        prepush_unjudged_by+=("$by")
     else
         prepush_refused=$((prepush_refused + 1))
+        prepush_refused_by+=("$by")
     fi
 }
 
-# End the hook where a gate did not pass: 1 where one refused, else 2.
+# End the hook where a gate did not pass: 1 where one refused, else 2. The gates are named in the last lines: a
+# landing that is returned shows the end of what the hook said, and no more.
 _prepush_settle() {
+    local by
     if ((prepush_refused == 0 && prepush_unjudged == 0)); then
         return 0
     fi
@@ -195,8 +216,12 @@ _prepush_settle() {
     if ((prepush_unjudged > 0)); then
         echo "pre-push: ${prepush_unjudged} gate(s) above could not judge this push; that says" >&2
         echo "          nothing of what it carries." >&2
+        printf -v by '%s, ' "${prepush_unjudged_by[@]}"
+        echo "pre-push: could not judge: ${by%, }" >&2
     fi
     if ((prepush_refused > 0)); then
+        printf -v by '%s, ' "${prepush_refused_by[@]}"
+        echo "pre-push: refused by: ${by%, }" >&2
         exit 1
     fi
     exit 2

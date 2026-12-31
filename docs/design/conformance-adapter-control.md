@@ -29,7 +29,7 @@ system adapter, which takes an event schema's message as its value beside a code
 its octets:
 
 - `vendor/sce/docs/SCE_TEST_PROFILE.md` @ `| The SUT's side of a mapped port |`
-- `vendor/sce/backends/rust/runtime/src/test/run.rs` @ `pub trait SystemAdapter: Send {`
+- `vendor/sce/backends/rust/runtime/src/test/system_adapter.rs` @ `pub trait SystemAdapter: Send {`
 - `vendor/sce/backends/rust/runtime/src/test/crossing.rs` @ `pub enum Crossing {`
 
 TTCN-3 suites call such a port the adapter control port. What crosses it is recorded and replayed
@@ -81,7 +81,7 @@ message out:
 - `join-next-write { more: uint8 }`: the adapter holds the next message the component sends on `link`
   until `more` others were sent after it, and writes them all as one write. A `more` of 0 is a dynamic
   error. While a message is held, so are a split, a join and an end of the link, and a run that ends
-  then has the messages that were not written among its faults. A datagram carries one message, so a
+  then fails, by the adapter's close, for the messages that were not written. A datagram carries one message, so a
   join on a multicast group is a dynamic error too.
 
 Whether the implementation reads the octets of one write at once is still its own choice: one that

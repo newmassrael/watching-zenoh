@@ -294,8 +294,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
 change is made to the code and a test has to fail. Layer C0mut does it to every leg of
 the analyzer's verdict on every push (`scripts/lib/verdict_leg_mutation.py`). Layer Cmut
 does it to the scopes of `deploy/mutation_ratchet.json` with cargo-mutants, nightly
-(`.github/workflows/mutation.yml`), and holds each scope's kill rate and missed count to
-its committed row; every missed mutant it prints is a test to write
+(`.github/workflows/mutation.yml`), and holds the mutants each scope's tests miss to its
+committed list of them; every missed mutant it prints is a test to write
 (`docs/mutation-testing.md`).
 
 **Whether the code is correct and safe.** Four opt-in lanes measure the cooperative engine's

@@ -11511,7 +11511,8 @@ key by where the peer told of the same one, or of none, until it declares anothe
 key under an id of the dictionary. A peer that told of another, or declared so,
 numbers keys of its own, and such an id names nothing. Over a link that may lose a
 message, an id of a peer that told of none is read from the first declaration
-that names a key by one; where the link lost something of it before that, the
+that names a key by one. Where a number is missing from those of its reliable
+messages before that, over either kind of link, the
 declaration of the id may be what was lost, and only `shared`, or a statement that
 the peer holds the dictionary, has the id read.
 The value is the session's, and an endpoint the configuration dials or listens on may be stated a value of

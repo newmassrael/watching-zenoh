@@ -162,7 +162,8 @@ impl Member {
         });
         let transport =
             AppTransport::over_port(AppLinkTable::new(), Port(Arc::clone(&stack)), thread);
-        let mut config = member_config(1, GROUP);
+        // The scenes open thousands of sessions, each for a few calls.
+        let mut config = member_config(1, GROUP).over_fresh_pages();
         config.tx_queue = TxQueueConf {
             wait_before_drop_us: DROP_WAIT,
             wait_before_close_us: CLOSE_WAIT,

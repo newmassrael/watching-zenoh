@@ -1394,7 +1394,9 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         Rec::tag_beside(self, at, sender, after)
     }
 
+    // Out of line: the node of a group's member lies behind its table, and three walks begin with it.
     #[cfg(all(feature = "liveliness", wz_counts_others))]
+    #[inline(never)]
     fn said_token(&self, token: (usize, u64)) -> SaidToken {
         let (at, id) = token;
         let sender = wz_session_core::wire_id::entity_sender(id);

@@ -5570,13 +5570,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "group", feature = "liveliness"))]
     fn given(&self) -> wz_session_core::wire_id::EntityId {
         let last = |core: &EngineState<L, C, Abi>| tables(&core.app).last_entity_id();
+        // Asked with the lock held (`Self::hold`).
         #[cfg(feature = "threads")]
-        let held = self.held.as_ref().map(|held| last(&held.0));
+        let given = self.held.as_ref().map(|held| last(&held.0));
         #[cfg(not(feature = "threads"))]
-        let held = None;
+        let given = self.engine.live().map(|held| last(&held.0));
         // A session that closed hands out no more.
-        held.or_else(|| self.engine.live().map(|held| last(&held.0)))
-            .unwrap_or(wz_session_core::wire_id::EntityId::MAX)
+        given.unwrap_or(wz_session_core::wire_id::EntityId::MAX)
     }
 
     #[cfg(all(feature = "group", feature = "liveliness"))]
@@ -9679,14 +9679,32 @@ fn read_out_link<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     now_us: u64,
 ) -> wz_runtime_coop::session_drive::CloseTurn {
     use wz_runtime_coop::session_drive::{CloseTurn, SessionDatagramLink};
-    use wz_session_core::close_confirm::CloseAsks;
+    use wz_session_core::close_confirm::CloseQuestion;
     let Some(pump) = pump_of(read) else {
         return CloseTurn::Ended;
     };
-    match records_of(read).and_then(|records| records.actions.answer_awaited()) {
-        Some(answer) => pump.link().asking_turn(CloseAsks::Hears(&answer), now_us),
-        None => pump.link().read_out_turn(now_us),
+    match pump.link().read_out_turn(now_us) {
+        CloseTurn::Asks if CloseQuestion::MAY_ASK => hear_asked(read, now_us),
+        turn => turn,
     }
+}
+
+/// The turn of [`read_out_link`] on a link its session asked through, which hears the answer.
+// Out of line: no close of a session that only waits comes here.
+#[cold]
+#[inline(never)]
+fn hear_asked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    read: &RowRead<L, C, Abi>,
+    now_us: u64,
+) -> wz_runtime_coop::session_drive::CloseTurn {
+    use wz_runtime_coop::session_drive::{CloseTurn, SessionDatagramLink};
+    use wz_session_core::close_confirm::CloseAsks;
+    let answer = records_of(read).and_then(|records| records.actions.answer_awaited());
+    pump_of(read)
+        .zip(answer)
+        .map_or(CloseTurn::Held, |(pump, answer)| {
+            pump.link().asking_turn(CloseAsks::Hears(&answer), now_us)
+        })
 }
 
 /// The session of the link `actions` reach while it stands, as [`stands_of`] reads it: a face's
@@ -16024,6 +16042,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(StepRefused::ReadUnderWay) if passes.took.units != 0 => break,
                 Err(refused) => return Err(refused),
             };
+            // A pass that took nothing, or left nothing it saw, is the read's last: an idle step asks
+            // no more than what the pass came to.
+            if last.units == 0 || !last.left {
+                passes.took.and(last);
+                break;
+            }
             match self.pass_behind(&mut passes, last, wait_us, at) {
                 Some(next_us) => wait_us = next_us,
                 None => break,
@@ -16033,8 +16057,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How long the read whose passes so far are `passes` waits in the one behind the pass that came to
-    /// `last` and waited at most `wait_us` (`Self::read_what_is_there`): 0 in a read that has no time.
-    /// `None` where that pass was its last. `at` is left as the next pass begins.
+    /// `last`, which took input and left some, and waited at most `wait_us`
+    /// (`Self::read_what_is_there`): 0 in a read that has no time. `None` where that pass was its last. `at` is left as the next pass begins.
     // Out of line: what the next pass is judged by lies under none of the callbacks of either.
     #[inline(never)]
     fn pass_behind(
@@ -16049,7 +16073,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.deliveries.reads_one() {
             return None;
         }
-        if last.units == 0 || !last.left || !self.left_input() {
+        if !self.left_input() {
             return None;
         }
         // The time of a read of the dial role's face alone runs from its first pass's own reading, and
@@ -20673,21 +20697,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut faces_due_us = u64::MAX;
         let mut owes = !self.dial_opened.load(Ordering::Relaxed);
         // The rows are looked at first only where the reader may have the wait already: elsewhere the
-        // walk that puts the entries reads what the look does.
-        let put = wz_runtime_coop::faces::gather_faces(
-            &mut own.room,
-            &mut own.faces,
-            beside_kept,
-            |put| {
-                self.walk_faces(
-                    lent,
-                    |face, established| self.row_waits_until(face, established),
-                    &mut faces_due_us,
-                    &mut owes,
-                    put,
-                )
-            },
-        );
+        // walk that puts the entries reads what the look does. One walk, made apart for the two: the
+        // look of a wait nothing moved before, an idle read's, asks nothing of what a put needs.
+        let row_us = |face: &_, established| self.row_waits_until(face, established);
+        let look =
+            beside_kept.then(|| self.walk_faces(lent, row_us, &mut faces_due_us, &mut owes, None));
+        let put =
+            wz_runtime_coop::faces::gather_faces(&mut own.room, &mut own.faces, look, |put| {
+                self.walk_faces(lent, row_us, &mut faces_due_us, &mut owes, Some(put))
+            });
         #[cfg(test)]
         let put = put.filter(|_| !self.takes.finds_input_held());
         let looks = put.is_none();

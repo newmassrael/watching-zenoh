@@ -13,18 +13,20 @@ use std::thread;
 use std::time::Duration;
 
 use sce_rust_runtime::json::Value;
-use sce_rust_runtime::test::{Crossing, Message, SystemAdapter};
+use sce_rust_runtime::test::{Crossing, Instant, Message, SystemAdapter};
 use socket2::SockRef;
 use wz_conformance_lt::adapter::{AdapterControl, Asked, Environment, LinkEnd, LiveAdapter};
 use wz_conformance_lt::cancel::Cancel;
-use wz_conformance_lt::fault::{Ended, Fault, HostError, Opening, Unmade, Unsent};
+use wz_conformance_lt::fault::{HostError, Opening, Unmade};
 use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
 use wz_conformance_lt::stream_link::{Closed, Heard, LinkEvent, Split, BESIDE_ITS_OCTETS};
 use wz_conformance_lt::tap::{Direction, Tap, TappedLink};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
 
-use crate::world::{batch, environment, linked, listening, octets, rest, Full, Kept, KEY};
+use crate::world::{
+    batch, closed, environment, linked, listening, octets, rest, said, started, Full, Kept, KEY,
+};
 
 /// The refusal of [`Full`].
 fn full() -> HostError {
@@ -46,11 +48,11 @@ fn a_tap_that_refuses_octets_is_heard_and_the_link_goes_on() {
     assert_eq!(said, Heard::Untapped(KEY, full()));
 }
 
-/// The run asks for nothing after the send, so only the adapter's end hears the refusal.
+/// The run asks for nothing after the send, so only the close hears the refusal.
 #[test]
-fn a_tap_that_refuses_the_last_octets_is_a_fault_once_the_adapter_is_gone() {
+fn a_tap_that_refuses_the_last_octets_is_a_failure_of_the_close() {
     let (_implementation, address) = listening();
-    let mut adapter = LiveAdapter::new(environment(Some(Arc::new(Full))));
+    let mut adapter = started(environment(Some(Arc::new(Full))));
     let end = LinkEnd::Dial {
         to: address,
         from: None,
@@ -58,15 +60,11 @@ fn a_tap_that_refuses_the_last_octets_is_a_fault_once_the_adapter_is_gone() {
     adapter
         .link("link", end, "StreamBatch", None)
         .expect("the link");
-    adapter.send("link", &octets("StreamBatch", &batch(&[1])), 0);
-    let faults = adapter.faults();
-    drop(adapter);
+    let sent = adapter.send("link", &octets("StreamBatch", &batch(&[1])), 0);
+    assert_eq!(sent, Ok(()));
     assert_eq!(
-        *faults.lock().unwrap(),
-        [Fault::Untapped {
-            port: "link".to_string(),
-            error: full(),
-        }]
+        said(closed(adapter)),
+        "recorder-failed: system port 'link': the tap refused its octets: full"
     );
 }
 
@@ -91,34 +89,31 @@ impl Tap for FullWhenLet {
     }
 }
 
-/// The tap refuses what the link read while the adapter goes: it is let once the adapter has shut
-/// the link, after which nothing but the adapter's last look hears it.
+/// The tap refuses what the link read while the adapter closes: it is let once the adapter has shut
+/// the link, after which nothing but the close's last look hears it.
 #[test]
-fn a_refusal_that_comes_as_the_adapter_goes_is_a_fault() {
+fn a_refusal_that_comes_as_the_adapter_closes_is_a_failure_of_the_close() {
     let (implementation, address) = listening();
     let (let_go, lets) = mpsc::channel();
     let tap = Arc::new(FullWhenLet {
         asked: AtomicBool::new(false),
         lets: Mutex::new(lets),
     });
-    let mut adapter = LiveAdapter::new(environment(Some(tap.clone())));
+    let mut adapter = started(environment(Some(tap.clone())));
     adapter
         .dial_tmp("ut", address, "TmpUpper", 8)
         .expect("the channel");
     let (mut peer, _) = implementation.accept().expect("the dial");
     peer.write_all(&[0]).expect("the first octet of a length");
     until("the read of it", || tap.asked.load(Ordering::SeqCst));
-    let faults = adapter.faults();
-    let going = thread::spawn(move || drop(adapter));
+    let going = thread::spawn(move || closed(adapter));
     assert_eq!(rest(&mut peer), []);
     let_go.send(()).expect("the tap waits");
     until("the end of the adapter", || going.is_finished());
-    going.join().expect("the adapter goes");
-    let refused = Fault::Untapped {
-        port: "ut".to_string(),
-        error: full(),
-    };
-    assert_eq!(*faults.lock().unwrap(), [refused]);
+    assert_eq!(
+        said(going.join().expect("the adapter goes")),
+        "recorder-failed: system port 'ut': the tap refused its octets: full"
+    );
 }
 
 /// The port of a channel that was not made is free: a second dial is refused by the address, not
@@ -126,7 +121,7 @@ fn a_refusal_that_comes_as_the_adapter_goes_is_a_fault() {
 #[test]
 fn an_upper_tester_that_does_not_listen_is_told_from_a_link() {
     let gone = refusing_port();
-    let mut adapter = LiveAdapter::new(environment(None));
+    let mut adapter = started(environment(None));
     for _ in 0..2 {
         let refused = adapter
             .dial_tmp("ut", gone.addr(), "TmpUpper", 8)
@@ -142,13 +137,13 @@ fn an_upper_tester_that_does_not_listen_is_told_from_a_link() {
 #[test]
 fn the_channel_to_the_upper_tester_is_dialled() {
     let (upper, address) = listening();
-    let mut adapter = LiveAdapter::new(environment(None));
+    let mut adapter = started(environment(None));
     adapter
         .dial_tmp("ut", address, "TmpUpper", 8)
         .expect("the channel");
     let (mut peer, _) = upper.accept().expect("the dial");
-    adapter.send("ut", &octets("TmpLower", &[0xa1]), 0);
-    drop(adapter);
+    assert_eq!(adapter.send("ut", &octets("TmpLower", &[0xa1]), 0), Ok(()));
+    assert_eq!(closed(adapter), Ok(()));
     assert_eq!(rest(&mut peer), [0, 0, 0, 1, 0xa1]);
 }
 
@@ -202,17 +197,17 @@ fn a_held_link_fills_and_is_heard_whole_once_its_hold_ends() {
 }
 
 /// The implementation sends more than the run is handed of a link. It never finds the link full, and
-/// the fault is no fault until the run has taken what came before it, so a verdict reached on that
+/// it is no failure until the run has taken what came before it, so a verdict reached on that
 /// stands however far ahead of the run the implementation is. Turned red by a link that stops
 /// reading at its bound, and by one that says at once that it is past it.
 #[test]
-fn a_link_past_its_most_is_read_on_and_is_a_fault_in_its_place() {
+fn a_link_past_its_most_is_read_on_and_is_a_failure_in_its_place() {
     /// More than the hosts of both ends hold for a connection nobody reads.
     const FLOOD: usize = 64 << 20;
     let handed = [batch(&[1]), batch(&[2])];
     let most = handed.concat().len() + 2 * BESIDE_ITS_OCTETS;
     let (listener, address) = listening();
-    let mut adapter = LiveAdapter::new(Environment {
+    let mut adapter = started(Environment {
         most,
         ..environment(None)
     });
@@ -223,7 +218,8 @@ fn a_link_past_its_most_is_read_on_and_is_a_fault_in_its_place() {
     adapter
         .link("link", end, "StreamBatch", None)
         .expect("the link");
-    adapter.send("link", &octets("StreamBatch", &batch(&[0])), 0);
+    let sent = adapter.send("link", &octets("StreamBatch", &batch(&[0])), 0);
+    assert_eq!(sent, Ok(()));
     let (mut peer, _) = listener.accept().expect("the dial");
     peer.write_all(&handed.concat()).expect("two batches");
     peer.set_nonblocking(true).expect("a stream that is asked");
@@ -239,12 +235,15 @@ fn a_link_past_its_most_is_read_on_and_is_a_fault_in_its_place() {
         written >= FLOOD
     });
 
-    let faults = adapter.faults();
-    assert_eq!(*faults.lock().unwrap(), [], "nothing is taken yet");
     let mut taken = Vec::new();
-    until("the fault", || {
-        taken.extend(adapter.take_inputs_due(1));
-        !faults.lock().unwrap().is_empty()
+    let failed = until("the failure", || {
+        match adapter.take_inputs_due(Instant::MAX) {
+            Ok(due) => {
+                taken.extend(due);
+                None
+            }
+            Err(failure) => Some(failure),
+        }
     });
     let taken: Vec<_> = taken
         .into_iter()
@@ -254,11 +253,13 @@ fn a_link_past_its_most_is_read_on_and_is_a_fault_in_its_place() {
         })
         .collect();
     assert_eq!(taken, handed);
-    let over = Fault::Ended {
-        port: "link".to_string(),
-        how: Ended::Overrun { most },
-    };
-    assert_eq!(*faults.lock().unwrap(), [over]);
+    assert_eq!(
+        failed.to_string(),
+        format!(
+            "observation-incomplete: system port 'link': the other end sent more than the {most} \
+             octets a run is handed of a link"
+        )
+    );
 }
 
 fn is_end(heard: Heard) -> bool {
@@ -398,47 +399,47 @@ fn control() -> Option<AdapterControl> {
     })
 }
 
+/// How many inputs the run is handed of what `adapter` has heard by now.
+fn inputs_of(adapter: &mut LiveAdapter) -> usize {
+    let due = adapter.take_inputs_due(Instant::MAX);
+    due.expect("no failure").len()
+}
+
 /// The reading of a link is held and let go of by its control port. A hold before the
-/// implementation dialled is a fault.
+/// implementation dialled is a failure.
 #[test]
 fn a_control_port_holds_the_reading_of_its_link() {
     let (listener, address) = listening();
-    let mut adapter = LiveAdapter::new(environment(None));
+    let mut adapter = started(environment(None));
     adapter
         .link("link", LinkEnd::Accept(listener), "StreamBatch", control())
         .expect("the link");
-    adapter.send("ac", &asks(Asked::Hold(true)), 0);
-    let faults = adapter.faults();
-    let before = Fault::Unsent {
-        port: "link".to_string(),
-        why: Unsent::BeforeDial,
-    };
-    assert_eq!(*faults.lock().unwrap(), [before]);
+    assert_eq!(
+        said(adapter.send("ac", &asks(Asked::Hold(true)), 0)),
+        "adapter-failed: system port 'link': a send before the implementation dialled"
+    );
 
     let mut peer = TcpStream::connect(address).expect("the dial");
     let one = batch(&[7; 5000]);
     peer.write_all(&one).expect("a batch");
-    // What arrives after a send at 0 is an input of the instant after it.
-    until("the first batch", || !adapter.take_inputs_due(1).is_empty());
-    adapter.send("ac", &asks(Asked::Hold(true)), 0);
+    until("the first batch", || inputs_of(&mut adapter) > 0);
+    assert_eq!(adapter.send("ac", &asks(Asked::Hold(true)), 0), Ok(()));
     fills(&mut peer, &one);
-    let held = adapter.take_inputs_due(1).len();
+    let held = inputs_of(&mut adapter);
     assert!(held <= 1, "{held} batches of a held link");
-    adapter.send("ac", &asks(Asked::Hold(false)), 0);
-    until("the batches after the hold", || {
-        adapter.take_inputs_due(1).len() > 1
-    });
-    assert_eq!(faults.lock().unwrap().len(), 1, "no other fault");
+    assert_eq!(adapter.send("ac", &asks(Asked::Hold(false)), 0), Ok(()));
+    until("the batches after the hold", || inputs_of(&mut adapter) > 1);
+    assert_eq!(closed(adapter), Ok(()));
 }
 
 /// The lower tester ends its link where a component asks: the implementation finds the end of the
 /// stream after all it was sent, the run is told of what came before and of no end, and a later send
-/// is a fault of the run's own.
+/// is a failure of the run's own.
 #[test]
 fn a_control_port_ends_its_link() {
     let (listener, address) = listening();
     let kept = Arc::new(Kept::default());
-    let mut adapter = LiveAdapter::new(environment(Some(Arc::clone(&kept) as Arc<dyn Tap>)));
+    let mut adapter = started(environment(Some(Arc::clone(&kept) as Arc<dyn Tap>)));
     let end = LinkEnd::Dial {
         to: address,
         from: None,
@@ -447,34 +448,27 @@ fn a_control_port_ends_its_link() {
         .link("link", end, "StreamBatch", control())
         .expect("the link");
     let sent = batch(&[7]);
-    adapter.send("link", &octets("StreamBatch", &sent), 0);
+    let first = adapter.send("link", &octets("StreamBatch", &sent), 0);
+    assert_eq!(first, Ok(()));
     let (mut peer, _) = listener.accept().expect("the dial");
     let came = batch(&[8, 9]);
     peer.write_all(&came).expect("a batch");
-    until("the batch", || !adapter.take_inputs_due(1).is_empty());
-    adapter.send("ac", &asks(Asked::Close), 0);
+    until("the batch", || inputs_of(&mut adapter) > 0);
+    assert_eq!(adapter.send("ac", &asks(Asked::Close), 0), Ok(()));
     assert_eq!(rest(&mut peer), sent);
     // The reader has gone with the link, so what it heard last is there to be taken.
-    assert_eq!(adapter.take_inputs_due(1).len(), 0);
-    let faults = adapter.faults();
-    assert_eq!(*faults.lock().unwrap(), []);
+    assert_eq!(inputs_of(&mut adapter), 0);
 
     for asked in ["link", "ac"] {
         let again = match asked {
             "link" => octets("StreamBatch", &sent),
             _ => asks(Asked::Close),
         };
-        adapter.send(asked, &again, 0);
+        assert_eq!(
+            said(adapter.send(asked, &again, 0)),
+            "adapter-failed: system port 'link': a send after the lower tester ended the link"
+        );
     }
-    let after = Fault::Unsent {
-        port: "link".to_string(),
-        why: Unsent::AfterOwnEnd,
-    };
-    assert_eq!(
-        after.to_string(),
-        "system port link: a send after the lower tester ended the link"
-    );
-    assert_eq!(*faults.lock().unwrap(), [after.clone(), after]);
     assert_eq!(
         kept.told(),
         [
@@ -491,7 +485,7 @@ fn a_control_port_ends_its_link() {
 fn a_control_port_joins_messages_into_one_write() {
     let (listener, address) = listening();
     let kept = Arc::new(Kept::default());
-    let mut adapter = LiveAdapter::new(environment(Some(Arc::clone(&kept) as Arc<dyn Tap>)));
+    let mut adapter = started(environment(Some(Arc::clone(&kept) as Arc<dyn Tap>)));
     let end = LinkEnd::Dial {
         to: address,
         from: None,
@@ -500,13 +494,16 @@ fn a_control_port_joins_messages_into_one_write() {
         .link("link", end, "StreamBatch", control())
         .expect("the link");
     let sent = [batch(&[1]), batch(&[2, 3]), batch(&[4]), batch(&[5])];
-    adapter.send("ac", &asks(Asked::Join(2)), 0);
-    adapter.send("link", &octets("StreamBatch", &sent[0]), 0);
+    let mut sends = |port: &str, crossing: Crossing| {
+        assert_eq!(adapter.send(port, &crossing, 0), Ok(()));
+    };
+    sends("ac", asks(Asked::Join(2)));
+    sends("link", octets("StreamBatch", &sent[0]));
     let (mut peer, _) = listener.accept().expect("the dial");
-    adapter.send("link", &octets("StreamBatch", &sent[1]), 0);
+    sends("link", octets("StreamBatch", &sent[1]));
     assert_eq!(kept.told(), [], "written before the last of them came");
     for message in &sent[2..] {
-        adapter.send("link", &octets("StreamBatch", message), 0);
+        sends("link", octets("StreamBatch", message));
     }
     let writes = [sent[..3].concat(), sent[3].clone()];
     let told = writes
@@ -517,14 +514,12 @@ fn a_control_port_joins_messages_into_one_write() {
     let named = crossed.iter().filter_map(|crossed| crossed.octets.as_ref());
     let named: Vec<(u64, u64)> = named.map(|span| (span.first, span.last)).collect();
     assert_eq!(named, [(0, 0), (0, 0), (0, 0), (1, 1)]);
-    let faults = adapter.faults();
-    drop(adapter);
+    assert_eq!(closed(adapter), Ok(()));
     assert_eq!(rest(&mut peer), writes.concat());
-    assert_eq!(*faults.lock().unwrap(), []);
 }
 
-/// A join of one message is a fault. While a message waits for others, a component may ask for
-/// nothing that would lose it, and a run that ends then has not written it, which is a fault too
+/// A join of one message is a failure. While a message waits for others, a component may ask for
+/// nothing that would lose it, and a run that ends then has not written it, which is a failure too
 /// unless the run was cancelled.
 #[test]
 fn messages_that_wait_for_a_write_are_not_lost_unsaid() {
@@ -537,7 +532,7 @@ fn messages_that_wait_for_a_write_are_not_lost_unsaid() {
         let cancel = Cancel::default();
         let mut placed = environment(None);
         placed.cancel = cancel.clone();
-        let mut adapter = LiveAdapter::new(placed);
+        let mut adapter = started(placed);
         let end = LinkEnd::Dial {
             to: address,
             from: None,
@@ -545,31 +540,32 @@ fn messages_that_wait_for_a_write_are_not_lost_unsaid() {
         adapter
             .link("link", end, "StreamBatch", control())
             .expect("the link");
-        let said = |faults: &[Fault]| faults.iter().map(Fault::to_string).collect::<Vec<_>>();
-        let faults = adapter.faults();
-        adapter.send("ac", &asks(Asked::Join(0)), 0);
+        let waits = |port: &str| {
+            format!(
+                "adapter-failed: system port '{port}': messages still wait to leave as one write"
+            )
+        };
         assert_eq!(
-            said(&faults.lock().unwrap()),
-            ["system port ac: a join of a message with none after it"]
+            said(adapter.send("ac", &asks(Asked::Join(0)), 0)),
+            "adapter-failed: system port 'ac': a join of a message with none after it"
         );
         // Nothing waits yet, so the last ask is what counts.
-        adapter.send("ac", &asks(Asked::Split(split)), 0);
-        adapter.send("ac", &asks(Asked::Join(1)), 0);
-        adapter.send("link", &octets("StreamBatch", &batch(&[1])), 0);
+        for asked in [Asked::Split(split), Asked::Join(1)] {
+            assert_eq!(adapter.send("ac", &asks(asked), 0), Ok(()));
+        }
+        let sent = adapter.send("link", &octets("StreamBatch", &batch(&[1])), 0);
+        assert_eq!(sent, Ok(()));
         let (mut peer, _) = listener.accept().expect("the dial");
         for asked in [Asked::Split(split), Asked::Join(1), Asked::Close] {
-            adapter.send("ac", &asks(asked), 0);
+            assert_eq!(said(adapter.send("ac", &asks(asked), 0)), waits("ac"));
         }
-        let waits =
-            |port: &str| format!("system port {port}: messages still wait to leave as one write");
-        assert_eq!(said(&faults.lock().unwrap()[1..]), vec![waits("ac"); 3]);
-        adapter.send("ac", &asks(Asked::Hold(false)), 0);
+        assert_eq!(adapter.send("ac", &asks(Asked::Hold(false)), 0), Ok(()));
         if cancels {
             cancel.cancel();
+            assert_eq!(closed(adapter), Ok(()));
+        } else {
+            assert_eq!(said(closed(adapter)), waits("link"));
         }
-        drop(adapter);
-        let last = said(&faults.lock().unwrap()[4..]);
-        assert_eq!(last, vec![waits("link"); usize::from(!cancels)]);
         assert_eq!(rest(&mut peer), []);
     }
 }

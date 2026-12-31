@@ -57,7 +57,7 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 #: An `exit` in command position and the word it takes.
 EXIT = re.compile(r"(?:^\s*|[;&|({]\s*|\b(?:then|else|do)\s+)exit\b[ \t]*(?P<status>[^\s;&|)}]*)")
 SOURCES = re.compile(r"^\s*(?:source|\.)\s[^\n;]*" + re.escape(VERDICT) + r"\"?\s*$", re.M)
-DEFINES = re.compile(r"^\s*(?:function\s+)?_prepush_(?:judged|start|end|kept|times|refuse|settle|passed_before)\s*\(\)", re.M)
+DEFINES = re.compile(r"^\s*(?:function\s+)?_prepush_(?:judged|start|end|named|kept|times|refuse|settle|passed_before)\s*\(\)", re.M)
 #: A program in command position, which then holds the hook's own pipe.
 HOLDS = re.compile(r"(?:^\s*|[;&|({]\s*|\b(?:if|elif|while|until|then|else|do)\s+)(?:!\s+)?"
                    r"(?P<program>python3|bash|bx|cargo|mnemosyne-cli)\s")
@@ -472,6 +472,12 @@ def selftest() -> int:
                            str(ROOT / VERDICT)], capture_output=True, text=True, check=False).stderr
     expect("the settle says how many refused and how many could not judge",
            "2 gate(s) above refused" in said and "1 gate(s) above could not judge" in said, said)
+    said = subprocess.run(["bash", "-c", 'source "$1"\nn() { return 2; }\nr() { return 1; }\n_prepush_judged n || _prepush_refuse\n'
+                           '_prepush_judged true\n_prepush_refuse 2\n_prepush_judged r x || _prepush_refuse\n'
+                           '_prepush_judged bash -c "exit 1" || _prepush_refuse\n_prepush_settle', "hook",
+                           str(ROOT / VERDICT)], capture_output=True, text=True, check=False).stderr
+    expect("the last lines name each gate that could not judge and each that refused",
+           said.splitlines()[-2:] == ["pre-push: could not judge: n, the gate at line 6", "pre-push: refused by: r, bash"], said)
 
     good = f'source "$(dirname "$0")/../{VERDICT}"\nif x; then\n    exit 1\nfi\nexit 0\n'
     expect("a hook that ends in 0 or 1 holds", findings(good) == [], findings(good))
