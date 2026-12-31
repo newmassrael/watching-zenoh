@@ -759,7 +759,8 @@ struct SourceState {
     #[cfg(feature = "advanced-history")]
     first: u32,
     /// The stamp of the last sample handed on of the life of this sequenced source before the one that
-    /// began, from that one's first handed on: zero for none.
+    /// began, from that one's first handed on: zero for none. A timestamped one's: the rows whose
+    /// histories it waits beside ([`Self::beside`]), a bit for each ([`row_bit`]).
     #[cfg(feature = "advanced-history")]
     over_at: u32,
     /// The samples of this sequenced source lost while no miss listener stood, which the next one
@@ -1281,15 +1282,36 @@ impl SourceState {
     /// Whether the source, its samples in the order `order`, waits for a get of every publisher's
     /// history that is out (`history_pending`): not once its own node gave all of its answer, as what
     /// another node is still to say is of that one's publishers.
+    ///
+    /// Or for one it waits beside ([`Self::beside`]).
     #[cfg(feature = "advanced-recovery")]
     fn behind(&self, order: Order, history_pending: bool) -> bool {
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-        return history_pending && !self.went.has(Self::heard(order));
+        return history_pending && !self.went.has(Self::heard(order)) || self.beside(order);
         #[cfg(not(all(feature = "engine-host", feature = "advanced-history")))]
         {
             let _ = (self, order);
             history_pending
         }
+    }
+
+    /// Whether this source, its samples in the order `order`, waits for the history of another: a sample
+    /// is ordered by who stamped it, so what a node keeps that another session stamped comes with that
+    /// node's history, behind what comes live over its link ([`State::waits_beside`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn beside(&self, order: Order) -> bool {
+        matches!(order, Order::Time) && self.over_at != 0 && !self.is_silent()
+    }
+
+    /// This timestamped source waits beside the history of the row `bit` names too. One that waited for
+    /// none any more ([`Self::SILENT`]) does for that one, but where it is the same wait still.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn waits_beside(&mut self, bit: u32) {
+        if self.over_at == 0 && self.is_silent() && self.delivers() {
+            self.went.set(Self::SILENT, false);
+            (self.first, self.asked_from) = (0, 0);
+        }
+        self.over_at |= bit;
     }
 
     /// The mark of a source whose samples are in the order `order` that says its node was heard.
@@ -1537,6 +1559,7 @@ impl SourceState {
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn runs(&self, source: &SourceKey, held: &Held, history_pending: bool, name: u64) -> bool {
         self.links.has(Self::ALONE)
+            && !self.beside(source.order())
             && self.passes(source, held, history_pending)
             && self.noted().is_some_and(|noted| held.ascends(noted, name))
     }
@@ -2893,6 +2916,13 @@ fn pass(held: &mut Held, state: &mut SourceState) -> Option<Out> {
     Some(Out { miss: None, kept })
 }
 
+/// The bit of the row in `slot` in a word of them ([`SourceState::over_at`]): two rows a word's bits
+/// apart share one, so what waits for either waits for both.
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+const fn row_bit(slot: usize) -> u32 {
+    1 << (slot % u32::BITS as usize)
+}
+
 /// The source a full hold-back makes room in for a sample of `bytes` bytes of the source `own` names,
 /// and which it hands on for it, its newest let go of instead for none: the one that holds the most, so a source that holds little keeps
 /// it while another's samples fill the room.
@@ -2961,6 +2991,13 @@ fn unanswered(
         };
         keeps_all && state.waits(source, history_pending)
     };
+    // A get of its own asks its own node, which has none of what another's keeps: nothing would bring back
+    // what it let go of.
+    if (sources.tagged_mut(tag)).is_some_and(|(source, state)| {
+        state.pending_queries == 0 && !history_pending && state.beside(source.order())
+    }) {
+        return true;
+    }
     let Some(of) = (sources.tagged_mut(tag))
         .filter(|(source, state)| waits(source, state))
         .map(|(source, _)| source.clone())
@@ -3723,6 +3760,8 @@ impl State {
                 let goes = !*marked || state.marks.has(SourceState::GOES_ON);
                 #[cfg(not(feature = "engine-host"))]
                 let goes = true;
+                #[cfg(feature = "engine-host")]
+                let goes = goes && !state.beside(source.order());
                 if kind_now && goes && state.pending_queries == 0 {
                     if let Some(out) = next_of(&mut held, source, state, &mut drain.how) {
                         // The next step goes on with this source.
@@ -3839,8 +3878,19 @@ impl State {
             return None;
         }
         let history_pending = self.global_pending_queries != 0;
+        #[cfg(feature = "engine-host")]
+        let out = self.rows_out();
         let (mut slot, mut waits) = (0, false);
         while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
+            #[cfg(feature = "engine-host")]
+            if matches!(source, SourceKey::Timestamped(_)) && state.over_at != 0 {
+                if state.over_at & out == 0 {
+                    state.over_at = 0;
+                    state.pending_queries += 1;
+                    return Some((tag, None));
+                }
+                waits = true;
+            }
             if state.behind(source.order(), history_pending) {
                 waits = true;
                 continue;
@@ -3861,6 +3911,40 @@ impl State {
         }
         self.rests = waits;
         None
+    }
+
+    /// The rows of the sources ordered by time a get of which is out, a bit for each ([`row_bit`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn rows_out(&mut self) -> u32 {
+        let (mut slot, mut out) = (0, 0);
+        while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
+            if matches!(source, SourceKey::Timestamped(_)) && state.pending_queries != 0 {
+                out |= row_bit(tag.slot());
+            }
+        }
+        out
+    }
+
+    /// The live `sample` of `source` came over the link of a node whose own history is out: the source
+    /// waits beside it, as that may bring older samples the same session stamped, until it is over
+    /// ([`Self::next_rest`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn waits_beside(&mut self, source: &SourceKey, sample: &Delivery<'_>) -> u32 {
+        let (SourceKey::Timestamped(stamper), Some(peer)) = (source, sample.0.stated_link_peer())
+        else {
+            return 0;
+        };
+        if wz_session_core::peer_target::names_node(stamper.as_slice(), &peer) {
+            return 0;
+        }
+        let Some(node) = TimestampZid::new(peer.as_slice()) else {
+            return 0;
+        };
+        let bit = (self.sources.get_mut(&SourceKey::Timestamped(node)))
+            .filter(|(_, state)| state.pending_queries != 0)
+            .map_or(0, |(slot, _)| row_bit(slot));
+        self.rests |= bit != 0;
+        bit
     }
 
     /// The time the get of the source `of` names asks from, an NTP64 word, where that is for the rest of a
@@ -4194,6 +4278,11 @@ impl State {
         let patience_ms = self.patience_ms;
         #[cfg(feature = "engine-host")]
         let patient = patience_ms != 0;
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        let beside = match &ordered {
+            Some((source, _)) if live => self.waits_beside(source, &sample),
+            _ => 0,
+        };
         let (sources, mut out) = self.parts();
         // The one word of what the step hands on, whichever way it ends.
         let mut run = Run::NONE;
@@ -4215,6 +4304,10 @@ impl State {
         // R2621 — delivery is activity.
         #[cfg(feature = "advanced-retention")]
         state.retention.touch(now_ms);
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        if beside & !state.over_at != 0 {
+            state.waits_beside(beside);
+        }
         // What another source waits for is asked of its own marks.
         let history_pending = held_for_history;
         let held_for_history = state.behind(source.order(), history_pending);
