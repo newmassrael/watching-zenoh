@@ -26,11 +26,15 @@
       leaves them while a row is kept (member_near.scxml). A node of zenoh with two links to the group
       counts apart at each, from any number, and its JOINs come from both by turns: neither count says
       anything of the other.
+    - One that states a number past both what was heard here and what its last JOIN here stated went on
+      counting here, and the number at the last address is not asked: a life that begins says a JOIN
+      ahead of all else, at the number it begins at.
 
-  Two counts that begin near one another are read as one, once in 2048 on a ring of 28 bits: such a node
-  is held to begin again where the one that is behind says a JOIN, and is asked. One that begins again
-  near a number held at an address it left, and far from the last, is read as the life held, as
-  member_life.scxml says of any.
+  Two counts that begin near one another are read as one, once in 2048 on a ring of 28 bits, where the
+  one that is behind says a JOIN and has said nothing since its last: such a node is held to begin again,
+  and is asked. One that begins again near a number held at an address it left, and far from the last, is
+  read as the life held, as member_life.scxml says of any; so is one whose first JOIN is lost and whose
+  next states a number past those held here.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -65,8 +69,9 @@
     <sce:if cond="!at.held">
       <sce:return expr="Verdict.unknown"/>
     </sce:if>
-    <sce:if cond="last.held">
-      <sce:var name="near" type="uint32" init="member_near(ring)"/>
+    <sce:var name="near" type="uint32" init="member_near(ring)"/>
+    <sce:var name="on" type="uint32" init="wrappingSub(sent, at.heard) &amp; ring"/>
+    <sce:if cond="last.held &amp;&amp; (sent === at.stated || on === 0 || on &gt; near)">
       <sce:var name="ahead" type="uint32" init="wrappingSub(last.heard, at.heard) &amp; ring"/>
       <sce:var name="behind" type="uint32" init="wrappingSub(at.heard, last.heard) &amp; ring"/>
       <sce:if cond="ahead &lt;= near || behind &lt;= near">

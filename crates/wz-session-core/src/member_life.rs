@@ -404,11 +404,10 @@ mod tests {
         assert_eq!((met.life, met.was), (Unknown, Unknown));
     }
 
-    /// A node back at an address goes on there where what it states is past what it said at the address it
-    /// was met at since, or states no less than its last JOIN there with nothing said behind it, and where
-    /// the numbers of the two are further apart than one count leaves them. Turned red by a JOIN read by the
-    /// numbers of its own address alone, by one read by those of another count, or by a bound of
-    /// `member_near.scxml` moved by one.
+    /// A node back at an address by the number it left it with goes on there where that is past what it said
+    /// at the address it was met at since, and where the numbers of the two are further apart than one count
+    /// leaves them. Turned red by a JOIN read by the numbers of its own address alone, by one read by those
+    /// of another count, or by a bound of `member_near.scxml` moved by one.
     #[test]
     fn a_join_from_an_address_left_goes_on_from_what_was_said_since() {
         let ring = sn::mask_from_res(2);
@@ -416,7 +415,7 @@ mod tests {
             let held = Held {
                 life: HeldLife::default(),
                 last: false,
-                numbers: numbers(6, 6),
+                numbers: numbers(6, 7),
                 was: None,
                 since,
             };
@@ -438,6 +437,31 @@ mod tests {
             near[1],
         ] {
             assert_eq!(read(over), Unknown, "{over:?}");
+        }
+    }
+
+    /// A node that went on at an address since its last JOIN there is in the life it had there, though the
+    /// number heard of it elsewhere is near and past what it states: it counts apart at each. One that states
+    /// no number past what was heard there is told by the other address. Turned red by the number of the last
+    /// address read of any JOIN, or by a bound of what goes on moved by one (`member_join_was.scxml`).
+    #[test]
+    fn a_node_that_went_on_at_an_address_is_read_by_that_one() {
+        let ring = sn::mask_from_res(2);
+        let read = |sent, stated| {
+            let held = Held {
+                life: HeldLife::default(),
+                last: false,
+                numbers: numbers(6, stated),
+                was: None,
+                since: numbers(900, 800),
+            };
+            judge_join(None, sn::from_wire(sent), ring, held).was
+        };
+        use MemberLife::{Same, SameMissed, Unknown};
+        assert_eq!(read(7, 6), Same);
+        assert_eq!(read(8, 6), SameMissed);
+        for (sent, stated) in [(7, 7), (8, 8), (6, 5), (5, 4)] {
+            assert_eq!(read(sent, stated), Unknown, "{sent} after {stated}");
         }
     }
 
