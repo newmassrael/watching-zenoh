@@ -6236,14 +6236,14 @@ fn a_declaration_made_behind_an_answer_owed_is_told_once_there_is_room() {
     });
 }
 
-/// What a session owes a peer that reads nothing holds back nothing else for its wait: a peer beside
+/// What a session owes a peer that reads nothing holds back nothing but that peer's later queries: a peer beside
 /// it is asked and answered, and hears of the session within its lease however long the wait, and a
 /// put that may not be dropped waits its own bound in its call: within that lease, or, where it
 /// waits for as long as its peer reads (`Session::progress_left_us`), its wait whole. A later query of
-/// the peer that is owed is kept, and handed once the wait is spent. The CONTROL is the wait, longer
+/// the peer that is owed is kept, past the wait too, as its answer has no room either. The CONTROL is the wait, longer
 /// than the session's lease and under way at each step. Turned red by a wait spent holding the
 /// session, by a debt's wait taken for a put's (`SessionLinkActions::blocking_wait_us`), or by a query
-/// kept past the wait.
+/// handed with no room for its answer (`owed::Debts::requests_wait`).
 #[cfg(all(wz_owes_answers, feature = "listen", feature = "push"))]
 #[test]
 fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
@@ -6351,15 +6351,24 @@ fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
             put_us < put_most_us,
             "a put waited {put_us} us (seed {seed:#x})"
         );
-        sim.steps_with_time(&engine, STEP_MS, "the later query to be handed", || {
-            *asked.lock().unwrap() == 3
+        sim.steps_with_time(&engine, STEP_MS, "the wait to be spent", || {
+            engine.answers_expired() > 0
         });
         let kept_us = sim.clock().now_us() - from_us;
-        // The put holds this thread, which hands the query, for as long as it waits.
+        // The put holds this thread, which settles the wait, for as long as it waits.
         let from_most_us = wait_us.max(before_us - from_us + put_us);
         assert!(
             (wait_us..from_most_us + LEASE_US).contains(&kept_us),
-            "the later query was kept {kept_us} us (seed {seed:#x})"
+            "the wait was spent in {kept_us} us (seed {seed:#x})"
+        );
+        let spent_us = sim.clock().now_us();
+        sim.steps_with_time(&engine, STEP_MS, "a wait more", || {
+            sim.clock().now_us() - spent_us > wait_us
+        });
+        assert_eq!(
+            *asked.lock().unwrap(),
+            2,
+            "the later query waits past it (seed {seed:#x})"
         );
         assert_eq!(engine.faces_up(), 2, "each link stands");
     });

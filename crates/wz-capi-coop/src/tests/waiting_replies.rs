@@ -312,10 +312,11 @@ fn a_callback_waits_once_for_a_peer_that_takes_nothing() {
 }
 
 /// A peer that asks on and takes nothing is waited for once by all its queries: the reply that waited is
-/// refused with its wait spent, and from there each query's replies, its Err and its Final are left
-/// without a wait, in steps that may wait for nothing. The clock moves by that one wait alone. Once the
-/// link has room each query has its end. The queries' ids lie apart, so no two of the ends are one
-/// message. Turned red by a wait of the read's own for what the callback left owed.
+/// refused with its wait spent, and the queries behind it are not handed, in steps that may wait for
+/// nothing. The clock moves by that one wait alone. Once the
+/// link has room each of them is handed and answered whole. Turned red by a wait of the read's own for
+/// what the callback left owed, or by a query handed with no room for its answer
+/// (`owed::Debts::requests_wait`).
 #[test]
 fn the_queries_of_a_peer_that_takes_nothing_wait_once_together() {
     const ASKED: u32 = 200;
@@ -328,15 +329,19 @@ fn the_queries_of_a_peer_that_takes_nothing_wait_once_together() {
         for more in 1..ASKED {
             router.send(asks(RID + 2 * more, "demo/long/a"));
         }
-        sim.steps_until(&engine, 0, "each query's callback to return", || {
-            told.lock().unwrap().len() == of_one * ASKED as usize
+        let mut steps = 0;
+        sim.steps_until(&engine, 0, "steps with the clock standing still", || {
+            steps += 1;
+            steps > 20
         });
+        assert_eq!(told.lock().unwrap().len(), of_one, "none more is handed");
         assert_eq!(sim.clock().now_us() - began, WAIT_US, "seed {seed:#x}");
-        let later = told.lock().unwrap().split_off(of_one);
-        assert!(later.iter().all(|(came, _)| came.is_err()), "CONTROL");
         assert_eq!(engine.faces_up(), 1, "the link stays up");
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
+        let later = told.lock().unwrap().split_off(of_one);
+        assert_eq!(later.len(), of_one * (ASKED as usize - 1), "each is handed");
+        assert!(later.iter().all(|(came, _)| came.is_ok()), "seed {seed:#x}");
         for number in 0..ASKED {
             assert_eq!(
                 heard_of(&router, RID + 2 * number).2,

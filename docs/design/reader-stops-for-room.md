@@ -415,7 +415,7 @@ tells of a row that comes free, so past the wait for room the link is looked at 
 stopped read's is (section 4, "The expiry"): a peer that lives keeps it. The tests are
 `tests::queryable::stopped_peer::queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends`,
 `a_query_behind_ends_that_do_not_follow_one_another_still_ends`,
-`a_read_goes_on_over_ends_of_every_kind` and
+`queries_of_every_kind_wait_for_room_and_each_ends_once` and
 `queries_wait_unread_only_while_the_program_keeps_every_row`. A group's read
 never stops for room: it keeps `OWED_FINALS` of them and its congestion drops past them, as it
 drops a reply.
