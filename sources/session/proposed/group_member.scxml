@@ -46,13 +46,18 @@
     row.taken    - the table gives the row to another node. It gives none of a node that is there
     ask.due      - the row's beat has an ask left and its time has come
     word.token   - the node says a token of its, of itself or in an answer to anyone
+    word.unshown - behind that one, where the node said it of itself and is not known to answer whole.
+                   A node that names its keys by a list ends its answers alike whether it holds a token
+                   or none, and one that says a token when asked shows by it that its answers are whole:
+                   it is asked while it is known to hold one
     word.end     - the node says one is over
     final.whole  - the end of an answer to the ask that is out, of a node whose answers are known whole
     final.unsure - the same of a node whose answers are not
     window.over  - the time to answer is over, and the beat has another ask
     window.last  - the same, and the ask was the last of the beat, of a node never known to answer
                    whole. One that is known to will answer again, so its last window is a
-                   window.over, and it is asked in the beat after
+                   window.over, and it is asked in the beat after. So is that of a node with a
+                   confirmed line: it said that token since the ask, which did not cover it
     former.over  - the lease of a life that may be over ran out
     former.back  - a word that goes on in that life was heard: at another address the node stands at,
                    or by the numbers held before the JOIN that arrived late
@@ -64,9 +69,10 @@
   the id of the ask that is out, whether the node ever answered whole, and whether a word went on from
   the JOIN the life held is of. A beat is four asks, at 0,
   1, 3 and 9 eighths of the lease: the last outlasts any silence no suspicion was made of, which would
-  swallow four within a lease. A hole in a beat begins no new one: a whole answer does, another life,
-  and the end of a lease since it began with no ask of it left. The ids are the session's and go on
-  over rows given up, so an answer to an ask of another node's is never read as this one's.
+  swallow four within a lease. A hole in a beat begins no new one, nor does a word.unshown, however
+  many the node says: a whole answer does, another life, and the end of a lease since it began with no
+  ask of it left. The ids are the session's and go on over rows given up, so an answer to an ask of
+  another node's is never read as this one's.
 
   What the engine does for Life, each a duty:
     came           - the node is a member again: listed, and its lease counted
@@ -197,6 +203,8 @@
       <transition event="word.token" type="internal">
         <sce:action name="stand_line" effect="duty"/>
       </transition>
+      <!-- An ask is out, or on its way: the beat goes on as it was. -->
+      <transition event="word.unshown" type="internal"/>
       <transition event="word.end" type="internal">
         <sce:action name="end_line" effect="duty"/>
       </transition>
@@ -228,6 +236,7 @@
         <transition event="known.hole" target="ToAsk">
           <sce:action name="lines_unsure" effect="duty"/>
         </transition>
+        <transition event="word.unshown" target="ToAsk"/>
       </state>
 
       <!-- A snapshot is wanted, and the beat has yet to say when. -->
@@ -265,6 +274,8 @@
         <transition event="known.hole" target="ToAsk">
           <sce:action name="lines_unsure" effect="duty"/>
         </transition>
+        <!-- It holds a token now, so an ask of it shows whether it says those it holds. -->
+        <transition event="word.unshown" target="ToAsk"/>
       </state>
     </state>
   </parallel>
