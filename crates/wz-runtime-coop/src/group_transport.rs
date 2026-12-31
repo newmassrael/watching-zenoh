@@ -454,12 +454,20 @@ pub trait GroupReceive {
     ///
     /// Asked at each beacon of a group whose endpoint names an interface, where it takes no memory
     /// and waits for nothing while the interface stands, and of any group once the host refused it a
-    /// send, until the interface is back. Its asker keeps the group's link, whose sender's socket is
+    /// send or gave notice of a change ([`Self::interfaces_changed`]), until the interface is back. Its asker keeps the group's link, whose sender's socket is
     /// replaced here, for the call. The provided form asks nothing, for a stack whose groups are
     /// joined by no interface of a host.
     fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
         let _ = look;
         LookedAt::Stands
+    }
+
+    /// Whether the host gave notice of a change of its interfaces that the half was not asked of
+    /// since ([`Self::look_at_interface`]), found by its receive: one that waits
+    /// ([`Self::await_input`]) ends at a notice, and [`Self::input_wait`] is ready until a receive
+    /// took it. The provided answer is no, for a stack that gives none.
+    fn interfaces_changed(&self) -> bool {
+        false
     }
 
     /// Whether [`Self::await_input`] waits: a half whose socket's receive itself waits, for at
@@ -554,6 +562,10 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
 
     fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
         (**self).look_at_interface(look)
+    }
+
+    fn interfaces_changed(&self) -> bool {
+        (**self).interfaces_changed()
     }
 
     fn carrier_up(&self) -> bool {
@@ -1227,6 +1239,10 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
 
     fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
         on_group!(self, half => half.look_at_interface(look))
+    }
+
+    fn interfaces_changed(&self) -> bool {
+        on_group!(self, half => half.interfaces_changed())
     }
 
     fn carrier_up(&self) -> bool {

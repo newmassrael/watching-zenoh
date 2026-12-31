@@ -23660,16 +23660,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the session read as one the library drives: over the program's transport too, a publish
-    /// that may be dropped is told as its queue profile tells one (`Self::tells_drop`).
+    /// that may be dropped is told as its queue profile tells one (`Self::tells_drop`), and a read
+    /// waits for no holder of a group's send place, as a step of the program's own does
+    /// (`row_site::Waiter::OwnStep`).
     #[cfg(all(
         test,
-        feature = "std",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
         feature = "app-transport",
-        wz_one_lock
+        any(
+            all(
+                feature = "std",
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads",
+                wz_one_lock
+            ),
+            all(
+                wz_read_leaves,
+                feature = "router",
+                feature = "multicast-beside-unicast"
+            )
+        )
     ))]
     pub(crate) fn driven_by_the_library(&self) {
         self.program_drive.drives.store(false, Ordering::Relaxed);
