@@ -994,6 +994,11 @@ fn hand_unmet<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
         if last != Some(frame.sn) {
             continue;
         }
+        if frame.priority == crate::qos::Priority::DEFAULT {
+            dispatcher
+                .exclusive(held.hold())
+                .said_ahead(usize::MAX, now_ms);
+        }
         held.came_after(frame.given);
         let place = (true, crate::sn::to_wire(frame.sn), frame.priority);
         // Each was read whole as it was kept.
@@ -3943,6 +3948,83 @@ mod batch_walk_tests {
             told(&[(1, token(0, 7)), (late, join(1))]),
             nobody,
             "past it"
+        );
+    }
+
+    /// What a node said before its JOIN was heard shows that it is in the life of that JOIN, as what it
+    /// says next would: another life met behind it gives the lines held of this one the lease they end
+    /// by. Turned red by a frame read behind its JOIN that its node's machine is not told of
+    /// (`MulticastDispatcher::said_ahead`).
+    #[test]
+    #[cfg(all(wz_keeps_unmet, feature = "codec-push"))]
+    fn what_a_node_said_before_its_join_shows_the_life_of_it() {
+        use crate::member_duty::Duty;
+
+        #[derive(Default)]
+        struct Told(Vec<Duty>);
+        impl EventSink for Told {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                if let IterationEvent::MulticastNodeDuties(told) = event {
+                    self.0.extend(told.duties);
+                }
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let token = |sn: u8| {
+            let declare = fx::declare_envelope_decl_token(fx::decl_token(7, 0, Some("k")));
+            crate::frame_encode::encode_frame_with_declare(u64::from(sn), declare, true)
+        };
+        let join = |next: u8| {
+            let p = params(&[0x22; 4]);
+            let mut sent = MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res));
+            for _ in 0..next {
+                let _ = sent.mint(crate::qos::Priority::DEFAULT, true);
+            }
+            encode_join(&p, &sent)
+        };
+        let local = params(&[0x11; 4]);
+        // What the last of the units had the lines do.
+        let told = |units: &[Vec<u8>]| {
+            let (mut d, mut rows) = running_own();
+            let mut last = Vec::new();
+            for (now_ms, unit) in (1..).zip(units) {
+                let mut sink = Told::default();
+                walk_group_kept(
+                    &mut TableRef::of(&mut d),
+                    &mut rows,
+                    &local,
+                    GroupDatagram {
+                        bytes: unit,
+                        src: PEER,
+                        now_ms,
+                    },
+                    GroupWalk {
+                        resume: None,
+                        may_stop: false,
+                    },
+                    &mut sink,
+                    &(),
+                );
+                last = sink.0;
+            }
+            last
+        };
+        assert_eq!(
+            told(&[token(0), join(1), join(0)]),
+            [Duty::DoubtLife],
+            "said ahead of the JOIN"
+        );
+        assert_eq!(
+            told(&[join(0), token(0), join(0)]),
+            [Duty::DoubtLife],
+            "CONTROL: behind it"
+        );
+        assert_eq!(
+            told(&[join(1), join(0)]),
+            [Duty::DoubtLifeAgain],
+            "CONTROL: never"
         );
     }
 
