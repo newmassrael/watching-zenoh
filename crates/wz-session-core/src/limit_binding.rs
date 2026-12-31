@@ -67,6 +67,11 @@ type LimitWord = u32;
 /// The most a limit's word holds.
 pub(crate) const LIMIT_WORD_MOST: usize = LimitWord::MAX as usize;
 
+/// Whether a limit's word holds `value`: every one where a `usize` is no wider than the word.
+const fn word_holds(value: usize) -> bool {
+    value as LimitWord as usize == value
+}
+
 // SAFETY: a `Quota` is one `usize`; zero is `at_most(0)`, which admits nothing and holds nothing.
 unsafe impl crate::bounded::ZeroEmpty for Quota {}
 
@@ -472,7 +477,7 @@ impl LimitDomain {
         assert!(
             match kind {
                 LimitKind::Bound => most < LIMIT_WORD_MOST,
-                LimitKind::Parameter => most <= LIMIT_WORD_MOST,
+                LimitKind::Parameter => word_holds(most),
             },
             "a limit's domain is past what its snapshot's word holds"
         );
@@ -1365,7 +1370,7 @@ impl LimitRow {
             None => 0,
         };
         assert!(
-            capacity_held <= LIMIT_WORD_MOST,
+            word_holds(capacity_held),
             "a limit's capacity is past what a row keeps"
         );
         let flags = flag(matches!(kind, LimitKind::Parameter), Self::KIND_PARAMETER)

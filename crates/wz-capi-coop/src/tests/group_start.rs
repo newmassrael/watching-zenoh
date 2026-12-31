@@ -622,7 +622,7 @@ fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
 /// Assert that the seeds of each scene of `lossy`, every scene once under each seed in one order,
 /// carried by their mean no more than six asks a member: ten make 48 and twenty 100 at most, where
 /// members that take no other's ask make 188 and 451 at least.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "interest-answer", feature = "push"))]
 fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
     let seeds = wz_host_test_support::seeds::run_seeds().len();
     let scenes = lossy.len() / seeds;
