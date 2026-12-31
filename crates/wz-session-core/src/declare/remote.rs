@@ -975,17 +975,33 @@ impl<P: Storage> RemoteDeclPeer<P> {
         feature = "storage-profile"
     ))]
     fn mark_member_unheard(&mut self, keys: &P::Keys, sender: u64) {
-        use crate::wire_id::sender_entity_id;
         for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
-            let last = sender_entity_id(sender, u64::MAX);
-            let mut next = sender_entity_id(sender, NAMELESS);
-            while let Some(id) = self.least_declared(keys, kind, next..=last) {
-                next = id.saturating_add(1);
-                self.marks(keys, kind, id, |said| said.marked(true));
-            }
-            let named = sender_entity_id(sender, 0)..=sender_entity_id(sender, NAMELESS - 1);
-            let _ = self.set_all_aside(keys, kind, named, &mut |_| true, sender);
+            self.mark_kind_unheard(keys, kind, sender);
         }
+    }
+
+    /// [`Self::mark_member_unheard`] of one `kind`.
+    // Out of line: the walk of the three kinds had it laid out once for each.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[inline(never)]
+    fn mark_kind_unheard(&mut self, keys: &P::Keys, kind: DeclKind, sender: u64) {
+        use crate::wire_id::sender_entity_id;
+        let last = sender_entity_id(sender, u64::MAX);
+        let mut next = sender_entity_id(sender, NAMELESS);
+        while let Some(id) = self.least_declared(keys, kind, next..=last) {
+            next = id.saturating_add(1);
+            self.marks(keys, kind, id, |said| said.marked(true));
+        }
+        let named = sender_entity_id(sender, 0)..=sender_entity_id(sender, NAMELESS - 1);
+        let _ = self.set_all_aside(keys, kind, named, &mut |_| true, sender);
     }
 
     /// [`Self::mark_unheard`] of `kinds` alone, the marks of the others left as they are.
