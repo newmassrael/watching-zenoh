@@ -18326,7 +18326,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have the pass's wait put the session's entries anew where what they name moved since the last
     /// pass asked, told by no turn of the seat's own (`Session::waits_moved`'s field). Asked at the
-    /// head of each pass, whichever body makes it (`Self::pump`, `Self::lead`).
+    /// head of each pass, whichever body makes it (`Self::pump`, `Self::lead`), and before the wait
+    /// a driver makes between two (`Self::driven_waits`).
     #[cfg(any(
         feature = "udp-listen",
         all(wz_leaders, any(feature = "listen", feature = "group"))
@@ -22886,6 +22887,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return took_nothing(Err(self.reads_nothing())).map(|_| driven_look_ms(most_us));
         };
         let own: &mut ReaderOwn = &mut seat;
+        // The step before may have stood up before the session's turn, which then left word that the
+        // entries moved for the next pass: the driver waits on these before it makes one.
+        #[cfg(any(
+            feature = "udp-listen",
+            all(wz_leaders, any(feature = "listen", feature = "group"))
+        ))]
+        self.take_waits_moved(own);
         #[cfg(feature = "group")]
         let mut awaits = None;
         #[cfg(any(feature = "listen", feature = "group"))]
