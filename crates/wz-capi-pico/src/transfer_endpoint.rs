@@ -2655,17 +2655,11 @@ mod tests {
 /// is the subject, so these are apart from the unit tests above, which run in the endpoint alone.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod header_tests {
-    /// zext.h whole, after zenoh-pico.h, as a C program of a build with every transfer door
-    /// includes it, compiles with every warning an error. No Rust test reads the headers, so a
-    /// header that declares a name another one already declares passes every other test of this
-    /// crate. The config.h is the one `wz_config.py --pico-config-h` renders for that build, the
-    /// one its programs compile against; a missing interpreter or compiler fails the test.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test starts python3 and a C compiler, which the interpreter does not"
-    )]
-    fn the_whole_extension_header_compiles_with_every_transfer_door() {
+    /// The host C compiler's words for the programs `texts` it refuses, each beside its name, with
+    /// every warning an error: a program of a build with every transfer door, whose config.h is the
+    /// one `wz_config.py --pico-config-h` renders for that build. A missing interpreter or
+    /// compiler fails the test.
+    fn refused(texts: &[(String, String)]) -> Vec<String> {
         use std::process::Command;
 
         let rendered = Command::new("python3")
@@ -2681,44 +2675,98 @@ mod header_tests {
             "wz_config.py --pico-config-h refused the build:\n{}",
             String::from_utf8_lossy(&rendered.stderr)
         );
-        let scratch = wz_codegen_build::ScratchDir::new("wz-zext-whole-header");
+        let scratch = wz_codegen_build::ScratchDir::new("wz-zext-headers");
         let overlay = scratch.path().join("overlay");
         std::fs::create_dir_all(overlay.join("zenoh-pico")).expect("the overlay directory");
         std::fs::write(overlay.join("zenoh-pico/config.h"), &rendered.stdout)
             .expect("the build's config.h");
-        let program = scratch.path().join("whole_header.c");
-        std::fs::write(
-            &program,
-            "#include \"zenoh-pico.h\"\n#include \"zext.h\"\nint main(void) { return 0; }\n",
-        )
-        .expect("the program");
         let platform = if cfg!(target_os = "macos") {
             "-DZENOH_MACOS"
         } else {
             "-DZENOH_LINUX"
         };
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
-        let compiled = Command::new(&cc)
-            .args([
-                "-std=gnu11",
-                "-Wall",
-                "-Werror",
-                "-fsyntax-only",
-                platform,
-                "-I",
-            ])
-            .arg(&overlay)
-            .arg("-I")
-            .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
-            .arg("-I")
-            .arg(crate::zext_headers::include())
-            .arg(&program)
-            .output()
-            .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
-        assert!(
-            compiled.status.success(),
-            "zext.h does not compile whole:\n{}",
-            String::from_utf8_lossy(&compiled.stderr)
-        );
+        let mut said = Vec::new();
+        for (name, text) in texts {
+            let program = scratch.path().join("program.c");
+            std::fs::write(&program, text).expect("the program");
+            let compiled = Command::new(&cc)
+                .args([
+                    "-std=gnu11",
+                    "-Wall",
+                    "-Werror",
+                    "-fsyntax-only",
+                    platform,
+                    "-I",
+                ])
+                .arg(&overlay)
+                .arg("-I")
+                .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
+                .arg("-I")
+                .arg(crate::zext_headers::include())
+                .arg(&program)
+                .output()
+                .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
+            if !compiled.status.success() {
+                let why = String::from_utf8_lossy(&compiled.stderr);
+                said.push(format!("{name}:\n{why}"));
+            }
+        }
+        said
+    }
+
+    /// zext.h whole, after zenoh-pico.h, as a C program includes it. No Rust test reads the
+    /// headers, so a header that declares a name another one already declares passes every other
+    /// test of this crate.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test starts python3 and a C compiler, which the interpreter does not"
+    )]
+    fn the_whole_extension_header_compiles_with_every_transfer_door() {
+        let whole =
+            "#include \"zenoh-pico.h\"\n#include \"zext.h\"\nint main(void) { return 0; }\n";
+        let said = refused(&[("zext.h".to_string(), whole.to_string())]);
+        assert!(said.is_empty(), "{}", said.join("\n"));
+    }
+
+    /// Each header of `zext/` compiles as the only one a program includes after zenoh-pico.h (H2
+    /// of docs/design/zext-conventions.md), and those that once took a neighbour whole for one type
+    /// of it bring none of that neighbour, which its include guard tells.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test starts python3 and a C compiler, which the interpreter does not"
+    )]
+    fn each_extension_header_compiles_alone_and_brings_no_neighbour_for_one_type() {
+        let apart = [
+            ("config.h", "SESSION"),
+            ("routing.h", "PUBLICATION"),
+            ("memory.h", "NODE"),
+        ];
+        let entries = std::fs::read_dir(crate::zext_headers::include().join("zext"))
+            .expect("the zext/ directory");
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.expect("an entry").file_name())
+            .map(|name| name.into_string().expect("a UTF-8 name"))
+            .collect();
+        names.sort();
+        for (name, _) in apart {
+            assert!(names.iter().any(|n| n == name), "zext/{name} is gone");
+        }
+        let programs: Vec<(String, String)> = names
+            .into_iter()
+            .map(|name| {
+                let mut text = format!("#include \"zenoh-pico.h\"\n#include \"zext/{name}\"\n");
+                for (_, neighbour) in apart.iter().filter(|(of, _)| *of == name) {
+                    text += &format!(
+                        "#ifdef INCLUDE_ZEXT_{neighbour}_H\n#error \"it brings {neighbour}\"\n#endif\n"
+                    );
+                }
+                (name, text + "int main(void) { return 0; }\n")
+            })
+            .collect();
+        let said = refused(&programs);
+        assert!(said.is_empty(), "{}", said.join("\n"));
     }
 }
