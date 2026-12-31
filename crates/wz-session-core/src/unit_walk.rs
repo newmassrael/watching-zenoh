@@ -189,7 +189,9 @@ pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
     feature = "codec-push",
     feature = "rx-push",
     feature = "codec-declare",
-    feature = "rx-control"
+    feature = "rx-control",
+    feature = "codec-response-final",
+    feature = "rx-response"
 ))]
 mod tests {
     use super::*;

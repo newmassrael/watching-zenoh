@@ -109,6 +109,7 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
 #[cold]
 pub(crate) fn ends_an_ask(ahead: &[u8]) -> bool {
     match record_at(&SceCursor::new(ahead)) {
+        #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
         Some(wire_const::N_MID_RESPONSE_FINAL) => true,
         #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
         Some(wire_const::N_MID_DECLARE) => {
