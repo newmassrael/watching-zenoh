@@ -5,7 +5,9 @@
 -->
 <!--
   What the number of a reliable frame of a node says to group_member.scxml. A frame whose number is
-  the next one, of a node that is there and is read, needs no event: it changes nothing.
+  the next one needs no event where the node is there, is read (`adrift` is false) and is in a life a
+  frame proved (`proved`): it changes nothing. One from an address the node was not met at last says
+  nothing of its life and is no event: the words in it are.
 
     life   what it says of the life held (../../algorithms/member_life.scxml)
     was    as in member_join_schema.scxml

@@ -7,8 +7,11 @@
   The end of an answer a node gives, to group_member.scxml.
 
     ours   it is of an answer to the last ask this session made, by that ask's id
-    again  of the second part of the ask, that the node say its tokens again, which only a node that
-           knows it answers
+    again  of the second part of what it asks of tokens, that the node say its own again, which only a
+           node that knows it answers
+    rest   of the part that asks for what a node declares beside its tokens: its subscribers and its
+           queryables. Of neither that nor `again`, it is of the first part, for the tokens that stand
+    alone  that part was the whole of the ask: with `rest` alone
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -18,5 +21,7 @@
   <datamodel>
     <data id="ours" sce:type="bool" sce:direction="in"/>
     <data id="again" sce:type="bool" sce:direction="in"/>
+    <data id="rest" sce:type="bool" sce:direction="in"/>
+    <data id="alone" sce:type="bool" sce:direction="in"/>
   </datamodel>
 </scxml>

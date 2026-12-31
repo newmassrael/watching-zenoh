@@ -25,9 +25,11 @@
 (* each (GoesOn).                                                          *)
 (*                                                                         *)
 (* What stays outside: node.left, since a member here says nothing as it   *)
-(* leaves, and the times, which are GroupAskBeat's. A frame from an        *)
-(* address the member is not met at last says nothing of its life, and     *)
-(* the chart is given the word in it alone.                                *)
+(* leaves; a session none of whose subscribers hears tokens, and the lines *)
+(* of what a member declares beside them; and the times, which are         *)
+(* GroupAskBeat's, but for which of them the row waits for (DueOf). A      *)
+(* frame from an address the member is not met at last says nothing of its *)
+(* life, and the chart is given the word in it alone.                      *)
 (***************************************************************************)
 EXTENDS GroupMemberKnowledge
 
@@ -82,6 +84,12 @@ Chart == INSTANCE MemberChartFlat WITH
 \* count and asks whether it is less than this, so the count of a shorter beat starts higher.
 Full == 4
 
+\* Which event of its time the row waits for.
+DueOf(r) == CASE r.at # "in" \/ r.state = "right" -> "none"
+              [] r.state = "to ask" -> IF r.used < Beat THEN "ask" ELSE "beat"
+              [] r.state = "waiting" -> "window"
+              [] OTHER -> IF r.used = 0 THEN "none" ELSE "beat"
+
 \* stale stands for what the chart keeps of a row that holds no node, which nothing reads, and
 \* recent for a token that was said since the last JOIN and has ended, which the chart is not told.
 Values(r, stale, recent) ==
@@ -89,7 +97,8 @@ Values(r, stale, recent) ==
     IN [reads |-> stale, adrift |-> kept(r.adrift), named |-> kept(r.named),
         before |-> kept(r.before), proved |-> kept(r.proved), here |-> (r.at = "in"),
         answers |-> r.answers, wants |-> r.wants, asks |-> r.used + Full - Beat,
-        last |-> r.last, recent |-> recent]
+        last |-> r.last, recent |-> recent, said |-> FALSE, partial |-> FALSE,
+        due |-> DueOf(r)]
 
 \* What the chart may hold with the row.
 Starts ==
@@ -183,8 +192,11 @@ After(k, event, what) ==
                 ELSE [done EXCEPT !.named = m.data.named, !.before = m.data.before,
                                   !.adrift = m.data.adrift, !.proved = m.data.proved]]
 
-\* The row the other has, and the chart knows of each token said since the last JOIN.
-Comes(k, r) == k.row = r /\ (r.at # "none" /\ r.recent # {} => k.data.recent)
+\* The row the other has, and the chart knows of each token said since the last JOIN and says which
+\* time the row waits for.
+Comes(k, r) == /\ k.row = r
+               /\ r.at # "none" /\ r.recent # {} => k.data.recent
+               /\ k.data.due = DueOf(r)
 
 -----------------------------------------------------------------------------
 \* The engine's part: the events of each thing that befalls a row.
@@ -209,12 +221,14 @@ GoesOn(missing) ==
 \* The word behind a frame. An ask of this asker has an id.
 Word ==
     LET ours == Front.id # 0 /\ Front.id = row.id
-    IN CASE Front.kind = "token" -> Chart!Variant("Ev_word_2etoken", [ours |-> FALSE])
-         [] Front.kind = "answer" -> Chart!Variant("Ev_word_2etoken", [ours |-> ours])
+        token(answers) == Chart!Variant("Ev_word_2etoken", [ours |-> answers, heard |-> TRUE])
+        final(again) == Chart!Variant("Ev_answer_2eend", [ours |-> ours, again |-> again,
+                                                          rest |-> FALSE, alone |-> FALSE])
+    IN CASE Front.kind = "token" -> token(FALSE)
+         [] Front.kind = "answer" -> token(ours)
          [] Front.kind = "end" -> Chart!Variant("Ev_word_2eend", [here |-> TRUE])
-         [] Front.kind = "final of first" ->
-              Chart!Variant("Ev_answer_2eend", [ours |-> ours, again |-> FALSE])
-         [] OTHER -> Chart!Variant("Ev_answer_2eend", [ours |-> ours, again |-> TRUE])
+         [] Front.kind = "final of first" -> final(FALSE)
+         [] OTHER -> final(TRUE)
 
 \* A frame the chart reads hands on the word in it.
 Heard(k, reading, word, what) ==
