@@ -135,8 +135,9 @@ impl Scene {
     }
 }
 
-/// More waits than a put held by one link makes, and fewer than its looks: one each millisecond.
-const SLEEPS: usize = 10;
+/// More waits than a put held by one link makes, which reads its peer's progress a few times in its
+/// wait, and a tenth of what looks each millisecond make.
+const SLEEPS: usize = CLOSE_WAIT as usize / 10_000;
 
 /// A put held by a full link alone sleeps for that link's room, in a session that joins a group which
 /// takes the put as in one that joins none. Turned red by a look each millisecond wherever the
