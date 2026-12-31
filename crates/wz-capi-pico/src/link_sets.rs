@@ -46,7 +46,8 @@ use crate::result::{
 use crate::session::{z_loaned_session_t, z_subscriber_options_t};
 use crate::sized_in::{judge_size, read_judged, SizedIn};
 
-pub use crate::link_slots::{zext_link_rule_t, zext_link_set_t};
+pub use crate::link_slots::zext_link_set_t;
+pub use crate::publication::zext_link_rule_t;
 
 /// Write into `out` the set of the `count` slots `slots` names; a slot named twice is named
 /// once. `Z_ERR_NULL` for a null `out`, or a null `slots` with a count, and `Z_EINVAL`
