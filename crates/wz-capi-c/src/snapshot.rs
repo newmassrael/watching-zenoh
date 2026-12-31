@@ -115,7 +115,7 @@ pub unsafe extern "C" fn wz_capi_c_snapshot_poll(session: *const z_loaned_sessio
 /// The most bytes `wz_capi_c_snapshot_read` writes: the size of a snapshot of the build's
 /// `SNAPSHOT_HISTOGRAM_BUCKETS`, which a record of fewer buckets stays under.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_snapshot_size() -> usize {
+pub extern "C" fn wz_capi_c_snapshot_get_size() -> usize {
     snapshot::size()
 }
 
@@ -124,7 +124,7 @@ pub extern "C" fn wz_capi_c_snapshot_size() -> usize {
 /// layout version, size and bucket count, so a reader of an older build can tell a newer one, and
 /// reads the count from there.
 /// `Z_EGENERIC` before the first snapshot, `WZ_CAPI_C_E_FULL` when `capacity` is less than
-/// `wz_capi_c_snapshot_size`, `Z_ENULL` for a null `out` or `length`.
+/// `wz_capi_c_snapshot_get_size`, `Z_ENULL` for a null `out` or `length`.
 ///
 /// # Safety
 /// `out` is writable for `capacity` bytes and `length` for one `size_t`.
@@ -214,6 +214,6 @@ mod tests {
         // either way nothing was written.
         assert!(rc == Z_EGENERIC || rc == WZ_CAPI_C_E_FULL, "{rc}");
         assert_eq!(length, 0);
-        assert!(wz_capi_c_snapshot_size() > 4);
+        assert!(wz_capi_c_snapshot_get_size() > 4);
     }
 }

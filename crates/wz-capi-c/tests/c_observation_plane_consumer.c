@@ -159,7 +159,7 @@ static void check_events(void) {
         }
     }
     CHECK(found, "the event written is in the log");
-    CHECK(wz_capi_c_event_release(cursor) == Z_OK, "the reader says it is done");
+    CHECK(wz_capi_c_event_advance(cursor) == Z_OK, "the reader says it is done");
 }
 
 /* ---- The supervisor ------------------------------------------------- */
@@ -188,16 +188,16 @@ static void sleep_ms(long ms) {
 
 static void check_supervision(void) {
     CHECK(wz_capi_c_supervision_start(255, 100) == Z_EINVAL, "a checkpoint there is none of");
-    CHECK(wz_capi_c_supervision_state(255) == WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT,
+    CHECK(wz_capi_c_supervision_get_state(255) == WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT,
           "it has no state");
-    CHECK(!wz_capi_c_supervision_healthy(), "nothing supervised is not healthy");
+    CHECK(!wz_capi_c_supervision_get_healthy(), "nothing supervised is not healthy");
 
     expiries_t seen = {0, 0, 255};
     CHECK(wz_capi_c_supervision_set_callback(count_an_expiry, count_its_drop, &seen) == Z_OK,
           "the callback is set");
     CHECK(wz_capi_c_supervision_start(0, 20) == Z_OK, "checkpoint 0 starts");
-    CHECK(wz_capi_c_supervision_state(0) == WZ_CAPI_C_SUPERVISION_ARMED, "it is armed");
-    CHECK(wz_capi_c_supervision_healthy(), "and the node is healthy");
+    CHECK(wz_capi_c_supervision_get_state(0) == WZ_CAPI_C_SUPERVISION_ARMED, "it is armed");
+    CHECK(wz_capi_c_supervision_get_healthy(), "and the node is healthy");
     CHECK(wz_capi_c_supervision_feed(0) == Z_OK, "a feed in time is taken");
 
     sleep_ms(60);
@@ -205,7 +205,7 @@ static void check_supervision(void) {
     CHECK(wz_capi_c_supervision_check() == Z_OK, "and runs again");
     CHECK(seen.calls == 1, "the callback ran %d times for one expiry", seen.calls);
     CHECK(seen.checkpoint == 0, "and was told checkpoint %u", (unsigned)seen.checkpoint);
-    CHECK(!wz_capi_c_supervision_healthy(), "an expired checkpoint is not healthy");
+    CHECK(!wz_capi_c_supervision_get_healthy(), "an expired checkpoint is not healthy");
     uint64_t cursor = 0;
     uint64_t checkpoint = 255;
     wz_capi_c_event_t event = {.struct_size = sizeof event};
@@ -233,7 +233,7 @@ static z_result_t answer_the_tasks(wz_capi_c_resource_reading_t *out, void *cont
 static void check_snapshot(void) {
     /* What a session is needed for is the message count; nothing here opens one. */
     CHECK(wz_capi_c_snapshot_poll(NULL) == Z_ENULL, "poll of no session is Z_ENULL");
-    size_t size = wz_capi_c_snapshot_size();
+    size_t size = wz_capi_c_snapshot_get_size();
     CHECK(size > 24, "the record is %zu bytes", size);
 
     uint8_t buffer[4];

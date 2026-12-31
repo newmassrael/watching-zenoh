@@ -360,8 +360,8 @@ pub(crate) mod statement;
 pub mod string;
 pub mod string_array;
 pub mod sub;
-// The wz-only statements the zenoh-c option structs have no field for, as `wz_capi_c_*_ext` doors:
-// the links an entity may use, a publish's retry and all-or-none form, a query's target node. A
+// The wz-only statements the zenoh-c option structs have no field for, as doors of this library's
+// names: the links an entity may use, a publish's retry and all-or-none form, a query's target node. A
 // wz-own door set upstream has no counterpart of, off by default (`switch-doors`).
 #[cfg(feature = "switch-doors")]
 pub mod switch_doors;
@@ -377,12 +377,12 @@ pub mod task;
 pub mod time_base;
 pub mod timestamp;
 // A transport the program supplies in place of the system's sockets (`wz_capi_c_transport_*`,
-// `wz_capi_c_config_transport`), the pico ABI's `zext_transport_*` under this ABI's names. A
+// `wz_capi_c_config_set_transport`), the pico ABI's `zext_transport_*` under this ABI's names. A
 // wz-own door set upstream has no counterpart of, off by default.
 #[cfg(feature = "app-transport")]
 pub mod app_transport;
 // How a session is driven, by its read task or by the application on the thread that opened it
-// (`wz_capi_c_config_drive`), the pico ABI's `zext_config_set_drive`. wz's own, off by default.
+// (`wz_capi_c_config_set_drive`), the pico ABI's `zext_config_set_drive`. wz's own, off by default.
 #[cfg(feature = "config-drive")]
 pub mod drive_mode;
 // One step of a session on the program's thread (`wz_capi_c_session_step`), the pico ABI's

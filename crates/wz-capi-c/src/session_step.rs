@@ -4,10 +4,10 @@
 //! `wz_capi_c_session_step`: one step of a session the program runs on its own cycle, and what it
 //! did and left when the program asks for a report.
 //!
-//! A door wz has and zenoh-c has not, declared in `wz_capi_c.h` beside `wz_capi_c_config_drive`;
+//! A door wz has and zenoh-c has not, declared in `wz_capi_c.h` beside `wz_capi_c_config_set_drive`;
 //! the pico ABI's `zext_session_step` is the same step under that ABI's names. zenoh-c has no call
 //! that steps a session on the program's thread: its runtime does that work. A session the
-//! application drives (`wz_capi_c_config_drive`) has no read task, and the program steps it with
+//! application drives (`wz_capi_c_config_set_drive`) has no read task, and the program steps it with
 //! this door once a cycle on its drive thread: in the step the session reads what its links hold,
 //! keeps each lease, dials a lost link again, runs what is due and hands what it read to the
 //! callbacks, on the caller's thread. A step of a session the library drives is refused while its

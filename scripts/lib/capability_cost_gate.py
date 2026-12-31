@@ -2030,7 +2030,7 @@ CASES: tuple[Case, ...] = (
          require=(COOP_ENGINE, COOP_ROUTER, COOP_SCOUT, COOP_LISTEN, GOSSIP_CORE, COOP_GROUP, UDP,
                   CLOCK, ACCEPT_HANDSHAKE, COOKIE_MAC),
          # 714 exports: the config surface (`wz_capi_c_config_honoured_count`,
-         # `wz_capi_c_config_honoured`, `wz_capi_c_config_disposition`) is behind the default-off
+         # `wz_capi_c_config_honoured`, `wz_capi_c_config_get_disposition`) is behind the default-off
          # `config-surface` (a break), 717 before; the layout report (`wz_capi_c_layout`,
          # `wz_capi_c_layout_name`) behind the default-off `layout-doors` (fbd05d14a4), 719 before.
          exports=714,
@@ -2188,14 +2188,14 @@ CASES: tuple[Case, ...] = (
               "836 exports with the layout report's two doors behind the default-off "
               "`layout-doors` (fbd05d14a4), 838 before. "
               "838 exports with the door that answers what a config's access control decides "
-              "(`wz_capi_c_config_acl_verdicts`, c87d823ca, `config-verdict` with `interceptors`), "
+              "(`wz_capi_c_config_get_acl_verdicts`, c87d823ca, `config-verdict` with `interceptors`), "
               "837 before. 837 with the conformance digest's door (`wz_capi_c_conformance_digest`, "
               "decision C15), 836 before. "
               "zenoh-c's default links and pubkey auth (rustls on ring, quinn, tungstenite, "
               "rsa): 8,866,359 measured, up from about 5.1 MB without them; 9,029,823 with "
               "the multicast transport (open-debt item 913). 9,214,622 and 836 exports on "
               "hosted CI on 2026-10-27 (head `e6d953fc2`), 4,622 over the earlier budget with "
-              "the door `wz_capi_c_config_device_requires` (the pin's revision 7). 9,246,262 "
+              "the door `wz_capi_c_config_get_device_requires` (the pin's revision 7). 9,246,262 "
               "measured locally with the QoS overwrite, and 9,306,189 with the router node "
               "carrying an authentication and the quic link taking the mutual-TLS and "
               "server-name keys of the tls link (+59,927, nearly all of it in the peer and "
@@ -5049,7 +5049,7 @@ def cmd_selftest() -> int:
         (COOKIE_MAC, "wz_session_core::signing_key::compute_hmac_sha256_full"),
         (COOKIE_MAC, "sha2::sha256::compress256"),
         (CONFIG_VERDICT, "wz_capi_c_config_validate_topology"),
-        (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
+        (CONFIG_VERDICT, "wz_capi_c_config_get_device_requires"),
         (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
         (HANDSHAKE_SIEVE, "<wz_session_core::handshake_sieve::HandshakeSieve>::take"),
         (CONCURRENT_READS, "<wz_capi_coop::engine::Session<L, C>>::lead_read"),
@@ -5171,7 +5171,7 @@ def cmd_selftest() -> int:
                "wz_session_core::action_log::count")))
     expect("the doors an open reads its config through are not the verdict's",
            not any(re.search(CONFIG_VERDICT, s) for s in (
-               "wz_capi_c_config_honoured", "wz_capi_c_config_disposition",
+               "wz_capi_c_config_honoured", "wz_capi_c_config_get_disposition",
                "zc_config_insert_json5", "wz_capi_c::config::render_nested")))
     # The denominator's own check: a switch pico built otherwise than asked is named, both ways.
     asked = {"Z_FEATURE_MATCHING": 1, "Z_FEATURE_INTEREST": 0, "Z_FEATURE_QUERY": 0}

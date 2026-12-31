@@ -1,6 +1,6 @@
 family = "capi-c"
 summary = '''
-The reserved bytes at the end of `wz_capi_c_advanced_publisher_ext_t`, `wz_capi_c_identity_t`,
+The reserved bytes at the end of `wz_capi_c_advanced_publisher_options_t`, `wz_capi_c_identity_t`,
 `wz_capi_c_offload_options_t`, `wz_capi_c_supervision_expiry_t`, `wz_capi_c_transfer_put_t` and
 `wz_capi_c_transport_t` are as many as
 the pointer width leaves: none of them is an empty word on a 32-bit target. A `struct_size` that ends before

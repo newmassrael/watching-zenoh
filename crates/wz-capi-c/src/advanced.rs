@@ -805,11 +805,11 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
 }
 
 /// What an advanced publisher's declaration states beside upstream's options
-/// ([`wz_capi_c_declare_advanced_publisher_ext`]), sized by the program (`crate::sized_in`): all
+/// ([`wz_capi_c_declare_advanced_publisher`]), sized by the program (`crate::sized_in`): all
 /// zero states nothing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct wz_capi_c_advanced_publisher_ext_t {
+pub struct wz_capi_c_advanced_publisher_options_t {
     /// The size of this struct the program was compiled with.
     pub struct_size: usize,
     /// Above 0: each link that comes up after the declaration takes none of the publisher's puts
@@ -821,7 +821,7 @@ pub struct wz_capi_c_advanced_publisher_ext_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero is a valid value that states nothing.
-crate::sized_in::sized_in!(unsafe wz_capi_c_advanced_publisher_ext_t, reserved: [reserved]);
+crate::sized_in::sized_in!(unsafe wz_capi_c_advanced_publisher_options_t, reserved: [reserved]);
 
 /// `ze_declare_advanced_publisher`, stating more than its options do (`ext`, null for nothing).
 /// With `link_history_ms` above 0, each link that comes up after the declaration carries none of
@@ -839,12 +839,12 @@ crate::sized_in::sized_in!(unsafe wz_capi_c_advanced_publisher_ext_t, reserved: 
 /// As `ze_declare_advanced_publisher`'s; `ext` is null or holds its `struct_size` readable
 /// bytes.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_declare_advanced_publisher_ext(
+pub unsafe extern "C" fn wz_capi_c_declare_advanced_publisher(
     session: *const z_loaned_session_t,
     publisher: *mut ze_owned_advanced_publisher_t,
     key_expr: *const z_loaned_keyexpr_t,
     options: *mut ze_advanced_publisher_options_t,
-    ext: *const wz_capi_c_advanced_publisher_ext_t,
+    ext: *const wz_capi_c_advanced_publisher_options_t,
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract, delegated.
@@ -862,7 +862,7 @@ pub unsafe extern "C" fn wz_capi_c_declare_advanced_publisher_ext(
 /// # Safety
 /// `ext` is null or holds its `struct_size` readable bytes.
 unsafe fn link_history_of(
-    ext: *const wz_capi_c_advanced_publisher_ext_t,
+    ext: *const wz_capi_c_advanced_publisher_options_t,
 ) -> Result<Option<NonZeroU32>, ZResult> {
     if ext.is_null() {
         return Ok(None);
@@ -901,7 +901,7 @@ fn declaration_refused(_error: &AdvancedPublisherError) -> ZResult {
     Z_EGENERIC
 }
 
-/// The body of [`ze_declare_advanced_publisher`] and [`wz_capi_c_declare_advanced_publisher_ext`]:
+/// The body of [`ze_declare_advanced_publisher`] and [`wz_capi_c_declare_advanced_publisher`]:
 /// each link that comes up after the declaration gated on the cache for at most `link_history`
 /// milliseconds, `None` for no gate, or the code its statement is refused by. The encoding moved
 /// in `options` is taken on every path, as upstream's plain publisher takes it.
@@ -2389,8 +2389,8 @@ mod tests {
     /// keeps no gate.
     #[test]
     fn the_publisher_ext_reads_its_wait_and_refuses_what_this_build_lacks() {
-        let ext = |link_history_ms| wz_capi_c_advanced_publisher_ext_t {
-            struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
+        let ext = |link_history_ms| wz_capi_c_advanced_publisher_options_t {
+            struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_options_t>(),
             link_history_ms,
             reserved: Default::default(),
         };
@@ -2405,7 +2405,7 @@ mod tests {
                 assert_eq!(stated, Err(WZ_CAPI_C_E_UNSUPPORTED));
             }
         }
-        crate::sized_in::the_size_rule_holds::<wz_capi_c_advanced_publisher_ext_t>(
+        crate::sized_in::the_size_rule_holds::<wz_capi_c_advanced_publisher_options_t>(
             &ext(0),
             Z_OK,
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
@@ -2424,8 +2424,8 @@ mod tests {
         /// another number.
         #[test]
         fn a_build_with_the_gate_reads_the_wait_stated() {
-            let ext = wz_capi_c_advanced_publisher_ext_t {
-                struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
+            let ext = wz_capi_c_advanced_publisher_options_t {
+                struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_options_t>(),
                 link_history_ms: 500,
                 reserved: Default::default(),
             };
@@ -2479,8 +2479,8 @@ mod tests {
             use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
             let key = CString::new("wz/adv/gate").unwrap();
-            let ext = wz_capi_c_advanced_publisher_ext_t {
-                struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
+            let ext = wz_capi_c_advanced_publisher_options_t {
+                struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_options_t>(),
                 link_history_ms: 500,
                 reserved: Default::default(),
             };
@@ -2494,9 +2494,9 @@ mod tests {
                 let ke = z_view_keyexpr_loan(&view);
                 let declare =
                     |options: &mut ze_advanced_publisher_options_t,
-                     ext: *const wz_capi_c_advanced_publisher_ext_t| {
+                     ext: *const wz_capi_c_advanced_publisher_options_t| {
                         let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
-                        let code = wz_capi_c_declare_advanced_publisher_ext(
+                        let code = wz_capi_c_declare_advanced_publisher(
                             loaned,
                             &mut publisher,
                             ke,
@@ -3072,20 +3072,14 @@ mod tests {
                 },
                 Z_ENULL,
             );
-            let ext = wz_capi_c_advanced_publisher_ext_t {
-                struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_ext_t>(),
+            let ext = wz_capi_c_advanced_publisher_options_t {
+                struct_size: core::mem::size_of::<wz_capi_c_advanced_publisher_options_t>(),
                 link_history_ms: 0,
                 reserved: [1; core::mem::size_of::<usize>() - 4],
             };
             refused(
                 &|publisher, options| {
-                    wz_capi_c_declare_advanced_publisher_ext(
-                        null(),
-                        publisher,
-                        null(),
-                        options,
-                        &ext,
-                    )
+                    wz_capi_c_declare_advanced_publisher(null(), publisher, null(), options, &ext)
                 },
                 WZ_CAPI_C_E_UNSUPPORTED,
             );

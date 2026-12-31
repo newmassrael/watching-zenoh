@@ -3,7 +3,7 @@
 
 //! The simulated world behind this ABI's cooperative engine: sessions opened with `z_open` over a
 //! transport the program supplies (`wz_capi_c_transport_*`), whose program is this module's
-//! in-memory network of streams, driven by the application (`wz_capi_c_config_drive`) and stepped
+//! in-memory network of streams, driven by the application (`wz_capi_c_config_set_drive`) and stepped
 //! from the test's thread with `wz_capi_c_session_step`.
 //!
 //! The program's transport is the one seam a test of this ABI has: the links over it are the
@@ -43,7 +43,7 @@ use wz_host_test_support::still_clock::StillClock;
 
 use crate::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
 use crate::app_transport::{
-    transport_of, wz_capi_c_config_transport, wz_capi_c_link_kind_t, wz_capi_c_link_result_t,
+    transport_of, wz_capi_c_config_set_transport, wz_capi_c_link_kind_t, wz_capi_c_link_result_t,
     wz_capi_c_link_t, wz_capi_c_loaned_transport_t, wz_capi_c_owned_transport_t,
     wz_capi_c_transport_accepted, wz_capi_c_transport_closed, wz_capi_c_transport_drop,
     wz_capi_c_transport_event, wz_capi_c_transport_loan, wz_capi_c_transport_move,
@@ -53,7 +53,8 @@ use crate::app_transport::{
 };
 use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use crate::drive_mode::{
-    wz_capi_c_config_drive, wz_capi_c_drive_t, WZ_CAPI_C_DRIVE_APPLICATION, WZ_CAPI_C_DRIVE_LIBRARY,
+    wz_capi_c_config_set_drive, wz_capi_c_drive_t, WZ_CAPI_C_DRIVE_APPLICATION,
+    WZ_CAPI_C_DRIVE_LIBRARY,
 };
 use crate::result::{ZResult, WZ_CAPI_C_E_LINK_FULL, Z_OK};
 use crate::session::{
@@ -62,7 +63,7 @@ use crate::session::{
 use crate::session_step::{wz_capi_c_session_step, wz_capi_c_session_step_report_t};
 #[cfg(feature = "time-base")]
 use crate::time_base::{
-    wz_capi_c_config_time_base, wz_capi_c_loaned_time_base_t, wz_capi_c_owned_time_base_t,
+    wz_capi_c_config_set_time_base, wz_capi_c_loaned_time_base_t, wz_capi_c_owned_time_base_t,
     wz_capi_c_time_base_advanced, wz_capi_c_time_base_drop, wz_capi_c_time_base_loan,
     wz_capi_c_time_base_move, wz_capi_c_time_base_new_in, wz_capi_c_time_base_storage_size,
     wz_capi_c_time_base_t,
@@ -135,7 +136,8 @@ impl WorldTime {
     /// `config` is an owned config.
     unsafe fn give(&self, config: &mut z_owned_config_t) {
         // SAFETY: the caller's config, and the program's reference to the world's time base.
-        let given = unsafe { wz_capi_c_config_time_base(z_config_loan_mut(config), self.loan()) };
+        let given =
+            unsafe { wz_capi_c_config_set_time_base(z_config_loan_mut(config), self.loan()) };
         assert_eq!(given, Z_OK, "the world has not ended");
     }
 
@@ -426,7 +428,7 @@ impl World {
             }
             if over_transport {
                 assert_eq!(
-                    wz_capi_c_config_transport(
+                    wz_capi_c_config_set_transport(
                         z_config_loan_mut(&mut config),
                         wz_capi_c_transport_loan(transport)
                     ),
@@ -434,7 +436,7 @@ impl World {
                 );
             }
             assert_eq!(
-                wz_capi_c_config_drive(z_config_loan_mut(&mut config), drive),
+                wz_capi_c_config_set_drive(z_config_loan_mut(&mut config), drive),
                 Z_OK
             );
             #[cfg(feature = "time-base")]

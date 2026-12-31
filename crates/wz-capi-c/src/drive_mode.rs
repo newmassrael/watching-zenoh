@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `wz_capi_c_config_drive`: how the session a config opens is driven, chosen at the open, and the
+//! `wz_capi_c_config_set_drive`: how the session a config opens is driven, chosen at the open, and the
 //! drive thread of a session the application drives.
 //!
 //! A door wz has and zenoh-c has not, declared in `wz_capi_c.h` beside `wz_capi_c_session_step`;
@@ -29,7 +29,7 @@ use crate::result::WZ_CAPI_C_E_STEP_REENTERED;
 use crate::result::WZ_CAPI_C_E_UNSUPPORTED;
 use crate::result::{ZResult, WZ_CAPI_C_E_NOT_DRIVE_THREAD, Z_EINVAL, Z_ENULL, Z_OK};
 
-/// How a session is driven (`wz_capi_c_config_drive`).
+/// How a session is driven (`wz_capi_c_config_set_drive`).
 pub type wz_capi_c_drive_t = u8;
 /// The library's read task drives the session: the default.
 pub const WZ_CAPI_C_DRIVE_LIBRARY: wz_capi_c_drive_t = 0;
@@ -64,7 +64,7 @@ impl Drive {
 /// # Safety
 /// `config` is null or a loaned config.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_drive(
+pub unsafe extern "C" fn wz_capi_c_config_set_drive(
     config: *mut z_loaned_config_t,
     drive: wz_capi_c_drive_t,
 ) -> ZResult {
@@ -216,17 +216,20 @@ mod tests {
     fn the_drive_door_refuses_what_it_does_not_take() {
         // SAFETY: a config of this frame, dropped once at the end; null is a case the door handles.
         unsafe {
-            assert_eq!(wz_capi_c_config_drive(core::ptr::null_mut(), 0), Z_ENULL);
+            assert_eq!(
+                wz_capi_c_config_set_drive(core::ptr::null_mut(), 0),
+                Z_ENULL
+            );
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             let loaned = z_config_loan_mut(&mut config);
-            assert_eq!(wz_capi_c_config_drive(loaned, 7), Z_EINVAL);
+            assert_eq!(wz_capi_c_config_set_drive(loaned, 7), Z_EINVAL);
             assert_eq!(
-                wz_capi_c_config_drive(loaned, WZ_CAPI_C_DRIVE_LIBRARY),
+                wz_capi_c_config_set_drive(loaned, WZ_CAPI_C_DRIVE_LIBRARY),
                 Z_OK
             );
             assert_eq!(
-                wz_capi_c_config_drive(loaned, WZ_CAPI_C_DRIVE_APPLICATION),
+                wz_capi_c_config_set_drive(loaned, WZ_CAPI_C_DRIVE_APPLICATION),
                 Z_OK
             );
             z_config_drop((&mut config as *mut z_owned_config_t).cast());

@@ -37,7 +37,7 @@ use wz_capi_c::clock_source::{
     WZ_CAPI_C_CLOCK_HOLDOVER_EXPIRED, WZ_CAPI_C_CLOCK_SYNC_ACQUIRED, WZ_CAPI_C_CLOCK_SYNC_LOST,
 };
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
-use wz_capi_c::drive_mode::{wz_capi_c_config_drive, WZ_CAPI_C_DRIVE_APPLICATION};
+use wz_capi_c::drive_mode::{wz_capi_c_config_set_drive, WZ_CAPI_C_DRIVE_APPLICATION};
 use wz_capi_c::result::{ZResult, WZ_CAPI_C_E_NOT_OPEN, Z_EINVAL, Z_OK};
 use wz_capi_c::session::{z_open, z_session_drop, z_session_loan};
 use wz_capi_c::timestamp::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
@@ -102,7 +102,7 @@ fn peer(stamps: bool) -> z_owned_session_t {
             );
         }
         assert_eq!(
-            wz_capi_c_config_drive(z_config_loan_mut(&mut config), WZ_CAPI_C_DRIVE_APPLICATION),
+            wz_capi_c_config_set_drive(z_config_loan_mut(&mut config), WZ_CAPI_C_DRIVE_APPLICATION),
             Z_OK
         );
         let mut session: z_owned_session_t = std::mem::zeroed();

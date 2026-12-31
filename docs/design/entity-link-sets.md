@@ -36,7 +36,7 @@ Two parts:
   declarations, the replay to a face that comes up later and the query. It numbered a face by how
   it came to be (`link_slot_of_face`): the dialling role slot 0, listener n slot n+1, the faces a
   listener accepts its slot, and a multicast group no slot. Its C ABI has the doors
-  (`wz_capi_c_*_ext`, `crates/wz-capi-c/src/switch_doors.rs`, a `link_mask` per entity).
+  (the doors of `crates/wz-capi-c/src/switch_doors.rs`, a `link_mask` per entity).
 - The cooperative engine refused every stated set by name and numbered its faces by one counter;
   part A (4) replaced both.
 - The write filter was one verdict per publisher or querier for the whole session in both engines:

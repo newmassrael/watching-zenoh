@@ -333,7 +333,7 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
 /// # Safety
 /// `this_` null or a valid loaned member; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_member_id(
+pub unsafe extern "C" fn wz_capi_c_member_get_id(
     this_: *const wz_capi_c_loaned_member_t,
     out: *mut z_view_string_t,
 ) -> ZResult {
@@ -359,7 +359,7 @@ pub unsafe extern "C" fn wz_capi_c_member_id(
 /// # Safety
 /// `this_` null or a valid loaned member; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_member_info(
+pub unsafe extern "C" fn wz_capi_c_member_get_info(
     this_: *const wz_capi_c_loaned_member_t,
     out: *mut z_view_string_t,
 ) -> bool {
@@ -380,7 +380,9 @@ pub unsafe extern "C" fn wz_capi_c_member_info(
 /// # Safety
 /// `this_` null or a valid loaned member.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_member_lease_ms(this_: *const wz_capi_c_loaned_member_t) -> u64 {
+pub unsafe extern "C" fn wz_capi_c_member_get_lease_ms(
+    this_: *const wz_capi_c_loaned_member_t,
+) -> u64 {
     guard_val(0, || {
         // SAFETY: the caller's contract.
         unsafe { member_state(this_) }.map_or(0, |s| s.member.lease.as_millis() as u64)
@@ -392,7 +394,7 @@ pub unsafe extern "C" fn wz_capi_c_member_lease_ms(this_: *const wz_capi_c_loane
 /// # Safety
 /// `this_` null or a valid loaned member.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_member_liveliness(
+pub unsafe extern "C" fn wz_capi_c_member_get_liveliness(
     this_: *const wz_capi_c_loaned_member_t,
 ) -> wz_capi_c_member_liveliness_t {
     guard_val(WZ_CAPI_C_MEMBER_LIVELINESS_AUTO, || {
@@ -515,7 +517,7 @@ pub unsafe extern "C" fn wz_capi_c_internal_member_check(
 // closures
 // ---------------------------------------------------------------------------
 
-/// The per-member callback `wz_capi_c_group_view` calls.
+/// The per-member callback `wz_capi_c_group_get_view` calls.
 pub type wz_capi_c_closure_member_callback_t =
     Option<unsafe extern "C" fn(member: *const wz_capi_c_loaned_member_t, context: *mut c_void)>;
 
@@ -883,7 +885,7 @@ unsafe fn event_of<'a>(this_: *const wz_capi_c_loaned_group_event_t) -> Option<&
 /// # Safety
 /// `this_` null or an event lent by the delivery.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_event_kind(
+pub unsafe extern "C" fn wz_capi_c_group_event_get_kind(
     this_: *const wz_capi_c_loaned_group_event_t,
 ) -> wz_capi_c_group_event_kind_t {
     // SAFETY: the caller's contract.
@@ -900,7 +902,7 @@ pub unsafe extern "C" fn wz_capi_c_group_event_kind(
 /// # Safety
 /// `this_` null or an event lent by the delivery; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_event_member_id(
+pub unsafe extern "C" fn wz_capi_c_group_event_get_member_id(
     this_: *const wz_capi_c_loaned_group_event_t,
     out: *mut z_view_string_t,
 ) -> ZResult {
@@ -932,7 +934,7 @@ pub unsafe extern "C" fn wz_capi_c_group_event_member_id(
 /// # Safety
 /// `this_` null or an event lent by the delivery.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_event_member(
+pub unsafe extern "C" fn wz_capi_c_group_event_get_member(
     this_: *const wz_capi_c_loaned_group_event_t,
 ) -> *const wz_capi_c_loaned_member_t {
     if this_.is_null() {
@@ -1115,7 +1117,7 @@ unsafe fn write_view(out: *mut z_view_string_t, text: Option<&str>) -> ZResult {
 /// # Safety
 /// `this_` null or a valid loaned group; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_group_id(
+pub unsafe extern "C" fn wz_capi_c_group_get_id(
     this_: *const wz_capi_c_loaned_group_t,
     out: *mut z_view_string_t,
 ) -> ZResult {
@@ -1130,7 +1132,7 @@ pub unsafe extern "C" fn wz_capi_c_group_group_id(
 /// # Safety
 /// `this_` null or a valid loaned group; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_local_member_id(
+pub unsafe extern "C" fn wz_capi_c_group_get_local_member_id(
     this_: *const wz_capi_c_loaned_group_t,
     out: *mut z_view_string_t,
 ) -> ZResult {
@@ -1146,7 +1148,7 @@ pub unsafe extern "C" fn wz_capi_c_group_local_member_id(
 /// # Safety
 /// `this_` null or a valid loaned group.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_size(this_: *const wz_capi_c_loaned_group_t) -> usize {
+pub unsafe extern "C" fn wz_capi_c_group_get_size(this_: *const wz_capi_c_loaned_group_t) -> usize {
     guard_val(0, || {
         // SAFETY: the caller's contract.
         unsafe { group_state(this_) }.map_or(0, |g| g.agg.size())
@@ -1161,7 +1163,7 @@ pub unsafe extern "C" fn wz_capi_c_group_size(this_: *const wz_capi_c_loaned_gro
 /// `this_` null or a valid loaned group; `callback` null or a valid moved
 /// closure.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_view(
+pub unsafe extern "C" fn wz_capi_c_group_get_view(
     this_: *const wz_capi_c_loaned_group_t,
     callback: *mut wz_capi_c_moved_closure_member_t,
 ) -> ZResult {
@@ -1203,7 +1205,7 @@ pub unsafe extern "C" fn wz_capi_c_group_view(
 /// # Safety
 /// `this_` null or a valid loaned group; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_group_leader(
+pub unsafe extern "C" fn wz_capi_c_group_get_leader(
     this_: *const wz_capi_c_loaned_group_t,
     out: *mut wz_capi_c_owned_member_t,
 ) -> ZResult {

@@ -30,7 +30,7 @@
 //! whose policy is `block`.
 //!
 //! What the lane holds, refused and took out is read with
-//! [`wz_capi_c_subscriber_offload_stats`]. Undeclaring the subscriber stops the lane and waits for
+//! [`wz_capi_c_subscriber_get_offload_counts`]. Undeclaring the subscriber stops the lane and waits for
 //! its thread, so the C `drop(context)` has run when the undeclare returns: a sample waiting at
 //! that moment is not delivered, as a sample after an undeclare is not. An undeclare made from the
 //! callback itself does not wait for its own thread, which ends when the callback returns.
@@ -107,7 +107,7 @@ crate::sized_in::sized_in!(unsafe wz_capi_c_offload_options_t, reserved: [reserv
 /// A snapshot of an offloaded subscriber's lane, sized by the program (`crate::sized`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct wz_capi_c_offload_stats_t {
+pub struct wz_capi_c_offload_counts_t {
     /// The bytes of the struct the program was compiled with; what the door wrote of it after.
     pub struct_size: usize,
     /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
@@ -139,7 +139,7 @@ pub struct wz_capi_c_offload_stats_t {
     pub reserved: [u8; 7],
 }
 
-impl Default for wz_capi_c_offload_stats_t {
+impl Default for wz_capi_c_offload_counts_t {
     /// No sample and no lane, in a struct of this build's size.
     fn default() -> Self {
         Self {
@@ -161,7 +161,7 @@ impl Default for wz_capi_c_offload_stats_t {
     }
 }
 
-crate::sized::sized_out!(unsafe wz_capi_c_offload_stats_t);
+crate::sized::sized_out!(unsafe wz_capi_c_offload_counts_t);
 
 // The members lie where `wz_capi_c.h` lays them, no byte of either struct is padding, and each base
 // ends with a member.
@@ -171,11 +171,11 @@ const _: () = {
         offset_of!(wz_capi_c_offload_options_t, reserved) + size_of::<usize>() - 1
             == crate::struct_bases::wz_capi_c_offload_options_t
     );
-    assert!(offset_of!(wz_capi_c_offload_stats_t, queued_events) == 8);
-    assert!(offset_of!(wz_capi_c_offload_stats_t, overload) == 88);
+    assert!(offset_of!(wz_capi_c_offload_counts_t, queued_events) == 8);
+    assert!(offset_of!(wz_capi_c_offload_counts_t, overload) == 88);
     assert!(
-        offset_of!(wz_capi_c_offload_stats_t, reserved) + 7
-            == crate::struct_bases::wz_capi_c_offload_stats_t
+        offset_of!(wz_capi_c_offload_counts_t, reserved) + 7
+            == crate::struct_bases::wz_capi_c_offload_counts_t
     );
 };
 
@@ -448,9 +448,9 @@ pub unsafe extern "C" fn wz_capi_c_declare_subscriber_offloaded(
 /// `subscriber` must be null or a valid loaned subscriber; `out` null or writable for its
 /// `struct_size` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_subscriber_offload_stats(
+pub unsafe extern "C" fn wz_capi_c_subscriber_get_offload_counts(
     subscriber: *const z_loaned_subscriber_t,
-    out: *mut wz_capi_c_offload_stats_t,
+    out: *mut wz_capi_c_offload_counts_t,
 ) -> ZResult {
     guarded(|| {
         if subscriber.is_null() || out.is_null() {
@@ -470,7 +470,7 @@ pub unsafe extern "C" fn wz_capi_c_subscriber_offload_stats(
             return Z_EINVAL;
         };
         let stats = lane.stats();
-        out.put(&wz_capi_c_offload_stats_t {
+        out.put(&wz_capi_c_offload_counts_t {
             queued_events: wide(stats.lane.queued_events),
             event_capacity: wide(stats.lane.event_capacity),
             pending_bytes: wide(stats.lane.pending_bytes),
@@ -822,14 +822,14 @@ mod tests {
     /// A null subscriber or output is `Z_ENULL` and writes nothing.
     #[test]
     fn stats_of_nothing_is_null() {
-        let mut out = wz_capi_c_offload_stats_t::default();
+        let mut out = wz_capi_c_offload_counts_t::default();
         // SAFETY: null arguments are the case under test.
         unsafe {
             assert_eq!(
-                wz_capi_c_subscriber_offload_stats(std::ptr::null(), &mut out),
+                wz_capi_c_subscriber_get_offload_counts(std::ptr::null(), &mut out),
                 Z_ENULL
             );
         }
-        assert_eq!(out, wz_capi_c_offload_stats_t::default());
+        assert_eq!(out, wz_capi_c_offload_counts_t::default());
     }
 }

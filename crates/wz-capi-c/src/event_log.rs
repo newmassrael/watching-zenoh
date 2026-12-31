@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `wz_capi_c_event_emit`, `wz_capi_c_event_read`, `wz_capi_c_event_release` and
-//! `wz_capi_c_event_dropped`: the node's event log, written and read from C (the event ring of
+//! `wz_capi_c_event_emit`, `wz_capi_c_event_read`, `wz_capi_c_event_advance` and
+//! `wz_capi_c_event_get_dropped`: the node's event log, written and read from C (the event ring of
 //! the observation plane).
 //!
 //! A door wz has and zenoh-c has not, so each carries the `wz_capi_c_` prefix and is declared in
@@ -18,7 +18,7 @@
 //! and none of them takes an event from another. The cursor starts at 0: a log that has wrapped
 //! tells the reader how many events it missed before it hands it the oldest one left. Under
 //! `drop-newest` nothing is freed by reading; the program says how far it is done with
-//! (`wz_capi_c_event_release`), and that is what makes room.
+//! (`wz_capi_c_event_advance`), and that is what makes room.
 //!
 //! What the log does is [`wz_node_time::observation::events`]'s, which the pico ABI's
 //! `zext_event_*` doors act on too; this file is this ABI's names and result codes for it.
@@ -224,7 +224,7 @@ pub unsafe extern "C" fn wz_capi_c_event_read(
 /// waits for it, and it changes nothing a reader sees. `WZ_CAPI_C_E_NOT_OPEN` or
 /// `WZ_CAPI_C_E_RELEASED` when there is no log.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_event_release(upto: u64) -> ZResult {
+pub extern "C" fn wz_capi_c_event_advance(upto: u64) -> ZResult {
     guarded(|| match events::release(upto) {
         Ok(()) => Z_OK,
         Err(refusal) => refused(refusal),
@@ -235,7 +235,7 @@ pub extern "C" fn wz_capi_c_event_release(upto: u64) -> ZResult {
 /// when there is no log, which refused nothing: the door has no code to answer, and the doors that
 /// have one say why there is none.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_event_dropped() -> u32 {
+pub extern "C" fn wz_capi_c_event_get_dropped() -> u32 {
     events::dropped().unwrap_or(0)
 }
 
@@ -278,7 +278,7 @@ mod tests {
             wz_node_time::instruments::standing(),
             wz_node_time::instruments::Standing::Open
         );
-        assert_eq!(wz_capi_c_event_release(0), Z_OK);
+        assert_eq!(wz_capi_c_event_advance(0), Z_OK);
     }
 
     #[test]

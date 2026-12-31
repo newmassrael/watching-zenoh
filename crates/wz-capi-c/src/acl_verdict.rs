@@ -485,7 +485,7 @@ fn write_decider(decider: Decider, origins: &[AclRuleOrigin], out: &mut HeapText
 /// NUL-terminated string; `out_answers` and `out_refusals` null or valid and
 /// writable.
 #[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_acl_verdicts(
+pub unsafe extern "C" fn wz_capi_c_config_get_acl_verdicts(
     config: *const z_loaned_config_t,
     questions_json: *const c_char,
     out_answers: *mut z_owned_string_t,
@@ -566,10 +566,11 @@ mod tests {
     use crate::config::z_config_loan;
     use crate::config_verdict::tests::{config_of, take_text};
     use crate::config_verdict_rows::{
-        wz_capi_c_config_validate, wz_capi_c_config_verdict_drop, wz_capi_c_config_verdict_len,
-        wz_capi_c_config_verdict_loan, wz_capi_c_config_verdict_row_key,
-        wz_capi_c_config_verdict_row_message, wz_capi_c_config_verdict_row_variant,
-        wz_capi_c_internal_config_verdict_check, wz_capi_c_moved_config_verdict_t,
+        wz_capi_c_config_validate, wz_capi_c_config_verdict_drop,
+        wz_capi_c_config_verdict_get_row_count, wz_capi_c_config_verdict_get_row_key,
+        wz_capi_c_config_verdict_get_row_message, wz_capi_c_config_verdict_get_row_variant,
+        wz_capi_c_config_verdict_loan, wz_capi_c_internal_config_verdict_check,
+        wz_capi_c_moved_config_verdict_t,
     };
     use crate::heap_refusal_tests::each_refused;
 
@@ -633,7 +634,7 @@ mod tests {
         // SAFETY: a live owned verdict or its gravestone.
         let loaned = unsafe { wz_capi_c_config_verdict_loan(verdict) };
         // SAFETY: as above.
-        let len = unsafe { wz_capi_c_config_verdict_len(loaned) };
+        let len = unsafe { wz_capi_c_config_verdict_get_row_count(loaned) };
         let rows = (0..len)
             .map(|index| {
                 // SAFETY: `index` is below the length the verdict reported.
@@ -642,14 +643,14 @@ mod tests {
                     let mut message = empty_view();
                     let mut key = empty_view();
                     assert_eq!(
-                        wz_capi_c_config_verdict_row_variant(loaned, index, &mut variant),
+                        wz_capi_c_config_verdict_get_row_variant(loaned, index, &mut variant),
                         Z_OK
                     );
                     assert_eq!(
-                        wz_capi_c_config_verdict_row_message(loaned, index, &mut message),
+                        wz_capi_c_config_verdict_get_row_message(loaned, index, &mut message),
                         Z_OK
                     );
-                    let has_key = wz_capi_c_config_verdict_row_key(loaned, index, &mut key);
+                    let has_key = wz_capi_c_config_verdict_get_row_key(loaned, index, &mut key);
                     Row {
                         variant: view_text(&variant),
                         message: view_text(&message),
@@ -684,7 +685,7 @@ mod tests {
         // SAFETY: a live config, a NUL-terminated string or null, and two
         // writable slots.
         let rc = unsafe {
-            wz_capi_c_config_acl_verdicts(
+            wz_capi_c_config_get_acl_verdicts(
                 z_config_loan(&cfg),
                 questions.as_ref().map_or(std::ptr::null(), |q| q.as_ptr()),
                 &mut answers,
@@ -940,7 +941,7 @@ mod tests {
         unsafe {
             let cfg = config_of(POLICY);
             let mut refusals: wz_capi_c_owned_config_verdict_t = std::mem::zeroed();
-            let rc = wz_capi_c_config_acl_verdicts(
+            let rc = wz_capi_c_config_get_acl_verdicts(
                 z_config_loan(&cfg),
                 questions.as_ptr(),
                 std::ptr::null_mut(),

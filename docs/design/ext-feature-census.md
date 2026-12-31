@@ -199,7 +199,7 @@ them (`advanced`).
 | `time-base` | 8 | door ×3: `crates/wz-capi-c/src/session/coop_engine.rs:6529` `wz_capi_c_time_base_new_in` | none | none | — | none |
 | `shared-key-ids` | — | form ×3: `crates/wz-capi-c/src/config.rs:2426` | not ×1: `crates/wz-capi-c/src/config.rs:2472` | no door | — | none |
 | `rx-callback-offload` | 3 | door ×3: `crates/wz-capi-c/src/offload.rs:652` `wz_capi_c_offload_options_default` | none | none | — | none |
-| `switch-doors` | 13 | door ×4: `crates/wz-capi-c/src/session/coop_engine.rs:7864` `wz_capi_c_put_ext` | none | none | — | none |
+| `switch-doors` | 13 | door ×4: `crates/wz-capi-c/src/session/coop_engine.rs:7864` `wz_capi_c_put` | none | none | — | none |
 | `lease-expiry-close` | — | engine wz-session-core `lease-expiry-close` ×1: `crates/wz-session-core/src/session_actions/bundle_tests.rs:8856` | engine-not wz-session-core `lease-expiry-close` ×1: `crates/wz-session-core/src/session_actions/bundle_tests.rs:8903` | no door | — | none |
 
 The two full-capability profiles are of the pico ABI, so column (c) is empty here, and

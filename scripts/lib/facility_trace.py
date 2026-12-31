@@ -629,7 +629,7 @@ SESSIONS_DOCUMENT = """{
 
 PICO_DRIVER = Driver("pico_session.c", ("crates/wz-capi-pico/include", wz_config.ZEXT_INCLUDE),
                      door="device-requires", door_call="zext_config_get_device_requires")
-C_DRIVER = Driver("c_session.c", door="config-verdict", door_call="wz_capi_c_config_device_requires")
+C_DRIVER = Driver("c_session.c", door="config-verdict", door_call="wz_capi_c_config_get_device_requires")
 
 SCENARIOS = {
     "capi-pico": library_scenarios(PICO_DRIVER) + denial_corpus(PICO_DRIVER),

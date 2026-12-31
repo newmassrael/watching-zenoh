@@ -7,9 +7,9 @@ use std::ffi::c_void;
 
 use wz_capi_c::abi::{z_owned_session_t, z_view_string_t};
 use wz_capi_c::group::{
-    wz_capi_c_closure_member, wz_capi_c_group_drop, wz_capi_c_group_join, wz_capi_c_group_loan,
-    wz_capi_c_group_view, wz_capi_c_loaned_member_t, wz_capi_c_member_id,
-    wz_capi_c_member_lease_ms, wz_capi_c_member_new, wz_capi_c_member_options_t,
+    wz_capi_c_closure_member, wz_capi_c_group_drop, wz_capi_c_group_get_view, wz_capi_c_group_join,
+    wz_capi_c_group_loan, wz_capi_c_loaned_member_t, wz_capi_c_member_get_id,
+    wz_capi_c_member_get_lease_ms, wz_capi_c_member_new, wz_capi_c_member_options_t,
     wz_capi_c_moved_closure_member_t, wz_capi_c_moved_group_t, wz_capi_c_moved_member_t,
     wz_capi_c_owned_closure_member_t, wz_capi_c_owned_group_t, wz_capi_c_owned_member_t,
 };
@@ -76,7 +76,7 @@ impl Joined {
             wz_capi_c_closure_member(&mut closure, Some(keep_member), None, context);
             let closure = (&raw mut closure).cast::<wz_capi_c_moved_closure_member_t>();
             assert_eq!(
-                wz_capi_c_group_view(wz_capi_c_group_loan(&self.0), closure),
+                wz_capi_c_group_get_view(wz_capi_c_group_loan(&self.0), closure),
                 Z_OK
             );
         }
@@ -95,12 +95,12 @@ unsafe extern "C" fn keep_member(member: *const wz_capi_c_loaned_member_t, conte
     // member and the id it lends are live for this one.
     unsafe {
         let mut id: z_view_string_t = std::mem::zeroed();
-        assert_eq!(wz_capi_c_member_id(member, &mut id), Z_OK);
+        assert_eq!(wz_capi_c_member_get_id(member, &mut id), Z_OK);
         let id = z_view_string_loan(&id);
         let bytes = std::slice::from_raw_parts(z_string_data(id).cast::<u8>(), z_string_len(id));
         let id = String::from_utf8(bytes.to_vec()).expect("an id in UTF-8");
         let members = &mut *context.cast::<Vec<(String, u64)>>();
-        members.push((id, wz_capi_c_member_lease_ms(member)));
+        members.push((id, wz_capi_c_member_get_lease_ms(member)));
     }
 }
 
