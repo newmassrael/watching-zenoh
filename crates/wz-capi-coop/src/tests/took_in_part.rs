@@ -324,10 +324,14 @@ fn a_write_that_may_not_be_dropped_is_told_that_a_standing_link_missed_it() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let world = World::up(&sim);
+            // Made before the room is withheld: a link that asks for room before each write takes none
+            // after it, and one that owes what its stream did not take takes one more.
+            let (first, answer) = world.write(write, CongestionControl::Block, 0);
+            assert!(answer.is_ok(), "CONTROL: {write:?}, seed {seed:#x}");
             sim.withhold_room(world.reads_at[0]);
-            let mut sent = Vec::new();
+            let mut sent = vec![first];
             let mut missed = None;
-            for n in 0..WRITES_AT_MOST {
+            for n in 1..=WRITES_AT_MOST {
                 let began_us = sim.clock().now_us();
                 let (payload, answer) = world.write(write, CongestionControl::Block, n);
                 if let Err(told) = answer {
@@ -358,7 +362,6 @@ fn a_write_that_may_not_be_dropped_is_told_that_a_standing_link_missed_it() {
             sim.turns_to_rest();
             assert_eq!(*world.heard[1].lock().unwrap(), every, "{at}");
             if !matches!(write, Write::Fragments) {
-                assert!(!sent.is_empty(), "CONTROL: {at}");
                 assert_eq!(*world.heard[0].lock().unwrap(), sent, "{at}");
             }
             let own = world.own.lock().unwrap().clone();
