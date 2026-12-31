@@ -14,7 +14,7 @@
 //! send of it failed on (`vendor/zenoh-pico/src/transport/common/tx.c` @
 //! `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). A frame the stream took no
 //! byte of is let go, for the session's expiry policy to settle. One it took in part was sent, and
-//! its rest stays first in the ring (`TxHalf::rest_left`), as a peer that reads again reads it where
+//! its rest stays first in the ring (`RoomFound::rest_left`), as a peer that reads again reads it where
 //! it stopped: the next send of the link, its KeepAlive or its close writes the rest on before
 //! anything of its own, and until it is written the link has no room. The rest is not waited for
 //! under the lease, as the wait is made under what the send holds, a transmit lock its session's
@@ -46,28 +46,36 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// part, one published behind a frame the session still writes, which leaves with that frame, or
     /// one left for a later write.
     pub(super) fn owes_held(&self, tx: &TxHold<'_, C>) -> bool {
-        (MANY || self.tx.rest_left())
+        (MANY || self.found().rest_left())
             && tx.region().owes()
-            && (self.tx.rest_left() || !tx.region().parked())
+            && (self.found().rest_left() || !tx.region().parked())
     }
 
     /// Whether the rest of a frame leads the ring, which any step of the link that may write
     /// writes on.
     pub(crate) fn leaves_rest(&self) -> bool {
-        self.tx.rest_left()
+        self.found().rest_left()
+    }
+
+    /// What the last frame found of the stream's room (`RoomFound`).
+    pub(super) fn found(&self) -> &tx_half::RoomFound {
+        &self.error.state.room
     }
 
     /// Wait for the stream's room, `left_us` at most and no longer than a write of the link's waits
     /// whole, and not at all once such a wait was
-    /// spent (`TxHalf::note_spent`): whether it has some, or the failure of a link whose peer left
-    /// in the wait, and how long the wait took, which `left_us` is less by.
+    /// spent (`RoomFound::note_spent`): whether it has some, or the failure of a link whose peer left
+    /// in the wait, and how long the wait took, which `left_us` is less by. A close of the session
+    /// that begins beside the wait, or began before it, gives it what is left of its own time: past
+    /// that the link is lost, as the close would lose it, and the sender lets go of what the close
+    /// waits for (`wz_session_core::close_time`).
     // The one wait for room, a write's and a question's: out of line, so each asks by a call.
     #[inline(never)]
     fn wait_room(&self, left_us: &mut u64) -> (Result<bool, SocketFault>, u64) {
-        let spent = self.tx.wait_spent();
+        let spent = self.found().wait_spent();
         let told = StreamState::<C>::TOLD_BESIDE && !spent;
         if told {
-            self.tx.note_waits();
+            self.found().note_waits();
             // A store and a load of two words, as `Self::end_wait`'s are: with a fence on each
             // side, either the wait read here is none or that call finds this sender waiting.
             fence(Ordering::SeqCst);
@@ -92,16 +100,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 Err(fault) => break Err(fault),
             };
             let (socket, left) = (self.stream_socket(), wait_us.saturating_sub(took_us));
+            let turn_us = self.turn_us(left);
             let (woke, waited_us) = match watched {
-                true => socket.wait_to_write(left, input),
+                true => socket.wait_to_write(turn_us, input),
                 false => {
-                    let (room, waited_us) = socket.wait_writable(left);
+                    let (room, waited_us) = socket.wait_writable(turn_us);
                     (WriteWake::of_room(room), waited_us)
                 }
             };
+            // A turn that ended for its time took all of it, whatever its clock says.
+            let waited_us = match woke {
+                WriteWake::Spent => waited_us.max(turn_us),
+                _ => waited_us,
+            };
             took_us = took_us.saturating_add(waited_us);
+            let over = self.close_over(waited_us);
             match woke {
                 WriteWake::Room => break Ok(true),
+                // A question that waits for nothing is answered, and asks no more of the link.
+                WriteWake::Spent if over && wait_us > 0 => break Err(SocketFault::CLOSE_SPENT),
+                WriteWake::Spent if turn_us < left => {}
                 WriteWake::Spent => break Ok(false),
                 WriteWake::PeerLeft => break Err(SocketFault::PEER_LEFT),
                 // Input the link has no room for, or cannot read now, is waited for no more, so
@@ -113,10 +131,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
         };
         if told {
-            self.tx.note_full(true);
+            self.found().note_full(true);
         }
         if room == Ok(false) && wait_us == whole_us {
-            self.tx.note_spent();
+            self.found().note_spent();
         }
         // Counted at least a tick, so a stream whose answer of room its writes do not bear out
         // still spends the wait.
@@ -136,14 +154,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         // The other side of `Self::wait_room`'s.
         fence(Ordering::SeqCst);
-        if self.tx.waits() {
+        if self.found().waits() {
             self.stream_socket().shutdown();
         }
     }
 
     /// Hand the stream `bytes`, of a frame published under `mark` and begun already where `begun`,
     /// until it took them all, waiting for its room where it has none: how many it took. What it did
-    /// not take of a frame it began is told as left (`TxHalf::rest_left`), and of a frame it did not
+    /// not take of a frame it began is told as left (`RoomFound::rest_left`), and of a frame it did not
     /// begin it took none. With `offered` the bytes are such a rest: they are handed over as far as
     /// the stream takes them now, and waited for by whoever asks for the room they hold. The failure
     /// the link ends with is the stream's, or its peer's leaving.
@@ -157,7 +175,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let mut waited = false;
         let written = self.write_waiting(bytes, begun, offered, mark, &mut waited);
         if waited && written.is_err() {
-            self.tx.note_ended_a_wait();
+            self.found().note_ended_a_wait();
         }
         written
     }
@@ -190,14 +208,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 let taken = socket.write(rest)?;
                 rest = rest.get(taken..).unwrap_or_default();
                 if rest.is_empty() {
-                    self.tx.note_rest(false);
-                    self.tx.note_full(full);
+                    self.found().note_rest(false);
+                    self.found().note_full(full);
                     return Ok(bytes.len());
                 }
                 full = true;
                 if taken > 0 {
                     // Each byte taken gives the link its whole wait again.
-                    self.tx.note_full(true);
+                    self.found().note_full(true);
                     begun = true;
                     left_us = whole_us;
                 }
@@ -212,14 +230,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             ready = true;
         }
         if !offered {
-            self.tx.note_spent();
+            self.found().note_spent();
         }
         if begun {
             // Nothing makes room for a peer told gone.
             if self.stream().is_some_and(StreamState::waits_no_more) {
                 return Err(SocketFault::PEER_LEFT);
             }
-            self.tx.note_rest(true);
+            self.found().note_rest(true);
         }
         Ok(bytes.len().saturating_sub(rest.len()))
     }
@@ -241,7 +259,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let taken = self.write_whole(frame, false, left, mark)?;
         // Nothing makes room for a peer told gone.
         if left && taken == 0 && !self.stream().is_some_and(StreamState::waits_no_more) {
-            self.tx.note_rest(true);
+            self.found().note_rest(true);
         }
         Ok(taken)
     }
@@ -263,7 +281,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[inline(never)]
     pub(super) fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
         let mut took = false;
-        if !MANY && !self.tx.rest_left() {
+        if !MANY && !self.found().rest_left() {
             return Wrote { done: true, took };
         }
         let region = tx.ring_moves();
@@ -273,9 +291,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return Wrote { done: true, took };
         }
         // What stands behind a rest was answered sent, so it stands until the stream takes it.
-        let behind = self.tx.rest_left();
+        let behind = self.found().rest_left();
         let mut any = false;
-        while MANY || self.tx.rest_left() {
+        while MANY || self.found().rest_left() {
             let Some(mark) = region.first_mark() else {
                 break;
             };
@@ -291,9 +309,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             took = written != Ok(0);
             any |= took;
             if !took && behind {
-                self.tx.note_rest(true);
+                self.found().note_rest(true);
             }
-            if self.tx.rest_left() {
+            if self.found().rest_left() {
                 return Wrote {
                     done: false,
                     took: any,
@@ -318,7 +336,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         mark: u8,
         failed: &mut Option<SocketFault>,
     ) -> Result<usize, wz_session_core::tx_ring::RingBroken> {
-        let rest = self.tx.rest_left();
+        let rest = self.found().rest_left();
         region.write_first(|record| match self.write_whole(record, rest, rest, mark) {
             Ok(taken) => taken,
             Err(e) => {
@@ -340,7 +358,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         mark: u8,
         failed: &mut Option<SocketFault>,
     ) -> Result<usize, wz_session_core::tx_ring::RingBroken> {
-        let mut offered = self.tx.rest_left();
+        let mut offered = self.found().rest_left();
         region.write_published(|records| {
             let mut passed = match self.stream_socket().writes_now() {
                 true => match self.stream_socket().write_gather(records) {
@@ -353,8 +371,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 false => 0,
             };
             if passed > 0 {
-                self.tx.note_rest(false);
-                self.tx.note_full(true);
+                self.found().note_rest(false);
+                self.found().note_full(true);
             }
             let mut written = 0usize;
             for record in records {
@@ -416,12 +434,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let mut answer = RoomAnswer::at_once(LinkRoom::Free);
         let mut left_us = wait_us;
         let mut asked = false;
-        while self.tx.rest_left() && !self.unwritable() {
+        while self.found().rest_left() && !self.unwritable() {
             if self.write_owed(&self.tx.hold()).took {
                 left_us = wait_us;
                 asked = false;
             }
-            if !self.tx.rest_left() || self.unwritable() {
+            if !self.found().rest_left() || self.unwritable() {
                 break;
             }
             if asked && left_us == 0 {
@@ -448,11 +466,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[inline(never)]
     fn fail_waiting(&self, fault: SocketFault) {
         self.fail(&self.tx.hold(), fault);
-        self.tx.note_ended_a_wait();
+        self.found().note_ended_a_wait();
     }
 
     /// Room for a frame in `lane`, lent with `lend`. The stream is asked only where the last frame
-    /// found it full (`TxHalf::met_full`), and for its writes' word where they say nothing of the
+    /// found it full (`RoomFound::met_full`), and for its writes' word where they say nothing of the
     /// room left (`StreamSocket::WRITES_NOW`): a message that may be dropped is then dropped before
     /// a byte of it is written. A question that lends nothing and waits for nothing always asks: its
     /// sender is told whether a send would wait. A frame that asks for bytes and is lent none has no room, whatever the
@@ -467,7 +485,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         lane: TxLane,
         wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
-        let mut answer = match self.tx.rest_left() {
+        let mut answer = match self.found().rest_left() {
             true => self.write_rest_within(wait.wait_us()),
             false => RoomAnswer::at_once(LinkRoom::Free),
         };
@@ -477,13 +495,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let waits_in_write = lend && matches!(wait, RoomWait::Block { wait_us } if wait_us != 0);
         let asks = !lend && wait.wait_us() == 0;
         if !waits_in_write
-            && (asks || self.tx.met_full() || !self.stream_socket().writes_now())
+            && (asks || self.found().met_full() || !self.stream_socket().writes_now())
             && !self.unwritable()
         {
             let (room, waited_us) = self.wait_room(&mut wait.wait_us());
             answer.waited_us = answer.waited_us.saturating_add(waited_us);
             match room {
-                Ok(true) => self.tx.note_full(false),
+                Ok(true) => self.found().note_full(false),
                 Ok(false) => {
                     answer.room = LinkRoom::Congested;
                     return (answer, None);

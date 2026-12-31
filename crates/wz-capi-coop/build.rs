@@ -169,7 +169,9 @@
 #[path = "src/dep_statements.rs"]
 mod dep_statements;
 
-use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS};
+use dep_statements::{
+    Refusal, CLOSE_TIME, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS,
+};
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -235,6 +237,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_place_carries)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_close_bounds_sends)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
@@ -531,6 +534,12 @@ fn main() {
         && !set("CARGO_FEATURE_FACE_SEND_PLACES");
     if send_lock {
         println!("cargo:rustc-cfg=wz_send_lock");
+    }
+    // A send that waits in its link holds what the close needs, and another thread's close can take
+    // neither from it: the close says what is left of its time in a word of the session's, which the
+    // links read (`wz_session_core::close_time`). With one thread no close is made beside a send.
+    if threads && stated(CLOSE_TIME) == Some(true) {
+        println!("cargo:rustc-cfg=wz_close_bounds_sends");
     }
     // A close tells the links their end under the session's send lock where the faces share one, so
     // it finds no place held. Where each place is taken with no lock of the session's before it, a
