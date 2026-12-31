@@ -1143,17 +1143,17 @@
         {
           "config": "GroupMemberNumbers.cfg",
           "expect": "holds",
-          "states": 1
+          "states": 5965
         },
         {
           "config": "GroupMemberNumbers_any_start.cfg",
           "expect": "holds",
-          "states": 1
+          "states": 50676
         },
         {
           "config": "GroupMemberNumbers_counts_apart.cfg",
           "expect": "holds",
-          "states": 1
+          "states": 23376
         },
         {
           "config": "GroupMemberNumbers_without_last_read.cfg",
