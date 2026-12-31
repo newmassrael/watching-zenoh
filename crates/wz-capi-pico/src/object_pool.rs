@@ -103,9 +103,10 @@ pub const ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER: usize = 20;
 pub const ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER: usize = 21;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
 pub const ZEXT_OBJECT_POOL_KIND_WRITER: usize = 23;
-/// The payload arena, reported in bytes: see [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+/// The payload arena, reported in bytes: see [`ZEXT_OBJECT_POOL_KIND_SESSION`]. A kind added later
+/// takes a number past it.
 pub const ZEXT_OBJECT_POOL_KIND_PAYLOAD: usize = 24;
-/// How many numbers the kinds and the payload arena take.
+/// How many numbers the kinds and the payload arena take, which a kind added later raises.
 pub const ZEXT_OBJECT_POOL_KINDS: usize = process_pool::KIND_NUMBERS;
 
 /// How many of each object the program holds at once, as it states them to reserve the pools.
@@ -1071,8 +1072,8 @@ mod tests {
         );
     }
 
-    /// Each number the header names is the kind's own, and the payload arena's follows the kinds; a kind whose objects lie in its session's arena (every entity of the cooperative
-    /// engine) is no pool's. Turned red by a constant moved off its kind.
+    /// Each number the header names is the kind's own, and the payload arena's is 24; a kind whose
+    /// objects lie in its session's arena (every entity of the cooperative engine) is no pool's. Turned red by a constant moved off its kind.
     #[test]
     fn the_kind_numbers_are_the_kinds_own() {
         use crate::object_slot::Kind;
@@ -1107,13 +1108,11 @@ mod tests {
         ] {
             assert_eq!(pool(in_arena), Err(KindNotReported::NotKept), "{in_arena}");
         }
-        assert_eq!(ZEXT_OBJECT_POOL_KIND_PAYLOAD, 24);
-        assert_eq!(ZEXT_OBJECT_POOL_KINDS, 25);
         assert_eq!(
-            ZEXT_OBJECT_POOL_KINDS - 1,
-            ZEXT_OBJECT_POOL_KIND_PAYLOAD,
-            "the payload arena's is the last number"
+            ZEXT_OBJECT_POOL_KIND_PAYLOAD, 24,
+            "the payload arena's number stays, whatever kinds come after it"
         );
+        assert_eq!(ZEXT_OBJECT_POOL_KINDS, 25, "the numbers the header knows");
         assert_eq!(
             pool(ZEXT_OBJECT_POOL_KIND_WRITER),
             Err(KindNotReported::NotKept),

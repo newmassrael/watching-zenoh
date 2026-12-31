@@ -162,6 +162,21 @@ impl<P: Storage> PeerTables<P> {
         self.remote.least_unheard(&self.keys, kind, ids)
     }
 
+    /// The least of `ids` a token its node took back by a word that may be late is held under
+    /// ([`crate::declare::remote::RowSaid::in_doubt`]).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn least_in_doubt(&self, ids: core::ops::RangeInclusive<u64>) -> Option<u64> {
+        self.remote.least_in_doubt(&self.keys, ids)
+    }
+
     /// The least of `ids` that is the key of a keyexpr the tables hold.
     #[cfg(all(
         feature = "session-multicast",

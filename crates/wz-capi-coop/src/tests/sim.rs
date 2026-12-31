@@ -2933,6 +2933,19 @@ pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
     }
 }
 
+/// The streams the session's host holds open on this thread's world, each by the value a wait names
+/// it by, where no borrow of the simulation reaches: inside what a test set beside a wait
+/// (`Sim::beside_withheld_room`).
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes))]
+pub(super) fn session_streams() -> Vec<usize> {
+    let net = WORLD.with(World::net);
+    let net = net.state();
+    let ends = net.streams.iter();
+    ends.filter(|(_, end)| end.local.ip() == SESSION_HOST)
+        .map(|(&id, _)| id)
+        .collect()
+}
+
 /// [`Sim::beside_withheld_room`] where no borrow of the simulation reaches: inside what was set
 /// beside an earlier wait, which is taken before it runs, so that what a test sets beside one wait
 /// of a long send can set itself beside the next and act at a point of the session's clock it
@@ -5618,7 +5631,7 @@ impl Sim {
 
     /// [`Self::config`] over a stream, dialling [`Self::stream_stand_in`]: a link that brings each
     /// message once, over which a peer that declared nothing and said so holds writes back.
-    #[cfg(feature = "push")]
+    #[cfg(any(feature = "push", wz_initial_final))]
     pub(super) fn stream_config(&self) -> crate::tests::Stated {
         client_config().dial(vec![format!("tcp/{STAND_IN_AT}")])
     }
@@ -9830,9 +9843,12 @@ impl StandIn {
 
     /// Whether the stand-in's session is open: the handshake it runs with the session under test is
     /// done at its end, so what it is told to send is sent.
-    #[cfg(all(
-        feature = "push",
-        any(feature = "listen", all(feature = "std", feature = "declare"))
+    #[cfg(any(
+        all(
+            feature = "push",
+            any(feature = "listen", all(feature = "std", feature = "declare"))
+        ),
+        all(feature = "listen", feature = "query", feature = "queryable")
     ))]
     pub(super) fn established(&self) -> bool {
         match &*self.inner.link.borrow() {

@@ -22,7 +22,9 @@ the command that reads it again (`COMMAND`), so the C cannot change and its name
                                           crates/wz-msvc-runtime or an import the build script declares
     pico_windows_c_names.py --selftest
 
-Exit 0, 1 on a finding, 2 on a refusal.
+A Linux link of the DLL (`pico_windows_package.py --dll-check-release`) has `stand_in` in the place of the
+C: an object with the names the Rust declares and no code, so the linker refuses every other name nothing
+defines. Exit 0, 1 on a finding, 2 on a refusal.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator, Mapping
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -55,8 +58,13 @@ RUNTIME_LABELS = ROOT / "crates" / "wz-msvc-runtime" / "src" / "symbols.rs"
 C_TREES = ("vendor/mbedtls", "vendor/tf-psa-crypto")
 NOT_COMPILED = frozenset({"tests", "programs", "docs", "doxygen", "scripts", "configs", "zephyr", "framework"})
 ARCHIVE = b"!<arch>\n"
-#: A COFF symbol's storage classes: external, and weak external.
-EXTERNAL, WEAK = 2, 105
+#: A COFF symbol's storage classes: external, static, and weak external.
+EXTERNAL, STATIC, WEAK = 2, 3, 105
+#: The section of a COFF symbol that is a value and no place.
+ABSOLUTE = -1
+#: The symbol an object states its features by: that it has no exception handler `/SAFESEH` would ask a table for, and
+#: that it is made for Control Flow Guard.
+FEATURES = ("@feat.00", 0x1 | 0x800, ABSOLUTE, STATIC)
 
 
 class Refusal(Exception):
@@ -177,12 +185,57 @@ def c_name(symbol: str, width: str) -> str:
 
 
 def declared_names(crate: pathlib.Path = CRATE_DIR) -> set[str]:
-    """Each name the Rust of the crate declares as a function."""
-    return {name for path in sorted((crate / "src").rglob("*.rs"))
-            for name in re.findall(r"\bfn (\w+)\s*\(", path.read_text(encoding="utf-8"))}
+    """Each function of the C the Rust of the crate declares: in an `extern "C"` block, or in the call of a macro whose
+    body makes one of what it is given."""
+    texts = [words_of(path.read_text(encoding="utf-8")) for path in sorted((crate / "src").rglob("*.rs"))]
+    makers = [name for text in texts for name in
+              re.findall(r'\bmacro_rules! (\w+) \{[^}]*\bextern "C" \{[^}]*\bfn \$', text)]
+    opens = re.compile("|".join((r'\bextern "C" \{', *(rf"\b{name}! \{{" for name in makers))))
+    found: set[str] = set()
+    for text in texts:
+        for opened in opens.finditer(text):
+            depth, at = 1, opened.end()
+            while depth and at < len(text):
+                depth += {"{": 1, "}": -1}.get(text[at], 0)
+                at += 1
+            found |= set(re.findall(r"\bfn (\w+) ?\(", text[opened.end():at]))
+    return found
 
 
-# -- the names the DLL's link has ----------------------------------------------------------------------------
+# -- what stands in for the C where no compiler of it is -----------------------------------------------------
+
+
+def object_of(symbols: list[tuple[str, int, int, int]], machine: int, big: bool = False, auxiliary: int = 0) -> bytes:
+    """A COFF object for `machine` of no section and of `symbols` (name, value, section, class), each followed by
+    `auxiliary` records; a big one (`/bigobj`) with `big`."""
+    wide, strings, records = 4 if big else 2, b"", b""
+    for name, value, section, kind in symbols:
+        if len(name) > 8:
+            field = b"\0" * 4 + (4 + len(strings)).to_bytes(4, "little")
+            strings += name.encode() + b"\0"
+        else:
+            field = name.encode().ljust(8, b"\0")
+        record = (field + value.to_bytes(4, "little") + section.to_bytes(wide, "little", signed=True) + b"\0\0"
+                  + bytes([kind, auxiliary]))
+        records += record + b"\xff" * len(record) * auxiliary
+    count = (len(symbols) * (1 + auxiliary)).to_bytes(4, "little")
+    if big:
+        header = (b"\0\0\xff\xff\2\0" + machine.to_bytes(2, "little") + b"\0" * 40 + (56).to_bytes(4, "little") + count)
+    else:
+        header = machine.to_bytes(2, "little") + b"\0" * 6 + (20).to_bytes(4, "little") + count + b"\0" * 4
+    return header + records + (4 + len(strings)).to_bytes(4, "little") + strings
+
+
+def stand_in(target: str, defines: set[str]) -> bytes:
+    """The object that stands for the C in a link of the DLL for the Rust target `target`: the C functions `defines`,
+    and no byte of the image. Each is a value of its own: a linker that folds code alike (`/OPT:ICF`) keeps two callers
+    of two of them apart, as it does with the C there."""
+    width = next((width for width, (triple, _) in WIDTHS.items() if triple == target), None)
+    if width is None:
+        raise Refusal(f"{target} is no target of the DLL ({', '.join(triple for triple, _ in WIDTHS.values())})")
+    mark = "_" if width == "x86" else ""
+    return object_of([FEATURES, *((mark + name, at, ABSOLUTE, EXTERNAL) for at, name in enumerate(sorted(defines), 1))],
+                     WIDTHS[width][1])
 
 
 def runtime_labels(source: str) -> dict[str, frozenset[str]]:
@@ -385,25 +438,6 @@ def selftest() -> int:
             out += name.ljust(48) + str(len(data)).encode().ljust(10) + b"`\n" + data + b"\n" * (len(data) % 2)
         return out
 
-    def coff(symbols: list[tuple[str, int, int, int]], machine: int, big: bool = False, auxiliary: int = 0) -> bytes:
-        """An object of `symbols` (name, value, section, class), each followed by `auxiliary` records."""
-        wide, strings, records = 4 if big else 2, b"", b""
-        for name, value, section, kind in symbols:
-            if len(name) > 8:
-                field = b"\0" * 4 + (4 + len(strings)).to_bytes(4, "little")
-                strings += name.encode() + b"\0"
-            else:
-                field = name.encode().ljust(8, b"\0")
-            record = (field + value.to_bytes(4, "little") + section.to_bytes(wide, "little", signed=True) + b"\0\0"
-                      + bytes([kind, auxiliary]))
-            records += record + b"\xff" * len(record) * auxiliary
-        count = (len(symbols) * (1 + auxiliary)).to_bytes(4, "little")
-        if big:
-            header = (b"\0\0\xff\xff\2\0" + machine.to_bytes(2, "little") + b"\0" * 40 + (56).to_bytes(4, "little") + count)
-        else:
-            header = machine.to_bytes(2, "little") + b"\0" * 6 + (20).to_bytes(4, "little") + count + b"\0" * 4
-        return header + records + (4 + len(strings)).to_bytes(4, "little") + strings
-
     x64, x86 = WIDTHS["x64"][1], WIDTHS["x86"][1]
     symbols = [("_wz_tls_start", 0, 1, EXTERNAL), ("__allshl", 0, 0, EXTERNAL), ("_shared", 8, 0, EXTERNAL),
                ("_memcpy", 0, 0, EXTERNAL), ("_local", 0, 1, 3), ("__weak", 0, 0, WEAK)]
@@ -411,16 +445,16 @@ def selftest() -> int:
         for auxiliary in (0, 1):
             expect("an object's calls are told from what it defines, a common and a weak name among them, its static "
                    f"names and auxiliary records in neither (big {big}, auxiliary {auxiliary})",
-                   object_symbols(coff(symbols, x86, big, auxiliary), x86)
+                   object_symbols(object_of(symbols, x86, big, auxiliary), x86)
                    == ({"_wz_tls_start", "_shared", "__weak"}, {"__allshl", "_memcpy"}))
     imported = b"\0\0\xff\xff\0\0" + x86.to_bytes(2, "little") + b"\0" * 12 + b"_strcmp\0api.dll\0"
-    names = library_names([archive(coff(symbols, x86), imported),
-                           archive(coff([("_wz_tls_start", 0, 0, EXTERNAL), ("__imp__strcmp", 0, 0, EXTERNAL),
+    names = library_names([archive(object_of(symbols, x86), imported),
+                           archive(object_of([("_wz_tls_start", 0, 0, EXTERNAL), ("__imp__strcmp", 0, 0, EXTERNAL),
                                          ("_strncmp", 0, 0, EXTERNAL)], x86))], x86)
     expect("a name another object or an import entry of the libraries defines is asked of nothing else",
            names[1] == {"__allshl", "_memcpy", "_strncmp"} and {"_strcmp", "__imp__strcmp"} <= names[0], names)
     expect("an object for the other width, one of the compiler's own form and bytes that are no library are refused",
-           "machine" in refused(lambda: object_symbols(coff(symbols, x86), x64))
+           "machine" in refused(lambda: object_symbols(object_of(symbols, x86), x64))
            and "/GL" in refused(lambda: object_symbols(b"\0\0\xff\xff\1\0" + x64.to_bytes(2, "little") + b"\0" * 60, x64))
            and "signature" in refused(lambda: list(archive_members(b"MZ")))
            and "past the file" in refused(lambda: list(archive_members(archive(b"abcd")[:-2])))
@@ -465,7 +499,33 @@ def selftest() -> int:
            "_allshl" in real["x86"] and "_allshl" not in real["x64"] and "memcpy" in real["x64"] & real["x86"]
            and {"ProcessPrng", "strncpy"} <= system_imports(script)
            and {"vendored", "dtls", "psk-legacy-suite"} <= set(script_features(script)), script_features(script))
-    expect("the Rust declares the C it calls", {"wz_tls_start", "mbedtls_base64_decode"} <= declared_names())
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / "src").mkdir()
+        (pathlib.Path(tmp) / "src" / "a.rs").write_text(
+            'macro_rules! calls { ($(fn $name:ident($a:ident: $t:ty) -> $r:ty;)*) => {\n'
+            '    mod raw { extern "C" { $(pub fn $name($a: $t) -> $r;)* } }\n'
+            '    $(pub fn $name($a: $t) -> $r { unsafe { raw::$name($a) } })* } }\n'
+            'calls! {\n    // fn c_told(\n    fn c_locked(a: u8) -> i32;\n}\n'
+            'pub struct Io { pub send: unsafe extern "C" fn(a: u8) -> i32 }\n'
+            'unsafe extern "C" fn rust_given(a: u8) -> i32 { rust_own(a) }\n'
+            'extern "C" {\n    fn c_open(\n        a: u8,\n    ) -> i32;\n    pub fn c_close();\n}\n'
+            'fn rust_own(a: u8) -> i32 { 0 }\n', encoding="utf-8")
+        expect("the C the Rust declares is what an extern block or a macro that makes one names, no function of the Rust's own",
+               declared_names(pathlib.Path(tmp)) == {"c_locked", "c_open", "c_close"}, declared_names(pathlib.Path(tmp)))
+    ours = declared_names()
+    expect("and this tree's is the C side's, each by its prefix", {"wz_tls_start", "wz_tls_random", "mbedtls_base64_decode"} <= ours
+           and all(name.startswith(("wz_tls_", "mbedtls_")) for name in ours), sorted(ours))
+    for width, (triple, machine) in WIDTHS.items():
+        placed = stand_in(triple, {"wz_tls_start", "f"})
+        expect(f"what stands in for the C defines its functions by their symbols of {width} and asks for nothing",
+               object_symbols(placed, machine) == ({"_wz_tls_start", "_f"} if width == "x86" else {"wz_tls_start", "f"}, set()))
+        # No section, so no byte of the image; absolute, so a place of its own to the linker.
+        expect(f"... in no section, each a value of its own ({width})",
+               placed == object_of([("@feat.00", 0x801, -1, 3),
+                                    *((name, at, -1, 2) for at, name in enumerate(sorted(object_symbols(placed, machine)[0]), 1))],
+                                   machine) and placed[2:4] == b"\0\0")
+    expect("a target the DLL is not built for has none",
+           "no target of the DLL" in refused(lambda: stand_in("x86_64-unknown-linux-gnu", {"f"})))
     message = json.dumps({"reason": "build-script-executed", "package_id": f"path+file:///w/crates/{CRATE}#0.1.0",
                           "linked_libs": ["static=no-such"], "linked_paths": ["native=/no-such"]})
     expect("a library the build script links that is in none of its directories, and a report of no script, are refused",

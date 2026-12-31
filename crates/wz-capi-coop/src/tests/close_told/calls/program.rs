@@ -23,7 +23,7 @@ use super::super::super::sim::{
     Sim, SimStream, SimTcpDial, SimUdpSocket, SESSION_HOST, STAND_IN_AT,
 };
 use super::super::super::{app_links, CatchAll, ROUTER_ZID};
-use super::{scene, told_over, up, Act, Call, Over, STEPS};
+use super::{of_one_link, scene, told_over, up, Act, Call, Over, STEPS};
 
 /// What the program carries a session's one link over: the world's stream or its datagrams.
 enum Wire {
@@ -112,7 +112,7 @@ const QUEUE: usize = 128 * 1024;
 
 /// `act` on the scene of a session over `over`, one of the program's links.
 pub(super) fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
-    let config = sim.config();
+    let config = of_one_link(sim);
     let (router, kind) = if matches!(over, Over::ProgramDatagrams) {
         (sim.stand_in(CatchAll::Held), "udp")
     } else {
@@ -187,4 +187,14 @@ fn a_declaration_beside_a_close() {
 #[test]
 fn a_token_beside_a_close() {
     told_what_became_of_it(Call::Token);
+}
+
+#[test]
+fn a_keys_declaration_beside_a_close() {
+    told_what_became_of_it(Call::Key);
+}
+
+#[test]
+fn a_retraction_beside_a_close() {
+    told_what_became_of_it(Call::Retraction);
 }

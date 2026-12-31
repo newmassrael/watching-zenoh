@@ -19,7 +19,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::policy::SendWithoutLink;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -27,6 +27,8 @@ use super::sim::{
     beside_the_next_withheld_room, each_seed, leave_stream_beside, room_again, turn_beside,
     IpEngine, Leaves, Sim, StandIn, STAND_IN_AT,
 };
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes))]
+use super::sim::{session_streams, SetClock};
 use super::{CatchAll, Command, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
@@ -211,6 +213,16 @@ fn session_of(
     session: Session,
     unsent: SendWithoutLink,
 ) -> (StandIn, EngineHold<IpEngine>) {
+    session_dropping(sim, session, unsent, HeldDrop::DropAtOnce)
+}
+
+/// [`session_of`], what may be dropped behind another's wait answered as `held_drop` says.
+fn session_dropping(
+    sim: &Sim,
+    session: Session,
+    unsent: SendWithoutLink,
+    held_drop: HeldDrop,
+) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
     let config = sim
         .config()
@@ -231,6 +243,7 @@ fn session_of(
                 no_progress_us: None,
                 expiry_keeps_session: true,
                 batching: false,
+                held_drop,
                 ..config.tx_queue
             },
             ..config
@@ -1004,5 +1017,209 @@ fn a_put_whose_link_goes_in_its_wait_is_counted_lost_once() {
                 }
             }
         }
+    }
+}
+
+/// A send that waits for its link's room by the value of the link's socket, in each body that does.
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes))]
+#[derive(Clone, Copy, Debug)]
+enum Named {
+    /// One that may not be dropped, in the line of the link's face.
+    Blocking,
+    /// One that may be, behind another in that line.
+    #[cfg(all(wz_held_waits, not(any(wz_one_lock, wz_lock_turns))))]
+    Behind,
+    /// A client's flush of its window.
+    #[cfg(wz_window_waits)]
+    Flush,
+}
+
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes))]
+const NAMED: &[Named] = &[
+    Named::Blocking,
+    #[cfg(all(wz_held_waits, not(any(wz_one_lock, wz_lock_turns))))]
+    Named::Behind,
+    #[cfg(wz_window_waits)]
+    Named::Flush,
+];
+
+/// Have a send of `named` wait for the room of the link of a client whose link is up, `beside` run
+/// on the session inside that wait with the link's room withheld: the streams the session held open
+/// before it, and what ran since the wait's end is told as `after` reads it.
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes))]
+fn beside_a_wait<T>(
+    seed: u64,
+    named: Named,
+    beside: impl FnOnce(&IpEngine, &SetClock) + 'static,
+    after: impl FnOnce(&Sim, StandIn, &IpEngine) -> T,
+) -> (Vec<usize>, T) {
+    let sim = Sim::new(seed);
+    let unsent = SendWithoutLink::Refuse;
+    let (router, engine) = session_dropping(&sim, Session::Client, unsent, HeldDrop::WaitForRoom);
+    let open = session_streams();
+    #[cfg(wz_window_waits)]
+    if matches!(named, Named::Flush) {
+        assert_eq!(engine.batch_door(BatchStep::Start), Some(true));
+        assert_eq!(Call::Blocking.make(&engine).0, Told::Sent, "in the window");
+    }
+    sim.withhold_room(STAND_IN_AT);
+    let waited = Rc::new(Cell::new(false));
+    let (mark, clock) = (Rc::clone(&waited), sim.clock());
+    let session = engine.clone();
+    sim.beside_withheld_room(move || {
+        mark.set(true);
+        beside(&session, &clock);
+    });
+    match named {
+        Named::Blocking => {
+            let _ = (0..FILL).find(|_| {
+                let _ = Call::Blocking.make(&engine);
+                waited.get()
+            });
+        }
+        #[cfg(all(wz_held_waits, not(any(wz_one_lock, wz_lock_turns))))]
+        Named::Behind => {
+            let _ahead = engine.waits_in_line(0);
+            let _ = Call::Droppable.make(&engine);
+        }
+        #[cfg(wz_window_waits)]
+        Named::Flush => {
+            let _ = engine.batch_door(BatchStep::Flush);
+        }
+    }
+    assert!(waited.get(), "CONTROL: {named:?} waits for room");
+    let after = after(&sim, router, &engine);
+    (open, after)
+}
+
+/// Read `engine` until it has no link up, as the read of another thread does.
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes, wz_place_waits))]
+fn read_the_end(engine: &IpEngine) {
+    while engine.faces_up() > 0 {
+        let _ = wz_capi_port::SessionDrive::read(engine, false);
+    }
+}
+
+/// The socket a send waits on is closed by no other thread while the wait names it, however the
+/// link's peer leaves and whichever body waits: the read takes the link apart beside the wait, and
+/// the socket goes as the wait lets go of it. A value closed under a wait is given to the next
+/// socket the program opens, and the wait asks that one. CONTROL: the read found the link's end in
+/// the wait. Turned red by a wait that keeps the value alone (`HeldLinks::hold`), or by one whose
+/// end leaves the link in its row (`Session::let_go_link`).
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes, wz_place_waits))]
+#[test]
+fn a_waiting_sends_socket_is_open_until_the_wait_lets_go_of_it() {
+    let wrong = core::cell::RefCell::new(Vec::new());
+    for &named in NAMED {
+        for leaves in LEAVES {
+            each_seed(|seed| {
+                let in_wait = Rc::new(core::cell::RefCell::new(Vec::new()));
+                let (mark, lingers) = (Rc::clone(&in_wait), Rc::clone(&in_wait));
+                let (open, after) = beside_a_wait(
+                    seed,
+                    named,
+                    move |engine, _| {
+                        leave_stream_beside(STAND_IN_AT, leaves);
+                        read_the_end(engine);
+                        *mark.borrow_mut() = session_streams();
+                    },
+                    move |sim, _router, engine| {
+                        // The session's half of a stream whose peer ended its own stands while the
+                        // link's close offers it what it owes.
+                        if leaves == Leaves::End {
+                            let lingers = lingers.borrow();
+                            sim.steps_with_time(engine, 10, "the ended link's close", || {
+                                !session_streams().iter().any(|id| lingers.contains(id))
+                            });
+                        }
+                        session_streams()
+                    },
+                );
+                assert_eq!(open.len(), 1, "CONTROL: one link");
+                let in_wait = in_wait.borrow();
+                if *in_wait != open || after.iter().any(|id| open.contains(id)) {
+                    wrong.borrow_mut().push(format!(
+                        "{named:?} {leaves:?}: of {open:?} open, {in_wait:?} in the wait and \
+                         {after:?} after it (seed {seed:#x})"
+                    ));
+                }
+            });
+        }
+    }
+    let wrong = wrong.into_inner();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A wait for a link's room ends as the session closes beside it, its peer standing and taking
+/// nothing, and the socket is closed then. Turned red by a wait that names the held socket alone,
+/// which nothing makes ready until the wait's own bound (`LinkRooms::sleep`).
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes))]
+#[test]
+fn a_wait_ends_as_the_session_closes_beside_it() {
+    for &named in NAMED {
+        each_seed(|seed| {
+            let closed_at = Rc::new(Cell::new(None));
+            let mark = Rc::clone(&closed_at);
+            let (open, (after_us, after)) = beside_a_wait(
+                seed,
+                named,
+                move |engine, clock| {
+                    wz_capi_port::SessionDrive::close(engine);
+                    mark.set(Some(clock.now_us()));
+                },
+                |sim, _router, _| (since(sim, &closed_at), session_streams()),
+            );
+            assert!(
+                after_us <= ANSWERS_US,
+                "{named:?}: after {after_us} us (seed {seed:#x})"
+            );
+            assert!(
+                after.iter().all(|id| !open.contains(id)),
+                "{named:?}: {after:?} open still (seed {seed:#x})"
+            );
+        });
+    }
+}
+
+/// A row whose lost link a wait still holds takes no other link: a dial of it that comes due in the
+/// wait is begun once the wait let go of the socket, and brings the session's link up. Turned red by
+/// a row given to a dial with its last link in it (`DirectFace::room_free`), or by a last wait that
+/// leaves the reader unwoken for the dial it held back (`Session::let_go_link`).
+#[cfg(all(wz_behind_waiters, wz_runtime_link_owes, wz_place_waits))]
+#[test]
+fn a_row_a_wait_holds_the_link_of_dials_once_the_wait_ends() {
+    /// Past the client's pause before it dials again.
+    const PAUSE_MS: u64 = 60;
+    for &named in NAMED {
+        each_seed(|seed| {
+            let in_wait = Rc::new(core::cell::RefCell::new(Vec::new()));
+            let mark = Rc::clone(&in_wait);
+            let (open, ()) = beside_a_wait(
+                seed,
+                named,
+                move |engine, clock| {
+                    leave_stream_beside(STAND_IN_AT, Leaves::Reset);
+                    read_the_end(engine);
+                    clock.advance_ms(PAUSE_MS);
+                    for _ in 0..FILL {
+                        let _ = wz_capi_port::SessionDrive::read(engine, false);
+                    }
+                    *mark.borrow_mut() = session_streams();
+                },
+                |sim, router, engine| {
+                    drop(router);
+                    room_again(STAND_IN_AT);
+                    let _router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+                    sim.steps_with_time(engine, 10, "the link dialled again", || {
+                        engine.faces_up() == 1
+                    });
+                },
+            );
+            assert_eq!(
+                *in_wait.borrow(),
+                open,
+                "{named:?}: a dial into a row a wait holds the link of (seed {seed:#x})"
+            );
+        });
     }
 }
