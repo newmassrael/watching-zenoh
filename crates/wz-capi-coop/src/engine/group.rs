@@ -6995,16 +6995,14 @@ impl<
         self.cells().count_reply_drop();
     }
 
-    /// How the row's send place is taken for what a JOIN has the group told of its asks: as the read
-    /// takes it to ask, and tried to end the last ask alone, which each JOIN after it tries again
-    /// (`MulticastDispatcher::ends_ask`), so no step waits behind a sender for it.
-    pub(super) fn ask_take(&self) -> PlaceTake {
-        let asks = |table: &MemberTable| table.asks_returned() || table.asks_by_lease();
-        if self.member_table().is_some_and(asks) {
-            PlaceTake::Read
-        } else {
-            PlaceTake::Try
-        }
+    /// Note the last ask over where every member it waits for answered it
+    /// (`MulticastDispatcher::ends_ask`), and whether it was. Under the session's lock.
+    pub(super) fn end_ask(&self) -> bool {
+        let Some(table) = self.member_table().filter(|table| table.ends_ask()) else {
+            return false;
+        };
+        table.note_ask_ended();
+        true
     }
 
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
