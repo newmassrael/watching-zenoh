@@ -1372,6 +1372,17 @@ impl ChainSlots {
         self.with(|head| unsafe { InSlot.row(head.marks_at(), usize::from(at), stride) })
     }
 
+    /// Where the table's rows lie: the first, the bytes from one to the next, and how many there are.
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) fn rows_at(self) -> (NonNull<u8>, i32, u16) {
+        self.with(|head| {
+            let marks = head.marks_at();
+            // SAFETY: a slot's row follows its metadata, in the slot.
+            let first = unsafe { marks.first.add(MARK_BYTES) };
+            (first, marks.step, head.cols.room)
+        })
+    }
+
     /// How many rows the table has.
     pub fn rows(self) -> usize {
         self.with(|head| usize::from(head.cols.room))
@@ -2962,6 +2973,20 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
     /// The bytes of one cell of the rows' column ([`RowCell`]), which are also the stride between
     /// two.
     const STRIDE: usize = core::mem::size_of::<RowCell<H, T>>();
+
+    /// Where the table's cells lie where its set lends it its rows: the first, the bytes from one to
+    /// the next, and how many there are. None where they lie otherwise.
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) fn cells_at(
+        &mut self,
+        lend: SlotsLend<T, N, P, H>,
+    ) -> Option<(NonNull<u8>, i32, u16)> {
+        let (cols, lend) = self.cols.spans(lend)?;
+        let marks = cols.marks(lend)?;
+        // SAFETY: a slot's cell follows its metadata, in the slot.
+        let first = unsafe { marks.first.add(MARK_BYTES) };
+        Some((first, marks.step, cols.room))
+    }
 
     /// Whether the table's rows lie apart from it, where none moves while it stands
     /// ([`SlotColumns::ROWS_STAY_APART`]): what a holder that keeps the address of a row or of its

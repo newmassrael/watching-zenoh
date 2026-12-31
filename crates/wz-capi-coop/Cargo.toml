@@ -1628,7 +1628,9 @@ liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
 # The session's own tokens told to its own liveliness subscribers and answering its own liveliness
 # gets, where the ABI states it (`CoopConfig::liveliness_to_self`): with `liveliness-get`, a snapshot
 # holds a leg on the session beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`).
-liveliness-to-self = ["liveliness"]
+# Whose tokens stand on a key, the session's own or a peer's, is read from the key's list of rows, which
+# names the peers' in the pools (`peer-row-pools`).
+liveliness-to-self = ["liveliness", "wz-session-core/peer-row-pools"]
 # The liveliness subscribers of such a session told of keys, as zenoh's tables tell a session, where
 # the ABI states it (`LivelinessToSelf::EachKey`): a key's `Put` as the first token on it comes and
 # its `Delete` as the last goes. zenoh-pico's session tells each token, so the pico ABI names none.

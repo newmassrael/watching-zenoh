@@ -505,15 +505,14 @@ fn a_snapshot_whose_token_closes_the_session_is_answered_closed() {
     });
 }
 
-/// A snapshot the session's own tokens answer too, and the loss of a link, read no token's row again
-/// for a token another says under the same id or none says: a peer numbers each token's key and
-/// declares the token by that number, as zenoh-pico does
-/// (`vendor/zenoh-pico/src/net/liveliness.c` @
+/// A snapshot the session's own tokens answer too, and the loss of a link, read the rows on each
+/// token's key and no other: a peer numbers each token's key and declares the token by that number, as
+/// zenoh-pico does (`vendor/zenoh-pico/src/net/liveliness.c` @
 /// `_Z_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &ke, keyexpr));`), so its key has a holder that
-/// is no token, and another node says the same tokens beside it. So the rows read do not grow with
-/// the square of the tokens. Turned red by a key taken for shared because a number names it
-/// (`KeyRef::tokens`), or by a walk of the rows for a token found by its id (`still_said`,
-/// `registry::first_by_its_id`).
+/// is no token, and another node says the same tokens beside it, under the same ids. So the rows read
+/// do not grow with the square of the tokens. Turned red by a key taken for shared because a number
+/// names it (`KeyRef::said_by_one`), or by a walk of the rows for a token (`still_said`,
+/// `registry::first_on_its_key`).
 #[cfg(all(
     feature = "std",
     feature = "push",
@@ -526,9 +525,7 @@ fn a_snapshot_whose_token_closes_the_session_is_answered_closed() {
 ))]
 #[test]
 fn the_tokens_a_peer_numbers_are_not_read_again_for_each_of_them() {
-    let read = numbered::tokens_read(0);
-    assert_eq!(read.by_the_snapshot, 1, "for the session's own alone");
-    assert_eq!(read.by_the_losses, 0);
+    numbered::reads_the_rows_on_each_key_alone(0);
 }
 
 #[cfg(all(
@@ -553,7 +550,7 @@ mod numbered {
     use super::super::snapshot::{ask, keys};
     use super::super::Command;
     use super::*;
-    use crate::engine::{READ_AGAIN, TOKEN_ROWS_READ};
+    use crate::engine::TOKEN_ROWS_READ;
 
     const TOKENS: u16 = 200;
     /// A second client that dials the peer.
@@ -563,18 +560,11 @@ mod numbered {
         WhatAmI::Client,
     );
 
-    /// What the scene read again of the tokens it had read already.
-    pub(super) struct ReadAgain {
-        /// The keys of a snapshot whose tokens were walked again, each for itself.
-        pub(super) by_the_snapshot: usize,
-        /// The rows walked for the tokens of the two links lost, one after the other.
-        pub(super) by_the_losses: usize,
-    }
-
     /// Two nodes declare a token on each of the same [`TOKENS`] keys, the second numbering its own
     /// `apart` past the first's, a snapshot reads them all, and then one link after the other is
-    /// lost: each key's end is told once, at the second.
-    pub(super) fn tokens_read(apart: u16) -> ReadAgain {
+    /// lost: each key's end is told once, at the second. The snapshot reads the two rows on a key for
+    /// each of its two tokens, and the first loss the row left on it.
+    pub(super) fn reads_the_rows_on_each_key_alone(apart: u16) {
         let sim = Sim::new(0x5eed_70c3);
         let told = Some(crate::LivelinessToSelf::EachToken);
         let (listener, clients) = dialled_by_told(&sim, &[CLIENT, BESIDE], told);
@@ -617,10 +607,15 @@ mod numbered {
         }
 
         let tokens = usize::from(TOKENS);
-        let before = READ_AGAIN.get();
+        let before = TOKEN_ROWS_READ.get();
         let (_, leg) = ask(&listener, "lab/alive/**", 0, None);
         assert_eq!(keys(&leg).len(), tokens + 1, "each key once");
-        let by_the_snapshot = READ_AGAIN.get() - before;
+        let own = 1;
+        assert_eq!(
+            TOKEN_ROWS_READ.get() - before,
+            4 * tokens + own,
+            "apart {apart}"
+        );
 
         let before = TOKEN_ROWS_READ.get();
         for (client, retracted) in clients.iter().zip([0, tokens]) {
@@ -628,27 +623,13 @@ mod numbered {
             sim.turns_to_rest();
             assert_eq!(gone.load(Ordering::Relaxed), retracted);
         }
-        ReadAgain {
-            by_the_snapshot,
-            by_the_losses: TOKEN_ROWS_READ.get() - before,
-        }
+        assert_eq!(TOKEN_ROWS_READ.get() - before, tokens, "apart {apart}");
     }
 
-    /// The loss of a link reads, for each token of its node, the rows on that token's key alone,
-    /// where another node says the same keys under ids of its own: as a node that declared them in
-    /// another order does. Turned red by a walk of every row for each (`still_said`).
+    /// The same where another node says the same keys under ids of its own: as a node that declared
+    /// them in another order does.
     #[test]
-    fn a_lost_link_reads_the_rows_on_each_tokens_key_alone() {
-        let read = tokens_read(TOKENS).by_the_losses;
-        let most = 2 * usize::from(TOKENS);
-        assert!(read <= most, "{read} rows read of {most}");
-    }
-
-    /// A snapshot the session's own tokens answer too hands each key once and walks no token's rows
-    /// again for it, where two nodes say the same keys under ids of their own. Turned red by a look,
-    /// for each token, for one read before it on its key (`registry::first_on_its_key`).
-    #[test]
-    fn a_snapshot_walks_no_tokens_again_for_a_key_two_nodes_say() {
-        assert_eq!(tokens_read(TOKENS).by_the_snapshot, 0);
+    fn two_nodes_that_number_the_same_keys_apart_are_read_by_the_rows_on_each() {
+        reads_the_rows_on_each_key_alone(TOKENS);
     }
 }

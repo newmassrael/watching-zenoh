@@ -520,7 +520,7 @@ mod registry;
     feature = "liveliness-get",
     feature = "liveliness-to-self"
 ))]
-pub(crate) use {pinned::TOKEN_ROWS_READ, registry::READ_AGAIN};
+pub(crate) use registry::TOKEN_ROWS_READ;
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, reserve_session, LentBeside, OpenPlaces};
@@ -17402,7 +17402,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.faces.take(at, kind, |row, sets| {
                 registry::make_place(
                     row,
-                    held.id(),
+                    held,
                     life,
                     slot,
                     // The face is made in the row by whoever took the place, which holds it then.
@@ -19830,7 +19830,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                  sets: &mut registry::Sets| {
                     registry::make_place(
                         place,
-                        DIAL_FACE,
+                        HeldFace::new(0, DIAL_FACE),
                         dial_life,
                         // Named by the connect row its link reaches, as the link comes up.
                         wz_session_core::link_restriction::FaceLink::UNNAMED,

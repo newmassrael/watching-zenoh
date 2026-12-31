@@ -7708,6 +7708,63 @@ pub(crate) fn placed<F: RowCallbacks>(
     (tables, space)
 }
 
+/// The rows of the session's own tokens are listed on their keys, each by its place, and no row of
+/// another kind on the same key is: one that goes, first, last or between two, takes itself out of the
+/// list alone. Turned red by a row of any other kind that joins, or by one whose key is moved out of
+/// it while the list names it.
+#[cfg(all(feature = "peer-row-pools", feature = "liveliness-token"))]
+#[test]
+fn a_sessions_own_tokens_are_listed_on_their_keys() {
+    use crate::peer_tables::{tokens_on, TokenRow};
+    const ON_KEY: usize = 3;
+    let mut rows = small_rows();
+    rows.tokens = ON_KEY + 1;
+    rows.subscribers = 1;
+    for first in 0..ON_KEY {
+        let (mut tables, space) = placed::<Calls>(&rows, 256);
+        let keys = crate::key_arena::LentKeys::from(space);
+        let listed = |key: &str| -> Vec<usize> {
+            // SAFETY: no row changes while the list is read.
+            unsafe { tokens_on(&keys, key) }
+                .map(|row| match row {
+                    TokenRow::Own(at) => at,
+                    peers => panic!("no peer declared one: {peers:?}"),
+                })
+                .collect()
+        };
+        let subscriber = tables
+            .declare_subscriber("demo/a", Locality::Any, KeyForm::default(), 1)
+            .expect("a row is free");
+        let other = tables
+            .declare_token("demo/b", KeyForm::default())
+            .expect("a row is free");
+        let mut tokens = [(); ON_KEY].map(|()| {
+            tables
+                .declare_token("demo/a", KeyForm::default())
+                .expect("a row is free")
+                .handle
+        });
+        let places = |tokens: &[TokenHandle]| -> Vec<usize> {
+            tokens.iter().rev().map(|token| token.place()).collect()
+        };
+        assert_eq!(listed("demo/a"), places(&tokens));
+        assert_eq!(listed("demo/b"), [other.handle.place()]);
+        tokens.rotate_left(first);
+        for gone in 0..ON_KEY {
+            assert!(tables.undeclare_token(tokens[gone]).is_some());
+            let mut left = listed("demo/a");
+            left.sort_unstable();
+            let mut stand = places(&tokens[gone + 1..]);
+            stand.sort_unstable();
+            assert_eq!(left, stand, "first {first}, gone {gone}");
+        }
+        assert_eq!(listed("demo/b"), [other.handle.place()]);
+        assert!(tables.undeclare_token(other.handle).is_some());
+        assert!(tables.undeclare_subscriber(subscriber.handle).is_some());
+        assert_eq!(space.counts().used, 0, "every key given back");
+    }
+}
+
 /// Tables that keep every row in themselves.
 fn fixed_tables() -> std::boxed::Box<SessionTables<Calls, Static>> {
     crate::bounded::boxed_empty()
