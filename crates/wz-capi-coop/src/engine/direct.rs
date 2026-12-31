@@ -16063,6 +16063,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(StepRefused::ReadUnderWay) if passes.took.units != 0 => break,
                 Err(refused) => return Err(refused),
             };
+            // A pass that took nothing, or left nothing it saw, is the read's last: an idle step asks
+            // no more than what the pass came to.
+            if last.units == 0 || !last.left {
+                passes.took.and(last);
+                break;
+            }
             match self.pass_behind(&mut passes, last, wait_us, at) {
                 Some(next_us) => wait_us = next_us,
                 None => break,
@@ -16072,8 +16078,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How long the read whose passes so far are `passes` waits in the one behind the pass that came to
-    /// `last` and waited at most `wait_us` (`Self::read_what_is_there`): 0 in a read that has no time.
-    /// `None` where that pass was its last. `at` is left as the next pass begins.
+    /// `last`, which took input and left some, and waited at most `wait_us`
+    /// (`Self::read_what_is_there`): 0 in a read that has no time. `None` where that pass was its last. `at` is left as the next pass begins.
     // Out of line: what the next pass is judged by lies under none of the callbacks of either.
     #[inline(never)]
     fn pass_behind(
@@ -16088,7 +16094,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.deliveries.reads_one() {
             return None;
         }
-        if last.units == 0 || !last.left || !self.left_input() {
+        if !self.left_input() {
             return None;
         }
         // The time of a read of the dial role's face alone runs from its first pass's own reading, and
@@ -20712,21 +20718,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut faces_due_us = u64::MAX;
         let mut owes = !self.dial_opened.load(Ordering::Relaxed);
         // The rows are looked at first only where the reader may have the wait already: elsewhere the
-        // walk that puts the entries reads what the look does.
-        let put = wz_runtime_coop::faces::gather_faces(
-            &mut own.room,
-            &mut own.faces,
-            beside_kept,
-            |put| {
-                self.walk_faces(
-                    lent,
-                    |face, established| self.row_waits_until(face, established),
-                    &mut faces_due_us,
-                    &mut owes,
-                    put,
-                )
-            },
-        );
+        // walk that puts the entries reads what the look does. One walk, made apart for the two: the
+        // look of a wait nothing moved before, an idle read's, asks nothing of what a put needs.
+        let row_us = |face: &_, established| self.row_waits_until(face, established);
+        let look =
+            beside_kept.then(|| self.walk_faces(lent, row_us, &mut faces_due_us, &mut owes, None));
+        let put =
+            wz_runtime_coop::faces::gather_faces(&mut own.room, &mut own.faces, look, |put| {
+                self.walk_faces(lent, row_us, &mut faces_due_us, &mut owes, Some(put))
+            });
         #[cfg(test)]
         let put = put.filter(|_| !self.takes.finds_input_held());
         let looks = put.is_none();
