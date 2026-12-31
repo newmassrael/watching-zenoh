@@ -1732,8 +1732,8 @@ impl KnownWalk {
 
     /// Read into the walk, past the session's own tokens, the next token on the key the row of the
     /// snapshot `get`, asked under the Interest id `asked`, keeps that the peers of the faces at `places`
-    /// declared: whether there was one. One the session's own tokens were handed to is handed no key
-    /// again, and of the tokens that stood as it was asked.
+    /// declared: whether there was one. One the session answers itself, whose own tokens were all handed
+    /// to it, or are none, is handed no key again, and of the tokens that stood as it was asked.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn step_peers<Abi: EngineCallbacks>(
         &mut self,
@@ -4450,7 +4450,7 @@ pub(super) struct KnownTokens<'a> {
     pub(super) links: wz_session_core::link_restriction::RowLinks,
     /// The last entity id handed out before the reader's own: a token bound after a later one, a
     /// peer's or the session's own, reaches the reader as news, so its walk reads none of them. The
-    /// Interest id of a snapshot the session's own tokens answer too, which is told no news, and
+    /// Interest id of a snapshot the session answers itself, which is told no news, and
     /// `EntityId::MAX` for every other reader.
     pub(super) given: wz_session_core::wire_id::EntityId,
     /// The places of the faces whose tokens alone are read; every face's for none.
@@ -4459,8 +4459,8 @@ pub(super) struct KnownTokens<'a> {
     /// Whether the session's own tokens are read, before every face's.
     #[cfg(feature = "liveliness-to-self")]
     pub(super) own: bool,
-    /// Whether the reader is handed each key once ([`first_on_its_key`]): a snapshot the session's
-    /// own tokens answer too.
+    /// Whether the reader is handed each key once ([`first_on_its_key`]): a snapshot the session
+    /// answers itself, whether or not it holds a token of its own.
     #[cfg(wz_own_snapshot)]
     pub(super) keys_once: bool,
 }

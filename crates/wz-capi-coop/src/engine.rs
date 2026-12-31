@@ -27459,10 +27459,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         core.exclude_refused_now(at);
                     }
                 }
-                // A snapshot the session answers itself, as its first hold noted.
+                // A snapshot the session answers itself, as its first hold noted. One of a session that
+                // holds no token has been handed each of them: it is told a key once all the same.
                 #[cfg(wz_own_snapshot)]
-                if owes_own {
-                    tables_mut(&mut core.app).answer_by_own_tokens(get, Some(0));
+                if answers_itself {
+                    tables_mut(&mut core.app).answer_by_own_tokens(get, owes_own.then_some(0));
                 }
                 #[cfg(feature = "router")]
                 if routes {

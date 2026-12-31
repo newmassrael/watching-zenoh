@@ -626,9 +626,11 @@ fn a_snapshot_is_handed_a_key_its_session_answered_once() {
 
 /// A session told its own tokens hands a snapshot a key that a node it does not ask holds two tokens on
 /// once, in a session of the one link it dialled too: that node is a client, whose tokens the session
-/// answers from its tables. The CONTROL is a session told none of its own, which is handed each. Turned
-/// red by a build whose snapshot reads a key's rows from a list its engine lent no rows of the peers'
-/// for (`wz_peer_pools` of `build.rs`): each token is then the first on its key.
+/// answers from its tables. The session holds no token of its own. The CONTROL is a session told none of
+/// its own, which is handed each. Turned red by a session that hands each key once only where it holds a
+/// token (`registry::KnownWalk::step_peers`), and by a build whose snapshot reads a key's rows from a
+/// list its engine lent no rows of the peers' for (`wz_peer_pools` of `build.rs`): each token is then the
+/// first on its key.
 #[cfg(feature = "liveliness-to-self")]
 #[test]
 fn a_snapshot_is_handed_a_key_an_unasked_node_says_twice_once() {

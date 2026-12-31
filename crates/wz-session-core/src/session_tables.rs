@@ -9886,7 +9886,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The session's own tokens answer the snapshot `handle` names beside its peers', as they do not
     /// one addressed to another node, and are to be handed from the row `from` of the table of
     /// entities on: from the first as the snapshot is asked, from past the last one handed at each
-    /// step of the walk that hands them, and `None` once it handed them all. Kept in the snapshot's row
+    /// step of the walk that hands them, and `None` once it handed them all, or for a session that holds
+    /// none. Kept in the snapshot's row
     /// ([`GetRow::own_tokens_ahead`]), so two threads that hand them hand each token once.
     #[cfg(feature = "liveliness-get")]
     pub fn answer_by_own_tokens(&mut self, handle: PendingGetHandle, from: Option<usize>) {
