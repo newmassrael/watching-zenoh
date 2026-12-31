@@ -159,41 +159,41 @@ impl World {
         policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
         queue: impl FnOnce(TxQueueConf) -> TxQueueConf,
     ) -> Self {
-        Self::stated(seed, peers, policy, |config| CoopConfig {
-            tx_queue: queue(config.tx_queue),
-            ..config
+        Self::stated(seed, peers, policy, |stated| {
+            stated.with(|config| CoopConfig {
+                tx_queue: queue(config.tx_queue),
+                ..config
+            })
         })
     }
 
-    /// [`Self::between`], the session's config as `states` makes it of the scene's.
+    /// [`Self::between`], what the session's open states as `states` makes it of the scene's.
     fn stated(
         seed: u64,
         peers: WhatAmI,
         policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
-        states: impl FnOnce(CoopConfig) -> CoopConfig,
+        states: impl FnOnce(super::Stated) -> super::Stated,
     ) -> Self {
         let sim = Sim::new(seed);
         let to = SocketAddr::new(SESSION_HOST, 7447);
         let config = client_config()
-            .with(|config| {
-                states(CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    max_faces: 2,
-                    tx_queue: TxQueueConf {
-                        wait_before_close_us: WAIT_US,
-                        wait_before_drop_us: WAIT_US,
-                        no_progress_us: None,
-                        expiry_keeps_session: true,
-                        ..super::one_batch_a_lane(config.tx_queue)
-                    },
-                    ..config
-                })
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                max_faces: 2,
+                tx_queue: TxQueueConf {
+                    wait_before_close_us: WAIT_US,
+                    wait_before_drop_us: WAIT_US,
+                    no_progress_us: None,
+                    expiry_keeps_session: true,
+                    ..super::one_batch_a_lane(config.tx_queue)
+                },
+                ..config
             })
             .asking(|asks| crate::OpenAsks {
                 zid: config_zid(0xa1),
                 ..asks
-            })
-            .listen(vec![format!("tcp/{to}")]);
+            });
+        let config = states(config).listen(vec![format!("tcp/{to}")]);
         let policy = policy(&config);
         let engine = sim
             .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
@@ -861,9 +861,11 @@ fn a_put_under_a_namespace_is_lost_where_any_other_is() {
                     seed,
                     WhatAmI::Peer,
                     |config| crate::engine::resolve_policy(config),
-                    |config| CoopConfig {
-                        namespace: Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace")),
-                        ..config
+                    |stated| {
+                        stated.asking(|asks| crate::OpenAsks {
+                            namespace: Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace")),
+                            ..asks
+                        })
                     },
                 );
                 let put = || {
