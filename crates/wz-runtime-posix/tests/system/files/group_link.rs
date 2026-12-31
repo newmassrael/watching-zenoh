@@ -123,8 +123,19 @@ wz_runtime_coop::with_heap_link_seams! {
 #[cfg(feature = "host-multicast")]
 #[test]
 fn a_listener_beside_a_link_of_several_groups_hears_every_datagram_sent_to_it() {
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
     use wz_runtime_coop::group_transport::{GroupHalves, GroupReceive, GroupRx};
     use wz_runtime_posix::multicast::{bind_link, HostGroupTransport, LinkSockets};
+
+    // Its device reaches a group of either family, which the loopback does not.
+    if enter_network(
+        "scouting-interfaces",
+        &libtest_name!(a_listener_beside_a_link_of_several_groups_hears_every_datagram_sent_to_it),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
 
     let half = |link: LinkSockets<host::UdpSocket>| {
         let rx: GroupRx<std::vec::Vec<u8>> = GroupRx::lent_or_own(None, || std::vec![0; 64]);
@@ -149,11 +160,11 @@ fn a_listener_beside_a_link_of_several_groups_hears_every_datagram_sent_to_it() 
         let [group, joins @ ..] = groups;
         let link = |port| {
             let cfg = SocketConfig {
-                iface: Some("lo"),
+                iface: Some("wzhost0"),
                 extra_joins: &joins,
                 ..SocketConfig::default()
             };
-            bind_link::<host::UdpSocket>(group, port, &cfg).expect("a link on the loopback")
+            bind_link::<host::UdpSocket>(group, port, &cfg).expect("a link of three groups")
         };
         for (at, shares) in [(here, false), (here, true), (every, true)] {
             for is_first in [true, false] {
@@ -171,7 +182,7 @@ fn a_listener_beside_a_link_of_several_groups_hears_every_datagram_sent_to_it() 
                 hears_all_sent_to_it(&mut listener, here, &case);
                 let member = {
                     let cfg = SocketConfig {
-                        iface: Some("lo"),
+                        iface: Some("wzhost0"),
                         ..SocketConfig::default()
                     };
                     lay_link::<host::UdpSocket>(group, port, &cfg).expect("a member")
