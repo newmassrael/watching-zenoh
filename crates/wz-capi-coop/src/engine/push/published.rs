@@ -476,8 +476,12 @@ mod tests {
             })
             .collect();
         for place in 0..=SUBSCRIBER_ROWS {
-            let named = found.contains(&place).then(|| ROWS[place]).flatten();
-            assert_eq!(reading.row_of(place).copied(), named, "at {place}");
+            let named = found.contains(&place).then(|| row(place));
+            assert_eq!(
+                reading.row_of(place).map(NonNull::from),
+                named,
+                "at {place}"
+            );
         }
         found
     }
