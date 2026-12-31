@@ -5178,6 +5178,9 @@ pub(crate) struct Takes {
     /// the task's lane (`path_tasks::dispatch`).
     #[cfg(all(feature = "link-dispatch", wz_owners))]
     pub(crate) dispatch_waits: core::sync::atomic::AtomicUsize,
+    /// The samples a path's dispatch task took out of its lane to hand.
+    #[cfg(feature = "link-dispatch")]
+    pub(crate) dispatched: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the read's thread, after a look that brought the one link up and
     /// before the replay's first lap: where an operation of another thread falls once the look
     /// lets go of the session's lock (`direct`).
@@ -24965,8 +24968,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let owed_first = || direct::DirectRow::owes_answers(face);
                 #[cfg(not(feature = "queryable"))]
                 let owed_first = || false;
+                #[cfg(feature = "push")]
+                let droppable = fan.droppable;
+                // What a build without a put sends is never dropped for want of room.
+                #[cfg(not(feature = "push"))]
+                let droppable = false;
                 if asks_room
-                    && self.passes_over_owing(at, again, fan.droppable, owed_first, || {
+                    && self.passes_over_owing(at, again, droppable, owed_first, || {
                         actions.keeps_chain_for(sender)
                     })
                 {

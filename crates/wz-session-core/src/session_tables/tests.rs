@@ -7061,6 +7061,7 @@ fn a_loss_is_told_by_the_legs_a_get_ends_with() {
 
 /// A get is taken where its taker lent the place, and nothing is written there where none is left to
 /// take. Turned red by a take that makes the get elsewhere and moves it (`SessionTables::take_get`).
+#[cfg(feature = "storage-profile")]
 #[test]
 fn a_get_is_taken_at_the_place_its_taker_lent() {
     let mut tables = keys_open(of_build::<Calls>());

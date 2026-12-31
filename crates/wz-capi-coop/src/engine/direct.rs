@@ -31552,7 +31552,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if sent.is_none() {
             pass.kept(kept, group.kept_chain_sent(sender));
         }
+        // The put's call makes no pass after this one, whatever it came to here, so no chain is left
+        // under its name as the place is let go of: kept for no one, it would hold back every message
+        // of the group after it.
+        if ask != RoomAsk::Tries && super::room_wait::waits_itself(sender) {
+            group.asks_no_more(sender);
+        }
         sent
+    }
+
+    /// Whether a group's link keeps a chain under the name of a send whose call waits itself
+    /// (`room_wait::waits_itself`): between two calls none does, as such a send is not come back with.
+    #[cfg(all(test, wz_face_places, wz_send_waits, feature = "group"))]
+    pub(crate) fn groups_keep_a_calls_chain(&self) -> bool {
+        #[cfg(feature = "multicast-beside-unicast")]
+        let mut rows = self.direct.group_rows();
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        let mut rows = (self.direct.get(super::GROUP_PLACE).into_iter()).map(|row| (0, row));
+        rows.any(|(_, row)| {
+            let mut send = row.site.hold_send(Waiter::Program);
+            send.as_mut()
+                .and_then(|send| send.tx())
+                .and_then(|tx| tx.group())
+                .is_some_and(|group| group.keeps_a_calls_chain())
+        })
     }
 
     /// The hold `Self::group_leg` sends under, or what the put comes to on the row with none.

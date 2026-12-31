@@ -2023,4 +2023,92 @@ mod searches {
             "CONTROL: a schedule in which the task took faces in after the seat's turn"
         );
     }
+
+    /// A put on a text that is no key expression, taken into the lane of a path's dispatch task, is
+    /// counted once where the task hands it to nobody, and the put behind it is heard. The threads take
+    /// their turns in one order, as the count is one hold's and no order parts it. The CONTROLs are the puts a subscriber hears, which count nothing, each
+    /// handed by the task. Turned red by a walk of the task's that meets no row and says nothing
+    /// (`Session::met_none`).
+    #[cfg(all(feature = "link-dispatch", feature = "session-counts"))]
+    #[test]
+    fn a_put_on_a_text_that_is_no_key_is_counted_by_the_paths_dispatch_task() {
+        use wz_capi_port::SessionApi;
+
+        every_schedule(|sim| {
+            wz_host_sync::model::in_one_order();
+            sim.makes_ready_sets();
+            let router = sim.stand_in(CatchAll::None);
+            let dialled = format!("udp/{STAND_IN_AT}");
+            let tasks = PathTasks {
+                receive: true,
+                dispatch_bytes: core::num::NonZeroUsize::new(4_096),
+                ..PathTasks::NONE
+            };
+            let mut statements = LinkStatements::new();
+            statements
+                .state_path("own", &[&dialled], LinkSettings::default(), tasks)
+                .expect("a path of one endpoint");
+            let config = sim.config().dial(vec![dialled.clone()]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_concurrent_reads(ConcurrentReads::On)
+                .expect("a build with a team admits it on");
+            let engine = sim.open_stating_under(config, statements, policy);
+            let heard = Arc::new(AtomicUsize::new(0));
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    "**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                            into.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            // Asleep, not standing back: the receive task's wait spins in a world, and of two threads that
+            // yield to each other a third is never chosen.
+            let rest = || wz_host_sync::sleep(std::time::Duration::from_millis(1));
+            let step = || {
+                let _ = SessionDrive::step_once(&*engine, 0);
+                sim.turn();
+                rest();
+            };
+            let dispatched = || engine.takes.dispatched.load(Ordering::SeqCst);
+            let dropped = || {
+                let counts = SessionApi::session_counts(&*engine);
+                counts.expect("an open session").messages_dropped
+            };
+            let hears = |so_far: usize| {
+                router.send(Command::Push(KEY, b"1"));
+                until("the put", step, || heard.load(Ordering::SeqCst) == so_far);
+            };
+            let run = engine.start_paths_alone();
+            until("the task's body", rest, || engine.path_reads(0));
+            // The lane takes nothing in before its task's body runs, and a put is then handed where it
+            // is read.
+            let mut so_far = 0;
+            while dispatched() == 0 {
+                so_far += 1;
+                assert!(so_far < TURNS, "the task hands no put");
+                hears(so_far);
+            }
+            heard.store(0, Ordering::SeqCst);
+            assert_eq!(dropped(), 0, "CONTROL: a put heard");
+            let before = dispatched();
+            sim.rewrite_next(KEY.as_bytes(), b"demo//wned/x");
+            router.send(Command::Push(KEY, b"1"));
+            until("the put to be counted", step, || dropped() != 0);
+            assert_eq!(heard.load(Ordering::SeqCst), 0);
+            hears(1);
+            assert_eq!(dispatched() - before, 2, "CONTROL: both by the task");
+            assert_eq!(dropped(), 1, "counted once");
+            engine.end_reader_run();
+            engine.join_paths_of(run);
+            SessionDrive::close(&*engine);
+        });
+    }
 }

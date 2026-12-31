@@ -489,46 +489,35 @@ pub struct AdminLinkWeight {
     pub src_weight: Option<u16>,
 }
 
-/// wz plugin state — the analogue of zenoh's `PluginState`
-/// (`plugins/zenoh-plugin-trait/src/plugin.rs` @ `pub enum PluginState`).
+/// Where a plugin of the node stands: zenoh's `PluginState`
+/// (`plugins/zenoh-plugin-trait/src/plugin.rs` @ `pub enum PluginState`), which the `zenoh` crate
+/// hands its programs as its own.
 ///
-/// A COMPILED subsystem's presence is its compiled-in-ness: it is at least
-/// [`Loaded`](Self::Loaded), and [`Started`](Self::Started) once the node
-/// activates it at runtime.
-///
-/// ⚠ R2673 — THE TWO SENTENCES THAT USED TO CLOSE THIS PARAGRAPH ARE STRUCK,
-/// because both had become false and together they read as a scope decision.
-/// They said wz has NO dynamic loading and that [`Declared`](Self::Declared)
-/// therefore has no wz analogue, retained only for wire fidelity. wz HAS dynamic
-/// loading (`plugin-dynamic-loading`, graded COMPLETE), and `Declared` is now a
-/// state the registry PRODUCES: a plugin the operator named whose library failed
-/// to open stays declared, with its refusal, so an admin client can tell
-/// declared-but-failed-to-load from never-asked-for. A doc that calls a live
-/// state decorative is worse than silence — it tells the next reader the
-/// producer they are looking for was never meant to exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdminPluginState {
-    /// Named but not loaded. R2673 — wz EMITS this now: `PluginRegistry`
-    /// declares a plugin by name before opening its library, so a failed
-    /// `dlopen` leaves the declaration standing instead of taking the record
-    /// with it.
+/// A subsystem compiled into the program is at least [`Loaded`](Self::Loaded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "adminspace-plugins-handlers",
+    derive(serde::Serialize, serde::Deserialize)
+)]
+pub enum PluginState {
+    /// Named by the configuration, and not loaded yet or failed to load.
     Declared,
-    /// Compiled into the binary but not activated at runtime.
+    /// Loaded, and not started yet or failed to start.
     Loaded,
-    /// Compiled into the binary AND activated at runtime.
+    /// Started and running.
     Started,
 }
 
-impl AdminPluginState {
+impl PluginState {
     /// The zenoh serde variant name (capitalized — `serde` serializes the variant
     /// name verbatim, `plugin.rs:35-40`): `"Declared"` / `"Loaded"` / `"Started"`.
     /// Consumed only by [`AdminPlugin::to_status_json`] (gated the same way).
     #[cfg(feature = "adminspace-plugins-handlers")]
     fn as_str(self) -> &'static str {
         match self {
-            AdminPluginState::Declared => "Declared",
-            AdminPluginState::Loaded => "Loaded",
-            AdminPluginState::Started => "Started",
+            PluginState::Declared => "Declared",
+            PluginState::Loaded => "Loaded",
+            PluginState::Started => "Started",
         }
     }
 }
@@ -616,7 +605,7 @@ pub struct AdminPlugin {
     /// The plugin path — [`WZ_STATIC_PLUGIN_PATH`] for a static wz subsystem.
     pub path: String,
     /// Compiled-in / activated state.
-    pub state: AdminPluginState,
+    pub state: PluginState,
     /// The plugin's report (zenoh `PluginStatus::report`), already serialized. `None`, of a
     /// plugin that reports nothing, is written as zenoh's default report, `{"level":"Info"}`.
     pub report: Option<String>,
@@ -625,7 +614,7 @@ pub struct AdminPlugin {
     /// for a subsystem that publishes no state of its own, which is the honest
     /// default: a plugin the node cannot introspect must answer nothing rather
     /// than an empty object that a client would read as "introspected, and empty".
-    /// Served only when the plugin is [`Started`](AdminPluginState::Started), the
+    /// Served only when the plugin is [`Started`](PluginState::Started), the
     /// same gate `__path__` is behind.
     pub status_leaves: Vec<AdminPluginStatusLeaf>,
     /// The record of each plugin this one runs in turn, as a storage manager runs its volumes:
@@ -651,7 +640,7 @@ impl AdminPlugin {
     /// [`WZ_STATIC_PLUGIN_PATH`]. `version` is the node build version (or `None`).
     /// No status sub-tree — add one with
     /// [`with_status_leaves`](Self::with_status_leaves).
-    pub fn wz_static(id: &str, name: &str, version: Option<&str>, state: AdminPluginState) -> Self {
+    pub fn wz_static(id: &str, name: &str, version: Option<&str>, state: PluginState) -> Self {
         Self {
             id: String::from(id),
             name: String::from(name),
@@ -765,7 +754,7 @@ fn push_plugins_object<W: TextOut + ?Sized>(plugins: &[AdminPlugin], out: &mut W
     loop {
         let mut next: Option<(&str, usize)> = None;
         for (position, p) in plugins.iter().enumerate() {
-            if p.state != AdminPluginState::Started {
+            if p.state != PluginState::Started {
                 continue;
             }
             let candidate = (p.id.as_str(), position);
@@ -3392,7 +3381,7 @@ where
         // same instant. Emission order matches upstream — `__path__` first, then the
         // getter's responses in the order the plugin produced them.
         for p in plugins {
-            if p.state != AdminPluginState::Started {
+            if p.state != PluginState::Started {
                 continue;
             }
             run.serve_text(
@@ -8395,7 +8384,7 @@ mod tests {
                 "storage_manager",
                 "storage-manager",
                 Some("0.1.0"),
-                AdminPluginState::Started,
+                PluginState::Started,
             )
             .with_status_leaves(alloc::vec![AdminPluginStatusLeaf::new("stores", "{}")])]
         }
@@ -8930,11 +8919,11 @@ mod tests {
                 "storage_manager",
                 "storage_manager",
                 Some("0.1.0"),
-                AdminPluginState::Loaded,
+                PluginState::Loaded,
             )
         }
         fn rest_started() -> AdminPlugin {
-            AdminPlugin::wz_static("rest", "rest", Some("0.1.0"), AdminPluginState::Started)
+            AdminPlugin::wz_static("rest", "rest", Some("0.1.0"), PluginState::Started)
         }
 
         #[test]
@@ -8968,7 +8957,7 @@ mod tests {
         fn status_json_omits_version_when_none() {
             // zenoh's `version` has skip_serializing_if=Option::is_none, while
             // long_version is emitted as null (asymmetric).
-            let p = AdminPlugin::wz_static("rest", "rest", None, AdminPluginState::Started);
+            let p = AdminPlugin::wz_static("rest", "rest", None, PluginState::Started);
             assert_eq!(
                 p.to_status_json(),
                 concat!(
@@ -9091,7 +9080,7 @@ mod tests {
                 "storage_manager",
                 "storage_manager",
                 Some("0.1.0"),
-                AdminPluginState::Started,
+                PluginState::Started,
             )
             .with_status_leaves(vec![
                 AdminPluginStatusLeaf::new("version", "\"0.1.0\""),
@@ -9178,7 +9167,7 @@ mod tests {
             // compiled in but not activated publishes no state, so a client cannot
             // read a stale sub-tree off a plugin that is not running.
             let mut loaded = storage_started_with_leaves();
-            loaded.state = AdminPluginState::Loaded;
+            loaded.state = PluginState::Loaded;
             let view = admin_view("@/a1b2/peer/status/plugins/**");
             let mut out = RecordingReply::default();
             let plugins = [loaded];
