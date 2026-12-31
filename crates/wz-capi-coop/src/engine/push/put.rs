@@ -5055,6 +5055,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.passes_over_owing(
             at,
             again,
+            legs.droppable,
             || tx.owes_first(),
             || alone.actions.keeps_chain_for(legs.sender),
         ) {
@@ -5580,7 +5581,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let waits = match &part {
                 Ok(group) => {
                     !pass.first
-                        && self.passes_over(at, pass.again, || group.keeps_chain_for(sender))
+                        && self.passes_over(at, pass.again, false, || group.keeps_chain_for(sender))
                 }
                 Err(without) => *without == Ok(LegRoom::NoRoom),
             };
@@ -5643,7 +5644,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 asked.note(LegRoom::Absent);
                 return None;
             };
-            let room = if how.waits_in_line() && self.passes_over(at, again, || false) {
+            let room = if how.waits_in_line() && self.passes_over(at, again, false, || false) {
                 Ok(LegRoom::NoRoom)
             } else {
                 leg.promise_on(&alone.actions, at, verdicts, promises)
@@ -5688,7 +5689,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut send = |tx: LinkTxOf<'_, C, L>| -> Option<FanoutError> {
             let (alone, at) = (tx.alone_wire()?, tx.leg_place()?);
             let actions = &alone.actions;
-            if !pass.first && self.passes_over(at, pass.again, || actions.keeps_chain_for(sender)) {
+            if !pass.first
+                && self.passes_over(at, pass.again, false, || actions.keeps_chain_for(sender))
+            {
                 rest.insert(at);
                 return None;
             }
@@ -6128,7 +6131,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return true;
             }
             let room = match actions {
-                Some(_) if how.waits_in_line() && self.passes_over(at, again, || false) => {
+                Some(_) if how.waits_in_line() && self.passes_over(at, again, false, || false) => {
                     LegRoom::NoRoom
                 }
                 Some(actions) => match leg.promise_on(actions, at, verdicts, promises) {
@@ -6176,7 +6179,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rest.insert(at);
                 return true;
             };
-            if !pass.first && self.passes_over(at, pass.again, || actions.keeps_chain_for(sender)) {
+            if !pass.first
+                && self.passes_over(at, pass.again, false, || actions.keeps_chain_for(sender))
+            {
                 rest.insert(at);
                 return true;
             }
@@ -7384,7 +7389,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // its room stands ahead of it on, as from one with no room (`Self::passes_over`).
             #[cfg(wz_send_waits)]
             if let Some(no_room) = fan.no_room.as_deref_mut() {
-                if self.passes_over(at, fan.again, || keeps_chain_through(&wire, tx, fan.sender)) {
+                if self.passes_over(at, fan.again, fan.droppable, || {
+                    keeps_chain_through(&wire, tx, fan.sender)
+                }) {
                     no_room.insert(at);
                     #[cfg(feature = "gossip")]
                     short.set(true);
