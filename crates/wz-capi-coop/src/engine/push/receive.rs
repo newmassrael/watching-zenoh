@@ -182,7 +182,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 handed
             }
-            LongKeyRead::NoRoom(len) => {
+            LongKeyRead::NoRoom { len } => {
                 super::super::dropped::tell(
                     &mut held.0,
                     face,

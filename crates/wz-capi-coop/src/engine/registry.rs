@@ -1633,8 +1633,12 @@ pub(super) enum LongKeyRead {
     Unnamed,
     /// It is read where it lies, or fits the row it is composed in.
     Short,
-    /// It is of so many bytes, for which the session's key arena has no room.
-    NoRoom(usize),
+    /// It is of `len` bytes, for which the session's key arena has no room. A Request refused for it
+    /// has its key measured before it is held (`Dispatch::refuse_long`), so its dispatch reads none.
+    NoRoom {
+        #[cfg(any(feature = "push", feature = "query"))]
+        len: usize,
+    },
     /// It is past that row, and held until it is given back.
     Long(wz_session_core::key_arena::LongKey),
 }
@@ -3872,7 +3876,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         }
         match KeyMaker::joined(&keys, base, rest) {
             Some(key) => LongKeyRead::Long(key),
-            None => LongKeyRead::NoRoom(len),
+            None => LongKeyRead::NoRoom {
+                #[cfg(any(feature = "push", feature = "query"))]
+                len,
+            },
         }
     }
 
