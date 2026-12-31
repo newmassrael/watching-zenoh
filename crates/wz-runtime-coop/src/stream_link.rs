@@ -5647,9 +5647,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
 
-    // The room is the link's own answer (`Self::room_for`), waited for within `wait`: a branch and
-    // a call, inlined in the body's entry and in `Self::wait_for_room_for`, its callers.
-    #[inline(always)]
+    // The room is the link's own answer (`Self::room_for`), waited for within `wait`. Out of line: the
+    // slot that answer may lend, which none of its callers asks for, lies in this frame and under
+    // no send.
+    #[inline(never)]
     pub(crate) fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         if let Some(peer) = self.datagram() {
             return self.datagram_room(peer, wait);
