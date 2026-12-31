@@ -8687,15 +8687,16 @@
 "wz-capi-pico:files::open_declared_sessions:::d7fc8de2 time-base" = ""
 
 # A session of a table beside one of the config it was made of (`files::open_table_sessions::`), its
-# random bytes a source of the program's.
-"wz-capi-pico:files::open_table_sessions:::2d62f355" = "wz-capi-pico|hook|files::open_table_sessions::|"
-"wz-capi-pico:files::open_table_sessions:::2d62f355 app-transport" = ""
-"wz-capi-pico:files::open_table_sessions:::2d62f355 config-drive" = ""
-"wz-capi-pico:files::open_table_sessions:::2d62f355 entropy-source" = ""
-"wz-capi-pico:files::open_table_sessions:::2d62f355 object-pool" = ""
-"wz-capi-pico:files::open_table_sessions:::2d62f355 open-table-tool" = ""
-"wz-capi-pico:files::open_table_sessions:::2d62f355 session-step" = ""
-"wz-capi-pico:files::open_table_sessions:::2d62f355 time-base" = ""
+# random bytes a source of the program's and its keys numbered (`group-key-form`).
+"wz-capi-pico:files::open_table_sessions:::2945d03b" = "wz-capi-pico|hook|files::open_table_sessions::|"
+"wz-capi-pico:files::open_table_sessions:::2945d03b app-transport" = ""
+"wz-capi-pico:files::open_table_sessions:::2945d03b config-drive" = ""
+"wz-capi-pico:files::open_table_sessions:::2945d03b entropy-source" = ""
+"wz-capi-pico:files::open_table_sessions:::2945d03b group-key-form" = ""
+"wz-capi-pico:files::open_table_sessions:::2945d03b object-pool" = ""
+"wz-capi-pico:files::open_table_sessions:::2945d03b open-table-tool" = ""
+"wz-capi-pico:files::open_table_sessions:::2945d03b session-step" = ""
+"wz-capi-pico:files::open_table_sessions:::2945d03b time-base" = ""
 
 # What a peer sees of the library's defaults, over the program's transport on the program's time:
 # no default leg builds the four doors its world steps by.
