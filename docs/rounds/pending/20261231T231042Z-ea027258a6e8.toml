@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+MSVC's cl is given one map for each path of the C a library compiles, so a build of the Windows DLL no longer stops at its own check of the build's directories.
+
+cl read both options and mapped every object, and named the objects under the target directory by the checkout's token: _checkout\target\... It was given the target directory's map before and after the checkout's around it, on the reasoning that the first or the last map decides. Neither does, and the rule is written nowhere. So no two maps hold one path now: a directory with another mapped one in it is not given, and the source trees the C is compiled from are given in its place, each by the name the rule makes of it.
+
+The refusal said the compiler had not taken the options, which was not what the bytes showed. It now says which of the two it was, and the member, the section, the offset and how many of the objects name a directory.
+'''
+changes = '''
+- crates/wz-cdylib-build/src/c_names.rs, c_paths.rs: msvc_path_map_flags and target_c_path_map_flags take the source trees and give no two maps of one path; names_by_token says where it read the name and why it stands
+- crates/wz-tls-mbedtls/build.rs: hands its own directory and the two vendored trees over
+- scripts/lib/build_path_independence.py, docs/design/capi-library-build.md: the call and the note
+'''
+verification = '''
+- Before, at 27ea459046: the package's build ended in the check of mbedtls.lib on Windows, x64 and x86, cl 19.52.37029
+- wz-cdylib-build c_names: 7 passed; the one that takes any map holding a path fails with the outer directory given again
+- clippy --all-targets with warnings refused, wz-cdylib-build and wz-tls-mbedtls (vendored): exit 0
+- build_path_independence.py --selftest and --check, and fourteen static gates: exit 0
+- Not run: a Windows build, and the four gates of tools/wz-verify
+- Miri after the change was not run; the night run judges it
+'''
+carry = '''
+Which map cl takes for a path two of them hold is not known; no build asks it now.
+A source tree with the target directory inside it is given no map, and a library that names it is refused.
+'''
