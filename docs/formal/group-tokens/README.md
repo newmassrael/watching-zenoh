@@ -23,11 +23,15 @@ others of `docs/formal` are.
 | `GroupMemberKnowledge.tla` | One member and the row held of it: its lives, the copy of its tokens, the asks and their beat. `Refines` checks it against the promise. Its head says what it takes as given. |
 | `MemberChart.tla`, `MemberChartFlat.tla`, `MemberChartAssumptions.tla` | The chart of a member, `sources/session/proposed/group_member.scxml`, as SCE writes its model; `scripts/formal/regen-transport-models.sh` writes them, never a hand. The code is generated of the same document. |
 | `GroupMemberChart.tla` and its `.cfg`, `_without_entry_order`, `_below_queue_cutoff` | The chart given each event of the engine with each data it may carry. It keeps SCXML's order and its queue holds what it raises. `ChildrenExitFirst` is not checked: the chart has no final state and each of its transitions leaves a state for one beside it, so none leaves a parent, and the run without `ExitOrder` would hold as this one does. |
-| `GroupMemberAsChart.tla` | Joins the two: at each step of `GroupMemberKnowledge` the chart is given the events of it, and must come to the same row and wait for the same time. Two things of the chart are outside it, and only `GroupMemberChart` walks them: a session that hears no tokens, which asks for the rest of what a node declares alone (`partial`, `tokens.heard`), and the end of that rest (`sweep_rest`). |
+| `GroupMemberAsChart.tla` | Joins the two: at each step of `GroupMemberKnowledge` the chart is given the events of it, and must come to the same row and wait for the same time. The end of the part of an answer that is of what a node declares beside its tokens (`sweep_rest`) is outside it where the ask was for its tokens too, and only `GroupMemberChart` walks it. |
 | `GroupMemberKnowledge_live_named*.cfg` | A member that says the number of its life, alone and among lives of the other classes; `_lag` one whose JOIN says a count from before its last change. |
+| `GroupMemberKnowledge_live_strays*.cfg`, `_live_ghosts.cfg` | A word heard by another address than its member was met at last: one of this life, and one of the life before. |
+| `GroupMemberKnowledge_live_unkeyed.cfg`, `_live_beside.cfg` | A token on a key whose number was not heard, and a number missing of a channel no token goes by. |
+| `GroupMemberKnowledge_live_rejoin*.cfg` | A member that is cut off and joins again in the life it was in; `_lives` beside one that starts anew. |
+| `GroupMemberKnowledge_live_subscriber*.cfg`, `_live_deaf.cfg` | A subscriber that begins: in a session that was there after the member, and in one that heard no tokens before. |
 | `GroupMemberKnowledge.cfg`, `_cut`, `_hidden` | What is never to happen, under a loss, a cut, a life that ends, and a token no ask covers. |
 | `GroupMemberKnowledge_live*.cfg` | What is to happen in the end, one bound opened at a time; one without the fairness, which violates. |
-| `GroupMemberKnowledge_alike.cfg`, `_far.cfg`, `_asks_all_lost.cfg`, `_unmarked.cfg` | Violate: the bounds of what is kept (section 3). |
+| `GroupMemberKnowledge_alike.cfg`, `_far.cfg`, `_asks_all_lost.cfg`, `_unmarked.cfg`, `_first_elsewhere.cfg` | Violate: the bounds of what is kept (section 3). |
 | `GroupMemberKnowledge_at_once.cfg`, `_live_at_once.cfg` | The other value of the setting `token-end-on-link-loss`: what it gives up, and that all else holds. |
 | `GroupAskBeat.tla` | When the asks of one member are made, in ticks, and how soon its copy is right. |
 | `GroupAskBeat_last_*.cfg`, `_sooner.cfg`, `_short_beat.cfg` | Violate: the times are the least that do. |
@@ -54,7 +58,15 @@ Of one member (`GroupMemberKnowledge`):
 | `CoveredOnly` | a whole answer ends only what its key covers | a token of another key told gone (`NoneCut`) |
 | `PutAgain` | a member back from doubt has its tokens told at once | one the row holds and does not tell (`BackAtOnce`) |
 | `BackAsks` | and is asked, unless its copy was right | a token missing for good whose every ask the cut link swallowed (`Returns`) |
-| `ZeroAsked` | a node met is asked, whatever its number | a token it said before missing for good (`Returns`) |
+| `PassedAsked` | a life that begins past its first number is asked | a token it said before missing for good (`Returns`) |
+| `FirstTrusted` | one that begins at it is not | an ask where nothing is missing (`AskedForCause`) |
+| `StoodTrusted` | one that was there before the session is asked for no token nobody wants | the same (`AskedForCause`) |
+| `OnceMet` | a node met is asked once, behind its JOIN, whatever answer was on its way | the end of an answer whose tokens came ahead of the JOIN taken for a whole one (`Returns`) |
+| `DoubtAsked` | a life that was doubted and goes on is asked | a token whose word was read as the other life's missing for good (`Returns`) |
+| `HoleUnsures` | a hole leaves no line sure, whatever ask is due | a line sure that its node ended (`SureHeld`) |
+| `OwedAsked` | the answer owed to a subscriber is asked for as it does not end | the token missing for good, the subscriber's ask lost (`Returns`) |
+| `OneAwaited` | and at once where another subscriber asks beside it, as an end does not say whose ask it is of | the token of the one told to nobody, the end for the other taken for both (`WantedHeld`) |
+| `HeardAsks` | a node that may have ended a token is asked as a subscriber begins to hear them | that token told for good (`Buried`) |
 | `LateCancels` | a number that follows the one held takes back the doubt of a late JOIN | a token told gone that stands (`NoneCut`) |
 | `OlderKept` | but not the end of the lines of a life before that one | a line of a dead life held as one of the member that is back (`BackAtOnce`) |
 | `FramesProve` | the life a JOIN begins is proved by a frame of it and by no other JOIN, so the numbers held before it are kept till then | a token told gone that stands, behind two JOINs that came late (`NoneCut`) |
@@ -63,17 +75,26 @@ Of one member (`GroupMemberKnowledge`):
 | `LeaseRestarts` | the end of its lease does | a member never asked again, its beat used up before the token was declared (`Returns`) |
 | `LifeBeats` | and another life has a beat of its own | a new life left with the one ask the dead one did not use, and that lost (`Returns`) |
 | `LastOutlasts` | the last ask of a beat comes a lease or more after the first | a whole beat swallowed by a cut that no lease noticed (`Returns`) |
-| `AddressHoles` | an address that ends while another stands is a hole, and so is the return of a member that stood at two | the token said by it missing for good (`Returns`) |
+| `AddressHoles` | of a member that says no count, an address that ends while another stands is a hole, and so is the return of one that stood at two | the token said by it missing for good (`Returns`) |
+| `ApartTrusted` | but one another life stands at now, that was met last elsewhere, is none: the life before said its words there | an ask where nothing is missing (`AskedForCause`) |
 | `NumberKept` | the ids of asks are the session's, not the row's | the Final of an old answer taken for that of a new ask (`NoneCut`) |
 | `MarkNamed` | only a token under the id of the asker's own last ask is the mark (below) | a node that answers an ask of another form with tokens and this one with none, its token told gone (`NoneCut`) |
 | `EndsWhereMet` | the end of a token ends it by the address its node was met at last; by another it is asked about | a live token ended by a word of the life before (`NoneCut`) |
+| `SaidWhereMet` | and a token heard by another address may be of the life before: it ends as its lines do, or its member is asked | a token of the life before told (`NoneOfBefore`) |
+| `OursAnywhere` | but one in the answer that is waited for is of this life, wherever it was heard | a token that stands told gone by the end of that answer (`NoneCut`) |
+| `UnreadAsked` | a word on a key whose number was not heard is a hole, and is not counted | the two counts one and the copies not (`CountTells`) |
 
-Of a member that says in its JOIN the number of its life and the count of its changes:
+Of a member that says in its JOIN the number of its life and the count of the words it says of its
+tokens unasked:
 
 | Part | What it keeps | Without it TLC is to find |
 |------|---------------|---------------------------|
 | `CountAsked` | a count past the one held is a hole, and a number missing under the same count is none | a lost token missing for good (`Returns`) |
-| `CountInStep` | a change is counted with the word that says it, never ahead of it: a JOIN is to say the next number and the count as one | the word lost after a JOIN that said its count missing for good (`Returns`) |
+| `CountInStep` | a word is counted as it is said, never ahead of it: a JOIN is to say the next number and the count as one | the word lost after a JOIN that said its count missing for good (`Returns`) |
+| `CountedEnds` | the silence of one address of such a member is no hole, nor is its return by one of two: its next JOIN says whether a word went unheard | an ask where nothing is missing (`AskedForCause`) |
+| `StandingRead` | a JOIN is read for the life and the count of a member that stands as of one that comes | a token of the life before told, of a node that started anew within its lease (`NoneOfBefore`) |
+| `AgainCounted` | the count is of the words of its tokens a node says unasked, one said again and one no link took included | an end lost and a token said again beside it, the two counts one and the copies not (`CountTells`) |
+| `LifeIsSession` | a node that joins again after a cut says the number of the life it was in, and its numbers and its count go on | a token told gone that stands (`NoneCut`) |
 | `OtherEnds` | another number of the life ends the lines of the one before at once, but those said since its last JOIN, which an ask tells | a token of the dead life told beside the new one (`NoneOfBefore`) |
 | `BeforeKept` | while the life before is remembered, its JOIN is dropped, and a word with a number missing before it is dropped too and left to the next JOIN | a live token ended by a late word of the life before (`NoneCut`) |
 
@@ -96,9 +117,9 @@ chart, so a promise of the one says something of the other only as far as they t
 step is a function of the row and of what is read, and `AsTheChart` compares them at every row reached:
 where it holds, the chart keeps what `GroupMemberKnowledge` keeps at the same constants. Each part of
 that table the asker has a hand in is taken out of the model alone, and the two must then differ; but for
-`LeaseRestarts`, without which the model has no such step to compare. Between them the runs pass every
-pair of a leaf and an event that can come about but two: `node.left`, which no member here says, and
-`node.hole` of a member in doubt, whose every address is silent already.
+`LeaseRestarts`, without which the model has no such step to compare. No run gives the chart
+`node.left`, which no member here says; a hole or an address that ends of a member in doubt, whose every
+address is silent already; nor the end of the rest of an answer that is of tokens too.
 
 The chart is not told a number, it is told what the documents beside it make of one. Behind a JOIN that
 came late the next word is a little past the number held, and so near it: it reads as the life held with
@@ -142,13 +163,24 @@ Of the store (`GroupRowStore`):
 
 ## 3. What the protocol cannot keep
 
-- **The same life.** Nothing on the wire says which life a node is in, so the asker reads it from the
-  distance of two numbers, unless the node says the number of its life. A new life whose first number
-  follows the last one heard is taken for the old one (`Alike`), and one that stands and is heard after
-  very many numbers for a new one (`Fars`). Each has a run that shows the harm. A number of the life in the JOIN, as the
-  `instance_id` of NORM (RFC 5740, section 4.2.1), takes both away (`_live_named*`). What is left of it
-  there: under a first number that follows the last one heard, a token no ask covers, said ahead of the
-  first JOIN that is heard, ends with the life before until it is said again.
+- **The same life.** A life is one session of a node: it goes on where the node was cut off and joins
+  again, and ends where it starts anew. Nothing on the wire says which life a node is in, so the asker
+  reads it from the distance of two numbers, unless the node says the number of its life. A new life
+  whose first number follows the last one heard is taken for the old one (`Alike`), and one that stands
+  and is heard after very many numbers for a new one (`Fars`). Each has a run that shows the harm. A
+  number of the life in the JOIN, as the `instance_id` of NORM (RFC 5740, section 4.2.1), takes both
+  away (`_live_named*`, `_live_rejoin_lives`). What is left of it there: under a first number that
+  follows the last one heard, a token no ask covers, said ahead of the first JOIN that is heard, ends
+  with the life before until it is said again.
+- **What a node said by another address.** A JOIN that says the first number there is says it of its own
+  address. A node heard first by one address, that said a token by another where it was lost, is not
+  asked (`_first_elsewhere`).
+- **What another life said where it was not met.** Of a node that says no number of its life, an address
+  that falls silent is not asked about once the node was met in another life elsewhere (`ApartTrusted`):
+  most often the life before stood there alone. So a word of the new life that was lost there is not
+  found, unless a JOIN of that life was heard from the address, too, before it ended.
+- **A JOIN that comes late of a member heard by one address alone.** Its life is proved by no frame yet,
+  so the lines of what it answered there end with the lease the late JOIN gave them, till it is asked.
 - **A death told from a silence.** A cut longer than the lease tells the tokens of a node that stands
   gone, and they are told again as it is heard. No shorter one does, unless the setting says that the
   loss of the link is told at once (`NoneRash`).
