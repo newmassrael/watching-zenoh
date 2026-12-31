@@ -8368,6 +8368,7 @@
 "wz-capi-pico:files::endpoint_door:::8c942636 app-transport" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 call-cause" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 config-drive" = ""
+"wz-capi-pico:files::endpoint_door:::8c942636 listen-in-background" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 object-pool" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 session-step" = ""
 "wz-capi-pico:files::endpoint_door:::8c942636 time-base" = ""
