@@ -8,8 +8,10 @@
 //! answered: a duty is done before the next is, and all of an event's before the next event.
 
 use crate::group_member::{
-    GroupMemberActions, GroupMemberCompiled, GroupMemberDueEnum as Due, GroupMemberHeld,
-    GroupMemberVerdictEnum,
+    GroupMemberActions, GroupMemberAddressOverRef, GroupMemberAnswerEndRef, GroupMemberCompiled,
+    GroupMemberDueEnum as Due, GroupMemberEvent, GroupMemberHeld, GroupMemberNodeFrameRef,
+    GroupMemberNodeJoinRef, GroupMemberTokensHeardRef, GroupMemberVerdictEnum,
+    GroupMemberWordEndRef, GroupMemberWordTokenRef,
 };
 use crate::member_duty::{Duties, Duty};
 use crate::member_life::{HeldLife, MemberLife};
@@ -69,6 +71,36 @@ impl From<MemberLife> for GroupMemberVerdictEnum {
             MemberLife::Other => Self::Other,
             MemberLife::Before => Self::Before,
             MemberLife::UnknownNamed => Self::UnknownNamed,
+        }
+    }
+}
+
+/// An event of a node, with what its door takes: a value, so that every giver shares one turn of the
+/// machine.
+#[derive(Clone, Copy)]
+pub enum NodeEvent {
+    /// One that has no data.
+    Bare(GroupMemberEvent),
+    Join(GroupMemberNodeJoinRef),
+    Frame(GroupMemberNodeFrameRef),
+    AddressOver(GroupMemberAddressOverRef),
+    TokensHeard(GroupMemberTokensHeardRef),
+    WordToken(GroupMemberWordTokenRef),
+    WordEnd(GroupMemberWordEndRef),
+    AnswerEnd(GroupMemberAnswerEndRef),
+}
+
+impl NodeEvent {
+    fn turns(self, machine: &mut GroupMemberCompiled<Recorded>) {
+        match self {
+            Self::Bare(event) => machine.process_event(event),
+            Self::Join(said) => machine.process_node_join_with(said),
+            Self::Frame(said) => machine.process_node_frame_with(said),
+            Self::AddressOver(over) => machine.process_address_over_with(over),
+            Self::TokensHeard(heard) => machine.process_tokens_heard_with(heard),
+            Self::WordToken(said) => machine.process_word_token_with(said),
+            Self::WordEnd(said) => machine.process_word_end_with(said),
+            Self::AnswerEnd(end) => machine.process_answer_end_with(end),
         }
     }
 }
@@ -164,16 +196,11 @@ impl MemberNode {
         }
     }
 
-    /// Give the machine one event at `now_ms`, by `event`, which calls the door of the machine the event
-    /// has. What of its duties is the node's own is done here. An event the machine did not come to rest
+    /// Give the machine one event at `now_ms`. What of its duties is the node's own is done here. An event the machine did not come to rest
     /// behind is one that did not come: none of its duties is done, and the node is as it was.
-    pub fn give(
-        &self,
-        now_ms: u64,
-        event: impl FnOnce(&mut GroupMemberCompiled<Recorded>),
-    ) -> Duties {
+    pub fn give(&self, now_ms: u64, event: NodeEvent) -> Duties {
         let mut machine = GroupMemberCompiled::from_held(self.machine.get(), Recorded::default());
-        event(&mut machine);
+        event.turns(&mut machine);
         match machine.held() {
             Ok(held) => self.machine.set(held),
             Err(why) => {
@@ -277,23 +304,23 @@ mod tests {
     #[test]
     fn a_turn_tells_its_own_duties_alone() {
         let node = MemberNode::new();
+        let none = NodeEvent::Bare(GroupMemberEvent::WindowOver);
         assert_eq!(
-            node.give(1_000, |_| {}).count(),
+            node.give(1_000, none).count(),
             0,
             "a node not met yet has none"
         );
-        let met = node.give(1_000, |machine| {
-            machine.process_node_join_with(crate::group_member::GroupMemberNodeJoinRef {
-                life: MemberLife::Unknown.into(),
-                was: MemberLife::Unknown.into(),
-                far: false,
-                first: true,
-                stood: false,
-                awaited: false,
-            });
+        let join = NodeEvent::Join(GroupMemberNodeJoinRef {
+            life: MemberLife::Unknown.into(),
+            was: MemberLife::Unknown.into(),
+            far: false,
+            first: true,
+            stood: false,
+            awaited: false,
         });
+        let met = node.give(1_000, join);
         assert!(met.has(Duty::Came) && node.here(), "a node met is a member");
-        assert_eq!(node.give(1_000, |_| {}).count(), 0, "none is told twice");
+        assert_eq!(node.give(1_000, none).count(), 0, "none is told twice");
     }
 
     #[test]
