@@ -3402,6 +3402,10 @@ pub mod session_slot_pool_mcu {
 #[cfg(feature = "session-multicast")]
 pub mod multicast_dispatch;
 
+// Whether a member of that table goes on in the life it was heard in last.
+#[cfg(feature = "session-multicast")]
+mod member_life;
+
 // What a session asks its group, written by one writer, and the number it asks for tokens by.
 #[cfg(feature = "session-multicast")]
 pub mod group_ask;

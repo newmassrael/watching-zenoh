@@ -107,6 +107,7 @@ use crate::multicast_peer::{
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::face_table::PeerFacts;
 use crate::group_hold::Hold;
+use crate::member_life::{member_life, MemberLife};
 use crate::member_row::{MemberColumn, MemberRow, MemberTold};
 use crate::multicast_peer_lost::{MulticastPeerLost, MulticastPeerLostReason};
 use crate::multicast_peer_rows::PeerRows;
@@ -857,8 +858,8 @@ impl NodeDebt {
     /// back, or declared one.
     const WHY_GAPPED: u8 = 1 << 5;
     /// The bit of a member that goes on in the life it was heard in ahead of that: it stood all the
-    /// while, or was let go of and [`PeerSlot::resumes`]. One in any other life says its tokens itself
-    /// as it opens.
+    /// while, or was let go of and goes on ([`PeerSlot::life_from`]). One in any other life says its
+    /// tokens itself as it opens.
     const WHY_GOES_ON: u8 = 1 << 6;
     /// Those of a member that stands, a number of which was lost.
     const WHY_LOST: u8 = Self::WHY_GAPPED | Self::WHY_GOES_ON;
@@ -2046,7 +2047,7 @@ enum Owes {
     Nothing,
     /// It joined after this session, and had sent something by the JOIN it is met by.
     Missed,
-    /// It had been let go of while it stood: whether it goes on in that life ([`PeerSlot::resumes`]),
+    /// It had been let go of while it stood: whether it goes on in that life ([`PeerSlot::life_from`]),
     /// and whether it sent something reliably where this node did not hear, since it was heard last or,
     /// in another life, by the JOIN it is met by.
     Returned { goes_on: bool, gapped: bool },
@@ -2078,7 +2079,7 @@ struct PeerSlot<W: MemberRow> {
     /// Noted beside them is the next number of its reliable channel the member's JOIN heard last
     /// stated, or the last one heard by then where that JOIN came behind it
     /// ([`Self::began_again`]): its low bits, which the member's ring is read in. In a row that
-    /// remembers a member let go of, the last one heard of it ([`Self::resumes`]).
+    /// remembers a member let go of, the last one heard of it ([`Self::life_from`]).
     rx: crate::peer_row::PeerCommon<W::Word, u32>,
     /// What the group's read keeps of the member's messages between two datagrams, where the
     /// row's type says it keeps them here ([`MemberRow::Chains`]). Empty while no member holds
@@ -2253,9 +2254,10 @@ impl<W: MemberRow> PeerSlot<W> {
     ) {
         let mask = sn::mask_from_res(baseline.sn_res);
         let next = next_reliable(&baseline, qos_next_sns.as_ref());
-        // One that states more than the JOIN before it goes on: whatever number it states back of what
-        // was heard came behind the frames sent after it.
-        let anew = self.began_again(baseline.sn_res, next);
+        // One that states what it did before may have begun again too, neither life having sent
+        // anything reliably: the numbers of its best-effort channel are those it states now.
+        let anew =
+            self.life(baseline.sn_res, next) == MemberLife::Unknown || self.states_again(next);
         self.reseed(mask, &baseline, qos_next_sns, anew);
         // One that came late says of the member what was heard of it by now, which its next is past.
         let gates = self.rx.gates();
@@ -2295,66 +2297,30 @@ impl<W: MemberRow> PeerSlot<W> {
         );
     }
 
-    /// Whether a JOIN of the member that states `sent` next on the ring of `sn_res` may be the first
-    /// word of a member that began again, as it is where it was heard to send that number: it states
-    /// no more than the member's JOIN before it did. One that arrives behind the frames it was sent
-    /// ahead of states more, the member having sent since.
-    fn began_again(&self, sn_res: u8, sent: sn::Sn) -> bool {
-        let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
-        self.back(sn_res, sent) <= ring >> 1
+    /// Whether the member goes on in the life it was heard in last, as its JOIN that states `sent` next
+    /// on the ring of `sn_res` says.
+    fn life(&self, sn_res: u8, sent: sn::Sn) -> MemberLife {
+        member_life(
+            sn_res,
+            sent,
+            self.rx.gates().last_reliable(),
+            self.rx.noted(),
+        )
     }
 
-    /// The most frames a member goes on past the number heard of it last in one life: one each
-    /// millisecond of a silence of six leases of ten seconds. A node that begins again may count from
-    /// any number (`io/zenoh-transport/src/multicast/establishment.rs` @
-    /// `reliable: prng.gen_range(0..=max),`), of which one in 4096 lies as near on the ring of 28 bits
-    /// and one in two in its half.
-    const FRAMES_UNHEARD: u32 = 1 << 16;
-
-    /// Whether a number before `sent` was not heard, of the member let go of in the row, where a JOIN
-    /// from `src` that states it next on the ring of `sn_res` is of the life it was let go of in: from
-    /// the address it stood at, and past the number heard last by no more than
-    /// [`Self::FRAMES_UNHEARD`]. Its gates say so, as of one that stands.
-    fn resumes(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> Option<bool> {
-        let ahead = self.away(src, sn_res, sent)?;
-        (ahead > 0).then(|| self.rx.gates().lost_before(sent))
+    /// The same of the member let go of in the row by a JOIN from `src`: unknown from any address but
+    /// the one it stood at, whose numbers alone the row remembers.
+    fn life_from(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> MemberLife {
+        if self.rx.remembered_at() == source_hash(src) {
+            self.life(sn_res, sent)
+        } else {
+            MemberLife::Unknown
+        }
     }
 
-    /// How far past the number heard last of the member let go of in the row a JOIN from `src` that
-    /// states `sent` next on the ring of `sn_res` is, 0 or less behind it: `None` from any address but
-    /// the one it stood at, or further off either way than [`Self::FRAMES_UNHEARD`]. One that is near is
-    /// of the node the row remembers, in that life or in another that counts as it did: one that begins
-    /// at any number is so near once in 2048.
-    fn away(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> Option<i32> {
-        let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
-        let near = (ring >> 1).min(Self::FRAMES_UNHEARD);
-        let heard = sn::to_wire(self.rx.gates().last_reliable()?) as u32;
-        let ahead = (sn::to_wire(sent) as u32).wrapping_sub(heard) & ring;
-        let behind = ahead.wrapping_neg() & ring;
-        let away = match (ahead <= near, behind <= near) {
-            (true, _) => ahead as i32,
-            (_, true) => (behind as i32).wrapping_neg(),
-            _ => return None,
-        };
-        (self.rx.remembered_at() == source_hash(src)).then_some(away)
-    }
-
-    /// Whether a JOIN of the member that stands, which states `sent` next past what was heard of it, is
-    /// further on than [`Self::FRAMES_UNHEARD`]: that of a member that began again from any number, as
-    /// well as of one that went on.
-    fn leaps(&self, sn_res: u8, sent: sn::Sn) -> bool {
-        let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
-        let heard = self.rx.gates().last_reliable();
-        heard.is_some_and(|heard| {
-            let past = (sn::to_wire(sent) as u32).wrapping_sub(sn::to_wire(heard) as u32);
-            past & ring > Self::FRAMES_UNHEARD
-        })
-    }
-
-    /// How far before the number the member's last JOIN stated `sent` is.
-    fn back(&self, sn_res: u8, sent: sn::Sn) -> u32 {
-        let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
-        self.rx.noted().wrapping_sub(sn::to_wire(sent) as u32) & ring
+    /// Whether `sent` is just what the member's last JOIN stated.
+    fn states_again(&self, sent: sn::Sn) -> bool {
+        self.rx.noted() == sn::to_wire(sent) as u32
     }
 
     /// Whether a new member may take the row: no member stands in it ([`Self::stands`]), and its
@@ -2879,7 +2845,7 @@ struct Back {
     /// The free row it was let go of in, of one that goes on in the life it had there, and whether
     /// something it said is not held there.
     own: Option<(usize, bool)>,
-    /// What it showed there of what it reads, of one that counts as it did.
+    /// What it showed there of what it reads, of one that goes on in that life.
     shown: Option<u8>,
 }
 
@@ -3790,8 +3756,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The JOIN a member let go of is back by seeds its channels under either rule. Of the numbers it
     /// passes over those of the frames that arrived meanwhile are no loss
     /// ([`Self::turned_away_head`]): the lost are the expected less the received, as a receiver of
-    /// RTP counts them (RFC 3550, 6.4.1). None of one that did not go on from there
-    /// (`PeerSlot::resumes`), and none where another node took its row.
+    /// RTP counts them (RFC 3550, 6.4.1). None of one not known to go on from there
+    /// (`PeerSlot::life_from`), and none where another node took its row.
     ///
     /// Asked before the JOIN is met, and told where it is taken.
     #[cfg(wz_group_counts_loss)]
@@ -3808,8 +3774,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return 0;
         };
         let next = next_reliable(baseline, qos_next_sns.as_ref());
+        // One further on than a life is known to go passed over what lies between, or is of another.
         let anew = |member: &PeerSlot<W>| {
-            member.rx.gates().numbers_anew(next) && member.began_again(baseline.sn_res, next)
+            member.rx.gates().numbers_anew(next)
+                && member.life(baseline.sn_res, next) == MemberLife::Unknown
         };
         let member = (self.find_by_src(heard.src))
             .and_then(|row| self.peers.get(row))
@@ -3821,7 +3789,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let back = self.peers.iter().find(|row| {
                     !row.stands()
                         && row.rx.zid() == Some(&heard.zid)
-                        && row.resumes(heard.src, baseline.sn_res, next).is_some()
+                        && row.life_from(heard.src, baseline.sn_res, next) != MemberLife::Unknown
                 });
                 let Some(row) = back else {
                     return 0;
@@ -4375,21 +4343,25 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // Its JOIN states the next number it sends: one it sent and this node did not hear is
                 // told so with nothing after it, the last of what it said lost.
                 let sent = next_reliable(&baseline, qos_next_sns.as_ref());
+                let life = peer.life(baseline.sn_res, sent);
                 if peer.rx.gates().lost_before(sent) {
                     #[cfg(feature = "group-key-form")]
                     peer.list.missed();
                     debt.lost();
-                    if peer.leaps(baseline.sn_res, sent) {
+                    if life == MemberLife::Unknown {
                         debt.leapt();
                     }
                 }
-                // One that numbers again from before what it sent opened its transport anew, and
-                // takes nothing of this session before its JOIN. Under zenoh's rule no JOIN restates the
-                // numbers, so none is told from one that came late.
+                // One not known to go on may have opened its transport anew, and takes nothing of this
+                // session before its JOIN. Under zenoh's rule no JOIN restates the numbers, so none
+                // back of those heard is told from one that came late.
                 let numbers_anew = peer.rx.gates().numbers_anew(sent);
-                let opened_anew =
-                    numbers_anew && (judges_rejoin || peer.began_again(baseline.sn_res, sent));
-                if !numbers_anew && peer.standing.settles() {
+                let opened_anew = if judges_rejoin {
+                    numbers_anew
+                } else {
+                    life == MemberLife::Unknown
+                };
+                if !numbers_anew && !opened_anew && peer.standing.settles() {
                     self.owes_join.again.is_over();
                 }
                 // Half a beat ahead too: zenoh-pico's JOINs come two beats apart, so one is due just as
@@ -4405,7 +4377,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // What its old life said ends with that life's lease at the latest.
                 let life_ends_ms = peer.rx.lapse_due_ms().filter(|_| began_again);
                 if began_again {
-                    let doubted = peer.back(baseline.sn_res, sent) == 0;
+                    let doubted = peer.states_again(sent);
                     debt.began_again(doubted);
                     #[cfg(feature = "group-key-form")]
                     {
@@ -4492,8 +4464,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     .filter_map(|peer| Some((peer.rx.lapse_due_ms()?, peer)))
                     .max_by_key(|(due_ms, _)| *due_ms)
                     .map(|(due_ms, peer)| {
-                        let anew = peer.rx.gates().numbers_anew(sent)
-                            && peer.began_again(baseline.sn_res, sent);
+                        let anew = peer.life(baseline.sn_res, sent) == MemberLife::Unknown;
                         (due_ms, peer.standing.debt, anew)
                     });
                 let beside = stands.is_some();
@@ -4799,7 +4770,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// stood: one a row remembers, which remembers it no more, or, of those no row remembers any
     /// more ([`Self::forgotten`]), one in its place. At most one admission for each such loss. The JOIN
     /// from `src` that states `sent` next on the ring of `sn_res` says whether it goes on in the life it
-    /// had there ([`PeerSlot::resumes`]), and whether it counts as it did ([`PeerSlot::away`]).
+    /// had there ([`PeerSlot::life_from`]).
     /// Something it said is not held there where a number of it was not heard, or where it stood at more
     /// addresses than that as this session left them all.
     fn takes_back(
@@ -4814,10 +4785,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             let beside = back.is_some();
             let Back { own, shown } = back.unwrap_or_default();
-            let here = row.resumes(src, sn_res, sent).filter(|_| row.is_free());
-            let own = own.or(here.map(|lost| (at, lost)));
-            let near = row.away(src, sn_res, sent).is_some();
-            let shown = shown.or(near.then(|| row.standing.shown()));
+            let life = row.life_from(src, sn_res, sent);
+            let goes_on = life != MemberLife::Unknown;
+            let here = (goes_on && row.is_free()).then_some((at, life == MemberLife::SameMissed));
+            let own = own.or(here);
+            let shown = shown.or(goes_on.then(|| row.standing.shown()));
             let own = own.map(|(at, lost)| (at, lost || beside));
             back = Some(Back { own, shown });
             row.rx.clear();
@@ -9505,7 +9477,7 @@ mod tests {
     /// and numbers on from what was heard of it, however much of it was lost since, and is met in its
     /// own row then: not one that numbers from before it, that stands elsewhere, or that said it
     /// goes. The CONTROL is the row each other takes, the first that is free. Turned red by a life told
-    /// by the id alone (`PeerSlot::resumes`), or by the first free row for each
+    /// by the id alone (`PeerSlot::life_from`), or by the first free row for each
     /// (`MulticastDispatcher::takes_back`).
     #[test]
     fn a_member_met_again_goes_on_where_it_numbers_on_from_what_it_was_heard_to_send() {
@@ -9955,7 +9927,7 @@ mod tests {
     /// owed, and not for its tokens, and at no JOIN of its own. The CONTROLs are JOINs that go on from
     /// what was heard, over the end of the ring too, and one that arrives behind a frame it was sent
     /// ahead of, none of which owes anything. Turned red by a JOIN read by what was heard alone
-    /// (`PeerSlot::began_again`), or by an ask at the very JOIN (`NodeDebt::began_again`).
+    /// (`PeerSlot::life`), or by an ask at the very JOIN (`NodeDebt::began_again`).
     #[test]
     fn a_member_that_begins_again_at_its_address_is_asked_what_it_declares() {
         const RING: u64 = 0x7F;
@@ -10088,7 +10060,7 @@ mod tests {
     /// the next: it goes on in its life, by a number no further on than a silence bears. The CONTROLs
     /// are one that stood as the session joined, and one met late or begun again that had sent nothing.
     /// Turned red by a return read with no look at its number (`PeerSlot::ahead`), by a number near
-    /// anywhere in its half of the ring (`PeerSlot::FRAMES_UNHEARD`), by another life asked for what
+    /// anywhere in its half of the ring (`member_life`), by another life asked for what
     /// stands (`NodeDebt::is_unread`), or by tokens asked for again of each member an answer is owed of
     /// (`NodeDebt::says_again`).
     #[test]
