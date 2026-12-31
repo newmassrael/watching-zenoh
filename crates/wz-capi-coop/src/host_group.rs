@@ -39,7 +39,6 @@ use wz_runtime_posix::multicast::{
 #[cfg(feature = "group-interface-auto")]
 use wz_session_core::group_locator::IFACE_AUTO;
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
-use wz_session_core::link::HeapRefused;
 #[cfg(feature = "multicast-loopback")]
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy::{MulticastLinkRequiresIface, SessionPolicy};
