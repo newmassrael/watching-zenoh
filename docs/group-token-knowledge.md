@@ -27,8 +27,9 @@ What happens, and what is done with the rows of the member it is of.
 | 7 | An answer to the last ask ends, known to be whole | What it was asked for and did not say is told gone |
 | 8 | An answer to the last ask ends, not known to be whole | Nothing is told gone; the ask is over |
 | 9 | An answer to another ask ends | Nothing |
-| 10 | The time to answer is over | The group is asked again, at one, three and nine eighths of the member's lease past the first ask, and then no more till the next hole; a member known to answer whole is asked on, as each such time begins anew |
+| 10 | The time to answer is over | The group is asked again, at one, three and nine eighths of the member's lease past the first ask, and then no more till the next hole or the next word of row 12; a member known to answer whole is asked on, as each such time begins anew |
 | 11 | The time an earlier life had is over | What that life said and this one did not is told gone |
+| 12 | The member names a key by a number of this session's list, and nothing shows that it holds the list | That word is dropped and counted; no row is unsure by it; the member is to be asked for, its keys ahead of all |
 
 One node may stand at two addresses. The end of one of them is no end of the node: what it declared
 stays, and is asked for as row 1 has it. It is told gone with the last address. Where the node may have
@@ -88,8 +89,32 @@ what it declared alive again as the member is heard (row 2).
 11. **What is not confirmed is told to no program that comes after.** A subscriber's history, and
     a get where the copy answers it, read one mark of the row. A subscriber that was told of the token hears of it again only by its end,
     and one that came since hears of it as the member confirms it.
+12. **Whose number it is, is shown.** A member that says no list may hold this session's all the same, and
+    name its keys by the numbers of it, or number its own keys alike. So a session reads such a number by
+    its list where the deployment says that the member holds it, or where the member itself showed it
+    (`wz_session_core::peer_list`): it named a key so on its reliable channel, with nothing missing there
+    since its first word, or since this session asked for its keys and it ended the answer. A number it
+    had declared as its own would have been heard by then. What a hole leaves unknown, that ask alone
+    tells.
+    - The ask for its keys goes ahead of all else that is asked, and in one frame with the ask of rule 2
+      where that is made: a member that ends either has said each key it numbers. A node that names its
+      keys by a list ends the second alone.
+    - Where no subscriber hears tokens, the first such ask is for the keys and the rest a member declares.
+      Once a word of a member that was asked so, or that something is missing of, is dropped again, the
+      ask of rule 2 is made with it: rule 6 has its harm.
+    - The end of the ask for the keys ends no row. It says that the keys were said, and nothing of what
+      is said behind it.
+    - None of this is asked for of a member whose numbers are read, so a group with no list, or of
+      members that say theirs, is asked as before.
 
 ## What stays open
+
+A member that names its keys by a list, says none, and ends no answer at all stays unread past the loss
+of its first word, for its life: what it says is counted, and it is asked four times a lease. The
+deployment says that it holds the list (`zext/key-ids/holders`), or this session never knows.
+
+A subscriber that asks for the history in the moment between the loss of a token's end and the next
+number or JOIN of its member, which shows the loss, is told that token. No node knows better by then.
 
 A member of zenoh-pico that takes its last token back unheard, and never said one in answer to rule 3,
 ends that answer as a node with a list does. Its token stands by rule 9 until its life ends. Asked for
