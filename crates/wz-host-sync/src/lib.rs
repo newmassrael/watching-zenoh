@@ -2712,6 +2712,69 @@ mod models {
         }
     }
 
+    /// A timed take is answered at its deadline though the lock was handed to a thread the host keeps
+    /// off its processors: it takes the lock nobody has, and the thread given it and one that came while it
+    /// was handed take it after. The thread given it stands still past the deadline after each number of
+    /// the points it passes. CONTROL: some order has it stand still between the hand-over and its take.
+    /// Turned red by a timed take that waits for the take of the thread given the lock
+    /// (`RawLock::lock_contended`), or one that takes the handed word and leaves the others asleep.
+    #[test]
+    fn a_timed_take_ends_at_its_deadline_though_the_thread_given_the_lock_stands_still() {
+        use crate::model::{in_one_order, simulate, stand_back_after, stood_back};
+        const WAIT_NS: u64 = 10_000_000;
+        static STOOD: AtomicBool = AtomicBool::new(false);
+        static HANDED_SO: AtomicBool = AtomicBool::new(false);
+        for points in 0.. {
+            simulate(move || {
+                in_one_order();
+                let lock = RawLock::new();
+                let takes = Mutex::new(0);
+                let let_go = || {
+                    *takes.lock() += 1;
+                    // SAFETY: the calling thread took it before the call.
+                    unsafe { lock.unlock() };
+                };
+                lock.lock();
+                let (stood, waited_ns, took, handed) = scope(|threads| {
+                    let given = threads.spawn(|| {
+                        stand_back_after(points, 100 * WAIT_NS);
+                        lock.lock();
+                        let_go();
+                        stood_back()
+                    });
+                    until_the_others_sleep();
+                    // SAFETY: this thread holds it.
+                    unsafe { lock.unlock() };
+                    threads.spawn(|| {
+                        lock.lock();
+                        let_go();
+                    });
+                    let handed = lock.state.load(Ordering::SeqCst) & HANDED != 0;
+                    let from = monotonic_ns();
+                    let took = lock.try_lock_for(WAIT_NS);
+                    let waited_ns = monotonic_ns() - from;
+                    if took {
+                        let_go();
+                    }
+                    (given.join(), waited_ns, took, handed)
+                });
+                assert!(waited_ns <= WAIT_NS, "{points}: {waited_ns} ns");
+                assert!(took || !handed, "{points}: nobody has a lock handed");
+                assert_eq!(*takes.lock(), 2 + u32::from(took), "{points}: each once");
+                assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED, "{points}");
+                STOOD.store(stood, Ordering::SeqCst);
+                HANDED_SO.fetch_or(handed && waited_ns == WAIT_NS, Ordering::SeqCst);
+            });
+            if !STOOD.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+        assert!(
+            HANDED_SO.load(Ordering::SeqCst),
+            "CONTROL: the thread given the lock stood still with it"
+        );
+    }
+
     /// Threads that take the lock beside one another, some for a while alone, all get through, one at a
     /// time, and leave it free. Turned red by a release that hands the lock to threads that all sleep on
     /// a take made before it, or to none (a deadlock).
