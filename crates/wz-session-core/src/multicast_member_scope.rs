@@ -29,6 +29,7 @@
 //! each takes its part as a peer with a face of its own does ([`crate::row_pool`]).
 
 use crate::driver_loop::InPlaceRecord;
+use crate::multicast_dispatch::TokensTold;
 use crate::wire_id::MEMBER_IDS_END;
 
 /// The tag bit an id of a member's rows has its tag from.
@@ -117,8 +118,9 @@ impl DeclKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Takes {
     Every,
-    /// Those the member did not say again ([`MemberRows::unheard_of`]).
-    Unheard,
+    /// Those the member did not say again ([`MemberRows::unheard_of`]), of its tokens those the end of
+    /// its answer was the end of.
+    Unheard(TokensTold),
     /// The tokens it took back by a word that may be late ([`MemberRows::in_doubt_of`]).
     InDoubt,
 }
@@ -142,17 +144,16 @@ pub struct MemberRows {
 
 impl MemberRows {
     /// The rows of the member tagged `sender` that were marked unheard as the group was asked for
-    /// what its members declared, its tokens among them where the ask was for those too (`tokens`),
-    /// and which its answer did not say again: what it undeclared where this node did not hear. The
+    /// what its members declared, those of its tokens its answer was for among them (`tokens`),
+    /// and which it did not say again: what it undeclared where this node did not hear. The
     /// keyexprs are none of them, being marked by no ask.
     #[cold]
-    pub const fn unheard_of(sender: u64, tokens: bool) -> Self {
+    pub const fn unheard_of(sender: u64, tokens: TokensTold) -> Self {
         Self {
-            takes: Takes::Unheard,
-            last: if tokens {
-                DeclKind::Token
-            } else {
-                DeclKind::Queryable
+            takes: Takes::Unheard(tokens),
+            last: match tokens {
+                TokensTold::Unknown => DeclKind::Queryable,
+                TokensTold::Asked | TokensTold::Every => DeclKind::Token,
             },
             ..Self::of(sender)
         }
@@ -169,7 +170,7 @@ impl MemberRows {
             from: start,
             start,
             end: start | u32::MAX as u64,
-            takes: Takes::Unheard,
+            takes: Takes::Unheard(TokensTold::Every),
             last: DeclKind::Token,
         }
     }
@@ -236,7 +237,10 @@ impl MemberRows {
             let next = match table {
                 Some(table) => match self.takes {
                     Takes::Every => tables.least_declared(table, ids),
-                    Takes::Unheard => tables.least_unheard(table, ids),
+                    Takes::Unheard(tokens) => {
+                        let apart = kind != DeclKind::Token || tokens == TokensTold::Every;
+                        tables.least_unheard(table, ids, apart)
+                    }
                     Takes::InDoubt => tables.least_in_doubt(ids),
                 },
                 None => tables.least_alias(ids),

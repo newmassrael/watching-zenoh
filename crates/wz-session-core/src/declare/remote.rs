@@ -988,6 +988,29 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
+    /// Mark what a group's members declared unheard, as they are asked for all of it, their tokens by keys
+    /// of which one meets that of a token `asked` answers with `true` of ([`RowSaid::apart`]).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn mark_asked(&mut self, keys: &P::Keys, asked: &dyn Fn(&str) -> bool) {
+        use crate::id_map::IdMap;
+        self.mark_unheard(keys, &mut |_, _| true);
+        let slot = PeerSlot::Declarations;
+        // SAFETY: as `declared_ref`'s.
+        let mut tokens =
+            unsafe { PeerIds::lend(self.declared.of_mut(DeclKind::Token), keys, slot) };
+        tokens.change_each(&mut |row| {
+            row.said = row.said.asked_for(asked(row.keyexpr.as_ref()));
+        });
+    }
+
     /// [`Self::mark_unheard`] of `kinds` alone, the marks of the others left as they are.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn mark_unheard_of(
@@ -1214,16 +1237,20 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .map(|(id, _)| id)
     }
 
-    /// The lowest of `ids` a row of `kind` marked unheard still is held under.
+    /// The lowest of `ids` a row of `kind` marked unheard still is held under, a token no ask was for
+    /// ([`RowSaid::apart`]) left out where not `apart`.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(crate) fn least_unheard(
         &self,
         keys: &P::Keys,
         kind: DeclKind,
         ids: core::ops::RangeInclusive<u64>,
+        apart: bool,
     ) -> Option<u64> {
         self.rows(keys, kind)
-            .least(ids, &mut |row| row.said.unheard())
+            .least(ids, &mut |row| {
+                row.said.unheard() && (apart || !row.said.apart())
+            })
             .map(|(id, _)| id)
     }
 
@@ -1841,6 +1868,25 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
     #[inline(always)]
     pub fn mark_unheard(&mut self, _asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool) {}
 
+    /// Mark what the members of a group declared unheard, as the group is asked for all of it, their tokens
+    /// on keys one of which meets that of each token `asked` answers with `true` of: of the others nothing
+    /// is said by an answer that leaves them out, but one to an ask for each member's own.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub fn mark_asked(&mut self, asked: &dyn Fn(&str) -> bool) {
+        let (peer, keys) = self.parts();
+        peer.mark_asked(keys, asked);
+    }
+
     /// Whether what the peer declared of `kind` under `id` is held as said unasked: what it says in
     /// answer to an Interest under the same id is that declaration again.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
@@ -2438,7 +2484,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             watches: Watches::every(),
         };
         let mut from = Some(0);
-        while let Some(id) = from.and_then(|from| peer.least_unheard(keys, kind, from..=u64::MAX)) {
+        while let Some(id) =
+            from.and_then(|from| peer.least_unheard(keys, kind, from..=u64::MAX, true))
+        {
             self.apply_undeclared(kind, peer, keys, id, reads);
             from = id.checked_add(1);
         }
@@ -2901,7 +2949,8 @@ impl Met {
 /// neither, the last entity id the session had handed out as the token was bound. In the top bit,
 /// which none of them reaches, whether the peer was asked for all it declares since it last said
 /// this one ([`Self::unheard`]); of a token, in the bit under it, whether its node took it back by a
-/// word that may be late ([`Self::in_doubt`]); and of a subscriber or a queryable, in the top bit of
+/// word that may be late ([`Self::in_doubt`]), and in the next whether that ask was on no key of it
+/// ([`Self::apart`]); and of a subscriber or a queryable, in the top bit of
 /// the first half, whether the peer said it in answer to an Interest alone ([`Self::answers`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowSaid([u16; 2]);
@@ -2915,14 +2964,18 @@ const UNHEARD: u16 = 1 << 15;
 /// id it keeps ([`LAST_GIVEN`]). An entity's row reaches the bit and carries no such mark.
 const IN_DOUBT: u16 = 1 << 14;
 
+/// The mark of a token's row whose key no ask was on ([`RowSaid::apart`]), in the second half of its room:
+/// past every id it keeps ([`LAST_GIVEN`]). An entity's row reaches the bit and carries no such mark.
+const APART: u16 = 1 << 13;
+
 /// The mark of an entity's row said in answer to an Interest alone, in the first half of its room: past
 /// every filter its key is told to have met ([`Meeting::alone`]). A token's row reaches the bit and
 /// carries no such mark.
 const ANSWERS: u16 = 1 << 15;
 
-/// The greatest entity id a token's row keeps: under either mark it is neither [`RowSaid::TAKEN_BACK`] nor
+/// The greatest entity id a token's row keeps: under any of its marks it is neither [`RowSaid::TAKEN_BACK`] nor
 /// [`RowSaid::LET_GO`] yet.
-const LAST_GIVEN: crate::wire_id::EntityId = (1 << 30) - 2;
+const LAST_GIVEN: crate::wire_id::EntityId = (1 << 29) - 2;
 
 /// A session that starts to count at the last place it may, counts as far again before a row keeps less
 /// than its id.
@@ -2992,6 +3045,22 @@ impl RowSaid {
         self.0[1] & IN_DOUBT != 0 && !self.is_gone()
     }
 
+    /// The same token, marked unheard as a group was asked for its members' tokens on keys of which one
+    /// meets its own (`asked`) or none does. One told gone carries no mark.
+    fn asked_for(self, asked: bool) -> Self {
+        if self.is_gone() {
+            return self;
+        }
+        let mark = if asked { 0 } else { APART };
+        Self([self.0[0], (self.0[1] & !APART) | UNHEARD | mark])
+    }
+
+    /// Whether the token is unheard, and no ask made since it was said was on a key that meets its own
+    /// ([`Self::asked_for`]): that an answer leaves it out says nothing of it.
+    fn apart(self) -> bool {
+        self.0[1] & APART != 0 && self.unheard()
+    }
+
     /// The same of `kind`, said again or held by another name: a token no more in doubt.
     #[cfg(all(
         feature = "codec-declare",
@@ -3037,7 +3106,7 @@ impl RowSaid {
     pub fn given(self) -> crate::wire_id::EntityId {
         let ([a, b], [c, d]) = (
             self.0[0].to_le_bytes(),
-            (self.0[1] & !(UNHEARD | IN_DOUBT)).to_le_bytes(),
+            (self.0[1] & !(UNHEARD | IN_DOUBT | APART)).to_le_bytes(),
         );
         crate::wire_id::EntityId::from_le_bytes([a, b, c, d])
     }
@@ -3987,7 +4056,7 @@ mod tests {
             "the least of its ids is held, and the greatest that is free is given"
         );
         peer.mark_member_unheard(keys, 1);
-        let unheard = peer.least_unheard(keys, kind, of(u64::MAX)..=of(u64::MAX));
+        let unheard = peer.least_unheard(keys, kind, of(u64::MAX)..=of(u64::MAX), true);
         assert_eq!(unheard, Some(of(u64::MAX)));
     }
 
@@ -4052,6 +4121,36 @@ mod tests {
         let entity = RowSaid::entity(true, Met::read(last, Meeting::SOME));
         for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
             assert_eq!(entity.sure(kind), entity, "{kind:?}");
+        }
+    }
+
+    /// A token's row marked as its group is asked states what it did, at the ends of its room and in doubt
+    /// or not, and whether the ask was for it until it is said again, or asked for by the next; one told
+    /// gone carries no mark. Turned red by a mark in a bit an id reaches (`APART`), or one the next ask
+    /// leaves (`RowSaid::asked_for`).
+    #[test]
+    fn a_token_that_was_not_asked_for_states_so_until_it_is_said_again() {
+        for given in [0, 0xffff, LAST_GIVEN] {
+            for said in [RowSaid::token(given), RowSaid::token(given).doubted()] {
+                assert!(!said.apart(), "CONTROL: {said:?}");
+                for asked in [true, false] {
+                    let marked = said.asked_for(asked);
+                    assert!(marked.unheard() && !marked.is_gone(), "{said:?}");
+                    assert_eq!(marked.apart(), !asked, "{said:?}");
+                    let states = |said: RowSaid| (said.given(), said.in_doubt());
+                    assert_eq!(states(marked), states(said));
+                    assert_eq!(
+                        marked.asked_for(!asked).apart(),
+                        asked,
+                        "the next: {said:?}"
+                    );
+                    assert!(!marked.marked(false).apart(), "said again: {said:?}");
+                }
+            }
+        }
+        for gone in [RowSaid::TAKEN_BACK, RowSaid::LET_GO] {
+            assert_eq!(gone.asked_for(false), gone);
+            assert!(!gone.apart(), "{gone:?}");
         }
     }
 
@@ -4140,7 +4239,7 @@ mod tests {
             let _ = declare_on_ours(&mut table, &mut peer, id, id as _, &own);
         }
         let marked = |peer: &RemoteDeclPeer<Profile>| {
-            [1, 2].map(|id| peer.least_unheard(&keys, sub, id..=id).is_some())
+            [1, 2].map(|id| peer.least_unheard(&keys, sub, id..=id, true).is_some())
         };
         peer.mark_unheard(&keys, &mut |_, _| true);
         assert_eq!(marked(&peer), [true, true], "CONTROL");

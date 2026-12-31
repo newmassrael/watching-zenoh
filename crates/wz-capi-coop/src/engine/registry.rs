@@ -4562,24 +4562,9 @@ fn next_beside(
     }
 }
 
-/// Whether the member tagged `member` of the group whose face is at place `at` is held to hold a
-/// token, and with `said` one it said since the group was asked last (`RemoteTokens::holds_any_of`).
-#[cfg(all(feature = "group", feature = "liveliness"))]
-#[cold]
-pub(super) fn holds_token<Rec: RowParts>(
-    faces: &FaceTable<Rec>,
-    at: usize,
-    member: u64,
-    said: bool,
-) -> bool {
-    faces
-        .get(at)
-        .is_some_and(|place| place.row.peer.tokens().holds_any_of(member, said))
-}
-
 /// Whether the member tagged `member` of the group whose face is at place `at` is held to declare
-/// anything it did not say since the group was asked last, and where that ask was for `tokens` too, a
-/// token or one told gone with it.
+/// anything it did not say since the group was asked last, a token its answer was the end of (`tokens`)
+/// among that, or one told gone with it.
 #[cfg(feature = "group")]
 #[cold]
 #[inline(never)]
@@ -4587,14 +4572,16 @@ pub(super) fn leaves_unheard<Rec: RowParts>(
     faces: &FaceTable<Rec>,
     at: usize,
     member: u64,
-    tokens: bool,
+    tokens: wz_session_core::multicast_dispatch::TokensTold,
 ) -> bool {
     let Some(place) = faces.get(at) else {
         return false;
     };
     let peer = &place.row.peer;
     #[cfg(feature = "liveliness")]
-    if tokens && peer.tokens().holds_let_go(member) {
+    if tokens != wz_session_core::multicast_dispatch::TokensTold::Unknown
+        && peer.tokens().holds_let_go(member)
+    {
         return true;
     }
     let mut rows = wz_session_core::multicast_member_scope::MemberRows::unheard_of(member, tokens);
