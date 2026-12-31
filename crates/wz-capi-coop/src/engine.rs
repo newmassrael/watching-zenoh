@@ -15108,8 +15108,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// `push`, the group's send part as the read's hold of the group's row's send place reaches it,
     /// with the session taken after that place (`Session::look`): the members' keyexprs, where the
     /// group is told the session's, and the tokens of each of the session's liveliness
-    /// subscribers. Of what the session announced its tokens alone are told again
-    /// (`GroupTx::owe_tokens`): the members ask for the rest themselves. Asked once the join's first JOIN has
+    /// subscribers. Of what the session announced its tokens alone are said again
+    /// (`GroupTx::say_tokens`): the members ask for the rest themselves. Asked once the join's first JOIN has
     /// left: every member drops a frame of a session whose JOIN it has not heard.
     #[cfg(feature = "group")]
     fn ask_group(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>)
@@ -15448,7 +15448,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         {
             let mut held = tables(&self.app).tokens().iter();
             if held.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth())) {
-                push.owe_tokens();
+                push.say_tokens();
             }
         }
     }
