@@ -502,6 +502,48 @@ fn a_history_says_no_token_that_may_have_been_taken_back_unheard() {
     );
 }
 
+/// The first word a node says, its token, is lost beside one that names its keys by a list and holds
+/// none: the next JOIN of the node shows the loss, the group is asked in the form that ends no list
+/// node (`docs/group-token-knowledge.md`, row 1, rules 1 and 2), and the token is told alive once by the
+/// answer. It is so of a node that answers as zenoh-pico's does and of one that says its own again,
+/// whether the subscriber asked for a history or not. The CONTROL is the token of a node that answers with
+/// none, as a list node does, which nothing says again. Turned red by an ask that waits for what the
+/// other node shows (`MulticastDispatcher::word_unread`), or by a hole that asks for none
+/// (`group_member.scxml`, `node.hole`).
+#[test]
+fn a_first_token_lost_beside_a_node_of_a_list_is_told() {
+    /// The number of a key in the list, which the list node declares nowhere.
+    const NUMBER: u16 = 40;
+    for (answers, told) in [
+        (Answers::Known, "P"),
+        (Answers::Every, "P"),
+        (Answers::Ends, ""),
+    ] {
+        for (next, declares) in [(0, true), (40, true), (0, false), (40, false)] {
+            for history in [false, true] {
+                let mut group = Group::opens();
+                group.hears(history);
+                let list = group.meets(Answers::Ends, next);
+                if declares {
+                    group.says(list, fx::declare(fx::decl_subscriber(6, NUMBER, None)));
+                }
+                group.passes(3_000);
+                let node = group.meets(answers, 0);
+                group.nodes[node].up = false;
+                group.holds(node, (4, HELD));
+                group.nodes[node].up = true;
+                let case = format!("{answers:?}, from {next}, {declares}, history {history}");
+                assert_eq!(group.told(), "", "CONTROL: {case}");
+                group.passes(2 * BEAT_MS);
+                assert_eq!(group.told(), told, "{case}");
+                group.passes(3 * LEASE_MS);
+                assert_eq!(group.told(), "", "once: {case}");
+                group.closes();
+            }
+        }
+    }
+}
+
 /// A token is asked about by none as its node says it, whether something hears it or not, nor as another
 /// takes its place: a node whose words were all heard is known whole. The CONTROL is a node heard
 /// from a later number on, which may hold one said before. Turned red by an ask for a word that was heard
