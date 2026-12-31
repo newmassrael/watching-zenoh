@@ -741,6 +741,126 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// [`PassLeg`] of a pass after the put's first, or of a first one made in the wait, as the one walk of
+/// such passes is lent it (`Session::walk_lent_legs`).
+#[cfg(wz_face_places)]
+struct LaterLeg<
+    'p,
+    'l,
+    'a,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    on: PassLeg<'p, 'l, 'a, L, C, Abi>,
+    no_room: &'p mut DroppedOn,
+}
+
+#[cfg(wz_face_places)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    direct::FaceLeg<C, SinkOf<L>, ()> for LaterLeg<'_, '_, '_, L, C, Abi>
+{
+    fn send(&mut self, tx: LinkTxOf<'_, C, L>, _: &mut ()) -> Option<FanoutError> {
+        self.on.send(tx, self.no_room)
+    }
+
+    #[cfg(wz_write_reports)]
+    fn no_link(&mut self, at: usize) {
+        self.on.no_link(at);
+    }
+
+    #[cfg(wz_write_reports)]
+    fn dropped_at(&mut self, at: usize) {
+        self.on.dropped_at(at);
+    }
+
+    #[cfg(wz_drops_whole)]
+    fn dropped_as_one(&mut self) {
+        self.on.dropped_as_one();
+    }
+}
+
+/// The offer a pass of a put that states an admission retry makes each face it walks
+/// (`Session::retry_on_faces`): what each link made of it is noted in `passes`, a face that had no room
+/// put in `no_room`, the faces the next pass offers the leg to, and what the last leg that failed came
+/// to in `outcome`, a drop told on a face (`FanoutError::HeldConduit`) only where no other failed.
+#[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+struct OfferedLeg<'p, 'a> {
+    leg: &'p LinkLeg<'a>,
+    wait: &'p SendWait,
+    ask: EgressAsk,
+    passes: &'p mut RetryPasses,
+    no_room: DroppedOn,
+    outcome: Result<usize, FanoutError>,
+}
+
+#[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+impl OfferedLeg<'_, '_> {
+    /// A leg failed with `error`: a face's failure outweighs a drop told on another face, which is that
+    /// face's alone.
+    fn failed_with(&mut self, error: FanoutError) {
+        if error != FanoutError::HeldConduit || self.outcome.is_ok() {
+            self.outcome = Err(error);
+        }
+    }
+}
+
+#[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> direct::FaceLeg<C, D, ()>
+    for OfferedLeg<'_, '_>
+{
+    fn send(&mut self, tx: direct::FaceTx<'_, C, D>, _: &mut ()) -> Option<FanoutError> {
+        let at = tx.leg_place().unwrap_or(0);
+        let (sent, made) = match tx.alone_wire() {
+            Some(alone) => {
+                let (sent, made) = self.leg.offer_to(&alone.actions, self.ask);
+                if made == Some(Offered::Took) {
+                    self.wait.answered(LegFate::Took, None, || None);
+                }
+                #[cfg(feature = "link-facts")]
+                if made.is_none() {
+                    self.wait.met();
+                }
+                self.wait.failed_on(sent.err());
+                (sent, made)
+            }
+            None => (Ok(0), None),
+        };
+        #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+        self.leg.settle_offer(at, made, sent.err());
+        if let Some(made) = made {
+            self.passes.note(made);
+            if made == Offered::NoRoom {
+                self.no_room.insert(at);
+            }
+        }
+        if let Err(error) = sent {
+            self.failed_with(error);
+        }
+        None
+    }
+
+    #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+    fn no_link(&mut self, at: usize) {
+        if let Some(report) = self.leg.report {
+            report.settle(at, link_report::LinkOutcome::Aborted);
+        }
+    }
+
+    /// Dropped behind another holder of its place, on a link that stands.
+    fn dropped_at(&mut self, at: usize) {
+        if self.ask == EgressAsk::Qos {
+            self.wait.settled();
+        }
+        #[cfg(not(all(wz_write_reports, feature = "publish-reached-targets")))]
+        let _ = at;
+        #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+        if let Some(report) = self.leg.report {
+            report.settle(at, link_report::LinkOutcome::Dropped);
+        }
+    }
+}
+
 /// One put as each of the session's links is sent it ([`Session::send_on_links`]): the key as
 /// the session's tables name it, and how it rides.
 pub(in crate::engine) struct LinkLeg<'a> {
@@ -4940,10 +5060,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Err(answer) => return answer,
         };
         // The first pass is the put's own call: a put whose every face took it, the most of them,
-        // waits for nothing and goes through no pass of the wait. Every pass is the one body
-        // (`Self::unheld_pass`), which walks the faces and sends each its leg in its own frame.
+        // waits for nothing and goes through no pass of the wait: it walks the faces and sends each its
+        // leg in its own frame.
         let mut no_room = DroppedOn::none(reached.as_of());
-        let first = self.unheld_pass(&legs, None, false, None, whole, &mut no_room);
+        let first = self.unheld_pass(&legs, whole, &mut no_room);
         if no_room.is_empty() {
             return first;
         }
@@ -5075,8 +5195,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The passes of a put's legs after its first (`Self::legs_unheld`), which came to `first`
-    /// and found no room on the faces `no_room` names: each a pass of the one body
-    /// (`Self::unheld_pass`) over the faces the wait offers the leg again to. The wait is for the groups
+    /// and found no room on the faces `no_room` names: each a pass (`Self::later_pass`) over the faces
+    /// the wait offers the leg again to. The wait is for the groups
     /// of `beside` too, where the put waits for any (`Self::legs_beside_groups`): the first pass is
     /// then made here, judged as it says, but for a put it says is dropped on every face.
     // Out of line: the wait of a put whose faces had room at once is never made.
@@ -5121,7 +5241,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         left_waiting(&no_room, false);
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let whole = whole && again.is_none();
-            kept = self.unheld_pass(legs, kept, spent, again, whole, no_room);
+            kept = self.later_pass(legs, spent, again, whole, no_room).or(kept);
             #[cfg(all(wz_send_waits, wz_counts_refused))]
             if spent {
                 let mut from = 0;
@@ -5321,51 +5441,69 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A pass of [`Self::legs_unheld`] over the faces `legs` reached, those of `again` after the
-    /// first, the faces with no room put in `no_room`, a first pass judged `whole` where so: what
-    /// the last leg that failed came to, of this pass or of those before it (`failed`), if
-    /// one did.
-    // Every pass of a put's legs, the first and those that wait for room, is this one body, the
-    // walk of the faces and the send of each face's leg inlined in it (`Self::walk_face_legs`),
-    // so no leg is sent through a closure called by pointer. Inlined in the put's call
-    // (`Self::legs_unheld`), whose first pass is most puts' only one, and in the wait's passes
-    // (`Self::legs_until_room`), which are cold.
+    /// The first pass of [`Self::legs_unheld`] over the faces `legs` reached, the faces with no room
+    /// put in `no_room`, judged `whole` where so: what the last leg that failed came to, if one did.
+    // The walk of the faces and the send of each face's leg inlined in it (`Self::walk_face_legs`), so
+    // no leg of most puts is sent through a pointer. Every other pass is of a put that waits
+    // (`Self::later_pass`).
     #[cfg(wz_face_places)]
     #[inline(always)]
     fn unheld_pass(
         &self,
         legs: &UnheldLegs<'_, '_>,
-        failed: Option<FanoutError>,
+        whole: bool,
+        no_room: &mut DroppedOn,
+    ) -> Option<FanoutError> {
+        let (mut on, drops) = self.pass_of(legs, false, None);
+        self.walk_face_legs(drops, whole, legs.reached, None, &mut on, no_room)
+    }
+
+    /// A pass of a put's wait (`Self::legs_until_room`), as [`Self::unheld_pass`] but for the faces of
+    /// `again` alone where it names any, its wait over where `spent`: walked by the one body every pass
+    /// but a first is.
+    #[cfg(wz_face_places)]
+    fn later_pass(
+        &self,
+        legs: &UnheldLegs<'_, '_>,
         spent: bool,
         again: Option<&Again>,
         whole: bool,
         no_room: &mut DroppedOn,
     ) -> Option<FanoutError> {
+        let (on, drops) = self.pass_of(legs, spent, again);
+        let mut on = LaterLeg { on, no_room };
+        let faces = again.map(Again::faces);
+        self.walk_lent_legs(drops, whole, legs.reached, faces, &mut on)
+    }
+
+    /// The leg a pass of `legs` sends each face, after the passes `again` names, and the wait its place
+    /// is tried within. A droppable put's first pass is dropped where another holder has a face's place
+    /// or a wait stands ahead of it there, as its queue profile drops it (`Self::on_face_legs`); a pass
+    /// after it is of a put that waits, as a blocking one's is, and takes the place as one does.
+    #[cfg(wz_face_places)]
+    #[inline(always)]
+    fn pass_of<'p, 'l, 'a>(
+        &'p self,
+        legs: &'p UnheldLegs<'l, 'a>,
+        spent: bool,
+        again: Option<&'p Again>,
+    ) -> (
+        PassLeg<'p, 'l, 'a, L, C, Abi>,
+        crate::engine::room_wait::Drops<'l>,
+    ) {
         let how = if spent {
             FaceSend::Spent
         } else {
             FaceSend::Probe
         };
-        let mut on = PassLeg {
+        let drops = (legs.droppable && again.is_none()).then(|| legs.wait.began());
+        let on = PassLeg {
             session: self,
             legs,
             how,
             again,
         };
-        // A droppable put's first pass is dropped where another holder has a face's place
-        // or a wait stands ahead of it there, as its queue profile drops it
-        // (`Self::on_face_legs`); a pass after it is of a put that waits, as a blocking
-        // one's is, and takes the place as one does.
-        let first_drops = (legs.droppable && again.is_none()).then(|| legs.wait.began());
-        let pass = self.walk_face_legs(
-            first_drops,
-            whole,
-            legs.reached,
-            again.map(Again::faces),
-            &mut on,
-            no_room,
-        );
-        pass.or(failed)
+        (on, drops)
     }
 
     /// What a test set to run once every face was found to take a put and none was sent it yet
@@ -5391,7 +5529,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The faces' legs of a put that states the admission retry `retry` (`Self::put_on_faces`),
     /// passed as every engine passes them (`RetryPasses`): the first pass offers `leg` to each
     /// face the take that read `reached` found up, without waiting for room (`LinkLeg::offer_to`,
-    /// `Self::offer_face_legs`). A pass in which some face had no room waits `delay_us` with
+    /// `OfferedLeg`). A pass in which some face had no room waits `delay_us` with
     /// nothing of the session held, has every link write what it owes under a take of the
     /// session, so a slot its stack has since taken the bytes of is free again, and offers the leg
     /// to the faces that had no room and to no other, up to the retry's further passes: each face
@@ -5421,46 +5559,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "publish-reached-targets")] listed: bool,
     ) -> Result<usize, FanoutError> {
         // A pass after the first offers the put only to a link that admitted it and had no room.
-        let ask = core::cell::Cell::new(EgressAsk::Admission);
-        let mut offer_on = |at, tx: Result<LinkTxOf<'_, C, L>, bool>| {
-            let tx = match tx {
-                Ok(tx) => tx,
-                Err(lost) => {
-                    #[cfg(not(all(wz_write_reports, feature = "publish-reached-targets")))]
-                    let _ = (at, lost);
-                    #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
-                    if let Some(report) = leg.report {
-                        report.settle(
-                            at,
-                            if lost {
-                                link_report::LinkOutcome::Aborted
-                            } else {
-                                link_report::LinkOutcome::Dropped
-                            },
-                        );
-                    }
-                    return (Ok(0), None);
-                }
-            };
-            let offered = match tx.alone_wire() {
-                Some(alone) => {
-                    let offered = leg.offer_to(&alone.actions, ask.get());
-                    if offered.1 == Some(Offered::Took) {
-                        wait.answered(LegFate::Took, None, || None);
-                    }
-                    #[cfg(feature = "link-facts")]
-                    if offered.1.is_none() {
-                        wait.met();
-                    }
-                    wait.failed_on(offered.0.err());
-                    offered
-                }
-                None => (Ok(0), None),
-            };
-            #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
-            leg.settle_offer(at, offered.1, offered.0.err());
-            offered
-        };
+        let mut ask = EgressAsk::Admission;
         let mut passes = RetryPasses::of(retry);
         let mut again: Option<DroppedOn> = None;
         // A drop told on a face of a droppable put is that face's alone: the faces that had no
@@ -5468,18 +5567,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // sent where another face took it (`SendWait::answer`).
         let mut told = Ok(0);
         loop {
-            let mut no_room = DroppedOn::none(reached.as_of());
+            let mut offer = OfferedLeg {
+                leg,
+                wait,
+                ask,
+                passes: &mut passes,
+                no_room: DroppedOn::none(reached.as_of()),
+                outcome: Ok(0),
+            };
             if let Some(again) = &again {
                 wait.offered(again.len());
             }
-            let pass = self.offer_face_legs(
-                droppable.then(|| wait.began()),
-                reached,
-                again.as_ref().map(|again| (again, wait)),
-                &mut no_room,
-                &mut passes,
-                &mut offer_on,
-            );
+            let drops = droppable.then(|| wait.began());
+            let told_behind =
+                self.walk_lent_legs(drops, false, reached, again.as_ref(), &mut offer);
+            if let Some(error) = told_behind {
+                offer.failed_with(error);
+            }
+            let (pass, no_room) = (offer.outcome, offer.no_room);
             if let Some(again) = &again {
                 self.legs_left(wait, false, again, &no_room);
             }
@@ -5525,7 +5630,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
             drop(core);
             again = Some(no_room);
-            ask.set(EgressAsk::Qos);
+            ask = EgressAsk::Qos;
         }
     }
 
