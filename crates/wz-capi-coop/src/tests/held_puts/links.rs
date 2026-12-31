@@ -1156,6 +1156,12 @@ fn a_put_handed_to_the_sessions_next_holder_passes_over_the_link_a_node_stands_f
                     }),
                     "{door:?}, held on {held}"
                 );
+                #[cfg(feature = "transport-stats")]
+                assert_eq!(
+                    engine.transport_stats().tx.n_dropped,
+                    usize::from(!is_kept),
+                    "counted where a link it goes to was held"
+                );
                 program.waits.borrow_mut().push_back(b"handed".to_vec());
                 program.put_beside(engine, b"last");
                 sim.rest(engine);

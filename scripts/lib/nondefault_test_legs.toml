@@ -4102,6 +4102,16 @@
 "wz-capi-coop:tests::held_puts:::44be52f9 std" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 threads" = ""
 
+# The puts nodes keep for their links in the form of a `threads` image with no host lock (`wz_one_lock`),
+# whose droppable put that finds the session held is handed to its next holder.
+"wz-capi-coop:tests::held_puts:::c817ffe7" = "wz-capi-coop|hook|tests::held_puts::|"
+"wz-capi-coop:tests::held_puts:::c817ffe7 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::held_puts:::c817ffe7 listen" = ""
+"wz-capi-coop:tests::held_puts:::c817ffe7 query" = ""
+"wz-capi-coop:tests::held_puts:::c817ffe7 queryable" = ""
+"wz-capi-coop:tests::held_puts:::c817ffe7 replay-cache" = ""
+"wz-capi-coop:tests::held_puts:::c817ffe7 transport-stats" = ""
+
 # A run's put of a buffer of shared memory (`transport-shm`), handed to a subscriber of the session
 # that puts in its callback.
 "wz-capi-coop:tests::held_puts::a_put_of_an_own_subscriber:f6cfb84d" = "wz-capi-coop|hook|tests::held_puts::a_put_of_an_own_subscriber|"
