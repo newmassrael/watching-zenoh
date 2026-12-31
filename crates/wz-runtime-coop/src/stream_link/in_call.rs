@@ -208,8 +208,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 let taken = socket.write(rest)?;
                 rest = rest.get(taken..).unwrap_or_default();
                 if rest.is_empty() {
-                    self.found().note_rest(false);
-                    self.found().note_full(full);
+                    self.found().note_whole(full);
                     return Ok(bytes.len());
                 }
                 full = true;
@@ -371,8 +370,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 false => 0,
             };
             if passed > 0 {
-                self.found().note_rest(false);
-                self.found().note_full(true);
+                self.found().note_whole(true);
             }
             let mut written = 0usize;
             for record in records {

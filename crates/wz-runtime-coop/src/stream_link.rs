@@ -3528,6 +3528,13 @@ mod tx_half {
             self.0.store(rest | self.found(), Ordering::Relaxed);
         }
 
+        /// Note a write that leaves no rest, and whether the stream was found full by it: the word is
+        /// told anew, so nothing of what it said is read.
+        pub(super) fn note_whole(&self, full: bool) {
+            let found = if full { MET_FULL } else { HAD_ROOM };
+            self.0.store(found, Ordering::Relaxed);
+        }
+
         /// Whether the stream took nothing for the whole of a write's wait, and no byte since: no one
         /// waits for it again until it takes one.
         pub(super) fn wait_spent(&self) -> bool {
