@@ -324,9 +324,11 @@ const SPINS: u32 = 100;
 ///
 /// A thread that finds the lock handed does not take it: it counts itself in as any other, marks the
 /// word awaited and sleeps on `taken`, which the sleeper's take of a marked word moves and wakes, and
-/// is a sleeper as the others from then on. One whose deadline comes first takes the lock itself, which
-/// no thread holds, so none waits past its deadline for a thread the host does not run. So the holder's release hands the lock on, and a thread
+/// is a sleeper as the others from then on. So the holder's release hands the lock on, and a thread
 /// that lets go and takes again, however often, does not pass one that came while the lock was handed.
+/// One whose deadline comes before that take takes the lock itself, which no thread holds, so none waits
+/// past its deadline for a thread the host does not run.
+///
 /// Asleep on `state` instead, it would sleep on a handed value, which comes back once the hand-over is
 /// taken and the lock handed again, after a release whose one wake found it not yet asleep, and then no
 /// release is left to wake it. Which of the threads counted is given the lock is the system's to say:
@@ -416,10 +418,10 @@ impl RawLock {
     /// sleeps on it, then take it if it came free, or count this thread in the word and sleep until
     /// a release hands it the lock; one counted in a word handed already is not whom that release
     /// gave the lock, and sleeps on `taken` first, until that one took it or its own deadline came, when
-    /// it takes the word handed still. Out of line, so a take
-    /// inlines its exchange alone. The notes left to a handed word are answered, taken out with it. A
-    /// take with a deadline (on [`monotonic_ns`]) that comes before the lock does counts itself out of
-    /// the word and answers `None`; one with none always takes the lock.
+    /// it takes the word handed still. Out of line, so a take inlines its exchange alone. The notes left
+    /// to a handed word are answered, taken out with it. A take with a deadline (on [`monotonic_ns`])
+    /// that comes while a thread holds the lock counts itself out of the word and answers `None`; one
+    /// with none always takes the lock.
     #[cold]
     #[inline(never)]
     fn lock_contended(&self, deadline_ns: Option<u64>) -> Option<u8> {
@@ -462,9 +464,9 @@ impl RawLock {
             }
         }
         // Asleep on a held word until a release hands the lock over. Only a thread counted in a handed
-        // word takes it, and it counts itself out as it takes it. One whose deadline came
-        // counts itself out of a word that is not handed: a release that handed it the lock first fails
-        // that exchange, and the lock is taken after all.
+        // word takes it, and it counts itself out as it takes it. One whose deadline came counts itself out
+        // of a word that is not handed: a release that handed it the lock first fails that exchange, and
+        // the lock is taken after all.
         loop {
             match self.take_handed(state) {
                 Ok(notes) => return Some(notes),
@@ -2728,7 +2730,7 @@ mod models {
         use crate::model::{in_one_order, simulate, stand_back_after, stood_back};
         const WAIT_NS: u64 = 10_000_000;
         static STOOD: AtomicBool = AtomicBool::new(false);
-        static HANDED_SO: AtomicBool = AtomicBool::new(false);
+        static TOOK_LATE: AtomicBool = AtomicBool::new(false);
         for points in 0.. {
             simulate(move || {
                 in_one_order();
@@ -2740,7 +2742,7 @@ mod models {
                     unsafe { lock.unlock() };
                 };
                 lock.lock();
-                let (stood, waited_ns, took, handed) = scope(|threads| {
+                let (stood, waited_ns, took) = scope(|threads| {
                     let given = threads.spawn(|| {
                         stand_back_after(points, 100 * WAIT_NS);
                         lock.lock();
@@ -2754,28 +2756,28 @@ mod models {
                         lock.lock();
                         let_go();
                     });
-                    let handed = lock.state.load(Ordering::SeqCst) & HANDED != 0;
+                    let handed = || lock.state.load(Ordering::SeqCst) & HANDED != 0;
                     let from = monotonic_ns();
                     let took = lock.try_lock_for(WAIT_NS);
                     let waited_ns = monotonic_ns() - from;
+                    assert!(took || !handed(), "{points}: nobody has a lock handed");
                     if took {
                         let_go();
                     }
-                    (given.join(), waited_ns, took, handed)
+                    (given.join(), waited_ns, took)
                 });
                 assert!(waited_ns <= WAIT_NS, "{points}: {waited_ns} ns");
-                assert!(took || !handed, "{points}: nobody has a lock handed");
                 assert_eq!(*takes.lock(), 2 + u32::from(took), "{points}: each once");
                 assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED, "{points}");
                 STOOD.store(stood, Ordering::SeqCst);
-                HANDED_SO.fetch_or(handed && waited_ns == WAIT_NS, Ordering::SeqCst);
+                TOOK_LATE.fetch_or(took && waited_ns == WAIT_NS, Ordering::SeqCst);
             });
             if !STOOD.load(Ordering::SeqCst) {
                 break;
             }
         }
         assert!(
-            HANDED_SO.load(Ordering::SeqCst),
+            TOOK_LATE.load(Ordering::SeqCst),
             "CONTROL: the thread given the lock stood still with it"
         );
     }
