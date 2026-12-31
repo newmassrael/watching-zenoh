@@ -5021,6 +5021,80 @@ mod asked {
         });
     }
 
+    /// A get of the group ends once each member that stands answered it, whichever way another left with
+    /// the get unanswered: by its Close, or at its lease's end. The Final of the member that left is lost
+    /// on the way, which stands for one it never sent. The CONTROL is the get before that: owed still.
+    /// Turned red by a get that waits to its deadline, past the test's wait, for a member that left
+    /// (`DirectSink::retract_member`). Run under each seed of `SEEDS`, every member stepped by the
+    /// test's turns.
+    #[test]
+    fn a_get_of_the_group_ends_without_the_member_that_left_unanswered() {
+        #[cfg(feature = "liveliness-get")]
+        const KINDS: usize = 2;
+        #[cfg(not(feature = "liveliness-get"))]
+        const KINDS: usize = 1;
+        each_seed(|seed| {
+            for (closes, kind) in [true, false]
+                .into_iter()
+                .flat_map(|closes| (0..KINDS).map(move |kind| (closes, kind)))
+            {
+                let run = format!("closes {closes}, kind {kind}");
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let [first, second, third] = [1u8, 2, 3].map(|member| {
+                    turns
+                        .open(&network, member, member_config(member, GROUP))
+                        .expect("the member joins")
+                });
+                serve(&second, "demo/group/**", b"from-the-staying");
+                turns.until("every member to list the others", || {
+                    [&first, &second, &third]
+                        .iter()
+                        .all(|member| member.group_member_zids().len() == 2)
+                });
+                turns.for_ms(200);
+                let lost = [(3, 1), (3, 2)];
+                network.unheard.lock().unwrap().extend(lost);
+
+                let mut opts = QueryOptions::get();
+                opts.allowed_destination = Locality::Remote;
+                opts.timeout_ms = 60_000;
+                let of = match kind {
+                    0 => wz_capi_port::GetOf::Query(opts.ask()),
+                    #[cfg(feature = "liveliness-get")]
+                    _ => wz_capi_port::GetOf::Tokens {
+                        timeout_ms: 60_000,
+                        #[cfg(feature = "addressed-tokens")]
+                        target_peer: None,
+                    },
+                    #[cfg(not(feature = "liveliness-get"))]
+                    _ => unreachable!("one kind of get"),
+                };
+                let seen = Arc::new(Mutex::new(Seen::default()));
+                let issued = ask_of(&first, "demo/group/ask", of, None, &seen);
+                assert_eq!(issued, Ok(1), "{run}: one leg: the group");
+                turns.for_ms(500);
+                assert_eq!(first.group_member_zids().len(), 2, "CONTROL: {run}");
+                assert!(!seen.lock().unwrap().ended, "CONTROL: {run}: owed still");
+                if closes {
+                    network.unheard.lock().unwrap().clear();
+                    SessionDrive::close(&*third);
+                }
+                turns.until("the get to end with the staying member's Final", || {
+                    seen.lock().unwrap().ended
+                });
+                assert_eq!(first.group_member_zids(), [vec![2u8; 4]], "{run}");
+                let answers = usize::from(kind == 0);
+                assert_eq!(seen.lock().unwrap().replies.len(), answers, "{run}");
+                if !closes {
+                    SessionDrive::close(&*third);
+                }
+                SessionDrive::close(&*second);
+                SessionDrive::close(&*first);
+            }
+        });
+    }
+
     /// A get of the group a member joins between the issue's first hold, of a group of one member,
     /// and the group's write, is owed the Finals of both: the members are counted in the hold that
     /// writes to them (`Session::issue_order`), so the get stands until the joined member's answer and
