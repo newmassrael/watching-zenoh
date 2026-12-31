@@ -3290,7 +3290,7 @@ mod lent_tests {
                     assert_eq!(listed, walked, "order {order}, after {step:?} on {text}");
                     for (face, held) in faces.iter().zip(&held) {
                         for (id, _) in held.iter().filter(|(_, on)| **on == key) {
-                            assert_eq!(face.tokens().said_alone(*id), walked.len() == 1);
+                            assert_eq!(said_alone(face, *id), walked.len() == 1);
                         }
                     }
                 }
@@ -3304,6 +3304,18 @@ mod lent_tests {
                 "order {order}: every key given back"
             );
         }
+    }
+
+    /// Whether the token `face` holds under `id`, not 0, is alone on its key, as a walk that reads it
+    /// says.
+    #[cfg(all(feature = "codec-declare", feature = "declare-token", wz_token_lists))]
+    fn said_alone(face: &PeerTables<Lent>, id: u64) -> bool {
+        let every = crate::keyexpr_match::AskedKey::new("**");
+        let past = crate::wire_id::EntityId::MAX;
+        let token = face.tokens().next_known_token(&every, past, Some(id - 1));
+        let token = token.expect("a token past the id before its own");
+        assert_eq!(token.id, id);
+        token.said_alone()
     }
 
     /// The rows of a peer whose tables are let go of whole leave the lists of their keys, which another
@@ -3348,10 +3360,10 @@ mod lent_tests {
         assert_eq!(listed(), [2, 1, 0]);
         faces[1] = None;
         assert_eq!(listed(), [2, 0]);
-        assert!(!faces[0].as_ref().expect("held").tokens().said_alone(4));
+        assert!(!said_alone(faces[0].as_ref().expect("held"), 4));
         faces[2] = None;
         assert_eq!(listed(), [0]);
-        assert!(faces[0].as_ref().expect("held").tokens().said_alone(4));
+        assert!(said_alone(faces[0].as_ref().expect("held"), 4));
         faces[0] = None;
         assert!(listed().is_empty());
         assert_eq!(space.counts().used, 0);

@@ -201,7 +201,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut known: Vec<(u64, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut cursor = registry::HistoryCursor::START;
-        while let Some(key) = registry::next_known_token(&self.app, &self.faces, reads, &mut cursor)
+        while let Some((key, _)) =
+            registry::next_known_token(&self.app, &self.faces, reads, &mut cursor)
         {
             if seen.insert(key) {
                 known.push((cursor.token_id(), key.to_owned()));

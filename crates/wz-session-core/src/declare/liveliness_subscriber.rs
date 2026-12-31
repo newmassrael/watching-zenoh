@@ -751,17 +751,26 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
             .into_entries()
             .any(|(held, row)| held == id && row.said.unheard())
     }
+}
 
-    /// Whether no other row of any token says the key of the peer's token `id`
-    /// ([`TokenNews::said_alone`]).
-    // Out of line: a walk of the tokens asks it of each it stands at, on two ways to it.
+/// A token of a peer that a walk of those the session knows reads (`RemoteTokens::next_known_token`),
+/// with all the walk asks of its row, which it then finds once.
+#[derive(Clone, Copy)]
+pub struct KnownToken<'a> {
+    /// The id its row holds it under.
+    pub id: u64,
+    /// Its key.
+    pub key: &'a str,
+    /// The key as the session's key arena keeps it, where the policy keeps its keys there: what a
+    /// context that keeps a sample of the token may hold.
+    held: Option<&'a crate::key_arena::KeyRef>,
+}
+
+impl KnownToken<'_> {
+    /// Whether no other row of any token says its key ([`TokenNews::said_alone`]).
     #[cfg(feature = "storage-profile")]
-    #[inline(never)]
-    pub fn said_alone(self, id: u64) -> bool {
-        let (table, keys) = self.parts();
-        table
-            .held_key(keys, id)
-            .is_some_and(crate::key_arena::KeyRef::said_by_one)
+    pub fn said_alone(&self) -> bool {
+        self.held.is_some_and(crate::key_arena::KeyRef::said_by_one)
     }
 }
 
@@ -1389,7 +1398,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
     }
 
     /// [`LivelinessSubscriberTable::next_known_token`] for this registry's peer.
-    pub fn next_known_token(&self, interest_id: u64, after: Option<u64>) -> Option<(u64, &str)> {
+    pub fn next_known_token(&self, interest_id: u64, after: Option<u64>) -> Option<KnownToken<'_>> {
         self.table.next_known_token(
             crate::table_view::TableView::new(self.peer.kind(), &self.keys),
             interest_id,
@@ -1847,7 +1856,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         peer: crate::table_view::TableView<'p, RemoteTokens<Q>>,
         interest_id: u64,
         after: Option<u64>,
-    ) -> Option<(u64, &'p str)> {
+    ) -> Option<KnownToken<'p>> {
         let (peer, keys) = peer.parts();
         peer.next_known_token(
             keys,
@@ -2038,7 +2047,7 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         pattern: &AskedKey<'_>,
         given: crate::wire_id::EntityId,
         after: Option<u64>,
-    ) -> Option<(u64, &'v str)> {
+    ) -> Option<KnownToken<'v>> {
         let (table, keys) = self.parts();
         table.next_known_token(keys, pattern, given, after)
     }
@@ -2958,27 +2967,6 @@ impl<P: Storage> RemoteTokens<P> {
         }
     }
 
-    /// The key of the session's key arena the token `token_id`'s row keeps, when the policy keeps
-    /// its keys there: what a context that keeps a sample of the token may hold. None on a backing
-    /// with no peer token table.
-    fn held_key<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-        token_id: u64,
-    ) -> Option<&'a crate::key_arena::KeyRef> {
-        #[cfg(feature = "storage-profile")]
-        {
-            self.tokens(keys)
-                .find(token_id)
-                .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr))
-        }
-        #[cfg(not(feature = "storage-profile"))]
-        {
-            let _ = (keys, token_id);
-            None
-        }
-    }
-
     /// R311y790 — replay the peer tokens this session ALREADY knows to the one
     /// subscriber `interest_id` names, as `Put` samples. Returns how many were
     /// replayed. Called by [`register`](LivelinessSubscriberTable::register) for a `history = true`
@@ -3041,28 +3029,26 @@ impl<P: Storage> RemoteTokens<P> {
         // finds the lowest matching id above the last one fired.
         let mut replayed = 0usize;
         let mut after: Option<u64> = None;
-        while let Some((token_id, keyexpr)) = subs.pattern_of(interest_id).and_then(|pattern| {
+        while let Some(token) = subs.pattern_of(interest_id).and_then(|pattern| {
             let pattern = AskedKey::new(pattern);
             self.next_known_token(keys, &pattern, crate::wire_id::EntityId::MAX, after)
         }) {
             let Some((id, row)) = subs.row_of(interest_id) else {
                 break;
             };
-            // The token's row keeps its key, which a context that keeps the sample may hold.
-            let held = self.held_key(keys, token_id);
             L::Sink::tell_held(
                 cx,
                 id,
                 row,
                 LivelinessSample {
                     kind: LivelinessSampleKind::Put,
-                    keyexpr,
-                    token_id,
+                    keyexpr: token.key,
+                    token_id: token.id,
                 },
-                held,
+                token.held,
             );
             replayed = replayed.saturating_add(1);
-            after = Some(token_id);
+            after = Some(token.id);
         }
         replayed
     }
@@ -3077,7 +3063,7 @@ impl<P: Storage> RemoteTokens<P> {
         pattern: &AskedKey<'_>,
         given: crate::wire_id::EntityId,
         after: Option<u64>,
-    ) -> Option<(u64, &'a str)> {
+    ) -> Option<KnownToken<'a>> {
         #[cfg(feature = "storage-profile")]
         {
             // R2662 (open-debt item 763) — INTERSECTION. A TOKEN's keyexpr may itself be a
@@ -3095,7 +3081,11 @@ impl<P: Storage> RemoteTokens<P> {
             let next = self.tokens(keys).least(from..=u64::MAX, &mut |row| {
                 stands(row.said, given) && pattern.meets(row.keyexpr.as_ref())
             });
-            next.map(|(token_id, row)| (token_id, row.keyexpr.as_ref()))
+            next.map(|(id, row)| KnownToken {
+                id,
+                key: row.keyexpr.as_ref(),
+                held: crate::bounded::KeyBacking::held(&row.keyexpr),
+            })
         }
         #[cfg(not(feature = "storage-profile"))]
         {
@@ -4211,9 +4201,9 @@ mod tests {
         );
         let mut walked = Vec::new();
         let mut after = None;
-        while let Some((id, key)) = reg.next_known_token(1, after) {
-            walked.push((id, key.to_string()));
-            after = Some(id);
+        while let Some(token) = reg.next_known_token(1, after) {
+            walked.push((token.id, token.key.to_string()));
+            after = Some(token.id);
         }
         assert_eq!(
             walked,
@@ -4222,9 +4212,8 @@ mod tests {
                 (9, "liveliness/c".to_string())
             ]
         );
-        assert_eq!(
-            reg.next_known_token(2, None),
-            None,
+        assert!(
+            reg.next_known_token(2, None).is_none(),
             "CONTROL: an id no subscriber holds is owed nothing"
         );
     }
@@ -4782,7 +4771,10 @@ mod tests {
         assert!(take(peer, 7, "t/a", since - 1));
         assert!(take(peer, 9, "t/b", since));
         assert!(!take(peer, 7, "t/a", since), "a repeat");
-        let read = |key, given| peer.next_known_token(&keys, &AskedKey::new(key), given, None);
+        let read = |key, given| {
+            let token = peer.next_known_token(&keys, &AskedKey::new(key), given, None);
+            token.map(|token| (token.id, token.key))
+        };
         assert_eq!(read("t/a", since - 1), Some((7, "t/a")));
         assert_eq!(read("t/a", since - 2), None);
         assert_eq!(read("t/b", since - 1), None);
@@ -4826,12 +4818,12 @@ mod tests {
             let peer: &mut RemoteTokens = decls.kind_mut();
             let (mut read, mut after) = (Vec::new(), None);
             let pattern = AskedKey::new("t/a");
-            while let Some((id, _)) =
+            while let Some(token) =
                 peer.next_known_token(&keys, &pattern, crate::wire_id::EntityId::MAX, after)
             {
                 assert!(read.len() < ids.len(), "it ends: {read:?}");
-                read.push(id);
-                after = Some(id);
+                read.push(token.id);
+                after = Some(token.id);
             }
             read
         };
@@ -4932,7 +4924,10 @@ mod tests {
             false,
             &mut TokenNews::default(),
         ));
-        let read = |key| peer.next_known_token(&keys, &key, crate::wire_id::EntityId::MAX, None);
+        let read = |key| {
+            let token = peer.next_known_token(&keys, &key, crate::wire_id::EntityId::MAX, None);
+            token.map(|token| (token.id, token.key))
+        };
         let known = AskedKey::known("t/a", KeyFacts::of("t/a"));
         let start = keys_read();
         assert_eq!(read(known), Some((7, "t/a")));

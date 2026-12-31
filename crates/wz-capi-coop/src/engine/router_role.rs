@@ -248,7 +248,7 @@ fn heard_before<Abi: EngineCallbacks>(
 ) -> HeardTokens {
     let mut heard = HeardTokens::default();
     let mut cursor = registry::HistoryCursor::START;
-    while let Some(key) = registry::next_known_token(app, faces, known, &mut cursor) {
+    while let Some((key, _)) = registry::next_known_token(app, faces, known, &mut cursor) {
         heard.hear(key, cursor.token_id());
     }
     heard

@@ -904,9 +904,14 @@ impl RawRows {
         let (links, first) = (space.0?.links(), self.first_row()?);
         let mut hung = if INDEXES && Self::hung(links, first) {
             // SAFETY: the caller's; the table's first row.
-            Some(match unsafe { Self::gap(links, first, from) } {
-                Ok(at) => at,
-                Err(gap) => links.next(gap.after)?,
+            // Looked for by the id before it: a walk asks past the last row it was answered, which its one
+            // way finds, and which leads to the next.
+            let before = from.checked_sub(1);
+            let sought = unsafe { Self::gap(links, first, before.unwrap_or(from)) };
+            Some(match (sought, before) {
+                (Ok(at), None) => at,
+                (Ok(at), Some(_)) => links.next(at)?,
+                (Err(gap), _) => links.next(gap.after)?,
             })
         } else {
             None
