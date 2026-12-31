@@ -278,7 +278,12 @@ IMAGES = (
         # four drop glues of 16 (the group task's future, its transport and its socket, dropped
         # when the spawn does not take them), `vPortFree` 24, `xTaskResumeAll` 40 and
         # `xTaskIncrementTick` 40. The image's largest frame is `wz_link_lwip::recv_thunk` 3,112.
-        peak=6080,
+        #
+        # 2027-01-01 -- 5,944 bytes over the same 10 frames (-136), read by Layer Q at `cc2f6366fc`
+        # (rust 1.100.0), 1 call through a register on the path not followed: `wz_task` 1,720 and
+        # `TwoSessions::spawn` 1,912 give back 232, `spawn_multicast_session_seeded` takes 96 of
+        # it at 2,144, and the rest of the path is as it was. The commits were not separated.
+        peak=5944,
     ),
     # The Zephyr node on the fixed-memory profile: its main thread's stack is the overlay's
     # `CONFIG_MAIN_STACK_SIZE`, and the image is built by west into a directory Layer Qzb

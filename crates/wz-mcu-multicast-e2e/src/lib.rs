@@ -348,6 +348,14 @@ pub fn run_multicast_e2e_with_progress<C: ClockSource, S: FnMut(MulticastStage)>
 
     let mut saw_push = false;
     let mut saw_drop = false;
+    // Both drives are handed this one sink and this one seam: the step is compiled for the types it
+    // is handed, so a pair of its own for each drive would be a second session body in the image.
+    let mut on_event = |event: IterationEvent<'_, '_>| match event {
+        IterationEvent::InPlace(record) if record.push().is_some() => saw_push = true,
+        IterationEvent::ReassemblyDropped(_) => saw_drop = true,
+        _ => {}
+    };
+    let mut next_tx = || pending.take();
     on_stage(MulticastStage::RoundTrip);
     let outcome = run_multicast_session(
         &mut dispatcher,
@@ -360,12 +368,8 @@ pub fn run_multicast_e2e_with_progress<C: ClockSource, S: FnMut(MulticastStage)>
         &runtime,
         link,
         &mut driver,
-        |event| match event {
-            IterationEvent::InPlace(record) if record.push().is_some() => saw_push = true,
-            IterationEvent::ReassemblyDropped(_) => saw_drop = true,
-            _ => {}
-        },
-        || pending.take(),
+        &mut on_event,
+        &mut next_tx,
     );
 
     let active_peers = dispatcher.active_peers();
@@ -399,8 +403,8 @@ pub fn run_multicast_e2e_with_progress<C: ClockSource, S: FnMut(MulticastStage)>
         &runtime,
         link,
         &mut driver,
-        |_event| {},
-        || None,
+        &mut on_event,
+        &mut next_tx,
         || true,
     );
     let departed = departure == MulticastOutcome::Stopped && dispatcher.active_peers() == 0;
