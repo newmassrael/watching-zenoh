@@ -638,7 +638,7 @@ pub enum DictionaryRead {
     /// whole (`LinkKeys::goes_whole`), so a number there is one of the peer's own.
     Said,
     /// Every one, as the peer may hold the dictionary for all it said, over a link that loses no
-    /// declaration of a number. A reader that hears what the first such number shows of the peer
+    /// declaration of a number and on which none of the peer's was missing (`LinkKeys::miss`). A reader that hears what the first such number shows of the peer
     /// (`LinkKeys::hear_number`) reads them as `Self::Said` until then
     /// ([`KeyTableReading::until_shown`]).
     Vouched,
