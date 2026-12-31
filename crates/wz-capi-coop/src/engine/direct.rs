@@ -25456,7 +25456,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the link of the face at place `at` takes a request now, asked with nothing of the
     /// session held. None of one that keeps a chain, behind which nothing leaves, nor of a face
-    /// another send holds, whose holder wakes the reader as it lets go.
+    /// another send holds, whose holder wakes the reader as it lets go, nor of a link whose stack
+    /// failed a write: it stands until its reader reads its end, which is its loss.
     #[cfg(wz_asks_again)]
     #[cold]
     #[inline(never)]
@@ -25496,7 +25497,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let priority = wz_session_core::qos::Priority::DEFAULT;
-        session.actions.takes_message_now(true, priority)
+        if !session.actions.takes_message_now(true, priority) {
+            return false;
+        }
+        // Asked for room, a link that failed answers that it has some, for the send to report its end.
+        #[cfg(wz_runtime_link_owes)]
+        {
+            (send.as_ref())
+                .and_then(|send| send.link())
+                .is_some_and(|link| link.write_owed_now().is_ok())
+        }
+        #[cfg(not(wz_runtime_link_owes))]
+        {
+            true
+        }
     }
 
     /// Have `face`, whose step just armed its pump, stepped again at once where a put waits for its

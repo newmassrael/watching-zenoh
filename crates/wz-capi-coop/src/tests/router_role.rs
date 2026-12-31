@@ -3871,10 +3871,12 @@ mod routed_queries {
                 return;
             }
             assert_eq!(ended(tag), Some(GetOutcome::UNASKED), "{case}");
+            // Named where a get may be asked of one node (`Session::node_after`).
+            let c = config_zid(0xc3).filter(|_| cfg!(feature = "get-to-peer"));
             assert!(
                 matches!(
                     world.hub.node_after(since, Comers::Roomed),
-                    NextNode::Came { node, .. } if node == config_zid(0xc3)
+                    NextNode::Came { node, .. } if node == c
                 ),
                 "{case}: C is to be asked again"
             );
