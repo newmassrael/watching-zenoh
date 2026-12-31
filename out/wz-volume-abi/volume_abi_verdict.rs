@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 24673dfbf2b32b8574ea95ca31a3a986583de0657b917779bda5fea9d3988952
+// source-hash: a0b0aa23814d4bf5fe03e36f428f43c66468e69d09a4972c4b9e0d68d72cea59
 // source: volume_abi_verdict.scxml
 // SCE-MAP: volume_abi_verdict.scxml:19 :: _forge_body
 
@@ -16,7 +16,7 @@ use super::abi_gate_verdict;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x24673dfbf2b32b85;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xa0b0aa23814d4bf5;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
@@ -26,7 +26,7 @@ pub fn volume_abi_verdict(host_major: u32, volume_major: u32, host_minor: u32, v
         return table;
     }
     if volume_entry_size != host_entry_size || volume_entry_align != host_entry_align {
-        return 4;
+        return 5;
     }
     return 0;
 }
