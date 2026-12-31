@@ -39,6 +39,7 @@
       ],
       "features": [
         "carries-link-takeover",
+        "codec-init-body",
         "link-capacity",
         "session-unicast",
         "session-unicast-accept",
