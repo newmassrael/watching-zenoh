@@ -504,7 +504,8 @@ pub struct UnicastLinkPolicy<A: UnicastLinkActions + 'static> {
     // (`self.actions.<op>(…)`) instead of a runtime script engine.
     actions: A,
     // W3C SCXML 5.10: the session's id, bound when the machine is built and
-    // never empty (docs/adr/0045). SCE Protocol-Synthesis RFC §synth-5-J-2:
+    // never empty (docs/adr/0045), but on a machine taken up at rest, which has
+    // none and reads none (docs/adr/0252, D2). SCE Protocol-Synthesis RFC §synth-5-J-2:
     // under `--no-std` it is the text the host gave, held rather than copied,
     // so it costs the policy a pointer and a length and no allocator.
     pub session_id: &'static str,
@@ -517,6 +518,20 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
             actions: actions,
 
             session_id: session_id,
+
+
+        }
+    }
+
+    /// The policy of a machine taken up at rest (docs/adr/0252): its variables
+    /// read from what the machine was put down as, in declaration order, and
+    /// everything else as a policy is built with it, but for the session id,
+    /// which it has none of.
+    fn sce_taken_up(_sce_held: &mut ::sce_rust_runtime::compiled::HeldReader<'_, UNICAST_LINK_HELD_BYTES>, actions: A) -> Self {
+        Self {
+            actions: actions,
+
+            session_id: "",
 
 
         }
@@ -2200,6 +2215,9 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 /// `transition-observer` feature, each transition it takes, by the names
 /// `EngineState` answers them. It links none of the engine: one event is the
 /// door every delivery meets and one `match` on the state and the event.
+///
+/// Between two events it is put down as [`UnicastLinkHeld`], a value of
+/// UNICAST_LINK_HELD_BYTES bytes, and taken up again (docs/adr/0252).
 pub struct UnicastLinkCompiled<A: UnicastLinkActions + 'static> {
     policy: UnicastLinkPolicy<A>,
     run: ::sce_rust_runtime::CompiledRun<UnicastLinkState, UnicastLinkEvent>,
@@ -2243,6 +2261,14 @@ enum UnicastLinkContent7b2f1585831eca1e {
     #[cfg(not(feature = "link-dial-walk"))] T6,
 }
 
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] /// The contents `sce_effect_6271b9290e5809ee` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent6271b9290e5809ee {
+    T20,
+    T23,
+}
+
 #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] /// The contents `sce_effect_065919af3d6fd4a0` runs one of, between its exits
 /// and its entries: one for each effect it takes, which its caller selects
 /// (docs/adr/0168, the amendment of 2026-12-19).
@@ -2259,14 +2285,6 @@ enum UnicastLinkContent6b2aeac5758922b3 {
     T18,
     #[cfg(not(feature = "carries-reconnect-pace"))] T22,
     #[cfg(feature = "carries-reconnect-pace")] T23,
-}
-
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] /// The contents `sce_effect_6271b9290e5809ee` runs one of, between its exits
-/// and its entries: one for each effect it takes, which its caller selects
-/// (docs/adr/0168, the amendment of 2026-12-19).
-enum UnicastLinkContent6271b9290e5809ee {
-    T20,
-    T23,
 }
 
 #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] /// The contents `sce_effect_6f466068a1d8afc3` runs one of, between its exits
@@ -2778,6 +2796,15 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
         self.run.enter(UnicastLinkState::Departing);
     }
 
+    // exits [], runs one of [Up, transition at 198:5; Up, transition at 223:5], enters [], is in Departing
+    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] fn sce_effect_6271b9290e5809ee(&mut self, sce_content: UnicastLinkContent6271b9290e5809ee) {
+        match sce_content {
+            UnicastLinkContent6271b9290e5809ee::T20 => self.policy.sce_content_20(),
+            UnicastLinkContent6271b9290e5809ee::T23 => self.policy.sce_content_23(),
+        }
+        self.run.enter(UnicastLinkState::Departing);
+    }
+
     // exits [], runs one of [nothing; Handshaking, transition at 170:5; Up, transition at 201:5], enters [Dialing (enter true, initial false, invokes false)], is in Dialing
     #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] fn sce_effect_065919af3d6fd4a0(&mut self, sce_content: UnicastLinkContent065919af3d6fd4a0) {
         match sce_content {
@@ -2797,15 +2824,6 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
             #[cfg(feature = "carries-reconnect-pace")] UnicastLinkContent6b2aeac5758922b3::T23 => self.policy.sce_content_23(),
         }
         self.run.enter(UnicastLinkState::Held);
-    }
-
-    // exits [], runs one of [Up, transition at 198:5; Up, transition at 223:5], enters [], is in Departing
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] fn sce_effect_6271b9290e5809ee(&mut self, sce_content: UnicastLinkContent6271b9290e5809ee) {
-        match sce_content {
-            UnicastLinkContent6271b9290e5809ee::T20 => self.policy.sce_content_20(),
-            UnicastLinkContent6271b9290e5809ee::T23 => self.policy.sce_content_23(),
-        }
-        self.run.enter(UnicastLinkState::Departing);
     }
 
     // exits [], runs one of [nothing; Handshaking, transition at 173:5; Up, transition at 215:5], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
@@ -2955,6 +2973,118 @@ impl<A: UnicastLinkActions + 'static> ::core::ops::Deref for UnicastLinkCompiled
 impl<A: UnicastLinkActions + 'static> ::core::ops::DerefMut for UnicastLinkCompiled<A> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.run
+    }
+}
+
+/// How many bytes [`UnicastLinkHeld`] is.
+pub const UNICAST_LINK_HELD_BYTES: usize = 1;
+
+/// The machine at rest, put down as a small value (docs/adr/0252): what its
+/// next event is taken against and nothing else, its configuration and its variables, in packed bits.
+///
+/// [`UnicastLinkCompiled::held`] puts a machine down between two events
+/// and [`UnicastLinkCompiled::from_held`] takes it up again, so a host
+/// that keeps many machines keeps this for each and holds one machine for the
+/// length of one event. Two machines at rest alike are put down as equal
+/// values.
+///
+/// What a machine only reports is not kept: the events it discarded, never
+/// looked at or left unhandled and the last of each, and the transition observer. A host
+/// that wants them reads them before it lets the machine go.
+///
+/// It is no saved state: its layout is private to this build of this document
+/// and is checked by nothing, so it is given in no form to store or send. A
+/// machine that crosses a process or a version is saved by `Engine`
+/// (docs/adr/0045).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UnicastLinkHeld([u8; UNICAST_LINK_HELD_BYTES]);
+
+impl UnicastLinkHeld {
+    /// The atomic states a run that goes on rests in, each at the number it is
+    /// put down as.
+    const RESTS_IN: [UnicastLinkState; const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } }] = [
+        // Idle
+        UnicastLinkState::Idle,
+        // Dialing
+        #[cfg(feature = "link-dial-walk")] UnicastLinkState::Dialing,
+        // Handshaking
+        #[cfg(feature = "link-dial-walk")] UnicastLinkState::Handshaking,
+        // Up
+        UnicastLinkState::Up,
+        // Backoff
+        UnicastLinkState::Backoff,
+        // Held
+        #[cfg(feature = "link-dial-walk")] UnicastLinkState::Held,
+        // Departing
+        #[cfg(feature = "face-departures")] UnicastLinkState::Departing,
+    ];
+}
+
+impl UnicastLinkHeld {
+    /// What `initialize` leaves, for a machine that has taken no event: the
+    /// document's first entry runs no content, raises nothing and enables no
+    /// eventless transition, so a machine taken up from this has skipped
+    /// nothing.
+    pub const INITIAL: Self = {
+        let mut sce_held = ::sce_rust_runtime::compiled::HeldWriter::new();
+        // The atomic state.
+        sce_held.put(const { 2 + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } }, 0);
+        Self(sce_held.done())
+    };
+}
+
+impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
+    /// The machine put down as a small value (docs/adr/0252), which
+    /// [`from_held`](Self::from_held) takes up again. The machine is left as it
+    /// is, so its host reads `actions` first and lets it go after.
+    ///
+    /// # Errors
+    ///
+    /// A machine that is not between two events of its run says why
+    /// ([`::sce_rust_runtime::NotAtRest`]): it was not started or was stopped,
+    /// its run ended, or its last macrostep was stopped at its budget with work
+    /// left over.
+    ///
+    /// An action cannot put down the machine that runs it, which every call
+    /// borrows whole.
+    pub fn held(&self) -> ::core::result::Result<UnicastLinkHeld, ::sce_rust_runtime::NotAtRest> {
+        self.run.at_rest()?;
+        let mut sce_held = ::sce_rust_runtime::compiled::HeldWriter::new();
+        // The atomic state.
+        sce_held.put(const { 2 + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } }, ::sce_rust_runtime::compiled::number_of(&UnicastLinkHeld::RESTS_IN, self.run.get_current_state()));
+        ::core::result::Result::Ok(UnicastLinkHeld(sce_held.done()))
+    }
+
+    /// The machine `held` was put down from, taken up again (docs/adr/0252):
+    /// running, in the same configuration and with the same variables, its
+    /// reports at nothing. This starts no run and runs no content.
+    ///
+    /// It has no session id, since the row `held` lies in is what names it and
+    /// nothing of its document reads one: its policy's `own_session_id` answers
+    /// the empty text.
+    ///
+    /// A host whose `REALIZATION` is `Simulates` does not compile here
+    /// (docs/adr/0038): [`from_held_simulated`](Self::from_held_simulated)
+    /// takes one.
+    pub fn from_held(held: UnicastLinkHeld, actions: A) -> Self {
+        let () = UnicastLinkPolicy::<A>::HOST_PERFORMS_DUTIES;
+        Self::sce_from_held(held, actions)
+    }
+
+    /// [`from_held`](Self::from_held) with a host that only simulates the
+    /// duties the machine states (docs/adr/0038).
+    pub fn from_held_simulated(held: UnicastLinkHeld, actions: A) -> Self {
+        Self::sce_from_held(held, actions)
+    }
+
+    fn sce_from_held(held: UnicastLinkHeld, actions: A) -> Self {
+        let mut sce_held = ::sce_rust_runtime::compiled::HeldReader::new(&held.0);
+        // The atomic state.
+        let sce_current = ::sce_rust_runtime::compiled::case_at(&UnicastLinkHeld::RESTS_IN, sce_held.take(const { 2 + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } }));
+        let mut sce_machine = Self::new(UnicastLinkPolicy::sce_taken_up(&mut sce_held, actions));
+        sce_machine.run.start();
+        sce_machine.run.enter(sce_current);
+        sce_machine
     }
 }
 

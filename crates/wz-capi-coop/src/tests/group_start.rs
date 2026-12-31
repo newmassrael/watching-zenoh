@@ -1028,7 +1028,7 @@ fn a_reply_a_group_lost_is_told_to_its_get() {
 /// that other member does. Turned red by a group's loss told
 /// to every get the group owes (`SessionTables::miss_replies` reading no row), by a Final that leaves
 /// its member owing (`SessionTables::end_member`), or by a member taken as asked before it came
-/// (`SessionTables::member_came`). Run under each seed of `SEEDS`.
+/// (`SessionTables::owe_members`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_get_is_told_of_the_losses_of_the_members_that_owe_it_alone() {

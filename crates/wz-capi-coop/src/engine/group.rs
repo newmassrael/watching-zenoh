@@ -3493,6 +3493,14 @@ impl<
         self.table().map_or(0, MemberTable::rows)
     }
 
+    /// The tag past `after` of another address the node of the member tagged `sender` stands at
+    /// (`MulticastDispatcher::row_beside`).
+    #[cfg(feature = "query")]
+    pub(super) fn tag_beside(&self, sender: u64, after: Option<u64>) -> Option<u64> {
+        let row = member_row(sender)?;
+        member_tag(self.table()?.row_beside(row, after.and_then(member_row))?)
+    }
+
     /// The member that stands at row `row` of the group's member table.
     pub(super) fn member(&self, row: usize) -> Option<wz_session_core::face_table::PeerFacts> {
         self.table()?.member_at(row)
@@ -6823,18 +6831,23 @@ impl<
         }
     }
 
-    /// The tag of the member that sends from `addr`, of a node that stands at no other address: one
-    /// that does may owe the answers it was asked for there. Under the session's lock.
+    /// How many nodes stand in the group and owe a get, `over` saying of a node, by its tag and its id,
+    /// that it owes the get nothing there: each once however many addresses it stands at, as it says
+    /// one Final (`SessionTables::end_left`). Under the session's lock.
     #[cfg(feature = "query")]
-    pub(super) fn met_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
-        let table = self.member_table()?;
-        let sender = table.sender_at(table.row_of(addr)?);
-        let its = |row: &usize| table.member_at(*row).is_some() && table.sender_at(*row) == sender;
-        (0..table.rows())
-            .filter(its)
-            .nth(1)
-            .is_none()
-            .then_some(sender)
+    #[cold]
+    pub(super) fn nodes_owing(&self, over: &dyn Fn(u64, &[u8]) -> bool) -> usize {
+        let Some(table) = self.member_table() else {
+            return 0;
+        };
+        let owes = |row: usize| {
+            let node = table.member_at(row)?;
+            let sender = table.sender_at(row);
+            let mut ahead = (0..row).filter(|at| table.member_at(*at).is_some());
+            let first = ahead.all(|at| table.sender_at(at) != sender);
+            (first && !over(sender, node.zid.as_slice())).then_some(())
+        };
+        (0..table.rows()).filter_map(owes).count()
     }
 
     /// Whether the node tagged `sender` stands at any address. Under the session's lock.

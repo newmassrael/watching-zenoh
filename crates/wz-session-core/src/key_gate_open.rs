@@ -85,6 +85,8 @@ pub enum Admitted {
     Unchecked,
     /// The gate is closed and the key is this one of the set. Not constructible here.
     Key(KeyId),
+    /// The gate is closed and the key is made of this one of the set. Not constructible here.
+    DerivedOf(KeyId),
 }
 
 /// How many keys a gate refused, by reason: always zero here.

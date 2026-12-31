@@ -1272,6 +1272,11 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(all(feature = "group", not(wz_told_at_once)))]
     fn tell_groups_held(&mut self);
 
+    /// Count lost what each group was never told of the declarations and of its ends, as the session
+    /// closes (`GroupFace::count_untold`): what they come to.
+    #[cfg(all(feature = "group", feature = "link-facts"))]
+    fn count_untold_groups(&mut self) -> wz_session_core::link::NeverLeft;
+
     /// Owe the peer of each face the declaration `declared` names again: how many faces that are
     /// up its links admit, which the one writer of what a face is owed writes it to. Refused for a
     /// row that no longer stands.
@@ -2130,6 +2135,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 group.tell_now(key, |tx| group.tell_held(tx, tables));
             }
         }
+    }
+
+    #[cfg(all(feature = "group", feature = "link-facts"))]
+    fn count_untold_groups(&mut self) -> wz_session_core::link::NeverLeft {
+        let tables = super::tables_mut(&mut self.app);
+        let mut left = wz_session_core::link::NeverLeft::default();
+        for group in crate::engine::groups_of(&self.faces).joins() {
+            // SAFETY: the session's lock is held for as long as its state is lent, past this try.
+            let key = unsafe { super::direct::PlaceKey::held() };
+            left.add(group.count_untold(tables, key));
+        }
+        left
     }
 
     #[cfg(not(wz_told_at_once))]

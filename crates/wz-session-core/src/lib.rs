@@ -659,6 +659,9 @@ pub mod selector_params;
 // no character searcher of `str` and no panic for a cut off a character's boundary.
 pub mod ascii_split;
 
+// The `@adv` chunks of an advanced entity's own keys, and the key such a key is made of.
+pub mod advanced_key;
+
 // The grammar of the `_time` selector parameter, its resolution against "now" and its
 // membership test: the one reading wz-zenoh-util's upstream-shaped `TimeRange` and
 // wz-ext-pubsub's cache filter both go through. No clock here; the caller names its instant type.

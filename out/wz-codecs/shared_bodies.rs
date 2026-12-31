@@ -40,6 +40,9 @@
 // module beside them, under no feature of a codec's: each codec names its
 // items as `super::shared_bodies::<item>`. The codecs an item reads or writes
 // are compiled wherever this module is.
+use sce_forge_runtime::codec::{CodecError, SceReader};
+use sce_forge_runtime::codec::{Bounded, ListView};
+use super::wireexpr::WireexprView;
 
 /// The scans, the admissions and the places the rules of the chains of the set name
 /// by place (docs/adr/0225, D7, fifth amendment): each value once, named by the
@@ -391,7 +394,7 @@ impl<'f, H: ?Sized + SetBodiesHook<'f>> ::sce_forge_runtime::codec::ChainBodiesS
     fn read<'n>(
         reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
         hook: &mut H,
-        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        entry_of: (::sce_forge_runtime::codec::ChainSite, u64),
         number: u8,
         body: &'f [u8],
         refuse_unread: bool,
@@ -430,4 +433,334 @@ impl<'f, H: ?Sized + SetBodiesHook<'f>> ::sce_forge_runtime::codec::ChainBodiesS
             _ => Ok(()),
         }
     }
+}
+
+/// The one read of the views of a set whose fields, imports and reads are
+/// alike (docs/adr/0225, D4 and D6). It writes each field of the frame, and each
+/// entry kept of its chains, into the place the view that calls it says it
+/// stands at, and answers nothing (docs/adr/0225, D4, amendment of 2026-12-28).
+#[doc(hidden)]
+#[allow(dead_code)]
+pub(super) struct ShapedView6D89A8982ADBC3D7;
+
+#[allow(dead_code)]
+impl<'a> ShapedView6D89A8982ADBC3D7 {
+    /// The read of every view of the shape: each chain walked through `_hook`
+    /// by the rule of its site the calling view hands it, so the hook is shown
+    /// each entry at the codec it read it for. Out of line, as a body read from two
+    /// sites or more is (docs/adr/0137).
+    /// Each field is stored in the place the calling view hands, and a body the
+    /// views embed read into its own by the inputs the view says
+    /// (docs/adr/0225, D4, amendment of 2026-12-28).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn read_into_with<H: ::sce_forge_runtime::codec::ChainHook<'a, super::ext_entry::ExtEntryView<'a>> + super::shared_bodies::SetBodiesHook<'a> + super::wireexpr::WireexprHook<'a> + super::ext_entry::ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _rule_extensions: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>>, _place_header: &mut u8, _place_id: &mut u64, _input0_keyexpr: ::sce_forge_runtime::codec::HandedInput, _place_keyexpr: &mut WireexprView<'a>, _place_extensions: &mut ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>, _hook: &mut H) {
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let header = {
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
+            raw[0]
+        };
+        let id = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        WireexprView::read_into_with(cursor, _place_keyexpr, (header >> 5) & 0x1, _input0_keyexpr.of(u32::from(header)), _hook);
+        #[allow(clippy::needless_late_init)]
+        let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
+        if (header & 0x80u8) != 0 {
+            let _rest = cursor.rest();
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, _rule_extensions, &mut _keep);
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
+        } else {
+            extensions = None;
+        }
+        *_place_header = header;
+        *_place_id = id;
+        *_place_extensions = extensions.into();
+
+    }
+}
+/// The one read of the views of a set whose fields, imports and reads are
+/// alike (docs/adr/0225, D4 and D6). It writes each field of the frame, and each
+/// entry kept of its chains, into the place the view that calls it says it
+/// stands at, and answers nothing (docs/adr/0225, D4, amendment of 2026-12-28).
+#[doc(hidden)]
+#[allow(dead_code)]
+pub(super) struct ShapedView7181C8CCBBDE40AC;
+
+#[allow(dead_code)]
+impl<'a> ShapedView7181C8CCBBDE40AC {
+    /// The read of every view of the shape: each chain walked through `_hook`
+    /// by the rule of its site the calling view hands it, so the hook is shown
+    /// each entry at the codec it read it for. Out of line, as a body read from two
+    /// sites or more is (docs/adr/0137).
+    /// What the views keep of a chain is each one's own: a view makes the keep
+    /// of that walk over the places it keeps in, and hands it beside the rule
+    /// (docs/adr/0225, D4, amendment of 2026-12-26).
+    /// Each field is stored in the place the calling view hands, and a body the
+    /// views embed read into its own by the inputs the view says
+    /// (docs/adr/0225, D4, amendment of 2026-12-28).
+    #[inline(never)]
+    pub(super) fn read_into_with<H: ::sce_forge_runtime::codec::ChainHook<'a, super::ext_entry::ExtEntryView<'a>> + super::ext_entry::ExtEntryHook<'a>, A0: ::sce_forge_runtime::codec::Admits>(cursor: &mut SceReader<'a>, _rule_extensions: ::sce_forge_runtime::codec::ChainSiteRule<A0>, _keep_extensions: &mut ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'a>, 0, (), ::sce_forge_runtime::codec::NoFirst, ::sce_forge_runtime::codec::KeepsOf<'_, 'a, A0>>, _place_header: &mut u8, _place_id: &mut u64, _place_extensions: &mut ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>, _hook: &mut H) where A0::Bodies: ::sce_forge_runtime::codec::ChainBodiesShown<'a, H> {
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let header = {
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
+            raw[0]
+        };
+        let id = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        #[allow(clippy::needless_late_init)]
+        let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
+        if (header & 0x80u8) != 0 {
+            let _rest = cursor.rest();
+            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, _rule_extensions, _keep_extensions);
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
+        } else {
+            extensions = None;
+        }
+        *_place_header = header;
+        *_place_id = id;
+        *_place_extensions = extensions.into();
+
+    }
+}
+/// The one read of the views of a set whose fields, imports and reads are
+/// alike (docs/adr/0225, D4 and D6). It writes each field of the frame, and each
+/// entry kept of its chains, into the place the view that calls it says it
+/// stands at, and answers nothing (docs/adr/0225, D4, amendment of 2026-12-28).
+#[doc(hidden)]
+#[allow(dead_code)]
+pub(super) struct ShapedViewAFCAD4A6D342662D;
+
+#[allow(dead_code)]
+impl<'a> ShapedViewAFCAD4A6D342662D {
+    /// The read of every view of the shape: each chain walked through `_hook`
+    /// by the rule of its site the calling view hands it, so the hook is shown
+    /// each entry at the codec it read it for. Out of line, as a body read from two
+    /// sites or more is (docs/adr/0137).
+    /// Each field is stored in the place the calling view hands, and a body the
+    /// views embed read into its own by the inputs the view says
+    /// (docs/adr/0225, D4, amendment of 2026-12-28).
+    #[inline(never)]
+    pub(super) fn read_into_with<H: ::sce_forge_runtime::codec::ChainHook<'a, super::ext_entry::ExtEntryView<'a>> + super::shared_bodies::SetBodiesHook<'a> + super::ext_entry::ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _rule_extensions: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>>, _place_header: &mut u8, _place_extensions: &mut ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>, _hook: &mut H) {
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let header = {
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
+            raw[0]
+        };
+        #[allow(clippy::needless_late_init)]
+        let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
+        if (header & 0x80u8) != 0 {
+            let _rest = cursor.rest();
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, _rule_extensions, &mut _keep);
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
+        } else {
+            extensions = None;
+        }
+        *_place_header = header;
+        *_place_extensions = extensions.into();
+
+    }
+}
+/// The document name of the codec that declares the chain `site` and the id of
+/// the chain's field, of the set; `None` for a site of none of
+/// them (docs/adr/0225, D7, sixteenth amendment).
+#[allow(dead_code)]
+pub fn chain_site_name(
+    site: ::sce_forge_runtime::codec::ChainSite,
+) -> Option<(&'static str, &'static str)> {
+    const NAMES: &[::sce_forge_runtime::codec::ChainSiteNames] = &[
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x2a9e2bd7),
+            codec_end: 10,
+            field_end: 20,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x8a6cb911),
+            codec_end: 30,
+            field_end: 40,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x86a9aaf0),
+            codec_end: 54,
+            field_end: 64,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0xfbdaea89),
+            codec_end: 79,
+            field_end: 89,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x0dad6e22),
+            codec_end: 99,
+            field_end: 109,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x84c68a2e),
+            codec_end: 116,
+            field_end: 126,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x59d47c42),
+            codec_end: 129,
+            field_end: 139,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x5f9685df),
+            codec_end: 151,
+            field_end: 161,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0xabc21183),
+            codec_end: 169,
+            field_end: 179,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0xbabb7610),
+            codec_end: 186,
+            field_end: 196,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x9c08ea80),
+            codec_end: 203,
+            field_end: 213,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0xba0c7554),
+            codec_end: 216,
+            field_end: 226,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x638ee908),
+            codec_end: 230,
+            field_end: 240,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x3514b2ec),
+            codec_end: 245,
+            field_end: 255,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x95b395b6),
+            codec_end: 260,
+            field_end: 270,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x06ca09f9),
+            codec_end: 277,
+            field_end: 287,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x4781c983),
+            codec_end: 295,
+            field_end: 305,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x412441ab),
+            codec_end: 319,
+            field_end: 329,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x37818e4b),
+            codec_end: 343,
+            field_end: 353,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x9b04f7b7),
+            codec_end: 367,
+            field_end: 377,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x50480396),
+            codec_end: 392,
+            field_end: 402,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x97fee745),
+            codec_end: 427,
+            field_end: 437,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0xd64d92a8),
+            codec_end: 459,
+            field_end: 469,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0xc538721a),
+            codec_end: 483,
+            field_end: 493,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x252f2627),
+            codec_end: 507,
+            field_end: 517,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x25e06e45),
+            codec_end: 537,
+            field_end: 547,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x707f5ed8),
+            codec_end: 560,
+            field_end: 570,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0xd320c46b),
+            codec_end: 584,
+            field_end: 594,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x8f739433),
+            codec_end: 606,
+            field_end: 616,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x7fd4e3c2),
+            codec_end: 632,
+            field_end: 642,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0xb87d2ba7),
+            codec_end: 659,
+            field_end: 669,
+        },
+        ::sce_forge_runtime::codec::ChainSiteNames {
+            site: ::sce_forge_runtime::codec::ChainSite::new(0x3d576d7c),
+            codec_end: 681,
+            field_end: 691,
+        },
+    ];
+    ::sce_forge_runtime::codec::chain_site_text(site, "decl_finalextensionsdecl_kexprextensionsdecl_queryableextensionsdecl_subscriberextensionsdecl_tokenextensionsdeclareextensionserrextensionsext_envelopeextensionsinterestextensionsmsg_delextensionsmsg_putextensionsoamextensionspushextensionsqueryextensionsreplyextensionsrequestextensionsresponseextensionsresponse_finalextensionsscouting_helloextensionsscouting_scoutextensionstransport_closeextensionstransport_fragment_headerextensionstransport_frame_headerextensionstransport_initextensionstransport_joinextensionstransport_keep_aliveextensionstransport_oamextensionstransport_openextensionsundecl_kexprextensionsundecl_queryableextensionsundecl_subscriberextensionsundecl_tokenextensions", NAMES)
 }
