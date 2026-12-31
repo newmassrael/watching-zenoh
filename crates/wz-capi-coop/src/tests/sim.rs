@@ -7138,11 +7138,13 @@ impl Sim {
             feature = "queryable",
             feature = "connectivity",
             feature = "liveliness",
-            feature = "interest-answer"
+            feature = "interest-answer",
+            feature = "lost-declarations-asked"
         ),
         all(
             feature = "group",
             feature = "multicast-beside-unicast",
+            feature = "push",
             feature = "udp-listen",
             feature = "liveliness",
             feature = "filter-listeners"
