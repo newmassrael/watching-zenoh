@@ -2666,8 +2666,8 @@ impl SessionRows {
 pub(crate) struct PlacesWait {
     /// The places of the ABI's advanced subscribers: none for a table of no place.
     pub(crate) subscribers: Option<crate::image::WaitingSlots>,
-    /// Those of its advanced publishers past the subscribers', named from their end, from which they
-    /// are lent down ([`PlacesPer::lent_down`]).
+    /// Those of its advanced publishers past the subscribers', lent from their end down
+    /// ([`PlacesPer::lent_down`]).
     pub(crate) publishers: Option<crate::image::WaitingSlots>,
     /// The memory of the session's advanced caches past what the first of them writes: none for a
     /// session that keeps none, or where those pages hold it whole.
@@ -2697,7 +2697,8 @@ impl PlacesWait {
                 // Every place of a table waits for the entity it is lent to.
                 let slots = Some(crate::image::WaitingSlots {
                     at: if row.per.lent_down() {
-                        at.offset().saturating_add(bytes.saturating_mul(count))
+                        // The links lie past the places.
+                        at.offset()
                     } else {
                         at.past(LentByteCells::links_bytes(count)).offset()
                     },
@@ -3233,9 +3234,13 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
                     kept,
                 })
             };
+            // The slots beside one another end where the pools' bytes do.
+            let beside = rows.beside_slots();
+            let below = beside.0.saturating_mul(beside.1);
+            let end = start.saturating_add(bytes);
             (
                 waits(start, rows.apart_slots()),
-                waits(start.saturating_add(bytes), rows.beside_slots()),
+                waits(end.saturating_sub(below), beside),
             )
         };
         #[cfg(not(wz_peer_pools))]
@@ -3258,7 +3263,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
             places
                 .subscribers
                 .zip(places.publishers)
-                .is_none_or(|(first, next)| first.at < next.at),
+                .is_none_or(|(first, next)| first.end() <= next.at),
             "the subscribers' table before the publishers' (`AbiPlaces::ROWS`)"
         );
         let placed = places != PlacesWait::default();
