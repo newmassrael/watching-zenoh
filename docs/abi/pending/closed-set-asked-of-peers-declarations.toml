@@ -1,0 +1,10 @@
+summary = '''
+A session on a closed key set (`zext_config_set_key_set`) asks the set of what a peer declares: a
+subscriber, a queryable or a token is taken where its key expression meets a key of the set, or a key
+the library derives of one, `<key>/@adv/...`. One that meets none takes no room, matches no publisher or
+querier and is told to no listener. Before, every declaration of a peer was held, and one past the room for
+them opened the write filter of every publisher and querier of the session.
+'''
+change = "meaning"
+reason = '''the owner approved this change on 2026-12-31: the header already said that a closed session takes a key a peer declares only as the set admits it, and a declaration that meets no key of the set reaches nothing of the session.'''
+approved_by = "the owner, 2026-12-31"

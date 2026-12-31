@@ -758,71 +758,59 @@ const _: () = assert!(
             == core::mem::offset_of!(z_view_string_t, _len)
 );
 
-/// When [`slice_from`] refuses a null source.
-#[derive(Clone, Copy)]
-enum NullSource {
-    /// Unless the length is zero: a null buffer of no bytes is an empty value.
-    Counted,
-    /// Always.
-    Refused,
-}
-
 /// Which constructor of a payload, a slice or a string [`slice_from`] runs, as a row of facts its
 /// one body reads: what it makes, whether it copies its source or describes it (a view, a static
-/// alias, or the caller's buffer taken with its deleter), how it reads it (counted, or up to its
-/// NUL), and when a null source is refused. A value of four bytes, so a shell hands it in a
-/// register.
+/// alias, or the caller's buffer taken with its deleter), and how it reads it (counted, or up to its
+/// NUL). Which null source is refused follows from the last: a null text always, as zenoh-pico
+/// measures it with `strlen`, and a null buffer unless it counts no bytes, which is an empty value
+/// (`vendor/zenoh-pico/include/zenoh-pico/collections/slice.h` @
+/// `static inline _z_slice_t _z_slice_alias_buf(const uint8_t *p, size_t len) {`). A value of three
+/// bytes, so a shell hands it in a register.
 #[derive(Clone, Copy)]
 pub(crate) struct SliceMode {
     makes: Makes,
     copies: bool,
     nul: bool,
-    null: NullSource,
 }
 
 impl SliceMode {
     /// A row of the table.
-    const fn row(makes: Makes, copies: bool, nul: bool, null: NullSource) -> Self {
-        Self {
-            makes,
-            copies,
-            nul,
-            null,
-        }
+    const fn row(makes: Makes, copies: bool, nul: bool) -> Self {
+        Self { makes, copies, nul }
     }
 
     /// `z_bytes_copy_from_buf`: a null buffer of some length is refused, as zenoh-pico holds a
     /// slice it copies to have bytes where it has a length
     /// (`vendor/zenoh-pico/src/collections/slice.c` @
     /// `assert(src->len == 0 || src->start != NULL);`).
-    const BYTES_COPY: Self = Self::row(Makes::Bytes, true, false, NullSource::Counted);
+    const BYTES_COPY: Self = Self::row(Makes::Bytes, true, false);
     /// `z_bytes_copy_from_str`.
-    const BYTES_COPY_STR: Self = Self::row(Makes::Bytes, true, true, NullSource::Refused);
+    const BYTES_COPY_STR: Self = Self::row(Makes::Bytes, true, true);
     /// `z_bytes_from_buf`: the payload describes the source; a null buffer of some length is
     /// refused, as `z_bytes_from_static_buf` refuses it.
-    const BYTES_TAKE: Self = Self::row(Makes::Bytes, false, false, NullSource::Counted);
+    const BYTES_TAKE: Self = Self::row(Makes::Bytes, false, false);
     /// `z_bytes_from_static_str`: the payload describes the source and never frees it.
-    const BYTES_STATIC_STR: Self = Self::row(Makes::Bytes, false, true, NullSource::Refused);
+    const BYTES_STATIC_STR: Self = Self::row(Makes::Bytes, false, true);
     /// `z_bytes_from_str`: the payload describes the source.
-    const BYTES_TAKE_STR: Self = Self::row(Makes::Bytes, false, true, NullSource::Refused);
+    const BYTES_TAKE_STR: Self = Self::row(Makes::Bytes, false, true);
     /// `z_slice_copy_from_buf`.
-    const SLICE_COPY: Self = Self::row(Makes::Slice, true, false, NullSource::Counted);
+    const SLICE_COPY: Self = Self::row(Makes::Slice, true, false);
     /// `z_slice_from_buf`: the slice describes the source.
-    const SLICE_TAKE: Self = Self::row(Makes::Slice, false, false, NullSource::Counted);
+    const SLICE_TAKE: Self = Self::row(Makes::Slice, false, false);
     /// `z_view_slice_from_buf`.
-    const SLICE_VIEW: Self = Self::row(Makes::SliceView, false, false, NullSource::Refused);
+    const SLICE_VIEW: Self = Self::row(Makes::SliceView, false, false);
     /// `z_string_copy_from_substr`.
-    const STRING_COPY: Self = Self::row(Makes::String, true, false, NullSource::Counted);
+    const STRING_COPY: Self = Self::row(Makes::String, true, false);
     /// `z_string_copy_from_str`: a null text is refused, as zenoh-pico measures it with `strlen`
     /// (`vendor/zenoh-pico/src/collections/string.c` @
     /// `s._slice = _z_slice_copy_from_buf((uint8_t *)value, strlen(value));`).
-    const STRING_COPY_STR: Self = Self::row(Makes::String, true, true, NullSource::Refused);
+    const STRING_COPY_STR: Self = Self::row(Makes::String, true, true);
     /// `z_string_from_str`: the string describes the source.
-    const STRING_TAKE_STR: Self = Self::row(Makes::String, false, true, NullSource::Refused);
+    const STRING_TAKE_STR: Self = Self::row(Makes::String, false, true);
     /// `z_view_string_from_substr`.
-    const STRING_VIEW: Self = Self::row(Makes::StringView, false, false, NullSource::Refused);
+    const STRING_VIEW: Self = Self::row(Makes::StringView, false, false);
     /// `z_view_string_from_str`.
-    const STRING_VIEW_STR: Self = Self::row(Makes::StringView, false, true, NullSource::Refused);
+    const STRING_VIEW_STR: Self = Self::row(Makes::StringView, false, true);
 }
 
 /// Make at `out` what `mode` says of the `len` bytes at `data` (of its NUL-terminated text for
@@ -855,10 +843,7 @@ unsafe fn slice_from(
         } else {
             len
         };
-        let refused = match mode.null {
-            NullSource::Counted => data.is_null() && len != 0,
-            NullSource::Refused => data.is_null(),
-        };
+        let refused = data.is_null() && (mode.nul || len != 0);
         let makes = mode.makes;
         if matches!(makes, Makes::SliceView | Makes::StringView) {
             // A slice's view and a string's are one layout of a start and a length. A refusal is of
@@ -3326,11 +3311,11 @@ mod slice_from_tests {
     }
 
     /// What each constructor answers for a null source and for no place to write in: a payload,
-    /// a slice or a string made from a null buffer of some length is refused and one of no bytes
-    /// is empty, every other null source, a string copied from a null text among them, is
-    /// refused; a constructor that takes a buffer runs its deleter when refused, whatever it
-    /// makes. Turned red by a refused string's deleter never run, or by one mode's rule read as
-    /// another's, such as `bytes_from_static_buf` refusing a null buffer of no bytes.
+    /// a slice, a string or a view of either made from a null buffer of some length is refused and
+    /// one of no bytes is empty, and a null text, whose length is what it is read for, is refused; a
+    /// constructor that takes a buffer runs its deleter when refused, whatever it makes. Turned red
+    /// by a refused string's deleter never run, by `bytes_from_static_buf` refusing a null buffer of
+    /// no bytes, or by a view refusing one (`slice_from`), which zenoh-pico makes empty.
     #[test]
     fn each_constructor_answers_a_null_source_as_its_export_did() {
         // SAFETY: as above.
@@ -3359,27 +3344,43 @@ mod slice_from_tests {
             assert!(slice.handle.is_null(), "a refused slice is left null");
             assert_eq!(z_slice_copy_from_buf(&mut slice, null, 0), Z_OK);
             z_slice_drop(z_slice_move(&mut slice));
-            let mut view = core::mem::MaybeUninit::<z_view_slice_t>::uninit();
-            assert_eq!(
-                z_view_slice_from_buf(view.as_mut_ptr(), null, 0),
-                Z_ERR_NULL
-            );
+            let mark = b"x";
+            let mut view = z_view_slice_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
+            assert_eq!(z_view_slice_from_buf(&mut view, null, 0), Z_OK);
+            assert_eq!((view._start, view._len), (null, 0), "an empty view");
+            assert!(z_slice_is_empty(z_view_slice_loan(&view)));
+            assert_eq!(z_view_slice_from_buf(&mut view, null, 3), Z_ERR_NULL);
             let mut string = z_owned_string_t::null_value();
             assert_eq!(z_string_copy_from_substr(&mut string, text, 3), Z_ERR_NULL);
             assert!(string.handle.is_null(), "a refused string is left null");
             assert_eq!(z_string_copy_from_str(&mut string, text), Z_ERR_NULL);
             assert!(string.handle.is_null(), "a refused string is left null");
-            let mark = b"x";
+            assert_eq!(z_string_copy_from_substr(&mut string, text, 0), Z_OK);
+            assert_eq!(string_of(&string), b"", "an empty string");
+            z_string_drop(z_string_move(&mut string));
             let mut view_string = z_view_string_t {
                 _start: mark.as_ptr(),
                 _len: 7,
                 _pad: [0; 2],
             };
+            assert_eq!(z_view_string_from_substr(&mut view_string, text, 0), Z_OK);
             assert_eq!(
-                z_view_string_from_substr(&mut view_string, text, 0),
+                (view_string._start, view_string._len),
+                (null, 0),
+                "an empty view"
+            );
+            assert!(z_string_is_empty(crate::keyexpr::z_view_string_loan(
+                &view_string
+            )));
+            assert_eq!(
+                z_view_string_from_substr(&mut view_string, text, 3),
                 Z_ERR_NULL
             );
-            assert_eq!(view_string._len, 0, "a refused view is left empty");
+            assert_eq!(z_view_string_from_str(&mut view_string, text), Z_ERR_NULL);
 
             let runs = AtomicUsize::new(0);
             let context = core::ptr::from_ref(&runs).cast_mut().cast::<c_void>();

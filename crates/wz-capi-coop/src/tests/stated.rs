@@ -25,6 +25,8 @@ pub(crate) struct Stated {
     listen: Vec<String>,
     /// The groups the session joins, which the config counts once the open is handed them.
     pub(crate) groups: Vec<GroupJoin>,
+    /// What the session's arena is reserved from.
+    memory: crate::arena::AnyMemory,
     /// What the session's links state apart from the session's (`link-settings`).
     #[cfg(feature = "link-settings")]
     statements: wz_session_core::link_settings::LinkStatements,
@@ -41,6 +43,7 @@ impl Stated {
             dial: Vec::new(),
             listen: Vec::new(),
             groups: Vec::new(),
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             #[cfg(feature = "link-settings")]
             statements: wz_session_core::link_settings::LinkStatements::new(),
         }
@@ -69,6 +72,23 @@ impl Stated {
     /// This, under `limits`.
     pub(crate) fn under(self, limits: SessionLimits) -> Self {
         Self { limits, ..self }
+    }
+
+    /// This, its arena over the system's fresh pages, as a host ABI's sessions have theirs
+    /// (`crate::arena::HostPages`): the open writes the rows it uses alone, where over the
+    /// allocator's bytes it writes each row of every link the build admits. What a test that opens
+    /// thousands of sessions opens them from.
+    #[cfg(all(
+        feature = "group",
+        feature = "app-transport",
+        feature = "liveliness",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(crate) fn over_fresh_pages(self) -> Self {
+        Self {
+            memory: crate::arena::AnyMemory::of(&crate::arena::HostPages),
+            ..self
+        }
     }
 
     /// This, joining `groups` in place of what it joined.
@@ -306,7 +326,7 @@ impl<
 {
     /// The open of `config` over `links` by the one way a session is opened
     /// (`Session::open_made_in`): under the policies a session resolves by default, holding no
-    /// key ids, its arena the allocator's.
+    /// key ids, its arena from the memory `config` states, the allocator's by default.
     pub(crate) fn open_stated(
         links: L,
         clock: C,
@@ -325,6 +345,7 @@ impl<
         config: Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> Result<EngineHold<Self>, crate::OpenError> {
+        let memory = config.memory;
         Self::open_made_in(
             links,
             clock,
@@ -333,7 +354,7 @@ impl<
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
+                memory,
                 plan: crate::arena::PlanFrom::config(),
             },
         )

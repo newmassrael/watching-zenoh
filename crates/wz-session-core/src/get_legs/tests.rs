@@ -34,6 +34,25 @@ fn each_groups_count_is_kept_by_its_place() {
     );
 }
 
+/// A group owes no more than the bound says, and a bound past what it owes, or on a link or on a group
+/// that ended, changes nothing. Turned red by a bound that raises a count, or by one that leaves the
+/// bit of a group that owes nothing.
+#[cfg(feature = "session-multicast")]
+#[test]
+fn a_group_owes_no_more_than_its_bound() {
+    let mut owed = OwedLegs::<1, 2>::NONE;
+    assert_eq!(owed.owe(4, LegOwes::Members(3)), Some(3));
+    assert_eq!(owed.owe(9, LegOwes::Final), Some(1));
+    for (most, changes, left) in [(4, false, 3), (3, false, 3), (1, true, 1), (0, true, 0)] {
+        assert_eq!(owed.at_most(4, most), changes, "{most}");
+        assert_eq!(owed.group_finals(4), left, "{most}");
+    }
+    assert!(!owed.owes(4), "it owes nothing, and its bit says so");
+    assert!(!owed.at_most(4, 0), "an ended group");
+    assert!(!owed.at_most(9, 0), "a link");
+    assert!(owed.owes(9));
+}
+
 /// The counts that still owe stay found when a group before them ends, by its last Final, its loss or
 /// its legs taken back. CONTROL: each count is read before anything ends. Turned red by a walk of the
 /// counts that stops at an entry that ended, past which it reads nothing, or by a column read as asked

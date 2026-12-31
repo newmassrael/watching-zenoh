@@ -1680,7 +1680,7 @@ lease-beside-read = [
     "wz-capi-coop?/lease-beside-read",
     "wz-session-core/carries-lease-beside-read",
 ]
-# `thread-names`: each thread the library starts (the read task, a team's owners, a stream's
+# `thread-names`: each thread the library starts (the read task, the paths' tasks, a team's owners, a stream's
 # supervision) names itself by its role and how many of the role's threads were started before it
 # (`wz-host-sync`'s `thread-names`), as zenoh names each thread of its runtimes, so the system's
 # tools and a reader of the process's threads tell it apart. Off, as zenoh-pico starts its tasks
@@ -2587,12 +2587,16 @@ name = "wz_capi_pico_system"
 path = "tests/system/main.rs"
 required-features = ["os-host", "peer", "multi-thread"]
 
-# Two more of them, each an executable of its own: one reads the process's event log, where another
-# test's session would write, and one states the runtime's limits, which is before the process's
-# first object.
+# Three more of them, each an executable of its own: one reads the process's event log, where another
+# test's session would write, one counts the calls its library makes to the host, and one states the
+# runtime's limits, which is before the process's first object.
 [[test]]
 name = "wz_capi_pico_tls_handshake_drop_event"
 path = "tests/system/tls_handshake_drop_event.rs"
+
+[[test]]
+name = "wz_capi_pico_dialled_datagram_reads"
+path = "tests/system/dialled_datagram_reads.rs"
 
 [[test]]
 name = "wz_capi_pico_open_takes_no_clock_bound_from_the_environment"

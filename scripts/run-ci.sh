@@ -5922,8 +5922,10 @@ layer_c0_test_discipline() {
     # forbids somewhere it requires somewhere else.
     _runci_leg capability_cost_gate.selftest -- python3 scripts/lib/capability_cost_gate.py --selftest
     # A library is the same bytes built in two directories (`--run`, two builds a case, run by
-    # hand or on a schedule): here its reading of a tree's files, of readelf and of a difference.
+    # hand or on a schedule): here its reading of a tree's files, of readelf and of a difference,
+    # and a small library with C built by the packaging rule in two places.
     _runci_leg build_path_independence.selftest -- python3 scripts/lib/build_path_independence.py --selftest
+    _runci_leg build_path_independence --after build_path_independence.selftest -- python3 scripts/lib/build_path_independence.py --check
     # What a build reads, from its own records, and the digest a package is keyed by: its readers of
     # dep-info and of build scripts' declarations, and a build laid out on disk whose digest a
     # document leaves and every read file moves. Layer C1pd holds it to a real build.

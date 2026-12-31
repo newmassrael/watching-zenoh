@@ -2198,12 +2198,13 @@ pub trait EventSink {
         self.event(IterationEvent::InPlace(record));
     }
 
-    /// `record`, the declaration of a key under a number, of a reliable frame the walk passes over as
-    /// one that came late (`SessionLinkActions::brings_late_keys`): a host that holds no key by that
-    /// number takes it as one handed in its turn ([`Self::record`]). A sink around another tells that
-    /// one. Defaults to nothing.
-    fn late_key(&mut self, record: InPlaceRecord<'_, '_>) {
-        let _ = record;
+    /// Whether the declaration of a key under the number `id`, of a reliable frame the walk passes over
+    /// as one that came late (`SessionLinkActions::brings_late_keys`), is handed as one in its turn
+    /// ([`Self::record`]): a host that holds no key by that number takes it. A sink around another asks
+    /// that one. Defaults to none.
+    fn takes_late_key(&mut self, id: crate::wire_id::ExprId) -> bool {
+        let _ = id;
+        false
     }
 
     /// Whether this host is handed a Query as what it asks and not as its view: a record whose
@@ -2526,7 +2527,7 @@ pub(crate) enum ReadTo<'f> {
         feature = "storage-profile"
     ))]
     Kept(&'f &'f str),
-    /// To be stepped over, the sink told the keys they declare ([`EventSink::late_key`]).
+    /// To be stepped over, the sink asked of the keys they declare ([`EventSink::takes_late_key`]).
     #[cfg(all(feature = "session-unicast", feature = "storage-profile"))]
     LateKeys,
     /// To be stepped over, each shown to this.
@@ -3607,9 +3608,30 @@ pub(crate) fn lent_in_place<'r, 'f>(
     }
 }
 
-/// Say of `one`, a record the walk passes over, what `place` has it read for: the key it declares under
-/// a number is told `sink` ([`EventSink::late_key`]), or it is shown to the look the walk was made for
-/// ([`LentWalk::shown_to`]). Whether the walk ends behind it.
+/// Whether `sink` takes `one`, a record of a frame the walk steps over as one that came late: the
+/// declaration of a key under a number it holds none by ([`EventSink::takes_late_key`]).
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "session-unicast",
+    feature = "storage-profile",
+    feature = "codec-declare"
+))]
+#[inline(always)]
+fn takes_late<'f, F: EventSink + ?Sized>(
+    one: crate::network_message::WalkedRecord<'_, 'f>,
+    place: &RecordPlace<'f, 'f>,
+    sink: &mut F,
+) -> bool {
+    if !matches!(place.to, ReadTo::LateKeys) {
+        return false;
+    }
+    let record = lent_in_place(one, place.reliable, place.sn, place.priority);
+    let declare = record.as_ref().and_then(InPlaceRecord::lent_declare);
+    matches!(declare.and_then(LentDeclare::numbered_key), Some((id, true)) if sink.takes_late_key(id))
+}
+
+/// Show `one`, a record the walk passes over, to the look the walk was made for
+/// ([`LentWalk::shown_to`]), where it was made for one. Whether the walk ends behind it.
 #[cfg(any(
     all(
         feature = "codec-frame",
@@ -3629,31 +3651,16 @@ pub(crate) fn lent_in_place<'r, 'f>(
     )
 ))]
 #[inline(always)]
-fn pass_over<'f, F: EventSink + ?Sized>(
+fn pass_over<'f>(
     one: crate::network_message::WalkedRecord<'_, 'f>,
     place: &RecordPlace<'f, 'f>,
-    sink: &mut F,
 ) -> bool {
     match place.to {
         #[cfg(any(wz_keeps_unmet, wz_hears_lists))]
         ReadTo::Look(look) => lent_in_place(one, place.reliable, place.sn, place.priority)
             .is_some_and(|record| !look(&record)),
-        #[cfg(all(
-            feature = "session-unicast",
-            feature = "storage-profile",
-            feature = "codec-declare"
-        ))]
-        ReadTo::LateKeys => {
-            if let Some(record) = lent_in_place(one, place.reliable, place.sn, place.priority) {
-                let named = record.lent_declare().and_then(LentDeclare::numbered_key);
-                if matches!(named, Some((_, true))) {
-                    sink.late_key(record);
-                }
-            }
-            false
-        }
         _ => {
-            let _ = (one, sink);
+            let _ = one;
             false
         }
     }
@@ -3754,10 +3761,27 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         &mut self,
         one: crate::network_message::WalkedRecord<'_, 'f>,
     ) -> Result<(), crate::parse_error::InboundParseError> {
-        // A walk that lends nothing has read the record to step over it.
-        if !self.lends {
-            self.may_stop |= pass_over(one, self.place, &mut *self.on_event);
-            return Ok(());
+        // A walk that lends nothing has read the record to step over it, but for a key that came late.
+        let lends = self.lends;
+        if !lends {
+            #[cfg(all(
+                feature = "codec-frame",
+                feature = "session-unicast",
+                feature = "storage-profile",
+                feature = "codec-declare"
+            ))]
+            let taken = takes_late(one, self.place, &mut *self.on_event);
+            #[cfg(not(all(
+                feature = "codec-frame",
+                feature = "session-unicast",
+                feature = "storage-profile",
+                feature = "codec-declare"
+            )))]
+            let taken = false;
+            if !taken {
+                self.may_stop |= pass_over(one, self.place);
+                return Ok(());
+            }
         }
         // One place makes the record and hands it on, whichever column it goes on with. A record
         // left is handed once its read has returned (`Self::asked_read`).
@@ -3769,10 +3793,11 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
             ..*self.place
         };
         hand_lent_record(one, place, &mut *self.on_event, true);
-        self.dispatched = true;
+        // The frame a late key came in is one of no records.
+        self.dispatched |= lends;
         // What the member's row keeps is asked of the next record before it is handed.
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        if self.reaches {
+        if self.reaches && lends {
             self.on_event.hold();
         }
         Ok(())
@@ -4695,8 +4720,9 @@ impl<'a> LentWalk<'a> {
     /// counted, no empty frame is told and the host's end of the records is not called, and the
     /// walk answers how far into the payload the records went. Where a receive must know where a
     /// `Frame` it dropped ends in its batch, it is read by the one record reader the records it
-    /// lends go through, and no second walk of records is built for it. The host is told the keys a
-    /// frame that came `late` declares ([`EventSink::late_key`]).
+    /// lends go through, and no second walk of records is built for it. The host is asked of
+    /// each key a frame that came `late` declares, and handed the declaration of one it takes
+    /// ([`EventSink::takes_late_key`]).
     #[cfg(all(feature = "session-unicast", feature = "storage-profile"))]
     pub(crate) fn unlent(mut self, late: bool) -> Self {
         self.lends = false;
@@ -6737,7 +6763,10 @@ mod lending_walk_tests {
         handed: Vec<RecordKind>,
         events: usize,
         ended: usize,
-        late: Vec<(u64, crate::wire_id::ExprId)>,
+        #[cfg(feature = "codec-declare")]
+        late: Vec<crate::wire_id::ExprId>,
+        #[cfg(feature = "codec-declare")]
+        takes_late: bool,
     }
 
     impl Host {
@@ -6751,7 +6780,10 @@ mod lending_walk_tests {
                 handed: Vec::new(),
                 events: 0,
                 ended: 0,
+                #[cfg(feature = "codec-declare")]
                 late: Vec::new(),
+                #[cfg(feature = "codec-declare")]
+                takes_late: false,
             }
         }
     }
@@ -6776,12 +6808,9 @@ mod lending_walk_tests {
         }
 
         #[cfg(feature = "codec-declare")]
-        fn late_key(&mut self, record: InPlaceRecord<'_, '_>) {
-            let named = record
-                .lent_declare()
-                .and_then(super::LentDeclare::numbered_key);
-            self.late
-                .push((record.sn(), named.map_or(0, |(number, _)| number)));
+        fn takes_late_key(&mut self, id: crate::wire_id::ExprId) -> bool {
+            self.late.push(id);
+            self.takes_late
         }
 
         fn passes_interests(&self) -> bool {
@@ -6938,9 +6967,10 @@ mod lending_walk_tests {
         assert_eq!((host.handed.len(), host.events, host.ended), (0, 0, 0));
     }
 
-    /// Of a payload stepped over as one that came late the host is told each key declared under a
-    /// number, by the frame's number, and nothing else; of one stepped over as any other, nothing.
-    /// Turned red by a walk that tells a value, or a key taken back.
+    /// Of a payload stepped over as one that came late the host is asked of each key declared under a
+    /// number, is handed the declaration where it takes it, and nothing else; of one stepped over as
+    /// any other, nothing. Turned red by a walk that asks of a value or a key taken back, and by one
+    /// that hands what the host did not take.
     #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
     #[test]
     fn a_payload_that_came_late_tells_its_keys_alone() {
@@ -6954,7 +6984,7 @@ mod lending_walk_tests {
         )));
         let taken_back = wire(fx::declare_envelope_undecl_kexpr(fx::undecl_kexpr(6)));
         let payload = [push(), declared, taken_back, push()].concat();
-        for (late, told) in [(false, &[][..]), (true, &[(9, 5)])] {
+        for (late, takes_late) in [(false, false), (false, true), (true, false), (true, true)] {
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
             let mut walk = LentWalk::new(
@@ -6969,10 +6999,14 @@ mod lending_walk_tests {
             )
             .unlent(late);
             let mut host = Host::new(usize::MAX, false);
+            host.takes_late = takes_late;
             let answer = host.walk_lent(&mut walk).expect("the payload walks");
-            assert_eq!(answer, (payload.len(), false), "late {late}");
-            assert_eq!(host.late, told, "late {late}");
-            assert_eq!((host.handed.len(), host.events, host.ended), (0, 0, 0));
+            let what = alloc::format!("late {late}, takes {takes_late}");
+            assert_eq!(answer, (payload.len(), false), "{what}");
+            assert_eq!(host.late, &[5][..usize::from(late)], "{what}");
+            let handed = &[RecordKind::Declare][..usize::from(late && takes_late)];
+            assert_eq!(host.handed, handed, "{what}");
+            assert_eq!((host.events, host.ended), (0, 0), "{what}");
         }
     }
 

@@ -27,7 +27,8 @@ pub enum PushOutcome {
     /// The link failed a batch this push handed it: the message's own, or one it sent to make
     /// room for the message. What that batch held is lost, its number the next one's. Never a
     /// batch its link had no room to begin and the place keeps, or one whose link took it and
-    /// owes part of it: those still leave, and the message is [`Self::Pushed`]. Never through a
+    /// owes part of it: those still leave, and the message is [`Self::Pushed`]. Never one its link
+    /// let go for want of room: the message found none either ([`Self::Congested`]). Never through a
     /// wire that tells no loss (`send_place::PlaceWire::TELLS_LOSS`).
     Lost,
     /// No room was found within the message's deadline: answered as sent, or told its sender, as

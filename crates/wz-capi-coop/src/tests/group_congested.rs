@@ -6,10 +6,9 @@
 //! makes of it is the session's `multicast-send-hold` policy, which only a build with the hold
 //! can turn on: on, the link keeps the frame and the next put offers it first and waits for the
 //! socket within its own wait; off, the put waits within that wait for the socket to take the
-//! frame, and is a counted drop past it, where zenoh-pico's waits in its socket for good. The
-//! member and its socket are the simulated world's (`tests::world_group`),
-//! so a wait spends the world's clock alone and its length is read to the microsecond, and what
-//! another thread or the network card does while a sender waits runs inside that wait
+//! frame, and is a counted drop past it. The member and its socket are the simulated world's
+//! (`tests::world_group`), so a wait spends the world's clock alone and its length is read to the
+//! microsecond, and what another thread or the network card does while a sender waits runs inside that wait
 //! (`Sim::beside_withheld_room`). Each test runs under every seed, in both forms of the engine's
 //! calls: one a read task steps (`threads`) and one whose own reads do; either way nothing reads
 //! the session until a test does. The replies a program's transport has no room for run over that
@@ -1432,6 +1431,86 @@ fn a_group_lost_in_a_wait_for_its_room_is_joined_again_after_the_wait() {
             answer_on(&sim.clock(), &member, CongestionControl::Drop).0 == Ok(0)
         });
         SessionDrive::close(&*member);
+    });
+}
+
+/// The socket a blocking put waits on for its full group's room is closed by no other thread while the
+/// wait names it: the session closes beside the wait and lets the group go, and the socket goes as the
+/// wait lets go of it. The CONTROL is that the session closed inside the wait. Turned red by a wait that
+/// names the group's socket and holds nothing of it (`Session::sleep_on_what_is_named`), or by one that
+/// leaves the link in its row (`Session::let_go_link`).
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_full_groups_socket_is_open_until_the_put_that_waits_for_it_lets_go_of_it() {
+    each_seed(|seed| {
+        let (sim, member) = open_filling(seed, |_| {});
+        sim.fill_group(GROUP_AT);
+        let sent = sim.sent_to_group(GROUP_AT);
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        sim.beside_withheld_room({
+            let (beside, closed) = (member.clone(), std::rc::Rc::clone(&closed));
+            move || {
+                SessionDrive::close(&*beside);
+                closed.set(true);
+            }
+        });
+        let (told, _) = answer_with(&sim, &member, CongestionControl::Block);
+        assert!(told.is_err(), "CONTROL: no room for it, seed {seed:#x}");
+        assert!(closed.get(), "CONTROL: the put waits, seed {seed:#x}");
+        assert_eq!(sim.sent_to_group(GROUP_AT), sent, "CONTROL, seed {seed:#x}");
+        assert_eq!(
+            super::sim::names_closed(),
+            0,
+            "a name closed in a wait, seed {seed:#x}"
+        );
+        assert_eq!(
+            sim.receivers_of_group(GROUP_AT),
+            0,
+            "the group is left after the wait, seed {seed:#x}"
+        );
+    });
+}
+
+/// The socket a close waits on for its full group's room is closed by no other close while the wait names
+/// it: a second close of the session, made by another thread, ends beside the wait, and the socket goes
+/// as the wait lets go of it. The CONTROL is that the second close ran inside the wait. Turned red by a
+/// close that names the group's socket and holds nothing of it (`Session::rest_for_groups`).
+#[cfg(all(wz_behind_waiters, feature = "liveliness"))]
+#[test]
+fn a_full_groups_socket_is_open_until_the_close_that_waits_for_it_lets_go_of_it() {
+    each_seed(|seed| {
+        let (sim, member) = open_filling(seed, |_| {});
+        sim.waits_block();
+        sim.spend_idle_waits();
+        sim.fill_group(GROUP_AT);
+        member
+            .declare_entity_on_wire(
+                "demo/group/token",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::token(()),
+            )
+            .expect("the token is declared");
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        sim.beside_withheld_room({
+            let (beside, closed) = (member.clone(), std::rc::Rc::clone(&closed));
+            move || {
+                SessionDrive::close(&*beside);
+                closed.set(true);
+            }
+        });
+        SessionDrive::close(&*member);
+        assert!(closed.get(), "CONTROL: the close waits, seed {seed:#x}");
+        assert_eq!(
+            super::sim::names_closed(),
+            0,
+            "a name closed in a wait, seed {seed:#x}"
+        );
+        assert_eq!(
+            sim.receivers_of_group(GROUP_AT),
+            0,
+            "the group is left after the wait, seed {seed:#x}"
+        );
     });
 }
 

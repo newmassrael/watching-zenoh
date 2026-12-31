@@ -38,10 +38,11 @@ Only what compiles enters main (owner, 2026-12-26). Of a candidate `BASE`..`TIP`
   after the landing;
 - the core on a board, in the few builds that stand for the images of them (`BOARDS`, `boards_of`), each where what it compiles
   moved: the cooperative runtime with a session and an allocator, and the session core as the image of the pico C ABI is built with
-  it, for the target with no compare-and-swap, and the image that links no allocator for the one its machine runs. Every build
+  it, for the target with no compare-and-swap, the image that links no allocator for the one its machine runs, and the engine
+  with its groups alone, whose state is held to a size that only a 32-bit board's build asserts. Every build
   above is the host's, which has the standard library and every atomic: on 2026-12-29 a landing took that for granted in the
-  session core, and it was read two days later, when the boards' layers were run by hand. The three cost some 60 core-seconds of a
-  landing that moved the core (2026-12-31). The other targets, the kernels' own C and what runs in an emulator are Layers G's and
+  session core, and it was read two days later, when the boards' layers were run by hand. The first three cost some 60 core-seconds
+  of a landing that moved the core (2026-12-31), and the last 18 to 31, or 7 of one that moved the engine alone (2027-01-01). The other targets, the kernels' own C and what runs in an emulator are Layers G's and
   Q's;
 - the package that reads each case of what another says (`READER`), where that other changed: a case more is no error in the
   package that has it, and one in the package that must answer it, which did not change and is asked for by nothing above.
@@ -270,10 +271,12 @@ class Board(NamedTuple):
 
 
 #: The builds for a board a landing waits for. The first two are for the target that has least: no compare-and-swap. The third links
-#: no allocator, which no package of the repository's own workspace says by itself.
+#: no allocator, which no package of the repository's own workspace says by itself. The last is the one whose engine asserts what a
+#: group's state takes of a board.
 BOARDS = (Board(SPACE, "wz-runtime-coop", "thumbv6m-none-eabi", ("coop-unicast-image", "alloc")),
           Board(SPACE, "wz-session-core", "thumbv6m-none-eabi", ("image-session-core", "zephyr-capi-pico"), default=False),
-          Board("deploy/mcu-noheap-probe", "mcu-noheap-probe", "thumbv7m-none-eabi", words=("--release", "--bin", "mcu-noheap-probe")))
+          Board("deploy/mcu-noheap-probe", "mcu-noheap-probe", "thumbv7m-none-eabi", words=("--release", "--bin", "mcu-noheap-probe")),
+          Board(SPACE, "wz-capi-coop", "thumbv7em-none-eabihf", ("coop-group-image", "thumbv7em-none-eabihf"), default=False))
 
 
 class Made(NamedTuple):
@@ -762,7 +765,8 @@ DETAILED = "link-loss-detail = []\nreport = ['link-loss-detail']\n"
 ROWS = (f'# The forms.\n\n"forms {BOARDS[1].row[0]}" = "the core of the images"\n"forms {" ".join(BOARDS[1].row)}" = "extra"\n'
         f'"forms {SHIPPED}" = "what ships"\n"forms {SHIPPED} package" = "extra,door"\n"forms {SHIPPED} stepped" = "extra"\n')
 #: The table a person writes there.
-WRITTEN = f'# The forms.\n\n"forms {BOARDS[0].row[0]}" = "the runtime of the images"\n"forms {" ".join(BOARDS[0].row)}" = "extra"\n'
+WRITTEN = (f'# The forms.\n\n"forms {BOARDS[3].row[0]}" = "the engine of the images"\n"forms {" ".join(BOARDS[3].row)}" = "extra"\n'
+           f'"forms {BOARDS[0].row[0]}" = "the runtime of the images"\n"forms {" ".join(BOARDS[0].row)}" = "extra"\n')
 #: The sets of features the package of `WIDE` declares there: its default build holds one of the three of its host's.
 SETS = """
 [package.metadata.wz-docs]
@@ -905,6 +909,7 @@ def selftest() -> int:
         bare, full, less = "compile:wz-session-core.bare", "compile:wz-session-core.all", "compile:wz-session-core.less-detail"
         of_core = [f"compile:{board.package}.{board.target}" for board in BOARDS[:2]]
         alone = f"compile:{ALONE.package}.{ALONE.target}"
+        of_engine = f"compile:{BOARDS[3].package}.{BOARDS[3].target}"
         # Red if a landing is not asked for the build without what raises a bound: a type past its own bound there enters main.
         expect("the core is built with every feature, and without what raises a bound, beside its own build",
                named_by(core) == [f"compile:{BARE[0]}", full, less, *of_core], named_by(core))
@@ -918,12 +923,13 @@ def selftest() -> int:
                                  'source = "registry+x"\nchecksum = "aa"\n').replace('["cell"]', '["cell", "far"]'),
                                  f"{ALONE.space}/Cargo.toml": fixture_tree()[f"{ALONE.space}/Cargo.toml"] + 'far = "1"\n'})):
             expect(f"so it is for {what}, and no build of the host is", named_by(change) == [alone], (what, named_by(change)))
-        for path, of, name in ((row_table.LANE_FORMS, WRITTEN, of_core[0]), (row_table.LANE_FORMS_DERIVED, ROWS, of_core[1])):
-            row = next(line for line in of.splitlines() if line.endswith('"extra"') and " ".join(BOARDS[of_core.index(name)].row) in line)
+        for path, of, name, held in ((row_table.LANE_FORMS, WRITTEN, of_core[0], BOARDS[0].row), (row_table.LANE_FORMS_DERIVED, ROWS, of_core[1], BOARDS[1].row),
+                                     (row_table.LANE_FORMS, WRITTEN, of_engine, BOARDS[3].row)):
+            row = next(line for line in of.splitlines() if line.endswith('"extra"') and " ".join(held) in line)
             moved_row = {path: of.replace(row, row.replace('"extra"', '""'))}
             expect(f"{name} is asked for where its row alone moved", named_by(moved_row) == [name], named_by(moved_row))
             try:
-                asks(app, {**fixture_tree(), path: of.replace(row, row.replace(BOARDS[of_core.index(name)].row[1], "renamed"))})
+                asks(app, {**fixture_tree(), path: of.replace(row, row.replace(held[1], "renamed"))})
                 lost = ""
             except ValueError as err:
                 lost = str(err)
@@ -942,21 +948,24 @@ def selftest() -> int:
                    ["check", "--manifest-path", "Cargo.toml", "-p", BOARDS[0].package, "--target", "thumbv6m-none-eabi", "--features=extra"],
                    ["check", "--manifest-path", "Cargo.toml", "-p", BARE[0], "--target", "thumbv6m-none-eabi", "--no-default-features", "--features=extra"],
                    ["check", "--manifest-path", f"{ALONE.space}/Cargo.toml", "-p", ALONE.package, "--release", "--bin", ALONE.package,
-                    "--target", "thumbv7m-none-eabi"]], [form.cargo() for form in both.boards])
+                    "--target", "thumbv7m-none-eabi"],
+                   ["check", "--manifest-path", "Cargo.toml", "-p", BOARDS[3].package, "--target", "thumbv7em-none-eabihf", "--no-default-features",
+                    "--features=extra"]], [form.cargo() for form in both.boards])
         base = made(fixture_tree())
         was, now = asked_of(root, "", base), asked_of(root, "", made({**fixture_tree(), "cell/src/lib.rs": "//! new\n"}, base))
         same = [was.stamp(form) == now.stamp(form) for form in was.boards]
-        expect("its stamp says what its own workspace makes it of", same == [True, True, False], same)
-        expect("the set names them among its builds, so a red one is asked for again", {*of_core, alone} <= set(both.every()))
+        expect("its stamp says what its own workspace makes it of", same == [True, True, False, True], same)
+        expect("the set names them among its builds, so a red one is asked for again", {*of_core, alone, of_engine} <= set(both.every()))
         tests, single = "compile:wz-capi-coop.tests", "compile:wz-capi-coop.one-thread"
-        expect("and where a file every package is built by did", named_by({"rust-toolchain.toml": "# new\n"}) == [*ships, full, less, *of_core, alone])
+        expect("and where a file every package is built by did", named_by({"rust-toolchain.toml": "# new\n"}) == [*ships, full, less, *of_core, alone, of_engine])
         default = both.every()[plain]
         expect("the default build of the library is its own targets with its default features",
                default.cargo() == ["check", "--manifest-path", "Cargo.toml", "-p", LIBRARY], default.cargo())
         expect("no other package asks for that", named_by({**engine, **app}) == [*ships, "compile:app"], named_by({**engine, **app}))
         # Red if a landing waits for the two other builds of the engine, whose day is past what the owner allows a landing's builds.
         stepped = {f"{ENGINE[0]}/src/lib.rs": "//! new\n"}
-        expect("a landing waits for the engine's own build alone", named_by(stepped) == [f"compile:{ENGINE[0]}"], named_by(stepped))
+        # Red if a landing that changed the engine is not asked for its build for a board, which alone asserts what a group takes there.
+        expect("a landing waits for the engine's own build and its board's alone", named_by(stepped) == [f"compile:{ENGINE[0]}", of_engine], named_by(stepped))
         by_label = {form.unit_id(): form for form in both.engine}
         expect("its tests are built with every feature but the one that takes the place of what they stand on",
                (by_label[tests].cargo()[5:10], set(by_label[tests].features), by_label[tests].default)
@@ -968,11 +977,12 @@ def selftest() -> int:
         # Red if the library that ships stands for the engine's own build, or if a landing that changed the core too waits for that one.
         over = {**fixture_tree(), manifest: fixture_tree()[manifest] + f'{BESIDE} = {{ path = "../{BESIDE}" }}\n',
                 "Cargo.lock": lock.replace(uses, uses + f', "{BESIDE}"')}
-        expect("the engine is built by itself beside the library that compiles it", named_by(stepped, over) == [*ships, f"compile:{BESIDE}"],
+        expect("the engine is built by itself beside the library that compiles it", named_by(stepped, over) == [*ships, f"compile:{BESIDE}", of_engine],
                named_by(stepped, over))
-        expect("and not where the core changed too", named_by({**stepped, **core}, over) == [*ships, f"compile:{BARE[0]}", full, less, *of_core],
+        expect("and not where the core changed too", named_by({**stepped, **core}, over) == [*ships, f"compile:{BARE[0]}", full, less, *of_core, of_engine],
                named_by({**stepped, **core}, over))
-        expect("nor where only what it uses did", named_by({"rows/src/lib.rs": "//! new\n"}, over) == ships, named_by({"rows/src/lib.rs": "//! new\n"}, over))
+        expect("nor where only what it uses did, which its board's build compiles", named_by({"rows/src/lib.rs": "//! new\n"}, over) == [*ships, of_engine],
+               named_by({"rows/src/lib.rs": "//! new\n"}, over))
         # Red if a landing that changed the package is asked for its library alone, or one that changed what it uses for its tests too.
         tested = f"compile:{TESTED[0]}.{TESTED[1]}"
         expect("the engine that leaves is built with its unit tests beside its own build, where it changed",
