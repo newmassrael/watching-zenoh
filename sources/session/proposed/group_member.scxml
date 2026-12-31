@@ -1,0 +1,178 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What a session knows of one node of its group, proposed to take the place of
+  `../multicast_peer.scxml`: whether the node is there, and whether what it declared still stands. The
+  owner approved this structure on 2026-12-31. One instance is one node, held by a row of the group's
+  table; the addresses it is heard at are the table's.
+
+  Not yet generated: it sits one directory below the documents the code generation reads
+  (`transport.scxml` beside it does too). The models of docs/formal/group-tokens are of these tables,
+  and the code follows them.
+
+  Two regions, two questions:
+  - Life answers whether the node is there. A lease that ran out is a suspicion and no death (Das,
+    Gupta and Motivala, SWIM, DSN 2002, section 4.2), so its row is held for its return.
+  - Knowledge answers whether the session's copy of the node's declarations is what the node holds. A
+    node is the only writer of its declarations: its numbered words are the log of them, an answer to
+    an ask is a snapshot, and the copy goes on by the log while no number of it is missing and takes
+    a snapshot where one is.
+
+  Words go one way. Life raises what Knowledge is to know, in these four:
+    known.hole    - a number of the node's was not heard
+    known.back    - the node is heard again in the life it was suspected in
+    known.unknown - the node may be in another life than the one held, or is met first
+    known.gone    - the row is given up, or the node said it leaves
+  A transition that raises two raises known.back first: a token told gone by the lease alone is told
+  back with no answer waited for, and the hole behind it is asked for then.
+
+  Events the engine gives:
+    ask.due      - the row's beat has an ask left and its time has come
+    word.token   - the node says a token of its, of itself or in an answer to anyone
+    word.end     - the node says one is over
+    final.whole  - the end of an answer to the ask that is out, of a node whose answers are known whole
+    final.unsure - the same of a node whose answers are not
+    window.over  - the time to answer is over, and the beat has another ask
+    window.last  - the same, and the ask was the last of the beat
+    former.over  - the lease of a life that may be over ran out
+  The end of an answer to another ask than the one that is out is given to no node: what it ends may
+  have been said ahead of a token held since. The engine gives neither ask.due nor window.* of a node
+  that is not there, nor while the session's own link to the group is down.
+
+  What is a number is the row's and no state: how many asks of the beat are left, when the beat began,
+  the id of the ask that is out, and whether the node ever answered whole. A beat is four asks, at 0,
+  1, 3 and 9 eighths of the lease: the last outlasts any silence no suspicion was made of, which would
+  swallow four within a lease. A hole in a beat begins no new one: a whole answer does, another life,
+  and the end of a lease since it began with no ask of it left. The ids are the session's and go on
+  over rows given up, so an answer to an ask of another node's is never read as this one's.
+
+  What the engine does for Knowledge, each a duty:
+    lines_unsure   - no line of the node's is confirmed any more; what the program was told stands
+    doubt_life     - the same, the lines are given the lease the held life had, a beat begins, and the
+                     node is not known to answer whole
+    say_ask        - the ask goes out, under the next id
+    tell_held      - each line told gone by the lease alone is told there again
+    stand_line     - the line of the token said is confirmed, and told there where it was not
+    end_line       - the line is told gone and let go of
+    sweep_unsure   - each line the ask covered and no word confirmed is told gone and let go of, and
+                     the beat is over
+    last_ask       - no ask follows the one that is out in this beat
+    sweep_former   - each line of the life before that no word confirmed since is told gone
+    drop_lines     - the lines are let go of, as is the ask that is out
+    impossible     - the engine gave what it never gives: a debug build stops, and any other goes on
+                     as it stands
+
+  A leaf with no transition for an event drops it in silence (W3C SCXML 1.0, section 3.13), so an
+  event dropped by rule has a transition with no target and nothing in it, and every pair of a leaf
+  and an event has one, its own or its region's.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="statechart"
+       sce:capacity="2"
+       name="group_member"
+       version="1.0"
+       initial="Member">
+
+  <parallel id="Member">
+
+    <!-- Whether the node is there. -->
+    <state id="Life" initial="None">
+      <!-- The row holds no node. -->
+      <state id="None"/>
+      <!-- Heard within its lease. -->
+      <state id="Here"/>
+      <!-- Its lease ran out: its tokens are told gone, and its row is held for its return. -->
+      <state id="Doubt"/>
+    </state>
+
+    <!-- Whether the copy of what it declared is what it holds. The transitions of the region are
+         those every leaf shares; a leaf's own comes first (section 3.13). -->
+    <state id="Knowledge" initial="Right">
+      <!-- An ask that was out may have gone into the silence, as may what the node said in it. -->
+      <transition event="known.back" target="ToAsk" type="internal">
+        <sce:action name="tell_held" effect="duty"/>
+      </transition>
+      <transition event="known.unknown" target="ToAsk" type="internal">
+        <sce:action name="doubt_life" effect="duty"/>
+      </transition>
+      <transition event="known.gone" target="Right" type="internal">
+        <sce:action name="drop_lines" effect="duty"/>
+      </transition>
+      <transition event="word.token" type="internal">
+        <sce:action name="stand_line" effect="duty"/>
+      </transition>
+      <transition event="word.end" type="internal">
+        <sce:action name="end_line" effect="duty"/>
+      </transition>
+      <transition event="former.over" type="internal">
+        <sce:action name="sweep_former" effect="duty"/>
+      </transition>
+      <!-- An answer's end behind the one that made the copy right, as one ask is answered in two
+           parts, each with its end; or one of a snapshot a hole or a suspicion has made void. -->
+      <transition event="final.whole" type="internal"/>
+      <transition event="final.unsure" type="internal"/>
+      <transition event="ask.due" type="internal">
+        <sce:action name="impossible" effect="duty"/>
+      </transition>
+      <transition event="window.over" type="internal">
+        <sce:action name="impossible" effect="duty"/>
+      </transition>
+      <transition event="window.last" type="internal">
+        <sce:action name="impossible" effect="duty"/>
+      </transition>
+
+      <!-- The copy is what the node holds, or the row holds no node. -->
+      <state id="Right">
+        <transition event="known.back">
+          <sce:action name="tell_held" effect="duty"/>
+        </transition>
+        <transition event="known.hole" target="ToAsk">
+          <sce:action name="lines_unsure" effect="duty"/>
+        </transition>
+      </state>
+
+      <!-- A snapshot is wanted, and the beat has yet to say when. -->
+      <state id="ToAsk">
+        <!-- The ask makes every line unsure as it goes, so one more hole changes nothing. -->
+        <transition event="known.hole"/>
+        <transition event="ask.due" target="Waiting">
+          <sce:action name="lines_unsure" effect="duty"/>
+          <sce:action name="say_ask" effect="duty"/>
+        </transition>
+      </state>
+
+      <!-- An ask is out. -->
+      <state id="Waiting">
+        <!-- The answer may be missing what the hole took: it is no snapshot. -->
+        <transition event="known.hole" target="ToAsk"/>
+        <transition event="final.whole" target="Right">
+          <sce:action name="sweep_unsure" effect="duty"/>
+        </transition>
+        <!-- It ends no line, and the second part of the answer may come behind it. -->
+        <transition event="final.unsure">
+          <sce:action name="last_ask" effect="duty"/>
+        </transition>
+        <transition event="window.over" target="ToAsk"/>
+        <transition event="window.last" target="NoWay"/>
+      </state>
+
+      <!-- The node answers no ask whole: what is unsure stands as long as its life. -->
+      <state id="NoWay">
+        <!-- The second part of the answer to the last ask, late: no hole and no ask came since, as
+             either leaves this state. -->
+        <transition event="final.whole" target="Right">
+          <sce:action name="sweep_unsure" effect="duty"/>
+        </transition>
+        <transition event="known.hole" target="ToAsk">
+          <sce:action name="lines_unsure" effect="duty"/>
+        </transition>
+      </state>
+    </state>
+  </parallel>
+</scxml>
