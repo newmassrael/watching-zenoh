@@ -113,27 +113,39 @@ impl DeclKind {
     }
 }
 
-/// Which of the tokens a member holds the end of its answer is the end of: one it did not say in it,
-/// it holds no more.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokensTold {
-    /// Of none that is known: they are held as they were heard.
-    Unknown,
-    /// Of those on a key they were asked for on (`crate::declare::remote::RowSaid::apart`).
-    Asked,
-    /// Of every one.
-    Every,
-}
-
 /// Which of a member's rows a walk takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Takes {
     Every,
-    /// Those the member did not say again ([`MemberRows::unheard_of`]), of its tokens those the end of
-    /// its answer was the end of.
-    Unheard(TokensTold),
-    /// The tokens it took back by a word that may be late ([`MemberRows::in_doubt_of`]).
-    InDoubt,
+    /// Its tokens an ask that went out was for, and no word of it said since ([`MemberRows::asked_of`]).
+    Asked,
+    /// Its tokens no word of it says for sure, whatever key they are on (the same).
+    Unsure,
+    /// Its subscribers and queryables no word of it says for sure ([`MemberRows::rest_of`]).
+    Rest,
+    /// Those of a life that may be over ([`MemberRows::former_of`]).
+    Former,
+    /// The same as the life they are of ended, with the keys it named ([`MemberRows::ended_of`]).
+    Ended,
+}
+
+impl Takes {
+    /// Whether the row of a declaration of `kind` that states `said` is one of them.
+    fn takes(
+        self,
+        kind: crate::declare::remote::DeclKind,
+        said: crate::declare::remote::RowSaid,
+    ) -> bool {
+        use crate::declare::remote::{DeclKind, Word};
+        let marks = said.marks(kind);
+        match self {
+            Self::Every => true,
+            Self::Asked => kind == DeclKind::Token && marks.word == Word::Asked,
+            Self::Unsure => kind == DeclKind::Token && !marks.sure(),
+            Self::Rest => kind != DeclKind::Token && !marks.sure(),
+            Self::Former | Self::Ended => marks.former(),
+        }
+    }
 }
 
 /// The walk of what a group's member that left still has declared in the tables of the group's
@@ -149,52 +161,45 @@ pub struct MemberRows {
     start: u64,
     end: u64,
     takes: Takes,
-    /// The kind the walk ends with.
-    last: DeclKind,
 }
 
 impl MemberRows {
-    /// The rows of the member tagged `sender` that were marked unheard as the group was asked for
-    /// what its members declared, those of its tokens its answer was for among them (`tokens`),
-    /// and which it did not say again: what it undeclared where this node did not hear. The
-    /// keyexprs are none of them, being marked by no ask.
+    /// The tokens of the member tagged `sender` that its answer to the ask that is out is the end of: it is
+    /// whole, and left them out. Of an answer that says each of its tokens again, on whatever key
+    /// (`every`), each it is not sure to have; of any other, those on a key it was asked for on.
     #[cold]
-    pub const fn unheard_of(sender: u64, tokens: TokensTold) -> Self {
+    pub const fn asked_of(sender: u64, every: bool) -> Self {
         Self {
-            takes: Takes::Unheard(tokens),
-            last: match tokens {
-                TokensTold::Unknown => DeclKind::Queryable,
-                TokensTold::Asked | TokensTold::Every => DeclKind::Token,
-            },
+            takes: if every { Takes::Unsure } else { Takes::Asked },
             ..Self::of(sender)
         }
     }
 
-    /// The tokens of the member tagged `sender` held under no name its node gave them
-    /// (`crate::declare::remote::NAMELESS`): said in a life or at an address that is over.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    /// The subscribers and queryables of the member tagged `sender` that its answer to the ask that is
+    /// out is the end of, as [`Self::asked_of`] its tokens.
     #[cold]
-    pub const fn nameless_of(sender: u64) -> Self {
-        let start = (sender << TAG_SHIFT) | crate::declare::remote::NAMELESS;
+    pub const fn rest_of(sender: u64) -> Self {
         Self {
-            kind: Some(DeclKind::Token),
-            from: start,
-            start,
-            end: start | u32::MAX as u64,
-            takes: Takes::Unheard(TokensTold::Every),
-            last: DeclKind::Token,
+            takes: Takes::Rest,
+            ..Self::of(sender)
         }
     }
 
-    /// The tokens the member tagged `sender` took back by a word that might have been late
-    /// ([`crate::declare::remote::RowSaid::in_doubt`]).
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    /// What the member tagged `sender` declared in a life of its that is over.
     #[cold]
-    pub const fn in_doubt_of(sender: u64) -> Self {
+    pub const fn former_of(sender: u64) -> Self {
         Self {
-            kind: Some(DeclKind::Token),
-            takes: Takes::InDoubt,
-            last: DeclKind::Token,
+            takes: Takes::Former,
+            ..Self::of(sender)
+        }
+    }
+
+    /// [`Self::former_of`] as the node says that it is in another life, which names no key by what that one
+    /// did.
+    #[cold]
+    pub const fn ended_of(sender: u64) -> Self {
+        Self {
+            takes: Takes::Ended,
             ..Self::of(sender)
         }
     }
@@ -213,7 +218,6 @@ impl MemberRows {
             start,
             end: start | u32::MAX as u64,
             takes: Takes::Every,
-            last: DeclKind::Keyexpr,
         }
     }
 
@@ -226,7 +230,6 @@ impl MemberRows {
             start,
             end: MEMBER_IDS_END - 1,
             takes: Takes::Every,
-            last: DeclKind::Keyexpr,
         }
     }
 
@@ -246,21 +249,18 @@ impl MemberRows {
             };
             let ids = self.from..=self.end;
             let next = match table {
-                Some(table) => match self.takes {
-                    Takes::Every => tables.least_declared(table, ids),
-                    Takes::Unheard(tokens) => {
-                        let apart = kind != DeclKind::Token || tokens == TokensTold::Every;
-                        tables.least_unheard(table, ids, apart)
-                    }
-                    Takes::InDoubt => tables.least_in_doubt(ids),
-                },
+                Some(table) => {
+                    tables.least_row(table, ids, &mut |said| self.takes.takes(table, said))
+                }
+                // An ask is for none of them.
+                None if !matches!(self.takes, Takes::Every | Takes::Ended) => None,
                 None => tables.least_alias(ids),
             };
             if let Some(id) = next {
                 self.from = id.saturating_add(1);
                 return Some(Retraction { kind, id });
             }
-            self.kind = kind.next().filter(|_| kind != self.last);
+            self.kind = kind.next();
             self.from = self.start;
         }
     }

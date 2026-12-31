@@ -126,7 +126,7 @@ impl<P: Storage> Default for PeerTables<P> {
 }
 
 impl<P: Storage> PeerTables<P> {
-    /// The least id of `ids` a declaration of `kind` the tables hold is held under.
+    /// The least id of `ids` a declaration of `kind` whose row says what `which` takes is held under.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -136,47 +136,13 @@ impl<P: Storage> PeerTables<P> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn least_declared(
+    pub(crate) fn least_row(
         &self,
         kind: crate::declare::remote::DeclKind,
         ids: core::ops::RangeInclusive<u64>,
+        which: &mut dyn FnMut(crate::declare::remote::RowSaid) -> bool,
     ) -> Option<u64> {
-        self.remote.least_declared(&self.keys, kind, ids)
-    }
-
-    /// The least of `ids` a declaration of `kind` marked unheard still is held under, a token no ask was
-    /// for left out where not `apart` ([`crate::declare::remote::RowSaid::apart`]).
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) fn least_unheard(
-        &self,
-        kind: crate::declare::remote::DeclKind,
-        ids: core::ops::RangeInclusive<u64>,
-        apart: bool,
-    ) -> Option<u64> {
-        self.remote.least_unheard(&self.keys, kind, ids, apart)
-    }
-
-    /// The least of `ids` a token its node took back by a word that may be late is held under
-    /// ([`crate::declare::remote::RowSaid::in_doubt`]).
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) fn least_in_doubt(&self, ids: core::ops::RangeInclusive<u64>) -> Option<u64> {
-        self.remote.least_in_doubt(&self.keys, ids)
+        self.remote.least_row(&self.keys, kind, ids, which)
     }
 
     /// The least of `ids` that is the key of a keyexpr the tables hold.
@@ -191,22 +157,6 @@ impl<P: Storage> PeerTables<P> {
     ))]
     pub(crate) fn least_alias(&self, ids: core::ops::RangeInclusive<u64>) -> Option<u64> {
         self.subscribers.least_alias(&self.keys, ids)
-    }
-
-    /// Name by the ids of the member tagged `to` the keys the one tagged `from` declared: a node
-    /// met at another address of its group says its keys there again only where it numbers them
-    /// for each address, and then each id it declares there names the key it says.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub fn share_aliases(&mut self, from: u64, to: u64) {
-        self.subscribers.share_aliases(&self.keys, from, to);
     }
 
     /// Empty tables, for a peer that has said nothing yet, written field by field into `place`,

@@ -2426,6 +2426,19 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         });
     }
 
+    /// The group's member the first of `turned` tags, of face `face`, is silent past its lease, or is heard
+    /// in the life it was in, where the second is `true`: each subscriber and queryable it declared is
+    /// told gone, or there again, and the matching listeners are told what that makes of them
+    /// (`SlotObserverOf::turn_member_among`).
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn turn_member(&mut self, face: HeldFace, turned: (u64, bool)) {
+        self.with_face(face, true, |app, _, set, _, others| {
+            app.turn_member_among(&mut set.peer, &others, turned);
+        });
+    }
+
     /// An Interest of a write filter's ended: each subscriber and queryable the peer of face `face`
     /// said in answer to one alone that none left asks for is taken as undeclared, and the matching
     /// listeners are told what that makes of them (`SlotObserverOf::let_go_answers_among`). The

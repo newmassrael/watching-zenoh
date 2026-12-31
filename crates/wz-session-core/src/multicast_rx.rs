@@ -1796,7 +1796,10 @@ where
                 match read.next {
                     MulticastRxNext::Close => {
                         member_closed::<_, MAX_PEERS, _, _, true, _>(
-                            dispatcher, reasm, src, &mut held,
+                            dispatcher,
+                            reasm,
+                            (src, now_ms),
+                            &mut held,
                         );
                         msg.len()
                     }

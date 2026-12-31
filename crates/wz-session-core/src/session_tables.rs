@@ -12076,6 +12076,9 @@ enum FanReach {
     /// that asked for history.
     Tokens {
         historical: bool,
+        /// Which of the rows it reaches are told ([`PinnedFanOut::told_to`]).
+        #[cfg(feature = "session-multicast")]
+        to: crate::declare::remote::Audience,
         /// The last entity id handed out as the token came ([`PinnedFanOut::came_after`]).
         #[cfg(wz_keeps_unmet)]
         given: EntityId,
@@ -12133,6 +12136,8 @@ impl FanReach {
             }
             Self::Tokens {
                 historical,
+                #[cfg(feature = "session-multicast")]
+                to,
                 #[cfg(wz_keeps_unmet)]
                 given,
                 #[cfg(feature = "link-sets")]
@@ -12154,6 +12159,8 @@ impl FanReach {
                 let live = !historical;
                 #[cfg(wz_keeps_unmet)]
                 let live = live && row.id <= given;
+                #[cfg(feature = "session-multicast")]
+                let through = through && to.hears(row.id, row.stated.history);
                 handed(row, KindRecord::Token) && through && (row.stated.history || live)
             }
         }
@@ -12316,6 +12323,8 @@ impl<'k> PinnedFanOut<'k> {
             planned: None,
             reach: FanReach::Tokens {
                 historical,
+                #[cfg(feature = "session-multicast")]
+                to: crate::declare::remote::Audience::EVERY,
                 #[cfg(wz_keeps_unmet)]
                 given: EntityId::MAX,
                 #[cfg(feature = "link-sets")]
@@ -12338,6 +12347,16 @@ impl<'k> PinnedFanOut<'k> {
     pub fn came_after(mut self, given: EntityId) -> Self {
         if let FanReach::Tokens { given: held, .. } = &mut self.reach {
             *held = given;
+        }
+        self
+    }
+
+    /// This walk, of a word of a peer's token told to `to` of the rows it reaches: those it is news to
+    /// ([`crate::declare::liveliness_subscriber::TokenNews::audience`]).
+    #[cfg(feature = "session-multicast")]
+    pub fn told_to(mut self, to: crate::declare::remote::Audience) -> Self {
+        if let FanReach::Tokens { to: held, .. } = &mut self.reach {
+            *held = to;
         }
         self
     }
