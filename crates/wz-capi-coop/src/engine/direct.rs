@@ -10983,7 +10983,7 @@ trait SessionRowOwn<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
         wait_us: u64,
         moved: bool,
         took: &dyn Fn() -> Option<u32>,
-    ) -> u64;
+    ) -> Option<u64>;
 
     #[cfg(wz_owes_answers)]
     fn owed_spent(&self) -> bool;
@@ -11371,7 +11371,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `took` says what the peer has taken by now. It is a call of the system, so it is made as the wait
     /// begins and as it would end alone, or where `moved` says that the link's stack took more. `None`
     /// where a send on the link stands in the way of saying it: no wait begins or ends on a count that
-    /// was not read, and the link is due again a look later.
+    /// was not read, and the read looks again as that send lets go (`Session::behind_holder`).
     #[cfg(wz_owes_answers)]
     fn mark_owed(
         &self,
@@ -11379,14 +11379,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait_us: u64,
         moved: bool,
         took: &dyn Fn() -> Option<u32>,
-    ) -> u64 {
+    ) -> Option<u64> {
         let progress = &self.words.progress;
         let begins = !self.words.owes.word().waits_room();
         let ends = || !self.owed_spent() && progress.left_us(wait_us, now_us) == 0;
         if begins || moved || ends() {
-            let Some(took) = took() else {
-                return now_us.saturating_add(wz_runtime_coop::session_drive::LOOK_US);
-            };
+            let took = took()?;
             if begins {
                 self.words.owes.begin_wait();
                 self.words.owed_wait.store(OWED_WAITS, Ordering::Relaxed);
@@ -11396,7 +11394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left_us = progress.left_us(wait_us, now_us);
         let stands = if left_us == 0 { OWED_SPENT } else { OWED_WAITS };
         self.words.owed_wait.store(stands, Ordering::Relaxed);
-        now_us.saturating_add(left_us)
+        Some(now_us.saturating_add(left_us))
     }
 
     /// Whether the face's wait for room for what its link owes is spent (`Self::mark_owed`): what
@@ -23888,6 +23886,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // One whose line goes on has the read go on with it.
         #[cfg(wz_owes_answers)]
         let line_on = self.line_goes_on(face, read, debts);
+        // When what the link owes is due, whether that is now, and whether another send keeps the count
+        // that says it.
+        #[cfg(wz_owes_answers)]
+        let (owed_us, over, unread) = if owes {
+            // A callback the step ran may have waited since the pass read its clock, and the link
+            // had none of that time for what it owes now: a wait that begins here begins at the
+            // clock read anew. A session of the dial role's face alone reads its clock under its
+            // lock, which the step may be made under: its next pass, due at once, begins the wait.
+            #[cfg(any(feature = "listen", feature = "group"))]
+            let (now_us, begins) = (self.due.now_us(), true);
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            let (now_us, begins) = (pass.now_us(), false);
+            match self.owed_until(face, read, now_us, begins) {
+                Some(due_us) => (due_us, due_us <= now_us, false),
+                // No holder tells a build whose places no other thread holds.
+                None if cfg!(not(wz_place_waits)) => {
+                    let look_us = wz_runtime_coop::session_drive::LOOK_US;
+                    (now_us.saturating_add(look_us), false, true)
+                }
+                None => (u64::MAX, false, true),
+            }
+        } else {
+            (u64::MAX, false, false)
+        };
+        #[cfg(all(wz_owes_answers, not(wz_place_waits)))]
+        let _ = (over, unread);
+        #[cfg(wz_owes_answers)]
+        let due_us = if line_on {
+            pass.now_us()
+        } else if cfg!(wz_place_waits) && over {
+            // Due now, but for a send that holds the place, which is asked last.
+            u64::MAX
+        } else {
+            owed_us
+        };
         #[cfg(wz_owes_answers)]
         let left = DebtsLeft {
             // A put (`Self::run_answered`) and a Final past its wait (`Self::send_owed_at`) wait
@@ -23902,23 +23935,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             behind: false,
             #[cfg(wz_holds_chains)]
             waits_end,
-            due_us: {
-                let line_us = if line_on { pass.now_us() } else { u64::MAX };
-                // A callback the step ran may have waited since the pass read its clock, and the link
-                // had none of that time for what it owes now: a wait that begins here begins at the
-                // clock read anew. A session of the dial role's face alone reads its clock under its
-                // lock, which the step may be made under: its next pass, due at once, begins the wait.
-                let owed_us = if owes {
-                    #[cfg(any(feature = "listen", feature = "group"))]
-                    let (now_us, begins) = (self.due.now_us(), true);
-                    #[cfg(not(any(feature = "listen", feature = "group")))]
-                    let (now_us, begins) = (pass.now_us(), false);
-                    self.owed_until(face, read, now_us, begins)
-                } else {
-                    u64::MAX
-                };
-                line_us.min(owed_us)
-            },
+            due_us,
         };
         // A face still owed changes of the declarations is waited on for its room as well.
         #[cfg(not(wz_told_at_once))]
@@ -24020,6 +24037,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 && (behind_line || face.site.facts().behind_chain() || self.waits_holder(face)),
             ..left
         };
+        // What is due now goes under the place, so it is due as a send that holds the place lets go.
+        #[cfg(all(wz_place_waits, wz_owes_answers))]
+        let left = if over || unread {
+            self.behind_holder(face, left, pass)
+        } else {
+            left
+        };
         // A write of the read's own that a send kept out waits for that send, on the row whose place
         // the write takes, and is due at once where the send let go meanwhile.
         #[cfg(wz_close_waits_place)]
@@ -24031,16 +24055,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .unwrap_or(face);
             #[cfg(not(wz_face_joins))]
             let place = face;
-            let held = self.waits_holder(place);
-            DebtsLeft {
-                waits_holder: left.waits_holder || held,
-                due_us: if held { left.due_us } else { pass.now_us() },
-                ..left
-            }
+            self.behind_holder(place, left, pass)
         } else {
             left
         };
         left
+    }
+
+    /// `left` of a read that found `face`'s place held by another send, for which it left something
+    /// undone: it waits for that send, which wakes it as it lets go (`Self::waits_holder`), and is due
+    /// at once where the send let go meanwhile.
+    #[cfg(any(wz_close_waits_place, all(wz_place_waits, wz_owes_answers)))]
+    #[cold]
+    fn behind_holder(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        left: DebtsLeft,
+        pass: &QuietPass<'_>,
+    ) -> DebtsLeft {
+        let held = self.waits_holder(face);
+        DebtsLeft {
+            waits_holder: left.waits_holder || held,
+            due_us: if held { left.due_us } else { pass.now_us() },
+            ..left
+        }
     }
 
     /// Whether what `face` owes still waits for another send and not for its link's room: that
@@ -24694,7 +24732,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's table among them, which the ask for the room tells of alone.
     /// Where not `begins` and no wait stands, none begins and the link is due at once. One that owes
     /// only a Final its mark keeps, whose wait was settled, is due a look later: a row that comes free
-    /// lets its read go on (`Self::write_owed`), which nothing on the link tells of.
+    /// lets its read go on (`Self::write_owed`), which nothing on the link tells of. `None` where
+    /// another send keeps the count of what the peer took, so that send is what the read waits for.
     #[cfg(wz_owes_answers)]
     fn owed_until(
         &self,
@@ -24702,21 +24741,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         read: &RowRead<L, C, Abi>,
         now_us: u64,
         begins: bool,
-    ) -> u64 {
+    ) -> Option<u64> {
         #[cfg(feature = "replay-cache")]
         if self.answered.stands_at(face.words.row, face.generation())
             || self.answered.awaits_room(face.generation(), None)
             || face.words.owes.asks_room()
         {
             face.end_owed_wait();
-            return u64::MAX;
+            return Some(u64::MAX);
         }
         if face.words.owes.word().waits_for_row() {
             face.end_owed_wait();
-            return now_us.saturating_add(wz_runtime_coop::session_drive::LOOK_US);
+            return Some(now_us.saturating_add(wz_runtime_coop::session_drive::LOOK_US));
         }
         if !begins && !face.words.owes.word().waits_room() {
-            return now_us;
+            return Some(now_us);
         }
         #[cfg(wz_runtime_link_owes)]
         let moved = pump_of(read).is_some_and(|pump| SessionDatagramLink::took_owed(pump.link()));
