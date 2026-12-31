@@ -38,8 +38,6 @@ mod own_get;
 mod own_put;
 pub(in crate::engine) use own_put::OwnWay;
 
-pub(in crate::engine) use own_put::OwnReach;
-
 use super::push::PutOn;
 use super::*;
 use alloc::sync::Arc;
