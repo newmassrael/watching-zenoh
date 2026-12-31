@@ -952,6 +952,21 @@
           <assign location="due" expr="Due.none"/>
         </onexit>
         <transition event="known.skipped" target="ToAsk"/>
+        <!-- An answer to the ask that is out is of the life held, wherever it was heard: a life that is
+             over leaves this state. -->
+        <transition event="word.token"
+                    cond="_event.data.ours &amp;&amp; partial &amp;&amp; !missing">
+          <sce:action name="stand_old" effect="duty"/>
+          <assign location="answers" expr="true"/>
+          <assign location="recent" expr="named"/>
+          <assign location="said" expr="true"/>
+        </transition>
+        <transition event="word.token" cond="_event.data.ours">
+          <sce:action name="stand_line" effect="duty"/>
+          <assign location="answers" expr="true"/>
+          <assign location="recent" expr="named"/>
+          <assign location="said" expr="true"/>
+        </transition>
         <!-- The ask that is out may have been for none. -->
         <transition event="tokens.heard"
                     cond="said &amp;&amp; missing"
