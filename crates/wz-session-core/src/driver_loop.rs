@@ -4398,9 +4398,14 @@ impl<'a> LentWalk<'a> {
 
     /// The Pushes at the front of the payload that `host` knows by their bytes, handed by it
     /// ([`RepeatSink::take_repeats`]): how many bytes they lie in, and `None` where the walk asks the
-    /// host nothing of its first record.
+    /// host nothing of its first record: of one that stands behind a Request the host keeps
+    /// ([`EventSink::stands_behind`]) it asks whether that is kept too, whoever knows its bytes.
     #[inline]
     fn take_front<F: RepeatSink>(&self, host: &mut F) -> Option<usize> {
+        if host.stands_behind() {
+            core::hint::cold_path();
+            return None;
+        }
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         if self.admit.as_ref().is_some_and(|admit| !admit.keeps_all()) {
             return None;
@@ -5470,7 +5475,7 @@ mod repeats_tests {
     use alloc::vec::Vec;
 
     /// A host that knows the records `known` writes, keeps where the first `asks` it is handed
-    /// lay, and takes `room` records in all.
+    /// lay, and takes `room` records in all, beside those it keeps behind a Request.
     struct Host {
         known: Vec<u8>,
         asks: usize,
@@ -5484,6 +5489,8 @@ mod repeats_tests {
         held: usize,
         /// How often its records were ended.
         ended: usize,
+        /// How many records it keeps behind a Request it holds, `None` for a host that holds none.
+        behind: Option<usize>,
         /// Whether the records it is asked of lie in a frame a sample names.
         #[cfg(feature = "rx-shared-bytes")]
         framed: bool,
@@ -5501,6 +5508,7 @@ mod repeats_tests {
                 asked: 0,
                 held: 0,
                 ended: 0,
+                behind: None,
                 #[cfg(feature = "rx-shared-bytes")]
                 framed: false,
             }
@@ -5520,6 +5528,19 @@ mod repeats_tests {
 
         fn takes_another(&mut self) -> bool {
             self.handed + self.repeated < self.room
+        }
+
+        fn stands_behind(&self) -> bool {
+            self.behind.is_some()
+        }
+
+        fn keep_in_line(
+            &mut self,
+            _: super::LineRecord<'_>,
+            _: bool,
+        ) -> crate::network_message::InLine {
+            self.behind = self.behind.map(|kept| kept + 1);
+            crate::network_message::InLine::Kept
         }
 
         fn end_records(&mut self) {
@@ -5661,6 +5682,35 @@ mod repeats_tests {
         let (answer, host) = walked(&other, &known, 8, 1, true);
         assert_eq!(answer, (other.len(), false));
         assert_eq!((host.handed, host.asked, host.ended), (1, 1, 1));
+    }
+
+    /// A host that keeps a Request is asked of no Push behind it by its bytes, and is given each to keep
+    /// with the rest. The CONTROL is a host that keeps none, which hands them itself. Turned red by a walk
+    /// that asks first what the host knows (`LentWalk::take_front`): the values of a key read before go
+    /// past the Request, and past those kept.
+    #[test]
+    fn a_push_known_by_its_bytes_is_kept_behind_a_request_as_any_is() {
+        let (known, other) = (push("demo/known"), push("demo/other"));
+        let payload = [known.as_slice(), &other, &known].concat();
+        for (behind, came) in [(None, (1, 2, None)), (Some(0), (0, 0, Some(3)))] {
+            let mut host = Host::new(&known, 8, usize::MAX);
+            host.behind = behind;
+            #[cfg(feature = "transport-stats")]
+            let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+            let mut walk = LentWalk::new(
+                crate::ext_admit::ChainRules::BUILD,
+                &payload,
+                true,
+                1,
+                Priority::DataHigh,
+                true,
+                #[cfg(feature = "transport-stats")]
+                &mut uncounted,
+            );
+            let answer = walk_lent_repeats(&mut walk, &mut host).expect("the payload walks");
+            assert_eq!(answer, (payload.len(), false));
+            assert_eq!((host.handed, host.repeated, host.behind), came);
+        }
     }
 
     /// A Push the host hands itself is counted as one the walk lends is, by the class of its own body and
