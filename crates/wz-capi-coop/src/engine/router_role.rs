@@ -2500,6 +2500,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.router().map(|router| router.messages_view().reading())
     }
 
+    /// How many messages the router dropped on a key outside the session's closed key set; `None`
+    /// while no router is made.
+    #[cfg(all(test, feature = "key-set-closed", feature = "interest-answer"))]
+    pub(crate) fn router_dropped_outside_key_set(&self) -> Option<usize> {
+        self.router().map(|router| router.dropped_outside_key_set())
+    }
+
     /// The router's tick, which writes its tables; `false` while no router is made.
     #[cfg(all(test, wz_router_resource_snapshot))]
     pub(crate) fn router_tick(&self) -> bool {
