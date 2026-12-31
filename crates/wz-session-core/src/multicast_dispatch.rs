@@ -3997,7 +3997,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         self.session
             .process_event(SessionFsmMulticastEvent::MulticastCreate);
-        self.session_duties()
+        self.session_duties(false)
     }
 
     /// The host's link came up: LinkOpening -> Running, whose `enter_running`
@@ -4005,7 +4005,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn notify_link_ready(&mut self) -> MulticastLinkDuties {
         self.session
             .process_event(SessionFsmMulticastEvent::LinkReady);
-        self.session_duties()
+        self.session_duties(false)
     }
 
     /// The host's link dropped, or never came up: -> Stopped, from
@@ -4014,7 +4014,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn notify_link_lost(&mut self) -> MulticastLinkDuties {
         self.session
             .process_event(SessionFsmMulticastEvent::LinkLost);
-        self.session_duties()
+        self.session_duties(true)
     }
 
     /// End the session for a member's JOIN under `known-peer-mismatch = end-transport`: Running
@@ -4045,7 +4045,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn stop(&mut self) -> MulticastLinkDuties {
         self.session
             .process_event(SessionFsmMulticastEvent::MulticastStop);
-        self.session_duties()
+        self.session_duties(false)
     }
 
     /// Perform what the session machine's duty bodies recorded during the
@@ -4056,12 +4056,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// is a Close's or a lease's, so none is reported for them. None of them said it goes, so each
     /// is remembered by its address, and by what it showed of what it reads, as one its lease let go
     /// of is ([`Self::depart`]): it returns when the group's next session meets it
-    /// ([`Self::takes_back`]), in the life it was in where it numbers on from there. A grown row that
-    /// remembers one stays for it, and the grown ones go once none of them does.
+    /// ([`Self::takes_back`]), in the life it was in where it numbers on from there. Where the link was
+    /// `lost`, and so is laid again, a grown row that remembers one stays for it; the grown rows of a
+    /// session that is stopped go, and whom they remembered is met again as one no row remembers.
     // Out of line: each of the four lifecycle calls inlined a copy, and a step and a join hold
     // two of them each.
     #[inline(never)]
-    fn session_duties(&mut self) -> MulticastLinkDuties {
+    fn session_duties(&mut self, lost: bool) -> MulticastLinkDuties {
         let duties = self.session.policy().actions().duties.take();
         if duties.has(SessionBinding::ENTER_RUNNING) {
             self.running = true;
@@ -4086,12 +4087,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             // While a row's told column keeps it, every row stays, as the change it keeps is told by
             // that row.
-            let grown = |row: usize| row >= MAX_PEERS;
-            let kept =
-                self.peers.iter().enumerate().any(|(row, peer)| {
-                    peer.told.holds() || (grown(row) && peer.rx.zid().is_some())
-                });
-            if !kept {
+            let grown = self.peers.iter().skip(MAX_PEERS);
+            let remember = grown.filter(|peer| peer.rx.zid().is_some()).count();
+            let told = self.peers.iter().any(|peer| peer.told.holds());
+            if !told && (remember == 0 || !lost) {
+                let named = u16::try_from(remember).unwrap_or(u16::MAX);
+                self.forgotten = self.forgotten.saturating_add(named);
                 self.peers.shed_grown();
             }
             self.by_src.cleared();
@@ -8930,7 +8931,8 @@ mod tests {
     /// group's next session, those of rows added past the fixed ones too, and a member that had
     /// closed is not: an added row stays for the one it remembers, and goes with a release that finds it
     /// remembering none. The CONTROL is the first session's admissions. Turned red by a release that
-    /// remembers nobody (`MulticastDispatcher::session_duties`), or that sheds a row that does.
+    /// remembers nobody (`MulticastDispatcher::session_duties`), that sheds a row that does as its link
+    /// is lost, or keeps one as it is stopped.
     #[cfg(feature = "alloc")]
     #[test]
     fn the_members_of_a_released_link_return_in_the_next_session() {
@@ -8957,6 +8959,13 @@ mod tests {
         next_session(&mut d, 1);
         assert!(returned(&mut d, ZID_A, SRC_A), "again");
         assert!(!returned(&mut d, ZID_B, SRC_B), "it had said that it goes");
+        assert_eq!(d.stop(), RELEASE_LINK);
+        assert_eq!(d.peers.len(), 1, "no added row outlives a session stopped");
+        d.renew(config());
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        assert!(returned(&mut d, ZID_B, SRC_B), "known by the count alone");
+        assert!(!d.goes_on(), "and in no life it was in");
     }
 
     /// A member that stood as its session's link was let go of goes on in its life where the group's
