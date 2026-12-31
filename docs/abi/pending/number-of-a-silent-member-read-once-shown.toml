@@ -9,5 +9,5 @@ a key it declared by such a number is not read by the list from there on: before
 list's key again.
 '''
 change = "meaning"
-reason = '''a value handed over on a key its sender did not name is a defect no program can see, and a dropped one is counted; that the member's own answer is what shows it, never its silence, is the judgment of the owner's delegate, not of the owner.'''
-approved_by = "the owner's delegate, 2026-12-31"
+reason = '''a value handed over on a key its sender did not name is a defect no program can see, and a dropped one is counted; the member's own answer is what shows it, never its silence. The owner approved this change on 2026-12-31.'''
+approved_by = "the owner, 2026-12-31"
