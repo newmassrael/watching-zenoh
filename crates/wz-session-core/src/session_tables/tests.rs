@@ -7213,6 +7213,61 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
     assert_eq!(told(Ends::TimedOut), Some(b"Timeout".to_vec()));
 }
 
+/// The own tokens a snapshot's issue left are found once no call of it runs, and the last handed ends
+/// the leg they are owed on, which one that left none keeps for its issue; a snapshot that ended
+/// meanwhile, and one whose row keeps no key to read them on, leaves none. Turned red by a mark nobody reads
+/// (`SessionTables::next_own_tokens_left`), by one found beside the call that runs, or by a leg ended
+/// for a snapshot that left none (`SessionTables::own_tokens_over`).
+#[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+#[test]
+fn own_tokens_left_by_the_issue_are_found_as_the_call_ends() {
+    let own_at = ASKED_AT + 1;
+    let mut tables = keys_open(latched_tables());
+    let begun = |tables: &mut LatchedTables, accept| {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Snapshot,
+                    accept,
+                    mode: ConsolidationMode::None,
+                    deadline: u64::MAX,
+                },
+                latched(1),
+            )
+            .expect("a snapshot's row")
+            .handle;
+        for at in [ASKED_AT, own_at] {
+            assert!(tables.owe_leg(get, at, crate::get_legs::LegOwes::Final));
+        }
+        tables.answer_by_own_tokens(get, Some(0));
+        get
+    };
+    let left = begun(&mut tables, ReplyAcceptance::Matching("k"));
+    let running = tables.begin_reply(left).expect("a call of the get");
+    assert_eq!(tables.next_own_tokens_left(), None, "none was left yet");
+    assert!(tables.leave_own_tokens(left));
+    assert_eq!(tables.next_own_tokens_left(), None, "beside its call");
+    let _ = ended(running);
+    let interest = tables.snapshot_interest(left).expect("a snapshot");
+    assert_eq!(tables.next_own_tokens_left(), Some((interest, left)));
+    assert_eq!(tables.own_tokens_over(left, own_at), Some(LegEnded::Owed));
+    assert_eq!(tables.next_own_tokens_left(), None, "all were handed");
+    assert_eq!(tables.answer_leg(left, ASKED_AT), Some(LegEnded::Over));
+
+    let kept = begun(&mut tables, ReplyAcceptance::Matching("k"));
+    assert_eq!(tables.own_tokens_over(kept, own_at), None);
+    assert_eq!(tables.answer_leg(kept, ASKED_AT), Some(LegEnded::Owed));
+
+    let ends = begun(&mut tables, ReplyAcceptance::Matching("k"));
+    assert!(tables.leave_own_tokens(ends));
+    assert!(tables.time_out_get(ends));
+    assert_eq!(tables.next_own_tokens_left(), None, "it ended meanwhile");
+
+    let keyless = begun(&mut tables, ReplyAcceptance::Any);
+    assert!(!tables.leave_own_tokens(keyless));
+    assert_eq!(tables.next_own_tokens_left(), None);
+}
+
 /// A get is told at its end that a reply was lost where a face that owes it an answer lost one, and is
 /// not where that was no answer to it: of another kind, or of a face it was not asked of, or one that
 /// ended its answer already; and so is one asked under a narrow id. Turned red by a loss that asks

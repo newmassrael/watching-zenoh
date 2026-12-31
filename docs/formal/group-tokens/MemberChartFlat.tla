@@ -1,0 +1,1835 @@
+---- MODULE MemberChartFlat ----
+\* The document sources/session/proposed/group_member.scxml as the tables of AppendixD.tla and Appendix D
+\* evaluated over them ahead of the checker (docs/adr/0156, D17), written by
+\* `sce-codegen model --flat`: regenerate it, never edit it. Row r of
+\* DocTransitions is the transition the generated code numbers r - 1
+\* (sce-build/src/document_tables.rs): the written transitions by state in
+\* document order, then the initial transition of each compound state, the
+\* default transition of each <history>, and the document's own. A block of
+\* executable content is named by where it is written, and a condition by
+\* its expression. An event is a variant whose tag is its name written as an
+\* identifier. Each operator after the tables is AppendixD.tla's of the same
+\* name with what the tables fix computed (a partial evaluation, Jones,
+\* Gomard and Sestoft 1993): the configuration is the record active of one
+\* flag a state, each history's value is one too (recorded), each queue is a
+\* record of as many slots as its capacity, and a selection picks a row or 0
+\* for each atomic state in document order. The
+\* module MemberChart instantiates AppendixD.tla over the same tables and checks
+\* that every step of this one is Appendix D's (Refines).
+\* sce-semantics-sha256: 28ebf1c2ffd509cf29df81ac447575929d00cf4b0e476e8d8a44820dd0db2631
+EXTENDS DocumentTables, Effects, MemberChartAssumptions
+
+(*
+  @typeAlias: data = Str -> Int;
+  @typeAlias: event =
+          Ev_(UNIT)
+        | Ev_ask_2edue(UNIT)
+        | Ev_done_2estate_2eDoubt(UNIT)
+        | Ev_done_2estate_2eHere(UNIT)
+        | Ev_done_2estate_2eKnowledge(UNIT)
+        | Ev_done_2estate_2eLife(UNIT)
+        | Ev_done_2estate_2eMember(UNIT)
+        | Ev_done_2estate_2eNoWay(UNIT)
+        | Ev_done_2estate_2eNone(UNIT)
+        | Ev_done_2estate_2eRight(UNIT)
+        | Ev_done_2estate_2eToAsk(UNIT)
+        | Ev_done_2estate_2eWaiting(UNIT)
+        | Ev_final_2eunsure(UNIT)
+        | Ev_final_2ewhole(UNIT)
+        | Ev_former_2eback(UNIT)
+        | Ev_former_2eover(UNIT)
+        | Ev_known_2eback(UNIT)
+        | Ev_known_2egone(UNIT)
+        | Ev_known_2ehole(UNIT)
+        | Ev_known_2eunknown(UNIT)
+        | Ev_node_2eleft(UNIT)
+        | Ev_node_2emissed(UNIT)
+        | Ev_node_2esame(UNIT)
+        | Ev_node_2esilent(UNIT)
+        | Ev_node_2eunknown(UNIT)
+        | Ev_row_2etaken(UNIT)
+        | Ev_window_2elast(UNIT)
+        | Ev_window_2eover(UNIT)
+        | Ev_word_2eend(UNIT)
+        | Ev_word_2etoken(UNIT);
+  @typeAlias: call =
+          Call_came(UNIT)
+        | Call_doubt__life(UNIT)
+        | Call_drop__lines(UNIT)
+        | Call_end__line(UNIT)
+        | Call_impossible(UNIT)
+        | Call_keep__former(UNIT)
+        | Call_last__ask(UNIT)
+        | Call_lines__unsure(UNIT)
+        | Call_say__ask(UNIT)
+        | Call_stand__line(UNIT)
+        | Call_sweep__former(UNIT)
+        | Call_sweep__unsure(UNIT)
+        | Call_tell__held(UNIT)
+        | Call_went(UNIT);
+  @typeAlias: services = Str -> Int;
+*)
+DocTypes == TRUE
+
+\* Whether every lane writes the document's variables in the saved form
+\* after each step, which a run trace of it says (docs/adr/0156, D17).
+\* @type: Bool;
+DocDataSaved == FALSE
+
+(*
+  @typeAlias: fconf = {s_Member: Bool, s_Life: Bool, s_None: Bool,
+                       s_Here: Bool, s_Doubt: Bool, s_Knowledge: Bool,
+                       s_Right: Bool, s_ToAsk: Bool, s_Waiting: Bool,
+                       s_NoWay: Bool};
+  @typeAlias: fhist = Str -> $fconf;
+  @typeAlias: fqueue = {len: Int, over: Bool, s1: $event, s2: $event};
+  @typeAlias: fdelayed = {len: Int, over: Bool, s1: $pending, s2: $pending,
+                          s3: $pending, s4: $pending, s5: $pending,
+                          s6: $pending, s7: $pending, s8: $pending,
+                          s9: $pending, s10: $pending, s11: $pending,
+                          s12: $pending, s13: $pending, s14: $pending,
+                          s15: $pending, s16: $pending, s17: $pending,
+                          s18: $pending, s19: $pending, s20: $pending,
+                          s21: $pending, s22: $pending, s23: $pending,
+                          s24: $pending, s25: $pending, s26: $pending,
+                          s27: $pending, s28: $pending, s29: $pending,
+                          s30: $pending, s31: $pending, s32: $pending};
+  @typeAlias: fmachine = {conf: $fconf, hist: $fhist, data: $data,
+                          intq: $fqueue, extq: $fqueue, delayed: $fdelayed, armed: $fdelayed,
+                          event: $event, phase: Str, calls: Seq($call), cut: Bool,
+                          made: Seq($made), inv: Set(Str)};
+  @typeAlias: fawaited = {state: Str, events: Seq($event)};
+  @typeAlias: fanswer = {intq: Seq($event), extq: Seq($event), wait: Seq($fawaited),
+                         services: $services, kept: Bool, cut: Bool};
+  @typeAlias: ftold = {exited: Seq(Str), fired: Seq(Int), entered: Seq(Str), called: Seq($call)};
+  @typeAlias: fresult = {m: $fmachine, told: $ftold};
+  @typeAlias: fselection = {pick: Seq(Int), raise: Seq($event), cut: Bool};
+*)
+FlatTypes == TRUE
+
+CONSTANTS
+    \* the <scxml> element, which is no state
+    \* @type: Str;
+    Root,
+    \* the events that may come from outside
+    \* @type: Set($event);
+    Outside
+
+VARIABLES
+    \* the active states, a flag of each state of FlatStates
+    \* @type: $fconf;
+    active,
+    \* the states each history holds, a record of such flags a history
+    \* @type: $fhist;
+    recorded,
+    \* @type: $data;
+    datamodel,
+    \* @type: $fqueue;
+    internalQueue,
+    \* @type: $fqueue;
+    externalQueue,
+    \* @type: $fdelayed;
+    delayed,
+    \* @type: $event;
+    currentEvent,
+    \* @type: Str;
+    phase,
+    \* @type: $ftold;
+    told,
+    \* @type: Int;
+    arrived,
+    \* @type: Str;
+    outcome,
+    \* the states left to invoke once the macrostep is done
+    \* @type: Set(Str);
+    invoking,
+    \* the state of the seams the document calls
+    \* @type: $services;
+    services,
+    \* the completions of the calls that wait, each with the state that made
+    \* its call
+    \* @type: Seq($fawaited);
+    awaited
+
+vars == <<active, recorded, datamodel, internalQueue, externalQueue, delayed,
+          currentEvent, phase, told, arrived, outcome, invoking, services, awaited>>
+
+\* The states a configuration may hold, and the histories.
+\* @type: Set(Str);
+FlatStates == {"Member", "Life", "None", "Here", "Doubt", "Knowledge", "Right", "ToAsk", "Waiting", "NoWay"}
+
+\* @type: Set(Str);
+FlatHistories == {}
+
+\* The configuration no state of which is active.
+\* @type: $fconf;
+Inactive == [s_Member |-> FALSE, s_Life |-> FALSE, s_None |-> FALSE,
+             s_Here |-> FALSE, s_Doubt |-> FALSE, s_Knowledge |-> FALSE,
+             s_Right |-> FALSE, s_ToAsk |-> FALSE, s_Waiting |-> FALSE,
+             s_NoWay |-> FALSE]
+
+\* The history values of no history that has recorded.
+\* @type: $fhist;
+UnrecordedHistories == [h \in FlatHistories |-> Inactive]
+
+\* The set of the states the configuration c holds.
+\* @type: $fconf => Set(Str);
+ConfSet(c) ==
+    (IF c.s_Member THEN {"Member"} ELSE {})
+    \cup (IF c.s_Life THEN {"Life"} ELSE {})
+    \cup (IF c.s_None THEN {"None"} ELSE {})
+    \cup (IF c.s_Here THEN {"Here"} ELSE {})
+    \cup (IF c.s_Doubt THEN {"Doubt"} ELSE {})
+    \cup (IF c.s_Knowledge THEN {"Knowledge"} ELSE {})
+    \cup (IF c.s_Right THEN {"Right"} ELSE {})
+    \cup (IF c.s_ToAsk THEN {"ToAsk"} ELSE {})
+    \cup (IF c.s_Waiting THEN {"Waiting"} ELSE {})
+    \cup (IF c.s_NoWay THEN {"NoWay"} ELSE {})
+
+\* The configuration that holds the states of the set states, as
+\* the document's conditions and blocks read it.
+\* @type: Set(Str) => $fconf;
+ConfRecord(states) == [s_Member |-> "Member" \in states,
+                       s_Life |-> "Life" \in states,
+                       s_None |-> "None" \in states,
+                       s_Here |-> "Here" \in states,
+                       s_Doubt |-> "Doubt" \in states,
+                       s_Knowledge |-> "Knowledge" \in states,
+                       s_Right |-> "Right" \in states,
+                       s_ToAsk |-> "ToAsk" \in states,
+                       s_Waiting |-> "Waiting" \in states,
+                       s_NoWay |-> "NoWay" \in states]
+
+\* The history values h as the function of each history to the set
+\* it holds.
+\* @type: $fhist => (Str -> Set(Str));
+HistSets(h) == [x \in FlatHistories |-> {}]
+
+\* The refinement mapping to AppendixD.tla's variables: the
+\* configuration and the history values as the sets their records
+\* stand for. Each queue is mapped where the document's module
+\* instantiates AppendixD.tla, by the sequence its slots hold.
+\* @type: Set(Str);
+configuration == ConfSet(active)
+
+\* @type: Str -> Set(Str);
+historyValue == HistSets(recorded)
+
+\* AppendixD.tla's NoAnswer.
+\* @type: $services => $fanswer;
+NoAnswer(sv) == [intq |-> <<>>, extq |-> <<>>, wait |-> <<>>, services |-> sv, kept |-> TRUE, cut |-> FALSE]
+
+\* AppendixD.tla's AnswerAfter.
+\* @type: ($fanswer, $fanswer) => $fanswer;
+AnswerAfter(a, b) ==
+    [intq |-> a.intq \o b.intq, extq |-> a.extq \o b.extq, wait |-> a.wait \o b.wait,
+     services |-> b.services, kept |-> a.kept /\ b.kept, cut |-> a.cut \/ b.cut]
+
+\* @type: Set(Str);
+DocStates == {"Member", "Life", "None", "Here", "Doubt", "Knowledge", "Right",
+              "ToAsk", "Waiting", "NoWay"}
+
+\* @type: Seq(Str);
+DocOrder == <<"Member", "Life", "None", "Here", "Doubt", "Knowledge", "Right",
+              "ToAsk", "Waiting", "NoWay">>
+
+\* @type: Str -> Str;
+DocKind == [s \in DocStates |->
+    CASE s = "Member" -> "parallel"
+      [] OTHER -> "state"]
+
+\* @type: Str -> Str;
+DocParent == [s \in DocStates |->
+    CASE s \in {"Life", "Knowledge"} -> "Member"
+      [] s \in {"None", "Here", "Doubt"} -> "Life"
+      [] s \in {"Right", "ToAsk", "Waiting", "NoWay"} -> "Knowledge"
+      [] OTHER -> Root]
+
+\* @type: Str -> Str;
+DocHistoryType == [h \in {} |-> "shallow"]
+
+\* @type: Seq($row);
+DocTransitions == <<
+    InternalTransition("Life", {<<"node", "same">>}, NoCond, <<>>, "states.Life.transitions[0]"),
+    InternalTransition("Life", {<<"node", "missed">>}, NoCond, <<>>, "states.Life.transitions[1]"),
+    InternalTransition("Life", {<<"node", "left">>}, NoCond, <<>>, "states.Life.transitions[2]"),
+    InternalTransition("Life", {<<"node", "silent">>}, NoCond, <<>>, "states.Life.transitions[3]"),
+    InternalTransition("Life", {<<"row", "taken">>}, NoCond, <<>>, "states.Life.transitions[4]"),
+    Transition("None", {<<"node", "unknown">>}, NoCond, <<"Here">>, "states.None.transitions[0]"),
+    Transition("Here", {<<"node", "same">>}, NoCond, <<>>, NoContent),
+    Transition("Here", {<<"node", "missed">>}, NoCond, <<>>, "states.Here.transitions[1]"),
+    Transition("Here", {<<"node", "unknown">>}, NoCond, <<>>, "states.Here.transitions[2]"),
+    Transition("Here", {<<"node", "left">>}, NoCond, <<"None">>, "states.Here.transitions[3]"),
+    Transition("Here", {<<"node", "silent">>}, NoCond, <<"Doubt">>, NoContent),
+    Transition("Doubt", {<<"node", "same">>}, NoCond, <<"Here">>, "states.Doubt.transitions[0]"),
+    Transition("Doubt", {<<"node", "missed">>}, NoCond, <<"Here">>, "states.Doubt.transitions[1]"),
+    Transition("Doubt", {<<"node", "unknown">>}, NoCond, <<"Here">>, "states.Doubt.transitions[2]"),
+    Transition("Doubt", {<<"node", "left">>}, NoCond, <<"None">>, "states.Doubt.transitions[3]"),
+    Transition("Doubt", {<<"row", "taken">>}, NoCond, <<"None">>, "states.Doubt.transitions[4]"),
+    InternalTransition("Knowledge", {<<"known", "back">>}, NoCond, <<"ToAsk">>, "states.Knowledge.transitions[0]"),
+    InternalTransition("Knowledge", {<<"known", "unknown">>}, NoCond, <<"ToAsk">>, "states.Knowledge.transitions[1]"),
+    InternalTransition("Knowledge", {<<"known", "gone">>}, NoCond, <<"Right">>, "states.Knowledge.transitions[2]"),
+    InternalTransition("Knowledge", {<<"word", "token">>}, NoCond, <<>>, "states.Knowledge.transitions[3]"),
+    InternalTransition("Knowledge", {<<"word", "end">>}, NoCond, <<>>, "states.Knowledge.transitions[4]"),
+    InternalTransition("Knowledge", {<<"former", "over">>}, NoCond, <<>>, "states.Knowledge.transitions[5]"),
+    InternalTransition("Knowledge", {<<"former", "back">>}, NoCond, <<>>, "states.Knowledge.transitions[6]"),
+    InternalTransition("Knowledge", {<<"final", "whole">>}, NoCond, <<>>, NoContent),
+    InternalTransition("Knowledge", {<<"final", "unsure">>}, NoCond, <<>>, NoContent),
+    InternalTransition("Knowledge", {<<"ask", "due">>}, NoCond, <<>>, "states.Knowledge.transitions[9]"),
+    InternalTransition("Knowledge", {<<"window", "over">>}, NoCond, <<>>, "states.Knowledge.transitions[10]"),
+    InternalTransition("Knowledge", {<<"window", "last">>}, NoCond, <<>>, "states.Knowledge.transitions[11]"),
+    Transition("Right", {<<"known", "back">>}, NoCond, <<>>, "states.Right.transitions[0]"),
+    Transition("Right", {<<"known", "hole">>}, NoCond, <<"ToAsk">>, "states.Right.transitions[1]"),
+    Transition("ToAsk", {<<"known", "hole">>}, NoCond, <<>>, NoContent),
+    Transition("ToAsk", {<<"ask", "due">>}, NoCond, <<"Waiting">>, "states.ToAsk.transitions[1]"),
+    Transition("Waiting", {<<"known", "hole">>}, NoCond, <<"ToAsk">>, NoContent),
+    Transition("Waiting", {<<"final", "whole">>}, NoCond, <<"Right">>, "states.Waiting.transitions[1]"),
+    Transition("Waiting", {<<"final", "unsure">>}, NoCond, <<>>, "states.Waiting.transitions[2]"),
+    Transition("Waiting", {<<"window", "over">>}, NoCond, <<"ToAsk">>, NoContent),
+    Transition("Waiting", {<<"window", "last">>}, NoCond, <<"NoWay">>, NoContent),
+    Transition("NoWay", {<<"final", "whole">>}, NoCond, <<"Right">>, "states.NoWay.transitions[0]"),
+    Transition("NoWay", {<<"known", "hole">>}, NoCond, <<"ToAsk">>, "states.NoWay.transitions[1]"),
+    Initial("Life", <<"None">>, NoContent),
+    Initial("Knowledge", <<"Right">>, NoContent),
+    Initial(Root, <<"Member">>, NoContent)
+>>
+
+\* @type: Str -> Seq(Str);
+DocOnEntry == [s \in DocStates |->
+    CASE s = "Here" -> <<"onentry Here">>
+      [] OTHER -> <<>>]
+
+\* @type: Str -> Seq(Str);
+DocOnExit == [s \in DocStates |->
+    CASE s = "Here" -> <<"onexit Here">>
+      [] OTHER -> <<>>]
+
+\* @type: $data;
+DocData0 == [v \in {} |-> 0]
+
+\* @type: Str;
+DocBindData == NoContent
+
+\* @type: (Bool, $data) => Set($data);
+DocSample(start, d) == {d}
+
+\* @type: Set(Str);
+DocEventTags == {"Ev_", "Ev_ask_2edue", "Ev_done_2estate_2eDoubt",
+                 "Ev_done_2estate_2eHere", "Ev_done_2estate_2eKnowledge",
+                 "Ev_done_2estate_2eLife", "Ev_done_2estate_2eMember",
+                 "Ev_done_2estate_2eNoWay", "Ev_done_2estate_2eNone",
+                 "Ev_done_2estate_2eRight", "Ev_done_2estate_2eToAsk",
+                 "Ev_done_2estate_2eWaiting", "Ev_final_2eunsure",
+                 "Ev_final_2ewhole", "Ev_former_2eback", "Ev_former_2eover",
+                 "Ev_known_2eback", "Ev_known_2egone", "Ev_known_2ehole",
+                 "Ev_known_2eunknown", "Ev_node_2eleft", "Ev_node_2emissed",
+                 "Ev_node_2esame", "Ev_node_2esilent", "Ev_node_2eunknown",
+                 "Ev_row_2etaken", "Ev_window_2elast", "Ev_window_2eover",
+                 "Ev_word_2eend", "Ev_word_2etoken"}
+
+\* @type: Str -> Seq(Str);
+DocEventName == [t \in DocEventTags |->
+    CASE t = "Ev_ask_2edue" -> <<"ask", "due">>
+      [] t = "Ev_done_2estate_2eDoubt" -> <<"done", "state", "Doubt">>
+      [] t = "Ev_done_2estate_2eHere" -> <<"done", "state", "Here">>
+      [] t = "Ev_done_2estate_2eKnowledge" -> <<"done", "state", "Knowledge">>
+      [] t = "Ev_done_2estate_2eLife" -> <<"done", "state", "Life">>
+      [] t = "Ev_done_2estate_2eMember" -> <<"done", "state", "Member">>
+      [] t = "Ev_done_2estate_2eNoWay" -> <<"done", "state", "NoWay">>
+      [] t = "Ev_done_2estate_2eNone" -> <<"done", "state", "None">>
+      [] t = "Ev_done_2estate_2eRight" -> <<"done", "state", "Right">>
+      [] t = "Ev_done_2estate_2eToAsk" -> <<"done", "state", "ToAsk">>
+      [] t = "Ev_done_2estate_2eWaiting" -> <<"done", "state", "Waiting">>
+      [] t = "Ev_final_2eunsure" -> <<"final", "unsure">>
+      [] t = "Ev_final_2ewhole" -> <<"final", "whole">>
+      [] t = "Ev_former_2eback" -> <<"former", "back">>
+      [] t = "Ev_former_2eover" -> <<"former", "over">>
+      [] t = "Ev_known_2eback" -> <<"known", "back">>
+      [] t = "Ev_known_2egone" -> <<"known", "gone">>
+      [] t = "Ev_known_2ehole" -> <<"known", "hole">>
+      [] t = "Ev_known_2eunknown" -> <<"known", "unknown">>
+      [] t = "Ev_node_2eleft" -> <<"node", "left">>
+      [] t = "Ev_node_2emissed" -> <<"node", "missed">>
+      [] t = "Ev_node_2esame" -> <<"node", "same">>
+      [] t = "Ev_node_2esilent" -> <<"node", "silent">>
+      [] t = "Ev_node_2eunknown" -> <<"node", "unknown">>
+      [] t = "Ev_row_2etaken" -> <<"row", "taken">>
+      [] t = "Ev_window_2elast" -> <<"window", "last">>
+      [] t = "Ev_window_2eover" -> <<"window", "over">>
+      [] t = "Ev_word_2eend" -> <<"word", "end">>
+      [] t = "Ev_word_2etoken" -> <<"word", "token">>
+      [] OTHER -> <<>>]
+
+\* @type: $event;
+DocNoEvent == Variant("Ev_", UNIT)
+
+\* @type: Str -> $event;
+DocDone == [s \in DocStates |->
+    CASE s = "Member" -> Variant("Ev_done_2estate_2eMember", UNIT)
+      [] s = "Life" -> Variant("Ev_done_2estate_2eLife", UNIT)
+      [] s = "None" -> Variant("Ev_done_2estate_2eNone", UNIT)
+      [] s = "Here" -> Variant("Ev_done_2estate_2eHere", UNIT)
+      [] s = "Doubt" -> Variant("Ev_done_2estate_2eDoubt", UNIT)
+      [] s = "Knowledge" -> Variant("Ev_done_2estate_2eKnowledge", UNIT)
+      [] s = "Right" -> Variant("Ev_done_2estate_2eRight", UNIT)
+      [] s = "ToAsk" -> Variant("Ev_done_2estate_2eToAsk", UNIT)
+      [] s = "Waiting" -> Variant("Ev_done_2estate_2eWaiting", UNIT)
+      [] s = "NoWay" -> Variant("Ev_done_2estate_2eNoWay", UNIT)
+      [] OTHER -> DocNoEvent]
+
+\* @type: Str -> Set(Str);
+DocTakers == [t \in {} |-> {}]
+
+\* @type: $event => Bool;
+DocEventOK(e) == VariantTag(e) \in DocEventTags
+
+\* @type: $data => Bool;
+DocDataOK(d) == TRUE
+
+\* @type: $call => Bool;
+DocCallOK(c) == VariantTag(c) \in {"Call_came", "Call_doubt__life", "Call_drop__lines", "Call_end__line", "Call_impossible", "Call_keep__former", "Call_last__ask", "Call_lines__unsure", "Call_say__ask", "Call_stand__line", "Call_sweep__former", "Call_sweep__unsure", "Call_tell__held", "Call_went"}
+
+\* No transition of the document has a condition.
+\* @type: (Str, $data, $event, $fconf) => {holds: Bool, raise: Seq($event), cut: Bool};
+DocGuard(cond, data, event, conf) == Holds(FALSE)
+
+\* @type: (Str, $data, $event, $fconf, Seq($pending)) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool};
+DocExecute(block, data, event, conf, pending) ==
+    CASE block = "states.Life.transitions[0]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_impossible", UNIT)>>)
+      [] block = "states.Life.transitions[1]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_impossible", UNIT)>>)
+      [] block = "states.Life.transitions[2]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_impossible", UNIT)>>)
+      [] block = "states.Life.transitions[3]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_impossible", UNIT)>>)
+      [] block = "states.Life.transitions[4]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_impossible", UNIT)>>)
+      [] block = "states.None.transitions[0]" -> Effect(data, <<Variant("Ev_known_2eunknown", UNIT)>>, <<>>, <<>>, <<>>)
+      [] block = "states.Here.transitions[1]" -> Effect(data, <<Variant("Ev_known_2ehole", UNIT)>>, <<>>, <<>>, <<>>)
+      [] block = "states.Here.transitions[2]" -> Effect(data, <<Variant("Ev_known_2eunknown", UNIT)>>, <<>>, <<>>, <<>>)
+      [] block = "states.Here.transitions[3]" -> Effect(data, <<Variant("Ev_known_2egone", UNIT)>>, <<>>, <<>>, <<>>)
+      [] block = "states.Doubt.transitions[0]" -> Effect(data, <<Variant("Ev_known_2eback", UNIT)>>, <<>>, <<>>, <<>>)
+      [] block = "states.Doubt.transitions[1]" -> Effect(data, <<Variant("Ev_known_2eback", UNIT), Variant("Ev_known_2ehole", UNIT)>>, <<>>, <<>>, <<>>)
+      [] block = "states.Doubt.transitions[2]" -> Effect(data, <<Variant("Ev_known_2eunknown", UNIT)>>, <<>>, <<>>, <<>>)
+      [] block = "states.Doubt.transitions[3]" -> Effect(data, <<Variant("Ev_known_2egone", UNIT)>>, <<>>, <<>>, <<>>)
+      [] block = "states.Doubt.transitions[4]" -> Effect(data, <<Variant("Ev_known_2egone", UNIT)>>, <<>>, <<>>, <<>>)
+      [] block = "states.Knowledge.transitions[0]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_tell__held", UNIT)>>)
+      [] block = "states.Knowledge.transitions[1]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_doubt__life", UNIT)>>)
+      [] block = "states.Knowledge.transitions[2]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_drop__lines", UNIT)>>)
+      [] block = "states.Knowledge.transitions[3]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_stand__line", UNIT)>>)
+      [] block = "states.Knowledge.transitions[4]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_end__line", UNIT)>>)
+      [] block = "states.Knowledge.transitions[5]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_sweep__former", UNIT)>>)
+      [] block = "states.Knowledge.transitions[6]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_keep__former", UNIT)>>)
+      [] block = "states.Knowledge.transitions[9]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_impossible", UNIT)>>)
+      [] block = "states.Knowledge.transitions[10]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_impossible", UNIT)>>)
+      [] block = "states.Knowledge.transitions[11]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_impossible", UNIT)>>)
+      [] block = "states.Right.transitions[0]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_tell__held", UNIT)>>)
+      [] block = "states.Right.transitions[1]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_lines__unsure", UNIT)>>)
+      [] block = "states.ToAsk.transitions[1]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_lines__unsure", UNIT), Variant("Call_say__ask", UNIT)>>)
+      [] block = "states.Waiting.transitions[1]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_sweep__unsure", UNIT)>>)
+      [] block = "states.Waiting.transitions[2]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_last__ask", UNIT)>>)
+      [] block = "states.NoWay.transitions[0]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_sweep__unsure", UNIT)>>)
+      [] block = "states.NoWay.transitions[1]" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_lines__unsure", UNIT)>>)
+      [] block = "onentry Here" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_came", UNIT)>>)
+      [] block = "onexit Here" -> Effect(data, <<>>, <<>>, <<>>, <<Variant("Call_went", UNIT)>>)
+      [] OTHER -> Unchanged(data)
+
+\* The document calls no seam.
+\* @type: Set(Str);
+DocInvokers == {}
+
+\* @type: Set($services);
+DocServicesStart == {[v \in {} |-> 0]}
+
+\* @type: Set($services);
+DocServices == {[v \in {} |-> 0]}
+
+\* @type: (Str, $data, $event, $fconf, $services) => Set($fanswer);
+DocInvoke(state, data, event, conf, sv) == {}
+
+\* The queue of no event.
+\* @type: $fqueue;
+QueueEmpty ==
+    [len |-> 0,
+     over |-> FALSE,
+     s1 |-> DocNoEvent,
+     s2 |-> DocNoEvent]
+
+\* The events of q, then those of s (AppendixD.tla's \o), with over where
+\* they are more than the capacity.
+\* @type: ($fqueue, Seq($event)) => $fqueue;
+QueueCat(q, s) ==
+    [len |-> q.len + Len(s),
+     over |-> q.over \/ q.len + Len(s) > QueueCapacity,
+     s1 |-> IF 1 <= q.len THEN q.s1 ELSE IF 1 - q.len <= Len(s) THEN s[1 - q.len] ELSE DocNoEvent,
+     s2 |-> IF 2 <= q.len THEN q.s2 ELSE IF 2 - q.len <= Len(s) THEN s[2 - q.len] ELSE DocNoEvent]
+
+\* The events of q but its first (AppendixD.tla's Tail).
+\* @type: $fqueue => $fqueue;
+QueueTail(q) ==
+    [len |-> q.len - 1,
+     over |-> q.over,
+     s1 |-> q.s2,
+     s2 |-> DocNoEvent]
+
+\* The events q holds, as the sequence AppendixD.tla holds.
+\* @type: $fqueue => Seq($event);
+QueueSeq(q) == SubSeq(<<q.s1,
+                        q.s2>>, 1, IF q.len > QueueCapacity THEN QueueCapacity ELSE q.len)
+
+\* The queue of no event.
+\* @type: $fdelayed;
+DelayedEmpty ==
+    [len |-> 0,
+     over |-> FALSE,
+     s1 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s2 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s3 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s4 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s5 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s6 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s7 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s8 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s9 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s10 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s11 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s12 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s13 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s14 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s15 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s16 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s17 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s18 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s19 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s20 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s21 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s22 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s23 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s24 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s25 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s26 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s27 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s28 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s29 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s30 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s31 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s32 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>]]
+
+\* The sends s in the slots of q, with over where q was or where the most
+\* held at once while they were made, peak, are more than the capacity
+\* (Effects.tla's Timed and TimedPeak).
+\* @type: ($fdelayed, Seq($pending), Int) => $fdelayed;
+DelayedOf(q, s, peak) ==
+    [len |-> Len(s),
+     over |-> q.over \/ peak > DelayedCapacity,
+     s1 |-> IF 1 <= Len(s) THEN s[1] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s2 |-> IF 2 <= Len(s) THEN s[2] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s3 |-> IF 3 <= Len(s) THEN s[3] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s4 |-> IF 4 <= Len(s) THEN s[4] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s5 |-> IF 5 <= Len(s) THEN s[5] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s6 |-> IF 6 <= Len(s) THEN s[6] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s7 |-> IF 7 <= Len(s) THEN s[7] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s8 |-> IF 8 <= Len(s) THEN s[8] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s9 |-> IF 9 <= Len(s) THEN s[9] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s10 |-> IF 10 <= Len(s) THEN s[10] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s11 |-> IF 11 <= Len(s) THEN s[11] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s12 |-> IF 12 <= Len(s) THEN s[12] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s13 |-> IF 13 <= Len(s) THEN s[13] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s14 |-> IF 14 <= Len(s) THEN s[14] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s15 |-> IF 15 <= Len(s) THEN s[15] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s16 |-> IF 16 <= Len(s) THEN s[16] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s17 |-> IF 17 <= Len(s) THEN s[17] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s18 |-> IF 18 <= Len(s) THEN s[18] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s19 |-> IF 19 <= Len(s) THEN s[19] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s20 |-> IF 20 <= Len(s) THEN s[20] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s21 |-> IF 21 <= Len(s) THEN s[21] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s22 |-> IF 22 <= Len(s) THEN s[22] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s23 |-> IF 23 <= Len(s) THEN s[23] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s24 |-> IF 24 <= Len(s) THEN s[24] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s25 |-> IF 25 <= Len(s) THEN s[25] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s26 |-> IF 26 <= Len(s) THEN s[26] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s27 |-> IF 27 <= Len(s) THEN s[27] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s28 |-> IF 28 <= Len(s) THEN s[28] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s29 |-> IF 29 <= Len(s) THEN s[29] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s30 |-> IF 30 <= Len(s) THEN s[30] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s31 |-> IF 31 <= Len(s) THEN s[31] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s32 |-> IF 32 <= Len(s) THEN s[32] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>]]
+
+\* The event at the place i of q.
+\* @type: ($fdelayed, Int) => $pending;
+DelayedAt(q, i) ==
+    CASE i = 1 -> q.s1
+      [] i = 2 -> q.s2
+      [] i = 3 -> q.s3
+      [] i = 4 -> q.s4
+      [] i = 5 -> q.s5
+      [] i = 6 -> q.s6
+      [] i = 7 -> q.s7
+      [] i = 8 -> q.s8
+      [] i = 9 -> q.s9
+      [] i = 10 -> q.s10
+      [] i = 11 -> q.s11
+      [] i = 12 -> q.s12
+      [] i = 13 -> q.s13
+      [] i = 14 -> q.s14
+      [] i = 15 -> q.s15
+      [] i = 16 -> q.s16
+      [] i = 17 -> q.s17
+      [] i = 18 -> q.s18
+      [] i = 19 -> q.s19
+      [] i = 20 -> q.s20
+      [] i = 21 -> q.s21
+      [] i = 22 -> q.s22
+      [] i = 23 -> q.s23
+      [] i = 24 -> q.s24
+      [] i = 25 -> q.s25
+      [] i = 26 -> q.s26
+      [] i = 27 -> q.s27
+      [] i = 28 -> q.s28
+      [] i = 29 -> q.s29
+      [] i = 30 -> q.s30
+      [] i = 31 -> q.s31
+      [] i = 32 -> q.s32
+      [] OTHER -> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>]
+
+\* The events of q but the one at the place i.
+\* @type: ($fdelayed, Int) => $fdelayed;
+DelayedRemove(q, i) ==
+    [len |-> q.len - 1,
+     over |-> q.over,
+     s1 |-> IF 1 < i THEN q.s1 ELSE q.s2,
+     s2 |-> IF 2 < i THEN q.s2 ELSE q.s3,
+     s3 |-> IF 3 < i THEN q.s3 ELSE q.s4,
+     s4 |-> IF 4 < i THEN q.s4 ELSE q.s5,
+     s5 |-> IF 5 < i THEN q.s5 ELSE q.s6,
+     s6 |-> IF 6 < i THEN q.s6 ELSE q.s7,
+     s7 |-> IF 7 < i THEN q.s7 ELSE q.s8,
+     s8 |-> IF 8 < i THEN q.s8 ELSE q.s9,
+     s9 |-> IF 9 < i THEN q.s9 ELSE q.s10,
+     s10 |-> IF 10 < i THEN q.s10 ELSE q.s11,
+     s11 |-> IF 11 < i THEN q.s11 ELSE q.s12,
+     s12 |-> IF 12 < i THEN q.s12 ELSE q.s13,
+     s13 |-> IF 13 < i THEN q.s13 ELSE q.s14,
+     s14 |-> IF 14 < i THEN q.s14 ELSE q.s15,
+     s15 |-> IF 15 < i THEN q.s15 ELSE q.s16,
+     s16 |-> IF 16 < i THEN q.s16 ELSE q.s17,
+     s17 |-> IF 17 < i THEN q.s17 ELSE q.s18,
+     s18 |-> IF 18 < i THEN q.s18 ELSE q.s19,
+     s19 |-> IF 19 < i THEN q.s19 ELSE q.s20,
+     s20 |-> IF 20 < i THEN q.s20 ELSE q.s21,
+     s21 |-> IF 21 < i THEN q.s21 ELSE q.s22,
+     s22 |-> IF 22 < i THEN q.s22 ELSE q.s23,
+     s23 |-> IF 23 < i THEN q.s23 ELSE q.s24,
+     s24 |-> IF 24 < i THEN q.s24 ELSE q.s25,
+     s25 |-> IF 25 < i THEN q.s25 ELSE q.s26,
+     s26 |-> IF 26 < i THEN q.s26 ELSE q.s27,
+     s27 |-> IF 27 < i THEN q.s27 ELSE q.s28,
+     s28 |-> IF 28 < i THEN q.s28 ELSE q.s29,
+     s29 |-> IF 29 < i THEN q.s29 ELSE q.s30,
+     s30 |-> IF 30 < i THEN q.s30 ELSE q.s31,
+     s31 |-> IF 31 < i THEN q.s31 ELSE q.s32,
+     s32 |-> IF 32 < i THEN q.s32 ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>]]
+
+\* The events q holds, as the sequence AppendixD.tla holds.
+\* @type: $fdelayed => Seq($pending);
+DelayedSeq(q) == SubSeq(<<q.s1, q.s2, q.s3, q.s4, q.s5, q.s6, q.s7, q.s8, q.s9,
+                          q.s10, q.s11, q.s12, q.s13, q.s14, q.s15, q.s16,
+                          q.s17, q.s18, q.s19, q.s20, q.s21, q.s22, q.s23,
+                          q.s24, q.s25, q.s26, q.s27, q.s28, q.s29, q.s30,
+                          q.s31,
+                          q.s32>>, 1, IF q.len > DelayedCapacity THEN DelayedCapacity ELSE q.len)
+
+\* No queue was ever given more events than its capacity: past it a queue
+\* is no longer AppendixD.tla's, so a run that reaches it is a violation,
+\* never an event dropped.
+\* @type: Bool;
+NoOverflow == ~internalQueue.over /\ ~externalQueue.over /\ ~delayed.over
+
+\* The rows written in each state, in document order (AppendixD.tla's
+\* TransitionsOf), which a trace names a row by.
+\* @type: Str => Seq(Int);
+TransitionsOf(s) ==
+    CASE s = "Life" -> <<1, 2, 3, 4, 5>>
+      [] s = "None" -> <<6>>
+      [] s = "Here" -> <<7, 8, 9, 10, 11>>
+      [] s = "Doubt" -> <<12, 13, 14, 15, 16>>
+      [] s = "Knowledge" -> <<17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28>>
+      [] s = "Right" -> <<29, 30>>
+      [] s = "ToAsk" -> <<31, 32>>
+      [] s = "Waiting" -> <<33, 34, 35, 36, 37>>
+      [] s = "NoWay" -> <<38, 39>>
+      [] OTHER -> <<>>
+
+\* Each state and a proper ancestor of it (AppendixD.tla's IsDescendant).
+\* @type: Set(<<Str, Str>>);
+DescendantPairs == {<<"Life", "Member">>,
+                    <<"None", "Member">>,
+                    <<"None", "Life">>,
+                    <<"Here", "Member">>,
+                    <<"Here", "Life">>,
+                    <<"Doubt", "Member">>,
+                    <<"Doubt", "Life">>,
+                    <<"Knowledge", "Member">>,
+                    <<"Right", "Member">>,
+                    <<"Right", "Knowledge">>,
+                    <<"ToAsk", "Member">>,
+                    <<"ToAsk", "Knowledge">>,
+                    <<"Waiting", "Member">>,
+                    <<"Waiting", "Knowledge">>,
+                    <<"NoWay", "Member">>,
+                    <<"NoWay", "Knowledge">>}
+
+\* AppendixD.tla's Machine.
+\* @type: $fmachine;
+Machine == [conf |-> active, hist |-> recorded, data |-> datamodel,
+            intq |-> internalQueue, extq |-> externalQueue, delayed |-> delayed,
+            armed |-> delayed, event |-> currentEvent, phase |-> phase, calls |-> <<>>,
+            cut |-> FALSE, made |-> <<>>, inv |-> invoking]
+
+\* @type: $ftold;
+NoTold == [exited |-> <<>>, fired |-> <<>>, entered |-> <<>>, called |-> <<>>]
+
+\* AppendixD.tla's Unstarted.
+\* @type: $fmachine;
+Unstarted == [conf |-> Inactive, hist |-> UnrecordedHistories,
+              data |-> DocData0, intq |-> QueueEmpty, extq |-> QueueEmpty,
+              delayed |-> DelayedEmpty, armed |-> DelayedEmpty,
+              event |-> DocNoEvent, phase |-> "start", calls |-> <<>>, cut |-> FALSE,
+              made |-> <<>>, inv |-> {}]
+
+\* @type: $fmachine => $fmachine;
+Kept(m) == [m EXCEPT !.calls = <<>>, !.cut = FALSE, !.made = <<>>]
+
+\* AppendixD.tla's RunBlock, of a block the document writes: the block's
+\* timers run on the sends pending as it begins (Effects.tla's Timed), the
+\* most held at once while they ran is held to the capacity, and the sends
+\* they made are told by mark and delay (Effects.tla's TimedMade).
+\* @type: (Str, $fmachine) => $fmachine;
+RunBlock(b, m) ==
+    LET blockPending == DelayedSeq(m.delayed)
+        blockArmed == DelayedSeq(m.armed)
+        blockEffect == DocExecute(b, m.data, m.event, m.conf, blockPending)
+    IN  [m EXCEPT !.data = blockEffect.data, !.intq = QueueCat(@, blockEffect.raise),
+                  !.extq = QueueCat(@, blockEffect.send),
+                  !.delayed = DelayedOf(@, Timed(blockPending, blockEffect.timers, blockArmed),
+                                        TimedPeak(blockPending, blockEffect.timers, blockArmed)),
+                  !.calls = @ \o blockEffect.call, !.cut = @ \/ blockEffect.cut,
+                  !.made = @ \o TimedMade(blockPending, blockEffect.timers, blockArmed)]
+
+\* AppendixD.tla's SelectEventlessTransitions.
+\* @type: $fmachine => $fselection;
+SelectEventlessTransitions(m) ==
+    [pick |-> <<0, 0, 0, 0, 0, 0, 0>>, raise |-> <<>>, cut |-> FALSE]
+
+\* AppendixD.tla's SelectTransitions.
+\* @type: ($event, $fmachine) => $fselection;
+SelectTransitions(e, m) ==
+    LET ev_f1 == IF m.conf.s_None THEN (IF (VariantTag(e) \in {"Ev_node_2eunknown"}) THEN 6 ELSE (IF (VariantTag(e) \in {"Ev_node_2esame"}) THEN 1 ELSE (IF (VariantTag(e) \in {"Ev_node_2emissed"}) THEN 2 ELSE (IF (VariantTag(e) \in {"Ev_node_2eleft"}) THEN 3 ELSE (IF (VariantTag(e) \in {"Ev_node_2esilent"}) THEN 4 ELSE (IF (VariantTag(e) \in {"Ev_row_2etaken"}) THEN 5 ELSE 0)))))) ELSE 0
+        ev_f2 == IF m.conf.s_Here THEN (IF (VariantTag(e) \in {"Ev_node_2esame"}) THEN 7 ELSE (IF (VariantTag(e) \in {"Ev_node_2emissed"}) THEN 8 ELSE (IF (VariantTag(e) \in {"Ev_node_2eunknown"}) THEN 9 ELSE (IF (VariantTag(e) \in {"Ev_node_2eleft"}) THEN 10 ELSE (IF (VariantTag(e) \in {"Ev_node_2esilent"}) THEN 11 ELSE (IF (VariantTag(e) \in {"Ev_node_2esame"}) THEN 1 ELSE (IF (VariantTag(e) \in {"Ev_node_2emissed"}) THEN 2 ELSE (IF (VariantTag(e) \in {"Ev_node_2eleft"}) THEN 3 ELSE (IF (VariantTag(e) \in {"Ev_node_2esilent"}) THEN 4 ELSE (IF (VariantTag(e) \in {"Ev_row_2etaken"}) THEN 5 ELSE 0)))))))))) ELSE 0
+        ev_f3 == IF m.conf.s_Doubt THEN (IF (VariantTag(e) \in {"Ev_node_2esame"}) THEN 12 ELSE (IF (VariantTag(e) \in {"Ev_node_2emissed"}) THEN 13 ELSE (IF (VariantTag(e) \in {"Ev_node_2eunknown"}) THEN 14 ELSE (IF (VariantTag(e) \in {"Ev_node_2eleft"}) THEN 15 ELSE (IF (VariantTag(e) \in {"Ev_row_2etaken"}) THEN 16 ELSE (IF (VariantTag(e) \in {"Ev_node_2esame"}) THEN 1 ELSE (IF (VariantTag(e) \in {"Ev_node_2emissed"}) THEN 2 ELSE (IF (VariantTag(e) \in {"Ev_node_2eleft"}) THEN 3 ELSE (IF (VariantTag(e) \in {"Ev_node_2esilent"}) THEN 4 ELSE (IF (VariantTag(e) \in {"Ev_row_2etaken"}) THEN 5 ELSE 0)))))))))) ELSE 0
+        ev_f4 == IF m.conf.s_Right THEN (IF (VariantTag(e) \in {"Ev_known_2eback"}) THEN 29 ELSE (IF (VariantTag(e) \in {"Ev_known_2ehole"}) THEN 30 ELSE (IF (VariantTag(e) \in {"Ev_known_2eback"}) THEN 17 ELSE (IF (VariantTag(e) \in {"Ev_known_2eunknown"}) THEN 18 ELSE (IF (VariantTag(e) \in {"Ev_known_2egone"}) THEN 19 ELSE (IF (VariantTag(e) \in {"Ev_word_2etoken"}) THEN 20 ELSE (IF (VariantTag(e) \in {"Ev_word_2eend"}) THEN 21 ELSE (IF (VariantTag(e) \in {"Ev_former_2eover"}) THEN 22 ELSE (IF (VariantTag(e) \in {"Ev_former_2eback"}) THEN 23 ELSE (IF (VariantTag(e) \in {"Ev_final_2ewhole"}) THEN 24 ELSE (IF (VariantTag(e) \in {"Ev_final_2eunsure"}) THEN 25 ELSE (IF (VariantTag(e) \in {"Ev_ask_2edue"}) THEN 26 ELSE (IF (VariantTag(e) \in {"Ev_window_2eover"}) THEN 27 ELSE (IF (VariantTag(e) \in {"Ev_window_2elast"}) THEN 28 ELSE 0)))))))))))))) ELSE 0
+        ev_f5 == IF m.conf.s_ToAsk THEN (IF (VariantTag(e) \in {"Ev_known_2ehole"}) THEN 31 ELSE (IF (VariantTag(e) \in {"Ev_ask_2edue"}) THEN 32 ELSE (IF (VariantTag(e) \in {"Ev_known_2eback"}) THEN 17 ELSE (IF (VariantTag(e) \in {"Ev_known_2eunknown"}) THEN 18 ELSE (IF (VariantTag(e) \in {"Ev_known_2egone"}) THEN 19 ELSE (IF (VariantTag(e) \in {"Ev_word_2etoken"}) THEN 20 ELSE (IF (VariantTag(e) \in {"Ev_word_2eend"}) THEN 21 ELSE (IF (VariantTag(e) \in {"Ev_former_2eover"}) THEN 22 ELSE (IF (VariantTag(e) \in {"Ev_former_2eback"}) THEN 23 ELSE (IF (VariantTag(e) \in {"Ev_final_2ewhole"}) THEN 24 ELSE (IF (VariantTag(e) \in {"Ev_final_2eunsure"}) THEN 25 ELSE (IF (VariantTag(e) \in {"Ev_ask_2edue"}) THEN 26 ELSE (IF (VariantTag(e) \in {"Ev_window_2eover"}) THEN 27 ELSE (IF (VariantTag(e) \in {"Ev_window_2elast"}) THEN 28 ELSE 0)))))))))))))) ELSE 0
+        ev_f6 == IF m.conf.s_Waiting THEN (IF (VariantTag(e) \in {"Ev_known_2ehole"}) THEN 33 ELSE (IF (VariantTag(e) \in {"Ev_final_2ewhole"}) THEN 34 ELSE (IF (VariantTag(e) \in {"Ev_final_2eunsure"}) THEN 35 ELSE (IF (VariantTag(e) \in {"Ev_window_2eover"}) THEN 36 ELSE (IF (VariantTag(e) \in {"Ev_window_2elast"}) THEN 37 ELSE (IF (VariantTag(e) \in {"Ev_known_2eback"}) THEN 17 ELSE (IF (VariantTag(e) \in {"Ev_known_2eunknown"}) THEN 18 ELSE (IF (VariantTag(e) \in {"Ev_known_2egone"}) THEN 19 ELSE (IF (VariantTag(e) \in {"Ev_word_2etoken"}) THEN 20 ELSE (IF (VariantTag(e) \in {"Ev_word_2eend"}) THEN 21 ELSE (IF (VariantTag(e) \in {"Ev_former_2eover"}) THEN 22 ELSE (IF (VariantTag(e) \in {"Ev_former_2eback"}) THEN 23 ELSE (IF (VariantTag(e) \in {"Ev_final_2ewhole"}) THEN 24 ELSE (IF (VariantTag(e) \in {"Ev_final_2eunsure"}) THEN 25 ELSE (IF (VariantTag(e) \in {"Ev_ask_2edue"}) THEN 26 ELSE (IF (VariantTag(e) \in {"Ev_window_2eover"}) THEN 27 ELSE (IF (VariantTag(e) \in {"Ev_window_2elast"}) THEN 28 ELSE 0))))))))))))))))) ELSE 0
+        ev_f7 == IF m.conf.s_NoWay THEN (IF (VariantTag(e) \in {"Ev_final_2ewhole"}) THEN 38 ELSE (IF (VariantTag(e) \in {"Ev_known_2ehole"}) THEN 39 ELSE (IF (VariantTag(e) \in {"Ev_known_2eback"}) THEN 17 ELSE (IF (VariantTag(e) \in {"Ev_known_2eunknown"}) THEN 18 ELSE (IF (VariantTag(e) \in {"Ev_known_2egone"}) THEN 19 ELSE (IF (VariantTag(e) \in {"Ev_word_2etoken"}) THEN 20 ELSE (IF (VariantTag(e) \in {"Ev_word_2eend"}) THEN 21 ELSE (IF (VariantTag(e) \in {"Ev_former_2eover"}) THEN 22 ELSE (IF (VariantTag(e) \in {"Ev_former_2eback"}) THEN 23 ELSE (IF (VariantTag(e) \in {"Ev_final_2ewhole"}) THEN 24 ELSE (IF (VariantTag(e) \in {"Ev_final_2eunsure"}) THEN 25 ELSE (IF (VariantTag(e) \in {"Ev_ask_2edue"}) THEN 26 ELSE (IF (VariantTag(e) \in {"Ev_window_2eover"}) THEN 27 ELSE (IF (VariantTag(e) \in {"Ev_window_2elast"}) THEN 28 ELSE 0)))))))))))))) ELSE 0
+        ev_d2_1 == ((ev_f2 = 10) \/ (ev_f2 = 11))
+        ev_d3_1 == ((ev_f3 = 12) \/ (ev_f3 = 13) \/ (ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16))
+        ev_d4_5 == ((ev_f4 = 30) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19))
+        ev_d5_5 == ((ev_f5 = 32) \/ (ev_f5 = 17) \/ (ev_f5 = 18) \/ (ev_f5 = 19))
+        ev_d6_5 == ((ev_f6 = 33) \/ (ev_f6 = 34) \/ (ev_f6 = 36) \/ (ev_f6 = 37) \/ (ev_f6 = 17) \/ (ev_f6 = 18) \/ (ev_f6 = 19))
+        ev_d7_5 == ((ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 17) \/ (ev_f7 = 18) \/ (ev_f7 = 19))
+        ev_k1_1 == ((ev_f1 = 6) \/ (ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5))
+        ev_b1 == (m.conf.s_None \/ m.conf.s_Here \/ m.conf.s_Doubt)
+        ev_x2_1 == (ev_d2_1 /\ (ev_f1 = 6) /\ ev_b1)
+        ev_k2_2 == (((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 1) \/ (ev_f2 = 2) \/ (ev_f2 = 3) \/ (ev_f2 = 4) \/ (ev_f2 = 5)) /\ ~(((ev_f1 = 1) /\ (ev_f2 = 1)) \/ ((ev_f1 = 2) /\ (ev_f2 = 2)) \/ ((ev_f1 = 3) /\ (ev_f2 = 3)) \/ ((ev_f1 = 4) /\ (ev_f2 = 4)) \/ ((ev_f1 = 5) /\ (ev_f2 = 5))) /\ ~(RemoveConflicts /\ ev_k1_1 /\ ev_x2_1 /\ ((((ev_f2 = 1) \/ (ev_f2 = 2) \/ (ev_f2 = 3) \/ (ev_f2 = 4) \/ (ev_f2 = 5)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5))) \/ (((ev_f2 = 1) \/ (ev_f2 = 2) \/ (ev_f2 = 3) \/ (ev_f2 = 4) \/ (ev_f2 = 5)) /\ (ev_f1 = 6)) \/ (((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11)) /\ (ev_f1 = 6)))))
+        ev_k2_1 == (ev_k1_1 /\ ~(RemoveConflicts /\ ev_k2_2 /\ ev_x2_1))
+        ev_x3_1 == (ev_d3_1 /\ (ev_f1 = 6) /\ ev_b1)
+        ev_x3_2 == (ev_d3_1 /\ ev_d2_1 /\ ev_b1)
+        ev_k3_3 == (((ev_f3 = 12) \/ (ev_f3 = 13) \/ (ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 1) \/ (ev_f3 = 2) \/ (ev_f3 = 3) \/ (ev_f3 = 4) \/ (ev_f3 = 5)) /\ ~(((ev_f1 = 1) /\ (ev_f3 = 1)) \/ ((ev_f1 = 2) /\ (ev_f3 = 2)) \/ ((ev_f1 = 3) /\ (ev_f3 = 3)) \/ ((ev_f1 = 4) /\ (ev_f3 = 4)) \/ ((ev_f1 = 5) /\ (ev_f3 = 5))) /\ ~(((ev_f2 = 1) /\ (ev_f3 = 1)) \/ ((ev_f2 = 2) /\ (ev_f3 = 2)) \/ ((ev_f2 = 3) /\ (ev_f3 = 3)) \/ ((ev_f2 = 4) /\ (ev_f3 = 4)) \/ ((ev_f2 = 5) /\ (ev_f3 = 5))) /\ ~(RemoveConflicts /\ ((ev_k2_1 /\ ev_x3_1 /\ ((((ev_f3 = 1) \/ (ev_f3 = 2) \/ (ev_f3 = 3) \/ (ev_f3 = 4) \/ (ev_f3 = 5)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5))) \/ (((ev_f3 = 1) \/ (ev_f3 = 2) \/ (ev_f3 = 3) \/ (ev_f3 = 4) \/ (ev_f3 = 5)) /\ (ev_f1 = 6)) \/ (((ev_f3 = 12) \/ (ev_f3 = 13) \/ (ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16)) /\ (ev_f1 = 6)))) \/ (ev_k2_2 /\ ev_x3_2 /\ ((((ev_f3 = 1) \/ (ev_f3 = 2) \/ (ev_f3 = 3) \/ (ev_f3 = 4) \/ (ev_f3 = 5)) /\ ((ev_f2 = 1) \/ (ev_f2 = 2) \/ (ev_f2 = 3) \/ (ev_f2 = 4) \/ (ev_f2 = 5))) \/ (((ev_f3 = 1) \/ (ev_f3 = 2) \/ (ev_f3 = 3) \/ (ev_f3 = 4) \/ (ev_f3 = 5)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11))) \/ (((ev_f3 = 12) \/ (ev_f3 = 13) \/ (ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11))))))))
+        ev_k3_1 == (ev_k2_1 /\ ~(RemoveConflicts /\ ev_k3_3 /\ ev_x3_1))
+        ev_k3_2 == (ev_k2_2 /\ ~(RemoveConflicts /\ ev_k3_3 /\ ev_x3_2))
+        ev_k4_4 == ((ev_f4 = 29) \/ (ev_f4 = 30) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20) \/ (ev_f4 = 21) \/ (ev_f4 = 22) \/ (ev_f4 = 23) \/ (ev_f4 = 24) \/ (ev_f4 = 25) \/ (ev_f4 = 26) \/ (ev_f4 = 27) \/ (ev_f4 = 28))
+        ev_b5 == (m.conf.s_Right \/ m.conf.s_ToAsk \/ m.conf.s_Waiting \/ m.conf.s_NoWay)
+        ev_x5_4 == (ev_d5_5 /\ ev_d4_5 /\ ev_b5)
+        ev_k5_5 == (((ev_f5 = 31) \/ (ev_f5 = 32) \/ (ev_f5 = 17) \/ (ev_f5 = 18) \/ (ev_f5 = 19) \/ (ev_f5 = 20) \/ (ev_f5 = 21) \/ (ev_f5 = 22) \/ (ev_f5 = 23) \/ (ev_f5 = 24) \/ (ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28)) /\ ~(((ev_f4 = 17) /\ (ev_f5 = 17)) \/ ((ev_f4 = 18) /\ (ev_f5 = 18)) \/ ((ev_f4 = 19) /\ (ev_f5 = 19)) \/ ((ev_f4 = 20) /\ (ev_f5 = 20)) \/ ((ev_f4 = 21) /\ (ev_f5 = 21)) \/ ((ev_f4 = 22) /\ (ev_f5 = 22)) \/ ((ev_f4 = 23) /\ (ev_f5 = 23)) \/ ((ev_f4 = 24) /\ (ev_f5 = 24)) \/ ((ev_f4 = 25) /\ (ev_f5 = 25)) \/ ((ev_f4 = 26) /\ (ev_f5 = 26)) \/ ((ev_f4 = 27) /\ (ev_f5 = 27)) \/ ((ev_f4 = 28) /\ (ev_f5 = 28))) /\ ~(RemoveConflicts /\ ev_k4_4 /\ ev_x5_4 /\ ((((ev_f5 = 17) \/ (ev_f5 = 18) \/ (ev_f5 = 19) \/ (ev_f5 = 20) \/ (ev_f5 = 21) \/ (ev_f5 = 22) \/ (ev_f5 = 23) \/ (ev_f5 = 24) \/ (ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28)) /\ ((ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20) \/ (ev_f4 = 21) \/ (ev_f4 = 22) \/ (ev_f4 = 23) \/ (ev_f4 = 24) \/ (ev_f4 = 25) \/ (ev_f4 = 26) \/ (ev_f4 = 27) \/ (ev_f4 = 28))) \/ (((ev_f5 = 17) \/ (ev_f5 = 18) \/ (ev_f5 = 19) \/ (ev_f5 = 20) \/ (ev_f5 = 21) \/ (ev_f5 = 22) \/ (ev_f5 = 23) \/ (ev_f5 = 24) \/ (ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28)) /\ ((ev_f4 = 29) \/ (ev_f4 = 30))) \/ (((ev_f5 = 31) \/ (ev_f5 = 32)) /\ ((ev_f4 = 29) \/ (ev_f4 = 30))))))
+        ev_k5_4 == (ev_k4_4 /\ ~(RemoveConflicts /\ ev_k5_5 /\ ev_x5_4))
+        ev_x6_4 == (ev_d6_5 /\ ev_d4_5 /\ ev_b5)
+        ev_x6_5 == (ev_d6_5 /\ ev_d5_5 /\ ev_b5)
+        ev_k6_6 == (((ev_f6 = 33) \/ (ev_f6 = 34) \/ (ev_f6 = 35) \/ (ev_f6 = 36) \/ (ev_f6 = 37) \/ (ev_f6 = 17) \/ (ev_f6 = 18) \/ (ev_f6 = 19) \/ (ev_f6 = 20) \/ (ev_f6 = 21) \/ (ev_f6 = 22) \/ (ev_f6 = 23) \/ (ev_f6 = 24) \/ (ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28)) /\ ~(((ev_f4 = 17) /\ (ev_f6 = 17)) \/ ((ev_f4 = 18) /\ (ev_f6 = 18)) \/ ((ev_f4 = 19) /\ (ev_f6 = 19)) \/ ((ev_f4 = 20) /\ (ev_f6 = 20)) \/ ((ev_f4 = 21) /\ (ev_f6 = 21)) \/ ((ev_f4 = 22) /\ (ev_f6 = 22)) \/ ((ev_f4 = 23) /\ (ev_f6 = 23)) \/ ((ev_f4 = 24) /\ (ev_f6 = 24)) \/ ((ev_f4 = 25) /\ (ev_f6 = 25)) \/ ((ev_f4 = 26) /\ (ev_f6 = 26)) \/ ((ev_f4 = 27) /\ (ev_f6 = 27)) \/ ((ev_f4 = 28) /\ (ev_f6 = 28))) /\ ~(((ev_f5 = 17) /\ (ev_f6 = 17)) \/ ((ev_f5 = 18) /\ (ev_f6 = 18)) \/ ((ev_f5 = 19) /\ (ev_f6 = 19)) \/ ((ev_f5 = 20) /\ (ev_f6 = 20)) \/ ((ev_f5 = 21) /\ (ev_f6 = 21)) \/ ((ev_f5 = 22) /\ (ev_f6 = 22)) \/ ((ev_f5 = 23) /\ (ev_f6 = 23)) \/ ((ev_f5 = 24) /\ (ev_f6 = 24)) \/ ((ev_f5 = 25) /\ (ev_f6 = 25)) \/ ((ev_f5 = 26) /\ (ev_f6 = 26)) \/ ((ev_f5 = 27) /\ (ev_f6 = 27)) \/ ((ev_f5 = 28) /\ (ev_f6 = 28))) /\ ~(RemoveConflicts /\ ((ev_k5_4 /\ ev_x6_4 /\ ((((ev_f6 = 17) \/ (ev_f6 = 18) \/ (ev_f6 = 19) \/ (ev_f6 = 20) \/ (ev_f6 = 21) \/ (ev_f6 = 22) \/ (ev_f6 = 23) \/ (ev_f6 = 24) \/ (ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28)) /\ ((ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20) \/ (ev_f4 = 21) \/ (ev_f4 = 22) \/ (ev_f4 = 23) \/ (ev_f4 = 24) \/ (ev_f4 = 25) \/ (ev_f4 = 26) \/ (ev_f4 = 27) \/ (ev_f4 = 28))) \/ (((ev_f6 = 17) \/ (ev_f6 = 18) \/ (ev_f6 = 19) \/ (ev_f6 = 20) \/ (ev_f6 = 21) \/ (ev_f6 = 22) \/ (ev_f6 = 23) \/ (ev_f6 = 24) \/ (ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28)) /\ ((ev_f4 = 29) \/ (ev_f4 = 30))) \/ (((ev_f6 = 33) \/ (ev_f6 = 34) \/ (ev_f6 = 35) \/ (ev_f6 = 36) \/ (ev_f6 = 37)) /\ ((ev_f4 = 29) \/ (ev_f4 = 30))))) \/ (ev_k5_5 /\ ev_x6_5 /\ ((((ev_f6 = 17) \/ (ev_f6 = 18) \/ (ev_f6 = 19) \/ (ev_f6 = 20) \/ (ev_f6 = 21) \/ (ev_f6 = 22) \/ (ev_f6 = 23) \/ (ev_f6 = 24) \/ (ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28)) /\ ((ev_f5 = 17) \/ (ev_f5 = 18) \/ (ev_f5 = 19) \/ (ev_f5 = 20) \/ (ev_f5 = 21) \/ (ev_f5 = 22) \/ (ev_f5 = 23) \/ (ev_f5 = 24) \/ (ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28))) \/ (((ev_f6 = 17) \/ (ev_f6 = 18) \/ (ev_f6 = 19) \/ (ev_f6 = 20) \/ (ev_f6 = 21) \/ (ev_f6 = 22) \/ (ev_f6 = 23) \/ (ev_f6 = 24) \/ (ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28)) /\ ((ev_f5 = 31) \/ (ev_f5 = 32))) \/ (((ev_f6 = 33) \/ (ev_f6 = 34) \/ (ev_f6 = 35) \/ (ev_f6 = 36) \/ (ev_f6 = 37)) /\ ((ev_f5 = 31) \/ (ev_f5 = 32))))))))
+        ev_k6_4 == (ev_k5_4 /\ ~(RemoveConflicts /\ ev_k6_6 /\ ev_x6_4))
+        ev_k6_5 == (ev_k5_5 /\ ~(RemoveConflicts /\ ev_k6_6 /\ ev_x6_5))
+        ev_x7_4 == (ev_d7_5 /\ ev_d4_5 /\ ev_b5)
+        ev_x7_5 == (ev_d7_5 /\ ev_d5_5 /\ ev_b5)
+        ev_x7_6 == (ev_d7_5 /\ ev_d6_5 /\ ev_b5)
+        ev_k7_7 == (((ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 17) \/ (ev_f7 = 18) \/ (ev_f7 = 19) \/ (ev_f7 = 20) \/ (ev_f7 = 21) \/ (ev_f7 = 22) \/ (ev_f7 = 23) \/ (ev_f7 = 24) \/ (ev_f7 = 25) \/ (ev_f7 = 26) \/ (ev_f7 = 27) \/ (ev_f7 = 28)) /\ ~(((ev_f4 = 17) /\ (ev_f7 = 17)) \/ ((ev_f4 = 18) /\ (ev_f7 = 18)) \/ ((ev_f4 = 19) /\ (ev_f7 = 19)) \/ ((ev_f4 = 20) /\ (ev_f7 = 20)) \/ ((ev_f4 = 21) /\ (ev_f7 = 21)) \/ ((ev_f4 = 22) /\ (ev_f7 = 22)) \/ ((ev_f4 = 23) /\ (ev_f7 = 23)) \/ ((ev_f4 = 24) /\ (ev_f7 = 24)) \/ ((ev_f4 = 25) /\ (ev_f7 = 25)) \/ ((ev_f4 = 26) /\ (ev_f7 = 26)) \/ ((ev_f4 = 27) /\ (ev_f7 = 27)) \/ ((ev_f4 = 28) /\ (ev_f7 = 28))) /\ ~(((ev_f5 = 17) /\ (ev_f7 = 17)) \/ ((ev_f5 = 18) /\ (ev_f7 = 18)) \/ ((ev_f5 = 19) /\ (ev_f7 = 19)) \/ ((ev_f5 = 20) /\ (ev_f7 = 20)) \/ ((ev_f5 = 21) /\ (ev_f7 = 21)) \/ ((ev_f5 = 22) /\ (ev_f7 = 22)) \/ ((ev_f5 = 23) /\ (ev_f7 = 23)) \/ ((ev_f5 = 24) /\ (ev_f7 = 24)) \/ ((ev_f5 = 25) /\ (ev_f7 = 25)) \/ ((ev_f5 = 26) /\ (ev_f7 = 26)) \/ ((ev_f5 = 27) /\ (ev_f7 = 27)) \/ ((ev_f5 = 28) /\ (ev_f7 = 28))) /\ ~(((ev_f6 = 17) /\ (ev_f7 = 17)) \/ ((ev_f6 = 18) /\ (ev_f7 = 18)) \/ ((ev_f6 = 19) /\ (ev_f7 = 19)) \/ ((ev_f6 = 20) /\ (ev_f7 = 20)) \/ ((ev_f6 = 21) /\ (ev_f7 = 21)) \/ ((ev_f6 = 22) /\ (ev_f7 = 22)) \/ ((ev_f6 = 23) /\ (ev_f7 = 23)) \/ ((ev_f6 = 24) /\ (ev_f7 = 24)) \/ ((ev_f6 = 25) /\ (ev_f7 = 25)) \/ ((ev_f6 = 26) /\ (ev_f7 = 26)) \/ ((ev_f6 = 27) /\ (ev_f7 = 27)) \/ ((ev_f6 = 28) /\ (ev_f7 = 28))) /\ ~(RemoveConflicts /\ ((ev_k6_4 /\ ev_x7_4 /\ ((((ev_f7 = 17) \/ (ev_f7 = 18) \/ (ev_f7 = 19) \/ (ev_f7 = 20) \/ (ev_f7 = 21) \/ (ev_f7 = 22) \/ (ev_f7 = 23) \/ (ev_f7 = 24) \/ (ev_f7 = 25) \/ (ev_f7 = 26) \/ (ev_f7 = 27) \/ (ev_f7 = 28)) /\ ((ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20) \/ (ev_f4 = 21) \/ (ev_f4 = 22) \/ (ev_f4 = 23) \/ (ev_f4 = 24) \/ (ev_f4 = 25) \/ (ev_f4 = 26) \/ (ev_f4 = 27) \/ (ev_f4 = 28))) \/ (((ev_f7 = 17) \/ (ev_f7 = 18) \/ (ev_f7 = 19) \/ (ev_f7 = 20) \/ (ev_f7 = 21) \/ (ev_f7 = 22) \/ (ev_f7 = 23) \/ (ev_f7 = 24) \/ (ev_f7 = 25) \/ (ev_f7 = 26) \/ (ev_f7 = 27) \/ (ev_f7 = 28)) /\ ((ev_f4 = 29) \/ (ev_f4 = 30))) \/ (((ev_f7 = 38) \/ (ev_f7 = 39)) /\ ((ev_f4 = 29) \/ (ev_f4 = 30))))) \/ (ev_k6_5 /\ ev_x7_5 /\ ((((ev_f7 = 17) \/ (ev_f7 = 18) \/ (ev_f7 = 19) \/ (ev_f7 = 20) \/ (ev_f7 = 21) \/ (ev_f7 = 22) \/ (ev_f7 = 23) \/ (ev_f7 = 24) \/ (ev_f7 = 25) \/ (ev_f7 = 26) \/ (ev_f7 = 27) \/ (ev_f7 = 28)) /\ ((ev_f5 = 17) \/ (ev_f5 = 18) \/ (ev_f5 = 19) \/ (ev_f5 = 20) \/ (ev_f5 = 21) \/ (ev_f5 = 22) \/ (ev_f5 = 23) \/ (ev_f5 = 24) \/ (ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28))) \/ (((ev_f7 = 17) \/ (ev_f7 = 18) \/ (ev_f7 = 19) \/ (ev_f7 = 20) \/ (ev_f7 = 21) \/ (ev_f7 = 22) \/ (ev_f7 = 23) \/ (ev_f7 = 24) \/ (ev_f7 = 25) \/ (ev_f7 = 26) \/ (ev_f7 = 27) \/ (ev_f7 = 28)) /\ ((ev_f5 = 31) \/ (ev_f5 = 32))) \/ (((ev_f7 = 38) \/ (ev_f7 = 39)) /\ ((ev_f5 = 31) \/ (ev_f5 = 32))))) \/ (ev_k6_6 /\ ev_x7_6 /\ ((((ev_f7 = 17) \/ (ev_f7 = 18) \/ (ev_f7 = 19) \/ (ev_f7 = 20) \/ (ev_f7 = 21) \/ (ev_f7 = 22) \/ (ev_f7 = 23) \/ (ev_f7 = 24) \/ (ev_f7 = 25) \/ (ev_f7 = 26) \/ (ev_f7 = 27) \/ (ev_f7 = 28)) /\ ((ev_f6 = 17) \/ (ev_f6 = 18) \/ (ev_f6 = 19) \/ (ev_f6 = 20) \/ (ev_f6 = 21) \/ (ev_f6 = 22) \/ (ev_f6 = 23) \/ (ev_f6 = 24) \/ (ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28))) \/ (((ev_f7 = 17) \/ (ev_f7 = 18) \/ (ev_f7 = 19) \/ (ev_f7 = 20) \/ (ev_f7 = 21) \/ (ev_f7 = 22) \/ (ev_f7 = 23) \/ (ev_f7 = 24) \/ (ev_f7 = 25) \/ (ev_f7 = 26) \/ (ev_f7 = 27) \/ (ev_f7 = 28)) /\ ((ev_f6 = 33) \/ (ev_f6 = 34) \/ (ev_f6 = 35) \/ (ev_f6 = 36) \/ (ev_f6 = 37))) \/ (((ev_f7 = 38) \/ (ev_f7 = 39)) /\ ((ev_f6 = 33) \/ (ev_f6 = 34) \/ (ev_f6 = 35) \/ (ev_f6 = 36) \/ (ev_f6 = 37))))))))
+        ev_k7_4 == (ev_k6_4 /\ ~(RemoveConflicts /\ ev_k7_7 /\ ev_x7_4))
+        ev_k7_5 == (ev_k6_5 /\ ~(RemoveConflicts /\ ev_k7_7 /\ ev_x7_5))
+        ev_k7_6 == (ev_k6_6 /\ ~(RemoveConflicts /\ ev_k7_7 /\ ev_x7_6))
+    IN  [pick |-> <<(IF ev_k3_1 THEN ev_f1 ELSE 0), (IF ev_k3_2 THEN ev_f2 ELSE 0), (IF ev_k3_3 THEN ev_f3 ELSE 0), (IF ev_k7_4 THEN ev_f4 ELSE 0), (IF ev_k7_5 THEN ev_f5 ELSE 0), (IF ev_k7_6 THEN ev_f6 ELSE 0), (IF ev_k7_7 THEN ev_f7 ELSE 0)>>, raise |-> <<>>, cut |-> FALSE]
+
+\* The selection takes a row.
+\* @type: $fselection => Bool;
+Fires(sel) == sel.pick[1] # 0 \/ sel.pick[2] # 0 \/ sel.pick[3] # 0 \/ sel.pick[4] # 0 \/ sel.pick[5] # 0 \/ sel.pick[6] # 0 \/ sel.pick[7] # 0
+
+\* The rows the selection takes, in the order taken.
+\* @type: $fselection => Seq(Int);
+Fired(sel) == (IF sel.pick[1] # 0 THEN <<sel.pick[1]>> ELSE <<>>) \o (IF sel.pick[2] # 0 THEN <<sel.pick[2]>> ELSE <<>>) \o (IF sel.pick[3] # 0 THEN <<sel.pick[3]>> ELSE <<>>) \o (IF sel.pick[4] # 0 THEN <<sel.pick[4]>> ELSE <<>>) \o (IF sel.pick[5] # 0 THEN <<sel.pick[5]>> ELSE <<>>) \o (IF sel.pick[6] # 0 THEN <<sel.pick[6]>> ELSE <<>>) \o (IF sel.pick[7] # 0 THEN <<sel.pick[7]>> ELSE <<>>)
+
+\* The stage ms_xr1 of Microstep.
+\* @type: ($fmachine, Bool) => $fmachine;
+Microstep_xr1(m, ms_ex9) ==
+    IF ms_ex9 THEN [m EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE m
+
+\* The stage ms_xr2 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xr2(ms_ex8, ms_xr1) ==
+    IF ms_ex8 THEN [ms_xr1 EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr1
+
+\* The stage ms_xr3 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xr3(ms_ex7, ms_xr2) ==
+    IF ms_ex7 THEN [ms_xr2 EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr2
+
+\* The stage ms_xr4 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xr4(ms_ex6, ms_xr3) ==
+    IF ms_ex6 THEN [ms_xr3 EXCEPT !.conf.s_Right = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr3
+
+\* The stage ms_xr5 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xr5(ms_ex4, ms_xr4) ==
+    IF ms_ex4 THEN [ms_xr4 EXCEPT !.conf.s_Doubt = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr4
+
+\* The stage ms_xr6 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xr6(ms_ex3, ms_xr5) ==
+    IF ms_ex3 THEN [RunBlock("onexit Here", ms_xr5) EXCEPT !.conf.s_Here = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr5
+
+\* The stage ms_xr7 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xr7(ms_ex2, ms_xr6) ==
+    IF ms_ex2 THEN [ms_xr6 EXCEPT !.conf.s_None = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr6
+
+\* The stage ms_xo1 of Microstep.
+\* @type: ($fmachine, Bool) => $fmachine;
+Microstep_xo1(m, ms_ex2) ==
+    IF ms_ex2 THEN [m EXCEPT !.conf.s_None = IF ExitOneByOne THEN FALSE ELSE @] ELSE m
+
+\* The stage ms_xo2 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xo2(ms_ex3, ms_xo1) ==
+    IF ms_ex3 THEN [RunBlock("onexit Here", ms_xo1) EXCEPT !.conf.s_Here = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo1
+
+\* The stage ms_xo3 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xo3(ms_ex4, ms_xo2) ==
+    IF ms_ex4 THEN [ms_xo2 EXCEPT !.conf.s_Doubt = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo2
+
+\* The stage ms_xo4 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xo4(ms_ex6, ms_xo3) ==
+    IF ms_ex6 THEN [ms_xo3 EXCEPT !.conf.s_Right = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo3
+
+\* The stage ms_xo5 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xo5(ms_ex7, ms_xo4) ==
+    IF ms_ex7 THEN [ms_xo4 EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo4
+
+\* The stage ms_xo6 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xo6(ms_ex8, ms_xo5) ==
+    IF ms_ex8 THEN [ms_xo5 EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo5
+
+\* The stage ms_xo7 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_xo7(ms_ex9, ms_xo6) ==
+    IF ms_ex9 THEN [ms_xo6 EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo6
+
+\* The stage ms_left of Microstep.
+\* @type: (Bool, Bool, Bool, Bool, Bool, Bool, Bool, $fmachine) => $fmachine;
+Microstep_left(ms_ex2, ms_ex3, ms_ex4, ms_ex6, ms_ex7, ms_ex8, ms_ex9, ms_exited) ==
+    [ms_exited EXCEPT !.conf.s_None = @ /\ ~ms_ex2, !.conf.s_Here = @ /\ ~ms_ex3, !.conf.s_Doubt = @ /\ ~ms_ex4, !.conf.s_Right = @ /\ ~ms_ex6, !.conf.s_ToAsk = @ /\ ~ms_ex7, !.conf.s_Waiting = @ /\ ~ms_ex8, !.conf.s_NoWay = @ /\ ~ms_ex9]
+
+\* The stage ms_c1 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_c1(sel, ms_left) ==
+    IF sel.pick[1] = 1 THEN RunBlock("states.Life.transitions[0]", ms_left) ELSE (IF sel.pick[1] = 2 THEN RunBlock("states.Life.transitions[1]", ms_left) ELSE (IF sel.pick[1] = 3 THEN RunBlock("states.Life.transitions[2]", ms_left) ELSE (IF sel.pick[1] = 4 THEN RunBlock("states.Life.transitions[3]", ms_left) ELSE (IF sel.pick[1] = 5 THEN RunBlock("states.Life.transitions[4]", ms_left) ELSE (IF sel.pick[1] = 6 THEN RunBlock("states.None.transitions[0]", ms_left) ELSE ms_left)))))
+
+\* The stage ms_c2 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_c2(sel, ms_c1) ==
+    IF sel.pick[2] = 1 THEN RunBlock("states.Life.transitions[0]", ms_c1) ELSE (IF sel.pick[2] = 2 THEN RunBlock("states.Life.transitions[1]", ms_c1) ELSE (IF sel.pick[2] = 3 THEN RunBlock("states.Life.transitions[2]", ms_c1) ELSE (IF sel.pick[2] = 4 THEN RunBlock("states.Life.transitions[3]", ms_c1) ELSE (IF sel.pick[2] = 5 THEN RunBlock("states.Life.transitions[4]", ms_c1) ELSE (IF sel.pick[2] = 8 THEN RunBlock("states.Here.transitions[1]", ms_c1) ELSE (IF sel.pick[2] = 9 THEN RunBlock("states.Here.transitions[2]", ms_c1) ELSE (IF sel.pick[2] = 10 THEN RunBlock("states.Here.transitions[3]", ms_c1) ELSE ms_c1)))))))
+
+\* The stage ms_c3 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_c3(sel, ms_c2) ==
+    IF sel.pick[3] = 1 THEN RunBlock("states.Life.transitions[0]", ms_c2) ELSE (IF sel.pick[3] = 2 THEN RunBlock("states.Life.transitions[1]", ms_c2) ELSE (IF sel.pick[3] = 3 THEN RunBlock("states.Life.transitions[2]", ms_c2) ELSE (IF sel.pick[3] = 4 THEN RunBlock("states.Life.transitions[3]", ms_c2) ELSE (IF sel.pick[3] = 5 THEN RunBlock("states.Life.transitions[4]", ms_c2) ELSE (IF sel.pick[3] = 12 THEN RunBlock("states.Doubt.transitions[0]", ms_c2) ELSE (IF sel.pick[3] = 13 THEN RunBlock("states.Doubt.transitions[1]", ms_c2) ELSE (IF sel.pick[3] = 14 THEN RunBlock("states.Doubt.transitions[2]", ms_c2) ELSE (IF sel.pick[3] = 15 THEN RunBlock("states.Doubt.transitions[3]", ms_c2) ELSE (IF sel.pick[3] = 16 THEN RunBlock("states.Doubt.transitions[4]", ms_c2) ELSE ms_c2)))))))))
+
+\* The stage ms_c4 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_c4(sel, ms_c3) ==
+    IF sel.pick[4] = 17 THEN RunBlock("states.Knowledge.transitions[0]", ms_c3) ELSE (IF sel.pick[4] = 18 THEN RunBlock("states.Knowledge.transitions[1]", ms_c3) ELSE (IF sel.pick[4] = 19 THEN RunBlock("states.Knowledge.transitions[2]", ms_c3) ELSE (IF sel.pick[4] = 20 THEN RunBlock("states.Knowledge.transitions[3]", ms_c3) ELSE (IF sel.pick[4] = 21 THEN RunBlock("states.Knowledge.transitions[4]", ms_c3) ELSE (IF sel.pick[4] = 22 THEN RunBlock("states.Knowledge.transitions[5]", ms_c3) ELSE (IF sel.pick[4] = 23 THEN RunBlock("states.Knowledge.transitions[6]", ms_c3) ELSE (IF sel.pick[4] = 26 THEN RunBlock("states.Knowledge.transitions[9]", ms_c3) ELSE (IF sel.pick[4] = 27 THEN RunBlock("states.Knowledge.transitions[10]", ms_c3) ELSE (IF sel.pick[4] = 28 THEN RunBlock("states.Knowledge.transitions[11]", ms_c3) ELSE (IF sel.pick[4] = 29 THEN RunBlock("states.Right.transitions[0]", ms_c3) ELSE (IF sel.pick[4] = 30 THEN RunBlock("states.Right.transitions[1]", ms_c3) ELSE ms_c3)))))))))))
+
+\* The stage ms_c5 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_c5(sel, ms_c4) ==
+    IF sel.pick[5] = 17 THEN RunBlock("states.Knowledge.transitions[0]", ms_c4) ELSE (IF sel.pick[5] = 18 THEN RunBlock("states.Knowledge.transitions[1]", ms_c4) ELSE (IF sel.pick[5] = 19 THEN RunBlock("states.Knowledge.transitions[2]", ms_c4) ELSE (IF sel.pick[5] = 20 THEN RunBlock("states.Knowledge.transitions[3]", ms_c4) ELSE (IF sel.pick[5] = 21 THEN RunBlock("states.Knowledge.transitions[4]", ms_c4) ELSE (IF sel.pick[5] = 22 THEN RunBlock("states.Knowledge.transitions[5]", ms_c4) ELSE (IF sel.pick[5] = 23 THEN RunBlock("states.Knowledge.transitions[6]", ms_c4) ELSE (IF sel.pick[5] = 26 THEN RunBlock("states.Knowledge.transitions[9]", ms_c4) ELSE (IF sel.pick[5] = 27 THEN RunBlock("states.Knowledge.transitions[10]", ms_c4) ELSE (IF sel.pick[5] = 28 THEN RunBlock("states.Knowledge.transitions[11]", ms_c4) ELSE (IF sel.pick[5] = 32 THEN RunBlock("states.ToAsk.transitions[1]", ms_c4) ELSE ms_c4))))))))))
+
+\* The stage ms_c6 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_c6(sel, ms_c5) ==
+    IF sel.pick[6] = 17 THEN RunBlock("states.Knowledge.transitions[0]", ms_c5) ELSE (IF sel.pick[6] = 18 THEN RunBlock("states.Knowledge.transitions[1]", ms_c5) ELSE (IF sel.pick[6] = 19 THEN RunBlock("states.Knowledge.transitions[2]", ms_c5) ELSE (IF sel.pick[6] = 20 THEN RunBlock("states.Knowledge.transitions[3]", ms_c5) ELSE (IF sel.pick[6] = 21 THEN RunBlock("states.Knowledge.transitions[4]", ms_c5) ELSE (IF sel.pick[6] = 22 THEN RunBlock("states.Knowledge.transitions[5]", ms_c5) ELSE (IF sel.pick[6] = 23 THEN RunBlock("states.Knowledge.transitions[6]", ms_c5) ELSE (IF sel.pick[6] = 26 THEN RunBlock("states.Knowledge.transitions[9]", ms_c5) ELSE (IF sel.pick[6] = 27 THEN RunBlock("states.Knowledge.transitions[10]", ms_c5) ELSE (IF sel.pick[6] = 28 THEN RunBlock("states.Knowledge.transitions[11]", ms_c5) ELSE (IF sel.pick[6] = 34 THEN RunBlock("states.Waiting.transitions[1]", ms_c5) ELSE (IF sel.pick[6] = 35 THEN RunBlock("states.Waiting.transitions[2]", ms_c5) ELSE ms_c5)))))))))))
+
+\* The stage ms_c7 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_c7(sel, ms_c6) ==
+    IF sel.pick[7] = 17 THEN RunBlock("states.Knowledge.transitions[0]", ms_c6) ELSE (IF sel.pick[7] = 18 THEN RunBlock("states.Knowledge.transitions[1]", ms_c6) ELSE (IF sel.pick[7] = 19 THEN RunBlock("states.Knowledge.transitions[2]", ms_c6) ELSE (IF sel.pick[7] = 20 THEN RunBlock("states.Knowledge.transitions[3]", ms_c6) ELSE (IF sel.pick[7] = 21 THEN RunBlock("states.Knowledge.transitions[4]", ms_c6) ELSE (IF sel.pick[7] = 22 THEN RunBlock("states.Knowledge.transitions[5]", ms_c6) ELSE (IF sel.pick[7] = 23 THEN RunBlock("states.Knowledge.transitions[6]", ms_c6) ELSE (IF sel.pick[7] = 26 THEN RunBlock("states.Knowledge.transitions[9]", ms_c6) ELSE (IF sel.pick[7] = 27 THEN RunBlock("states.Knowledge.transitions[10]", ms_c6) ELSE (IF sel.pick[7] = 28 THEN RunBlock("states.Knowledge.transitions[11]", ms_c6) ELSE (IF sel.pick[7] = 38 THEN RunBlock("states.NoWay.transitions[0]", ms_c6) ELSE (IF sel.pick[7] = 39 THEN RunBlock("states.NoWay.transitions[1]", ms_c6) ELSE ms_c6)))))))))))
+
+\* The stage ms_nd1 of Microstep.
+\* @type: ($fmachine, Bool) => $fmachine;
+Microstep_nd1(ms_fired, ms_fp0) ==
+    LET ms_nd1a == [ms_fired EXCEPT !.conf.s_Member = TRUE]
+    IN  IF ms_fp0 THEN ms_nd1a ELSE ms_fired
+
+\* The stage ms_nd2 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nd2(ms_in1, ms_nd1) ==
+    LET ms_nd2a == [ms_nd1 EXCEPT !.conf.s_Life = TRUE]
+    IN  IF ms_in1 THEN ms_nd2a ELSE ms_nd1
+
+\* The stage ms_nd3 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nd3(ms_in2, ms_nd2) ==
+    LET ms_nd3a == [ms_nd2 EXCEPT !.conf.s_None = TRUE]
+    IN  IF ms_in2 THEN ms_nd3a ELSE ms_nd2
+
+\* The stage ms_nd4 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nd4(ms_fr3, ms_nd3) ==
+    LET ms_nd4a == [ms_nd3 EXCEPT !.conf.s_Here = TRUE]
+        ms_nd4b == RunBlock("onentry Here", ms_nd4a)
+    IN  IF ms_fr3 THEN ms_nd4b ELSE ms_nd3
+
+\* The stage ms_nd5 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_nd5(sel, ms_nd4) ==
+    LET ms_nd5a == [ms_nd4 EXCEPT !.conf.s_Doubt = TRUE]
+    IN  IF (sel.pick[2] = 11) THEN ms_nd5a ELSE ms_nd4
+
+\* The stage ms_nd6 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nd6(ms_in5, ms_nd5) ==
+    LET ms_nd6a == [ms_nd5 EXCEPT !.conf.s_Knowledge = TRUE]
+    IN  IF ms_in5 THEN ms_nd6a ELSE ms_nd5
+
+\* The stage ms_nd7 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nd7(ms_in6, ms_nd6) ==
+    LET ms_nd7a == [ms_nd6 EXCEPT !.conf.s_Right = TRUE]
+    IN  IF ms_in6 THEN ms_nd7a ELSE ms_nd6
+
+\* The stage ms_nd8 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nd8(ms_fr7, ms_nd7) ==
+    LET ms_nd8a == [ms_nd7 EXCEPT !.conf.s_ToAsk = TRUE]
+    IN  IF ms_fr7 THEN ms_nd8a ELSE ms_nd7
+
+\* The stage ms_nd9 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_nd9(sel, ms_nd8) ==
+    LET ms_nd9a == [ms_nd8 EXCEPT !.conf.s_Waiting = TRUE]
+    IN  IF (sel.pick[5] = 32) THEN ms_nd9a ELSE ms_nd8
+
+\* The stage ms_nd10 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_nd10(sel, ms_nd9) ==
+    LET ms_nd10a == [ms_nd9 EXCEPT !.conf.s_NoWay = TRUE]
+    IN  IF (sel.pick[6] = 37) THEN ms_nd10a ELSE ms_nd9
+
+\* The stage ms_nr1 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_nr1(sel, ms_fired) ==
+    LET ms_nr1a == [ms_fired EXCEPT !.conf.s_NoWay = TRUE]
+    IN  IF (sel.pick[6] = 37) THEN ms_nr1a ELSE ms_fired
+
+\* The stage ms_nr2 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_nr2(sel, ms_nr1) ==
+    LET ms_nr2a == [ms_nr1 EXCEPT !.conf.s_Waiting = TRUE]
+    IN  IF (sel.pick[5] = 32) THEN ms_nr2a ELSE ms_nr1
+
+\* The stage ms_nr3 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nr3(ms_fr7, ms_nr2) ==
+    LET ms_nr3a == [ms_nr2 EXCEPT !.conf.s_ToAsk = TRUE]
+    IN  IF ms_fr7 THEN ms_nr3a ELSE ms_nr2
+
+\* The stage ms_nr4 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nr4(ms_in6, ms_nr3) ==
+    LET ms_nr4a == [ms_nr3 EXCEPT !.conf.s_Right = TRUE]
+    IN  IF ms_in6 THEN ms_nr4a ELSE ms_nr3
+
+\* The stage ms_nr5 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nr5(ms_in5, ms_nr4) ==
+    LET ms_nr5a == [ms_nr4 EXCEPT !.conf.s_Knowledge = TRUE]
+    IN  IF ms_in5 THEN ms_nr5a ELSE ms_nr4
+
+\* The stage ms_nr6 of Microstep.
+\* @type: ($fselection, $fmachine) => $fmachine;
+Microstep_nr6(sel, ms_nr5) ==
+    LET ms_nr6a == [ms_nr5 EXCEPT !.conf.s_Doubt = TRUE]
+    IN  IF (sel.pick[2] = 11) THEN ms_nr6a ELSE ms_nr5
+
+\* The stage ms_nr7 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nr7(ms_fr3, ms_nr6) ==
+    LET ms_nr7a == [ms_nr6 EXCEPT !.conf.s_Here = TRUE]
+        ms_nr7b == RunBlock("onentry Here", ms_nr7a)
+    IN  IF ms_fr3 THEN ms_nr7b ELSE ms_nr6
+
+\* The stage ms_nr8 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nr8(ms_in2, ms_nr7) ==
+    LET ms_nr8a == [ms_nr7 EXCEPT !.conf.s_None = TRUE]
+    IN  IF ms_in2 THEN ms_nr8a ELSE ms_nr7
+
+\* The stage ms_nr9 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nr9(ms_in1, ms_nr8) ==
+    LET ms_nr9a == [ms_nr8 EXCEPT !.conf.s_Life = TRUE]
+    IN  IF ms_in1 THEN ms_nr9a ELSE ms_nr8
+
+\* The stage ms_nr10 of Microstep.
+\* @type: (Bool, $fmachine) => $fmachine;
+Microstep_nr10(ms_fp0, ms_nr9) ==
+    LET ms_nr10a == [ms_nr9 EXCEPT !.conf.s_Member = TRUE]
+    IN  IF ms_fp0 THEN ms_nr10a ELSE ms_nr9
+
+\* AppendixD.tla's Microstep.
+\* @type: ($fselection, $fmachine) => $fresult;
+Microstep(sel, m) ==
+    LET ms_d2_1 == ((sel.pick[2] = 10) \/ (sel.pick[2] = 11))
+        ms_d3_1 == ((sel.pick[3] = 12) \/ (sel.pick[3] = 13) \/ (sel.pick[3] = 14) \/ (sel.pick[3] = 15) \/ (sel.pick[3] = 16))
+        ms_d4_5 == ((sel.pick[4] = 17) \/ (sel.pick[4] = 18) \/ (sel.pick[4] = 19) \/ (sel.pick[4] = 30))
+        ms_d5_5 == ((sel.pick[5] = 17) \/ (sel.pick[5] = 18) \/ (sel.pick[5] = 19) \/ (sel.pick[5] = 32))
+        ms_d6_5 == ((sel.pick[6] = 17) \/ (sel.pick[6] = 18) \/ (sel.pick[6] = 19) \/ (sel.pick[6] = 33) \/ (sel.pick[6] = 34) \/ (sel.pick[6] = 36) \/ (sel.pick[6] = 37))
+        ms_d7_5 == ((sel.pick[7] = 17) \/ (sel.pick[7] = 18) \/ (sel.pick[7] = 19) \/ (sel.pick[7] = 38) \/ (sel.pick[7] = 39))
+        ms_ex2 == (m.conf.s_None /\ ((sel.pick[1] = 6) \/ ms_d2_1 \/ ms_d3_1))
+        ms_ex3 == (m.conf.s_Here /\ ((sel.pick[1] = 6) \/ ms_d2_1 \/ ms_d3_1))
+        ms_ex4 == (m.conf.s_Doubt /\ ((sel.pick[1] = 6) \/ ms_d2_1 \/ ms_d3_1))
+        ms_ex6 == (m.conf.s_Right /\ (ms_d4_5 \/ ms_d5_5 \/ ms_d6_5 \/ ms_d7_5))
+        ms_ex7 == (m.conf.s_ToAsk /\ (ms_d4_5 \/ ms_d5_5 \/ ms_d6_5 \/ ms_d7_5))
+        ms_ex8 == (m.conf.s_Waiting /\ (ms_d4_5 \/ ms_d5_5 \/ ms_d6_5 \/ ms_d7_5))
+        ms_ex9 == (m.conf.s_NoWay /\ (ms_d4_5 \/ ms_d5_5 \/ ms_d6_5 \/ ms_d7_5))
+        ms_xr1 == Microstep_xr1(m, ms_ex9)
+        ms_xr2 == Microstep_xr2(ms_ex8, ms_xr1)
+        ms_xr3 == Microstep_xr3(ms_ex7, ms_xr2)
+        ms_xr4 == Microstep_xr4(ms_ex6, ms_xr3)
+        ms_xr5 == Microstep_xr5(ms_ex4, ms_xr4)
+        ms_xr6 == Microstep_xr6(ms_ex3, ms_xr5)
+        ms_xr7 == Microstep_xr7(ms_ex2, ms_xr6)
+        ms_xo1 == Microstep_xo1(m, ms_ex2)
+        ms_xo2 == Microstep_xo2(ms_ex3, ms_xo1)
+        ms_xo3 == Microstep_xo3(ms_ex4, ms_xo2)
+        ms_xo4 == Microstep_xo4(ms_ex6, ms_xo3)
+        ms_xo5 == Microstep_xo5(ms_ex7, ms_xo4)
+        ms_xo6 == Microstep_xo6(ms_ex8, ms_xo5)
+        ms_xo7 == Microstep_xo7(ms_ex9, ms_xo6)
+        ms_exited == IF ExitOrder THEN ms_xr7 ELSE ms_xo7
+        ms_left == Microstep_left(ms_ex2, ms_ex3, ms_ex4, ms_ex6, ms_ex7, ms_ex8, ms_ex9, ms_exited)
+        \* @type: Seq(Str);
+        ms_exitSeq == IF ExitOrder THEN (IF ms_ex9 THEN <<"NoWay">> ELSE <<>>) \o (IF ms_ex8 THEN <<"Waiting">> ELSE <<>>) \o (IF ms_ex7 THEN <<"ToAsk">> ELSE <<>>) \o (IF ms_ex6 THEN <<"Right">> ELSE <<>>) \o (IF ms_ex4 THEN <<"Doubt">> ELSE <<>>) \o (IF ms_ex3 THEN <<"Here">> ELSE <<>>) \o (IF ms_ex2 THEN <<"None">> ELSE <<>>) ELSE (IF ms_ex2 THEN <<"None">> ELSE <<>>) \o (IF ms_ex3 THEN <<"Here">> ELSE <<>>) \o (IF ms_ex4 THEN <<"Doubt">> ELSE <<>>) \o (IF ms_ex6 THEN <<"Right">> ELSE <<>>) \o (IF ms_ex7 THEN <<"ToAsk">> ELSE <<>>) \o (IF ms_ex8 THEN <<"Waiting">> ELSE <<>>) \o (IF ms_ex9 THEN <<"NoWay">> ELSE <<>>)
+        ms_c1 == Microstep_c1(sel, ms_left)
+        ms_c2 == Microstep_c2(sel, ms_c1)
+        ms_c3 == Microstep_c3(sel, ms_c2)
+        ms_c4 == Microstep_c4(sel, ms_c3)
+        ms_c5 == Microstep_c5(sel, ms_c4)
+        ms_c6 == Microstep_c6(sel, ms_c5)
+        ms_c7 == Microstep_c7(sel, ms_c6)
+        ms_fired == ms_c7
+        ms_fp0 == (((sel.pick[1] = 6) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[2] = 10) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[2] = 11) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[3] = 12) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[3] = 13) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[3] = 14) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[3] = 15) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[3] = 16) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[4] = 17) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[4] = 18) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[4] = 19) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[4] = 30) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[5] = 17) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[5] = 18) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[5] = 19) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[5] = 32) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[6] = 17) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[6] = 18) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[6] = 19) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[6] = 33) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[6] = 34) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[6] = 36) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[6] = 37) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[7] = 17) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[7] = 18) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[7] = 19) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[7] = 38) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member) \/ ((sel.pick[7] = 39) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Member))
+        ms_fp1 == (((sel.pick[1] = 6) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Life) \/ ((sel.pick[2] = 10) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Life) \/ ((sel.pick[2] = 11) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Life) \/ ((sel.pick[3] = 12) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Life) \/ ((sel.pick[3] = 13) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Life) \/ ((sel.pick[3] = 14) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Life) \/ ((sel.pick[3] = 15) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Life) \/ ((sel.pick[3] = 16) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Life))
+        ms_fr2 == ((sel.pick[2] = 10) \/ (sel.pick[3] = 15) \/ (sel.pick[3] = 16))
+        ms_fr3 == ((sel.pick[1] = 6) \/ (sel.pick[3] = 12) \/ (sel.pick[3] = 13) \/ (sel.pick[3] = 14))
+        ms_fp5 == (((sel.pick[4] = 17) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[4] = 18) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[4] = 19) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[4] = 30) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[5] = 17) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[5] = 18) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[5] = 19) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[5] = 32) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[6] = 17) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[6] = 18) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[6] = 19) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[6] = 33) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[6] = 34) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[6] = 36) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[6] = 37) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[7] = 17) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[7] = 18) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[7] = 19) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[7] = 38) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge) \/ ((sel.pick[7] = 39) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Knowledge))
+        ms_fr6 == ((sel.pick[4] = 19) \/ (sel.pick[5] = 19) \/ (sel.pick[6] = 19) \/ (sel.pick[6] = 34) \/ (sel.pick[7] = 19) \/ (sel.pick[7] = 38))
+        ms_fr7 == ((sel.pick[4] = 17) \/ (sel.pick[4] = 18) \/ (sel.pick[4] = 30) \/ (sel.pick[5] = 17) \/ (sel.pick[5] = 18) \/ (sel.pick[6] = 17) \/ (sel.pick[6] = 18) \/ (sel.pick[6] = 33) \/ (sel.pick[6] = 36) \/ (sel.pick[7] = 17) \/ (sel.pick[7] = 18) \/ (sel.pick[7] = 39))
+        ms_in1 == ((FillParallel /\ ms_fp0 /\ ~(ms_fp1 \/ ms_fr2 \/ ms_fr3 \/ (sel.pick[2] = 11))) \/ ms_fp1)
+        ms_df1 == (FillParallel /\ ms_fp0 /\ ~(ms_fp1 \/ ms_fr2 \/ ms_fr3 \/ (sel.pick[2] = 11)))
+        ms_in2 == (ms_fr2 \/ ms_df1)
+        ms_in5 == ((FillParallel /\ ms_fp0 /\ ~(ms_fp5 \/ ms_fr6 \/ ms_fr7 \/ (sel.pick[5] = 32) \/ (sel.pick[6] = 37))) \/ ms_fp5)
+        ms_df5 == (FillParallel /\ ms_fp0 /\ ~(ms_fp5 \/ ms_fr6 \/ ms_fr7 \/ (sel.pick[5] = 32) \/ (sel.pick[6] = 37)))
+        ms_in6 == (ms_fr6 \/ ms_df5)
+        ms_nd1 == Microstep_nd1(ms_fired, ms_fp0)
+        ms_nd2 == Microstep_nd2(ms_in1, ms_nd1)
+        ms_nd3 == Microstep_nd3(ms_in2, ms_nd2)
+        ms_nd4 == Microstep_nd4(ms_fr3, ms_nd3)
+        ms_nd5 == Microstep_nd5(sel, ms_nd4)
+        ms_nd6 == Microstep_nd6(ms_in5, ms_nd5)
+        ms_nd7 == Microstep_nd7(ms_in6, ms_nd6)
+        ms_nd8 == Microstep_nd8(ms_fr7, ms_nd7)
+        ms_nd9 == Microstep_nd9(sel, ms_nd8)
+        ms_nd10 == Microstep_nd10(sel, ms_nd9)
+        ms_nr1 == Microstep_nr1(sel, ms_fired)
+        ms_nr2 == Microstep_nr2(sel, ms_nr1)
+        ms_nr3 == Microstep_nr3(ms_fr7, ms_nr2)
+        ms_nr4 == Microstep_nr4(ms_in6, ms_nr3)
+        ms_nr5 == Microstep_nr5(ms_in5, ms_nr4)
+        ms_nr6 == Microstep_nr6(sel, ms_nr5)
+        ms_nr7 == Microstep_nr7(ms_fr3, ms_nr6)
+        ms_nr8 == Microstep_nr8(ms_in2, ms_nr7)
+        ms_nr9 == Microstep_nr9(ms_in1, ms_nr8)
+        ms_nr10 == Microstep_nr10(ms_fp0, ms_nr9)
+        ms_entered == IF EntryOrder THEN ms_nd10 ELSE ms_nr10
+        \* @type: Seq(Str);
+        ms_entrySeq == IF EntryOrder THEN (IF ms_fp0 THEN <<"Member">> ELSE <<>>) \o (IF ms_in1 THEN <<"Life">> ELSE <<>>) \o (IF ms_in2 THEN <<"None">> ELSE <<>>) \o (IF ms_fr3 THEN <<"Here">> ELSE <<>>) \o (IF (sel.pick[2] = 11) THEN <<"Doubt">> ELSE <<>>) \o (IF ms_in5 THEN <<"Knowledge">> ELSE <<>>) \o (IF ms_in6 THEN <<"Right">> ELSE <<>>) \o (IF ms_fr7 THEN <<"ToAsk">> ELSE <<>>) \o (IF (sel.pick[5] = 32) THEN <<"Waiting">> ELSE <<>>) \o (IF (sel.pick[6] = 37) THEN <<"NoWay">> ELSE <<>>) ELSE (IF (sel.pick[6] = 37) THEN <<"NoWay">> ELSE <<>>) \o (IF (sel.pick[5] = 32) THEN <<"Waiting">> ELSE <<>>) \o (IF ms_fr7 THEN <<"ToAsk">> ELSE <<>>) \o (IF ms_in6 THEN <<"Right">> ELSE <<>>) \o (IF ms_in5 THEN <<"Knowledge">> ELSE <<>>) \o (IF (sel.pick[2] = 11) THEN <<"Doubt">> ELSE <<>>) \o (IF ms_fr3 THEN <<"Here">> ELSE <<>>) \o (IF ms_in2 THEN <<"None">> ELSE <<>>) \o (IF ms_in1 THEN <<"Life">> ELSE <<>>) \o (IF ms_fp0 THEN <<"Member">> ELSE <<>>)
+    IN  [m |-> ms_entered,
+        told |-> [exited |-> ms_exitSeq, fired |-> Fired(sel), entered |-> ms_entrySeq,
+                  called |-> ms_entered.calls]]
+
+\* The calls of the document that wait, the most completions held at once.
+\* @type: Int;
+WaitingCalls == 0
+
+\* AppendixD.tla's NotCancelled: no call of the document waits, so none is
+\* held.
+\* @type: (Seq($fawaited), Seq(Str)) => Seq($fawaited);
+NotCancelled(nc_aw, nc_exited) == nc_aw
+
+\* AppendixD.tla's TakeEvent.
+\* @type: $fmachine => $fresult;
+TakeEvent(m) ==
+    LET tk_sel == SelectTransitions(m.event, m)
+        tk_raised == [m EXCEPT !.intq = QueueCat(@, tk_sel.raise), !.cut = @ \/ tk_sel.cut]
+    IN  IF Fires(tk_sel) THEN Microstep(tk_sel, tk_raised)
+        ELSE [m |-> tk_raised, told |-> NoTold]
+
+\* AppendixD.tla's NextInMacrostep. Its two branches, a microstep on the
+\* eventless selection and TakeEvent of the event taken off the internal
+\* queue, each end in a microstep; the selection that fires and the machine
+\* it runs on are chosen first, so the microstep is written once and a
+\* symbolic run expands it once (docs/adr/0156, D17, decision 7).
+\* @type: $fmachine => $fresult;
+NextInMacrostep(m) ==
+    LET nm_sel == SelectEventlessTransitions(m)
+        nm_raised == [m EXCEPT !.intq = QueueCat(@, nm_sel.raise), !.cut = @ \/ nm_sel.cut]
+        nm_eventless == Fires(nm_sel)
+        nm_taken == [nm_raised EXCEPT !.intq = QueueTail(@), !.event = nm_raised.intq.s1]
+        nm_evsel == SelectTransitions(nm_taken.event, nm_taken)
+        nm_in == IF nm_eventless THEN nm_raised
+                 ELSE [nm_taken EXCEPT !.intq = QueueCat(@, nm_evsel.raise),
+                                       !.cut = @ \/ nm_evsel.cut]
+        nm_fsel == IF nm_eventless THEN nm_sel ELSE nm_evsel
+    IN  IF ~nm_eventless /\ nm_raised.intq.len = 0 THEN [m |-> nm_raised, told |-> NoTold]
+        ELSE IF Fires(nm_fsel) THEN Microstep(nm_fsel, nm_in)
+        ELSE [m |-> nm_in, told |-> NoTold]
+
+\* AppendixD.tla's MacrostepDone.
+\* @type: $fmachine => Bool;
+MacrostepDone(m) ==
+    LET md_sel == SelectEventlessTransitions(m)
+    IN  ~Fires(md_sel) /\ m.intq.len + Len(md_sel.raise) = 0
+
+\* AppendixD.tla's Settled.
+\* @type: Bool;
+Settled == phase = "loop" /\ MacrostepDone(Machine) /\ invoking = {} /\ externalQueue.len = 0
+
+\* AppendixD.tla's TurnOpened.
+\* @type: Set($data);
+TurnOpened == IF Settled THEN DocSample(FALSE, datamodel) ELSE {datamodel}
+
+\* @type: $fresult => Bool;
+Becomes(r) ==
+    /\ active' = r.m.conf
+    /\ recorded' = r.m.hist
+    /\ datamodel' = r.m.data
+    /\ internalQueue' = r.m.intq
+    /\ externalQueue' = r.m.extq
+    /\ delayed' = r.m.delayed
+    /\ currentEvent' = r.m.event
+    /\ phase' = r.m.phase
+    /\ told' = r.told
+    /\ invoking' = r.m.inv
+    /\ services' = services
+    /\ awaited' = NotCancelled(awaited, r.told.exited)
+
+\* AppendixD.tla's Init.
+\* @type: Bool;
+Init ==
+    /\ active = Unstarted.conf
+    /\ recorded = Unstarted.hist
+    /\ datamodel \in DocSample(TRUE, Unstarted.data)
+    /\ internalQueue = Unstarted.intq
+    /\ externalQueue = Unstarted.extq
+    /\ delayed = Unstarted.delayed
+    /\ currentEvent = Unstarted.event
+    /\ phase = Unstarted.phase
+    /\ told = NoTold
+    /\ arrived = 0
+    /\ outcome = None
+    /\ invoking = Unstarted.inv
+    /\ services \in DocServicesStart
+    /\ awaited = <<>>
+
+\* The stage st_nd1 of StartFrom.
+\* @type: $fmachine => $fmachine;
+StartFrom_nd1(st_b) ==
+    LET st_nd1a == [st_b EXCEPT !.conf.s_Member = TRUE]
+    IN  st_nd1a
+
+\* The stage st_nd2 of StartFrom.
+\* @type: $fmachine => $fmachine;
+StartFrom_nd2(st_nd1) ==
+    LET st_nd2a == [st_nd1 EXCEPT !.conf.s_Life = TRUE]
+    IN  IF FillParallel THEN st_nd2a ELSE st_nd1
+
+\* The stage st_nd3 of StartFrom.
+\* @type: $fmachine => $fmachine;
+StartFrom_nd3(st_nd2) ==
+    LET st_nd3a == [st_nd2 EXCEPT !.conf.s_None = TRUE]
+    IN  IF FillParallel THEN st_nd3a ELSE st_nd2
+
+\* The stage st_nd6 of StartFrom.
+\* @type: $fmachine => $fmachine;
+StartFrom_nd6(st_nd3) ==
+    LET st_nd6a == [st_nd3 EXCEPT !.conf.s_Knowledge = TRUE]
+    IN  IF FillParallel THEN st_nd6a ELSE st_nd3
+
+\* The stage st_nd7 of StartFrom.
+\* @type: $fmachine => $fmachine;
+StartFrom_nd7(st_nd6) ==
+    LET st_nd7a == [st_nd6 EXCEPT !.conf.s_Right = TRUE]
+    IN  IF FillParallel THEN st_nd7a ELSE st_nd6
+
+\* The stage st_nr4 of StartFrom.
+\* @type: $fmachine => $fmachine;
+StartFrom_nr4(st_b) ==
+    LET st_nr4a == [st_b EXCEPT !.conf.s_Right = TRUE]
+    IN  IF FillParallel THEN st_nr4a ELSE st_b
+
+\* The stage st_nr5 of StartFrom.
+\* @type: $fmachine => $fmachine;
+StartFrom_nr5(st_nr4) ==
+    LET st_nr5a == [st_nr4 EXCEPT !.conf.s_Knowledge = TRUE]
+    IN  IF FillParallel THEN st_nr5a ELSE st_nr4
+
+\* The stage st_nr8 of StartFrom.
+\* @type: $fmachine => $fmachine;
+StartFrom_nr8(st_nr5) ==
+    LET st_nr8a == [st_nr5 EXCEPT !.conf.s_None = TRUE]
+    IN  IF FillParallel THEN st_nr8a ELSE st_nr5
+
+\* The stage st_nr9 of StartFrom.
+\* @type: $fmachine => $fmachine;
+StartFrom_nr9(st_nr8) ==
+    LET st_nr9a == [st_nr8 EXCEPT !.conf.s_Life = TRUE]
+    IN  IF FillParallel THEN st_nr9a ELSE st_nr8
+
+\* The stage st_nr10 of StartFrom.
+\* @type: $fmachine => $fmachine;
+StartFrom_nr10(st_nr9) ==
+    LET st_nr10a == [st_nr9 EXCEPT !.conf.s_Member = TRUE]
+    IN  st_nr10a
+
+\* AppendixD.tla's StartFrom.
+\* @type: $fmachine => $fresult;
+StartFrom(m) ==
+    LET st_b == [m EXCEPT !.phase = "loop"]
+        st_nd1 == StartFrom_nd1(st_b)
+        st_nd2 == StartFrom_nd2(st_nd1)
+        st_nd3 == StartFrom_nd3(st_nd2)
+        st_nd6 == StartFrom_nd6(st_nd3)
+        st_nd7 == StartFrom_nd7(st_nd6)
+        st_nr4 == StartFrom_nr4(st_b)
+        st_nr5 == StartFrom_nr5(st_nr4)
+        st_nr8 == StartFrom_nr8(st_nr5)
+        st_nr9 == StartFrom_nr9(st_nr8)
+        st_nr10 == StartFrom_nr10(st_nr9)
+        st_entered == IF EntryOrder THEN st_nd7 ELSE st_nr10
+        \* @type: Seq(Str);
+        st_entrySeq == IF EntryOrder THEN <<"Member">> \o (IF FillParallel THEN <<"Life">> ELSE <<>>) \o (IF FillParallel THEN <<"None">> ELSE <<>>) \o (IF FillParallel THEN <<"Knowledge">> ELSE <<>>) \o (IF FillParallel THEN <<"Right">> ELSE <<>>) ELSE (IF FillParallel THEN <<"Right">> ELSE <<>>) \o (IF FillParallel THEN <<"Knowledge">> ELSE <<>>) \o (IF FillParallel THEN <<"None">> ELSE <<>>) \o (IF FillParallel THEN <<"Life">> ELSE <<>>) \o <<"Member">>
+    IN  [m |-> st_entered,
+        told |-> [NoTold EXCEPT !.fired = <<42>>, !.entered = st_entrySeq,
+                                !.called = st_entered.calls]]
+
+\* @type: Bool;
+CanStart == phase = "start"
+\* @type: $fresult;
+StartResult == StartFrom(Machine)
+
+\* @type: $fselection;
+EventlessSelection == SelectEventlessTransitions(Machine)
+
+\* @type: Bool;
+CanEventless == phase = "loop" /\ Fires(EventlessSelection)
+\* @type: $fresult;
+EventlessResult == NextInMacrostep(Machine)
+
+\* @type: Bool;
+CanInternal ==
+    /\ phase = "loop"
+    /\ ~Fires(EventlessSelection)
+    /\ internalQueue.len + Len(EventlessSelection.raise) # 0
+\* @type: $fresult;
+InternalResult == NextInMacrostep(Machine)
+
+\* @type: Bool;
+CanExternal ==
+    /\ phase = "loop"
+    /\ externalQueue.len # 0
+    /\ RunToCompletion => (MacrostepDone(Machine) /\ invoking = {})
+\* @type: $fresult;
+ExternalResult == TakeEvent([Machine EXCEPT !.extq = QueueTail(@), !.event = externalQueue.s1])
+
+\* @type: Bool;
+CanStop == phase = "exit"
+
+\* The stage sp_xr1 of StopResult.
+\* @type: $fmachine;
+StopResult_xr1 ==
+    IF active.s_NoWay THEN [Machine EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE Machine
+
+\* The stage sp_xr2 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xr2(sp_xr1) ==
+    IF active.s_Waiting THEN [sp_xr1 EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr1
+
+\* The stage sp_xr3 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xr3(sp_xr2) ==
+    IF active.s_ToAsk THEN [sp_xr2 EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr2
+
+\* The stage sp_xr4 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xr4(sp_xr3) ==
+    IF active.s_Right THEN [sp_xr3 EXCEPT !.conf.s_Right = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr3
+
+\* The stage sp_xr5 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xr5(sp_xr4) ==
+    IF active.s_Knowledge THEN [sp_xr4 EXCEPT !.conf.s_Knowledge = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr4
+
+\* The stage sp_xr6 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xr6(sp_xr5) ==
+    IF active.s_Doubt THEN [sp_xr5 EXCEPT !.conf.s_Doubt = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr5
+
+\* The stage sp_xr7 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xr7(sp_xr6) ==
+    IF active.s_Here THEN [RunBlock("onexit Here", sp_xr6) EXCEPT !.conf.s_Here = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr6
+
+\* The stage sp_xr8 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xr8(sp_xr7) ==
+    IF active.s_None THEN [sp_xr7 EXCEPT !.conf.s_None = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr7
+
+\* The stage sp_xr9 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xr9(sp_xr8) ==
+    IF active.s_Life THEN [sp_xr8 EXCEPT !.conf.s_Life = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr8
+
+\* The stage sp_xr10 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xr10(sp_xr9) ==
+    IF active.s_Member THEN [sp_xr9 EXCEPT !.conf.s_Member = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr9
+
+\* The stage sp_xo1 of StopResult.
+\* @type: $fmachine;
+StopResult_xo1 ==
+    IF active.s_Member THEN [Machine EXCEPT !.conf.s_Member = IF ExitOneByOne THEN FALSE ELSE @] ELSE Machine
+
+\* The stage sp_xo2 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xo2(sp_xo1) ==
+    IF active.s_Life THEN [sp_xo1 EXCEPT !.conf.s_Life = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo1
+
+\* The stage sp_xo3 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xo3(sp_xo2) ==
+    IF active.s_None THEN [sp_xo2 EXCEPT !.conf.s_None = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo2
+
+\* The stage sp_xo4 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xo4(sp_xo3) ==
+    IF active.s_Here THEN [RunBlock("onexit Here", sp_xo3) EXCEPT !.conf.s_Here = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo3
+
+\* The stage sp_xo5 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xo5(sp_xo4) ==
+    IF active.s_Doubt THEN [sp_xo4 EXCEPT !.conf.s_Doubt = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo4
+
+\* The stage sp_xo6 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xo6(sp_xo5) ==
+    IF active.s_Knowledge THEN [sp_xo5 EXCEPT !.conf.s_Knowledge = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo5
+
+\* The stage sp_xo7 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xo7(sp_xo6) ==
+    IF active.s_Right THEN [sp_xo6 EXCEPT !.conf.s_Right = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo6
+
+\* The stage sp_xo8 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xo8(sp_xo7) ==
+    IF active.s_ToAsk THEN [sp_xo7 EXCEPT !.conf.s_ToAsk = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo7
+
+\* The stage sp_xo9 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xo9(sp_xo8) ==
+    IF active.s_Waiting THEN [sp_xo8 EXCEPT !.conf.s_Waiting = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo8
+
+\* The stage sp_xo10 of StopResult.
+\* @type: $fmachine => $fmachine;
+StopResult_xo10(sp_xo9) ==
+    IF active.s_NoWay THEN [sp_xo9 EXCEPT !.conf.s_NoWay = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo9
+
+\* AppendixD.tla's StopResult.
+\* @type: $fresult;
+StopResult ==
+    LET sp_xr1 == StopResult_xr1
+        sp_xr2 == StopResult_xr2(sp_xr1)
+        sp_xr3 == StopResult_xr3(sp_xr2)
+        sp_xr4 == StopResult_xr4(sp_xr3)
+        sp_xr5 == StopResult_xr5(sp_xr4)
+        sp_xr6 == StopResult_xr6(sp_xr5)
+        sp_xr7 == StopResult_xr7(sp_xr6)
+        sp_xr8 == StopResult_xr8(sp_xr7)
+        sp_xr9 == StopResult_xr9(sp_xr8)
+        sp_xr10 == StopResult_xr10(sp_xr9)
+        sp_xo1 == StopResult_xo1
+        sp_xo2 == StopResult_xo2(sp_xo1)
+        sp_xo3 == StopResult_xo3(sp_xo2)
+        sp_xo4 == StopResult_xo4(sp_xo3)
+        sp_xo5 == StopResult_xo5(sp_xo4)
+        sp_xo6 == StopResult_xo6(sp_xo5)
+        sp_xo7 == StopResult_xo7(sp_xo6)
+        sp_xo8 == StopResult_xo8(sp_xo7)
+        sp_xo9 == StopResult_xo9(sp_xo8)
+        sp_xo10 == StopResult_xo10(sp_xo9)
+        sp_stopped == IF ExitOrder THEN sp_xr10 ELSE sp_xo10
+        \* @type: Seq(Str);
+        sp_seq == IF ExitOrder THEN (IF active.s_NoWay THEN <<"NoWay">> ELSE <<>>) \o (IF active.s_Waiting THEN <<"Waiting">> ELSE <<>>) \o (IF active.s_ToAsk THEN <<"ToAsk">> ELSE <<>>) \o (IF active.s_Right THEN <<"Right">> ELSE <<>>) \o (IF active.s_Knowledge THEN <<"Knowledge">> ELSE <<>>) \o (IF active.s_Doubt THEN <<"Doubt">> ELSE <<>>) \o (IF active.s_Here THEN <<"Here">> ELSE <<>>) \o (IF active.s_None THEN <<"None">> ELSE <<>>) \o (IF active.s_Life THEN <<"Life">> ELSE <<>>) \o (IF active.s_Member THEN <<"Member">> ELSE <<>>) ELSE (IF active.s_Member THEN <<"Member">> ELSE <<>>) \o (IF active.s_Life THEN <<"Life">> ELSE <<>>) \o (IF active.s_None THEN <<"None">> ELSE <<>>) \o (IF active.s_Here THEN <<"Here">> ELSE <<>>) \o (IF active.s_Doubt THEN <<"Doubt">> ELSE <<>>) \o (IF active.s_Knowledge THEN <<"Knowledge">> ELSE <<>>) \o (IF active.s_Right THEN <<"Right">> ELSE <<>>) \o (IF active.s_ToAsk THEN <<"ToAsk">> ELSE <<>>) \o (IF active.s_Waiting THEN <<"Waiting">> ELSE <<>>) \o (IF active.s_NoWay THEN <<"NoWay">> ELSE <<>>)
+    IN  [m |-> [sp_stopped EXCEPT !.conf = Inactive, !.phase = "end", !.inv = {}],
+        told |-> [NoTold EXCEPT !.exited = sp_seq, !.called = sp_stopped.calls]]
+
+\* AppendixD.tla's StopOutcome: the first top-level final state active.
+\* @type: Str;
+StopOutcome == None
+
+\* AppendixD.tla's CanInvoke.
+\* @type: Bool;
+CanInvoke == phase = "loop" /\ invoking # {} /\ MacrostepDone(Machine)
+
+\* AppendixD.tla's InvokeAnswers.
+\* @type: Set($fanswer);
+InvokeAnswers ==
+    {NoAnswer(services)}
+
+\* A computation of the calls is Beyond.
+\* @type: Bool;
+InvokeCut == \E a \in InvokeAnswers : a.cut
+
+\* AppendixD.tla's Handed.
+\* @type: $event => Bool;
+Handed(e) ==
+    VariantTag(e) \in DOMAIN DocTakers => DocTakers[VariantTag(e)] \cap configuration # {}
+
+\* AppendixD.tla's CutHere.
+\* @type: Bool;
+CutHere ==
+    \/ CanStart /\ StartResult.m.cut
+    \/ phase = "loop" /\ EventlessSelection.cut
+    \/ CanEventless /\ EventlessResult.m.cut
+    \/ CanInternal /\ InternalResult.m.cut
+    \/ CanExternal /\ ExternalResult.m.cut
+    \/ CanStop /\ StopResult.m.cut
+    \/ CanInvoke /\ InvokeCut
+
+\* The cut a step of the loop can reach. The start, the loop and the exit
+\* are distinct phases, so CutHere under a step's guard is its own phase's
+\* part; the loop's steps share all of the loop's, since an eventless step
+\* and an external one are both enabled where RunToCompletion is taken out.
+\* Each step carries only its phase's cut, so a symbolic run does not
+\* expand the other phases' results in it (docs/adr/0156, D17, decision 7).
+\* @type: Bool;
+CutInLoop ==
+    \/ EventlessSelection.cut
+    \/ (CanEventless \/ CanInternal) /\ EventlessResult.m.cut
+    \/ CanExternal /\ ExternalResult.m.cut
+    \/ CanInvoke /\ InvokeCut
+
+\* @type: Bool;
+Start == CanStart /\ ~StartResult.m.cut /\ Becomes(StartResult) /\ UNCHANGED <<arrived, outcome>>
+
+\* AppendixD.tla's Eventless and Internal, which the trace and properties
+\* modules name; Step takes them as Macrostep.
+\* @type: Bool;
+Eventless == CanEventless /\ ~CutInLoop /\ Becomes(EventlessResult) /\ UNCHANGED <<arrived, outcome>>
+
+\* @type: Bool;
+Internal == CanInternal /\ ~CutInLoop /\ Becomes(InternalResult) /\ UNCHANGED <<arrived, outcome>>
+
+\* Eventless \/ Internal: both results are NextInMacrostep(Machine), so the
+\* step is written with it once.
+\* @type: Bool;
+Macrostep ==
+    /\ CanEventless \/ CanInternal
+    /\ ~CutInLoop
+    /\ Becomes(EventlessResult)
+    /\ UNCHANGED <<arrived, outcome>>
+
+\* @type: Bool;
+External == CanExternal /\ ~CutInLoop /\ Becomes(ExternalResult) /\ UNCHANGED <<arrived, outcome>>
+
+\* @type: Bool;
+Stop ==
+    CanStop /\ ~StopResult.m.cut /\ Becomes(StopResult) /\ outcome' = StopOutcome /\ UNCHANGED arrived
+
+\* AppendixD.tla's Call: the queues are records of slots.
+\* @type: Bool;
+Call ==
+    /\ CanInvoke
+    /\ ~CutInLoop
+    /\ \E a \in InvokeAnswers :
+           /\ internalQueue' = QueueCat(internalQueue, a.intq)
+           /\ externalQueue' = QueueCat(externalQueue, a.extq)
+           /\ awaited' = awaited \o a.wait
+           /\ services' = a.services
+    /\ invoking' = {}
+    /\ told' = NoTold
+    /\ UNCHANGED <<active, recorded, datamodel, delayed, currentEvent, phase, arrived,
+                   outcome>>
+
+\* AppendixD.tla's DueReady, of a place i the delayed sends hold: the
+\* machine is running, settled where ArriveSettled holds, and, for a send to
+\* the internal queue, between macrosteps, once the calls the macrostep left
+\* to make are made.
+\* @type: Int => Bool;
+DueReady(i) ==
+    /\ phase = "loop"
+    /\ i <= delayed.len
+    /\ ArriveSettled => Settled
+    /\ DelayedAt(delayed, i).internal => (MacrostepDone(Machine) /\ invoking = {})
+
+\* AppendixD.tla's Due, of a place i the delayed sends hold: its event onto
+\* the internal queue where the send was made to it, onto the external queue
+\* where it was made to the session itself, and one made out of the session
+\* told as the output it is.
+\* @type: Int => Bool;
+Due(i) ==
+    LET du_send == DelayedAt(delayed, i)
+    IN  /\ DueReady(i)
+        /\ internalQueue' = IF du_send.internal THEN QueueCat(internalQueue, <<du_send.event>>)
+                            ELSE internalQueue
+        /\ externalQueue' = IF du_send.internal \/ du_send.out # <<>> THEN externalQueue
+                            ELSE QueueCat(externalQueue, <<du_send.event>>)
+        /\ delayed' = DelayedRemove(delayed, i)
+        /\ datamodel' \in IF du_send.out = <<>> THEN TurnOpened ELSE {datamodel}
+        /\ told' = [NoTold EXCEPT !.called = du_send.out]
+        /\ UNCHANGED <<active, recorded, currentEvent, phase, arrived, outcome, invoking,
+                       services, awaited>>
+
+\* AppendixD.tla's Arrive.
+\* @type: $event => Bool;
+Arrive(e) ==
+    /\ phase = "loop"
+    /\ Handed(e)
+    /\ IF ArriveSettled THEN Settled ELSE arrived < MaxOutside
+    /\ externalQueue' = QueueCat(externalQueue, <<e>>)
+    /\ arrived' = IF ArriveSettled THEN arrived ELSE arrived + 1
+    /\ datamodel' \in TurnOpened
+    /\ told' = NoTold
+    /\ UNCHANGED <<active, recorded, internalQueue, delayed,
+                   currentEvent, phase, outcome, invoking, services, awaited>>
+
+\* AppendixD.tla's CompleteReady.
+\* @type: Bool;
+CompleteReady == phase = "loop" /\ (ArriveSettled => Settled)
+
+\* AppendixD.tla's Complete, of a place i the completions held hold.
+\* @type: Int => Bool;
+Complete(i) ==
+    /\ CallsComplete
+    /\ CompleteReady
+    /\ i <= Len(awaited)
+    /\ externalQueue' = QueueCat(externalQueue, awaited[i].events)
+    /\ awaited' = SubSeq(awaited, 1, i - 1) \o SubSeq(awaited, i + 1, Len(awaited))
+    /\ datamodel' \in TurnOpened
+    /\ told' = NoTold
+    /\ UNCHANGED <<active, recorded, internalQueue, delayed,
+                   currentEvent, phase, arrived, outcome, invoking, services>>
+
+\* AppendixD.tla's CanComplete.
+\* @type: Bool;
+CanComplete == CallsComplete /\ CompleteReady /\ awaited # <<>>
+
+\* AppendixD.tla's Completes.
+\* @type: Bool;
+Completes == \E i \in 1..WaitingCalls : Complete(i)
+
+\* The machine's own steps, which LiveSpec's fairness is of.
+\* @type: Bool;
+Step == Start \/ Macrostep \/ External \/ Stop
+
+\* One disjunct a named action, Step's written out beside the environment's,
+\* so each action is an obligation of its own: of an inductive invariant,
+\* that the action keeps it (docs/adr/0156, D4).
+\* @type: Bool;
+Next ==
+    \/ Start
+    \/ Macrostep
+    \/ External
+    \/ Stop
+    \/ Call
+    \/ \E i \in 1..DelayedCapacity : Due(i)
+    \/ \E e \in Outside : Arrive(e)
+    \/ \E i \in 1..WaitingCalls : Complete(i)
+
+\* @type: Bool;
+Spec == Init /\ [][Next]_vars
+
+\* AppendixD.tla's Moves.
+\* @type: $fresult => Bool;
+Moves(r) == Kept(r.m) # Machine \/ r.told # told
+
+\* AppendixD.tla's StepEnabled.
+\* @type: Bool;
+StepEnabled ==
+    \/ CanStart /\ Moves(StartResult)
+    \/ CanEventless /\ Moves(EventlessResult)
+    \/ CanInternal /\ Moves(InternalResult)
+    \/ CanExternal /\ Moves(ExternalResult)
+    \/ CanStop /\ (Moves(StopResult) \/ StopOutcome # outcome)
+
+\* AppendixD.tla's LiveSpec.
+\* @type: Bool;
+LiveSpec ==
+    /\ Spec
+    /\ []<>(~StepEnabled) \/ []<><<Step>>_vars
+    /\ []<>(~CanInvoke) \/ []<><<Call>>_vars
+    /\ []<>(~CanComplete) \/ []<><<Completes>>_vars
+
+\* AppendixD.tla's CallsKeepPreconditions.
+\* @type: Bool;
+CallsKeepPreconditions == CanInvoke => \A a \in InvokeAnswers : a.kept
+
+\* AppendixD.tla's Unstarted holds no state, and its StopResult leaves none.
+\* @type: Bool;
+InactiveBeforeAndAfter == phase \in {"start", "end"} => active = Inactive
+
+\* AppendixD.tla's LegalConfiguration, of the configuration active holds.
+\* @type: Bool;
+OneChildOfScxml ==
+    (active.s_Member \/ active.s_Life \/ active.s_None \/ active.s_Here \/ active.s_Doubt \/ active.s_Knowledge \/ active.s_Right \/ active.s_ToAsk \/ active.s_Waiting \/ active.s_NoWay) => (IF active.s_Member THEN 1 ELSE 0) = 1
+\* @type: Bool;
+OneChildOfCompound ==
+    /\ active.s_Life => (IF active.s_None THEN 1 ELSE 0) + (IF active.s_Here THEN 1 ELSE 0) + (IF active.s_Doubt THEN 1 ELSE 0) = 1
+    /\ active.s_Knowledge => (IF active.s_Right THEN 1 ELSE 0) + (IF active.s_ToAsk THEN 1 ELSE 0) + (IF active.s_Waiting THEN 1 ELSE 0) + (IF active.s_NoWay THEN 1 ELSE 0) = 1
+\* @type: Bool;
+EveryChildOfParallel ==
+    /\ active.s_Member => (active.s_Life /\ active.s_Knowledge)
+\* @type: Bool;
+AncestorsClosed ==
+    /\ active.s_Life => active.s_Member
+    /\ active.s_None => active.s_Life
+    /\ active.s_Here => active.s_Life
+    /\ active.s_Doubt => active.s_Life
+    /\ active.s_Knowledge => active.s_Member
+    /\ active.s_Right => active.s_Knowledge
+    /\ active.s_ToAsk => active.s_Knowledge
+    /\ active.s_Waiting => active.s_Knowledge
+    /\ active.s_NoWay => active.s_Knowledge
+\* No history is a state active holds.
+\* @type: Bool;
+NoPseudoState == TRUE
+
+\* @type: Bool;
+LegalConfiguration ==
+    /\ OneChildOfScxml
+    /\ OneChildOfCompound
+    /\ EveryChildOfParallel
+    /\ AncestorsClosed
+    /\ NoPseudoState
+
+\* AppendixD.tla's ChildrenExitFirst.
+\* @type: Bool;
+ChildrenExitFirst ==
+    \A i, j \in DOMAIN told.exited :
+        i < j => <<told.exited[j], told.exited[i]>> \notin DescendantPairs
+
+\* AppendixD.tla's ParentsEnterFirst.
+\* @type: Bool;
+ParentsEnterFirst ==
+    \A i, j \in DOMAIN told.entered :
+        i < j => <<told.entered[i], told.entered[j]>> \notin DescendantPairs
+
+\* AppendixD.tla's EnterOnlyInactive.
+\* @type: Bool;
+EnterOnlyInactive ==
+    [][\A i \in DOMAIN told'.entered :
+           told'.entered[i] \in configuration =>
+               \E j \in DOMAIN told'.exited : told'.exited[j] = told'.entered[i]]_vars
+
+\* The type invariant of the flat module (docs/adr/0156, D4): each variable
+\* holds a value of its type, as the tables give the values of each, and
+\* each bounded structure holds no more than its bound.
+\* @type: Set($fconf);
+FlatConfigurations == [s_Member: BOOLEAN, s_Life: BOOLEAN, s_None: BOOLEAN,
+                       s_Here: BOOLEAN, s_Doubt: BOOLEAN, s_Knowledge: BOOLEAN,
+                       s_Right: BOOLEAN, s_ToAsk: BOOLEAN, s_Waiting: BOOLEAN,
+                       s_NoWay: BOOLEAN]
+
+\* @type: Set($fhist);
+FlatHistoryValues == [FlatHistories -> FlatConfigurations]
+
+\* A send pending: an event of the document, the id it was made under or
+\* none, its mark, and the output it tells when due, a call of the
+\* document's, or none.
+\* @type: $pending => Bool;
+PendingTyped(p) ==
+    /\ DocEventOK(p.event)
+    /\ VariantTag(p.id) \in {"Absent", "Present"}
+    /\ p.mark \in Nat
+    /\ \A k \in DOMAIN p.out : DocCallOK(p.out[k])
+
+\* A queue of events: the count it holds, whether it was ever given more
+\* than its capacity, and an event of the document in each slot.
+\* @type: $fqueue => Bool;
+QueueTyped(q) ==
+    /\ q.len \in Nat
+    /\ q.over \in BOOLEAN
+    /\ DocEventOK(q.s1)
+    /\ DocEventOK(q.s2)
+
+\* The completions held of the calls that wait: each of a state of the
+\* document, its events the document's.
+\* @type: Seq($fawaited) => Bool;
+AwaitedTyped(aw) ==
+    \A i \in DOMAIN aw :
+        /\ aw[i].state \in FlatStates
+        /\ \A k \in DOMAIN aw[i].events : DocEventOK(aw[i].events[k])
+
+\* The delayed sends, held as a queue holds its events.
+\* @type: $fdelayed => Bool;
+DelayedTyped(q) ==
+    /\ q.len \in Nat
+    /\ q.over \in BOOLEAN
+    /\ PendingTyped(q.s1)
+    /\ PendingTyped(q.s2)
+    /\ PendingTyped(q.s3)
+    /\ PendingTyped(q.s4)
+    /\ PendingTyped(q.s5)
+    /\ PendingTyped(q.s6)
+    /\ PendingTyped(q.s7)
+    /\ PendingTyped(q.s8)
+    /\ PendingTyped(q.s9)
+    /\ PendingTyped(q.s10)
+    /\ PendingTyped(q.s11)
+    /\ PendingTyped(q.s12)
+    /\ PendingTyped(q.s13)
+    /\ PendingTyped(q.s14)
+    /\ PendingTyped(q.s15)
+    /\ PendingTyped(q.s16)
+    /\ PendingTyped(q.s17)
+    /\ PendingTyped(q.s18)
+    /\ PendingTyped(q.s19)
+    /\ PendingTyped(q.s20)
+    /\ PendingTyped(q.s21)
+    /\ PendingTyped(q.s22)
+    /\ PendingTyped(q.s23)
+    /\ PendingTyped(q.s24)
+    /\ PendingTyped(q.s25)
+    /\ PendingTyped(q.s26)
+    /\ PendingTyped(q.s27)
+    /\ PendingTyped(q.s28)
+    /\ PendingTyped(q.s29)
+    /\ PendingTyped(q.s30)
+    /\ PendingTyped(q.s31)
+    /\ PendingTyped(q.s32)
+
+\* Each variable holds a value of its type: a part a variable, and one a
+\* sequence of what a step tells, each a candidate invariant Houdini may
+\* drop alone (docs/adr/0156, D9).
+\* @type: Bool;
+TypedActive == active \in FlatConfigurations
+
+\* @type: Bool;
+TypedRecorded == recorded \in FlatHistoryValues
+
+\* @type: Bool;
+TypedData == DocDataOK(datamodel)
+
+\* @type: Bool;
+TypedInternalQueue == QueueTyped(internalQueue)
+
+\* @type: Bool;
+TypedExternalQueue == QueueTyped(externalQueue)
+
+\* @type: Bool;
+TypedDelayed == DelayedTyped(delayed)
+
+\* @type: Bool;
+TypedCurrentEvent == DocEventOK(currentEvent)
+
+\* @type: Bool;
+TypedPhase == phase \in {"start", "loop", "exit", "end"}
+
+\* @type: Bool;
+TypedExited == \A i \in DOMAIN told.exited : told.exited[i] \in FlatStates
+
+\* @type: Bool;
+TypedFired == \A i \in DOMAIN told.fired : told.fired[i] \in 1..Len(DocTransitions)
+
+\* @type: Bool;
+TypedEntered == \A i \in DOMAIN told.entered : told.entered[i] \in FlatStates
+
+\* @type: Bool;
+TypedCalled == \A i \in DOMAIN told.called : DocCallOK(told.called[i])
+
+\* @type: Bool;
+TypedArrived == arrived \in 0..MaxOutside
+
+\* @type: Bool;
+TypedOutcome == outcome \in {None}
+
+\* @type: Bool;
+TypedInvoking == invoking \subseteq DocInvokers
+
+\* @type: Bool;
+TypedServices == services \in DocServices
+
+\* @type: Bool;
+TypedAwaited == AwaitedTyped(awaited)
+
+\* Every variable holds a value of its type.
+\* @type: Bool;
+VariablesTyped ==
+    /\ TypedActive
+    /\ TypedRecorded
+    /\ TypedData
+    /\ TypedInternalQueue
+    /\ TypedExternalQueue
+    /\ TypedDelayed
+    /\ TypedCurrentEvent
+    /\ TypedPhase
+    /\ TypedExited
+    /\ TypedFired
+    /\ TypedEntered
+    /\ TypedCalled
+    /\ TypedArrived
+    /\ TypedOutcome
+    /\ TypedInvoking
+    /\ TypedServices
+    /\ TypedAwaited
+
+\* No queue of events holds more than its capacity.
+\* @type: Bool;
+QueueBound == internalQueue.len <= QueueCapacity /\ externalQueue.len <= QueueCapacity
+
+\* The delayed sends are no more than their capacity.
+\* @type: Bool;
+DelayedBound == delayed.len <= DelayedCapacity
+
+\* The type invariant: every variable typed, and every bound held.
+\* @type: Bool;
+TypeOK == VariablesTyped /\ QueueBound /\ DelayedBound
+
+====

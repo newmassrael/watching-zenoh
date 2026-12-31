@@ -210,11 +210,11 @@ pub(super) enum Untaken {
 
 /// What the read's row of a free place of the face table is to a face that would take the place
 /// (`AddedFaces::place_for`): made, with its place for a link free (`Free`, where the link is
-/// written); made, the parts of its last link still held by a send on another thread, so the place
+/// written); made, its last link still held by a send or a wait on another thread, so the place
 /// is not free yet (`Held`); or none, past the rows the open lent (`Unmade`).
 pub(super) enum RowFor<R> {
     Free(R),
-    #[cfg(wz_place_waits)]
+    #[cfg(wz_rows_wait)]
     Held,
     Unmade,
 }
@@ -860,10 +860,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut rows = (0..self.faces.places())
             .filter(|&at| self.faces.kind(at).is_none())
             .map(|at| (at, row(self, at)));
-        // Where no send on another thread holds a row's last parts, the first free place decides.
-        #[cfg(wz_place_waits)]
+        // Where no other thread holds a row's last link, the first free place decides.
+        #[cfg(wz_rows_wait)]
         let found = rows.find(|(_, row)| !matches!(row, RowFor::Held));
-        #[cfg(not(wz_place_waits))]
+        #[cfg(not(wz_rows_wait))]
         let found = rows.next();
         match found? {
             (at, RowFor::Free(room)) => {

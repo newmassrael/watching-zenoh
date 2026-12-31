@@ -137,8 +137,9 @@ pub enum Retraction {
     /// fails takes the entity out and answers the failure
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
     Unsent,
-    /// A close of the session had ended it: the call returns as one that ended it does, once its
-    /// last call has returned and its callback has been let go of.
+    /// A close of the session had ended it, or came before a peer was told that this undeclaration
+    /// did: the call returns as one that ended it does, once its last call has returned and its
+    /// callback has been let go of.
     Closed,
     /// The session holds no such entity on an open session: one already retracted, or never
     /// declared.
