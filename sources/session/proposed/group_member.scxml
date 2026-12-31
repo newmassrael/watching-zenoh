@@ -28,11 +28,14 @@
     due     - which event of the node's time comes next (../../algorithms/member_due.scxml)
     asks    - the asks of the beat that were made, which that time is reckoned by
 
-  Words go one way. Life raises what Knowledge is to know, in these nine:
+  Words go one way. Life raises what Knowledge is to know, in these ten:
     known.hole    - a number of the node's was not heard, and may have been a declaration's
     known.skipped - one was not heard, and no declaration was it, or the next JOIN will say
     known.back    - the node is heard again in the life it was suspected in
-    known.unknown - the node may be in another life than the one held, or is met first
+    known.met     - the node is met first, and no ask is made for it: it said nothing yet, or it was
+                    there before the session, which asked the group as it joined
+    known.unknown - the node may be in another life than the one held, or is met first and said
+                    something no row heard
     known.unproved - the same, behind a JOIN that no frame went on from
     known.other   - it is in another life than the one held
     known.former  - the JOIN the life held is of came late: the node is in the one before it
@@ -67,9 +70,9 @@
   end of an answer ends lines only of a node that is known to answer whole (`answers`): it said a
   token under the id of an ask of this session's, which no node gives an ask of its own, or ended the
   second part of one. Nothing is asked to come to know it. An ask is made where something may be
-  missing, of a hole, of a silence or of another life, and at no token said: one made where nothing is
-  has nodes of zenoh-pico open their transports with each other again. So a token of a node not known
-  to answer whole, whose end is lost, stands as long as the life that said it.
+  missing, of a hole, of a silence or of another life, and at no token said nor for each node met: one
+  made where nothing is has nodes of zenoh-pico open their transports with each other again. So a token
+  of a node not known to answer whole, whose end is lost, stands as long as the life that said it.
 
   An ask has two purposes, and an end for each: the tokens, and the rest a node declares, its
   subscribers and its queryables. A session none of whose subscribers hears tokens asks for the rest
@@ -95,7 +98,8 @@
   session's link to the group does, and comes with the next word heard.
 
   What the engine does for Knowledge, each a duty:
-    lines_unsure     - no line of the node's is confirmed any more; what the program was told stands
+    lines_unsure     - a word of the node's was not heard, which may have been the end of any line: none
+                       is sure till it is said again. What the program was told stands
     doubt_life       - the same, and the lines are given the lease the held life had. The numbers
                        held before the JOIN are those `was` is read by from here on
     doubt_life_again - the same behind a JOIN no frame went on from: the lines keep the lease that
@@ -105,16 +109,17 @@
                        theirs. The numbers `was` was read by are the node's again
     end_life         - each line is told gone and let go of, but those that were said since the last
                        JOIN of the life held, are told there, and are of a key an ask is for. Those
-                       may be of either life: they are confirmed no more, and an ask will tell
+                       may be of either life: they are sure no more, and an ask will tell
     settle_lines     - the lines said since the last JOIN are the held life's
-    say_ask          - the ask goes out, under the next id
+    say_ask          - the ask goes out, under the next id, and each line it covers is asked for: a
+                       line that was sure stays so
     tell_held        - each line told gone by the lease alone is told there again
-    stand_line       - the line of the token said is confirmed, and told there where it was not
+    stand_line       - the line of the token said is sure, asked for no more, and told there where it
+                       was not
     end_line         - the line is told gone and let go of
-    sweep_unsure     - each line of a token the ask covered and no word confirmed is told gone and let
-                       go of
+    sweep_asked      - each line of a token that is asked for still is told gone and let go of
     sweep_rest       - the same of the lines of its subscribers and its queryables
-    sweep_former     - each line of the life before that no word confirmed since is told gone
+    sweep_former     - each line of the life before that no word said since is told gone
     drop_lines       - the lines are let go of, as is the ask that is out
     impossible       - the engine gave what it never gives: a debug build stops, and any other goes on
                        as it stands
@@ -191,6 +196,16 @@
       <!-- The row holds no node. -->
       <state id="None">
         <transition event="node.join"
+                    cond="_event.data.life === Verdict.unknown_named
+                          &amp;&amp; (_event.data.first || _event.data.stood)"
+                    target="Here">
+          <assign location="named" expr="true"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="true"/>
+          <raise event="known.met"/>
+        </transition>
+        <transition event="node.join"
                     cond="_event.data.life === Verdict.unknown_named"
                     target="Here">
           <assign location="named" expr="true"/>
@@ -198,6 +213,15 @@
           <assign location="adrift" expr="false"/>
           <assign location="proved" expr="true"/>
           <raise event="known.unknown"/>
+        </transition>
+        <transition event="node.join"
+                    cond="_event.data.first || _event.data.stood"
+                    target="Here">
+          <assign location="named" expr="false"/>
+          <assign location="before" expr="false"/>
+          <assign location="adrift" expr="false"/>
+          <assign location="proved" expr="false"/>
+          <raise event="known.met"/>
         </transition>
         <transition event="node.join" target="Here">
           <assign location="named" expr="false"/>
@@ -481,6 +505,10 @@
       <transition event="known.back" target="ToAsk" type="internal">
         <sce:action name="tell_held" effect="duty"/>
       </transition>
+      <!-- One that says the number of its life answers whole. -->
+      <transition event="known.met" type="internal">
+        <assign location="answers" expr="named"/>
+      </transition>
       <transition event="known.unknown" target="ToAsk" type="internal">
         <sce:action name="doubt_life" effect="duty"/>
         <assign location="answers" expr="named"/>
@@ -495,7 +523,6 @@
         <assign location="last" expr="false"/>
         <assign location="recent" expr="false"/>
       </transition>
-      <!-- One that says the number of its life answers whole. -->
       <transition event="known.other" target="ToAsk" type="internal">
         <sce:action name="end_life" effect="duty"/>
         <assign location="answers" expr="true"/>
@@ -506,8 +533,10 @@
       <transition event="known.former" type="internal">
         <sce:action name="keep_former" effect="duty"/>
       </transition>
-      <!-- The ask makes every line unsure as it goes, so one more hole changes nothing. -->
-      <transition event="known.hole" type="internal"/>
+      <!-- A line said since the last hole may have ended in this one. -->
+      <transition event="known.hole" type="internal">
+        <sce:action name="lines_unsure" effect="duty"/>
+      </transition>
       <transition event="known.skipped" type="internal"/>
       <transition event="known.joined"
                   cond="recent" type="internal">
@@ -543,7 +572,9 @@
         <sce:action name="end_line" effect="duty"/>
       </transition>
       <!-- This life may not have said it: it was heard where the node was not met last. -->
-      <transition event="word.end" type="internal"/>
+      <transition event="word.end" type="internal">
+        <sce:action name="lines_unsure" effect="duty"/>
+      </transition>
       <!-- Of an answer to another ask than the one that is out, which may have been said ahead of a
            token held since; or one a number is missing behind the ask of. -->
       <transition event="answer.end" type="internal"/>
@@ -601,7 +632,6 @@
         <transition event="ask.due"
                     cond="here &amp;&amp; asks &lt; 4"
                     target="Waiting">
-          <sce:action name="lines_unsure" effect="duty"/>
           <sce:action name="say_ask" effect="duty"/>
           <assign location="asks" expr="wrappingAdd(asks, 1)"/>
           <assign location="last" expr="false"/>
@@ -619,11 +649,15 @@
           <assign location="due" expr="Due.window"/>
         </onentry>
         <!-- The answer may be missing what the hole took: it is no snapshot. -->
-        <transition event="known.hole" target="ToAsk"/>
+        <transition event="known.hole" target="ToAsk">
+          <sce:action name="lines_unsure" effect="duty"/>
+        </transition>
         <transition event="known.skipped" target="ToAsk"/>
         <transition event="word.end"
                     cond="!(_event.data.here || named)"
-                    target="ToAsk"/>
+                    target="ToAsk">
+          <sce:action name="lines_unsure" effect="duty"/>
+        </transition>
         <!-- The ask that is out may have been for none. -->
         <transition event="tokens.heard"
                     cond="said"
@@ -644,7 +678,7 @@
         <transition event="answer.end"
                     cond="_event.data.ours &amp;&amp; (_event.data.again || answers)"
                     target="Right">
-          <sce:action name="sweep_unsure" effect="duty"/>
+          <sce:action name="sweep_asked" effect="duty"/>
           <assign location="answers" expr="true"/>
           <assign location="partial" expr="false"/>
           <assign location="asks" expr="0"/>
@@ -690,7 +724,7 @@
         <transition event="answer.end"
                     cond="_event.data.ours &amp;&amp; (_event.data.again || answers)"
                     target="Right">
-          <sce:action name="sweep_unsure" effect="duty"/>
+          <sce:action name="sweep_asked" effect="duty"/>
           <assign location="answers" expr="true"/>
           <assign location="partial" expr="false"/>
           <assign location="asks" expr="0"/>

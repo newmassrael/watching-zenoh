@@ -12,6 +12,9 @@
            till a frame goes on from that JOIN (`proved`). At another they are that address's own:
            `life` is unknown there of a node that says no number of its life
     far    the node stood at more than one address
+    first  the next number it states is the first there is: it said nothing yet
+    stood  the session joined no longer than a lease ago, in which each node that was there before it
+           says a JOIN: the node may be one of those
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -23,5 +26,7 @@
     <data id="life" sce:type="enum:Verdict" sce:direction="in"/>
     <data id="was" sce:type="enum:Verdict" sce:direction="in"/>
     <data id="far" sce:type="bool" sce:direction="in"/>
+    <data id="first" sce:type="bool" sce:direction="in"/>
+    <data id="stood" sce:type="bool" sce:direction="in"/>
   </datamodel>
 </scxml>
