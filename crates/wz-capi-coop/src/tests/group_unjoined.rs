@@ -118,16 +118,19 @@ impl Member {
 }
 
 /// A put before the first JOIN of the session's first join left, which a full stack holds back, is
-/// answered as sent and counted lost once, whatever the session states of a lost link: none was lost.
-/// Run under each seed of `SEEDS`.
+/// counted lost once under `accept`, and under `refuse` comes back to its caller, as one no link took
+/// does, and is counted nowhere. Run under each seed of `SEEDS`.
 #[test]
 fn a_put_before_the_first_join_left_is_counted_lost() {
-    for unsent in [SendWithoutLink::Accept, SendWithoutLink::Refuse] {
+    for (unsent, told, counted) in [
+        (SendWithoutLink::Accept, Ok(()), 1),
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost), 0),
+    ] {
         each_seed(|seed| {
             let member = Member::open(seed, unsent, REJOIN_MS, true);
             assert_eq!(member.network.joins_of(1), 1, "CONTROL: joined");
             assert_eq!(member.network.beacons_of(1), 0, "CONTROL: no JOIN left");
-            member.puts_go_nowhere(Ok(()), 1);
+            member.puts_go_nowhere(told, counted);
             member.sends_once_joined();
             member.close();
         });
@@ -182,19 +185,49 @@ fn a_put_before_the_join_of_a_group_joined_again_left_is_counted_lost() {
 }
 
 /// What was counted lost on a join whose first JOIN never left is counted still once that join is
-/// over: its stack says the link closed while the JOIN is held back. Run under each seed of `SEEDS`.
+/// over: its stack says its link closed while the JOIN is held back, and the group is joined again.
+/// Run under each seed of `SEEDS`.
 #[test]
 fn what_a_join_that_never_opened_lost_is_counted_once_it_is_over() {
     each_seed(|seed| {
-        let member = Member::open(seed, SendWithoutLink::Accept, REJOIN_MS, true);
-        member.puts_go_nowhere(Ok(()), 1);
-        member.network.cut(1);
-        member.puts_go_nowhere(Ok(()), 1);
-        member.turns.until("the group to be joined again", || {
-            member.network.joins_of(1) > 1
-        });
-        assert_eq!(member.lost(), 2 * PUTS, "as before the join was over");
+        let member = Member::joined(seed, SendWithoutLink::Accept, REJOIN_MS);
+        let beacons = member.network.beacons_of(1);
+        member.network.full.lock().unwrap().push(1);
+        for (nth, joins) in (0..).zip(2..=3) {
+            member.network.cut(1);
+            member.turns.until("the group to be joined again", || {
+                member.network.joins_of(1) == joins
+            });
+            assert_eq!(member.network.beacons_of(1), beacons, "CONTROL: held");
+            assert_eq!(member.lost(), nth * PUTS, "kept of the join before");
+            member.puts_go_nowhere(Ok(()), 1);
+        }
         member.sends_once_joined();
+        member.close();
+    });
+}
+
+/// What was counted lost on a join given up, its first JOIN not left by the time an open is given, is
+/// counted still once the group is joined again. Run under each seed of `SEEDS`.
+#[cfg(feature = "group-join-retry")]
+#[test]
+fn what_a_join_given_up_lost_is_counted_still() {
+    each_seed(|seed| {
+        let member = Member::joined(seed, SendWithoutLink::Accept, REJOIN_MS);
+        member.network.full.lock().unwrap().push(1);
+        member.network.cut(1);
+        member.turns.until("the group to be joined again", || {
+            member.network.joins_of(1) == 2
+        });
+        member.puts_go_nowhere(Ok(()), 1);
+        for _ in 0..100 {
+            member.turns.for_ms(1_000);
+            if member.network.joins_of(1) > 2 {
+                break;
+            }
+        }
+        assert!(member.network.joins_of(1) > 2, "CONTROL: given up");
+        assert_eq!(member.lost(), PUTS, "kept of the join given up");
         member.close();
     });
 }
