@@ -556,7 +556,7 @@ fn what_an_open_writes_ahead_of_the_registry_lies_on_the_first_page() {
 #[cfg(wz_rows_apart)]
 #[test]
 fn the_engines_own_tables_keep_their_heads_alone() {
-    let heads = [
+    let heads: &[(&str, usize)] = &[
         #[cfg(wz_owes_answers)]
         ("answers owed", size_of::<owed::OwedAnswers>()),
         #[cfg(feature = "ticker")]

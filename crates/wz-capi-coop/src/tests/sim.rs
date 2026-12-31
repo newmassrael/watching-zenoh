@@ -8352,7 +8352,13 @@ impl Sim {
 
     /// Whether the stream a wait names by the number asked is open yet, for a readiness set of a
     /// test's own, which holds no closed one, as a host's kernel does.
-    #[cfg(wz_owners)]
+    #[cfg(all(
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(super) fn open_streams(&self) -> impl Fn(WaitOn) -> bool + Send + Sync + 'static {
         let net = self.net.clone();
         move |on| {

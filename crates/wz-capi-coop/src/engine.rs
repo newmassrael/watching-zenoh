@@ -24920,7 +24920,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the request of `query` may be dropped for want of room.
-    #[cfg(wz_request_waits)]
+    #[cfg(all(wz_request_waits, any(feature = "push", wz_counts_refused)))]
     fn drops_request(&self, query: &QueryAsk<'_>) -> bool {
         #[cfg(feature = "push")]
         {
