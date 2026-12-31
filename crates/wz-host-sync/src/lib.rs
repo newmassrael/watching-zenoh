@@ -324,7 +324,8 @@ const SPINS: u32 = 100;
 ///
 /// A thread that finds the lock handed does not take it: it counts itself in as any other, marks the
 /// word awaited and sleeps on `taken`, which the sleeper's take of a marked word moves and wakes, and
-/// is a sleeper as the others from then on. So the holder's release hands the lock on, and a thread
+/// is a sleeper as the others from then on. One whose deadline comes first takes the lock itself, which
+/// no thread holds, so none waits past its deadline for a thread the host does not run. So the holder's release hands the lock on, and a thread
 /// that lets go and takes again, however often, does not pass one that came while the lock was handed.
 /// Asleep on `state` instead, it would sleep on a handed value, which comes back once the hand-over is
 /// taken and the lock handed again, after a release whose one wake found it not yet asleep, and then no
@@ -372,9 +373,9 @@ impl RawLock {
     /// hands it the lock however soon the holder takes it again; one whose time runs out counts
     /// itself out and is handed nothing. As POSIX's `pthread_mutex_timedlock`.
     ///
-    /// It may end later than `wait_ns`: one that came while a release had handed the lock to a thread
-    /// not awake yet waits past its time until that thread woke and took it, however long the host
-    /// takes to run it.
+    /// A lock handed to a thread the host has not run yet is held by nobody: one that came while it was
+    /// handed takes it once its own time runs out, and the thread it was handed to keeps its place in
+    /// the line.
     #[inline(never)]
     pub fn try_lock_for(&self, wait_ns: u64) -> bool {
         let notes = self.try_lock_noted_for(wait_ns);
@@ -414,7 +415,8 @@ impl RawLock {
     /// The lock was held when it was tried: spin a little while its holder has it and nobody
     /// sleeps on it, then take it if it came free, or count this thread in the word and sleep until
     /// a release hands it the lock; one counted in a word handed already is not whom that release
-    /// gave the lock, and sleeps on `taken` first, until that one took it. Out of line, so a take
+    /// gave the lock, and sleeps on `taken` first, until that one took it or its own deadline came, when
+    /// it takes the word handed still. Out of line, so a take
     /// inlines its exchange alone. The notes left to a handed word are answered, taken out with it. A
     /// take with a deadline (on [`monotonic_ns`]) that comes before the lock does counts itself out of
     /// the word and answers `None`; one with none always takes the lock.
@@ -441,10 +443,13 @@ impl RawLock {
             match self.mark(state, next, Ordering::AcqRel) {
                 Ok(_) if state == UNLOCKED => return Some(0),
                 Ok(_) if handed => {
-                    // Past the deadline too: the thread given the lock was woken for it, and until
-                    // it took it the word does not tell whom a count taken out of it leaves.
-                    while self.taken.load(Ordering::Relaxed) == taken {
-                        sys::wait(&self.taken, taken, None);
+                    // Until that take, or this one's deadline: a word handed still is taken below
+                    // then, by this thread, which it counts as it does the one it was handed to.
+                    loop {
+                        sys::wait(&self.taken, taken, deadline_ns);
+                        if self.taken.load(Ordering::Relaxed) != taken || passed() {
+                            break;
+                        }
                     }
                     state = self.state.load(Ordering::Relaxed);
                     break;
@@ -456,8 +461,8 @@ impl RawLock {
                 Err(now) => state = now,
             }
         }
-        // Asleep on a held word until a release hands the lock over. Only a thread counted before that
-        // release takes a handed word, and it counts itself out as it takes it. One whose deadline came
+        // Asleep on a held word until a release hands the lock over. Only a thread counted in a handed
+        // word takes it, and it counts itself out as it takes it. One whose deadline came
         // counts itself out of a word that is not handed: a release that handed it the lock first fails
         // that exchange, and the lock is taken after all.
         loop {
