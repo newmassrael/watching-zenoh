@@ -5370,6 +5370,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     requests: crate::wire_id::NarrowRequests,
     /// Those of them an answer may still come under though their query is over.
     abandoned: abandoned::Abandoned,
+    /// The links that had no room for a get that waits for some ([`Self::wait_for_room`]), a bit each.
+    #[cfg(feature = "reply-loss-marks")]
+    unasked: F::GetLegs,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<P>,
@@ -5856,6 +5859,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             last_ended: None,
             requests: crate::wire_id::NarrowRequests::default(),
             abandoned: Default::default(),
+            #[cfg(feature = "reply-loss-marks")]
+            unasked: Default::default(),
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldReplies::default(),
             rows: Default::default(),
@@ -9728,10 +9733,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if at.is_some_and(|at| !row.owed.end(at, whole)) || !stands {
             return None;
         }
+        // Read before the cut: a refusal said by this change is no room of the links it waits for.
+        #[cfg(feature = "reply-loss-marks")]
+        let room_came = row.room_came();
         if let Some(why) = cut {
             row.cut(why);
         }
         if !row.owed.is_empty() {
+            #[cfg(feature = "reply-loss-marks")]
+            if room_came {
+                return Some(self.end_unasked(handle));
+            }
             return Some(LegEnded::Owed);
         }
         row.give_fate(row.over());
@@ -9767,10 +9779,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .is_some()
     }
 
+    /// The standing get `handle` names, one whose links have room ([`GetRow::room_came`]), ends where it owes
+    /// nothing but the legs of links it was not asked of: they stand in its row to its end, whose owner is
+    /// told of each ([`TakenGet::unasked`]).
+    #[cfg(feature = "reply-loss-marks")]
+    #[cold]
+    #[inline(never)]
+    fn end_unasked(&mut self, handle: PendingGetHandle) -> LegEnded {
+        use crate::get_legs::LegColumn;
+        let links = self.unasked;
+        let rests =
+            (self.kept_pending_get(handle)).is_some_and(|row| !row.owed.owes_but(links.links()));
+        if rests && self.end_standing(handle, GetRow::over) {
+            LegEnded::Over
+        } else {
+            LegEnded::Owed
+        }
+    }
+
+    /// The links with no room for a get that waits for some, but for those no such get owes any more.
+    #[cfg(feature = "reply-loss-marks")]
+    #[cold]
+    #[inline(never)]
+    pub fn unasked_links(&mut self) -> F::GetLegs {
+        use crate::get_legs::LegColumn;
+        let mut gone = self.unasked;
+        let mut cursor = 0;
+        while let Some((_, row)) = self.next_kept_pending_get(&mut cursor) {
+            if row.waits_for_room() {
+                gone.take_links(row.owed.links());
+            }
+        }
+        self.unasked.take_links(gone.links());
+        self.unasked
+    }
+
     /// The standing get `handle` names goes on for the links whose bit `left` sets, which had no room for
-    /// its request, beside those whose bit `full` sets, which had none for another get before: it owes
-    /// their legs as if they were asked, so the loss of one is told to the gets that wait for it and to no
-    /// other ([`Self::lose_face_legs`]), until one of them has room ([`Self::links_have_room`]).
+    /// its request: it owes their legs as if they were asked, so the loss of one is told to the gets that
+    /// wait for it and to no other ([`Self::lose_face_legs`]), and ends with them owed once one of them has
+    /// room ([`Self::links_have_room`]) and every other leg is over.
     ///
     /// Of a get that waits so, the leg of a link with no room is one it was not asked, whichever get found
     /// the link so. Where it was asked before that the leg is taken for one all the same, and the link is
@@ -9779,12 +9826,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "reply-loss-marks")]
     #[cold]
     #[inline(never)]
-    pub fn wait_for_room(&mut self, handle: PendingGetHandle, left: &[u64], full: &[u64]) {
+    pub fn wait_for_room(&mut self, handle: PendingGetHandle, left: &[u64]) {
         use crate::get_legs::{first_bit_from, LegColumn};
+        // Those another get found so before.
+        let full = self.unasked_links();
+        let full = full.links();
         let Some(row) = self.kept_pending_get(handle) else {
             return;
         };
-        row.wait_for_room(true);
+        row.wait_for_room();
+        self.unasked.owe_links(left);
         if !self.requests.is_narrow() {
             return;
         }
@@ -9811,27 +9862,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// One of the links whose bit `full` sets has room for what a get waited to ask it, so each get that
-    /// waits for one of them ([`Self::wait_for_room`]) goes on without them all, a node not asked
-    /// ([`GetFate::Unasked`]): its owner asks them again. One that ended meanwhile, not handed out yet,
-    /// owes them nothing and keeps the end it had, a node not asked beside. One whose own such links all went waits for none of
-    /// these.
+    /// The links whose bit `roomed` sets have room for what a get waited to ask them, so each standing get
+    /// that waits for one of them ([`Self::wait_for_room`]) waits for none any more, a node not asked
+    /// ([`GetFate::Unasked`]): it ends once the links it was asked of are done, and its owner asks the
+    /// others again. One whose own such links all went waits for none of these.
     #[cfg(feature = "reply-loss-marks")]
     #[cold]
     #[inline(never)]
-    pub fn links_have_room(&mut self, full: &[u64]) {
+    pub fn links_have_room(&mut self, roomed: &[u64]) {
         use crate::get_legs::LegColumn;
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
-            if !row.waits_for_room() || !row.owed.owes_one_of(full) {
+            if row.fate() != GetFate::Standing
+                || !row.waits_for_room()
+                || !row.owed.owes_one_of(roomed)
+            {
                 continue;
             }
-            if row.fate() == GetFate::Standing {
-                row.wait_for_room(false);
-            } else {
-                row.leave_unasked();
-            }
-            let _ = self.settle_get_issue(handle, full, Some(GetFate::Unasked));
+            row.cut(GetFate::Unasked);
+            let _ = self.end_unasked(handle);
         }
     }
 
@@ -9946,12 +9995,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The face at place `at` lost its link and sends no Final now: each standing get it owes
     /// ends what it owed ([`crate::get_legs::LegColumn::end`]: a link's one leg, a group's own
     /// count), the last ending a get answered, and no get keeps its bit, standing or ended
-    /// ([`LegSettle::Lost`]).
+    /// ([`LegSettle::Lost`]). One that ended and is not taken yet is told of that beside its end.
     pub fn lose_face_legs(&mut self, at: usize) {
         self.abandoned.link_ended(Self::LINK_PLACES, at);
         let mut cursor = 0;
-        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            #[cfg(feature = "reply-loss-marks")]
+            {
+                use crate::get_legs::LegColumn;
+                if row.fate() != GetFate::Standing && row.owed.owes(at) {
+                    row.is_short_of(ShortOf::CUT);
+                }
+            }
+            #[cfg(not(feature = "reply-loss-marks"))]
+            let _ = row;
             let _ = self.settle_leg(handle, LegSettle::Lost { at });
+        }
+        #[cfg(feature = "reply-loss-marks")]
+        {
+            use crate::get_legs::LegColumn;
+            let _ = self.unasked.end(at, true);
         }
     }
 
@@ -10007,6 +10070,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The standing get `handle` names timed out, whatever its legs still owe: it takes no reply
     /// from here on, and its callback is owed a timeout after what it held. Whether it stood.
     pub fn time_out_get(&mut self, handle: PendingGetHandle) -> bool {
+        self.end_standing(handle, |_| GetFate::TimedOut)
+    }
+
+    /// End the standing get `handle` names as `over` reads of its row, whatever its legs still owe:
+    /// whether it stood.
+    fn end_standing(
+        &mut self,
+        handle: PendingGetHandle,
+        over: impl FnOnce(&PendingGet<F, P>) -> GetFate,
+    ) -> bool {
         let ending = self.ending;
         let Some(row) = self.kept_pending_get_mut(handle) else {
             return false;
@@ -10014,7 +10087,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if row.fate() != GetFate::Standing {
             return false;
         }
-        row.give_fate(GetFate::TimedOut);
+        row.give_fate(over(row));
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
         self.ending = EndedGets::with_one(ending);
@@ -11332,7 +11405,8 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
-// is the open one; no room is laid to count abandoned ids in (`Abandoned`); the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
+// is the open one; no room is laid to count abandoned ids in (`Abandoned`), and the column of the links
+// with no room names none (`LegColumn`); the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
 // table is a `SlotMap` of it (`ZeroEmpty`) or, absent, no bytes (`Presence` is sealed to the two);
 // the plane bounds, the subscribers' bounds and the gets' bounds of zero are none. Nothing drops a
 // value, every sequence holding none.

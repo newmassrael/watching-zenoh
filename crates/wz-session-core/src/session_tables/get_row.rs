@@ -716,17 +716,24 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.replies.has(WAITS_ROOM)
     }
 
-    /// The get, over or about to be taken, was asked nothing of a link it waited for the room of, with the
-    /// session held: its answer is short of that node, whatever ended it.
+    /// Whether one of those links has room now, or refused the request: the get ends with the legs of
+    /// such links alone.
     #[cfg(feature = "reply-loss-marks")]
-    pub(super) fn leave_unasked(&self) {
-        self.replies.set(ShortOf::UNASKED.0, true);
+    pub(super) fn room_came(&self) -> bool {
+        self.waits_for_room() && self.replies.has(ShortOf::UNASKED.0)
     }
 
-    /// Say whether the get does ([`Self::waits_for_room`]), with the session held.
+    /// The answer of the get, over or about to be taken, is short of `some` whatever ended it, with the
+    /// session held.
     #[cfg(feature = "reply-loss-marks")]
-    pub(super) fn wait_for_room(&self, waits: bool) {
-        self.replies.set(WAITS_ROOM, waits);
+    pub(super) fn is_short_of(&self, some: ShortOf) {
+        self.replies.set(some.0, true);
+    }
+
+    /// The get does from here on ([`Self::waits_for_room`]), with the session held.
+    #[cfg(feature = "reply-loss-marks")]
+    pub(super) fn wait_for_room(&self) {
+        self.replies.set(WAITS_ROOM, true);
     }
 
     /// An answer of the standing get came, a sample or an error, with the session held: its end says

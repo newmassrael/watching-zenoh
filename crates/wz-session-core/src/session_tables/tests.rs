@@ -51,9 +51,6 @@ struct Ender {
     marks: Vec<GetFate>,
     /// What the answer of each was short of, in the order of the marks.
     short: Vec<ShortOf>,
-    /// The links with no room, as [`EndsGets::full_links`] says.
-    #[cfg(feature = "reply-loss-marks")]
-    full: Vec<u64>,
     /// Whether it tells no get that it was cut short (`get-tells-cut-short` off).
     silent: bool,
 }
@@ -73,11 +70,6 @@ impl EndsGets<Latched> for Ender {
     fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetFate, short: ShortOf) {
         self.marks.push(end);
         self.short.push(short);
-    }
-
-    #[cfg(feature = "reply-loss-marks")]
-    fn full_links(&self) -> &[u64] {
-        &self.full
     }
 
     fn tells_cut(&self) -> bool {
@@ -6840,9 +6832,9 @@ fn a_loss_is_told_by_the_gets_left_out_of_that_link_alone() {
     };
     let (one, two) = (asked(1, &[3, 5]), asked(2, &[3, 5, 7]));
     let (due, none) = (asked(3, &[5]), asked(4, &[3, 7]));
-    tables.wait_for_room(one, &[FIRST], &[0]);
-    tables.wait_for_room(two, &[BOTH], &[FIRST]);
-    tables.wait_for_room(due, &[FIRST], &[BOTH]);
+    tables.wait_for_room(one, &[FIRST]);
+    tables.wait_for_room(two, &[BOTH]);
+    tables.wait_for_room(due, &[FIRST]);
     for get in [one, two, none] {
         assert_eq!(tables.answer_leg(get, 3), Some(LegEnded::Owed));
     }
@@ -6853,7 +6845,7 @@ fn a_loss_is_told_by_the_gets_left_out_of_that_link_alone() {
     for get in [one, two] {
         assert_eq!(fate(&tables, get), Some(GetFate::Standing));
     }
-    tables.links_have_room(&[BOTH]);
+    tables.links_have_room(&[FIRST]);
     let claim = tables.take_ended_gets().expect("each ended");
     let (mut ender, mut cursor, mut ended) = (Ender::default(), 0, Vec::new());
     while let Some(get) = tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
@@ -6867,6 +6859,95 @@ fn a_loss_is_told_by_the_gets_left_out_of_that_link_alone() {
     assert_eq!(short(two), ShortOf::UNASKED.with(ShortOf::CUT));
     assert_eq!(short(due), ShortOf::TIMED_OUT.with(ShortOf::UNASKED));
     assert_eq!(short(none), ShortOf::CUT);
+}
+
+/// A get left out of links with no room keeps the leg of each to its end, which names those that still
+/// stand and none that went, whenever it went: before the asked ones were done, or with the get ended
+/// and not taken yet, beside the word that a node was lost. Room of one link ends no get that waits for
+/// another alone. The CONTROL is a get that timed out, whose silent face is told apart from the ones never
+/// asked. Turned red by a leg taken back as its link has room (`SessionTables::links_have_room`), by an
+/// end that waits for the legs of such links (`SessionTables::end_unasked`), or by a loss an ended get is
+/// not told of (`SessionTables::lose_face_legs`).
+#[cfg(feature = "reply-loss-marks")]
+#[test]
+fn a_loss_is_told_by_the_legs_a_get_ends_with() {
+    use crate::get_legs::{LegColumn, LegOwes};
+    if !MAY_TELL_CUT {
+        return;
+    }
+    const FIRST: u64 = 1 << 5;
+    const LAST: u64 = 1 << 7;
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Goes {
+        Never,
+        BeforeTheEnd,
+        AfterTheEnd,
+        TimedOut,
+    }
+    for goes in [
+        Goes::Never,
+        Goes::BeforeTheEnd,
+        Goes::AfterTheEnd,
+        Goes::TimedOut,
+    ] {
+        let mut tables = keys_open(of_build::<Calls>());
+        let ask = PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            deadline: u64::MAX,
+        };
+        let mut asked = |of: u32, at: &[usize]| {
+            let get = tables.begin_get(ask, of).unwrap().handle;
+            for &at in at {
+                assert!(tables.owe_leg(get, at, LegOwes::Final));
+            }
+            get
+        };
+        let (get, other) = (asked(1, &[3, 5, 7]), asked(2, &[7]));
+        tables.wait_for_room(get, &[FIRST | LAST]);
+        tables.wait_for_room(other, &[LAST]);
+        assert_eq!(tables.unasked_links().links(), [FIRST | LAST]);
+        tables.links_have_room(&[FIRST]);
+        let stands = |tables: &Tables, get| {
+            tables.kept_pending_get(get).map(|row| row.fate()) == Some(GetFate::Standing)
+        };
+        assert!(stands(&tables, get), "{goes:?}: one it was asked of owes");
+        assert!(stands(&tables, other), "{goes:?}: its own link has none");
+        if goes == Goes::BeforeTheEnd {
+            tables.lose_face_legs(5);
+        }
+        if goes == Goes::TimedOut {
+            assert!(tables.time_out_get(get));
+        } else {
+            assert_eq!(tables.answer_leg(get, 3), Some(LegEnded::Over));
+        }
+        if goes == Goes::AfterTheEnd {
+            tables.lose_face_legs(5);
+        }
+        assert!(stands(&tables, other), "{goes:?}");
+
+        let claim = tables.take_ended_gets().expect("it ended");
+        let mut ender = Ender::default();
+        let taken = (tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender))
+            .expect("the one that ended");
+        assert_eq!(taken.handle, get);
+        let (asked, unasked, short) = match goes {
+            Goes::Never => (0, FIRST | LAST, ShortOf::UNASKED),
+            Goes::BeforeTheEnd | Goes::AfterTheEnd => {
+                (0, LAST, ShortOf::UNASKED.with(ShortOf::CUT))
+            }
+            Goes::TimedOut => (
+                1 << 3,
+                FIRST | LAST,
+                ShortOf::UNASKED.with(ShortOf::TIMED_OUT),
+            ),
+        };
+        assert_eq!(taken.asked.links(), [asked], "{goes:?}");
+        assert_eq!(taken.unasked.links(), [unasked], "{goes:?}");
+        assert_eq!(ender.short, [short], "{goes:?}");
+        assert_eq!(tables.unasked_links().links(), [LAST], "{goes:?}");
+    }
 }
 
 /// A link that had no room for a get's request keeps no narrow id back at the end of that get, as no
@@ -6883,13 +6964,10 @@ fn a_loss_is_told_by_no_narrow_id_of_a_link_never_asked() {
     let round = usize::from(u8::MAX);
     let mut tables = roomy_tables();
     tables.keep_requests_to(RequestIdBits::Eight);
-    let ends = |tables: &mut LatchedTables, get: GetBegun, full| {
+    let ends = |tables: &mut LatchedTables, get: GetBegun| {
         assert!(tables.time_out_get(get.handle));
         let claim = tables.take_ended_gets().expect("it ended");
-        let mut ender = Ender {
-            full: std::vec![full],
-            ..Ender::default()
-        };
+        let mut ender = Ender::default();
         let taken = tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
         assert!(taken.is_some());
         let short = ShortOf::TIMED_OUT.with(ShortOf::UNASKED);
@@ -6897,8 +6975,8 @@ fn a_loss_is_told_by_no_narrow_id_of_a_link_never_asked() {
     };
     let get = narrow_query(&mut tables, 3).expect("the first");
     assert!(tables.owe_leg(get.handle, 5, LegOwes::Final));
-    tables.wait_for_room(get.handle, &[FIRST], &[0]);
-    ends(&mut tables, get, FIRST);
+    tables.wait_for_room(get.handle, &[FIRST]);
+    ends(&mut tables, get);
     assert!(
         !answered_ids(&mut tables, 3, round).contains(&get.asked),
         "CONTROL: the other took it"
@@ -6909,17 +6987,18 @@ fn a_loss_is_told_by_no_narrow_id_of_a_link_never_asked() {
     for asked_first in [true, false] {
         let get = narrow_query(&mut tables, 5).expect("another");
         assert!(tables.owe_leg(get.handle, 7, LegOwes::Final));
+        let other = narrow_query(&mut tables, 5).expect("one beside");
         if asked_first {
-            // Another get finds the link full after this one was asked of it.
-            tables.wait_for_room(get.handle, &[LAST], &[0]);
-            let other = narrow_query(&mut tables, 5).expect("one beside");
-            tables.wait_for_room(other.handle, &[FIRST], &[LAST]);
-            ends(&mut tables, other, FIRST | LAST);
+            // The other finds the link full after this one was asked of it.
+            tables.wait_for_room(get.handle, &[LAST]);
+            tables.wait_for_room(other.handle, &[FIRST]);
         } else {
-            // It was full for another already, and took this one's.
-            tables.wait_for_room(get.handle, &[LAST], &[FIRST]);
+            // It was full for the other already, and took this one's.
+            tables.wait_for_room(other.handle, &[FIRST]);
+            tables.wait_for_room(get.handle, &[LAST]);
         }
-        ends(&mut tables, get, FIRST | LAST);
+        ends(&mut tables, other);
+        ends(&mut tables, get);
         assert!(!answered_ids(&mut tables, 3, round).contains(&get.asked));
         assert_eq!(final_comes(&mut tables, get.asked, 5), None);
         assert!(answered_ids(&mut tables, 3, round).contains(&get.asked));
