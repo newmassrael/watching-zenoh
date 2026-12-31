@@ -6261,12 +6261,14 @@ mod tests {
         // each of four tokens, on the two keys that two rows say.
         assert_eq!(TOKEN_ROWS_READ.get() - before, 2 + 9);
 
-        let gone =
-            held.state
-                .app
-                .tables
-                .undeclare(DeclaredRow::of(own[1]), None, Going::Told, false);
-        assert!(gone.is_some(), "the token stood");
+        let row = DeclaredRow::of(own[1]);
+        let mut gone = wz_session_core::session_tables::RowGone::of(row);
+        let tables = &mut held.state.app.tables;
+        assert_eq!(
+            tables.undeclare(row, None, Going::Told, false, &mut gone),
+            Some(Ok(())),
+            "the token stood"
+        );
         let before = TOKEN_ROWS_READ.get();
         let mut walk = KnownWalk::new();
         let mut read = 0;

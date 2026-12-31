@@ -6616,7 +6616,7 @@ mod tests {
     fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
         use wz_capi_port::SubscriberSink;
         use wz_session_core::locality::Locality;
-        use wz_session_core::session_tables::{KeyForm, KeyGoes, Retraction, Undone};
+        use wz_session_core::session_tables::{Going, KeyForm, KeyGoes, Retraction, RowGone};
 
         with_placed_tables(|tables| {
             let declared = tables
@@ -6645,14 +6645,13 @@ mod tests {
                 None,
                 "the subscriber holds the declaration"
             );
-            let Some(Undone::Gone(undeclared)) = tables.undeclare(
-                DeclaredRow::of(subscriber.handle),
-                None,
-                wz_session_core::session_tables::Going::Told,
-                false,
-            ) else {
-                panic!("the subscriber stood");
-            };
+            let row = DeclaredRow::of(subscriber.handle);
+            let mut undeclared = RowGone::of(row);
+            assert_eq!(
+                tables.undeclare(row, None, Going::Told, false, &mut undeclared),
+                Some(Ok(())),
+                "the subscriber stood"
+            );
             assert_eq!(
                 undeclared.key.map(|gone| gone.id),
                 Some(declared.id),

@@ -172,7 +172,7 @@ use wz_session_core::session_tables::Retracting;
 use wz_session_core::session_tables::{
     kind, DeclaredEntity, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, Going,
     InterestKind, KeyGoes, KeyexprDeclared, KeyexprHandle, KeyexprRef, ListenerAsk,
-    MatchingListenerHandle, MatchingOn, Plane, RowCallbacks, SessionTables, StaleWord, Undone,
+    MatchingListenerHandle, MatchingOn, Plane, RowCallbacks, RowGone, SessionTables, StaleWord,
     WriteFilterHandle, RETIRES, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
@@ -17030,16 +17030,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         if going == Going::Told {
             self.hold_answered(row, word);
         }
-        #[cfg_attr(not(feature = "open-plan"), allow(unused_mut))]
-        let mut gone = match tables_mut(&mut self.app).undeclare(row, word, going, joins) {
-            Some(Undone::Gone(gone)) => gone,
-            Some(Undone::Watched(listener)) => return Ok(Err(listener)),
+        // Written where it is told from, so the tables' walk of the row holds no second one.
+        let mut gone = RowGone::of(row);
+        match tables_mut(&mut self.app).undeclare(row, word, going, joins, &mut gone) {
+            Some(Ok(())) => {}
+            Some(Err(listener)) => return Ok(Err(listener)),
             None => {
                 return Err(word
                     .and_then(|word| tables(&self.app).row_of_entity_word(word).err())
                     .unwrap_or(StaleWord::Unknown))
             }
-        };
+        }
         // What a peer said in answer to the Interest that went with a write filter, and to no other,
         // went with it.
         #[cfg(feature = "declare")]
@@ -17090,7 +17091,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             self.tell_key_gone(key, legs);
         }
         let joined = join_latch(gone.joined);
-        *taken = tables_mut(&mut self.app).settle(gone);
+        *taken = tables_mut(&mut self.app).settle(&mut gone);
         #[cfg(feature = "open-plan")]
         if let aggregation::Left::Last(aggregate) = left {
             // Its row calls nothing, so nothing of it is handed back.
@@ -27185,17 +27186,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // come, under the key gate of the session's dialect alone
             // (`ReplyKeyDialect::snapshot_accepts`).
             let request = query.map(|query| &query.parts);
-            // The get's one callback, its token and what completes a reply, until the first hold
-            // fills its reserved row with them: dropped with no lock held where that hold fills none.
-            let mut by: Option<GetBy<Abi>> = Some(GetBy {
-                callback,
-                token,
-                #[cfg(feature = "pubsub-ts-stack")]
-                arrival: query.and_then(|query| query.reply_arrival.cloned()),
-            });
-            // A get begun in its first hold whose token was already cancelling: ended once no lock is
-            // held, by the one retirement its token's cancel would have ended it by.
-            let mut cancelled: Option<PendingGetHandle> = None;
             let remote = match query {
                 Some(query) => query.allowed_destination.allows_remote(),
                 None => true,
@@ -27298,7 +27288,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let message = OwnMsg::Through(&planned_request);
             #[cfg(not(any(wz_request_passes, wz_request_after_take, wz_request_planned)))]
             let message = OwnMsg::Through(&send);
-            let decide =
+            // Begun in a frame that returns before a leg is written after the take: what the get is
+            // begun by, and what refuses it, lies under none of its sends.
+            let get = in_its_own_frame(|| {
+                // The get's one callback, its token and what completes a reply, until the first hold
+                // fills its reserved row with them: dropped with no lock held where that hold fills none.
+                let mut by: Option<GetBy<Abi>> = Some(GetBy {
+                    callback,
+                    token,
+                    #[cfg(feature = "pubsub-ts-stack")]
+                    arrival: query.and_then(|query| query.reply_arrival.cloned()),
+                });
+                // A get begun in its first hold whose token was already cancelling: ended once no lock is
+                // held, by the one retirement its token's cancel would have ended it by.
+                let mut cancelled: Option<PendingGetHandle> = None;
+                let decide =
             |core: &mut EngineState<L, C, Abi>,
              #[cfg(not(wz_request_after_take))] legs: &mut Legs<'_, C, L, Abi>| {
                 // The tables' row of the get is what bounds the gets pending
@@ -27765,17 +27769,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 Ok(get)
             };
-            // Decided under the session's lock alone where the request is written after the take: each
-            // face is written what it is owed of the declarations before it (`Self::legs_after_take`).
-            #[cfg(wz_request_after_take)]
-            let decided = in_its_own_frame(|| self.decided(decide));
-            #[cfg(not(wz_request_after_take))]
-            let decided = self.planned_with(Some(&message), decide);
+                // Decided under the session's lock alone where the request is written after the take: each
+                // face is written what it is owed of the declarations before it (`Self::legs_after_take`).
+                #[cfg(wz_request_after_take)]
+                let decided = self.decided(decide);
+                #[cfg(not(wz_request_after_take))]
+                let decided = self.planned_with(Some(&message), decide);
+                let answer = match decided {
+                    Some(Ok(get)) => return Ok(get),
+                    Some(Err(answer)) => answer,
+                    None => Err(Declined::Closed),
+                };
+                // Refused whole, or begun in the hold that began it under a token already cancelling.
+                cold_path();
+                #[cfg(test)]
+                self.hand_out_mid_issue(ended);
+                if let Some(get) = cancelled {
+                    self.cancel_get(get);
+                }
+                // Taken, and over with no row to end it by: nobody was asked, and its callback,
+                // still the issue's, is told what the call answers.
+                if let (Ok(_), Some(by)) = (&answer, &by) {
+                    by.callback.note_end(wz_capi_port::GetOutcome::Answered);
+                }
+                Err(answer)
+            });
+            let get = match get {
+                Ok(get) => get,
+                Err(answer) => break 'legs answer,
+            };
             // The request leaves once the take is let go of, its wait for its links' room made with
             // nothing of the session held, as a put's legs are: none for a get refused under it, whose
             // faces were read before its row was reserved.
             #[cfg(any(wz_request_passes, wz_request_after_take))]
-            if matches!(decided, Some(Ok(_))) && !after.is_empty() {
+            if !after.is_empty() {
                 #[cfg(wz_request_passes)]
                 self.own_after_take(&now, &after);
                 #[cfg(wz_request_after_take)]
@@ -27783,26 +27810,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(test)]
             self.hand_out_mid_issue(ended);
-            let get = match decided {
-                Some(Ok(get)) => get,
-                // Refused whole, or begun in the hold that began it under a token already cancelling.
-                Some(Err(answer)) => {
-                    cold_path();
-                    if let Some(get) = cancelled {
-                        self.cancel_get(get);
-                    }
-                    // Taken, and over with no row to end it by: nobody was asked, and its callback,
-                    // still the issue's, is told what the call answers.
-                    if let (Ok(_), Some(by)) = (&answer, &by) {
-                        by.callback.note_end(wz_capi_port::GetOutcome::Answered);
-                    }
-                    break 'legs answer;
-                }
-                None => {
-                    cold_path();
-                    break 'legs Err(Declined::Closed);
-                }
-            };
             // The faces whose link did not take what the router sent there of the get, and whether
             // none took it: the router's leg goes back then with the issue's others.
             #[cfg(feature = "router")]
@@ -28154,45 +28161,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 // The key as the session may send it, as a link is sent it (`GetSend::abi`).
                                 let literal = WireKey::literal();
                                 let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
-                                let made = group
+                                let to = group
                                     .zip(place.as_mut().and_then(|place| place.tx()))
-                                    .filter(|_| owed)
-                                    .map_or(group::GroupAsked::Unwritten, |(group, tx)| {
-                                        let ask = || match request {
-                                            Some(request) => group.ask(
-                                                (tx, room),
-                                                wz_session_core::wire_id::RequestNames::on_group(
-                                                    self.zid.as_slice(),
-                                                )
-                                                .turned(request_of(get)),
-                                                keyexpr,
-                                                sent,
-                                                request,
-                                                #[cfg(feature = "transport-shm")]
-                                                shm,
-                                            ),
-                                            #[cfg(feature = "liveliness-get")]
-                                            None => group.ask_tokens(
-                                                (tx, room),
-                                                send.rid.get(),
-                                                keyexpr,
-                                                sent,
-                                            ),
-                                            #[cfg(not(feature = "liveliness-get"))]
-                                            None => group::GroupAsked::Unwritten,
-                                        };
-                                        #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                                        let asked = tx.named(sender, ask);
-                                        #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
-                                        let asked = ask();
-                                        #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                                        if asked == group::GroupAsked::NoRoom
-                                            && room == RoomAsk::Tries
-                                        {
-                                            if over {
-                                                tx.asks_no_more(sender);
-                                                return asked;
-                                            }
+                                    .filter(|_| owed);
+                                // Asked in this frame: one more lies under the group's send.
+                                let made = if let Some((group, tx)) = to {
+                                    let ask = || match request {
+                                        Some(request) => group.ask(
+                                            (tx, room),
+                                            wz_session_core::wire_id::RequestNames::on_group(
+                                                self.zid.as_slice(),
+                                            )
+                                            .turned(request_of(get)),
+                                            keyexpr,
+                                            sent,
+                                            request,
+                                            #[cfg(feature = "transport-shm")]
+                                            shm,
+                                        ),
+                                        #[cfg(feature = "liveliness-get")]
+                                        None => group.ask_tokens(
+                                            (tx, room),
+                                            send.rid.get(),
+                                            keyexpr,
+                                            sent,
+                                        ),
+                                        #[cfg(not(feature = "liveliness-get"))]
+                                        None => group::GroupAsked::Unwritten,
+                                    };
+                                    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                                    let asked = tx.named(sender, ask);
+                                    #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
+                                    let asked = ask();
+                                    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                                    if asked == group::GroupAsked::NoRoom && room == RoomAsk::Tries
+                                    {
+                                        if over {
+                                            tx.asks_no_more(sender);
+                                        } else {
                                             again = true;
                                             if asking.is_none() {
                                                 let qos = request.map(|request| request.qos);
@@ -28200,8 +28206,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                                     Some(tx.asked_wait(qos, self.due.now_us()));
                                             }
                                         }
-                                        asked
-                                    });
+                                    }
+                                    asked
+                                } else {
+                                    group::GroupAsked::Unwritten
+                                };
                                 // The issue ends by the get's deadline while it waits for a group too.
                                 #[cfg(all(wz_send_waits, not(wz_one_link)))]
                                 if let Some(wait) = asking.as_mut().filter(|_| again) {
