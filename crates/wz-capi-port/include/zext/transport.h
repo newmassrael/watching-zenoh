@@ -274,26 +274,16 @@ typedef uint8_t zext_link_address_family_t;
  * Z_EINVAL, as no queue of the link could take it: a stream's bytes are
  * handed in again in smaller calls.
  *
- * WHO OWNS WHAT. The program makes the transport (zext_transport_new_in) and
- * names it in every call it makes, so it can hand in bytes while z_open is
- * still running the handshake of a dial. A config given the transport holds
- * a reference, and so does a session opened from it, for as long as it has a
- * link; so does each place lent of it (WHAT A LOAN KEEPS, below); the
- * program's own reference goes with zext_transport_drop. The
- * program's drop(context), when it is not NULL, runs once, after the last
- * call of open, send and close, when the last reference goes.
- *
- * WHERE IT LIES. The transport and the count of its references lie in storage
- * the program gives zext_transport_new_in, as many bytes as
- * zext_transport_storage_size answers; the library takes no memory of its own
- * for it. Ask the size at run time, as a later library may take another
- * number. The storage may start at any address and hold anything: nothing in
- * it is read before it is written. The program keeps it where it is and uses
- * it for nothing else until the transport's drop(context) is called (a
- * transport given no drop: until the program knows its last reference went);
- * from that call on the storage is the program's again, to free or to give
- * another zext_transport_new_in. Storage a transport still lies in is not to
- * be given again: the library cannot tell.
+ * WHO OWNS WHAT. The program makes the transport (zext_transport_new_in) in
+ * storage of its own, holds it until zext_transport_drop, and names it in
+ * every call it makes, so it can hand in bytes while z_open is still running
+ * the handshake of a dial. STORAGE OF THE PROGRAM'S (zext.h) says where it may
+ * lie, what holds it beside the program and when the storage is free. Beside a
+ * config and a session, a place lent of it holds it, until the
+ * zext_transport_receive_commit that hands back no next place has returned
+ * (WHAT A LOAN KEEPS, below). The table's drop(context), when it is not NULL,
+ * runs once, after the last call of open, send and close, when the last of
+ * them let go.
  *
  * HANDLES. The session names every link. open is handed the handle of the
  * link it opens, and the handle is valid before open is called, so the
@@ -460,14 +450,14 @@ typedef struct zext_datagram_meta_t {
 
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 /* The bytes of storage a transport takes, wherever the storage starts, written
- * to out (WHERE IT LIES). Z_OK; ZEXT_ERR_NULL for a NULL out. Since revision
+ * to out (WHO OWNS WHAT). Z_OK; ZEXT_ERR_NULL for a NULL out. Since revision
  * @abi-revision(storage-told-its-length).
  * Requires: app-transport. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_transport_storage_size(size_t *out);
 #endif
 
 /* A transport over the calls in transport, which is copied, lying in the len
- * bytes at storage (WHERE IT LIES). this_ holds the null state on every error,
+ * bytes at storage (WHO OWNS WHAT). this_ holds the null state on every error,
  * and storage is then untouched. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage
  * or transport, or a NULL open, send or close; Z_EINVAL for a struct_size
  * short of the end of close, a datagram_facts bit no ZEXT_DATAGRAM_FACT_*
