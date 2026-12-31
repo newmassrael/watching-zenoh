@@ -49,14 +49,16 @@ struct Late {
     bytes: usize,
     /// Whether the publishers' session dials the subscriber's, and not the other way.
     dials: bool,
-    /// The bytes a link takes in one pass of the world, so a history takes many.
+    /// The bytes a link takes at once, and after how many milliseconds it takes as many again: 0 for the
+    /// next pass of the world. A history takes many.
     takes: usize,
+    every_ms: u64,
     /// The subscriber's `query_timeout_ms`.
     timeout_ms: u64,
     /// The link ends each time the world was turned so many times more.
     cuts: &'static [usize],
-    /// The subscriber's program takes nothing more after so many turns, until it gave the history up,
-    /// and each publisher puts a sample more then.
+    /// The subscriber's program takes nothing more after so many sends of the publishers' session, until
+    /// it gave the history up, and each publisher puts a sample more then.
     stops: Option<usize>,
     /// How many more samples each puts while the history comes, one for each few turns.
     live: usize,
@@ -75,6 +77,7 @@ impl Late {
         bytes: 4_000,
         dials: false,
         takes: 500,
+        every_ms: 0,
         timeout_ms: 300,
         cuts: &[],
         stops: None,
@@ -86,8 +89,9 @@ impl Late {
     const LONG: Self = Self {
         kept: 3,
         bytes: 3_900,
-        takes: 20,
-        timeout_ms: 600,
+        takes: 200,
+        every_ms: 40,
+        timeout_ms: 700,
         ..Self::PLAIN
     };
 }
@@ -160,6 +164,8 @@ struct Took {
 /// [`heard_of`], and what it took.
 unsafe fn heard_in(of: Late) -> (Came, Took) {
     let world = World::moving(STEP_MS);
+    // What a put's link had no room for is told apart from what was lost.
+    crate::redial_world::policies_next_open(&world, &[(c"peer-drop-told", c"on")]);
     let listening = world.listening();
     let (serving, asking) = if of.dials {
         (world.dialling(), Some(listening))
@@ -187,7 +193,7 @@ unsafe fn heard_in(of: Late) -> (Came, Took) {
         }
     });
     world.turns_to_rest();
-    world.cap_sends(of.takes);
+    world.pace_sends(of.takes, of.every_ms);
     let sent = world.sends_of(&serving);
 
     let heard = Heard::default();
@@ -245,8 +251,9 @@ unsafe fn heard_in(of: Late) -> (Came, Took) {
         });
         world.fault(&asking, Fault::Reset);
     }
-    if let Some(turns) = of.stops {
-        (0..turns).for_each(|_| world.turn());
+    if let Some(sends) = of.stops {
+        let made = || world.sends_of(&serving) - sent;
+        assert!(world.turn_until(|| made() >= sends), "{} sends", made());
         world.cap_sends(0);
         let over = world.now_ms() + 4 * of.timeout_ms;
         let _ = world.turn_until(|| world.now_ms() > over);
@@ -260,7 +267,7 @@ unsafe fn heard_in(of: Late) -> (Came, Took) {
     let mut quiet_from = (count(), world.now_ms());
     // What is held back is heard only as its history ends, which every byte of it comes before.
     let passes = 2 * every * of.bytes / of.takes;
-    let quiet_ms = 2 * of.timeout_ms.max(1_000) + 20 * passes as u64;
+    let quiet_ms = 2 * of.timeout_ms.max(1_000) + (20 + of.every_ms) * passes as u64;
     while world.now_ms() - quiet_from.1 <= quiet_ms {
         if next < every {
             // One its link had no room for went to nobody, but its cache keeps it.
@@ -576,16 +583,16 @@ fn a_history_ends_while_its_publishers_put() {
 #[test]
 fn a_history_that_stops_is_told_once() {
     let forms = [(false, false), (false, true), (true, false), (true, true)];
-    // Between two values, and amid one that comes in parts.
-    let stops = [(Late::PLAIN, 60), (Late::LONG, 350)];
-    for ((numbered, detects), (of, turns)) in forms
+    // Amid many values, and amid the second of three that are each long in coming.
+    let stops = [(Late::PLAIN, 60), (Late::LONG, 32)];
+    for ((numbered, detects), (of, sends)) in forms
         .into_iter()
         .flat_map(|form| stops.map(|stop| (form, stop)))
     {
         let of = Late {
             numbered,
             detects,
-            stops: Some(turns),
+            stops: Some(sends),
             ..of
         };
         // SAFETY: the handles are of that frame, over sessions of its world's.
