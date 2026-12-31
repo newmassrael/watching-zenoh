@@ -91,11 +91,12 @@ typedef struct zext_segment_result_t {
   size_t sent;       /* how many pieces went out */
 } zext_segment_result_t;
 
-/* The options of a put. timestamp is a const z_timestamp_t *, BORROWED for the
- * call, that every piece carries; NULL for none. */
+/* The options of a put. timestamp, BORROWED for the call, is what every piece
+ * carries; NULL for none. Its type names what it points to since revision
+ * @abi-revision(segment-timestamp-typed); it was a const void *. */
 typedef struct zext_segment_put_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-  const void *timestamp;
+  const z_timestamp_t *timestamp;
 } zext_segment_put_options_t;
 
 /* What a split hands each piece to, with the context the split was given
