@@ -662,7 +662,10 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
 
     // Over both stacks the program's alone counts calls: the system's is a host's.
     #[cfg(feature = "app-link")]
-    fn between_calls(&self, write: &mut dyn FnMut()) {
+    fn between_calls(
+        &self,
+        write: &mut dyn FnMut(&wz_session_core::app_link_table::CallsStill<'_>),
+    ) {
         match &self.0 {
             Sides::System(system) => system.between_calls(write),
             Sides::Program(program) => program.between_calls(write),

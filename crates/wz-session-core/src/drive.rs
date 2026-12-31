@@ -1344,7 +1344,9 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             // Whatever the numbers left out were, the peer may have declared a number by one.
             #[cfg(feature = "shared-key-ids")]
             if head.reliable {
-                actions.miss_declaration();
+                if let Some(reading) = actions.miss_declaration() {
+                    on_event.event(crate::driver_loop::IterationEvent::KeyTable(reading));
+                }
             }
             // The mode is the session's, from the snapshot its creator handed it. A build whose
             // domain holds only `off` (upstream's) reads it as a constant, and the test folds away.

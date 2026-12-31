@@ -82,7 +82,7 @@ use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::PortsFound;
 #[cfg(any(feature = "listen", feature = "group"))]
-pub use wait::{gather_faces, EntryRead, FacesNamed, QuietKept};
+pub use wait::{gather_faces, EntryRead, FacesNamed, FacesPut, QuietKept};
 pub use wait::{
     put_face_entries, wait_bound, wait_rows, FaceEntry, LentRows, NoRowsLent, RowsLent, WaitRows,
     WaitedFaces,
@@ -18644,26 +18644,33 @@ mod tests {
             /// told others.
             fn gather(&mut self, facts: &[SiteFacts], reach: &AtomicUsize, at: fn(usize) -> usize) {
                 let reached = || facts.iter().take(reach.load(Ordering::Acquire)).enumerate();
-                let named = reached().fold(FacesNamed::NO_ROW, |named, (row, facts)| {
-                    named.and(at(row), facts.look_row().told)
-                });
-                let put = gather_faces(&mut self.rows, &mut self.kept, Some(named), || {
-                    reached().map(|(row, facts)| {
-                        facts.read_counted(at(row), || {
-                            let on = match facts.placed_wait() {
-                                PlacedWait::None => return None,
-                                PlacedWait::OwnLoop => None,
-                                PlacedWait::On(on) => Some(on),
-                            };
-                            Some(FaceEntry::of(
-                                row,
-                                look_of(facts, false),
-                                on,
-                                #[cfg(wz_link_steps)]
-                                None,
-                            ))
-                        })
-                    })
+                let put = gather_faces(&mut self.rows, &mut self.kept, true, |mut put| {
+                    let mut named = FacesNamed::NO_ROW;
+                    for (row, facts) in reached() {
+                        let look = facts.look_row();
+                        let told = if let Some(put) = put.as_deref_mut() {
+                            let read = facts.read_counted(at(row), || {
+                                let on = match facts.placed_wait() {
+                                    PlacedWait::None => return None,
+                                    PlacedWait::OwnLoop => None,
+                                    PlacedWait::On(on) => Some(on),
+                                };
+                                Some(FaceEntry::of(
+                                    row,
+                                    look_of(facts, false),
+                                    on,
+                                    #[cfg(wz_link_steps)]
+                                    None,
+                                ))
+                            });
+                            assert!(put.put(read.entry), "no face holds input");
+                            read.told
+                        } else {
+                            look.told
+                        };
+                        named = named.and(at(row), told);
+                    }
+                    Some(named)
                 });
                 assert!(put.is_some(), "no face holds input");
             }

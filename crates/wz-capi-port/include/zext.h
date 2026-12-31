@@ -37,6 +37,23 @@
  * that is longer than the library's and sets a byte past it with
  * ZEXT_ERR_UNSUPPORTED.
  *
+ * RESERVED BYTES. A member named reserved, or reserved_ and a name, is zero.
+ * A later library may give its bytes a meaning, whose zero is what they meant
+ * before, so a function that reads a struct from the program refuses one that
+ * sets a byte of it with ZEXT_ERR_UNSUPPORTED, as it refuses a byte past its
+ * struct, whether or not its own text says so, and does none of what it was
+ * asked.
+ *
+ * YES AND NO. A member or a value of an integer type that says yes or no is no
+ * where it is 0 and yes where it is anything else, unless its own text names
+ * the values it takes; the library writes 1 for yes. A bool holds 0 or 1: one
+ * the program wrote another byte into may be refused with Z_EINVAL.
+ *
+ * NODE IDS. A node's id is 16 bytes in the layout of z_id_t, zero past its
+ * last byte. Where a struct holds it as an array of bytes beside a length, the
+ * length says how many of them name the node and the array may be copied to or
+ * from a z_id_t whole.
+ *
  * An options struct's *_default writes the library's defaults no further than
  * struct_size, leaving struct_size and the program's bytes past the library's
  * struct as they were, and writes nothing for a struct_size short of the

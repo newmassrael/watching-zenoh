@@ -8674,6 +8674,7 @@ impl Sim {
         feature = "query",
         feature = "ticker",
         all(
+            feature = "app-transport",
             feature = "group",
             feature = "liveliness",
             feature = "multicast-beside-unicast"
