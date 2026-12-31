@@ -1540,7 +1540,7 @@ unsafe fn drop_value<V>(row: NonNull<u8>) {
 
 impl<V> Keyed<V> {
     /// Where the value lies in a row.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     pub(crate) const VALUE_AT: usize = core::mem::offset_of!(KeyedSlot<V>, value);
 }
 
@@ -1723,7 +1723,7 @@ impl<K: RowKind> RowSpace<K> {
     ///
     /// # Safety
     /// The row at `at` holds an item, which nothing writes or takes out for `'a`.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(wz_token_lists)]
     pub(crate) unsafe fn at<'a>(&self, at: u16) -> Option<K::Ref<'a>>
     where
         K: 'a,
@@ -2836,6 +2836,7 @@ impl SlotSpace {
     };
 
     /// Where the rows lie ([`ChainSlots::rows_at`]), if there are any.
+    #[cfg(wz_token_lists)]
     pub(crate) fn rows_at(&self) -> Option<(NonNull<u8>, i32, u16)> {
         self.raw.0.map(ChainSlots::rows_at)
     }
