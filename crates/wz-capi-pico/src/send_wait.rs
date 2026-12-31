@@ -474,7 +474,7 @@ mod world_tests {
             "CONTROL"
         );
 
-        world.stop_reading(&dialler, 0);
+        world.stop_reading(&listener, 0);
         assert_eq!(put(&dialler), Z_OK);
         for timeout_ms in [0, FEW_MS] {
             let (code, report) = written_within(&dialler, timeout_ms);
@@ -488,7 +488,7 @@ mod world_tests {
         world.turns_to_rest();
         assert_eq!(written_within(&dialler, FEW_MS).0, Z_OK);
 
-        world.stop_reading(&dialler, 0);
+        world.stop_reading(&listener, 0);
         assert_eq!(put(&dialler), Z_OK);
         world.fault(&dialler, Fault::Closed);
         let (code, report) = written_within(&dialler, FEW_MS);
