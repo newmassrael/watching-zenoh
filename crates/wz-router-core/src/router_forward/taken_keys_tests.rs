@@ -97,6 +97,33 @@ fn a_closed_node_passes_on_no_sample_outside_its_key_set() {
     }
 }
 
+/// A put on the own key of an advanced publisher on a key the node takes is passed on, and one of a
+/// publisher on another key is dropped. Turned red by a node that looks the whole text up alone.
+#[test]
+fn a_closed_node_passes_on_what_a_publisher_of_its_keys_says_on_its_own() {
+    for (which, node, takes, takes_other) in nodes() {
+        let hearer = client_of(&node, HEARER, 0xA1);
+        client_of(&node, SENDER, 0xC2);
+        for (id, base, taken) in [(1, TAKEN, takes), (2, OTHER, takes_other)] {
+            let key = format!("{base}/@adv/pub/2e/7/_");
+            let subscriber = LentDeclaration::Subscriber {
+                id,
+                mapping_id: 0,
+                suffix: Some(&key),
+            };
+            bring(&node, HEARER, subscriber);
+            hearer.reset();
+            let before = node.dropped_outside_key_set();
+            let put = wz_session_core::push_build::build_push_literal(&key, b"v");
+            let put = NetworkMessage::Push(Box::new(put.expect("a put")));
+            route_frame_lent(&node, SENDER, &[put], true, Priority::DEFAULT);
+            let dropped = node.dropped_outside_key_set() - before;
+            let expected = if taken { (1, 0) } else { (0, 1) };
+            assert_eq!((hearer.frame_count(), dropped), expected, "{which}: {key}");
+        }
+    }
+}
+
 /// A reply is judged by its key as a sample is, and an error, which answers on none, is taken
 /// whatever the key it names. Turned red by replies routed back unjudged, or errors judged
 /// (`OnTables::forward_response`).

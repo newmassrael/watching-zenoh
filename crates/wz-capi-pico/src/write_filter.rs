@@ -114,6 +114,7 @@ impl<'a> PicoSession<'a> {
             engine: self.engine(),
             keys: self.handle.ext.entity_keys(),
             role: Some(self.mode()),
+            derived: false,
         }
     }
 
@@ -606,6 +607,7 @@ mod tests {
                 pico,
                 "demo/filtered",
                 (core::ptr::null(), None),
+                false,
                 wz_session_core::link_restriction::EntityLinks::ANY,
             )
         }
