@@ -134,7 +134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 &mut rest
             };
-            let _ = of.owe(at, LegOwes::Final);
+            let _ = of.insert(at);
         }
         self.wait_for_unasked(&rest);
         if come.is_empty() {
@@ -164,7 +164,7 @@ mod tests {
     fn a_peer_left_out_beside_a_link_waited_for_is_told_as_one_lost() {
         let mut waited = registry::LinkLegs::NONE;
         assert_eq!(left_out(&waited), GetFate::Unasked);
-        let _ = waited.owe(1, LegOwes::Final);
+        let _ = waited.insert(1);
         assert_eq!(left_out(&waited), GetFate::Lost);
     }
 }
