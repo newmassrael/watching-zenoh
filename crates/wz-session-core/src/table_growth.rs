@@ -125,7 +125,7 @@ pub struct InlineRows<T, const N: usize>(ManuallyDrop<[T; N]>);
 
 impl<T, const N: usize> Drop for InlineRows<T, N> {
     fn drop(&mut self) {
-        if core::mem::needs_drop::<T>() {
+        if N != 0 && core::mem::needs_drop::<T>() {
             // SAFETY: each of the `N` rows holds a `T` (`init_in`'s contract), dropped once
             // here, as the array is never dropped otherwise and nothing reads it after.
             unsafe {
@@ -141,7 +141,8 @@ impl<T, const N: usize> Drop for InlineRows<T, N> {
 }
 
 // Every walk reads the rows with their count read as data (`rows_of`), so it is one body whatever
-// the table's `N`, where the array's own is compiled to it.
+// the table's `N`, where the array's own is compiled to it. A table of no fixed row lays its rows out
+// elsewhere: that is its kind and no capacity of it, so nothing here loops over the rows it has not.
 impl<T, const N: usize> InlineRows<T, N> {
     /// Write the rows in `place`, each in its own cell by `init`, in index order.
     ///
@@ -152,6 +153,9 @@ impl<T, const N: usize> InlineRows<T, N> {
         place: &mut MaybeUninit<Self>,
         mut init: impl FnMut(&mut MaybeUninit<T>),
     ) {
+        if N == 0 {
+            return;
+        }
         let rows = place.as_mut_ptr().cast::<MaybeUninit<T>>();
         // SAFETY: `place` is storage for `N` rows side by side, the array's, each written by
         // `init`, the caller's contract; with all written the rows are whole.
@@ -176,8 +180,6 @@ impl<T, const N: usize> InlineRows<T, N> {
         self.0.get_mut(at)
     }
 
-    // A table of no fixed row lays its rows out elsewhere: that is its kind and no capacity of it, so
-    // its walks hold no loop over these.
     /// The rows, in index order.
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = &T> {
