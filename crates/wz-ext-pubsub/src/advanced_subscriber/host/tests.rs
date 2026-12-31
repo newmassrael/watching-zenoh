@@ -4442,6 +4442,7 @@ fn a_node_that_goes_as_it_is_asked_is_counted_unless_a_node_comes() {
     let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
     for comes in [true, false] {
         counting_where_silent((64 * 1024, 0), &options, |script, delivered, losses| {
+            script.tells_room.store(true, Ordering::SeqCst);
             script.time_comes(1_000);
             script.behind.lock().unwrap().push(named(4).unwrap());
             script.leave_unasked(0, 0, &[4, 2]);
