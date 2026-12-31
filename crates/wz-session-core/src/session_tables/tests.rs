@@ -5680,7 +5680,7 @@ fn a_count_of_abandoned_ids_at_its_end_goes_with_its_link_alone() {
     // The block 0x07xx, counted with the id 7.
     let ids = || (0x0701..=0x07FF).chain([7]);
     for id in ids().take(0xFE) {
-        abandoned.count(LINKS, id, &owed);
+        abandoned.count(LINKS, id, &owed, &[]);
     }
     for id in ids().take(0xFE) {
         assert!(abandoned.holds(LINKS, id.into()), "{id:#x}");
@@ -5688,7 +5688,7 @@ fn a_count_of_abandoned_ids_at_its_end_goes_with_its_link_alone() {
     }
     assert!(!abandoned.holds(LINKS, 7), "CONTROL: counted down to none");
     for id in ids() {
-        abandoned.count(LINKS, id, &owed);
+        abandoned.count(LINKS, id, &owed, &[]);
     }
     for id in ids() {
         abandoned.answered(LINKS, id.into(), 8);
