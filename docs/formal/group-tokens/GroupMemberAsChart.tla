@@ -19,7 +19,10 @@
 (* taken out of it, and the chart as it is, the two must differ.           *)
 (*                                                                         *)
 (* What stays outside: node.left, since a member here says nothing as it   *)
-(* leaves, and the times, which are GroupAskBeat's.                        *)
+(* leaves, and the times, which are GroupAskBeat's. Two things of the      *)
+(* design are not in the chart yet, and no run here has them: a member     *)
+(* without the mark is asked about each token it says (ShownAsked), and    *)
+(* one may say the number of its life (the class named).                   *)
 (***************************************************************************)
 EXTENDS GroupMemberKnowledge
 
@@ -101,12 +104,12 @@ Duty(r, name, said) ==
       [] name = "Call_doubt__life" ->
            [r EXCEPT !.sure = {}, !.former = r.lines,
                      !.older = IF r.proved THEN r.former ELSE @, !.proved = FALSE,
-                     !.answers = FALSE, !.spoke = FALSE, !.last = FALSE, !.late = FALSE,
-                     !.used = 0, !.since = 0]
+                     !.answers = FALSE, !.last = FALSE, !.late = FALSE, !.wants = 0,
+                     !.once = FALSE, !.used = 0, !.since = 0]
       [] name = "Call_keep__former" ->
            [r EXCEPT !.former = r.older, !.older = {}, !.late = FALSE]
       [] name = "Call_say__ask" ->
-           [r EXCEPT !.id = (@ % Ids) + 1, !.spoke = FALSE, !.last = FALSE, !.used = @ + 1,
+           [r EXCEPT !.id = (@ % Ids) + 1, !.last = FALSE, !.used = @ + 1,
                      !.since = @ + 1]
       [] name = "Call_last__ask" -> [r EXCEPT !.last = TRUE]
       [] name = "Call_tell__held" -> [r EXCEPT !.told = @ \cup r.lines]
@@ -114,7 +117,7 @@ Duty(r, name, said) ==
            [r EXCEPT !.lines = @ \cup {said.what}, !.sure = @ \cup {said.what},
                      !.told = @ \cup {said.what}, !.former = @ \ {said.what},
                      !.older = @ \ {said.what},
-                     !.spoke = @ \/ (r.state = "waiting" /\ said.id = r.id)]
+                     !.answers = @ \/ (said.id # 0 /\ said.id = r.id)]
       [] name = "Call_end__line" ->
            [r EXCEPT !.lines = @ \ {said.what}, !.sure = @ \ {said.what},
                      !.told = @ \ {said.what}, !.former = @ \ {said.what},
@@ -122,8 +125,8 @@ Duty(r, name, said) ==
       [] name = "Call_sweep__unsure" ->
            LET gone == (r.lines \ Hidden) \ r.sure
            IN [r EXCEPT !.lines = @ \ gone, !.told = @ \ gone, !.former = @ \ gone,
-                        !.older = @ \ gone, !.answers = @ \/ r.spoke, !.spoke = FALSE,
-                        !.last = FALSE, !.used = 0, !.since = 0]
+                        !.older = @ \ gone, !.answers = TRUE, !.last = FALSE,
+                        !.used = 0, !.since = 0]
       [] name = "Call_sweep__former" ->
            [r EXCEPT !.lines = @ \ r.former, !.sure = @ \ r.former, !.told = @ \ r.former,
                      !.former = {}, !.older = {}]
@@ -168,7 +171,7 @@ Word ==
     CASE Front.kind \in {"token", "answer"} -> <<"Ev_word_2etoken">>
       [] Front.kind = "end" -> <<"Ev_word_2eend">>
       [] Front.id # row.id -> <<>>
-      [] Front.kind = "final of second" \/ row.answers \/ row.spoke -> <<"Ev_final_2ewhole">>
+      [] Front.kind = "final of second" \/ row.answers -> <<"Ev_final_2ewhole">>
       [] OTHER -> <<"Ev_final_2eunsure">>
 
 ReadHeeded == row.at # "none" /\ (same \/ Alike)
@@ -191,6 +194,7 @@ AsTheChart ==
                    ELSE Becomes(<<"Ev_node_2eunknown">>, Quiet)
        /\ LateJoin => row' = [Becomes(<<"Ev_node_2eunknown">>, Quiet) EXCEPT
                                  !.late = row.proved \/ row.late]
+       /\ EndElsewhere => row' = Becomes(<<"Ev_node_2emissed">>, Quiet)
        /\ AddressEnd =>
             row' = IF row.at = "in" THEN Becomes(<<"Ev_node_2emissed">>, Quiet) ELSE row
        /\ Ask => row' = Becomes(<<"Ev_ask_2edue">>, Quiet)

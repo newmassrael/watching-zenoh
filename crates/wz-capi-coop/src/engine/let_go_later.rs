@@ -16,6 +16,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use wz_capi_port::EngineCallbacks;
+use wz_runtime_coop::session_drive::LinkWaits;
 use wz_runtime_coop::ClockSource;
 
 use super::{lock, CoopLinks, DeclaredRow, Session, StandingWord};
@@ -96,7 +97,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         }
-        self.standing.0.leave();
+        self.rooms
+            .waits()
+            .between_calls(&mut |still| self.standing.0.leave(still));
         #[cfg(any(feature = "listen", feature = "group"))]
         self.look_moved();
         #[cfg(feature = "threads")]
@@ -116,7 +119,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     pub(super) fn do_left(&self) {
-        self.standing.0.take_left();
+        self.rooms
+            .waits()
+            .between_calls(&mut |still| self.standing.0.take_left(still));
         let left = lock(&self.let_go_later).take();
         self.deliveries.within(|| {
             for one in left {

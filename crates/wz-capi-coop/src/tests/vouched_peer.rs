@@ -1435,9 +1435,11 @@ fn answers_interests() -> bool {
 /// messages of every kind name it by that id, of the session's space or of the peer's own: each
 /// kind it read, with the key where the program is handed one. The peer announces the dictionary
 /// `holds`, and with `apart` declared another key under an id of the session's first; with `missed` a
-/// datagram of the peer's was lost before them.
+/// datagram of the peer's was lost before them. The link is `over` the one or the other, and the
+/// session names its keys under `policy`.
 fn heard_by_number(
     seed: u64,
+    (over, mut policy): (Over, SessionPolicy),
     holds: Option<KeyIds>,
     (apart, missed): (bool, bool),
     ours: bool,
@@ -1449,14 +1451,23 @@ fn heard_by_number(
     if let Some(ids) = holds {
         sim.stand_ins_hold(ids);
     }
-    let mut policy = shared_policy();
     if answers_interests() {
         policy
             .select_interest_answer(InterestAnswer::On)
             .expect("a value of the build's domain");
     }
-    let peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
-    let engine = dials_under(&sim, WhatAmI::Peer, sim.config(), policy);
+    let (at, role) = (STAND_IN_AT, WhatAmI::Peer);
+    let (peer, config) = match over {
+        Over::Stream => (
+            sim.tcp_stand_in_announcing(at, ROUTER_ZID, role, CatchAll::None),
+            sim.config().dial(vec![format!("tcp/{at}")]),
+        ),
+        Over::Datagrams => (
+            sim.stand_in_announcing(at, ROUTER_ZID, role, CatchAll::None),
+            sim.config(),
+        ),
+    };
+    let engine = dials_under(&sim, role, config, policy);
     if apart {
         numbers_its_own(&sim, &engine, &peer);
     }
@@ -1657,7 +1668,8 @@ fn an_id_of_the_sessions_own_space_is_read_whatever_its_peer_numbers() {
                 continue;
             }
             for ours in [true, false] {
-                let heard = heard_by_number(seed, holds.clone(), (apart, missed), ours);
+                let link = (Over::Datagrams, shared_policy());
+                let heard = heard_by_number(seed, link, holds.clone(), (apart, missed), ours);
                 let read = if ours { &KINDS[..] } else { theirs };
                 let expected: Vec<_> = read
                     .iter()
@@ -1668,6 +1680,39 @@ fn an_id_of_the_sessions_own_space_is_read_whatever_its_peer_numbers() {
                     format!("apart: {apart}, missed: {missed}, ours: {ours} (seed {seed:#x})");
                 assert_eq!(heard, expected, "{what}, holds {}", holds.is_some());
             }
+        }
+    });
+}
+
+/// A session that was handed the dictionary and states no form of its keys hears a peer that announced
+/// none by the numbers of it, in a message of every kind and over either kind of link: how a node names
+/// what it sends says nothing of how it reads. A number the peer may have declared as a key of its own
+/// names nothing: of one that declared another key under an id of the dictionary, and of one whose
+/// datagram was lost before it named any. Turned red by a reading that asks for the form
+/// (`LinkKeys::may_hold`), or by one that goes on past the declaration or the loss
+/// (`LinkKeys::dictionary_read`).
+#[test]
+fn a_session_that_states_no_form_reads_a_peer_by_the_dictionary_it_holds() {
+    each_seed(|seed| {
+        for (over, apart, missed, read) in [
+            (Over::Stream, false, false, &KINDS[..]),
+            (Over::Stream, true, false, &[]),
+            (Over::Datagrams, false, false, &KINDS),
+            (Over::Datagrams, true, false, &[]),
+            (Over::Datagrams, false, true, &[]),
+        ] {
+            if missed && !cfg!(feature = "udp-listen") {
+                continue;
+            }
+            let link = (over, SessionPolicy::defaults());
+            let heard = heard_by_number(seed, link, None, (apart, missed), false);
+            let expected: Vec<_> = read
+                .iter()
+                .filter(|kind| answers_interests() || **kind != "interest")
+                .map(|kind| (*kind, KEYS[0].to_owned()))
+                .collect();
+            let what = format!("{over:?}, apart: {apart}, missed: {missed} (seed {seed:#x})");
+            assert_eq!(heard, expected, "{what}");
         }
     });
 }

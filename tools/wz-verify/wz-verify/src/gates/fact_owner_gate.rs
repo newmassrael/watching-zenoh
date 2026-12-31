@@ -29,9 +29,12 @@
 //! or above the holder's module, in its type or in its field. What exists only in a test build is
 //! not read.
 //!
-//! A holder is a field or static whose own type names rows. A field whose type keeps rows in a
-//! field of its own (an engine state of session core tables) is not followed by this stage, nor is
-//! one record kept by value: the entity stage below follows both.
+//! A holder is a field or static whose own type names rows, each name read as the module it is
+//! written in reads it ([`wz_corpus::type_graph`]): two modules may give one name to two types. An
+//! alias is followed in the crate that defines it alone.
+//! A field whose type keeps rows in a field of its own (an engine state of session core tables) is
+//! not followed by this stage, nor is one record kept by value: the entity stage below follows
+//! both.
 //!
 //! ## Entities
 //!
@@ -114,9 +117,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::Value;
-use wz_corpus::shapes::{DefKind, Shape, SiteKind};
+use wz_corpus::shapes::{DefKind, Segment, Shape, SiteKind};
 use wz_corpus::type_graph::{
-    base_key, keeps_by_value, DefId, Holding, Instance, Outer, Placement, TypeGraph,
+    base_key, keeps_by_value, Def, DefId, Holding, Instance, Outer, Placement, TypeGraph,
 };
 use wz_corpus::Corpus;
 
@@ -765,33 +768,119 @@ fn file_module(krate: &str, path: &str) -> String {
     }
 }
 
-/// Every alias of a crate, by name.
+/// Every alias of the files read, by name.
 type Aliases = BTreeMap<String, Vec<Shape>>;
 
-fn is_scalar(shape: &Shape, aliases: &Aliases, depth: usize) -> bool {
+/// How the names a shape is written in are read.
+#[derive(Clone, Copy)]
+enum Names<'a> {
+    /// As rustc reads them in the module the shape is in, so a name two modules define is the
+    /// definition its own module sees.
+    Module {
+        graph: &'a TypeGraph,
+        krate: &'a str,
+        module: &'a [String],
+    },
+    /// By name alone: for a file read without the rest of its crate, one no module of its crate
+    /// declares, and the inside of a function, which no path names. Any alias of the name counts.
+    Alone(&'a Aliases),
+}
+
+/// What a path stands for in the tree.
+struct Named<'a> {
+    /// The type it names; none where it is read by name alone.
+    def: Option<&'a Def>,
+    /// What an alias stands for, with how the names of that are read.
+    alias: Option<(&'a Shape, Names<'a>)>,
+}
+
+impl<'a> Names<'a> {
+    /// What the tree defines as the path `segments`; nothing for what is defined outside it.
+    fn of(self, segments: &[Segment]) -> Vec<Named<'a>> {
+        match self {
+            Names::Module {
+                graph,
+                krate,
+                module,
+            } => {
+                let idents: Vec<String> = segments.iter().map(|s| s.ident.clone()).collect();
+                graph
+                    .resolve_at(krate, module, &idents)
+                    .into_iter()
+                    .map(|id| {
+                        let def = &graph.defs[id];
+                        let at = Names::Module {
+                            graph,
+                            krate: &def.krate,
+                            module: &def.module,
+                        };
+                        // Another crate's alias is a type of that crate here: what it stands for is
+                        // for the crate that names it to keep.
+                        let own = def.krate == krate;
+                        Named {
+                            def: Some(def),
+                            alias: def.alias.as_ref().filter(|_| own).map(|shape| (shape, at)),
+                        }
+                    })
+                    .collect()
+            }
+            Names::Alone(aliases) => match segments {
+                [one] => aliases
+                    .get(&one.ident)
+                    .into_iter()
+                    .flatten()
+                    .map(|shape| Named {
+                        def: None,
+                        alias: Some((shape, self)),
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    /// Whether a path that stands for `named` may be of a type defined outside the tree, whose
+    /// name is all the tree says of it: the collections and scalars listed above are such types.
+    fn may_be_foreign(self, named: &[Named]) -> bool {
+        matches!(self, Names::Alone(_)) || named.is_empty()
+    }
+}
+
+/// Whether `def` is the row store the register lists under its name, and not another of the name.
+fn is_store(primitives: &BTreeMap<String, String>, def: &Def) -> bool {
+    primitives.get(&def.name) == Some(&def.file)
+}
+
+fn is_scalar(shape: &Shape, names: Names, depth: usize) -> bool {
     match shape {
         Shape::Path(segments) => {
             let Some(last) = segments.last() else {
                 return false;
             };
             let ident = last.ident.as_str();
-            if SCALARS.contains(&ident)
-                || ident.starts_with("Atomic")
-                || ident.starts_with("NonZero")
-            {
-                return true;
-            }
-            if SCALAR_WRAPPERS.contains(&ident) {
-                return last.args.iter().all(|arg| is_scalar(arg, aliases, depth));
-            }
-            if segments.len() == 1 && depth < ALIAS_DEPTH {
-                if let Some(shapes) = aliases.get(ident) {
-                    return shapes.iter().all(|s| is_scalar(s, aliases, depth + 1));
+            let named = names.of(segments);
+            if names.may_be_foreign(&named) {
+                if SCALARS.contains(&ident)
+                    || ident.starts_with("Atomic")
+                    || ident.starts_with("NonZero")
+                {
+                    return true;
+                }
+                if SCALAR_WRAPPERS.contains(&ident) {
+                    return last.args.iter().all(|arg| is_scalar(arg, names, depth));
                 }
             }
-            false
+            depth < ALIAS_DEPTH
+                && !named.is_empty()
+                && named.iter().all(|named| {
+                    named
+                        .alias
+                        .is_some_and(|(shape, at)| is_scalar(shape, at, depth + 1))
+                })
         }
         Shape::Ptr(_) | Shape::FnPtr | Shape::Ref { .. } => true,
+        // The unit holds nothing, however many there are.
+        Shape::Tuple(elems) if elems.is_empty() => true,
         Shape::Tuple(_) | Shape::Array(_) | Shape::Slice(_) | Shape::Opaque => false,
     }
 }
@@ -799,7 +888,7 @@ fn is_scalar(shape: &Shape, aliases: &Aliases, depth: usize) -> bool {
 /// What in `shape` keeps rows, if anything does.
 fn rows_in(
     shape: &Shape,
-    aliases: &Aliases,
+    names: Names,
     primitives: &BTreeMap<String, String>,
     depth: usize,
 ) -> Option<String> {
@@ -807,40 +896,45 @@ fn rows_in(
         Shape::Path(segments) => {
             let last = segments.last()?;
             let ident = last.ident.as_str();
-            if MAPS.contains(&ident) || primitives.contains_key(ident) {
-                return Some(ident.to_string());
+            let named = names.of(segments);
+            if names.may_be_foreign(&named) {
+                if MAPS.contains(&ident) || primitives.contains_key(ident) {
+                    return Some(ident.to_string());
+                }
+                if SEQUENCES.contains(&ident) {
+                    let buffer = last.args.first().is_some_and(|e| is_scalar(e, names, 0));
+                    return (!buffer).then(|| ident.to_string());
+                }
+                if ident == "PhantomData" {
+                    return None;
+                }
             }
-            if SEQUENCES.contains(&ident) {
-                let buffer = last.args.first().is_some_and(|e| is_scalar(e, aliases, 0));
-                return (!buffer).then(|| ident.to_string());
-            }
-            if ident == "PhantomData" {
-                return None;
-            }
-            if segments.len() == 1 && depth < ALIAS_DEPTH {
-                if let Some(shapes) = aliases.get(ident) {
-                    if let Some(rows) = shapes
-                        .iter()
-                        .find_map(|s| rows_in(s, aliases, primitives, depth + 1))
-                    {
-                        return Some(format!("{ident} = {rows}"));
-                    }
+            for named in &named {
+                if named.def.is_some_and(|def| is_store(primitives, def)) {
+                    return Some(ident.to_string());
+                }
+                let rows = named
+                    .alias
+                    .filter(|_| depth < ALIAS_DEPTH)
+                    .and_then(|(shape, at)| rows_in(shape, at, primitives, depth + 1));
+                if let Some(rows) = rows {
+                    return Some(format!("{ident} = {rows}"));
                 }
             }
             segments
                 .iter()
                 .flat_map(|segment| segment.args.iter())
-                .find_map(|arg| rows_in(arg, aliases, primitives, depth))
+                .find_map(|arg| rows_in(arg, names, primitives, depth))
         }
         Shape::Array(elem) => {
-            if is_scalar(elem, aliases, 0) {
+            if is_scalar(elem, names, 0) {
                 None
             } else {
                 Some("[_; N]".to_string())
             }
         }
         Shape::Slice(elem) => {
-            if is_scalar(elem, aliases, 0) {
+            if is_scalar(elem, names, 0) {
                 None
             } else {
                 Some("[_]".to_string())
@@ -848,10 +942,10 @@ fn rows_in(
         }
         // A shared reference is a view of what another keeps.
         Shape::Ref { mutable: false, .. } => None,
-        Shape::Ref { elem, .. } | Shape::Ptr(elem) => rows_in(elem, aliases, primitives, depth),
+        Shape::Ref { elem, .. } | Shape::Ptr(elem) => rows_in(elem, names, primitives, depth),
         Shape::Tuple(elems) => elems
             .iter()
-            .find_map(|e| rows_in(e, aliases, primitives, depth)),
+            .find_map(|e| rows_in(e, names, primitives, depth)),
         Shape::FnPtr | Shape::Opaque => None,
     }
 }
@@ -899,6 +993,13 @@ fn holders(
         .filter(|file| scope.reads_file(file.path()))
         .collect();
     corpus.par_map(&sources, |file| file.read_items().is_ok());
+    let graph = match scope {
+        Scope::Files(_) => None,
+        _ => {
+            let crates = layers.iter().map(|layered| layered.krate.clone()).collect();
+            Some(TypeGraph::read(corpus, &crates)?)
+        }
+    };
     let mut out = Vec::new();
     for layered in layers {
         let src = src_of(&layered.krate);
@@ -931,6 +1032,10 @@ fn holders(
         for file in &files {
             let shapes = file.shapes().map_err(|e| e.to_string())?;
             let base = file_module(&layered.krate, file.path());
+            // The module the module tree of the crate gives the file, where it reaches the file.
+            let placed = graph
+                .as_ref()
+                .and_then(|graph| Some((graph, &graph.files().get(file.path())?.1)));
             for site in &shapes.sites {
                 let owner_type = site.item.split("::").next().unwrap_or(&site.item);
                 if site.kind != SiteKind::Static
@@ -938,7 +1043,21 @@ fn holders(
                 {
                     continue;
                 }
-                let Some(rows) = rows_in(&site.shape, &aliases, &register.primitives, 0) else {
+                let at: Vec<String> = placed
+                    .iter()
+                    .flat_map(|(_, module)| module.iter())
+                    .chain(&site.inline)
+                    .cloned()
+                    .collect();
+                let names = match placed {
+                    Some((graph, _)) if !site.in_fn => Names::Module {
+                        graph,
+                        krate: &layered.krate,
+                        module: &at,
+                    },
+                    _ => Names::Alone(&aliases),
+                };
+                let Some(rows) = rows_in(&site.shape, names, &register.primitives, 0) else {
                     continue;
                 };
                 let module = site
@@ -1476,10 +1595,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
         .collect();
     // A row store of the register keeps what its user keeps, as rows_in reads it.
     let stores: BTreeSet<DefId> = (0..graph.defs.len())
-        .filter(|&id| {
-            let def = &graph.defs[id];
-            register.primitives.get(&def.name) == Some(&def.file)
-        })
+        .filter(|&id| is_store(&register.primitives, &graph.defs[id]))
         .collect();
     let holdings = graph.holdings(&stores);
     let mut out = Entities::default();
@@ -2491,6 +2607,51 @@ fn cases() -> Vec<Case> {
             Some("wz-capi-demo::engine::Aliased.q keeps rows (Queue = Vec)"),
         ),
         case(
+            "a type whose name is an alias of rows in another module",
+            |f| {
+                append(f, CAPI_LINK, "type Owing = Vec<Sub>;\n");
+                append(f, ENGINE, "pub struct Owing {\n    left: u32,\n}\npub struct Told {\n    last: Option<Owing>,\n}\n");
+            },
+            None,
+        ),
+        case(
+            "an alias of rows a use brings from another module under a name of its own",
+            |f| {
+                append(f, CAPI_LINK, "pub type Owing = Option<Row>;\ntype Row = Vec<Sub>;\n");
+                append(f, ENGINE, "use crate::link::Owing as Told;\npub struct Row;\npub struct Kept {\n    last: Told,\n}\n");
+            },
+            Some("wz-capi-demo::engine::Kept.last keeps rows (Told = Row = Vec)"),
+        ),
+        case(
+            "an alias of rows named by its path",
+            |f| {
+                append(f, CAPI_LINK, "pub type Owing = Vec<Sub>;\n");
+                append(f, ENGINE, "pub struct Reached {\n    last: crate::link::Owing,\n}\n");
+            },
+            Some("wz-capi-demo::engine::Reached.last keeps rows (Owing = Vec)"),
+        ),
+        case(
+            "an array of units, which keeps nothing",
+            |f| {
+                append(f, CAPI_LINK, "pub type Width = <[(); 4] as Wide>::Unsigned;\n");
+                append(f, ENGINE, "pub struct Cells {\n    mode: crate::link::Width,\n}\n");
+            },
+            None,
+        ),
+        case(
+            "a type of the crate that has the name of a row store of another",
+            |f| append(f, ENGINE, "mod own {\n    pub struct SlotMap {\n        bits: u32,\n    }\n    pub struct Mapped {\n        slots: SlotMap,\n    }\n}\n"),
+            None,
+        ),
+        case(
+            "an array of an alias that is a number in one module and rows in another",
+            |f| {
+                append(f, CAPI_LINK, "type Word = Sub;\n");
+                append(f, ENGINE, "type Word = u32;\npub struct Words {\n    all: [Word; 2],\n}\n");
+            },
+            None,
+        ),
+        case(
             "a static a macro declares",
             |f| append(f, ENGINE, "thread_local! {\n    static SEEN: RefCell<Vec<Sub>> = RefCell::new(Vec::new());\n}\n"),
             Some("wz-capi-demo::engine::SEEN keeps rows (Vec)"),
@@ -2788,7 +2949,7 @@ mod tests {
         for (name, change, want) in cases() {
             assert_eq!(case_failure(name, change, want), None, "{name}");
         }
-        assert_eq!(cases().len(), 41);
+        assert_eq!(cases().len(), 47);
     }
 
     #[test]
@@ -2845,7 +3006,7 @@ mod tests {
         let rows: Vec<Option<String>> = shapes
             .sites
             .iter()
-            .map(|site| rows_in(&site.shape, &aliases, &primitives, 0))
+            .map(|site| rows_in(&site.shape, Names::Alone(&aliases), &primitives, 0))
             .collect();
         let want: Vec<Option<&str>> = vec![
             None,
