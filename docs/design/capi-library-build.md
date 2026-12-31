@@ -94,7 +94,12 @@ path named the objects by the build's directory, a Windows link copied the names
 and the DLL's identity, a digest of the symbols, followed the directory. The arguments of the
 library's own compile (the link's outputs, its map and its order) take the same map
 (`capi_library_build.cargo_command`). Cargo's fingerprint holds the flags whole, so a build by another
-list is made again; `build_path_independence.py --check` holds both. The flag reaches every crate
+list is made again; `build_path_independence.py --check` holds both. The C of the library is mapped by
+the directories of the same list: by `-ffile-prefix-map`, and by MSVC's `cl` with
+`/experimental:deterministic` and `/pathmap` (`wz_cdylib_build::target_c_path_map_flags`; measured with
+`cl` 19.52, x64 and x86). A `cl` that does not know them warns (D9002) and maps nothing; its objects
+name the build's directories, so the build script refuses the library it made and the build stops
+(`names_by_token`), and nothing depending on the directory is shipped. The flag reaches every crate
 of the library through a configuration file the generator writes beside it
 (`target.'cfg(all())'.rustflags`, joined by cargo with the tables of `capi-nostd.toml`; with
 `--target` it does not reach the build scripts, which are not in the library), or, in the size gate, after the
