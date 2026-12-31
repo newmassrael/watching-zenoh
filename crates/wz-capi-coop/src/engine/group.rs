@@ -1352,12 +1352,15 @@ pub(super) struct RowCells {
     /// Whether the group's socket may hold a datagram not yet read ([`GroupFace::took_input`]).
     took: UnderLock<Cell<bool>>,
     /// Whether the group has something to send that waits for its program's room as the session's last
-    /// step left it, a datagram its link keeps or what its members are owed: written as the row's due
-    /// is made (`GroupPump::due_us`), and what the wait for the group's input waits for beside it
-    /// ([`GroupFace::input`]). A send that leaves the group more after that leaves the row due at once
-    /// (`GroupTx::send_on_link`, `GroupTx::owe_telling`), so no wait is made on it.
-    /// Written in the read slot with the session's lock let go of, and read under that lock.
-    #[cfg(feature = "app-transport")]
+    /// step left it, a JOIN refused, a datagram its link keeps or what its members are owed: written as
+    /// the row's due is made (`GroupPump::due_us`), and what the read waits for beside the group's
+    /// input ([`GroupFace::input`], [`GroupFace::waits_apart_for_room`]). Until that room comes
+    /// (`GroupNotes::room_came`) the session offers the group nothing it was refused, and wakes no
+    /// read for it: a full socket would be asked without rest, and each answer would ask again.
+    /// Cleared before what is owed is read, and read after what is owed is marked, each in the one
+    /// order of every thread: what a send leaves the group either is seen by the read that settles its
+    /// due, or finds the mark clear and wakes it (`GroupTx::arm_for_room`).
+    /// Written in the read slot with the session's lock let go of.
     for_room: crate::atomic::AtomicBool,
     /// Whether the group's session ended, written by the step that ended it (`GroupPlace::walk_ends`,
     /// or its begin where the member table is gone, `GroupPlace::walk_begins`) and
@@ -1459,7 +1462,6 @@ impl RowCells {
     fn new() -> Self {
         Self {
             took: UnderLock::new(Cell::new(false)),
-            #[cfg(feature = "app-transport")]
             for_room: crate::atomic::AtomicBool::new(false),
             end: JoinEnd::new(),
             #[cfg(wz_group_senders)]
@@ -1500,10 +1502,7 @@ impl RowCells {
     /// before left in them goes, and no value of the whole is built to be copied over them.
     fn renew(&mut self) {
         self.took.get_mut().set(false);
-        #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
-        {
-            *self.for_room.get_mut() = false;
-        }
+        *self.for_room.get_mut() = false;
         self.end.renew();
         *self.awaits.get_mut() = 0;
         #[cfg(feature = "liveliness")]
@@ -1636,7 +1635,14 @@ impl RowCells {
 
     /// Owe `what` behind the JOIN a member met waits for.
     fn await_join(&self, what: u8) {
-        self.awaits.fetch_or(what, Ordering::AcqRel);
+        // In one order with the mark of the room (`Self::for_room`).
+        self.awaits.fetch_or(what, Ordering::SeqCst);
+    }
+
+    /// Whether what the group owes waits for its socket's room (`Self::for_room`).
+    #[inline(always)]
+    fn waits_for_room(&self) -> bool {
+        self.for_room.load(Ordering::SeqCst)
     }
 
     /// A member met drops all this session sends until a JOIN of it, which the next message takes
@@ -1882,12 +1888,13 @@ struct JoinFacts {
     /// group is a generation of its own.
     #[cfg(feature = "queryable")]
     generation: u64,
-    /// What a read may wait for in the group's receive itself while the session runs
-    /// (`awaited_input`), read off the receive half as the join split it.
-    awaited: Option<WaitOn>,
-    /// What a read waits on for the group socket's input, beside the session's links; `None` for
-    /// a stack that gives none, whose group is looked at on its tick.
-    input: Option<WaitOn>,
+    /// Whether a read may wait for that input in the group's receive itself while the session runs
+    /// (`awaits_own_input`), read off the receive half as the join split it.
+    awaited: bool,
+    /// What a read waits on for the group socket's input, beside the session's links, as one word
+    /// (`WaitOn::packed`); the clear word for a stack that gives none, whose group is looked at on
+    /// its tick.
+    input: u64,
     /// The group's address and the port its socket was bound on, as the stack said at the join:
     /// what the node lists the group by among its locators. `None` from a stack that names none.
     #[cfg(any(
@@ -1912,6 +1919,18 @@ struct JoinFacts {
     /// own keys there where its `group-key-form` is `shared`; `None` for a group that reads none.
     #[cfg(feature = "group-key-form")]
     list: Option<GroupList>,
+}
+
+impl JoinFacts {
+    /// What a read waits on for the group socket's input ([`Self::input`]).
+    fn input(&self) -> Option<WaitOn> {
+        WaitOn::unpacked(self.input)
+    }
+
+    /// The link of the program's transport the group runs over, whose room its input's handle names.
+    fn program_link(&self) -> Option<WaitOn> {
+        self.input().filter(|on| matches!(on, WaitOn::AppLink(_)))
+    }
 }
 
 impl GroupRow {
@@ -2128,15 +2147,11 @@ fn lost<C: ClockSource, K: ?Sized + DynSink>(actions: &super::LinkHandle<C, K>) 
     actions.is_established() && !carries::<C, K>(actions)
 }
 
-/// What a read may wait for in the receive of `rx` itself (`GroupReceive::await_input`): the
-/// half's own input, on a half whose receive waits; `None` for a half whose receive returns at
-/// once, which a read waits on beside the session's links instead.
-fn awaited_input(rx: &impl GroupReceive) -> Option<WaitOn> {
-    if rx.awaits_input() {
-        rx.input_wait()
-    } else {
-        None
-    }
+/// Whether a read may wait in the receive of `rx` itself (`GroupReceive::await_input`) for the
+/// half's own input: on a half whose receive waits and that names its input. One whose receive
+/// returns at once is waited on beside the session's links instead.
+fn awaits_own_input(rx: &impl GroupReceive) -> bool {
+    rx.awaits_input() && rx.input_wait().is_some()
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource, R: GroupReceive> GroupTransport for GroupSide<K, C, R> {
@@ -2575,8 +2590,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             .source_addr()
             .filter(|from| !from.ip().is_unspecified());
         let room = transport.room_wait();
-        let input = receive.input_wait();
-        let awaited = awaited_input(&receive);
+        let input = receive.input_wait().and_then(WaitOn::packed).unwrap_or(0);
+        let awaited = awaits_own_input(&receive);
         // SAFETY: the row lies in the session's table of groups, where the open made it, until the
         // session's state goes, after every holder of a handle of the join (the read slot, the
         // row's send part); a group is joined under the session's lock with no step of it under
@@ -3278,37 +3293,47 @@ impl<
         if self.has_ended() {
             return None;
         }
-        let on = self.facts().input?;
-        #[cfg(feature = "app-transport")]
-        if self.cells().for_room.load(Ordering::Acquire) {
+        let on = self.facts().input()?;
+        if matches!(on, WaitOn::AppLink(_)) && self.waits_for_room() {
             return Some(LinkWait::input_or_room(on));
         }
         Some(LinkWait::input(on))
     }
 
+    /// Whether what the group owes waits for its room (`RowCells::for_room`).
+    pub(super) fn waits_for_room(&self) -> bool {
+        self.cells().waits_for_room()
+    }
+
+    /// Whether a read waits for that room by an entry apart from the group's input
+    /// (`LinkRooms::room_of`): a stack of the system's sends by another socket than it receives by.
+    pub(super) fn waits_apart_for_room(&self) -> bool {
+        self.waits_for_room() && !self.has_ended() && self.facts().program_link().is_none()
+    }
+
     /// Whether a read may wait in the group's receive itself for what it would wait on as `wait`
     /// (`GroupPump::await_input`): the session runs, and `wait` is its receive half's own input,
-    /// on a half whose receive waits.
+    /// on a half whose receive waits. Not while the group waits for its room, which ends no receive.
     #[cfg(feature = "multicast-beside-unicast")]
     pub(super) fn awaits(&self, wait: &LinkWait) -> bool {
         !self.has_ended()
-            && self
-                .facts()
-                .awaited
-                .is_some_and(|on| LinkWait::input(on) == *wait)
+            && !self.waits_for_room()
+            && self.facts().awaited
+            && (self.facts().input()).is_some_and(|on| LinkWait::input(on) == *wait)
     }
 
     /// Whether a read of a session whose transport is this group may wait in the group's receive
-    /// itself (`GroupPump::await_input`): the session runs, on a half whose receive waits.
+    /// itself (`GroupPump::await_input`): the session runs, on a half whose receive waits, and
+    /// waits for no room, which ends no receive.
     #[cfg(not(feature = "multicast-beside-unicast"))]
     pub(super) fn awaits_receive(&self) -> bool {
-        !self.has_ended() && self.facts().awaited.is_some()
+        !self.has_ended() && !self.waits_for_room() && self.facts().awaited
     }
 
     /// Whether the group's session runs over a stack that gives no wait for its input, so that it
     /// is looked at on its tick.
     pub(super) fn unwaited(&self) -> bool {
-        !self.has_ended() && self.facts().input.is_none()
+        !self.has_ended() && self.facts().input == 0
     }
 
     /// Whether the group's read left what it owes to the next holder of the row's send place
@@ -3422,7 +3447,8 @@ impl<
     /// the session's lock.
     #[cfg(not(wz_told_at_once))]
     pub(super) fn owe_ends(&self) {
-        self.cells().untold.fetch_or(HELD, Ordering::Release);
+        // In one order with the mark of the room (`RowCells::for_room`), which its caller reads next.
+        self.cells().untold.fetch_or(HELD, Ordering::SeqCst);
     }
 
     /// Whether the group is owed what it was never told ([`HELD`]), which a declaration made now goes
@@ -4008,7 +4034,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if self.join_or_owe() {
             self.arm_if_lost();
         } else {
-            self.arm_row();
+            self.arm_for_room();
         }
     }
 
@@ -4384,8 +4410,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn join_met(&self) {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
         if self.cells().awaits(JOIN_SOON | JOIN_ASKED) || !self.steps.answers_near(now_ms) {
-            // The step's own JOIN, due later, is let go of and what waited behind this one goes.
-            self.join_or_owe();
+            if self.join_or_owe() {
+                // The step's own JOIN, due later, is let go of and what waited behind this one goes.
+                self.arm_row();
+            } else {
+                self.arm_for_room();
+            }
+        }
+    }
+
+    /// Have the session's read wait for the room the group's socket had none of, for the JOIN asked
+    /// of its next step: woken once, as a read that waits for it already (`RowCells::for_room`) ends
+    /// at the room, and one woken at each refusal would offer the full socket another.
+    #[cold]
+    #[inline(never)]
+    fn arm_for_room(&self) {
+        if !self.cells().waits_for_room() {
             self.arm_row();
         }
     }
@@ -5111,6 +5151,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 }
             });
             self.own_sends(join, end_tick);
+            if self.cells().awaits(JOIN_ASKED) {
+                self.arm_for_room();
+            }
             kept.next.alive_ms = alive_ms;
             self.steps.dues.set(kept);
             let let_go_ms = (kept.next).let_go_ms(self.row.params(), kept.interval_ms);
@@ -6250,9 +6293,9 @@ impl<T: GroupTransport> GroupPlace<T> {
             chains.let_go_every();
         }
         chains.bound_messages(run.params.link_rx.max_message_size);
-        // Asked until it leaves (`GroupTx::join_at_once`): a message sent before the step's own sends
-        // takes it ahead.
-        if run.cells.awaits(JOIN_ASKED) {
+        // Asked until it leaves (`GroupTx::join_at_once`), but for the time the socket has no room for
+        // it: a message sent before the step's own sends takes it ahead.
+        if run.cells.awaits(JOIN_ASKED) && !run.cells.waits_for_room() {
             step.ask_join();
         }
         let now_ms = clock.ms_at(now_us);
@@ -7166,6 +7209,16 @@ impl<
         answer_at_once(tx, tables, ask, self.slot.row().facts().answering)
     }
 
+    /// Whether what the group owes waits for its room (`RowCells::for_room`).
+    pub(super) fn waits_for_room(&self) -> bool {
+        self.cells().waits_for_room()
+    }
+
+    /// The group's socket takes datagrams again: what waited for that goes at the step that found it.
+    pub(super) fn room_came(&self) {
+        self.cells().for_room.store(false, Ordering::SeqCst);
+    }
+
     /// Whether Interests of members wait for their answer, and for no JOIN ([`Self::keep_asked`]).
     #[cfg(feature = "interest-answer")]
     pub(super) fn keeps_asks(&self) -> bool {
@@ -7721,10 +7774,11 @@ impl<
 
     /// What a wait waits on for the group socket's input while the slot holds a session past its
     /// join: the receive half's own entry, which a thread of the read team holds in its set where
-    /// the row is given to it. `None` where the stack gives none or the join is under way.
+    /// the row is given to it. `None` where the stack gives none or the join is under way, and while
+    /// the group waits for its room, which the seat's read waits for beside that input.
     #[cfg(wz_owners)]
     pub(super) fn input_on(&self) -> Option<WaitOn> {
-        if !self.holds_session() {
+        if !self.holds_session() || self.notes().waits_for_room() {
             return None;
         }
         self.place().receive().and_then(|rx| rx.input_wait())
@@ -7982,6 +8036,11 @@ impl<
         matches!(input, Some(WaitOn::AppLink(_)))
     }
 
+    /// The link of the program's transport the group runs over ([`JoinFacts::program_link`]).
+    pub(super) fn program_link(&self) -> Option<WaitOn> {
+        self.row.slot.row().facts().program_link()
+    }
+
     /// Whether the group owes its members anything (`GroupNotes::owes_members`), which
     /// makes the group's row due on its tick (`Self::due_us`).
     pub(super) fn owes_members(&self) -> bool {
@@ -8005,15 +8064,16 @@ impl<
     /// (`RowCells::untold`), which the row's next walk goes on with, or while a
     /// frame a message left open is owed a step whose try of the row's place found it held
     /// (`RowCells::owes_drive`), or while another holder of that place keeps the due of what the link keeps
-    /// from being read ([`KeptDue::Held`]). A link that keeps its frame for its program's room asks for no
-    /// time, nor does what waits behind that frame, nor what the members are owed while the program's
-    /// stack has no room, as `has_room` answers of the link's entry: the wait for the group's input
-    /// ends at the room (`RowCells::for_room`), so no look of the row's before it finds any. A stack
-    /// of the system's says no such thing, and is offered what is owed on the tick.
+    /// from being read ([`KeptDue::Held`]), or while a JOIN the socket refused is asked of its next step.
+    /// A link that keeps its frame for its program's room asks for no time, nor does what waits behind
+    /// that frame, nor what is owed while the link has no room, as `has_room` answers of the program's
+    /// link it is handed or else of the group's: the read's wait ends at the room
+    /// (`RowCells::for_room`), so no look of the row's before it finds any. A stack that names no room
+    /// to wait for, or answers that it has some as it refuses, is offered what is owed on the tick.
     pub(super) fn due_us(
         &self,
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))] kept: KeptDue,
-        has_room: impl FnOnce(LinkWait) -> bool,
+        has_room: impl FnOnce(Option<WaitOn>) -> bool,
     ) -> u64 {
         if self.came == Came::Ended {
             return 0;
@@ -8032,46 +8092,42 @@ impl<
             KeptDue::At(kept_us) => due_us.min(kept_us),
             KeptDue::Nothing | KeptDue::Held => due_us,
         };
-        let owes_members = self.owes_members();
+        let row = self.row.slot.row();
+        let cells = row.cells();
+        // Ahead of the reads of what is owed (`RowCells::for_room`).
+        cells.for_room.store(false, Ordering::SeqCst);
+        let owes = self.owes_members() || cells.awaits(JOIN_ASKED);
+        #[cfg(feature = "interest-answer")]
+        let keeps_asks = cells.keeps_asks();
+        #[cfg(not(feature = "interest-answer"))]
+        let keeps_asks = false;
         // What the group had no room for goes behind what its link keeps, so the program's room is
         // what both wait for.
-        #[cfg(feature = "app-transport")]
-        let for_room = {
-            #[cfg(feature = "multicast-send-hold")]
-            let keeps = matches!(kept, KeptDue::At(wz_session_core::due_word::NO_DUE));
-            #[cfg(not(feature = "multicast-send-hold"))]
-            let keeps = false;
-            let row = self.row.slot.row();
-            let for_room = keeps
-                || owes_members
-                    && (row.facts().input)
-                        .filter(|on| matches!(on, WaitOn::AppLink(_)))
-                        .is_some_and(|on| !has_room(LinkWait::room(on)));
-            row.cells().for_room.store(for_room, Ordering::Release);
-            for_room
-        };
-        #[cfg(not(feature = "app-transport"))]
-        let for_room = {
-            let _ = has_room;
-            false
-        };
+        #[cfg(feature = "multicast-send-hold")]
+        let keeps = matches!(kept, KeptDue::At(wz_session_core::due_word::NO_DUE));
+        #[cfg(not(feature = "multicast-send-hold"))]
+        let keeps = false;
+        let for_room = keeps || (owes || keeps_asks) && !has_room(row.facts().program_link());
+        if for_room {
+            cells.for_room.store(true, Ordering::SeqCst);
+        }
         #[cfg(wz_tx_coalesce)]
-        let drive_owed = self.row.slot.row().cells().owes_drive();
+        let drive_owed = cells.owes_drive();
         #[cfg(not(wz_tx_coalesce))]
         let drive_owed = false;
         #[cfg(feature = "interest-answer")]
-        let due_us = if self.row.slot.row().cells().keeps_asks() && !for_room {
+        let due_us = if keeps_asks && !for_room {
             due_us.min(self.clock().now_us().saturating_add(ANSWERS_TICK_US))
         } else {
             due_us
         };
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         let drive_owed = drive_owed || matches!(kept, KeptDue::Held);
-        if !(owes_members && !for_room || drive_owed) {
+        if !(owes && !for_room || drive_owed) {
             return due_us;
         }
         #[cfg(feature = "interest-answer")]
-        let tick_us = self.row.slot.row().tick_us();
+        let tick_us = row.tick_us();
         #[cfg(not(feature = "interest-answer"))]
         let tick_us = GROUP_TICK_US;
         due_us.min(self.clock().now_us().saturating_add(tick_us))
@@ -9097,7 +9153,6 @@ mod row_cells_tests {
         fn shared<T: Sync>(_: &T) {}
         let row = RowCells::new();
         shared(&row.end);
-        #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
         shared(&row.for_room);
     }
 
@@ -9166,14 +9221,14 @@ mod side_tests {
 
     /// A read waits in a group's receive only for the half's own input, on a half whose receive
     /// waits; it waits on any other input, or on a half whose receive returns at once, as it did.
-    /// Turned red by a read that waits in a receive that returns at once (`awaited_input` without
+    /// Turned red by a read that waits in a receive that returns at once (`awaits_own_input` without
     /// `GroupReceive::awaits_input`), which would turn the read with no wait at all, or in the
     /// receive of a group for another socket's input.
     #[test]
     fn a_read_waits_in_a_groups_receive_only_for_its_own_input() {
         let own = LinkWait::input(WaitOn::Socket(7));
         let awaits = |rx: &Waiting, wait: &LinkWait| {
-            awaited_input(rx).is_some_and(|on| LinkWait::input(on) == *wait)
+            awaits_own_input(rx) && rx.input_wait().map(LinkWait::input) == Some(*wait)
         };
         assert!(awaits(&Waiting(true), &own));
         assert!(
@@ -10801,8 +10856,8 @@ mod place_tests {
             },
             #[cfg(feature = "queryable")]
             generation: 0,
-            awaited: None,
-            input: None,
+            awaited: false,
+            input: 0,
             #[cfg(any(
                 feature = "host-locators",
                 all(feature = "admin-space", feature = "listen")
