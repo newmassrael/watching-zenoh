@@ -382,6 +382,23 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_host_listen_tests");
     }
+    // The test of a path that bundles several groups (`tests::host_group`), which reads the rows
+    // and the thread of the path's task as the listening host's tests do.
+    println!("cargo:rustc-check-cfg=cfg(wz_host_group_path_tests)");
+    if [
+        "CARGO_FEATURE_GROUP_HOST",
+        "CARGO_FEATURE_LINK_TASKS",
+        "CARGO_FEATURE_MULTICAST_BESIDE_UNICAST",
+        "CARGO_FEATURE_LISTEN",
+        "CARGO_FEATURE_QUERY",
+        "CARGO_FEATURE_QUERYABLE",
+    ]
+    .into_iter()
+    .all(set)
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+    {
+        println!("cargo:rustc-cfg=wz_host_group_path_tests");
+    }
     // A get addressed to one node may fall back to the groups that hold it, and then takes that
     // member's replies and Final alone: the read of a group names the member each record came from
     // where the build joins groups (`group`) and addresses gets (`get-to-peer`).

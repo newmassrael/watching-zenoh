@@ -5308,8 +5308,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.actions.kept_chain_sent(sender)
     }
 
-    /// Whether the group's link keeps a chain under the name of a send whose call waits itself.
-    #[cfg(all(test, wz_face_places, wz_send_waits))]
+    /// Whether the group's link keeps a chain under the name of a send whose call waits itself. Built
+    /// where its reader is (`group_congested::refused::host`).
+    #[cfg(all(
+        test,
+        wz_face_places,
+        wz_send_waits,
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        any(feature = "threads", feature = "link-facts"),
+        feature = "udp-listen"
+    ))]
     pub(super) fn keeps_a_calls_chain(&self) -> bool {
         self.actions.keeps_chain_of(&super::room_wait::waits_itself)
     }

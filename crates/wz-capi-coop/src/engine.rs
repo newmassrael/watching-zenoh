@@ -5716,6 +5716,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             assert!(
                 core::mem::offset_of!(Self, state) == 0,
                 "the session's state lies at its start"
+            );
+            assert!(
+                core::mem::offset_of!(EngineState<L, C, Abi>, app) == 0,
+                "the word nearly every hold reads leads the state"
             )
         };
         // SAFETY: the caller's: the field's place lies inside `at`, so it is not null, and no
@@ -10692,10 +10696,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
 }
 
 /// The engine's state under its one lock: the session's state of the engine's parts
-/// ([`StateParts`]), whose first part is the engine's half ([`EngineHalf`]: the links and what
-/// they run on, the config, the policies, the places), so a link is let go of before the tables
-/// and keys its declarations name, and whose last is what is held only to be dropped after every
-/// other ([`StateHolds`]), the arena last.
+/// ([`StateParts`]). Its drop names each part (`open::let_go_state`): the engine's half first
+/// ([`EngineHalf`]: the links and what they run on, the config, the policies, the places), so a
+/// link is let go of before the tables and keys its declarations name, and what is held only to be
+/// dropped after every other last ([`StateHolds`]), the arena at the end.
 type EngineState<L, C, Abi> =
     SessionState<FaceRec<C, L, Abi>, Abi, EngineHalf<L, C, Abi>, StateHolds<L, C, Abi>>;
 
@@ -22978,6 +22982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         feature = "session-counts",
+        feature = "push",
         wz_runtime_link_owes
     ))]
     pub(crate) fn frames_lost_on_the_books(&self) -> u64 {
@@ -33743,14 +33748,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`mark_wait_in_callback`] in the pool a test gave the session (`Self::use_pool`).
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_owners,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
+    #[cfg(all(test, wz_owners, wz_host_listen_tests))]
     pub(crate) fn mark_wait_in_callback(&self) -> CallbackWait {
         self.pool().block_here()
     }
@@ -33809,14 +33807,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many threads the session's read task holds of its own: its first and the rest of its
     /// team; none where no task of the library's runs.
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_owners,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
+    #[cfg(all(test, wz_owners, wz_host_listen_tests))]
     pub(crate) fn read_task_threads(&self) -> usize {
         match lock(&self.reader).as_ref() {
             Some(ReadTask::Own { team, .. }) => 1 + team.iter().flatten().count(),

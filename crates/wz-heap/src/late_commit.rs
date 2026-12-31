@@ -107,6 +107,40 @@ impl LateBlock {
             .store(self.waiting().saturating_sub(bytes), Ordering::Relaxed);
         true
     }
+
+    /// Commit the next chunk of a column of the block that is committed `till` bytes from its `edge`,
+    /// up from there or `down`, of the `end` it has, for `needed` bytes of it: how far it is then,
+    /// `None`, with nothing changed, when the system has none to give.
+    ///
+    /// # Safety
+    /// `edge` is the end of the column its rows lie from, in the block or one past it, `till` lies
+    /// before `end` and `needed` past `till` and in the column, whose bytes past `till` were counted
+    /// waiting, from a page to a page; and nothing else grows it during the call.
+    // Out of line: a column grows once a chunk, and every table that adds a row asks whether it must.
+    #[cold]
+    #[inline(never)]
+    unsafe fn grown(
+        &self,
+        edge: NonNull<u8>,
+        (till, end): (u32, u32),
+        needed: usize,
+        down: bool,
+    ) -> Option<u32> {
+        let (from, waiting) = (till as usize, end.saturating_sub(till) as usize);
+        let bytes = chunk_past(needed.saturating_sub(from), waiting);
+        // At most `end`, a `u32`.
+        let past = till.saturating_add(bytes as u32);
+        // SAFETY: the caller's contract: the bytes from `till` to `past` are the column's, inside its
+        // block, from a page to a page, and were counted waiting.
+        unsafe {
+            let at = if down {
+                edge.sub(past as usize)
+            } else {
+                edge.add(from)
+            };
+            self.commit(at, bytes).then_some(past)
+        }
+    }
 }
 
 /// Where a block's account lies, named by each column that commits by it and by the report that
@@ -188,20 +222,18 @@ impl LateRows {
         let Some(block) = self.block else {
             return true;
         };
-        let waiting = self.waiting();
-        let till = self.till as usize;
-        if needed <= till || waiting == 0 {
+        if needed <= self.till as usize || self.waiting() == 0 {
             return true;
         }
-        let bytes = chunk_past(needed.saturating_sub(till), waiting);
-        // SAFETY: the caller's contract: the bytes past `till` are the column's, inside its block,
-        // from a page to a page, and were counted waiting.
-        if !unsafe { block.block().commit(rows.add(till), bytes) } {
-            return false;
+        let account = block.block();
+        // SAFETY: the caller's contract: the rows lie up from the column's first, and it waits.
+        match unsafe { account.grown(rows, (self.till, self.end), needed, false) } {
+            Some(past) => {
+                self.till = past;
+                true
+            }
+            None => false,
         }
-        // At most `end`, a `u32`.
-        self.till = self.till.saturating_add(bytes as u32);
-        true
     }
 
     /// The column of the bytes of one place of this one, a run of places that wait whole each longer
@@ -276,25 +308,20 @@ impl LateRows {
         let till = match shared {
             Some(_) => account.down_till.load(Ordering::Relaxed),
             None => self.till,
-        } as usize;
-        let waiting = (self.end as usize).saturating_sub(till);
-        if needed <= till || waiting == 0 {
+        };
+        if needed <= till as usize || till >= self.end {
             return true;
         }
-        let bytes = chunk_past(needed.saturating_sub(till), waiting);
-        let past = till.saturating_add(bytes);
         // SAFETY: the caller's contract: the end of a column of the table's own is a stride past its
         // first row, in the block or one past it.
         let top = shared.unwrap_or_else(|| unsafe { first.add(stride) });
-        // SAFETY: the caller's contract: the bytes past `till` under the end are the column's, inside
-        // its block, from a page to a page, and were counted waiting.
-        if !unsafe { account.commit(top.sub(past), bytes) } {
+        // SAFETY: the caller's contract: the rows lie down from that end, and the column waits.
+        let Some(past) = (unsafe { account.grown(top, (till, self.end), needed, true) }) else {
             return false;
-        }
-        // At most `end`, a `u32`.
+        };
         match shared {
-            Some(_) => account.down_till.store(past as u32, Ordering::Relaxed),
-            None => self.till = past as u32,
+            Some(_) => account.down_till.store(past, Ordering::Relaxed),
+            None => self.till = past,
         }
         true
     }

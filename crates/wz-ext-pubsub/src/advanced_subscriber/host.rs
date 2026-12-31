@@ -175,11 +175,23 @@ impl core::error::Error for HostError {}
 
 /// What every callback and job of one subscriber shares.
 // `repr(C)`, the part the build sizes last (the key's room): every
-// field the subscriber's code reads lies at the same offset whatever their capacities (R4800).
+// field the subscriber's code reads lies at the same offset whatever their capacities (R4800). The
+// words most steps read come before the machine, as its table is long ([`State`]).
 #[repr(C)]
 struct Shared<E: SubscriberHost> {
     /// Held weakly: the engine holds the callbacks that hold this.
     engine: E::Handle,
+    /// The subscription's row, whose column the machine is: its word, 0 until it is declared.
+    row: AtomicU64,
+    /// The timeout of every get, in milliseconds.
+    timeout_ms: u32,
+    /// The destination of every get.
+    dest: Locality,
+    /// Which upstream's `@adv` keys the subscriber writes and reads.
+    contract: AdvancedContract,
+    /// Set as the subscriber is taken down, before its sources' jobs are stopped: a job a walk
+    /// starts after it is stopped by that walk, so none outlives the teardown.
+    closing: AtomicBool,
     /// The machine, the column of the subscription's row: walked by the engine in the column's
     /// turn, one walk at a time ([`walk_machine`]), so it keeps no lock of its own.
     state: UnsafeCell<State>,
@@ -188,14 +200,6 @@ struct Shared<E: SubscriberHost> {
     on_sample: OnSample,
     /// The scope the walks tell the miss listeners in, its host's ([`Callbacks::scope`]).
     scope: Option<CallScope>,
-    /// The subscription's row, whose column the machine is: its word, 0 until it is declared.
-    row: AtomicU64,
-    /// The destination of every get.
-    dest: Locality,
-    /// The timeout of every get, in milliseconds.
-    timeout_ms: u32,
-    /// Which upstream's `@adv` keys the subscriber writes and reads.
-    contract: AdvancedContract,
     /// The bounds of a detected late publisher's history get: its depth and its age.
     late: (Option<usize>, Option<core::time::Duration>),
     /// How long a source nobody hears from is kept, which the retention sweep reads each run.
@@ -203,9 +207,6 @@ struct Shared<E: SubscriberHost> {
     retention: core::time::Duration,
     /// The period of each source's periodic job, in milliseconds ([`PeriodicJobs::PerSource`]).
     period_ms: u64,
-    /// Set as the subscriber is taken down, before its sources' jobs are stopped: a job a walk
-    /// starts after it is stopped by that walk, so none outlives the teardown.
-    closing: AtomicBool,
     /// What lets go of the count of this part the engine holds for the subscription's column,
     /// which the engine runs once it is done with the row: written by [`attach_machine`] with
     /// that count, before the engine is handed it, and run by no one before.

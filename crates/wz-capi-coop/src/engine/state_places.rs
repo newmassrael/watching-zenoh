@@ -180,7 +180,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlace
 
     /// The plane of the watchers of the faces, made in its field of the places at `at` with its
     /// locks, its program's listeners bounded as `limits` say, its queue of the changes held
-    /// untold lent `seats`, the plan's (`SessionRows::face_seats`).
+    /// untold lent `seats`, the plan's (`LaidPlan::face_seats`).
     ///
     /// # Safety
     /// `at` points at the places of a region that nothing else reaches the faces' field of,

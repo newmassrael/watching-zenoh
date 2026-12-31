@@ -567,8 +567,7 @@ pub(in crate::engine) unsafe fn lend_session<
     // The rows of the session's gossip, none for a session that does not gossip.
     #[cfg(wz_gossip_rows)]
     let gossip = plan.session().gossip().gossips().then(|| {
-        gossip::held::GossipRows::laid(&laid, plan.session().gossip_at(), plan.session().gossip())
-            .filled()
+        gossip::held::GossipRows::laid(&laid, plan.gossip_at(), plan.session().gossip()).filled()
     });
     // SAFETY: the field lies in the engine's place, reached by this write alone until the engine is
     // handed out.
@@ -838,8 +837,7 @@ pub(in crate::engine) unsafe fn lend_session<
     // alone; the block is held by the state's held parts after its other parts, which holds the
     // plane's owner, and neither moves nor goes back before it.
     #[cfg(feature = "connectivity")]
-    let watchers =
-        unsafe { StatePlaces::faces(region_places, limits, plan.session().face_seats(&laid)) };
+    let watchers = unsafe { StatePlaces::faces(region_places, limits, plan.face_seats(&laid)) };
     Lent {
         of: core::marker::PhantomData,
         places,

@@ -792,6 +792,8 @@ impl RawAddr {
 
 /// The address a `getsockname` or `getpeername` of `socket` reports: the code when the call
 /// fails, `WSAEAFNOSUPPORT` when it names a family other than the two.
+// Out of line: a dialled and an accepted stream each ask both ends once, as they open.
+#[inline(never)]
 pub(crate) fn name_of(
     socket: winsock::SOCKET,
     call: unsafe extern "system" fn(winsock::SOCKET, *mut winsock::SOCKADDR, *mut i32) -> i32,
