@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8f18b2035e0e978dad83bce74153b1031f22752989619e1b058f91aea8002938
+// source-hash: bc5575950b1d922177e8158874a8c432dd59e162bde560177e769b773a0a0efe
 // source: abi_gate_verdict.scxml
 // SCE-MAP: abi_gate_verdict.scxml:30 :: _forge_body
 
@@ -14,7 +14,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x8f18b2035e0e978d;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xbc5575950b1d9221;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
