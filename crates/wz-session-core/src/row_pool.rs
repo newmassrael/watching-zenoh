@@ -4361,6 +4361,41 @@ mod tests {
         assert_eq!((left, table.len()), ([true; 3], ROWS - EACH as usize));
     }
 
+    /// A walk that asks for each row past the last it was answered finds it by the one way to that
+    /// last, whatever ids the rows hang by. Turned red by a walk that looks for the id after the last,
+    /// which no row holds, by a way to where it would lie and one to the row before it
+    /// (`RawRows::least_row`).
+    #[test]
+    fn a_walk_finds_the_row_after_the_last_by_one_way() {
+        const ROWS: usize = 256;
+        let pool = pool_of::<Keyed<u32>>(ROWS);
+        let space = pool.space();
+        for apart in [1, 7, 1 << 32] {
+            let mut head = PooledRows::<Keyed<u32>, ROWS>::new();
+            let mut table = lent(&mut head, &space);
+            // Bound out of the order they are read in, so they are no run.
+            for nth in (1..=ROWS as u64).rev() {
+                table.bind_within(nth * apart, 0, ROWS).expect("room");
+            }
+            let (links, first) = (pool.pool.links(), table.raw.first_row().expect("a row"));
+            assert!(RawRows::hung(links, first), "CONTROL");
+            let mut last = apart;
+            for nth in 2..=ROWS as u64 {
+                let (way, _) =
+                    crate::slot_map::finds::of(|| RawRows::way(links, first, last, EVERY_BIT));
+                let (reads, found) = crate::slot_map::finds::of(|| {
+                    let found = table.least_id(last + 1..=u64::MAX, &mut |_| true);
+                    found.map(|(id, _)| id)
+                });
+                assert_eq!(found, Some(nth * apart));
+                assert_eq!(reads, way + 1, "the row {nth}, {apart} apart");
+                last = nth * apart;
+            }
+            assert_eq!(table.least_id(last + 1..=u64::MAX, &mut |_| true), None);
+            table.clear();
+        }
+    }
+
     /// The values a table is asked of are those of the range from its least id on, each once, until one
     /// is taken, whether its rows are runs or hang in a tree, and a range past the greatest has none.
     /// Turned red by a walk that goes round past the greatest id or hands a value again
