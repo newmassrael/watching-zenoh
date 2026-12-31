@@ -146,8 +146,7 @@ fn view_parameters<'f>(query: &QueryView<'f>) -> Option<&'f [u8]> {
 /// not the view. The key is held as the parts its wireexpr carries, an id and a suffix, and read
 /// through the peer's and our own spaces where the Request is dispatched, so nothing here borrows a
 /// table that a declaration may write in between.
-#[cfg_attr(feature = "pubsub-ts-stack", derive(Clone))]
-#[cfg_attr(not(feature = "pubsub-ts-stack"), derive(Clone, Copy))]
+#[derive(Clone)]
 pub(crate) struct RequestAsk<'f> {
     /// The bytes the Request occupies in its frame, which it is read from again for its owned
     /// projection ([`Self::read_again`]) and kept from.
@@ -155,7 +154,7 @@ pub(crate) struct RequestAsk<'f> {
     /// What its envelope says, the QoS the one the host's ingress gave the record, or else the one
     /// the Request's chain carries.
     envelope: RequestEnvelope,
-    key: ViewedParts<'f>,
+    key: core::cell::Cell<ViewedParts<'f>>,
     /// Whether the Request arrives owing a Final ([`arrives_owing`]).
     owes: bool,
     /// The Query the Request carries: `None` for a publication and for a body that is neither.
@@ -238,28 +237,21 @@ impl<'f> RequestAsk<'f> {
     /// The Request's id and its key, as the parts it carries.
     #[cfg(wz_asked_requests)]
     pub(crate) fn key(&self) -> (crate::wire_id::RequestId, ViewedParts<'f>) {
-        (self.envelope.rid, self.key)
+        (self.envelope.rid, self.key.get())
     }
 
-    /// The Request, its key said whole as `key`.
+    /// Where it keeps the parts of its key, which are other ones while its reader hands it under the
+    /// key they name ([`InPlaceRecord::under_key`]).
     #[cfg(wz_asked_requests)]
-    pub(crate) fn under(&self, key: &'f str) -> Self {
-        // An ask that holds a stack of its own is no value to copy whole.
-        #[cfg(feature = "pubsub-ts-stack")]
-        let said = self.clone();
-        #[cfg(not(feature = "pubsub-ts-stack"))]
-        let said = *self;
-        Self {
-            key: ViewedParts::whole(key),
-            ..said
-        }
+    pub(crate) fn named_by(&self) -> &core::cell::Cell<ViewedParts<'f>> {
+        &self.key
     }
 
     /// Whether its key lies whole where the frame or the peer's table keeps it
     /// ([`ViewedParts::lies_whole`]).
     #[cfg(wz_asked_requests)]
     pub(crate) fn key_lies_whole(&self) -> bool {
-        self.key.lies_whole()
+        self.key.get().lies_whole()
     }
 
     /// The bytes it was read from.
@@ -284,7 +276,9 @@ impl<'f> RequestAsk<'f> {
             wire: self.wire,
         });
         #[cfg(wz_asked_requests)]
-        if !read.set_key(self.key.id, self.key.suffix) {
+        let key = self.key.get();
+        #[cfg(wz_asked_requests)]
+        if !read.set_key(key.id, key.suffix) {
             return None;
         }
         Some(read)
@@ -315,7 +309,7 @@ impl<'f> RequestAsk<'f> {
                 target,
                 qos: effective_qos.unwrap_or(carried),
             },
-            key: ViewedParts::of(&request.keyexpr.body),
+            key: ViewedParts::of(&request.keyexpr.body).into(),
             owes: arrives_owing(&request.body),
             #[cfg(feature = "request-query")]
             query: None,
@@ -524,7 +518,7 @@ impl QueryPeer {
         if ask.is_sliced() {
             return lent_form_refused(ask.envelope.qos, arrival);
         }
-        let keyexpr = match ask.key.resolve(spaces, (&mut composed).into()) {
+        let keyexpr = match ask.key.get().resolve(spaces, (&mut composed).into()) {
             Ok(Some(keyexpr)) => Some(keyexpr),
             // The empty keyexpr, or an id the space does not hold: the query never reaches the
             // table, as on the owned path.
@@ -628,8 +622,8 @@ impl QueryPeer {
         }
         let spaces = MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
         let resolved = match room {
-            Some(room) => ask.key.resolve(spaces, room),
-            None => ask.key.resolve_whole(&spaces),
+            Some(room) => ask.key.get().resolve(spaces, room),
+            None => ask.key.get().resolve_whole(&spaces),
         };
         let (query, keyexpr) = match (&ask.query, resolved) {
             (query, Ok(None)) => {
@@ -1468,6 +1462,46 @@ mod tests {
             shown, routed,
             "every routed query the lent form holds is pinned"
         );
+    }
+
+    /// A Request handed as what it asks is handed under a key said whole for the length of that hand
+    /// alone, by no view, which would name it as it was sent: its record names the key it was sent with
+    /// again behind it, as the text the hand was lent may be gone by then. Turned red by
+    /// `InPlaceRecord::under_key` leaving the ask named by it.
+    #[cfg(wz_asked_requests)]
+    #[test]
+    fn a_request_is_named_by_what_it_was_sent_with_behind_a_hand_under_a_whole_key() {
+        let request = RequestQueryBuilder::new(
+            42,
+            crate::wire_key::WireKey::from_parts(5, Some("/more")).expect("a key"),
+        )
+        .build()
+        .expect("build");
+        let wire = request
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+        let decoded = read_of(&wire);
+        let ask = RequestAsk::of(&decoded, None);
+        for view in [None, Some(&decoded)] {
+            let record = InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Asked(&ask, view),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            let sent_with = record.request_key();
+            assert_eq!(sent_with.map(|(rid, key)| (rid, key.id)), Some((42, 5)));
+            for whole in ["demo/first/more", "demo/second/more"] {
+                let mut keys = Vec::new();
+                assert!(record.under_key(whole, &mut |named| {
+                    assert!(named.request_read().is_none(), "by no view");
+                    keys.push(named.request_key());
+                }));
+                assert_eq!(keys, [Some((42, ViewedParts::whole(whole)))]);
+                assert_eq!(record.request_key(), sent_with, "behind the hand");
+            }
+        }
     }
 
     /// What a Request asks is dispatched, and its query is pinned, once the view it was read by and
