@@ -19345,9 +19345,11 @@ layer_c1bp_plugin_dynamic_loading() {
     }
     _runci_legs_open C1bp || return 1
     _runci_leg build-plugin-example -- _runci_fixture wz-plugin-example
-    # The ABI contract's own gate: the compatibility check is a pure function, so
-    # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
-    # ABI needs a second plugin built against a different contract.
+    # What every loaded library shares: the entry's gate, a table read by its size, the values that
+    # cross. The gate is a pure function, so it is told each refusal here, which a library built
+    # against another contract would be needed for.
+    _runci_leg test-library-abi -- _runci_guarded_test "C1bp test-library-abi" cargo test -p wz-library-abi --no-fail-fast --quiet
+    # The plugin's own part of the contract.
     _runci_leg test-plugin-abi -- _runci_guarded_test "C1bp test-plugin-abi" cargo test -p wz-plugin-abi --no-fail-fast --quiet
     # The node's plugins manager: the library loader, its ABI gate, the lifecycle
     # and the admin space's record of each plugin. Drives the REAL `.so` built
