@@ -1392,7 +1392,7 @@ pub fn key_text_within<P: Storage>(
 /// `quota`, the session's `MAX_KEYEXPR_BYTES`, as every key is, but on a policy whose rows are their
 /// own bound to what `quota` admits of a peer's key and the policy keeps of one
 /// ([`KeyMaker::peer_key`]).
-#[cfg(feature = "codec-declare")]
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 #[inline]
 pub(crate) fn peer_key_text_within<P: Storage>(
     keys: &P::Keys,
