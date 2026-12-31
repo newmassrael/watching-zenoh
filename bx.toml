@@ -1729,6 +1729,7 @@ inputs = [
     "docs/formal/group-tokens/Group*.tla",
     "docs/formal/line-in-order/**",
     "docs/formal/link-tag/**",
+    "docs/formal/list-node/**",
     "docs/formal/port-waits/**",
     "docs/formal/receiver-ledger/**",
     "docs/formal/transfer/**",

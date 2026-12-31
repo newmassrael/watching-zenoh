@@ -3869,6 +3869,7 @@ mod tests {
 
     /// How long `spending` has left on a link of the lease `lease_ms` that states no time, the
     /// keep-alive as [`deadline`]'s.
+    #[cfg(feature = "push")]
     fn left_under(spending: &Spending, lease_ms: u64, pace: KeepAlivePace) -> u64 {
         #[cfg(feature = "link-settings")]
         return spending.left_on(

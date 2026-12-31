@@ -1,0 +1,74 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "ListNodeEvidence",
+      "decision": "what shows that a member of a group that says no list and was heard to declare no number names keys by the list the session holds; docs/formal/list-node/README.md",
+      "parts": {
+        "Before": "FALSE",
+        "ReadsAside": "FALSE",
+        "UniqueAsk": "TRUE"
+      },
+      "no_progress": "what is kept is that no value is handed on under another key; that a node of the list comes to be read is shown possible by the run ListNodeEvidence_reads.cfg, as nothing makes an ask or an answer arrive",
+      "runs": [
+        {
+          "config": "ListNodeEvidence.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "ListNodeEvidence_two_threads.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "ListNodeEvidence_overlap_two.cfg",
+          "expect": "holds",
+          "states": 1
+        },
+        {
+          "config": "ListNodeEvidence_reads.cfg",
+          "expect": "violates",
+          "invariant": "NeverReadLate",
+          "against": "a node of the list met late is never read past a hole: the rule reads it"
+        },
+        {
+          "config": "ListNodeEvidence_before.cfg",
+          "expect": "violates",
+          "invariant": "NoWrongKey",
+          "without": "Before"
+        },
+        {
+          "config": "ListNodeEvidence_aside.cfg",
+          "expect": "violates",
+          "invariant": "NoWrongKey",
+          "without": "ReadsAside"
+        },
+        {
+          "config": "ListNodeEvidence_foreign_id.cfg",
+          "expect": "violates",
+          "invariant": "NoWrongKey",
+          "without": "UniqueAsk"
+        },
+        {
+          "config": "ListNodeEvidence_overlap.cfg",
+          "expect": "violates",
+          "invariant": "NoWrongKey",
+          "against": "a program lets go of no key a put of it still holds"
+        },
+        {
+          "config": "ListNodeEvidence_overlap_two_threads.cfg",
+          "expect": "violates",
+          "invariant": "NoWrongKey",
+          "against": "such a program puts from one thread, where two values are asked for"
+        },
+        {
+          "config": "ListNodeEvidence_overlap_final.cfg",
+          "expect": "violates",
+          "invariant": "NoWrongKey",
+          "against": "such a program is covered by a second answer in place of the second value"
+        }
+      ]
+    }
+  ]
+}
