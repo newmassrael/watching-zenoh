@@ -3076,6 +3076,19 @@
 "wz-capi-coop:tests::ends_in_the_call:::d6b26028 queryable" = ""
 "wz-capi-coop:tests::ends_in_the_call:::d6b26028 std" = ""
 
+# A program's close beside a send that waits in its own call, two threads of the model checker's
+# run (`model`), in the send-lock form of the first of these legs.
+"wz-capi-coop:tests::ends_in_the_call::beside_a_close:::a49810fd" = "wz-capi-coop|hook|tests::ends_in_the_call::beside_a_close::|"
+"wz-capi-coop:tests::ends_in_the_call::beside_a_close:::a49810fd -default" = ""
+"wz-capi-coop:tests::ends_in_the_call::beside_a_close:::a49810fd connectivity" = ""
+"wz-capi-coop:tests::ends_in_the_call::beside_a_close:::a49810fd listen" = ""
+"wz-capi-coop:tests::ends_in_the_call::beside_a_close:::a49810fd model" = ""
+"wz-capi-coop:tests::ends_in_the_call::beside_a_close:::a49810fd push" = ""
+"wz-capi-coop:tests::ends_in_the_call::beside_a_close:::a49810fd query" = ""
+"wz-capi-coop:tests::ends_in_the_call::beside_a_close:::a49810fd queryable" = ""
+"wz-capi-coop:tests::ends_in_the_call::beside_a_close:::a49810fd std" = ""
+"wz-capi-coop:tests::ends_in_the_call::beside_a_close:::a49810fd threads" = ""
+
 # A standing subscriber's or queryable's origin and completeness changed in place
 # (`entity-change`): what the router is told of each change, under the entity's id, and the
 # refusals.
