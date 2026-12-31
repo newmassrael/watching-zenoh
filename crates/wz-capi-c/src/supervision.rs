@@ -35,16 +35,23 @@ use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_OK};
 #[allow(non_camel_case_types)]
 pub type wz_capi_c_supervision_hook_fn = supervisor::HookFn;
 
+/// What a checkpoint is doing (`WZ_CAPI_C_SUPERVISION_DISARMED` and the four after it).
+#[allow(non_camel_case_types)]
+pub type wz_capi_c_supervision_state_t = u8;
+
 /// A checkpoint that is not supervised.
-pub const WZ_CAPI_C_SUPERVISION_DISARMED: u8 = supervisor::STATE_DISARMED;
+pub const WZ_CAPI_C_SUPERVISION_DISARMED: wz_capi_c_supervision_state_t =
+    supervisor::STATE_DISARMED;
 /// A checkpoint that is supervised and was fed in time.
-pub const WZ_CAPI_C_SUPERVISION_ARMED: u8 = supervisor::STATE_ARMED;
+pub const WZ_CAPI_C_SUPERVISION_ARMED: wz_capi_c_supervision_state_t = supervisor::STATE_ARMED;
 /// A checkpoint whose expiry hook is running.
-pub const WZ_CAPI_C_SUPERVISION_EXPIRING: u8 = supervisor::STATE_EXPIRING;
+pub const WZ_CAPI_C_SUPERVISION_EXPIRING: wz_capi_c_supervision_state_t =
+    supervisor::STATE_EXPIRING;
 /// A checkpoint whose hook has run.
-pub const WZ_CAPI_C_SUPERVISION_EXPIRED: u8 = supervisor::STATE_EXPIRED;
+pub const WZ_CAPI_C_SUPERVISION_EXPIRED: wz_capi_c_supervision_state_t = supervisor::STATE_EXPIRED;
 /// What `wz_capi_c_supervision_state` answers for a checkpoint there is none of.
-pub const WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT: u8 = supervisor::STATE_NO_SUCH_CHECKPOINT;
+pub const WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT: wz_capi_c_supervision_state_t =
+    supervisor::STATE_NO_SUCH_CHECKPOINT;
 
 /// This ABI's code for a refusal of the supervision doors.
 fn code(refusal: Refusal) -> ZResult {
@@ -115,18 +122,17 @@ pub extern "C" fn wz_capi_c_supervision_check() -> ZResult {
     })
 }
 
-/// Whether the node is healthy: 1 when at least one checkpoint is supervised and every
-/// supervised one is armed, 0 otherwise. A node that feeds a hardware watchdog feeds it when this
-/// is 1.
+/// Whether the node is healthy: at least one checkpoint is supervised and every supervised one is
+/// armed. A node that feeds a hardware watchdog feeds it when this is true.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_supervision_healthy() -> u8 {
-    u8::from(supervisor::healthy())
+pub extern "C" fn wz_capi_c_supervision_healthy() -> bool {
+    supervisor::healthy()
 }
 
 /// The state of `checkpoint`: `WZ_CAPI_C_SUPERVISION_DISARMED`, `_ARMED`, `_EXPIRING` or
 /// `_EXPIRED`, or `WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT`.
 #[no_mangle]
-pub extern "C" fn wz_capi_c_supervision_state(checkpoint: u8) -> u8 {
+pub extern "C" fn wz_capi_c_supervision_state(checkpoint: u8) -> wz_capi_c_supervision_state_t {
     supervisor::state(checkpoint)
 }
 
@@ -167,7 +173,7 @@ mod tests {
         on_the_models_clock(|| {
             assert_eq!(wz_capi_c_supervision_start(0, 60_000), Z_OK);
             assert_eq!(wz_capi_c_supervision_state(0), WZ_CAPI_C_SUPERVISION_ARMED);
-            assert_eq!(wz_capi_c_supervision_healthy(), 1);
+            assert!(wz_capi_c_supervision_healthy());
             assert_eq!(wz_capi_c_supervision_feed(0), Z_OK);
             assert_eq!(wz_capi_c_supervision_stop(0), Z_OK);
             assert_eq!(
@@ -205,7 +211,7 @@ mod tests {
                 1,
                 "the hook runs once for an expiry, however often the program checks"
             );
-            assert_eq!(wz_capi_c_supervision_healthy(), 0);
+            assert!(!wz_capi_c_supervision_healthy());
             assert_eq!(wz_capi_c_supervision_stop(1), Z_OK);
             // SAFETY: clearing the hook.
             unsafe { wz_capi_c_supervision_set_hook(None, std::ptr::null_mut()) };

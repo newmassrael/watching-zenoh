@@ -2398,19 +2398,21 @@ static int check_proto_door(void) {
  * zid, an error word, the node's members in another order, and the argument
  * errors. The words are static: nothing here is freed. */
 static int check_lifecycle_door(void) {
-    wz_dissect_lifecycle_answer a;
+    wz_dissect_lifecycle_answer a = {.struct_size = sizeof a};
     int rc;
 
+    CHECK(offsetof(wz_dissect_lifecycle_answer, struct_size) == 0,
+          "struct_size offset");
     CHECK(offsetof(wz_dissect_lifecycle_answer, verdict) == sizeof(void *),
           "verdict offset");
-    CHECK(offsetof(wz_dissect_lifecycle_answer, generation) == 48 ||
-              sizeof(void *) != 8,
+    CHECK(offsetof(wz_dissect_lifecycle_answer, generation) == 4 * sizeof(void *),
           "generation offset");
-    CHECK(offsetof(wz_dissect_lifecycle_answer, zid) == 70 ||
-              sizeof(void *) != 8,
+    CHECK(offsetof(wz_dissect_lifecycle_answer, kind) == 4 * sizeof(void *) + 20,
+          "kind offset");
+    CHECK(offsetof(wz_dissect_lifecycle_answer, zid) == 4 * sizeof(void *) + 26,
           "zid offset");
     CHECK(sizeof(a.zid) == 33, "zid size");
-    CHECK(sizeof(wz_dissect_lifecycle_answer) == 104 || sizeof(void *) != 8,
+    CHECK(sizeof(wz_dissect_lifecycle_answer) == 4 * sizeof(void *) + 64,
           "struct size");
 
     static const char reason[] = "the last chunk of the key is not a zid";
@@ -2458,6 +2460,12 @@ static int check_lifecycle_door(void) {
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null bytes rc=%d", rc);
     rc = wz_dissect_lifecycle_read((const uint8_t *)error, strlen(error), NULL);
     CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out rc=%d", rc);
+    CHECK(a.struct_size == sizeof a, "the bytes written");
+    a.struct_size = sizeof a - 1;
+    rc = wz_dissect_lifecycle_read((const uint8_t *)error, strlen(error), &a);
+    CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG &&
+              a.kind == WZ_DISSECT_LIFECYCLE_UNREADABLE,
+          "a struct short of the base is refused unwritten rc=%d", rc);
     return 0;
 }
 

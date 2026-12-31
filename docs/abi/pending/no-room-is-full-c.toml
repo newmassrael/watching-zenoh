@@ -1,0 +1,10 @@
+family = "capi-c"
+summary = '''
+Where the library has no room for what a door makes, and where a program's buffer is short of a key, the
+answer is `WZ_CAPI_C_E_FULL` in place of `Z_EINVAL`: a config that found no room to be read, a verdict, its rows or its text (`wz_capi_c_config_validate` and the doors beside it,
+`wz_capi_c_config_acl_verdicts`), the info of `wz_capi_c_member_new`, and the buffer of
+`wz_capi_c_lifecycle_key`. `Z_EINVAL` is left for an argument no room would make right.
+'''
+change = "meaning"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

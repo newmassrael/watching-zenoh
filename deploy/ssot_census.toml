@@ -6383,21 +6383,6 @@ register = []
 why = "3 field(s) copied by of"
 
 [[second_form]]
-key = "form:wz-capi-c::lifecycle::wz_capi_c_lifecycle_read_t~wz-session-core::lifecycle_wire::AnswerReading"
-count = 2
-bytes = 1765
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-allow = "the C ABI struct is the reading in the form a program sizes; the dissect library exports the other as it lies"
-sites = [
-  "crates/wz-capi-c/src/lifecycle.rs:105",
-  "crates/wz-session-core/src/lifecycle_wire.rs:1000",
-]
-source = "crates/wz-session-core/src/lifecycle_wire.rs"
-register = []
-why = "14 field(s) copied by from"
-
-[[second_form]]
 key = "form:wz-capi-c::events::LinkState~wz-session-core::face::LinkSnapshot"
 count = 2
 bytes = 1346

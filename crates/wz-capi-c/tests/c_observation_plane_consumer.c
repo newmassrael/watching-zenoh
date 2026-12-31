@@ -183,12 +183,12 @@ static void check_supervision(void) {
     CHECK(wz_capi_c_supervision_start(255, 100) == Z_EINVAL, "a checkpoint there is none of");
     CHECK(wz_capi_c_supervision_state(255) == WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT,
           "it has no state");
-    CHECK(wz_capi_c_supervision_healthy() == 0, "nothing supervised is not healthy");
+    CHECK(!wz_capi_c_supervision_healthy(), "nothing supervised is not healthy");
 
     CHECK(wz_capi_c_supervision_set_hook(count_an_expiry, NULL) == Z_OK, "the hook is set");
     CHECK(wz_capi_c_supervision_start(0, 20) == Z_OK, "checkpoint 0 starts");
     CHECK(wz_capi_c_supervision_state(0) == WZ_CAPI_C_SUPERVISION_ARMED, "it is armed");
-    CHECK(wz_capi_c_supervision_healthy() == 1, "and the node is healthy");
+    CHECK(wz_capi_c_supervision_healthy(), "and the node is healthy");
     CHECK(wz_capi_c_supervision_feed(0) == Z_OK, "a feed in time is taken");
 
     sleep_ms(60);
@@ -196,7 +196,7 @@ static void check_supervision(void) {
     CHECK(wz_capi_c_supervision_check() == Z_OK, "and runs again");
     CHECK(hook_calls == 1, "the hook ran %d times for one expiry", hook_calls);
     CHECK(hook_checkpoint == 0, "and was told checkpoint %u", (unsigned)hook_checkpoint);
-    CHECK(wz_capi_c_supervision_healthy() == 0, "an expired checkpoint is not healthy");
+    CHECK(!wz_capi_c_supervision_healthy(), "an expired checkpoint is not healthy");
     CHECK(wz_capi_c_supervision_stop(0) == Z_OK, "the program stops it");
     CHECK(wz_capi_c_supervision_set_hook(NULL, NULL) == Z_OK, "the hook is cleared");
 }

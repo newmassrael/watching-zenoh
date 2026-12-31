@@ -75,7 +75,7 @@ struct collected {
     size_t stop_at;
 };
 
-static z_result_t collect(void *context, const uint8_t *piece, size_t len) {
+static z_result_t collect(const uint8_t *piece, size_t len, void *context) {
     struct collected *c = (struct collected *)context;
     if (c->count == c->stop_at) {
         return -77;

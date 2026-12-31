@@ -75,7 +75,7 @@ use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK
 use crate::string::{copy_into, null_string};
 
 /// What the counter does after the frame that carried its largest value.
-pub type wz_capi_c_e2e_rollover_t = i32;
+pub type wz_capi_c_e2e_rollover_t = u8;
 
 /// Refuse the next frame. The default a caller should pass unless it has a rule
 /// that says otherwise.

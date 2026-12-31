@@ -133,24 +133,28 @@ pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::
         .get(index)
 }
 
+/// What a key asked by name is to this build: one of the four `WZ_CAPI_C_CONFIG_*` answers.
+#[allow(non_camel_case_types)]
+pub type wz_capi_c_config_disposition_t = u8;
+
 /// The four answers [`wz_capi_c_config_disposition`] writes through `out`.
 ///
 /// The numbers are ABI: they are what a consumer in another language compares
 /// against, so adding one is a `WZ_CAPI_C_ABI_REVISION` event (the fourth,
 /// [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`], moved it to 15) and renumbering them is a
 /// breaking one.
-pub const WZ_CAPI_C_CONFIG_HONOURED: i32 = 0;
+pub const WZ_CAPI_C_CONFIG_HONOURED: wz_capi_c_config_disposition_t = 0;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build does not act on the key AND
 /// SAYS SO ON PURPOSE.
-pub const WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED: i32 = 1;
+pub const WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED: wz_capi_c_config_disposition_t = 1;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build has NO STATEMENT about the
 /// key — a misspelling, or surface upstream grew after this build was cut.
-pub const WZ_CAPI_C_CONFIG_UNKNOWN: i32 = 2;
+pub const WZ_CAPI_C_CONFIG_UNKNOWN: wz_capi_c_config_disposition_t = 2;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. wz honours the key in a library built with the capability
 /// its reader belongs to, and THIS library was built without it: a configuration that states an
 /// instruction there does not open, and one that states upstream's default opens and applies
 /// nothing.
-pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
+pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: wz_capi_c_config_disposition_t = 3;
 
 /// R2797 — WHAT THIS BUILD SAYS ABOUT ONE CONFIG KEY, ASKED BY NAME.
 ///
@@ -204,7 +208,7 @@ pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_disposition(
     path: *const std::ffi::c_char,
-    out: *mut i32,
+    out: *mut wz_capi_c_config_disposition_t,
 ) -> crate::result::ZResult {
     use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
     use wz_open_plan::zenoh_config::ConfigKeyDisposition as D;
@@ -245,9 +249,9 @@ mod config_disposition_tests {
     use super::*;
     use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
 
-    fn ask(path: &str) -> (crate::result::ZResult, i32) {
+    fn ask(path: &str) -> (crate::result::ZResult, wz_capi_c_config_disposition_t) {
         let c = std::ffi::CString::new(path).unwrap();
-        let mut out = i32::MIN;
+        let mut out = u8::MAX;
         // SAFETY: both pointers are valid for the call.
         let rc = unsafe { wz_capi_c_config_disposition(c.as_ptr(), &mut out) };
         (rc, out)
@@ -566,7 +570,7 @@ mod config_disposition_tests {
 
     #[test]
     fn a_refused_argument_is_not_a_fourth_disposition() {
-        let mut out = i32::MIN;
+        let mut out = u8::MAX;
         // SAFETY: a null path with a valid `out` is the documented case.
         let rc = unsafe { wz_capi_c_config_disposition(std::ptr::null(), &mut out) };
         assert_eq!(rc, Z_ENULL);

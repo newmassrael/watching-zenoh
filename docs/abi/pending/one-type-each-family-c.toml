@@ -1,0 +1,22 @@
+family = "capi-c"
+summary = '''
+Each family of constants has a type of its own and each constant that type, so a value of one is not
+taken for a value of another without being seen: `wz_capi_c_event_kind_t` and `wz_capi_c_event_source_t`
+(the `kind` and `source` of an event), `wz_capi_c_supervision_state_t` (what
+`wz_capi_c_supervision_state` returns) and `wz_capi_c_overload_t` (the `overload` of an offloaded
+subscriber's options and stats) are named here at the width the values had, and the constants of the
+clock's events, the links, their events, facts and causes and the drives are written with the types they
+had. `wz_capi_c_e2e_rollover_t` and `wz_capi_c_segment_rollover_t` are `uint8_t` in place of `int32_t`.
+The `open` and `send` of `wz_capi_c_transport_t` return `wz_capi_c_link_result_t`, which is the `int8_t`
+they returned.
+
+A flag is a `bool` in place of a `uint8_t`: `all_or_none`, `has_target`, a transfer event's `asks`, and
+what `wz_capi_c_supervision_healthy` returns. `faces_up` of `wz_capi_c_session_step_report_t` is
+`uint32_t`, the 2 bytes of `reserved` its own. No struct changes its size, and no constant its number.
+
+A constant with a type is no number to the preprocessor: a program that writes one in an `#if` compares
+it in C instead. A program is built again.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

@@ -69,7 +69,7 @@ fn let_go(mut sender: wz_capi_c_owned_segment_sender_t) {
     };
 }
 
-unsafe extern "C" fn collect(context: *mut c_void, piece: *const u8, len: usize) -> ZResult {
+unsafe extern "C" fn collect(piece: *const u8, len: usize, context: *mut c_void) -> ZResult {
     // SAFETY: the context is the test's list, lent for the split; the piece is the door's.
     unsafe {
         (*context.cast::<Vec<Vec<u8>>>()).push(std::slice::from_raw_parts(piece, len).to_vec());

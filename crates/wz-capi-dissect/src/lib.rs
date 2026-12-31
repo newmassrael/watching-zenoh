@@ -547,6 +547,10 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // message built from a schema read once, around bytes the caller lends, into
     // the caller's buffer. The memory rule moves: two more kinds of handle outlive
     // their call, and a plan keeps the lent pointers until it is closed.
+    // 76, for no symbol: `wz_dissect_lifecycle_answer` is `wz_capi_c.h`'s
+    // `wz_capi_c_lifecycle_read_t`, sized by the program, and the callback of
+    // `wz_dissect_live_set_progress` takes `user` last. The memory rule does not
+    // move.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -564,7 +568,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 75;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 76;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -2688,17 +2692,17 @@ pub unsafe extern "C" fn wz_dissect_keyexpr_relate(
 }
 
 /// [`WzDissectLifecycleAnswer::kind`]: the bytes are no document a node writes.
-pub const WZ_DISSECT_LIFECYCLE_UNREADABLE: i32 = lifecycle_wire::READING_UNREADABLE;
+pub const WZ_DISSECT_LIFECYCLE_UNREADABLE: u8 = lifecycle_wire::READING_UNREADABLE;
 /// [`WzDissectLifecycleAnswer::kind`]: a verb's verdict on a peer.
-pub const WZ_DISSECT_LIFECYCLE_VERDICT: i32 = lifecycle_wire::READING_VERDICT;
+pub const WZ_DISSECT_LIFECYCLE_VERDICT: u8 = lifecycle_wire::READING_VERDICT;
 /// [`WzDissectLifecycleAnswer::kind`]: the control channel's answer to `whoami`.
-pub const WZ_DISSECT_LIFECYCLE_WHOAMI: i32 = lifecycle_wire::READING_WHOAMI;
+pub const WZ_DISSECT_LIFECYCLE_WHOAMI: u8 = lifecycle_wire::READING_WHOAMI;
 /// [`WzDissectLifecycleAnswer::kind`]: the control channel's answer to a line that is no command.
-pub const WZ_DISSECT_LIFECYCLE_ERROR: i32 = lifecycle_wire::READING_ERROR;
+pub const WZ_DISSECT_LIFECYCLE_ERROR: u8 = lifecycle_wire::READING_ERROR;
 
 /// `wz_dissect_lifecycle_answer`: the one C reading of a node's lifecycle answer, defined beside
-/// its reader in `wz_session_core::lifecycle_wire`, whose members `wz_capi_c_lifecycle_read` hands
-/// out too, so both libraries give a caller the same members and the same branches.
+/// its reader in `wz_session_core::lifecycle_wire`, which `wz_capi_c_lifecycle_read` fills too: the
+/// caller sets its `struct_size`.
 pub type WzDissectLifecycleAnswer = lifecycle_wire::AnswerReading;
 
 /// (ABI 54) A NODE'S ANSWER ABOUT ITS SESSIONS, READ BY A PROCESS THAT LINKS NO SESSION.
@@ -2718,13 +2722,15 @@ pub type WzDissectLifecycleAnswer = lifecycle_wire::AnswerReading;
 /// member the kind does not carry is NULL, 0 or false. Bytes that are no document a node writes
 /// (empty, another document, the node's members in another order) read as
 /// [`WZ_DISSECT_LIFECYCLE_UNREADABLE`], which is a reading and not an error.
-/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `out`, or a null `bytes` with a non-zero `len`.
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null `out`, a `struct_size` short of the base, or a null
+/// `bytes` with a non-zero `len`, nothing written.
 ///
 /// Every `const char *` in the reading is a static word of this library, valid while the
 /// library is loaded and never freed: the memory rule's named exception for this door.
 ///
 /// # Safety
-/// `bytes` is readable for `len` bytes (or null with `len` 0), and `out` is writable.
+/// `bytes` is readable for `len` bytes (or null with `len` 0), and `out` is a struct of
+/// `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_lifecycle_read(
     bytes: *const u8,
@@ -2741,8 +2747,10 @@ pub unsafe extern "C" fn wz_dissect_lifecycle_read(
         unsafe { core::slice::from_raw_parts(bytes, len) }
     };
     // SAFETY: caller contract above.
-    unsafe { *out = lifecycle_wire::AnswerReading::of(bytes) };
-    WZ_DISSECT_OK
+    match unsafe { lifecycle_wire::AnswerReading::read_into(bytes, out) } {
+        Ok(()) => WZ_DISSECT_OK,
+        Err(lifecycle_wire::ShortReading) => WZ_DISSECT_ERR_INVALID_ARG,
+    }
 }
 
 /// (ABI 34) WHICH FORMAT RULE OF A DECLARATION TEXT COVERS A KEY, by the decoder's
@@ -7100,7 +7108,7 @@ unsafe fn fields_since_door(
 /// from the outside it is one call that returns at the end: nothing to draw a
 /// progress bar from, and nothing to stop it with when the window was closed.
 ///
-/// `callback(user, done, total)` is asked every 256 steps (a message folded, a row
+/// `callback(done, total, user)` is asked every 256 steps (a message folded, a row
 /// written) by [`wz_dissect_live_census`], [`wz_dissect_live_fields_where`],
 /// [`wz_dissect_live_fields_since`] and [`wz_dissect_live_fields_since_window`]. It
 /// returns non-zero to go on and ZERO TO STOP, and the call then returns
@@ -7137,7 +7145,7 @@ unsafe fn fields_since_door(
 #[no_mangle]
 pub unsafe extern "C" fn wz_dissect_live_set_progress(
     handle: *mut live::LiveDissection,
-    callback: Option<unsafe extern "C" fn(*mut core::ffi::c_void, u64, u64) -> c_int>,
+    callback: Option<unsafe extern "C" fn(u64, u64, *mut core::ffi::c_void) -> c_int>,
     user: *mut core::ffi::c_void,
 ) -> c_int {
     if handle.is_null() {
@@ -12378,7 +12386,10 @@ mod tests {
         // by `wz_dissect_string_free` and a buffer the caller owns, and a new
         // struct the first takes, `wz_dissect_value_question`, read during the
         // call.
-        assert_eq!(wz_dissect_abi_version(), 75);
+        // 76, for no symbol: `wz_dissect_lifecycle_answer` states its size and
+        // lies as `wz_capi_c_lifecycle_read_t` does, and the progress callback takes
+        // `user` last.
+        assert_eq!(wz_dissect_abi_version(), 76);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -15442,21 +15453,23 @@ mod tests {
     fn the_lifecycle_answer_layout_is_pinned() {
         use core::mem::offset_of;
         type A = WzDissectLifecycleAnswer;
-        assert_eq!(core::mem::size_of::<A>(), 104, "size");
+        assert_eq!(core::mem::size_of::<A>(), 96, "size");
         assert_eq!(core::mem::align_of::<A>(), 8, "alignment");
+        assert_eq!(offset_of!(A, struct_size), 0);
         assert_eq!(offset_of!(A, verdict), 8);
         assert_eq!(offset_of!(A, error), 24);
-        assert_eq!(offset_of!(A, generation), 48);
-        assert_eq!(offset_of!(A, intent), 69);
-        assert_eq!(offset_of!(A, zid), 70);
+        assert_eq!(offset_of!(A, generation), 32);
+        assert_eq!(offset_of!(A, kind), 52);
+        assert_eq!(offset_of!(A, intent), 57);
+        assert_eq!(offset_of!(A, zid), 58);
     }
 
     fn lifecycle_read(bytes: &[u8]) -> WzDissectLifecycleAnswer {
-        let mut out = core::mem::MaybeUninit::<WzDissectLifecycleAnswer>::uninit();
-        let rc =
-            unsafe { wz_dissect_lifecycle_read(bytes.as_ptr(), bytes.len(), out.as_mut_ptr()) };
+        // Another answer's reading, so that a member the door leaves is seen.
+        let mut out = lifecycle_wire::AnswerReading::of(br#"{"zid":"ff"}"#);
+        let rc = unsafe { wz_dissect_lifecycle_read(bytes.as_ptr(), bytes.len(), &mut out) };
         assert_eq!(rc, WZ_DISSECT_OK);
-        unsafe { out.assume_init() }
+        out
     }
 
     fn static_word(ptr: *const c_char) -> &'static str {
@@ -15502,9 +15515,13 @@ mod tests {
 
         let rc = unsafe { wz_dissect_lifecycle_read(core::ptr::null(), 0, core::ptr::null_mut()) };
         assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG);
-        let mut out = core::mem::MaybeUninit::<WzDissectLifecycleAnswer>::uninit();
-        let rc = unsafe { wz_dissect_lifecycle_read(core::ptr::null(), 3, out.as_mut_ptr()) };
+        let mut out = lifecycle_wire::AnswerReading::of(br#"{"zid":"ff"}"#);
+        let rc = unsafe { wz_dissect_lifecycle_read(core::ptr::null(), 3, &mut out) };
         assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG);
+        out.struct_size -= 1;
+        let rc = unsafe { wz_dissect_lifecycle_read(core::ptr::null(), 0, &mut out) };
+        assert_eq!(rc, WZ_DISSECT_ERR_INVALID_ARG, "short of the base");
+        assert_eq!(out.kind, WZ_DISSECT_LIFECYCLE_WHOAMI, "nothing written");
     }
 
     /// The profile every protected-frame door test below uses: synthetic, small
@@ -22513,9 +22530,9 @@ mod tests {
     }
 
     unsafe extern "C" fn record_and_maybe_stop(
-        user: *mut core::ffi::c_void,
         done: u64,
         total: u64,
+        user: *mut core::ffi::c_void,
     ) -> c_int {
         // SAFETY: the test passes a pointer to a `Reports` that outlives the call.
         let reports = unsafe { &*(user as *const Reports) };

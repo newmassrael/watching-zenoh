@@ -75,7 +75,7 @@ use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config_verdict::{node_config, write_string};
 use crate::config_verdict_rows::{publish, wz_capi_c_owned_config_verdict_t, Refused};
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_ENULL, Z_EPARSE, Z_OK};
 use crate::string::null_string;
 
 /// Why the questions argument, or one question in it, cannot be read.
@@ -154,12 +154,12 @@ impl std::fmt::Display for QuestionRefusal {
 
 impl QuestionRefusal {
     /// The code the door returns when this is the first refusal: `Z_ENULL`
-    /// for nothing to read, `Z_EINVAL` for a heap with no room, `Z_EPARSE` for
+    /// for nothing to read, `WZ_CAPI_C_E_FULL` for a heap with no room, `Z_EPARSE` for
     /// text that could not be read, the split `Refusal::code` makes.
     fn code(&self) -> ZResult {
         match self {
             QuestionRefusal::NoQuestions => Z_ENULL,
-            QuestionRefusal::NoRoom => Z_EINVAL,
+            QuestionRefusal::NoRoom => WZ_CAPI_C_E_FULL,
             _ => Z_EPARSE,
         }
     }
@@ -476,7 +476,7 @@ fn write_decider(decider: Decider, origins: &[AclRuleOrigin], out: &mut HeapText
 /// `out_answers` and `out_refusals` are both written on every path that can
 /// write them, a gravestone first. `Z_OK` with the answers document and an
 /// empty verdict; otherwise the first refusal's code, an empty string and one
-/// row per refusal. A heap with no room for an answer is `Z_EINVAL` with the
+/// row per refusal. A heap with no room for an answer is `WZ_CAPI_C_E_FULL` with the
 /// empty string, and one with no room for the rows leaves their gravestone and
 /// the refusal's code.
 ///
@@ -606,7 +606,7 @@ mod tests {
         assert!(reached);
         let refusal = read.expect_err("the list has no room");
         assert!(matches!(refusal, QuestionRefusal::NoRoom), "{refusal:?}");
-        assert_eq!(refusal.code(), Z_EINVAL);
+        assert_eq!(refusal.code(), WZ_CAPI_C_E_FULL);
     }
 
     /// One refusal row as a C caller reads it.

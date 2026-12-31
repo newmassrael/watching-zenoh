@@ -1,0 +1,11 @@
+family = "capi-c"
+summary = '''
+`wz_capi_c_lifecycle_read_t` is the struct the packet analysis library reads an answer into too, member
+for member and place for place. `kind`, with its type `wz_capi_c_lifecycle_kind_t`, is `uint8_t` in
+place of `int32_t` and lies after `closing`; `links`, `open` and `closing` lie 4 bytes
+earlier, the five flags and `zid` 3, and `reserved` is 5 bytes. The struct keeps its size, 96 bytes on a
+64-bit target and 80 on a 32-bit one. A program is built again.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

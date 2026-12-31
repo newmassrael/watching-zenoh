@@ -120,7 +120,7 @@ use wz_session_core::text_out::{HeapText, TextOut};
 use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config::{config_state, NestConflict, NestRefused};
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 
 /// A refusal that is this door's own rather than a config's: an argument the
 /// caller handed over that cannot be used.
@@ -190,11 +190,13 @@ pub(crate) enum Refusal {
 impl Refusal {
     /// The code a C caller receives. `Z_ENULL` for nothing to read,
     /// `Z_EINVAL` for an argument that is present and unusable, `Z_EPARSE` for
-    /// a document, or a string, that could not be read.
+    /// a document, or a string, that could not be read, `WZ_CAPI_C_E_FULL` for
+    /// a heap with no room to read it.
     pub(crate) fn code(&self) -> ZResult {
         match self {
             Refusal::Door(DoorRefusal::NoConfig | DoorRefusal::NoExternal { .. }) => Z_ENULL,
-            Refusal::Door(DoorRefusal::NameEmpty { .. } | DoorRefusal::NoRoom) => Z_EINVAL,
+            Refusal::Door(DoorRefusal::NameEmpty { .. }) => Z_EINVAL,
+            Refusal::Door(DoorRefusal::NoRoom) => WZ_CAPI_C_E_FULL,
             Refusal::Door(
                 DoorRefusal::ExternalNotUtf8 { .. } | DoorRefusal::NameNotUtf8 { .. },
             )
@@ -304,7 +306,7 @@ fn defect_lines<D: std::fmt::Debug + std::fmt::Display>(
     lines.finish()
 }
 
-/// Write `text` through `out`, after parking a gravestone there: `Z_EINVAL`
+/// Write `text` through `out`, after parking a gravestone there: `WZ_CAPI_C_E_FULL`
 /// for a text the heap had no room for, here or where it was made.
 ///
 /// A refusal's words go the same way with this answer let go: the refusal's
@@ -323,7 +325,7 @@ pub(crate) unsafe fn write_string(
 ) -> ZResult {
     let (made, code) = match text.and_then(crate::string::owned_string_of) {
         Ok(made) => (made, Z_OK),
-        Err(CapacityFull(())) => (crate::string::null_string(), Z_EINVAL),
+        Err(CapacityFull(())) => (crate::string::null_string(), WZ_CAPI_C_E_FULL),
     };
     // SAFETY: the caller's contract.
     unsafe { *out = made };
@@ -557,7 +559,7 @@ pub unsafe extern "C" fn wz_capi_c_config_validate_topology_with_external(
             return Z_ENULL;
         }
         let Ok(mut nodes) = heap_rows(count) else {
-            return Z_EINVAL;
+            return WZ_CAPI_C_E_FULL;
         };
         for i in 0..count {
             // SAFETY: the caller's contract bounds `configs` at `count`.
@@ -581,7 +583,7 @@ pub unsafe extern "C" fn wz_capi_c_config_validate_topology_with_external(
             }
         }
         let Ok(mut outside) = heap_rows(external_count) else {
-            return Z_EINVAL;
+            return WZ_CAPI_C_E_FULL;
         };
         for i in 0..external_count {
             // SAFETY: the caller's contract bounds `external` at its count.
@@ -593,7 +595,7 @@ pub unsafe extern "C" fn wz_capi_c_config_validate_topology_with_external(
             match unsafe { std::ffi::CStr::from_ptr(raw) }.to_str() {
                 Ok(text) => match heap_text_copy(text) {
                     Some(text) => outside.push(text),
-                    None => return Z_EINVAL,
+                    None => return WZ_CAPI_C_E_FULL,
                 },
                 // NOT lossy-decoded: an endpoint is matched by STRING against
                 // the configs', and a replacement character would compare
@@ -705,7 +707,7 @@ pub(crate) mod tests {
     use crate::heap_refusal_tests::each_refused;
 
     /// A text a string door writes, with each allocation it asks for refused
-    /// alone: `Z_EINVAL` and the null string, and the whole text once nothing
+    /// alone: `WZ_CAPI_C_E_FULL` and the null string, and the whole text once nothing
     /// is refused.
     #[test]
     fn a_full_heap_is_answered_by_the_text_of_a_verdict() {
@@ -730,7 +732,7 @@ pub(crate) mod tests {
                 // SAFETY: the door wrote a gravestone or a live string.
                 let read = unsafe { take_text(&mut out) };
                 let answer = if reached {
-                    (Z_EINVAL, "")
+                    (WZ_CAPI_C_E_FULL, "")
                 } else {
                     (Z_OK, text)
                 };

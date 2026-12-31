@@ -1,0 +1,10 @@
+family = "capi-c"
+summary = '''
+`wz_capi_c_config_disposition` writes a `wz_capi_c_config_disposition_t`, a `uint8_t`, in place of an
+`int32_t`, and the four `WZ_CAPI_C_CONFIG_*` answers have that type. In C a call that hands an `int32_t`
+variable is still built, with a warning alone, and its upper 3 bytes stay garbage: declare the variable
+as a `wz_capi_c_config_disposition_t`.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"

@@ -70,7 +70,7 @@ impl Feed {
 
 /// The progress callback: counts down the calls it lets go on, and stops the
 /// work when the count reaches zero.
-unsafe extern "C" fn progress(user: *mut c_void, _done: u64, _total: u64) -> c_int {
+unsafe extern "C" fn progress(_done: u64, _total: u64, user: *mut c_void) -> c_int {
     // SAFETY: `user` is the countdown `set_progress` was handed, alive for the
     // whole run of the handle.
     let left = unsafe { &mut *user.cast::<u32>() };

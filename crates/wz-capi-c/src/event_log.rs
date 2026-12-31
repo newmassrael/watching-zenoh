@@ -40,19 +40,26 @@ fn refused(refusal: LogRefusal) -> ZResult {
     }
 }
 
+/// What a read of the log found (`WZ_CAPI_C_EVENT_RECORD` and the two after it).
+#[allow(non_camel_case_types)]
+pub type wz_capi_c_event_kind_t = u8;
 /// What a read found: an event.
-pub const WZ_CAPI_C_EVENT_RECORD: u8 = 0;
+pub const WZ_CAPI_C_EVENT_RECORD: wz_capi_c_event_kind_t = 0;
 /// What a read found: nothing newer than the cursor.
-pub const WZ_CAPI_C_EVENT_EMPTY: u8 = 1;
+pub const WZ_CAPI_C_EVENT_EMPTY: wz_capi_c_event_kind_t = 1;
 /// What a read found: events were overwritten before they were read; `sequence` is how many.
-pub const WZ_CAPI_C_EVENT_LOST: u8 = 2;
+pub const WZ_CAPI_C_EVENT_LOST: wz_capi_c_event_kind_t = 2;
 
 /// The level of every event the library writes (a program's own levels are its own).
 pub const WZ_CAPI_C_EVENT_LEVEL_LIBRARY: u8 = events::LEVEL_LIBRARY;
+/// What said an event: a number of the program's own, or a `WZ_CAPI_C_EVENT_SOURCE_*`.
+#[allow(non_camel_case_types)]
+pub type wz_capi_c_event_source_t = u16;
 /// The first source number the library uses; a program's sources are below it.
-pub const WZ_CAPI_C_EVENT_SOURCE_LIBRARY: u16 = events::SOURCE_LIBRARY;
+pub const WZ_CAPI_C_EVENT_SOURCE_LIBRARY: wz_capi_c_event_source_t = events::SOURCE_LIBRARY;
 /// A supervised checkpoint missed its deadline. One integer: the checkpoint's number.
-pub const WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED: u16 = events::SOURCE_SUPERVISION_EXPIRED;
+pub const WZ_CAPI_C_EVENT_SOURCE_SUPERVISION_EXPIRED: wz_capi_c_event_source_t =
+    events::SOURCE_SUPERVISION_EXPIRED;
 
 /// One event, as `wz_capi_c_event_read` gives it, sized by the program (`crate::sized`).
 #[repr(C)]
@@ -65,7 +72,7 @@ pub struct wz_capi_c_event_t {
     /// target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// `WZ_CAPI_C_EVENT_RECORD`, `WZ_CAPI_C_EVENT_EMPTY` or `WZ_CAPI_C_EVENT_LOST`.
-    pub kind: u8,
+    pub kind: wz_capi_c_event_kind_t,
     /// How serious it is, in the program's own scale.
     pub level: u8,
     /// How many integers the event carries (the ones written into the program's buffer are the
@@ -73,7 +80,7 @@ pub struct wz_capi_c_event_t {
     pub arg_count: u8,
     pub reserved: u8,
     /// What said it, in the program's own numbering.
-    pub source: u16,
+    pub source: wz_capi_c_event_source_t,
     pub reserved2: u16,
     /// The event's number in the log; for a `WZ_CAPI_C_EVENT_LOST` read, how many events are gone.
     pub sequence: u64,

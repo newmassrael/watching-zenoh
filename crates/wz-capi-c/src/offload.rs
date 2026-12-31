@@ -63,16 +63,18 @@ use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::policy::{SessionPolicy, SubscriberOverload};
 use wz_session_core::sink::SampleRef;
 
+/// The answer of a lane that is full (`WZ_CAPI_C_OVERLOAD_BUILD` and the three after it).
+pub type wz_capi_c_overload_t = u8;
 /// The `subscriber-overload` policy of the session, asked for by name: refused where that is
 /// `block`.
-pub const WZ_CAPI_C_OVERLOAD_BUILD: u8 = 0;
+pub const WZ_CAPI_C_OVERLOAD_BUILD: wz_capi_c_overload_t = 0;
 /// `block`: refused by this door (see the module note).
-pub const WZ_CAPI_C_OVERLOAD_BLOCK: u8 = 1;
+pub const WZ_CAPI_C_OVERLOAD_BLOCK: wz_capi_c_overload_t = 1;
 /// `reject`: a sample the lane has no room for is refused and counted. What a declaration that
 /// states nothing takes.
-pub const WZ_CAPI_C_OVERLOAD_REJECT: u8 = 2;
+pub const WZ_CAPI_C_OVERLOAD_REJECT: wz_capi_c_overload_t = 2;
 /// `keep-latest`: the newest samples queued behind the head are taken out until it fits.
-pub const WZ_CAPI_C_OVERLOAD_KEEP_LATEST: u8 = 3;
+pub const WZ_CAPI_C_OVERLOAD_KEEP_LATEST: wz_capi_c_overload_t = 3;
 
 /// What an offloaded subscriber declaration states beside the zenoh-c options, sized by the
 /// program (`crate::sized_in`).
@@ -82,7 +84,7 @@ pub struct wz_capi_c_offload_options_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
     /// One of the `WZ_CAPI_C_OVERLOAD_*` values.
-    pub overload: u8,
+    pub overload: wz_capi_c_overload_t,
     /// Zero.
     pub reserved: [u8; 7],
 }
@@ -131,8 +133,8 @@ pub struct wz_capi_c_offload_stats_t {
     pub dropped_reliable: u64,
     /// Samples sent best-effort that were lost to the lane, refused or taken out.
     pub dropped_best_effort: u64,
-    /// The answer the lane gives when it is full, as a `WZ_CAPI_C_OVERLOAD_*` value.
-    pub overload: u8,
+    /// The answer the lane gives when it is full.
+    pub overload: wz_capi_c_overload_t,
     /// Zero.
     pub reserved: [u8; 7],
 }
@@ -179,7 +181,7 @@ const _: () = {
 
 /// The answer a C value states under `policy`, the snapshot of the session the subscriber is
 /// declared on, or `None` for a value that names none.
-fn overload_of(value: u8, policy: &SessionPolicy) -> Option<SubscriberOverload> {
+fn overload_of(value: wz_capi_c_overload_t, policy: &SessionPolicy) -> Option<SubscriberOverload> {
     match value {
         WZ_CAPI_C_OVERLOAD_BUILD => Some(policy.subscriber_overload()),
         WZ_CAPI_C_OVERLOAD_BLOCK => Some(SubscriberOverload::Block),
@@ -190,7 +192,7 @@ fn overload_of(value: u8, policy: &SessionPolicy) -> Option<SubscriberOverload> 
 }
 
 /// Whether a C value names an answer, whichever session it is asked of.
-fn names_an_answer(value: u8) -> bool {
+fn names_an_answer(value: wz_capi_c_overload_t) -> bool {
     matches!(
         value,
         WZ_CAPI_C_OVERLOAD_BUILD
@@ -201,7 +203,7 @@ fn names_an_answer(value: u8) -> bool {
 }
 
 /// The C value of an answer.
-fn overload_value(overload: SubscriberOverload) -> u8 {
+fn overload_value(overload: SubscriberOverload) -> wz_capi_c_overload_t {
     match wz_session_core::policy_binding::in_build(overload) {
         SubscriberOverload::Block => WZ_CAPI_C_OVERLOAD_BLOCK,
         SubscriberOverload::Reject => WZ_CAPI_C_OVERLOAD_REJECT,
@@ -375,7 +377,7 @@ const OFFLOAD_DEFAULTS: crate::option_defaults::Defaults = crate::option_default
     sized wz_capi_c_offload_options_t,
     &[crate::option_defaults::preset!(
         wz_capi_c_offload_options_t,
-        overload: u8 = WZ_CAPI_C_OVERLOAD_REJECT
+        overload: wz_capi_c_overload_t = WZ_CAPI_C_OVERLOAD_REJECT
     )]
 );
 

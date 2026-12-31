@@ -48,11 +48,12 @@
 
 #![allow(non_camel_case_types)]
 
-use std::ffi::{c_int, c_void};
+use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::Duration;
 
 use wz_ext_pubsub::group::GroupAggregate;
+use wz_session_core::bounded::CapacityFull;
 use wz_session_core::group_membership::{Member, MemberLiveliness, DEFAULT_LEASE};
 use wz_session_core::group_view::GroupEvent;
 use wz_session_core::qos::Priority;
@@ -65,7 +66,9 @@ use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::publisher::{priority_of, z_priority_t};
-use crate::result::{ZResult, Z_EBUSY_MUTEX, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{
+    ZResult, WZ_CAPI_C_E_FULL, Z_EBUSY_MUTEX, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK,
+};
 use crate::session::{session_handle, SessionHandle};
 use crate::sized_in::{none_set, read_held};
 use crate::string::{take_moved_string, view_string_over};
@@ -75,14 +78,14 @@ use crate::string::{take_moved_string, view_string_over};
 // ---------------------------------------------------------------------------
 
 /// zenoh-ext `MemberLiveliness`.
-pub type wz_capi_c_member_liveliness_t = c_int;
+pub type wz_capi_c_member_liveliness_t = u8;
 /// The member announces itself on a timer (upstream's default).
 pub const WZ_CAPI_C_MEMBER_LIVELINESS_AUTO: wz_capi_c_member_liveliness_t = 0;
 /// The member is kept alive by its owner.
 pub const WZ_CAPI_C_MEMBER_LIVELINESS_MANUAL: wz_capi_c_member_liveliness_t = 1;
 
 /// zenoh-ext `GroupEvent`'s variants.
-pub type wz_capi_c_group_event_kind_t = c_int;
+pub type wz_capi_c_group_event_kind_t = u8;
 /// A member joined.
 pub const WZ_CAPI_C_GROUP_EVENT_KIND_JOIN: wz_capi_c_group_event_kind_t = 0;
 /// A member announced it is leaving.
@@ -113,12 +116,12 @@ pub struct wz_capi_c_member_options_t {
     pub lease_ms: u64,
     /// `Member::refresh_ratio`: the keep-alive period as a fraction of the lease.
     pub refresh_ratio: f32,
-    /// `Member::liveliness`.
-    pub liveliness: wz_capi_c_member_liveliness_t,
     /// `Member::priority`: the QoS priority of this member's group events.
     pub priority: z_priority_t,
+    /// `Member::liveliness`.
+    pub liveliness: wz_capi_c_member_liveliness_t,
     /// Zero.
-    pub reserved: u32,
+    pub reserved: [u8; 7],
 }
 
 impl Default for wz_capi_c_member_options_t {
@@ -129,9 +132,9 @@ impl Default for wz_capi_c_member_options_t {
             info: std::ptr::null_mut(),
             lease_ms: 0,
             refresh_ratio: 0.0,
-            liveliness: 0,
             priority: 0,
-            reserved: 0,
+            liveliness: 0,
+            reserved: [0; 7],
         };
         // SAFETY: a live local of its `struct_size` bytes.
         unsafe { wz_capi_c_member_options_default(&mut options) };
@@ -146,9 +149,9 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     const WORD: usize = size_of::<usize>();
     assert!(offset_of!(wz_capi_c_member_options_t, lease_ms) == 2 * WORD);
-    assert!(offset_of!(wz_capi_c_member_options_t, priority) == 2 * WORD + 16);
+    assert!(offset_of!(wz_capi_c_member_options_t, liveliness) == 2 * WORD + 16);
     assert!(
-        offset_of!(wz_capi_c_member_options_t, reserved) + 4
+        offset_of!(wz_capi_c_member_options_t, reserved) + 7
             == crate::struct_bases::wz_capi_c_member_options_t
     );
 };
@@ -251,9 +254,9 @@ const MEMBER_DEFAULTS: Defaults = defaults!(
 ///
 /// `Z_EINVAL` for a member id with a wildcard, as upstream bails
 /// (`zenoh-ext/src/group.rs` @ `Member ID is not allowed to contain wildcards`),
-/// for an info that is not UTF-8 or that the heap has no room to copy, for an unknown liveliness
-/// value, for a priority outside 1 to 7 and for a `struct_size` short of the base;
-/// `WZ_CAPI_C_E_UNSUPPORTED` for a reserved member set or a field this build does
+/// for an info that is not UTF-8, for an unknown liveliness value, for a priority outside 1 to 7
+/// and for a `struct_size` short of the base; `WZ_CAPI_C_E_FULL` when the heap has no room to
+/// copy the info; `WZ_CAPI_C_E_UNSUPPORTED` for a reserved member set or a field this build does
 /// not have.
 ///
 /// # Safety
@@ -287,7 +290,7 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
             Ok((info, options, Z_OK)) => (info, options),
             Ok((_, _, refusal)) | Err(refusal) => return refusal,
         };
-        if let Err(refusal) = none_set(&options.reserved.to_ne_bytes()) {
+        if let Err(refusal) = none_set(&options.reserved) {
             return refusal;
         }
         // SAFETY: the caller's contract.
@@ -300,7 +303,8 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
         let info = match info.map(|text| text.map(String::from_utf8)) {
             Ok(None) => None,
             Ok(Some(Ok(text))) => Some(text),
-            Ok(Some(Err(_))) | Err(_) => return Z_EINVAL,
+            Ok(Some(Err(_))) => return Z_EINVAL,
+            Err(CapacityFull(())) => return WZ_CAPI_C_E_FULL,
         };
         let liveliness = match options.liveliness {
             WZ_CAPI_C_MEMBER_LIVELINESS_AUTO => MemberLiveliness::Auto,
