@@ -693,6 +693,12 @@ impl NodeDebt {
         said & (Self::HOLDS | Self::SPELT | Self::NUMBERED) == 0
     }
 
+    /// Whether a member let go of that said `said` may stand in the group yet and leave it for an ask,
+    /// for all that is known of it.
+    const fn may_leave(said: u8) -> bool {
+        said & Self::GONE == 0 && (Self::leaves(said) || Self::is_unknown(said))
+    }
+
     /// Nothing is owed that is known of, or the row holds no member.
     const NONE: u8 = 0;
     /// What it declared is owed: asked for or to be asked for.
@@ -1621,6 +1627,10 @@ const ASK_TOKENS: u8 = 1 << 2;
 /// own link ended since one of them stood, so what each of them is asked for is as of one let go of
 /// with it ([`NodeDebt::LINK_ENDED`]).
 const FORGOTTEN_BY_LINK: u16 = 1 << 15;
+/// Beside it too: one of them may stand in the group yet and leave it for an ask ([`NodeDebt::may_leave`]).
+const FORGOTTEN_THERE: u16 = 1 << 14;
+/// The bits of the count itself.
+const FORGOTTEN_COUNT: u16 = FORGOTTEN_THERE - 1;
 
 /// Whose tokens a group may be asked for ([`MulticastDispatcher::owes_tokens`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2132,7 +2142,7 @@ pub struct MulticastDispatcher<
     asks_from_ms: u64,
     /// How many members that may still stand no row remembers any more: a new member took the row
     /// of each. The next node admitted that no row remembers is held one of them
-    /// ([`Self::takes_back`]). Beside the count: [`FORGOTTEN_BY_LINK`].
+    /// ([`Self::takes_back`]). Beside the count: [`FORGOTTEN_BY_LINK`] and [`FORGOTTEN_THERE`].
     forgotten: u16,
     /// How many JOINs found no free row in the peer table ([`JoinRefuse::PeerTableFull`]) since this
     /// dispatcher was built. A peer that is turned away announces itself again each join interval,
@@ -3370,7 +3380,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         (
             self.owes_join.asked.load(Ordering::Relaxed),
             again,
-            self.forgotten & !FORGOTTEN_BY_LINK,
+            self.forgotten & FORGOTTEN_COUNT,
         )
     }
 
@@ -3962,8 +3972,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // A free row is one of the table's, so its slot is there.
                 let Some((idx, forgets)) = row.and_then(|idx| {
                     let peer = self.peers.get(idx)?;
-                    let remembers = peer.rx.zid().is_some() && !peer.is_gone();
-                    Some((idx, remembers.then(|| peer.remembered_said())))
+                    Some((idx, peer.rx.zid().map(|_| peer.remembered_said())))
                 }) else {
                     self.count_refusal();
                     return JoinMet {
@@ -3972,8 +3981,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     };
                 };
                 if let Some(said) = forgets {
-                    if self.forgotten & !FORGOTTEN_BY_LINK != !FORGOTTEN_BY_LINK {
+                    // One that had left the group is counted too, as it may come back.
+                    if self.forgotten & FORGOTTEN_COUNT != FORGOTTEN_COUNT {
                         self.forgotten = self.forgotten.saturating_add(1);
+                    }
+                    if NodeDebt::may_leave(said) {
+                        self.forgotten |= FORGOTTEN_THERE;
                     }
                     if said & NodeDebt::LINK_ENDED != 0 {
                         self.forgotten |= FORGOTTEN_BY_LINK;
@@ -4215,8 +4228,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         if back.is_none() && self.forgotten != 0 {
             let by_link = self.forgotten & FORGOTTEN_BY_LINK;
-            let left = (self.forgotten & !FORGOTTEN_BY_LINK).saturating_sub(1);
-            self.forgotten = if left == 0 { 0 } else { left | by_link };
+            // Which of them it is is not known, so what stands beside the count goes with the last.
+            let left = self.forgotten.saturating_sub(1);
+            self.forgotten = if left & FORGOTTEN_COUNT == 0 { 0 } else { left };
             let said = if by_link == 0 {
                 0
             } else {
@@ -4322,7 +4336,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// had left before the members to be asked for were lost is none of them ([`Self::outlives`]).
     #[cold]
     fn token_ask(&self) -> TokenAsk {
-        let mut unknown = self.forgotten != 0;
+        let mut unknown = self.forgotten & FORGOTTEN_THERE != 0;
         for peer in self.peers.iter().filter(|peer| peer.rx.zid().is_some()) {
             let said = if peer.stands() {
                 self.debt_of(peer).said()
