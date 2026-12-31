@@ -115,6 +115,8 @@ enum Call {
     TokensGet,
     /// The scene's subscriber told again.
     Redeclaration,
+    /// Everything the session holds told again.
+    RedeclarationOfAll,
     /// The scene's subscriber changed to hear its session alone, which its peer is told as a
     /// retraction.
     #[cfg(feature = "entity-change")]
@@ -143,6 +145,7 @@ const CALLS: &[Call] = &[
     #[cfg(feature = "liveliness-get")]
     Call::TokensGet,
     Call::Redeclaration,
+    Call::RedeclarationOfAll,
     #[cfg(feature = "entity-change")]
     Call::Change,
     Call::KeyRelease,
@@ -178,11 +181,7 @@ impl Call {
                 Err(wz_capi_port::Refusal::Closed) => Told::Closed,
                 Err(other) => panic!("a key's declaration beside a close came to {other:?}"),
             },
-            Self::Retraction => match engine.undeclare_entity(names.subscriber) {
-                Retraction::Retracted => Told::Taken,
-                Retraction::Closed => Told::Closed,
-                other => panic!("a retraction beside a close came to {other:?}"),
-            },
+            Self::Retraction => ended(engine.undeclare_entity(names.subscriber)),
             Self::QueriersGet => {
                 let options = remote_get();
                 asked(engine, GetOf::Query(options.ask()), Some(names.querier))
@@ -216,11 +215,8 @@ impl Call {
             ),
             #[cfg(feature = "liveliness-get")]
             Self::TokensGet => asked(engine, GetOf::tokens(0), None),
-            Self::Redeclaration => match engine.redeclare_entity(names.subscriber) {
-                Ok(1) => Told::Taken,
-                Err(wz_capi_port::RedeclareRefusal::Closed) => Told::Closed,
-                other => panic!("a redeclaration beside a close came to {other:?}"),
-            },
+            Self::Redeclaration => told_again(engine.redeclare_entity(names.subscriber)),
+            Self::RedeclarationOfAll => told_again(engine.redeclare()),
             #[cfg(feature = "entity-change")]
             Self::Change => {
                 let alone = wz_capi_port::SettingsChange {
@@ -233,10 +229,7 @@ impl Call {
                     other => panic!("a change beside a close came to {other:?}"),
                 }
             }
-            Self::KeyRelease => {
-                assert!(!engine.release_keyexpr(names.key), "no link refused it");
-                Told::Taken
-            }
+            Self::KeyRelease => ended(engine.release_keyexpr(names.key)),
         }
     }
 
@@ -260,6 +253,8 @@ impl Call {
             #[cfg(feature = "liveliness-get")]
             Self::TokensGet => asks(seen),
             Self::Redeclaration => seen.declares,
+            // The scene's one key is told with the rest.
+            Self::RedeclarationOfAll => seen.keyexprs.len(),
             #[cfg(feature = "entity-change")]
             Self::Change => seen.undeclared_subscribers.len(),
             Self::KeyRelease => seen.undeclared_keyexprs.len(),
@@ -270,6 +265,24 @@ impl Call {
 /// How many Interests the peer was asked, an Interest's end left out.
 fn asks(seen: &Seen) -> usize {
     seen.interest_shapes.iter().flatten().count()
+}
+
+/// What a redeclaration over the scene's one link came to.
+fn told_again(links: Result<usize, wz_capi_port::RedeclareRefusal>) -> Told {
+    match links {
+        Ok(1) => Told::Taken,
+        Err(wz_capi_port::RedeclareRefusal::Closed) => Told::Closed,
+        other => panic!("a redeclaration beside a close came to {other:?}"),
+    }
+}
+
+/// What a retraction came to.
+fn ended(came_to: Retraction) -> Told {
+    match came_to {
+        Retraction::Retracted => Told::Taken,
+        Retraction::Closed => Told::Closed,
+        other => panic!("a retraction beside a close came to {other:?}"),
+    }
 }
 
 /// What the declaration of something no one ends again came to.
@@ -686,6 +699,11 @@ fn a_get_of_the_tokens_beside_a_close() {
 #[test]
 fn a_redeclaration_beside_a_close() {
     told_what_became_of_it(Call::Redeclaration);
+}
+
+#[test]
+fn a_redeclaration_of_all_beside_a_close() {
+    told_what_became_of_it(Call::RedeclarationOfAll);
 }
 
 #[cfg(feature = "entity-change")]
