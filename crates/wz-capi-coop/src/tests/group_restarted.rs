@@ -62,7 +62,12 @@ enum Comes {
 
 /// The JOIN of the node, of the lease `lease_ms`, whose next number is `next`.
 fn join(lease_ms: u64, next: u64) -> Vec<u8> {
-    let mut stated = params(NODE);
+    join_of(NODE, lease_ms, next)
+}
+
+/// [`join`] of the node `id`.
+fn join_of(id: u8, lease_ms: u64, next: u64) -> Vec<u8> {
+    let mut stated = params(id);
     stated.lease_ms = lease_ms;
     let mask = wz_session_core::sn::mask_from_res(stated.seq_num_res);
     let conduits = wz_session_core::sn::MulticastTxConduits::new(mask);
@@ -938,6 +943,132 @@ fn what_a_member_heard_again_declared_is_there_again_within_a_lease() {
                 }
                 SessionDrive::close(&*world.session);
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// How a node that declared a token by its own word answers an ask for the tokens it holds. None
+/// reads the one made ahead of the rest ([`Ask::again`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// With each it holds, and the end of the answer, as zenoh-pico's do.
+    Tokens,
+    /// With the end alone, whatever it holds.
+    EndAlone,
+    Nothing,
+}
+
+/// A token a node said by its own word stands as long as the node does where no answer of the node
+/// ever held one: the end of such an answer reads as that of a node that took all of them back, so it
+/// lets go of nothing. A number of the node is lost, beside another let go of at its lease and met
+/// again, and the group is asked for its tokens. The CONTROLs are a node that was heard to answer with
+/// its token, whose next answer without it, the retraction lost, tells it gone, the ask made in the
+/// hearing of each, and the node's own word, which ends its token whatever it answers. Turned red by
+/// an answer's end that lets go of the tokens of a node that said none in one
+/// (`MulticastDispatcher::told_tokens`).
+#[test]
+fn an_answer_that_holds_no_token_ends_none_of_a_node_that_never_said_one_so() {
+    const OTHER_AT: &str = "udp/198.51.100.9:40009";
+    const OTHER: u8 = 13;
+    /// The nodes of `stand`, each by its id, go on for `ms` and answer what they are asked: how many
+    /// asks were for tokens.
+    fn go_on(
+        world: &mut Hears,
+        stand: &mut [(u8, Shown, &mut Node)],
+        lease_ms: u64,
+        ms: u64,
+    ) -> usize {
+        let mut asked = 0;
+        for ms in 0..ms {
+            for (id, _, node) in stand.iter() {
+                if ms % JOIN_MS == 0 {
+                    world.hears(node, &join_of(*id, lease_ms, node.next));
+                } else if ms % 100 == 0 {
+                    world.hears(node, &[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+                }
+            }
+            world.passes_heard(1);
+            for ask in world.takes_asked().into_iter().filter(|ask| !ask.again) {
+                asked += usize::from(ask.tokens);
+                for (_, shown, node) in stand.iter_mut() {
+                    let held = (node.holds).filter(|_| ask.tokens && *shown == Shown::Tokens);
+                    if let Some(held) = held {
+                        world.hears(node, &token(node.next, held, ask.named()));
+                        node.next += 1;
+                    }
+                    if *shown != Shown::Nothing {
+                        world.hears(node, &ends(node.next, ask.id));
+                        node.next += 1;
+                    }
+                }
+            }
+        }
+        asked
+    }
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for shown in [Shown::Tokens, Shown::EndAlone, Shown::Nothing] {
+            let case = format!("{lease_ms} {shown:?}");
+            let mut world = Hears::opens(lease_ms);
+            world.passes(1_500);
+            let stands = |at, held| Node {
+                at,
+                next: 0,
+                holds: Some((1, held)),
+            };
+            let (mut node, mut other) = (stands(OLD_AT, OLD), stands(OTHER_AT, NEW));
+            for (id, node) in [(NODE, &mut node), (OTHER, &mut other)] {
+                world.hears(node, &join_of(id, lease_ms, 0));
+                world.hears(node, &token(0, node.holds.expect("one"), None));
+                node.next = 1;
+            }
+            let goes = |world: &mut Hears, node: &mut Node, other: Option<&mut Node>, ms| {
+                let mut stand = vec![(NODE, shown, node)];
+                stand.extend(other.map(|other| (OTHER, Shown::Tokens, other)));
+                go_on(world, &mut stand, lease_ms, ms)
+            };
+            goes(&mut world, &mut node, Some(&mut other), 500);
+            assert_eq!(world.takes_told().len(), 2, "CONTROL: {case}: their tokens");
+            // One value of each is lost, and the other is silent past its lease.
+            node.next += 1;
+            other.next += 1;
+            goes(&mut world, &mut node, None, lease_ms * 3 / 2);
+            let told = world.takes_told();
+            let other_gone = matches!(&told[..], [(_, Delete, key)] if key == NEW);
+            assert!(other_gone, "CONTROL: {case}: {told:?}");
+            // And another of the node: its retraction, where it says its tokens as it is asked.
+            node.next += 1;
+            if shown == Shown::Tokens {
+                node.holds = None;
+            }
+            let asked = goes(&mut world, &mut node, Some(&mut other), 3 * lease_ms);
+            assert_ne!(asked, 0, "CONTROL: {case}: asked for tokens");
+            let of_node = |world: &Hears| {
+                let told = world.takes_told().into_iter();
+                let told = told.filter(|(.., key)| key == OLD).map(|(_, kind, _)| kind);
+                told.collect::<Vec<_>>()
+            };
+            let told = of_node(&world);
+            let right = if shown == Shown::Tokens {
+                told == [Delete]
+            } else {
+                told.is_empty()
+            };
+            if !right {
+                wrong.push(format!("{case}: {told:?}"));
+            }
+            if node.holds.is_some() {
+                let undeclares = fx::declare_envelope_undecl_token(fx::undecl_token(1));
+                let undeclares =
+                    encode_frame_with_declare(node.next, fx::stamped(undeclares), true);
+                world.hears(&node, &undeclares);
+                let told = of_node(&world);
+                if told != [Delete] {
+                    wrong.push(format!("{case}: by its own word {told:?}"));
+                }
+            }
+            SessionDrive::close(&*world.session);
         }
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
