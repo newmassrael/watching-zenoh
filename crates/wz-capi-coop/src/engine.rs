@@ -27315,9 +27315,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // again once one has some.
                         #[cfg(wz_asks_again)]
                         let mut waited = registry::LinkLegs::NONE;
+                        // Those the router sent it to are links of the get as its own are.
+                        #[cfg(all(wz_asks_again, feature = "router"))]
+                        let unasked = {
+                            let mut legs =
+                                core::mem::replace(&mut left_by_router, registry::LinkLegs::NONE);
+                            legs.owe_links(back.words());
+                            legs
+                        };
+                        #[cfg(all(wz_asks_again, not(feature = "router")))]
+                        let unasked = &back;
                         #[cfg(wz_asks_again)]
-                        if !back.is_empty() && send.stands_for_room() {
-                            let left = back.less(&notes.passed());
+                        if !unasked.is_empty() && send.stands_for_room() {
+                            let left = unasked.less(&notes.passed());
                             if unasked::leave_unasked(core, get, &left) {
                                 self.unasked.store(true, Ordering::Release);
                                 issued = issued.saturating_add(1);
