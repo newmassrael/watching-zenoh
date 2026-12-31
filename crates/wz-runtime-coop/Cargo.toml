@@ -875,8 +875,9 @@ wz-platform = { path = "../wz-platform" }
 # The tests select every value of a policy, which `policy-selection` keeps in its domain for the
 # test build alone; the links are asked their TCP connection (`tcp-mss-batch`), as in a library
 # that stands in for zenoh-c; and a stream link leaves a batch in its ring for later, which a
-# ring does only past one batch or through `test-doors`.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch", "test-doors"] }
+# ring does only past one batch or through `test-doors`. A walk that is over still takes the end of
+# what the host asked, which the core looks for where it reads a get's Final.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["codec-response-final", "policy-selection", "rx-response", "tcp-mss-batch", "test-doors"] }
 # A program's time base the tests count the links' waits on, in every build of them.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-base"] }
 wz-test-panics = { path = "../wz-test-panics" }
