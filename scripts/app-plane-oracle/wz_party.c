@@ -705,7 +705,7 @@ static int role_receive(const z_loaned_session_t *session, const char *key) {
         counts.struct_size = sizeof counts;
         zext_replay_subscriber_get_counts(zext_replay_subscriber_loan(&joiner), &counts);
         zext_replay_subscriber_drop(zext_replay_subscriber_move(&joiner));
-        free(held_store);
+        free(replay_storage);
         printf("counts given_up=%llu unjoined=%llu\n", (unsigned long long)counts.frames_given_up,
                (unsigned long long)counts.unjoined_pieces);
     } else {
@@ -895,7 +895,7 @@ static int role_ask(const z_loaned_session_t *session, const char *key) {
            (unsigned long long)counts.duplicates, (unsigned long long)counts.stale,
            (unsigned long long)counts.abandoned, (unsigned long long)counts.frames_given_up,
            (unsigned long long)counts.unjoined_pieces);
-    free(held_store);
+    free(replay_storage);
     if (phase != ZEXT_REPLAY_ROUND_LIVE && phase != ZEXT_REPLAY_ROUND_ABANDONED) {
         printf("timeout round\n");
         return 1;
