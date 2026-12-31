@@ -390,8 +390,17 @@ fn a_node_that_reads_the_first_close_late_hears_the_session_again_soon() {
         let begun = kinds(&network, start);
         assert_eq!(begun[..2], [T_MID_CLOSE, T_MID_JOIN], "seed {seed:#x}");
         assert_eq!(closes(&begun), 1, "seed {seed:#x}");
-        let joins = begun.iter().filter(|kind| **kind == T_MID_JOIN).count();
-        assert_eq!(joins, JOINS_MS.len(), "seed {seed:#x}");
+        // Each JOIN alone by the value sent before it.
+        let at_ms =
+            |nth: usize| EVERY_MS * by_value.partition_point(|sent| *sent <= start + nth) as u64;
+        let joined = begun.iter().enumerate();
+        let joined = joined.filter(|(_, kind)| **kind == T_MID_JOIN);
+        let joined: Vec<u64> = joined.map(|(nth, _)| at_ms(nth)).collect();
+        let due = |(at, due): (&u64, &u64)| at.abs_diff(*due) <= 2 * EVERY_MS;
+        assert!(
+            joined.len() == JOINS_MS.len() && joined.iter().zip(&JOINS_MS).all(due),
+            "{joined:?}, seed {seed:#x}"
+        );
 
         let datagrams = network.datagrams.lock().unwrap().clone();
         let life = &datagrams[start..];
