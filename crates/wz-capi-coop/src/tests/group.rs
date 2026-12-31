@@ -5087,6 +5087,58 @@ mod asked {
         });
     }
 
+    /// A get of the group is owed nothing by the life of a member that ended with the get unanswered,
+    /// where its node begins again at its address: the get ends with the others' Finals, and one asked
+    /// of the new life is owed by it. The CONTROL is each get before: owed still. Turned red by a get
+    /// that waits for the new life to answer what it never heard (`DirectSink::forget_asked_of`), or by
+    /// a member read as begun again at every JOIN. Run under each seed of `SEEDS`.
+    #[cfg(any(
+        feature = "threads",
+        all(feature = "liveliness", feature = "multicast-beside-unicast")
+    ))]
+    #[test]
+    fn a_get_of_the_group_ends_without_the_life_of_a_member_that_began_again() {
+        use crate::tests::group_wire::{beacon, beacon_at, hand_in};
+        const RESTARTS: u8 = 3;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let [first, second] = [1u8, 2].map(|member| {
+                turns
+                    .open(&network, member, member_config(member, GROUP))
+                    .expect("the member joins")
+            });
+            serve(&second, "demo/group/**", b"from-the-staying");
+            turns.for_ms(500);
+            hand_in(&network, 1, RESTARTS, &beacon_at(RESTARTS, 2));
+            turns.for_ms(100);
+            let mut opts = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 60_000;
+            let ask = || {
+                let (issued, seen) = ask_with(&first, "demo/group/ask", &opts, None);
+                assert_eq!(issued, Ok(1), "one leg: the group");
+                turns.for_ms(300);
+                assert!(!seen.lock().unwrap().ended, "CONTROL: owed still");
+                assert_eq!(seen.lock().unwrap().replies.len(), 1, "CONTROL: answered");
+                seen
+            };
+            let before = ask();
+            hand_in(&network, 1, RESTARTS, &beacon_at(RESTARTS, 2));
+            turns.for_ms(100);
+            assert!(!before.lock().unwrap().ended, "CONTROL: it goes on");
+            hand_in(&network, 1, RESTARTS, &beacon(RESTARTS));
+            turns.for_ms(100);
+            assert!(before.lock().unwrap().ended, "its life before owes no more");
+            let after = ask();
+            hand_in(&network, 1, RESTARTS, &beacon(RESTARTS));
+            turns.for_ms(100);
+            assert!(!after.lock().unwrap().ended, "its life now does");
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
+    }
+
     /// A get of the group a member joins between the issue's first hold, of a group of one member,
     /// and the group's write, is owed the Finals of both: the members are counted in the hold that
     /// writes to them (`Session::issue_order`), so the get stands until the joined member's answer and
