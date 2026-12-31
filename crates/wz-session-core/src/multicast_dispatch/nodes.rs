@@ -707,11 +707,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let doubted = self.renumbers(row, met.duties, (before, was_last), ends_ms);
         // One that states what it did before may have begun again too, neither life having sent anything
         // reliably: the numbers of its best-effort channel are those it states now.
-        let anew = doubted || restates;
+        let begins = match (doubted, restates) {
+            (true, _) => sn::JoinBegins::Anew,
+            (false, true) => sn::JoinBegins::Perhaps,
+            (false, false) => sn::JoinBegins::No,
+        };
         let stands_on = found.is_some() && ZENOH_JOIN_RULE_BUILT && join.judges_rejoin;
         if let Some(slot) = self.peers.get_mut(row) {
             if doubted || !stands_on {
-                slot.reseed(ring, &baseline, qos_next_sns, anew);
+                slot.reseed(ring, &baseline, qos_next_sns, begins);
             }
             slot.states(sent, baseline.lease_ms);
         }
@@ -1138,7 +1142,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let most_ms = NextAsk::apart_ms(self.members, beat_ms);
             let drawn = crate::text_hash::hash(now_ms, own.as_slice());
             let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
-            let at_ms = from_ms.max(now_ms).saturating_add(apart_ms);
+            let met_ms = self.owes_join.met_by_ms();
+            let at_ms = from_ms.max(now_ms).max(met_ms).saturating_add(apart_ms);
             self.ask_ms.store(at_ms, Ordering::Relaxed);
             next.has(NextAsk::SET, true);
         }
@@ -1226,7 +1231,8 @@ mod said_life_tests;
 #[cfg(test)]
 mod tests {
     use super::super::tests::{
-        frame_head, heard, running_with, sn0, NO_LINK_DUTY, OPEN_LINK, SRC_A, SRC_B, ZID_A, ZID_B,
+        frame_head, heard, running_with, sn0, NO_LINK_DUTY, OPEN_LINK, SRC_A, SRC_B, SRC_C, ZID_A,
+        ZID_B,
     };
     use super::*;
     use crate::sn::RxAdmit;
@@ -1534,6 +1540,46 @@ mod tests {
         assert!(!later.any(|now_ms| d.takes_ask(now_ms, &own)), "answered");
     }
 
+    /// The nodes that stood as the session opened answer its JOIN one after another, and one ask is for
+    /// them all. One met later is asked at once. Turned red by an ask as the first is met
+    /// (`JoinDebt::met_by_ms`).
+    #[test]
+    fn the_nodes_that_answer_an_opening_are_asked_by_one_ask() {
+        let mut d = table::<4>();
+        d.note_joined(1_000, true);
+        let own = ZID_B;
+        let mut asked = Vec::new();
+        for now_ms in 1_000..2_000 {
+            let met = match now_ms {
+                1_001 => Some((ZID_A, SRC_A)),
+                1_004 => Some((SessionZid::from_array([7; 16]), SRC_B)),
+                1_500 => Some((SessionZid::from_array([8; 16]), SRC_C)),
+                _ => None,
+            };
+            if let Some(node) = met {
+                let met = joins(&mut d, node, None, 3, now_ms);
+                assert_eq!(told(met.duties), [Duty::Came]);
+                let _ = d.take_owed_join();
+                d.note_joined(now_ms, true);
+            }
+            if d.takes_ask(now_ms, &own) {
+                let mut from = 0;
+                let mut nodes = 0;
+                while let Some((next, duties)) = d.asks_node(from, now_ms) {
+                    assert_eq!(told(duties), [Duty::SayAsk]);
+                    let _ = d.answer_end(duties.sender, REST, now_ms);
+                    (from, nodes) = (next, nodes + 1);
+                }
+                d.note_asked(now_ms);
+                asked.push((now_ms, nodes));
+            }
+        }
+        assert!(
+            matches!(asked[..], [(first, 2), (later, 1)] if (1_010..1_030).contains(&first) && (1_500..1_530).contains(&later)),
+            "{asked:?}"
+        );
+    }
+
     /// A node that does not answer is asked again a part of its lease later, for which the table is
     /// walked. Turned red by a table that wakes for its members' leases alone
     /// (`MulticastDispatcher::wakes_for`).
@@ -1785,6 +1831,34 @@ mod tests {
             assert!(walks(&mut d, ends_ms - 1).is_empty(), "{goes_on}");
             let over = walks(&mut d, ends_ms);
             assert_eq!(over, [(false, [Duty::SweepFormer].into())], "{goes_on}");
+        }
+    }
+
+    /// A node that begins again and states next the very number heard last of the life before is waited for
+    /// at that number: its first word is read, and a JOIN that states it again doubts nothing more. The
+    /// life before goes on by the number that was its next all the same. Turned red by a row that stays
+    /// past the number stated, as of a node that did not begin again (`RxSnWords::seed_pair`).
+    #[test]
+    fn a_life_that_begins_at_the_number_heard_last_is_heard_from_there() {
+        for goes_on in [false, true] {
+            let mut d = stands::<2>();
+            for sn in 1..4 {
+                let judged = says(&mut d, SRC_A, sn, 1_000).judged;
+                assert_eq!(judged.verdict(), Some(RxAdmit::Accept), "{sn}");
+            }
+            let joined = |d: &mut MulticastDispatcher<2>, next, now_ms| {
+                told(joins(d, (ZID_A, SRC_A), None, next, now_ms).duties)
+            };
+            assert_eq!(joined(&mut d, 4, 1_500), [], "CONTROL: it goes on");
+            assert_eq!(
+                joined(&mut d, 3, 2_000),
+                [Duty::DoubtLife, Duty::LinesUnsure]
+            );
+            assert_eq!(joined(&mut d, 3, 2_500), [], "it says no more than before");
+            let next = says(&mut d, SRC_A, if goes_on { 4 } else { 3 }, 3_000);
+            assert_eq!(next.judged.verdict(), Some(RxAdmit::Accept), "{goes_on}");
+            let kept: &[Duty] = if goes_on { &[Duty::KeepFormer] } else { &[] };
+            assert_eq!(told(next.duties), kept);
         }
     }
 

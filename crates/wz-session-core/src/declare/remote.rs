@@ -152,15 +152,13 @@ pub(super) const fn names_none(id: u64) -> bool {
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 fn sourced_ids(id: u64) -> Option<(impl Fn(u64) -> bool, Option<u64>)> {
     let member = crate::wire_id::entity_member(id);
-    let (from, ids) = match member {
-        Some(member) => {
-            let ids = crate::wire_id::member_ids(member);
-            (*ids.start(), ids)
-        }
-        None => (0, SOURCED_ID_BASE..=u64::MAX),
+    let (by_key, ids) = match member {
+        // Its own at whichever address it said it.
+        Some(member) => (names_none(id), crate::wire_id::member_ids(member)),
+        None => (id == 0, SOURCED_ID_BASE..=u64::MAX),
     };
     let its = move |id: u64| ids.contains(&id) && (member.is_none() || id & NAMELESS != 0);
-    (id == from).then_some((its, member))
+    by_key.then_some((its, member))
 }
 
 /// The id the entity the rows hold under `id` was declared by on the wire: `0` for one held under
@@ -1594,7 +1592,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         spaces: MappingSpaces<'k, PS, OS>,
         out: KeyexprOut<'k>,
     ) -> Option<u64> {
-        let from = spaces.sourced(0);
+        let from = spaces.sourced(kind, 0);
         if named.is_none() {
             let (its, _) = sourced_ids(from)?;
             let mut sourced = self
@@ -2392,7 +2390,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             }
             _ => return,
         };
-        let id = peer_keyexpr_table.sourced(id);
+        let id = peer_keyexpr_table.sourced(kind, id);
         let mut composed = KeyexprBuf::new();
         let resolution = resolve_wireexpr_into(wire, peer_keyexpr_table, (&mut composed).into());
         let declared = peer_keyexpr_table.declared_keys();
@@ -2479,7 +2477,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             _ => return DeclareCame::NOTHING,
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
-        let id = peer_keyexpr_table.sourced(id);
+        let id = peer_keyexpr_table.sourced(kind, id);
         let resolution = resolve_wireexpr_viewed(wire, peer_keyexpr_table, out);
         let declared = peer_keyexpr_table.declared_keys();
         let resolved = match peer.resolved(keys, kind, resolution, declared) {
@@ -3917,6 +3915,12 @@ mod tests {
             "CONTROL: another member's"
         );
         assert_eq!(by_key(&peer, 0, "one"), Err(Some(SOURCED_ID_BASE)));
+        let other = crate::wire_id::at_address(1, 3, false);
+        assert_eq!(
+            by_key(&peer, other, "one"),
+            Ok(of(u64::MAX)),
+            "said at another of its addresses"
+        );
         let spare = of(SPARE);
         assert!(peer.bind(keys, kind, spare, "least", said).is_some());
         assert_eq!(
