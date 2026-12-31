@@ -4744,10 +4744,11 @@ pub(crate) struct ChainFace<'a> {
         feature = "storage-profile"
     ))]
     aliases: Option<&'a core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>>,
-    /// Reads the records of the rejoined message for what they show of the list of keys the session
-    /// names its group's by, ahead of what they are handed to (`crate::multicast_rx::hear_what_shows`).
+    /// What the records of the rejoined message are shown to ahead of what they are handed to
+    /// (`crate::multicast_rx::show_records`), for what they show of the list of keys the session names
+    /// its group's by; and whether they show that the group is to be named every key in full.
     #[cfg(wz_hears_lists)]
-    hears: Option<&'a dyn Fn(&[u8]) -> bool>,
+    hears: Option<(&'a Look<'a>, &'a core::cell::Cell<bool>)>,
     // The lifetime of the columns, held where the build borrows none of them.
     _columns: core::marker::PhantomData<&'a mut ()>,
 }
@@ -4828,9 +4829,13 @@ impl<'a> ChainFace<'a> {
         }
     }
 
-    /// The same face, its rejoined message read by `hears` first.
+    /// The same face, the records of its rejoined message shown to the first of `hears` ahead of all,
+    /// which has the second say whether the group is to be named every key in full.
     #[cfg(wz_hears_lists)]
-    pub(crate) fn with_hears(self, hears: Option<&'a dyn Fn(&[u8]) -> bool>) -> Self {
+    pub(crate) fn with_hears(
+        self,
+        hears: Option<(&'a Look<'a>, &'a core::cell::Cell<bool>)>,
+    ) -> Self {
         Self { hears, ..self }
     }
 
@@ -5099,8 +5104,14 @@ fn walk_rejoined_records<F: EventSink + ?Sized>(
         ..
     } = face;
     #[cfg(wz_hears_lists)]
-    if hears.is_some_and(|hears| hears(bytes)) {
-        sink.event(IterationEvent::MulticastKeysInFull);
+    if let Some((look, lacks)) = hears {
+        crate::multicast_rx::show_records(rules, bytes, (reliable, sn, priority), look, |walk| {
+            // One that does not decode ends the walk that hands them out too, where it is told.
+            let _ = sink.walk_lent(walk);
+        });
+        if lacks.get() {
+            sink.event(IterationEvent::MulticastKeysInFull);
+        }
     }
     if let Some(sender) = source {
         sink.event(IterationEvent::MulticastSource(sender));

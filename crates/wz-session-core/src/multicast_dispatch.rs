@@ -6454,13 +6454,16 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     let rows = unsafe { dispatcher.across_records() };
     // What a whole message of a member shows of its keys is heard first, as a `Frame`'s records are.
     #[cfg(wz_hears_lists)]
-    let hears = |records: &[u8]| {
-        crate::multicast_rx::hear_what_shows(rows, peer_idx, records, (reliable, sn, priority))
+    let lacks = core::cell::Cell::new(false);
+    #[cfg(wz_hears_lists)]
+    let look = |record: &crate::driver_loop::InPlaceRecord<'_, '_>| {
+        lacks.set(lacks.get() | rows.hear_shown(peer_idx, record));
+        true
     };
     #[cfg(wz_hears_lists)]
     let awaits = reliable && rows.awaits_shown(peer_idx);
     #[cfg(wz_hears_lists)]
-    let face = face.with_hears(awaits.then_some(&hears as &dyn Fn(&[u8]) -> bool));
+    let face = face.with_hears(awaits.then_some((&look as &crate::driver_loop::Look<'_>, &lacks)));
     // The member's declarations and namespace, and its aliases, ask of each record of the chain as
     // of a `Frame`'s.
     #[cfg(feature = "multicast-declarations")]

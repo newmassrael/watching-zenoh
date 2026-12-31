@@ -1104,7 +1104,7 @@ where
     on_event.walk_lent(&mut walk)
 }
 
-/// Read `records`, those of a frame or a rejoined message at `place` the member in row `row` of `table` sent, for what they
+/// Read `records`, those of a frame at `place` the member in row `row` of `table` sent, for what they
 /// show of the list of keys the session names its group's by (`MulticastDispatcher::hear_shown`), as
 /// far as they decode. The walk of `on_event` shows them, which is handed none here. Whether the group
 /// is to be named every key in full by them.
@@ -1120,7 +1120,7 @@ fn hear_what_shows<
     table: &MulticastDispatcher<MAX_PEERS, Grow, W>,
     row: usize,
     records: &[u8],
-    (reliable, sn, priority): (bool, u64, crate::qos::Priority),
+    place: (bool, u64, crate::qos::Priority),
     on_event: &mut Held<'_, F>,
 ) -> bool {
     let lacks = core::cell::Cell::new(false);
@@ -1128,11 +1128,27 @@ fn hear_what_shows<
         lacks.set(lacks.get() | table.hear_shown(row, record));
         true
     };
-    let look: &crate::driver_loop::Look<'_> = &look;
+    show_records(table.chain_rules(), records, place, &look, |walk| {
+        // One that does not decode ends the walk that hands them out too, where it is told.
+        let _ = on_event.show(walk);
+    });
+    lacks.get()
+}
+
+/// Show `look` each record of `records`, those of a frame or a rejoined message at `place`, by `walk`,
+/// the walk of the sink they are handed to after.
+#[cfg(wz_hears_lists)]
+pub(crate) fn show_records(
+    rules: crate::ext_admit::ChainRules,
+    records: &[u8],
+    (reliable, sn, priority): (bool, u64, crate::qos::Priority),
+    look: &crate::driver_loop::Look<'_>,
+    walk: impl FnOnce(&mut crate::driver_loop::LentWalk<'_>),
+) {
     #[cfg(feature = "transport-stats")]
     let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
-    let mut walk = crate::driver_loop::LentWalk::new(
-        table.chain_rules(),
+    let mut shown = crate::driver_loop::LentWalk::new(
+        rules,
         records,
         reliable,
         sn,
@@ -1142,9 +1158,7 @@ fn hear_what_shows<
         &mut uncounted,
     )
     .shown_to(&look);
-    // One that does not decode ends the walk that hands them out too, where it is told.
-    let _ = on_event.show(&mut walk);
-    lacks.get()
+    walk(&mut shown);
 }
 
 /// The reassembly-aware RX dispatch: [`dispatch_multicast_inbound`] PLUS the
