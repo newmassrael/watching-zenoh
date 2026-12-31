@@ -153,8 +153,8 @@ fn a_put_held_by_a_link_alone_sleeps_for_its_room_beside_a_group() {
         let _ = scene.sim.take_asked_waits();
         let (sent, took) = scene.put(CongestionControl::Block);
         assert!(took >= CLOSE_WAIT, "seed {seed:#x}: {took} us, {sent:?}");
-        let waits = scene.sim.take_asked_waits().len();
-        assert!(waits < SLEEPS, "seed {seed:#x}: {waits} waits");
+        let waits = scene.sim.take_asked_waits();
+        assert!(waits.len() < SLEEPS, "seed {seed:#x}: {waits:?}");
         SessionDrive::close(&*scene.member);
     });
 }
