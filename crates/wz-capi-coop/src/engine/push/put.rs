@@ -5684,12 +5684,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             unreached
         };
         match pass {
+            // A link of the set, or the session, went in the wait, with no face sent the put whole.
+            NodesPass::Ended(Ok(_)) | NodesPass::Short | NodesPass::Lost if wait.gone() => lost,
             NodesPass::Ended(sent) => match wait.answer(sent) {
                 Err(FanoutError::LinkLost) => lost,
                 sent => (Answer::Through(keyexpr), sent),
             },
-            // A link of the set, or the session, went in the wait, with no face sent the put.
-            NodesPass::Short | NodesPass::Lost if wait.gone() => lost,
             NodesPass::Short => {
                 // Whoever sent it: a pass that asks for promises alone counts no drop itself.
                 self.count_unsent_drop();
