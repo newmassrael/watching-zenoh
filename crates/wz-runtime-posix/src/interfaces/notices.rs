@@ -8,7 +8,6 @@
 //! (`super::standing`). Taken at the join, with nothing from the heap.
 
 use core::ffi::c_int;
-use core::mem::size_of;
 
 use wz_runtime_coop::session_drive::WaitOn;
 
