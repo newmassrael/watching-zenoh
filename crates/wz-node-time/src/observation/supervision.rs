@@ -55,21 +55,8 @@ impl Expiry {
     }
 }
 
-/// The program's callback, called once for each checkpoint that expires, with the checkpoint's
-/// number.
-pub type NumberFn = unsafe extern "C" fn(checkpoint: u8, context: *mut c_void);
-
 /// The program's callback, called once for each checkpoint that expires, with the expiry lent to it.
 pub type CallbackFn = unsafe extern "C" fn(expiry: *const Expiry, context: *mut c_void);
-
-/// A callback, in the arguments of the ABI that set it.
-#[derive(Clone, Copy)]
-pub enum ExpiryCall {
-    /// The checkpoint by its number.
-    Number(NumberFn),
-    /// The expiry, lent.
-    Lent(CallbackFn),
-}
 
 /// A checkpoint that is not supervised.
 pub const STATE_DISARMED: u8 = 0;
@@ -84,16 +71,16 @@ pub const STATE_NO_SUCH_CHECKPOINT: u8 = 255;
 
 struct Doors {
     supervisor: BuildSupervisor,
-    callback: Place<ExpiryCall>,
+    callback: Place<CallbackFn>,
     origin: Instant,
 }
 
 // SAFETY: the callback's is the one place there is.
 unsafe impl Holds for Doors {
-    type Call = ExpiryCall;
+    type Call = CallbackFn;
     type Name = ();
 
-    fn place(&mut self, (): ()) -> Option<&mut Place<ExpiryCall>> {
+    fn place(&mut self, (): ()) -> Option<&mut Place<CallbackFn>> {
         Some(&mut self.callback)
     }
 }
@@ -143,7 +130,7 @@ fn locked() -> MutexGuard<'static, Doors> {
 /// `call` and `drop` must be safe to call with `context` from every thread that calls [`check`] or
 /// this, and `context` valid, until `drop` has run; without one, until no call runs after the
 /// callback was let go of.
-pub unsafe fn set_callback(call: Option<ExpiryCall>, drop: Option<DropFn>, context: *mut c_void) {
+pub unsafe fn set_callback(call: Option<CallbackFn>, drop: Option<DropFn>, context: *mut c_void) {
     // SAFETY: the contract of this function is the closure's.
     let callback = unsafe { Closure::new(call, drop, context) }.with_its_call();
     let let_go = locked().callback.put(callback);
@@ -211,19 +198,14 @@ pub fn check(around: impl Fn(&mut dyn FnMut())) {
         // exactly one check. A build without the log writes nothing.
         #[cfg(feature = "event-ring")]
         super::events::emit_supervision_expired(index);
-        let checkpoint = index as u8;
+        let expiry = Expiry::of(index as u8);
         program_closure::call(
             doors(),
             |_| Some(()),
             |call, context| {
                 // SAFETY: the program's callback, under the contract of its closure
                 // (`Closure::new`); the expiry outlives the call.
-                around(&mut || unsafe {
-                    match call {
-                        ExpiryCall::Number(call) => call(checkpoint, context),
-                        ExpiryCall::Lent(call) => call(&Expiry::of(checkpoint), context),
-                    }
-                });
+                around(&mut || unsafe { call(&expiry, context) });
             },
         );
         locked().supervisor.hook_done(index);

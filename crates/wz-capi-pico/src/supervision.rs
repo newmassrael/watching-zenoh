@@ -28,7 +28,7 @@
 
 use core::ffi::c_void;
 
-use wz_node_time::observation::supervision::{self as supervisor, ExpiryCall};
+use wz_node_time::observation::supervision as supervisor;
 use wz_node_time::observation::Refusal;
 
 use crate::closures::{zext_moved_closure_supervision_t, zext_supervision_expiry_t as Lent};
@@ -102,7 +102,7 @@ pub unsafe extern "C" fn zext_supervision_set_callback(
             >(call)
         });
         // SAFETY: the caller's contract is the closure's.
-        unsafe { supervisor::set_callback(call.map(ExpiryCall::Lent), drop, context) };
+        unsafe { supervisor::set_callback(call, drop, context) };
         Z_OK
     })
 }

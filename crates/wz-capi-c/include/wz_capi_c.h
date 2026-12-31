@@ -1363,8 +1363,20 @@ uint32_t wz_capi_c_event_dropped(void);
  * The expiry is written to the event log first, in a build that has it.
  */
 
-/* A checkpoint missed its deadline: its number. */
-typedef void (*wz_capi_c_supervision_callback_fn)(uint8_t checkpoint, void *context);
+/* A supervised checkpoint that missed its deadline, lent to the callback
+ * for the call only. 16 bytes on a 64-bit target, 12 on a 32-bit one.
+ * struct_size is the bytes the library filled: a later revision appends
+ * members at the end, so a callback reads a member only when it ends at or
+ * under struct_size. @abi-revision(supervision-expiry-lent-c). */
+typedef struct wz_capi_c_supervision_expiry_t {
+    size_t struct_size;  /* the bytes the library filled */
+    uint8_t checkpoint;  /* the checkpoint's number */
+    uint8_t reserved[7]; /* zero */
+} wz_capi_c_supervision_expiry_t;
+
+/* A checkpoint missed its deadline. */
+typedef void (*wz_capi_c_supervision_callback_fn)(const wz_capi_c_supervision_expiry_t *expiry,
+                                                  void *context);
 
 typedef uint8_t wz_capi_c_supervision_state_t;
 #define WZ_CAPI_C_SUPERVISION_DISARMED ((wz_capi_c_supervision_state_t)0)

@@ -169,10 +169,11 @@ typedef struct expiries_t {
     uint8_t checkpoint;
 } expiries_t;
 
-static void count_an_expiry(uint8_t checkpoint, void *context) {
+static void count_an_expiry(const wz_capi_c_supervision_expiry_t *expiry, void *context) {
     expiries_t *seen = context;
+    CHECK(expiry->struct_size == sizeof *expiry, "the whole expiry is lent");
     seen->calls++;
-    seen->checkpoint = checkpoint;
+    seen->checkpoint = expiry->checkpoint;
 }
 
 static void count_its_drop(void *context) { ((expiries_t *)context)->drops++; }

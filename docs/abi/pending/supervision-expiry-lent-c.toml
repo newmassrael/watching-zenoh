@@ -1,0 +1,10 @@
+family = "capi-c"
+summary = '''
+The callback of `wz_capi_c_supervision_set_callback` is lent a `wz_capi_c_supervision_expiry_t`, which holds
+the checkpoint's number, in place of the number itself: `void (*)(const wz_capi_c_supervision_expiry_t *expiry,
+void *context)`. It reads `expiry->checkpoint`. The struct begins with its size and may grow at its end, so a
+later member asks for no other callback.
+'''
+change = "break"
+reason = '''the owner approved this change on 2026-12-31'''
+approved_by = "the owner, 2026-12-31"
