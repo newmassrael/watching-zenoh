@@ -5,8 +5,8 @@
 //! again (STORAGE OF THE PROGRAM'S in `zext.h`): once its own handle went and the last holder's call
 //! returned, for each thing that may hold one, whether the table has a drop or not.
 //!
-//! So does the storage a program lends a session's arena or a history, from an address no alignment is
-//! asked of.
+//! So does the storage a program lends a session's arena, a history or an object of the end-to-end
+//! functions, from an address no alignment is asked of.
 //!
 //! Each object lies in pages of its own, closed as soon as the storage is the program's: a read or a
 //! write of the library's past that ends the test process. With a drop the pages are closed inside
@@ -36,7 +36,7 @@ use wz_capi_pico::entropy::{
     zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
     zext_entropy_new_in, zext_entropy_storage_size, zext_entropy_t, zext_owned_entropy_t,
 };
-#[cfg(feature = "advanced-lent-storage")]
+#[cfg(any(feature = "advanced-lent-storage", feature = "e2e-supervision"))]
 use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_loaned_time_base_t, zext_owned_time_base_t,
@@ -974,30 +974,81 @@ fn a_historys_bytes_start_anywhere_and_are_free_from_their_release() {
     drop_session(session);
 }
 
+/// The storage of a supervisor of two streams and cells of eight bytes.
+#[cfg(feature = "e2e-supervision")]
+unsafe extern "C" fn two_streams(out: *mut usize) -> ZResult {
+    // SAFETY: the storage's own count.
+    unsafe { wz_capi_pico::stream_supervision::zext_stream_supervisor_storage_size(2, 8, out) }
+}
+
+/// A supervisor's table starts at any address, holds each of its streams and what the last of them
+/// carried, and is the program's again from the supervisor's drop. Turned red by rows laid at the
+/// address given, a cell past the storage, or a supervisor that reads its table after its drop.
+#[cfg(feature = "e2e-supervision")]
+#[test]
+fn a_supervisors_table_starts_anywhere_and_is_free_after_its_drop() {
+    use wz_capi_pico::stream_supervision::{
+        zext_owned_stream_supervisor_t, zext_stream_supervisor_add, zext_stream_supervisor_drop,
+        zext_stream_supervisor_loan, zext_stream_supervisor_loan_mut, zext_stream_supervisor_move,
+        zext_stream_supervisor_new_in, zext_stream_supervisor_poll,
+        zext_stream_supervisor_received,
+    };
+    use wz_host_test_support::program_storage::lies_in_what_it_was_told;
+    let _program = crate::programs::admit();
+    // SAFETY: the supervisor is dropped before each call answers.
+    unsafe {
+        lies_in_what_it_was_told(two_streams, Z_EINVAL, |bytes, len| {
+            let mut supervisor: zext_owned_stream_supervisor_t = core::mem::zeroed();
+            let library = core::ptr::null();
+            let made = zext_stream_supervisor_new_in(&mut supervisor, bytes, len, 2, 8, 0, library);
+            if made != Z_OK {
+                return made;
+            }
+            for sender in 0..2 {
+                let mut stream = u32::MAX;
+                let setup = zext_stream_supervisor_loan_mut(&mut supervisor);
+                let added = zext_stream_supervisor_add(setup, 1_000, 2, sender, true, &mut stream);
+                assert_eq!((added, stream), (Z_OK, sender));
+                let payload = [0xC3u8; 8];
+                assert_eq!(
+                    zext_stream_supervisor_received(setup, stream, payload.as_ptr(), 8),
+                    Z_OK
+                );
+            }
+            let mut lost = usize::MAX;
+            assert_eq!(
+                zext_stream_supervisor_poll(zext_stream_supervisor_loan(&supervisor), &mut lost),
+                Z_OK
+            );
+            assert_eq!(lost, 0);
+            zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut supervisor));
+            made
+        });
+    }
+}
+
 /// A stream supervisor holds the time base it judges by until its drop. Turned red by a supervisor
 /// that borrows it, or keeps it.
 #[cfg(feature = "e2e-supervision")]
 #[test]
 fn a_stream_supervisor_holds_its_time_base_until_its_drop() {
     use wz_capi_pico::stream_supervision::{
-        zext_owned_stream_supervisor_t, zext_stream_slot_t, zext_stream_supervisor_drop,
-        zext_stream_supervisor_loan, zext_stream_supervisor_move, zext_stream_supervisor_new,
-        zext_stream_supervisor_poll,
+        zext_owned_stream_supervisor_t, zext_stream_supervisor_drop, zext_stream_supervisor_loan,
+        zext_stream_supervisor_move, zext_stream_supervisor_new_in, zext_stream_supervisor_poll,
     };
     let _program = crate::programs::admit();
     for told in TOLD {
         let mut supplied = Supplied::new(told);
-        // SAFETY: slots and values of this frame, which outlive the supervisor.
+        let table = ProgramStorage::of(two_streams);
+        // SAFETY: a storage of this frame, which outlives the supervisor.
         unsafe {
-            let mut slots: [zext_stream_slot_t; 2] = core::mem::zeroed();
-            let mut values = [0u8; 16];
             let mut supervisor: zext_owned_stream_supervisor_t = core::mem::zeroed();
             assert_eq!(
-                zext_stream_supervisor_new(
+                zext_stream_supervisor_new_in(
                     &mut supervisor,
-                    slots.as_mut_ptr(),
-                    slots.len(),
-                    values.as_mut_ptr(),
+                    table.at(),
+                    table.bytes(),
+                    2,
                     8,
                     0,
                     supplied.time().cast(),

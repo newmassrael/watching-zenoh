@@ -2222,7 +2222,7 @@ fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
 /// document does not state keeps the build's value, and a second call replaces the first.
 ///
 /// The process's first machine of those takes the limits: the first call of a
-/// `zext_supervision_*` door, `zext_stream_supervisor_new`, `zext_message_catalog_new`,
+/// `zext_supervision_*` door, `zext_stream_supervisor_new_in`, `zext_message_catalog_new`,
 /// `zext_e2e_receiver_new` or a door that makes an instance keyer, and in a build with
 /// `event-ring` or `clock-source` the process's first object, which lays the event log and the
 /// clock registry in the block it reserves (`crate::process_pool`). A call after it is refused with `Z_EINVAL` and the process keeps the limits it took.

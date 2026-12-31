@@ -149,13 +149,13 @@ fuzz_target!(|data: &[u8]| {
         last_value: Cell::new(false),
         told: RefCell::new(Vec::new()),
     });
+    let mut bytes = usize::MAX;
+    // SAFETY: a writable count.
+    let sized = unsafe { zext_stream_supervisor_storage_size(rows, cell, &mut bytes) };
+    stated("stream_supervisor_storage_size", sized, &[Z_OK, Z_EINVAL]);
+    assert_eq!(sized == Z_OK, bytes != 0, "stream_supervisor_storage_size");
     // The program's storage, anything in it: the supervisor writes it before it reads it.
-    let mut slots: Vec<zext_stream_slot_t> =
-        vec![
-            unsafe { core::mem::transmute::<[u32; 5], zext_stream_slot_t>([0xA5A5_A5A5; 5]) };
-            rows
-        ];
-    let mut values = vec![0x3Cu8; (rows * cell).max(1)];
+    let table = ProgramStorage::holding(bytes, 1);
 
     let calls = zext_time_base_t {
         struct_size: core::mem::size_of::<zext_time_base_t>(),
@@ -175,11 +175,11 @@ fuzz_target!(|data: &[u8]| {
     // SAFETY: the storage and the clock outlive the supervisor, which is dropped below; the
     // supervisor holds the time base it is lent, so the program's is let go after.
     let rc = unsafe {
-        let rc = zext_stream_supervisor_new(
+        let rc = zext_stream_supervisor_new_in(
             &mut owned,
-            slots.as_mut_ptr(),
+            table.at(),
+            table.bytes(),
             rows,
-            values.as_mut_ptr(),
             cell,
             start_delay_ms,
             zext_time_base_loan(&time_base),
@@ -188,6 +188,7 @@ fuzz_target!(|data: &[u8]| {
         rc
     };
     stated("stream_supervisor_new", rc, &[Z_OK, Z_EINVAL]);
+    assert_eq!(rc, sized, "the size and the supervisor are refused alike");
     let held = unsafe { zext_internal_stream_supervisor_check(&owned) };
     assert_eq!(
         held,

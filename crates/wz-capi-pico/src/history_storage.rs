@@ -482,7 +482,9 @@ pub unsafe extern "C" fn zext_history_storage_size(
     out: *mut usize,
 ) -> ZResult {
     // SAFETY: the caller's.
-    crate::ffi::guarded(|| unsafe { size_into(out, told(lent_span_bytes(samples, sample_bytes))) })
+    crate::ffi::guarded(|| unsafe {
+        size_into(out, Ok(told(lent_span_bytes(samples, sample_bytes))))
+    })
 }
 
 /// Declare an advanced subscriber as `ze_declare_advanced_subscriber` does, which holds the
@@ -627,7 +629,9 @@ pub unsafe extern "C" fn zext_advanced_subscriber_storage_size(
     out: *mut usize,
 ) -> ZResult {
     // SAFETY: the caller's.
-    crate::ffi::guarded(|| unsafe { size_into(out, told(hold_back_bytes(samples, sample_bytes))) })
+    crate::ffi::guarded(|| unsafe {
+        size_into(out, Ok(told(hold_back_bytes(samples, sample_bytes))))
+    })
 }
 
 /// Set the clock the advanced publishers of `session` stamp their samples' times from, in place of

@@ -380,7 +380,7 @@ Two steps of the table were dropped on reading their source, their premise false
 
 - **ES1.** The supervisor's task is already a thread of the host's own pool
   (`wz_host_sync::spawn_fn`, `wz-capi-pico/src/stream_supervision.rs`), and a supervisor belongs
-  to no session (`zext_stream_supervisor_new` takes the program's table and clock, no session), so
+  to no session (`zext_stream_supervisor_new_in` takes the program's storage and clock, no session), so
   there is no runtime whose task it could run on. What `zext_stream_supervisor_start_task` holds is
   that thread's start, its stop pair and the period's wait, the door's own work.
 - **AT4.** A link's receive ring takes its bound's storage with the link's row

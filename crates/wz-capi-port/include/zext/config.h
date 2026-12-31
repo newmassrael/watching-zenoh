@@ -369,7 +369,7 @@ zext_config_apply_file(z_loaned_config_t *config, const char *path);
  * revision @abi-revision(zext-final-form).
  *
  * ORDER. The process's first such machine takes the limits: the first call
- * of a zext_supervision_* function, zext_stream_supervisor_new,
+ * of a zext_supervision_* function, zext_stream_supervisor_new_in,
  * zext_message_catalog_new, zext_e2e_receiver_new or a function that makes an
  * instance keyer, and, with the event-ring or the clock-source capability,
  * the process's first object (z_config_default or any other), which lays the

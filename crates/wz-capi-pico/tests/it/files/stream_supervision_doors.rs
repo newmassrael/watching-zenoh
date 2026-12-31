@@ -33,7 +33,6 @@ use wz_capi_pico::time_base::{
     zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
     zext_time_base_new_in, zext_time_base_storage_size, zext_time_base_t,
 };
-#[cfg(feature = "time-base")]
 use wz_host_test_support::program_storage::ProgramStorage;
 
 /// The program's model time: the milliseconds it sets, which its time base hands the library as
@@ -121,17 +120,11 @@ unsafe extern "C" fn on_loss(loss: *const LossEvent, context: *mut c_void) {
     });
 }
 
-/// The program's storage for a table of four streams and a cell of eight bytes each.
-struct Storage {
-    slots: [zext_stream_slot_t; 4],
-    values: [u8; 32],
-}
-
-/// A supervisor over `storage`, judged by a time base over `clock` (the library's own clock for
+/// A supervisor of four streams and a cell of eight bytes each over `storage`, judged by a time base over `clock` (the library's own clock for
 /// none), telling `losses`; its start delay is `start_delay_ms`. The program's time base is
 /// dropped once the supervisor holds it.
 fn supervisor(
-    storage: &mut Storage,
+    storage: &ProgramStorage,
     #[cfg(feature = "time-base")] clock: Option<&ModelClock>,
     losses: &Losses,
     start_delay_ms: u32,
@@ -145,10 +138,10 @@ fn supervisor(
                 now_ns: Some(read_ns),
                 drop: None,
             };
-            let storage = ProgramStorage::leaked(zext_time_base_storage_size);
+            let hold = ProgramStorage::leaked(zext_time_base_storage_size);
             let mut made = std::mem::zeroed::<zext_owned_time_base_t>();
             assert_eq!(
-                zext_time_base_new_in(&mut made, storage.at(), storage.bytes(), &calls),
+                zext_time_base_new_in(&mut made, hold.at(), hold.bytes(), &calls),
                 Z_OK
             );
             made
@@ -161,11 +154,11 @@ fn supervisor(
         let reading = std::ptr::null();
         let mut owned = std::mem::zeroed::<zext_owned_stream_supervisor_t>();
         assert_eq!(
-            zext_stream_supervisor_new(
+            zext_stream_supervisor_new_in(
                 &mut owned,
-                storage.slots.as_mut_ptr(),
-                storage.slots.len(),
-                storage.values.as_mut_ptr(),
+                storage.at(),
+                storage.bytes(),
+                4,
                 8,
                 start_delay_ms,
                 reading,
@@ -202,12 +195,18 @@ fn supervisor(
     }
 }
 
-fn storage() -> Storage {
-    // Anything the program left in its storage: the supervisor writes it before it reads it.
-    Storage {
-        slots: unsafe { std::mem::transmute::<[u8; 80], [zext_stream_slot_t; 4]>([0xA7; 80]) },
-        values: [0x3C; 32],
-    }
+/// The program's storage for a supervisor of `streams` streams and cells of `cell` bytes.
+fn storage_of(streams: usize, cell: usize) -> ProgramStorage {
+    let mut bytes = 0;
+    assert_eq!(
+        unsafe { zext_stream_supervisor_storage_size(streams, cell, &mut bytes) },
+        Z_OK
+    );
+    ProgramStorage::holding(bytes, 1)
+}
+
+fn storage() -> ProgramStorage {
+    storage_of(4, 8)
 }
 
 fn poll(this: *const zext_loaned_stream_supervisor_t) -> usize {
@@ -240,10 +239,10 @@ fn drop_supervisor(owned: &mut zext_owned_stream_supervisor_t) {
 #[test]
 fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll() {
     let _program = crate::programs::admit();
-    let mut storage = storage();
+    let storage = storage();
     let clock = ModelClock::at(5_000);
     let losses = Losses::default();
-    let mut owned = supervisor(&mut storage, Some(&clock), &losses, 100);
+    let mut owned = supervisor(&storage, Some(&clock), &losses, 100);
     let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     // A deadline of 15 x 2 = 30 ms.
     let stream = add(this, 15, 0xB0B);
@@ -314,10 +313,10 @@ fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll() 
 #[test]
 fn an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing() {
     let _program = crate::programs::admit();
-    let mut storage = storage();
+    let storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
-    let mut owned = supervisor(&mut storage, Some(&clock), &losses, 0);
+    let mut owned = supervisor(&storage, Some(&clock), &losses, 0);
     let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     let fitted = add(this, 10, 1);
     let absent = add(this, 10, 2);
@@ -384,12 +383,12 @@ fn an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing() {
 #[test]
 fn a_supervisor_with_no_time_base_runs_on_the_library_s_clock() {
     let _program = crate::programs::admit();
-    let mut storage = storage();
+    let storage = storage();
     let losses = Losses::default();
     #[cfg(feature = "time-base")]
-    let mut owned = supervisor(&mut storage, None, &losses, 0);
+    let mut owned = supervisor(&storage, None, &losses, 0);
     #[cfg(not(feature = "time-base"))]
-    let mut owned = supervisor(&mut storage, &losses, 0);
+    let mut owned = supervisor(&storage, &losses, 0);
     let stream = add(
         unsafe { zext_stream_supervisor_loan_mut(&mut owned) },
         60_000,
@@ -414,23 +413,21 @@ fn a_supervisor_with_no_time_base_runs_on_the_library_s_clock() {
     drop_supervisor(&mut owned);
 }
 
-/// An array longer than the process's limit is refused where it is given, with a code no other
-/// refusal of the call has; one as long as the limit is filled. Turned red by an array taken whose
-/// last rows no stream can have.
+/// More streams than the process's limit are refused where they are asked for, with a code no other
+/// refusal of the call has; a table of the limit is filled. Turned red by a table taken whose last
+/// rows no stream can have.
 #[test]
-fn an_array_longer_than_the_processs_limit_is_refused_when_it_is_given() {
+fn more_streams_than_the_processs_limit_are_refused_when_they_are_asked_for() {
     let _program = crate::programs::admit();
     let limit = wz_session_core::caps::E2E_SUPERVISED_STREAMS;
-    let mut slots: Vec<zext_stream_slot_t> =
-        (0..=limit).map(|_| unsafe { std::mem::zeroed() }).collect();
-    let mut values = vec![0u8; limit + 1];
-    let mut new = |rows: usize| unsafe {
+    let storage = storage_of(limit + 1, 1);
+    let new = |rows: usize| unsafe {
         let mut owned = std::mem::zeroed::<zext_owned_stream_supervisor_t>();
-        let code = zext_stream_supervisor_new(
+        let code = zext_stream_supervisor_new_in(
             &mut owned,
-            slots.as_mut_ptr(),
+            storage.at(),
+            storage.bytes(),
             rows,
-            values.as_mut_ptr(),
             1,
             0,
             std::ptr::null(),
@@ -456,12 +453,12 @@ fn an_array_longer_than_the_processs_limit_is_refused_when_it_is_given() {
 #[test]
 fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
     let _program = crate::programs::admit();
-    let mut storage = storage();
+    let storage = storage();
     let losses = Losses::default();
     #[cfg(feature = "time-base")]
-    let mut owned = supervisor(&mut storage, None, &losses, 0);
+    let mut owned = supervisor(&storage, None, &losses, 0);
     #[cfg(not(feature = "time-base"))]
-    let mut owned = supervisor(&mut storage, &losses, 0);
+    let mut owned = supervisor(&storage, &losses, 0);
     let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     unsafe {
         assert_eq!(
@@ -642,10 +639,10 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 /// One run of [`a_task_of_the_library_polls_until_it_is_stopped`].
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 fn task_polls_until_it_is_stopped() {
-    let mut storage = storage();
+    let storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
-    let mut owned = supervisor(&mut storage, Some(&clock), &losses, 0);
+    let mut owned = supervisor(&storage, Some(&clock), &losses, 0);
     let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     let stream = add(this, 10, 4);
     unsafe {
@@ -703,10 +700,10 @@ fn task_polls_until_it_is_stopped() {
 /// One run of [`a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task`].
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 fn closure_of_a_poll_asks_for_the_stop() {
-    let mut storage = storage();
+    let storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
-    let mut owned = supervisor(&mut storage, Some(&clock), &losses, 0);
+    let mut owned = supervisor(&storage, Some(&clock), &losses, 0);
     let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     let stream = add(this, 10, 4);
     assert_eq!(poll(this), 0, "the poll at time 0 activates the supervisor");
@@ -737,7 +734,7 @@ fn closure_of_a_poll_asks_for_the_stop() {
 /// on it: the first poll from here on, the task's a period from now or the program's, tells the loss.
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 fn overdue_with_a_task(
-    storage: &mut Storage,
+    storage: &ProgramStorage,
     clock: &ModelClock,
     losses: &Losses,
 ) -> zext_owned_stream_supervisor_t {
@@ -763,10 +760,10 @@ fn sleep_into_the_closure() {
 /// One run of [`two_stops_at_once_both_return_after_the_task_has_ended`].
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 fn two_threads_stop_the_task() {
-    let mut storage = storage();
+    let storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
-    let mut owned = overdue_with_a_task(&mut storage, &clock, &losses);
+    let mut owned = overdue_with_a_task(&storage, &clock, &losses);
     let this = AtomicPtr::new(unsafe { zext_stream_supervisor_loan_mut(&mut owned) });
     losses
         .stops
@@ -789,10 +786,10 @@ fn two_threads_stop_the_task() {
 /// task: it is refused, and that thread told `Z_OK` once the task has ended.
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 fn closure_of_the_task_asks_while_it_is_being_stopped(asks: Asks) {
-    let mut storage = storage();
+    let storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
-    let mut owned = overdue_with_a_task(&mut storage, &clock, &losses);
+    let mut owned = overdue_with_a_task(&storage, &clock, &losses);
     let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     asks(&losses).store(this, Ordering::SeqCst);
     sleep_into_the_closure();
@@ -806,10 +803,10 @@ fn closure_of_the_task_asks_while_it_is_being_stopped(asks: Asks) {
 /// which the task waits.
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 fn closure_of_a_poll_asks_while_the_task_is_being_stopped(asks: Asks) {
-    let mut storage = storage();
+    let storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
-    let mut owned = overdue_with_a_task(&mut storage, &clock, &losses);
+    let mut owned = overdue_with_a_task(&storage, &clock, &losses);
     let this = AtomicPtr::new(unsafe { zext_stream_supervisor_loan_mut(&mut owned) });
     asks(&losses).store(this.load(Ordering::SeqCst), Ordering::SeqCst);
     let stopped = wz_host_sync::model::scope(|scope| {

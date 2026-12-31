@@ -562,8 +562,7 @@ mod supervision {
 
     struct Supervisor {
         owned: zext_owned_stream_supervisor_t,
-        _slots: Box<[zext_stream_slot_t; 4]>,
-        _values: Box<[u8; 64]>,
+        _storage: ProgramStorage,
     }
 
     fn supervisor(
@@ -571,16 +570,17 @@ mod supervision {
         time_base: *const zext_loaned_time_base_t,
         losses: &Losses,
     ) -> Supervisor {
-        let mut slots: Box<[zext_stream_slot_t; 4]> = Box::new(unsafe { std::mem::zeroed() });
-        let mut values = Box::new([0u8; 64]);
         unsafe {
+            let mut len = 0;
+            assert_eq!(zext_stream_supervisor_storage_size(4, 16, &mut len), Z_OK);
+            let storage = ProgramStorage::holding(len, 1);
             let mut owned: zext_owned_stream_supervisor_t = std::mem::zeroed();
             assert_eq!(
-                zext_stream_supervisor_new(
+                zext_stream_supervisor_new_in(
                     &mut owned,
-                    slots.as_mut_ptr(),
-                    slots.len(),
-                    values.as_mut_ptr(),
+                    storage.at(),
+                    storage.bytes(),
+                    4,
                     16,
                     start_delay_ms,
                     time_base,
@@ -610,8 +610,7 @@ mod supervision {
             );
             Supervisor {
                 owned,
-                _slots: slots,
-                _values: values,
+                _storage: storage,
             }
         }
     }

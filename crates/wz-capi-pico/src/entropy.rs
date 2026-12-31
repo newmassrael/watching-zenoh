@@ -226,7 +226,12 @@ unsafe fn hold_of(this_: *const zext_loaned_entropy_t) -> Option<ManuallyDrop<En
 #[no_mangle]
 pub unsafe extern "C" fn zext_entropy_storage_size(out: *mut usize) -> ZResult {
     // SAFETY: the caller's.
-    guarded(|| unsafe { size_into(out, Some(Lent::told(StorageHold::<ProgramEntropy>::LAYOUT))) })
+    guarded(|| unsafe {
+        size_into(
+            out,
+            Ok(Some(Lent::told(StorageHold::<ProgramEntropy>::LAYOUT))),
+        )
+    })
 }
 
 /// An entropy source over the program's calls in `entropy`, which are copied no further than its

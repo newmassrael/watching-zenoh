@@ -110,7 +110,7 @@ unsafe fn hold_of(this_: *const zext_loaned_time_base_t) -> Option<ManuallyDrop<
 #[no_mangle]
 pub unsafe extern "C" fn zext_time_base_storage_size(out: *mut usize) -> ZResult {
     // SAFETY: the caller's.
-    guarded(|| unsafe { size_into(out, Some(Lent::told(TIME_BASE_LAYOUT))) })
+    guarded(|| unsafe { size_into(out, Ok(Some(Lent::told(TIME_BASE_LAYOUT)))) })
 }
 
 /// A time base over the program's calls in `time_base`, which are copied no further than its

@@ -42,9 +42,14 @@ impl ProgramStorage {
 
     /// As much as `size` answers, starting `from` bytes past an address on 16.
     pub fn starting(size: SizeCall, from: usize) -> Self {
-        let bytes = asked(size);
+        Self::holding(asked(size), from)
+    }
+
+    /// `bytes` bytes, as many as a size call of more arguments answered, starting `from` bytes past an
+    /// address on 16.
+    pub fn holding(bytes: usize, from: usize) -> Self {
         let layout = layout(from + bytes);
-        // SAFETY: the layout holds a byte at least.
+        // SAFETY: the layout holds a byte at least (`layout`).
         let memory = unsafe { alloc(layout) };
         let memory = NonNull::new(memory).unwrap_or_else(|| handle_alloc_error(layout));
         Self::set(memory, from, bytes, false)
@@ -197,8 +202,9 @@ fn asked(size: SizeCall) -> usize {
     bytes
 }
 
+/// The layout of `bytes` bytes, of one where there is none, as a heap gives no block of none.
 fn layout(bytes: usize) -> Layout {
-    Layout::from_size_align(bytes, LINE).expect("a storage's layout")
+    Layout::from_size_align(bytes.max(1), LINE).expect("a storage's layout")
 }
 
 #[cfg(test)]
@@ -230,6 +236,7 @@ mod tests {
             }
         }
         assert_eq!(ProgramStorage::of(twenty).at() as usize % 2, 1);
+        assert_eq!(ProgramStorage::holding(0, 3).bytes(), 0);
         // SAFETY: nothing lies in it.
         unsafe { ProgramStorage::closed_when_taken_back(twenty).take_back() };
     }

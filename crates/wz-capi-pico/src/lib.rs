@@ -747,6 +747,7 @@ mod last_timestamp;
 #[cfg(any(
     feature = "advanced-lent-storage",
     feature = "app-transport",
+    feature = "e2e-supervision",
     feature = "entropy-source",
     feature = "memory-provider",
     feature = "object-pool-region",

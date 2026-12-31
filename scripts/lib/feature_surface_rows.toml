@@ -711,7 +711,7 @@
 "off_axis wz-capi-pico e2e-sender-demux" = ""
 
 # `e2e-supervision` gates `pub mod stream_supervision`, whose public items are wz's own
-# doors `zext_stream_supervisor_new`, `_add`, `_received`, `_set_condition`,
+# doors `zext_stream_supervisor_storage_size`, `_new_in`, `_add`, `_received`, `_set_condition`,
 # `_set_sender_present`, `_set_callback`, `_poll`, `_get_stream_errors`,
 # `_get_node_errors`, `_get_phase`, `_get_notify`, `_start_task`, `_stop_task`, `_loan`,
 # `_loan_mut`, `_move`, `_drop` and the two

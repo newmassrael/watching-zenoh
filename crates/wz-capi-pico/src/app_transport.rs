@@ -238,7 +238,7 @@ pub(crate) unsafe fn transport_of<'a>(
 #[no_mangle]
 pub unsafe extern "C" fn zext_transport_storage_size(out: *mut usize) -> ZResult {
     // SAFETY: the caller's.
-    guarded(|| unsafe { size_into(out, Some(Lent::told(TransportHold::LAYOUT))) })
+    guarded(|| unsafe { size_into(out, Ok(Some(Lent::told(TransportHold::LAYOUT)))) })
 }
 
 /// A transport over the program's calls in `transport`, which is copied no further than its

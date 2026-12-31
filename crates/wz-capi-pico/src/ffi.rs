@@ -25,6 +25,15 @@ mod boundary;
 #[cfg(not(feature = "call-cause"))]
 pub(crate) use boundary::{aside, guarded, step};
 pub(crate) use boundary::{catch, guard_val, SendPtr};
+// Named where a door that answers the size of a storage is built.
+#[cfg(any(
+    feature = "advanced-lent-storage",
+    feature = "app-transport",
+    feature = "e2e-supervision",
+    feature = "entropy-source",
+    feature = "time-base"
+))]
+pub(crate) use boundary::size_into;
 
 /// Run an export body that returns a status code, its failure told to the calling thread's record
 /// of why a call failed.
@@ -47,29 +56,6 @@ pub(crate) fn step(call: impl FnOnce() -> crate::result::ZResult) -> crate::resu
 #[inline(always)]
 pub(crate) fn aside(call: impl FnOnce() -> crate::result::ZResult) -> crate::result::ZResult {
     crate::call_cause::aside(|| boundary::aside(call))
-}
-
-/// Write `size` to `out` (rule E4): `Z_OK`; `Z_ERR_NULL` for a null `out`;
-/// `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no size, a size past the address space, `out` then 0.
-///
-/// # Safety
-/// `out` is null or writable.
-#[cfg(any(
-    feature = "advanced-lent-storage",
-    feature = "app-transport",
-    feature = "entropy-source",
-    feature = "time-base"
-))]
-pub(crate) unsafe fn size_into(out: *mut usize, size: Option<usize>) -> crate::result::ZResult {
-    if out.is_null() {
-        return crate::result::Z_ERR_NULL;
-    }
-    let (value, code) = size.map_or((0, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY), |size| {
-        (size, crate::result::Z_OK)
-    });
-    // SAFETY: the caller's.
-    unsafe { out.write(value) };
-    code
 }
 
 /// A pico closure `{ context, call, drop }` adopted from the C side, generic

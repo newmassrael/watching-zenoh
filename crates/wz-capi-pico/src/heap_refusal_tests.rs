@@ -450,19 +450,21 @@ mod additional {
     #[test]
     fn a_full_heap_is_answered_by_the_supervisors_door() {
         use crate::stream_supervision::*;
+        use wz_host_test_support::program_storage::ProgramStorage;
         // SAFETY: the storage outlives each supervisor made over it, which is dropped here.
         unsafe {
-            let mut slots: [zext_stream_slot_t; 1] = core::mem::zeroed();
-            let mut values = [0u8; 8];
+            let mut len = 0;
+            assert_eq!(zext_stream_supervisor_storage_size(1, 8, &mut len), Z_OK);
+            let storage = ProgramStorage::holding(len, 1);
             let made = each_refused(|given| {
                 let mut this: zext_owned_stream_supervisor_t = core::mem::zeroed();
                 let answer = refused_at(given, || {
-                    zext_stream_supervisor_new(
+                    zext_stream_supervisor_new_in(
                         &mut this,
-                        slots.as_mut_ptr(),
-                        slots.len(),
-                        values.as_mut_ptr(),
-                        values.len(),
+                        storage.at(),
+                        storage.bytes(),
+                        1,
+                        8,
                         0,
                         core::ptr::null(),
                     )

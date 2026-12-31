@@ -135,11 +135,13 @@ int main(void) {
     CHECK(rc == Z_OK, "zext_time_base_new_in (rc %d)", (int)rc);
     if (rc != Z_OK) return ex_finish();
 
-    /* The table is the program's storage; status-only keeps no value, so no value area. */
-    static zext_stream_slot_t slots[2];
-    rc = zext_stream_supervisor_new(&supervisor, slots, 2, NULL, 0, 20, zext_time_base_loan(&time_base));
+    /* The table lies in memory of the program's too, for two streams; status-only keeps no value, so
+     * its cells are of 0 bytes. */
+    zext_stream_supervisor_storage_size(2, 0, &len);
+    void *table = malloc(len);
+    rc = zext_stream_supervisor_new_in(&supervisor, table, len, 2, 0, 20, zext_time_base_loan(&time_base));
     zext_time_base_drop(zext_time_base_move(&time_base));
-    CHECK(rc == Z_OK, "zext_stream_supervisor_new (rc %d)", (int)rc);
+    CHECK(rc == Z_OK, "zext_stream_supervisor_new_in (rc %d)", (int)rc);
     if (rc != Z_OK) return ex_finish();
     const zext_loaned_stream_supervisor_t *sv = zext_stream_supervisor_loan(&supervisor);
     zext_loaned_stream_supervisor_t *setup = zext_stream_supervisor_loan_mut(&supervisor);
@@ -233,6 +235,7 @@ int main(void) {
     }
 
     zext_stream_supervisor_drop(zext_stream_supervisor_move(&supervisor));
+    free(table);
     ex_counter_drop(&received);
     z_mutex_drop(z_mutex_move(&model.lock));
     return ex_finish();

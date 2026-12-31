@@ -1852,9 +1852,8 @@ const SUPERVISED_CELL: usize = 16;
 #[cfg(feature = "e2e-supervision")]
 struct Supervision {
     supervisor: wz_capi_pico::stream_supervision::zext_owned_stream_supervisor_t,
-    /// The table and the value cells, which the supervisor owns until it is dropped.
-    slots: Vec<wz_capi_pico::stream_supervision::zext_stream_slot_t>,
-    values: Vec<u8>,
+    /// Where it lies, the supervisor's until it is dropped.
+    storage: Vec<u8>,
     stream: u32,
 }
 
@@ -1862,21 +1861,25 @@ struct Supervision {
 impl Supervision {
     unsafe fn new() -> Self {
         use wz_capi_pico::stream_supervision::{
-            zext_stream_slot_t, zext_stream_supervisor_add, zext_stream_supervisor_loan_mut,
-            zext_stream_supervisor_new,
+            zext_stream_supervisor_add, zext_stream_supervisor_loan_mut,
+            zext_stream_supervisor_new_in, zext_stream_supervisor_storage_size,
         };
+        let mut len = 0;
+        assert_eq!(
+            zext_stream_supervisor_storage_size(SUPERVISED_STREAMS, SUPERVISED_CELL, &mut len),
+            Z_OK
+        );
         let mut supervision = Self {
             supervisor: std::mem::zeroed(),
-            slots: vec![std::mem::zeroed::<zext_stream_slot_t>(); SUPERVISED_STREAMS],
-            values: vec![0u8; SUPERVISED_STREAMS * SUPERVISED_CELL],
+            storage: vec![0u8; len],
             stream: 0,
         };
         assert_eq!(
-            zext_stream_supervisor_new(
+            zext_stream_supervisor_new_in(
                 &mut supervision.supervisor,
-                supervision.slots.as_mut_ptr(),
-                supervision.slots.len(),
-                supervision.values.as_mut_ptr(),
+                supervision.storage.as_mut_ptr().cast(),
+                supervision.storage.len(),
+                SUPERVISED_STREAMS,
                 SUPERVISED_CELL,
                 0,
                 std::ptr::null(),
@@ -1928,8 +1931,7 @@ impl Supervision {
             zext_stream_supervisor_drop, zext_stream_supervisor_move,
         };
         zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut self.supervisor));
-        drop(self.slots);
-        drop(self.values);
+        drop(self.storage);
     }
 }
 
