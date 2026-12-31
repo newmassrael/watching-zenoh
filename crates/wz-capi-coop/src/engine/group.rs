@@ -8077,7 +8077,8 @@ impl<
     /// source (`super::parked::source_bytes`), into `store` as input of the row and link `of`, for as
     /// long as the store has room for the longest, the bytes of the links `live` names no more taken
     /// back for it. Nothing is read of a group whose walk stopped inside a datagram, which its receive
-    /// lends again first. Whether it read any.
+    /// lends again first. Whether it read any. `next` is told what finds more of one read until its
+    /// socket held no more, and nothing of one the store has no room for.
     #[cfg(wz_reads_on)]
     #[cold]
     #[inline(never)]
@@ -8086,7 +8087,9 @@ impl<
         store: &super::parked::KeptRecords,
         of: (usize, u16),
         live: &dyn Fn(usize, u16) -> bool,
+        next: super::direct::NextReads<'_>,
     ) -> bool {
+        use super::direct::NextRead;
         use super::parked::{source_bytes, SOURCE};
         let batch = usize::from(self.row.slot.run().params.batch_size);
         let least =
@@ -8103,7 +8106,7 @@ impl<
         let mut any = false;
         loop {
             let mut took = false;
-            store.keep_input(of, least, true, live, &mut |room| {
+            let asked = store.keep_input(of, least, true, live, &mut |room| {
                 let mut wrote = 0;
                 let _ = receive.recv_with(&mut |datagram, source| {
                     took = true;
@@ -8119,6 +8122,12 @@ impl<
                 wrote
             });
             if !took {
+                if asked.is_some() {
+                    // A half that failed, or that took a datagram off its socket already, is ready to
+                    // no wait.
+                    let quiet = !receive.failed() && !receive.holds_input();
+                    next(NextRead::drained(receive.input_wait().filter(|_| quiet)));
+                }
                 return any;
             }
             any = true;
