@@ -672,8 +672,9 @@ struct NodeDebt {
     /// what became of the ask for its tokens made ahead of the group's last ([`Self::TOKENS`]).
     #[cfg(feature = "liveliness-subscriber")]
     histories: AtomicU8,
-    /// Whether the node stands at more than one address.
-    many: bool,
+    /// Whether the node stands at more than one address ([`Self::MANY`]), and beside it
+    /// [`Self::STOOD`] and [`Self::UNASKED`].
+    marks: AtomicU8,
 }
 
 /// What a row keeps of the address its member stands at, apart from what is one of the member's node
@@ -918,6 +919,18 @@ impl NodeDebt {
     /// What the node showed of what it reads, in the life it is in: kept past a loss it goes on after.
     #[cfg(feature = "liveliness-subscriber")]
     const KIND: u8 = Self::KNOWS | Self::SAYS;
+    /// The bit of [`Self::marks`] of a node that stands at more than one address.
+    const MANY: u8 = 1;
+    /// Beside it: a token the node said stood in the life it is in, which the group is asked once
+    /// about ([`MulticastDispatcher::note_token_stands`]).
+    #[cfg(feature = "liveliness-subscriber")]
+    const STOOD: u8 = 1 << 1;
+    /// Beside that: the group was not asked for the tokens its members hold since.
+    #[cfg(feature = "liveliness-subscriber")]
+    const UNASKED: u8 = 1 << 2;
+    /// [`Self::STOOD`] of a node asked about since, among what the node showed ([`Self::shown`]).
+    #[cfg(feature = "liveliness-subscriber")]
+    const WAS_ASKED: u8 = 1 << 7;
     /// The bit of a node whose address that ended last was quiet since the node was met at another
     /// ([`MulticastDispatcher::moved_to`]).
     const MOVED: u8 = 1 << 6;
@@ -936,7 +949,7 @@ impl NodeDebt {
             beats: AtomicU8::new(0),
             #[cfg(feature = "liveliness-subscriber")]
             histories: AtomicU8::new(0),
-            many: false,
+            marks: AtomicU8::new(0),
         }
     }
 
@@ -965,8 +978,41 @@ impl NodeDebt {
             beats: AtomicU8::new(beats),
             #[cfg(feature = "liveliness-subscriber")]
             histories: AtomicU8::new(0),
-            many: false,
+            marks: AtomicU8::new(0),
         }
+    }
+
+    /// Whether the node stands at more than one address.
+    fn is_many(&self) -> bool {
+        self.marks.load(Ordering::Relaxed) & Self::MANY != 0
+    }
+
+    /// Have `word` of [`Self::marks`] stand, or stand no more.
+    fn mark(&self, word: u8, stands: bool) {
+        let held = self.marks.load(Ordering::Relaxed) & !word;
+        let word = if stands { word } else { 0 };
+        self.marks.store(held | word, Ordering::Relaxed);
+    }
+
+    /// A token the node said stands: whether it is the first of the life the node is in, and nothing
+    /// the node did shows that it says those it holds as it is asked ([`Self::SAYS`]).
+    #[cfg(feature = "liveliness-subscriber")]
+    fn token_stands(&self) -> bool {
+        let first = self.marks.load(Ordering::Relaxed) & Self::STOOD == 0 && !self.says_tokens();
+        if first {
+            self.mark(Self::STOOD | Self::UNASKED, true);
+        }
+        first
+    }
+
+    /// Whether the group is yet to be asked about it, the node having shown nothing meanwhile.
+    fn is_unasked(&self) -> bool {
+        #[cfg(feature = "liveliness-subscriber")]
+        let unasked =
+            self.marks.load(Ordering::Relaxed) & Self::UNASKED != 0 && !self.says_tokens();
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        let unasked = false;
+        unasked
     }
 
     /// The node was met at one address more, by a JOIN that says it had sent something reliably
@@ -1283,15 +1329,28 @@ impl NodeDebt {
     /// was heard yet.
     fn shows_as(&self, shown: u8) {
         #[cfg(feature = "liveliness-subscriber")]
-        self.set_word(Self::KIND, shown & Self::KIND);
+        {
+            self.set_word(Self::KIND, shown & Self::KIND);
+            self.mark(Self::STOOD | Self::UNASKED, false);
+            self.mark(Self::STOOD, shown & Self::WAS_ASKED != 0);
+        }
         #[cfg(not(feature = "liveliness-subscriber"))]
         let _ = shown;
     }
 
-    /// What the node showed of what it reads, in the life it is in.
+    /// What the node showed of what it reads, in the life it is in, and whether the group was asked in
+    /// it as a token of the node stood ([`Self::WAS_ASKED`]).
     fn shown(&self) -> u8 {
         #[cfg(feature = "liveliness-subscriber")]
-        let shown = self.histories.load(Ordering::Relaxed) & Self::KIND;
+        let shown = {
+            let marks = self.marks.load(Ordering::Relaxed) & (Self::STOOD | Self::UNASKED);
+            let asked = if marks == Self::STOOD {
+                Self::WAS_ASKED
+            } else {
+                0
+            };
+            self.histories.load(Ordering::Relaxed) & Self::KIND | asked
+        };
         #[cfg(not(feature = "liveliness-subscriber"))]
         let shown = 0;
         shown
@@ -1308,6 +1367,9 @@ impl NodeDebt {
         #[cfg(feature = "liveliness-subscriber")]
         {
             self.set_word(Self::TOKENS, 0);
+            if tokens {
+                self.mark(Self::UNASKED, false);
+            }
             if tokens && self.owed() && self.owes_histories() {
                 // This ask's answer brings what those of the subscribers' own would.
                 self.set_word(Self::HISTORIES, Self::IN_VAIN);
@@ -3847,7 +3909,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 tokens: debt.histories.load(Ordering::Relaxed),
                 waits: peer.stands() && (debt.owed() || debt.at() == NodeDebt::LOST),
                 doubted: debt.is_doubted(),
-                last: peer.stands() && (!debt.many || peer.standing.is(Standing::LAST)),
+                last: peer.stands() && (!debt.is_many() || peer.standing.is(Standing::LAST)),
             }
         })
     }
@@ -3870,7 +3932,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[inline(never)]
     pub fn row_beside(&self, row: usize, after: Option<usize>) -> Option<usize> {
         let peer = self.standing_at(row)?;
-        if !self.debt_of(peer).many {
+        if !self.debt_of(peer).is_many() {
             return None;
         }
         let zid = peer.rx.zid()?;
@@ -3880,7 +3942,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The node that stands at row `row` was met there last of its addresses.
     fn met_last(&self, row: usize) {
-        let peer = self.standing_at(row).filter(|peer| self.debt_of(peer).many);
+        let peer = self
+            .standing_at(row)
+            .filter(|peer| self.debt_of(peer).is_many());
         let Some((peer, zid)) = peer.and_then(|peer| Some((peer, peer.rx.zid()?))) else {
             return;
         };
@@ -3896,7 +3960,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cold]
     pub fn is_met_last(&self, row: usize) -> bool {
         self.standing_at(row)
-            .is_none_or(|peer| !self.debt_of(peer).many || peer.standing.is(Standing::LAST))
+            .is_none_or(|peer| !self.debt_of(peer).is_many() || peer.standing.is(Standing::LAST))
     }
 
     /// The rows of the addresses the node `zid` stands at.
@@ -3921,7 +3985,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     fn first_to_lapse(&self, row: usize) -> usize {
         let peer = self.standing_at(row);
         let zid = peer
-            .filter(|peer| self.debt_of(peer).many)
+            .filter(|peer| self.debt_of(peer).is_many())
             .and_then(|peer| peer.rx.zid());
         let heard = |&at: &usize| {
             let due_ms = self.peers.get(at).and_then(|peer| peer.rx.lapse_due_ms());
@@ -4546,7 +4610,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
                 if let Some(row) = self.peers.get_mut(usize::from(debt)) {
                     if let Some((_, _, anew)) = stands {
-                        row.debt.many = true;
+                        row.debt.mark(NodeDebt::MANY, true);
                         row.debt.moved(missed);
                         // The life it is met in there is the one it was, but where the JOIN says else.
                         if anew || !missed {
@@ -4874,16 +4938,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// ([`Self::note_asked`]). Where one is wanted, or the last is long enough ago that a beat of the
     /// lease has the next made soon: an ask whose answers are on their way is not given up for it, nor
     /// is one that is to end what another's could not ([`Self::note_anothers_answered`]). One that is
-    /// not for `tokens` is none of this session's where it owes some ([`Self::owes_tokens`]).
+    /// not for `tokens` is none of this session's where it owes some ([`Self::owes_tokens`]) or is to
+    /// ask for those a member holds ([`Self::note_token_stands`]).
     pub fn takes_anothers(&self, now_ms: u64, tokens: bool) -> bool {
         let lease_ms = self.config.lease_ms;
         let half_ms = lease_ms / (2 * NodeDebt::PAUSE_OF_LEASE);
         let soon = now_ms.saturating_add(half_ms) >= self.asks_from_ms;
         let own = self.owes_join.next.is(NextAsk::OWN);
+        let unasked = self.is_unasked();
         let takes = !own
-            && self.owes()
+            && (unasked || self.owes())
             && (soon || self.asks_returned())
-            && (tokens || !self.owes_tokens());
+            && (tokens || !unasked && !self.owes_tokens());
         if takes {
             self.owes_join.next.makes(now_ms, lease_ms);
         }
@@ -4916,10 +4982,35 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Whether an ask of what the members declared that is not for the tokens that stand has one ahead
     /// of it for them to say their tokens again (`crate::interest_build::TOKENS_AGAIN`): one of them may
     /// have declared a token, or taken one back, where this node did not hear, owes those that stand
-    /// ([`Self::owes_tokens`]), or came back after its loss, whichever number it states. No node leaves
-    /// the group for this one.
+    /// ([`Self::owes_tokens`]), came back after its loss, whichever number it states, or said its first
+    /// token ([`Self::note_token_stands`]). No node leaves the group for this one.
     pub fn asks_tokens_again(&self) -> bool {
-        self.peers.iter().any(|peer| peer.debt.says_again())
+        let mut debts = self.peers.iter().map(|peer| &peer.debt);
+        debts.any(|debt| debt.says_again() || debt.is_unasked())
+    }
+
+    /// A token the member at row `row` said stands. Whether the group is to be asked for the tokens its
+    /// members hold once more than its other causes have it ([`Self::wants_ask`]): at the first token of
+    /// each life of a node, whose answer to that ask shows that it says those it holds as it is asked
+    /// ([`Self::note_said_in_answer`]). Of one never asked while it held one nothing shows that, so
+    /// should it be lost and take the token back unheard, no answer of it says so. None where it showed
+    /// it already; and one that does not answer is not asked for this again. The next ask for the
+    /// members' tokens is for every node this was noted of, whatever it is made for and whoever makes
+    /// it.
+    pub fn note_token_stands(&self, row: usize) -> bool {
+        #[cfg(feature = "liveliness-subscriber")]
+        let first = self.debt_at(row).is_some_and(NodeDebt::token_stands);
+        #[cfg(not(feature = "liveliness-subscriber"))]
+        let first = {
+            let _ = row;
+            false
+        };
+        first
+    }
+
+    /// Whether some node is yet to be asked for that.
+    fn is_unasked(&self) -> bool {
+        self.peers.iter().any(|peer| peer.debt.is_unasked())
     }
 
     /// Whether that ask is to have one for the tokens that stand beside it: one of those members said
@@ -4969,12 +5060,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.asking() && !self.owes()
     }
 
-    /// The group was told the end of the last ask.
+    /// The group was told the end of the last ask. Whether it was for the members' tokens stays: a
+    /// member no answer was waited for may say one in answer to it yet
+    /// ([`Self::note_said_in_answer`]).
     pub fn note_ask_ended(&self) {
-        self.owes_join
-            .next
-            .asked
-            .store(ASK_ENDED, Ordering::Relaxed);
+        let asked = &self.owes_join.next.asked;
+        let tokens = asked.load(Ordering::Relaxed) & ASK_TOKENS;
+        asked.store(ASK_ENDED | tokens, Ordering::Relaxed);
     }
 
     /// Whether the session owes the group a JOIN that leaves at once, which the caller sends: a
@@ -5140,8 +5232,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// `asks` liveliness subscribers of this session asked the group by `now_ms`, each by an Interest
     /// of its own, for the tokens that stand. The group may lose one, or an answer: a node that ends
     /// none of them ([`Self::note_history_answered`]) by the next beat of the lease is asked for its
-    /// tokens with the ask that beat makes.
+    /// tokens with the ask that beat makes. `asks` is 0 of subscribers that asked for none: from here
+    /// on the tokens that stand are heard, so a node whose first stood unheard is to be asked about it
+    /// ([`Self::note_token_stands`]).
     pub fn note_history_asked(&mut self, now_ms: u64, asks: u8) {
+        if self.is_unasked() {
+            self.wants_ask();
+        }
+        if asks == 0 {
+            return;
+        }
         #[cfg(feature = "liveliness-subscriber")]
         self.histories_asked(now_ms, asks);
         #[cfg(not(feature = "liveliness-subscriber"))]
@@ -5202,7 +5302,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         if !self.owes_join.next.is(EITHER) {
             return self.owes_join.again.tells();
         }
-        if !self.owes() {
+        if !self.owes() && !self.is_unasked() {
             self.owes_join.next.has(EITHER | NextAsk::OWN, false);
             return self.owes_join.again.tells();
         }
@@ -5225,6 +5325,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let due_ms = self.owes_join.next.at_ms(now_ms, lease_ms);
         // Behind the JOIN the first waits for, or the member it is of would drop it.
         if now_ms >= due_ms && !self.owes_join.again.is_first() {
+            // The host asks after the last one alone, where no member owes an answer to it.
+            if self.ends_ask() {
+                self.note_ask_ended();
+            }
             self.owes_join.next.makes(now_ms, lease_ms);
             self.owes_join.again.is_made();
         }
@@ -5432,7 +5536,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return;
         }
         peer.standing.former_answered();
-        if let Some(zid) = peer.rx.zid().filter(|_| debt.many) {
+        if let Some(zid) = peer.rx.zid().filter(|_| debt.is_many()) {
             for peer in self.addresses_of(zid).filter_map(|at| self.peers.get(at)) {
                 peer.standing.former_answered();
             }
@@ -5788,7 +5892,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let row = usize::from(peer.standing.debt);
         let debt = self.debt_of(peer);
         let shown = debt.shown();
-        let (beside, many) = zid.filter(|_| debt.many).map_or((None, false), |zid| {
+        let (beside, many) = zid.filter(|_| debt.is_many()).map_or((None, false), |zid| {
             let mut others = self.addresses_of(&zid).filter(|at| *at != idx);
             (others.next(), others.next().is_some())
         });
@@ -5824,7 +5928,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             peer.standing.alone();
         }
         if let Some(row) = self.peers.get_mut(row) {
-            row.debt.many = many;
+            row.debt.mark(NodeDebt::MANY, many);
             row.debt.has(NodeDebt::MOVED, moved);
         }
         lost
@@ -10599,7 +10703,62 @@ mod tests {
         assert!(d.note_answered(0), "CONTROL: the whole of it");
         assert!(!d.asks_tokens_again());
         d.note_ask_ended();
-        assert!(!d.asking() && !d.asked_tokens());
+        assert!(
+            !d.asking() && d.asked_tokens(),
+            "what a member says in answer late is of it"
+        );
+    }
+
+    /// The group is asked once for the tokens its members hold as the first token of a node stands, by an
+    /// ask for them alone: this session's, or another member's taken for it, whichever it is that asks
+    /// for them, and by none where the node showed ahead of it that it says those it holds as it is
+    /// asked. What was asked in a life stays asked where the node goes on in it after its loss, and not
+    /// where it begins again or was yet to be asked. Turned red by an ask with no tokens that counts for
+    /// one (`NodeDebt::asked`), or by a mark lost with the node (`NodeDebt::shown`).
+    #[cfg(feature = "liveliness-subscriber")]
+    #[test]
+    fn a_nodes_first_token_has_the_group_asked_once() {
+        let ahead = JoinBaseline {
+            next_sn_reliable: 5,
+            ..sn0()
+        };
+        for others in [false, true] {
+            let mut d = running_dispatcher::<2>(8_000);
+            d.ingest_join(ZID_A, SRC_A, ahead, 0);
+            assert!(d.note_answered(0), "CONTROL: it stood, and answered");
+            assert!(!d.asks_tokens_again() && !d.takes_anothers(20_000, true));
+            assert!(d.note_token_stands(0), "the first");
+            assert!(!d.note_token_stands(0), "once");
+            assert!(d.asks_tokens_again() && !d.ends_ask());
+            d.wants_ask();
+            assert!(!d.takes_anothers(20_000, false), "none for tokens");
+            d.note_asked(false);
+            assert!(d.asks_tokens_again(), "asked for none");
+            d.wants_ask();
+            if others {
+                assert!(d.takes_anothers(20_000, true));
+            } else {
+                let mut now_ms = 20_000;
+                while !d.takes_ask(now_ms, &ZID_B) {
+                    now_ms += 1;
+                    assert!(now_ms < 22_000, "within a beat of the lease or two");
+                }
+            }
+            d.note_asked(true);
+            assert!(!d.asks_tokens_again() && !d.asks_returned());
+            assert!(!d.note_token_stands(0), "it was asked");
+            assert_eq!(d.sweep(100_000), 1, "its lease ran out");
+            d.ingest_join(ZID_A, SRC_A, ahead, 100_000);
+            assert!(!d.note_token_stands(0), "the life goes on");
+            d.ingest_join(ZID_A, SRC_A, sn0(), 100_001);
+            assert!(d.note_token_stands(0), "another life");
+            assert_eq!(d.sweep(200_000), 1);
+            d.ingest_join(ZID_A, SRC_A, sn0(), 200_000);
+            assert!(d.note_token_stands(0), "yet to be asked");
+            d.note_said_in_answer(0);
+            d.note_asked(false);
+            assert!(!d.note_token_stands(0), "it said one in answer");
+        }
     }
 
     /// A member that stands is asked for what it declares from its next JOIN on once a number of its

@@ -9277,6 +9277,14 @@ mod group_start;
     feature = "multicast-beside-unicast"
 ))]
 mod group_word;
+// The one ask a session makes about the first token of a node.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+mod group_first_token;
 // A node that starts again as the lease of its address of before ends.
 #[cfg(all(
     feature = "group",

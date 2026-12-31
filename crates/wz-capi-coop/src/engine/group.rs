@@ -1135,6 +1135,10 @@ const JOIN_ASKED: u8 = 128;
 /// tells apart.
 #[cfg(feature = "liveliness")]
 const HISTORIES_MOST: u8 = 8;
+/// Beside them: a liveliness subscriber was declared that asked for none, and hears the tokens from
+/// there on.
+#[cfg(feature = "liveliness")]
+const HEARS_ON: u8 = 1 << 7;
 /// How soon the group's row is turned again after what it owes was left to another holder of its send
 /// place, where nothing woke the thread that turns it: one of the read team, whom that holder's wake
 /// does not reach.
@@ -1382,7 +1386,7 @@ pub(super) struct RowCells {
     changes: crate::atomic::AtomicU32,
     /// How many liveliness subscribers asked the group for the tokens that stand since the session's
     /// last step, which tells its member table (`GroupHost::asked_beside`): counted by a holder of
-    /// the row's send place, up to [`HISTORIES_MOST`].
+    /// the row's send place, up to [`HISTORIES_MOST`], with [`HEARS_ON`] beside them.
     #[cfg(feature = "liveliness")]
     histories: AtomicU8,
     /// Whether the group is named keys by the numbers of the session's list: every member that
@@ -4506,9 +4510,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn note_history_asked(&self) {
         let histories = &self.cells().histories;
         // One holder of the send place adds at a time.
-        if histories.load(Ordering::Relaxed) < HISTORIES_MOST {
+        if histories.load(Ordering::Relaxed) & !HEARS_ON < HISTORIES_MOST {
             histories.fetch_add(1, Ordering::Relaxed);
         }
+        self.arm_row();
+    }
+
+    /// A liveliness subscriber that asks for none that stand hears the group's tokens from here on: the
+    /// session's next step has the group asked where one of those that stand is to be asked about
+    /// (`MulticastDispatcher::note_token_stands`).
+    #[cfg(feature = "liveliness")]
+    fn note_hears_on(&self) {
+        self.cells().histories.fetch_or(HEARS_ON, Ordering::Relaxed);
         self.arm_row();
     }
 
@@ -6079,12 +6092,12 @@ where
     }
 
     #[cfg(feature = "liveliness")]
-    fn asked_beside(&mut self) -> u8 {
+    fn asked_beside(&mut self) -> Option<u8> {
         let histories = &self.shared.histories;
         if histories.load(Ordering::Relaxed) == 0 {
-            return 0;
+            return None;
         }
-        histories.swap(0, Ordering::Relaxed)
+        Some(histories.swap(0, Ordering::Relaxed) & !HEARS_ON)
     }
 
     // A row's place the step could not reach is another sender's: the beacon waits for a step that
@@ -7036,6 +7049,20 @@ impl<
         let of_row = self.slot.row();
         if table.asked_tokens() && u64::from(of_row.tokens_ask(of_row.tokens_ask(last))) == id {
             table.note_said_in_answer(row);
+        }
+    }
+
+    /// A token the member tagged `sender` said stands, in the tables `tables`: the group is asked where
+    /// it is to be for that (`MulticastDispatcher::note_token_stands`) and a subscriber of the session
+    /// hears its tokens. Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn note_token_stands(&self, tables: &super::CoopTables<Abi>, sender: u64) {
+        let Some((row, table)) = member_row(sender).zip(self.member_table()) else {
+            return;
+        };
+        let nth = self.slot.row().facts().answering.group;
+        if table.note_token_stands(row) && super::hears_tokens(tables, nth) {
+            table.wants_ask();
         }
     }
 
@@ -8734,6 +8761,11 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
             let wire = key.wire();
             let key = push.names(told, key.text(), (wire.id(), wire.suffix()));
             kind.declared(announced, key.mapping_id, key.suffix, complete)
+        }
+        #[cfg(feature = "liveliness")]
+        Delta::Ask { history: false, .. } if told.asks_for_liveliness() => {
+            push.note_hears_on();
+            return true;
         }
         #[cfg(feature = "liveliness")]
         Delta::Ask {
