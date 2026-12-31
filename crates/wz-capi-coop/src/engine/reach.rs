@@ -437,9 +437,9 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
     ///
     /// # Safety
     /// Every engine put in the table is an `E`.
-    #[cfg(all(
-        feature = "query",
-        any(feature = "threads", all(test, feature = "std"))
+    #[cfg(any(
+        all(any(feature = "query", feature = "send-wait"), feature = "threads"),
+        all(test, feature = "std", feature = "query")
     ))]
     unsafe fn any<E>(&'static self, ask: impl Fn(&E) -> bool) -> bool {
         let mut from: usize = 0;

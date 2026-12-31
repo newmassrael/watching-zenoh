@@ -89,7 +89,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of each group; `None` for a closed session, and inside a call of its links into the program.
     pub fn receivers_known(&self) -> Option<usize> {
         let core = self.live()?;
-        let links = core.0.up_wires_at().count();
+        let links = Self::faces_up_in(&core.0);
         #[cfg(feature = "group")]
         let links = groups_of(&core.0.faces)
             .joins()

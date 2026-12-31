@@ -13,9 +13,11 @@
 
 use core::mem::size_of;
 
+#[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+use crate::result::ZEXT_ERR_NOT_DRIVE_THREAD;
 use crate::result::{
-    ZResult, ZEXT_ERR_NOT_DRIVE_THREAD, ZEXT_ERR_SEND_LOST, ZEXT_ERR_SEND_NOT_TOLD,
-    ZEXT_ERR_SEND_NOT_YET, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
+    ZResult, ZEXT_ERR_SEND_LOST, ZEXT_ERR_SEND_NOT_TOLD, ZEXT_ERR_SEND_NOT_YET,
+    ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t, PicoSessionHandle};
 use crate::sized::{Out, SizedOut};
