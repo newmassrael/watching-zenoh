@@ -166,6 +166,7 @@ impl Drop for ProgramStorage {
 ///
 /// # Safety
 /// `lay` keeps nothing in the storage past its return.
+#[track_caller]
 pub unsafe fn lies_in_what_it_was_told(
     size: SizeCall,
     short: i8,
