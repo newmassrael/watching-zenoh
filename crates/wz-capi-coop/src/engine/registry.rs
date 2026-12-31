@@ -190,10 +190,10 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
     { LEG_FACES.div_ceil(u64::BITS as usize) },
     { crate::arena::GROUP_FACES },
 >;
-/// The places of the links a get's issue asks: [`GetColumn`] without a count of any group's Finals.
+/// A set of the places of [`GetColumn`]: of the links a get's issue asks, takes back or waits for.
 #[cfg(feature = "query")]
 pub(super) type LinkLegs =
-    wz_session_core::get_legs::OwedLegs<{ LEG_FACES.div_ceil(u64::BITS as usize) }, 0>;
+    wz_session_core::get_legs::LegPlaces<{ LEG_FACES.div_ceil(u64::BITS as usize) }>;
 /// What one issue of a get noted of each face it sent the request to, as wide as [`LinkLegs`].
 #[cfg(feature = "query")]
 pub(super) type LinkNotes =
@@ -4445,8 +4445,7 @@ impl<'a> KnownTokens<'a> {
     fn reads(&self, place: usize, set: &FaceRow) -> bool {
         #[cfg(feature = "liveliness-get")]
         {
-            use wz_session_core::get_legs::LegColumn;
-            if !self.places.is_none_or(|places| places.owes(place)) {
+            if !self.places.is_none_or(|places| places.contains(place)) {
                 return false;
             }
         }
