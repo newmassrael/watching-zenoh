@@ -3248,7 +3248,7 @@ fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
     // A build that reads no Request keeps none for a message to stand behind.
     #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     // A build that reads no Request keeps none for a message to stand behind.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     if header & MESSAGE_ID != wz_codecs::wire_const::N_MID_REQUEST && on_event.stands_behind() {
         core::hint::cold_path();
         return on_event.leaves_in_line(staged, wire);
