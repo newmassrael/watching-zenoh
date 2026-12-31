@@ -49,7 +49,7 @@ use wz_capi_pico::e2e_receiver::{
 use wz_capi_pico::e2e_verdict::{ZEXT_E2E_FIRST, ZEXT_E2E_OK};
 use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::replay_subscriber::*;
-use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
+use wz_capi_pico::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
 use wz_capi_pico::{
     z_config_default, z_declare_publisher, z_owned_config_t, z_owned_publisher_t, z_publisher_loan,
     z_publisher_move, z_session_loan, z_undeclare_publisher, z_view_keyexpr_from_str,
@@ -602,6 +602,28 @@ fn the_publisher_doors_refuse_by_name() {
             ),
             Z_EINVAL,
             "an empty chunk is no key expression: the session's gate refuses it, or else the view"
+        );
+        // The options are judged whatever shape the cache serves under, read or not.
+        let own = core::mem::size_of::<zext_replay_serve_options_t>();
+        let word = core::mem::size_of::<usize>();
+        let sized = |struct_size: usize, past: usize| {
+            let mut words = [0usize; 16];
+            words[0] = struct_size;
+            words[own / word] = past;
+            zext_replay_publisher_serve(
+                loan,
+                z_view_keyexpr_loan(&ke),
+                SUFFIX.as_ptr(),
+                words.as_ptr().cast(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(sized(0, 0), Z_EINVAL, "a struct_size of 0");
+        assert_eq!(sized(own - 1, 0), Z_EINVAL, "short of the base");
+        assert_eq!(
+            sized(own + word, 1),
+            ZEXT_ERR_UNSUPPORTED,
+            "a member this library does not have"
         );
         peer.serve();
         assert_eq!(

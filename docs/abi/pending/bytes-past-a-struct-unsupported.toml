@@ -1,0 +1,11 @@
+summary = '''
+A byte set past this library's struct is `ZEXT_ERR_UNSUPPORTED` at three more places, which passed over
+it: an element of the array of `zext_open`, `zext_open_from` and `zext_close` (at `zext_close` a reserved
+byte of an element too), the counts of `zext_object_pool_storage_size`, `zext_object_pool_reserve` and
+`zext_object_pool_place`, and the options of `zext_replay_publisher_serve`, which under
+`frame-per-sample` judges the options it is given, their `struct_size` and reserved bytes with them; it
+read none of them there.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a byte set past the struct has the one answer of every sized struct, the one that tells a program this library lacks what it asked for, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

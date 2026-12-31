@@ -761,8 +761,8 @@ zext_close_options_default(zext_close_options_t *options);
  * entity, or no callback for a subscriber or a queryable; Z_EINVAL for an
  * element's struct_size short of the base or not the same in every element,
  * or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED for a reserved byte
- * set, for a kind this build does not declare, and from a library that takes no
- * declarations at the open. An array refused for its sizes is left as it
+ * or a byte past this library's element set, for a kind this build does not
+ * declare, and from a library that takes no declarations at the open. An array refused for its sizes is left as it
  * was. Z_EINVAL, the config consumed and every callback dropped, for a start
  * no ZEXT_OPEN_START_* names. With ZEXT_OPEN_START_LATER the session is
  * prepared: made, its memory taken and its array declared, with no link opened, no socket bound
@@ -873,9 +873,8 @@ zext_session_start(const z_loaned_session_t *session);
  * timeout_ms or a ZEXT_CLOSE_PENDING_REFUSE_KEPT with another on_failure than
  * ZEXT_CLOSE_STAY_CLOSING, a ZEXT_CLOSE_PENDING_REFUSE_KEPT with a timeout_ms
  * of 0, or an array whose sizes zext_open refuses; ZEXT_ERR_UNSUPPORTED for a
- * reserved byte set and for an ext longer than this library's with a byte set
- * past it; nothing undeclared
- * or closed on these.
+ * reserved byte set and for an ext or an element longer than this library's
+ * with a byte set past it; nothing undeclared or closed on these.
  * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
                                          const z_close_options_t *options,

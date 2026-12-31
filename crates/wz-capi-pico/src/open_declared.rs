@@ -642,6 +642,11 @@ struct Elements {
 }
 
 impl Elements {
+    /// Where the element at `at`, below the count, lies.
+    fn place(&self, at: usize) -> *const u8 {
+        self.base.wrapping_add(at.wrapping_mul(self.stride))
+    }
+
     /// The element at `at`, below the count, as far as the program's struct goes: a field past it
     /// is zero, its absent value.
     ///
@@ -654,7 +659,7 @@ impl Elements {
         // over them are the program's.
         unsafe {
             crate::sized_in::read_judged(
-                self.base.wrapping_add(at.wrapping_mul(self.stride)),
+                self.place(at),
                 element.as_mut_ptr().cast::<u8>(),
                 core::mem::size_of::<zext_declaration_t>(),
                 crate::struct_bases::zext_declaration_t,
@@ -663,18 +668,43 @@ impl Elements {
         }
     }
 
-    /// What every element states, judged before anything is taken: its kind known and built, its
-    /// key and its handle given, and a closure given exactly where its kind takes one.
+    /// Whether this build has every member the elements set: `ZEXT_ERR_UNSUPPORTED` for a byte set
+    /// past its struct, or a reserved one.
+    ///
+    /// # Safety
+    /// The array is the program's, as [`elements`] judged its sizes.
+    unsafe fn known(&self) -> Result<(), ZResult> {
+        for at in 0..self.count {
+            // SAFETY: the element is `stride` bytes of the program's, which its `struct_size` states.
+            let code = unsafe {
+                crate::sized_in::judge_size(
+                    self.place(at),
+                    core::mem::size_of::<zext_declaration_t>(),
+                    crate::struct_bases::zext_declaration_t,
+                )
+            };
+            if code != Z_OK {
+                return Err(code);
+            }
+            let element = self.at(at);
+            if element.reserved_kind != [0; 7] || element.reserved_size.iter().any(|b| *b != 0) {
+                return Err(ZEXT_ERR_UNSUPPORTED);
+            }
+        }
+        Ok(())
+    }
+
+    /// What every element states, judged before anything is taken: every member of it this build's
+    /// ([`Self::known`]), its kind known and built, its key and its handle given, and a closure given
+    /// exactly where its kind takes one.
     ///
     /// # Safety
     /// The array is the program's, as [`elements`] read it.
     unsafe fn judged(&self) -> Result<(), ZResult> {
+        self.known()?;
         for at in 0..self.count {
             let element = self.at(at);
             let parts = Parts::of(&element)?;
-            if element.reserved_kind != [0; 7] || element.reserved_size.iter().any(|b| *b != 0) {
-                return Err(ZEXT_ERR_UNSUPPORTED);
-            }
             if parts.keyexpr.is_null()
                 || parts.entity.is_null()
                 || (parts.takes_closure() && parts.callback.is_null())
@@ -984,9 +1014,8 @@ unsafe fn consume_config(config: *mut z_moved_config_t) {
 /// `ext` NULL, or a count of 0 with no member set, is `z_close`. `Z_ERR_NULL` for a null
 /// session, or a null array of a count; `Z_EINVAL` for an `ext` whose `struct_size` is short of
 /// the base, or a member as `CloseWay::of` refuses it, or an array whose sizes `zext_open`
-/// refuses; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, a longer `ext` with a byte set past
-/// this build's, and for
-/// a close that waits for the session's threads in a build without `close-keep-closing`;
+/// refuses; `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, a longer `ext` or element with a byte
+/// set past this build's, and for a close that waits for the session's threads in a build without `close-keep-closing`;
 /// nothing undeclared or closed on these. An element whose handle is null is passed over.
 ///
 /// # Safety
@@ -1023,6 +1052,9 @@ pub unsafe extern "C" fn zext_close(
             Ok(elements) => elements,
             Err(code) => return code,
         };
+        if let Err(code) = elements.known() {
+            return code;
+        }
         // A close waits for what the frames below this call hold, so its steps are not begun.
         if crate::session::is_in_program_call(session) {
             return crate::session::refused_in_call();
@@ -1680,6 +1712,59 @@ pub(crate) mod tests {
                     crate::pubsub::z_closure_sample_drop(z_closure_sample_move(
                         &mut second_closure,
                     ));
+                }
+            }
+        }
+    }
+
+    /// An element longer than this build's is taken where its bytes past it are zero, and one with a
+    /// byte of them set, or a reserved byte, is refused with `ZEXT_ERR_UNSUPPORTED` by the open,
+    /// which drops the closure. Turned red by a door that reads the element and passes over its tail.
+    #[test]
+    fn an_element_with_a_member_this_build_does_not_have_is_refused() {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Wider {
+            base: zext_declaration_t,
+            later: u64,
+        }
+        let key = z_loaned_keyexpr_t::borrowed("demo/od".as_ptr(), "demo/od".len());
+        let drops = AtomicUsize::new(0);
+        // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+        unsafe {
+            for (later, reserved, refused) in [(1u64, 0u8, true), (0, 1, true), (0, 0, false)] {
+                drops.store(0, Ordering::SeqCst);
+                let mut closure = counted_closure(&drops);
+                let mut sub: z_owned_subscriber_t = core::mem::zeroed();
+                let mut wider = [Wider {
+                    base: subscriber(
+                        ZEXT_DECLARE_SUBSCRIBER,
+                        &key,
+                        z_closure_sample_move(&mut closure),
+                        &mut sub,
+                    ),
+                    later,
+                }];
+                wider[0].base.struct_size = core::mem::size_of::<Wider>();
+                wider[0].base.reserved_kind[0] = reserved;
+                let array = wider.as_mut_ptr().cast::<zext_declaration_t>();
+                let read = elements(array, 1).expect("its sizes are read");
+                assert_eq!(
+                    read.judged(),
+                    if refused {
+                        Err(ZEXT_ERR_UNSUPPORTED)
+                    } else {
+                        Ok(())
+                    },
+                    "later {later}, reserved {reserved}"
+                );
+                if refused {
+                    let mut session: z_owned_session_t = core::mem::zeroed();
+                    let code = open_with(&mut session, core::ptr::null_mut(), array, 1);
+                    assert_eq!(code, ZEXT_ERR_UNSUPPORTED);
+                    assert_eq!(drops.load(Ordering::SeqCst), 1, "the closure, once");
+                } else {
+                    crate::pubsub::z_closure_sample_drop(z_closure_sample_move(&mut closure));
                 }
             }
         }

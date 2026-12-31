@@ -1001,7 +1001,7 @@ pub unsafe extern "C" fn zext_transfer_binding_options_default(
 /// Returns `Z_ERR_NULL` for a null endpoint, the gravestone, a null session or `keys` with a
 /// count, a null key, or a time base that is the gravestone; `Z_EINVAL` for an endpoint bound
 /// already, a count that is not the protocol's number of channels, a key that is not UTF-8 or
-/// that no put names (empty, or with a wildcard), or a `struct_size` short of the options;
+/// that no put names (empty, or with a wildcard), or a `struct_size` short of the base;
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set, a session whose engine names no
 /// link's node, and a time base in a build without the time base's doors; `ZEXT_ERR_POLICY_OFF`
 /// for a protocol that puts to one node on a session whose `targeted-publication` is off; the

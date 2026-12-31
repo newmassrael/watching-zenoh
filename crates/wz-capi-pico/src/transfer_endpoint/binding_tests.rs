@@ -1347,7 +1347,7 @@ fn a_binding_is_refused_what_it_cannot_carry() {
         };
         let (code, said) = bind(&this, zs, &keys, &short);
         assert_eq!(code, Z_EINVAL);
-        assert_eq!(said, "struct_size is short of the options");
+        assert_eq!(said, "struct_size is short of the base");
         let reserved = zext_transfer_binding_options_t {
             reserved_tail: [1; 8 - core::mem::size_of::<usize>()],
             reserved_size: [1; 8 - core::mem::size_of::<usize>()],

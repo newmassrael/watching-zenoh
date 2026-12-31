@@ -392,7 +392,7 @@ pub(super) unsafe fn bind(
                 Ok(options) => options,
                 Err(code) => {
                     if code == INVALID {
-                        tell_refusal(refusal, c"struct_size is short of the options");
+                        tell_refusal(refusal, c"struct_size is short of the base");
                     }
                     return code;
                 }

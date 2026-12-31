@@ -2110,12 +2110,13 @@ pub unsafe extern "C" fn zext_replay_serve_options_default(
 /// `suffix` (the program's data, NUL-terminated, appended as it is), which answers each query with
 /// the rings' frames in ascending (time, instance, sequence) order, then the final. Under
 /// `replay-reply-shape = segmented`, `options` names the segment profile each frame is answered as
-/// the pieces of; under `frame-per-sample` it is not read and may be null.
+/// the pieces of; under `frame-per-sample` it may be null, and one given is judged and not used.
 ///
 /// `refusal` may be null; when it is not, it holds the gravestone on success and the reason on
 /// `_Z_ERR_CONFIG_INVALID_VALUE`. Returns `Z_ERR_NULL` for a null cache, keyexpr or suffix, the
-/// gravestone, or under `segmented` null options, profile or values; `ZEXT_ERR_UNSUPPORTED` under
-/// `segmented` for a reserved byte of `options` set; `Z_EINVAL` for a suffix or
+/// gravestone, or under `segmented` null options, profile or values; `ZEXT_ERR_UNSUPPORTED` for a
+/// reserved byte of `options` set, or a byte past this build's struct; `Z_EINVAL` for options whose
+/// `struct_size` is short of the base, a suffix or
 /// text that is not UTF-8, a cache that serves already, or a chunk size of 0 under `segmented`;
 /// `Z_EINVAL` for a suffixed key that is not a key expression; `_Z_ERR_CONFIG_INVALID_VALUE`
 /// for a segment profile or values refused; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
@@ -2161,14 +2162,17 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
             return Z_EINVAL;
         }
         let shared = &handle.shared;
-        if shared.is_segmented() {
-            let options = match crate::sized_in::read_in(options) {
-                Ok(options) => options,
+        // Judged under a shape that reads none of them too: the program expects what it set to act.
+        let options = if options.is_null() && !shared.is_segmented() {
+            None
+        } else {
+            match crate::sized_in::read_in(options) {
+                Ok(options) if options.reserved_zero() => Some(options),
+                Ok(_) => return ZEXT_ERR_UNSUPPORTED,
                 Err(code) => return code,
-            };
-            if !options.reserved_zero() {
-                return ZEXT_ERR_UNSUPPORTED;
             }
+        };
+        if let Some(options) = options.filter(|_| shared.is_segmented()) {
             if options.segment_profile.is_null() || options.segment_values.is_null() {
                 return Z_ERR_NULL;
             }

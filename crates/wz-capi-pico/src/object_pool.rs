@@ -218,9 +218,9 @@ pub struct zext_object_pool_counts_t {
     pub cancellation_tokens: usize,
 }
 
-/// The bytes of the counts every program states, `struct_size` to `encodings`: the struct as it was
-/// when it took its size, so a `struct_size` under it is no struct of this door.
-const COUNTS_BASE_BYTES: usize = crate::struct_bases::zext_object_pool_counts_t;
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: no count
+// stated.
+crate::sized_in::sized_in!(unsafe zext_object_pool_counts_t);
 
 /// The bytes of one count of the struct: a word of the host.
 const WORD_BYTES: usize = size_of::<usize>();
@@ -399,9 +399,8 @@ fn refused_code(refused: Refused) -> ZResult {
     }
 }
 
-/// The counts the program states at `counts`, read no further than its `struct_size`: a count past
-/// it, or past this build's struct, is zero. `Z_ERR_NULL` for a null `counts`, `Z_EINVAL` for a
-/// `struct_size` under [`COUNTS_BASE_BYTES`].
+/// The counts the program states at `counts`, read as every sized struct is
+/// (`crate::sized_in::read_in`) but for one the struct holds only in part, which is zero.
 ///
 /// # Safety
 /// `counts` is null or points at a struct of at least `struct_size` readable bytes, `struct_size`
@@ -409,25 +408,16 @@ fn refused_code(refused: Refused) -> ZResult {
 unsafe fn stated(
     counts: *const zext_object_pool_counts_t,
 ) -> Result<zext_object_pool_counts_t, ZResult> {
-    if counts.is_null() {
-        return Err(Z_ERR_NULL);
+    let mut read = crate::sized_in::read_in(counts)?;
+    // The bytes of the whole words the struct holds, a word's bytes being a power of two.
+    let whole = read.struct_size & !(WORD_BYTES - 1);
+    if whole < size_of::<zext_object_pool_counts_t>() {
+        // SAFETY: `whole` is a word's boundary inside `read`, whose words any bytes are values of.
+        ptr::addr_of_mut!(read)
+            .cast::<u8>()
+            .add(whole)
+            .write_bytes(0, WORD_BYTES);
     }
-    // `struct_size` is the first word: read alone, as the struct may be shorter than this build's,
-    // and unaligned, so the read holds whatever address the program hands.
-    let declared = counts.cast::<usize>().read_unaligned();
-    if declared < COUNTS_BASE_BYTES {
-        return Err(Z_EINVAL);
-    }
-    // A count the struct holds only in part is not read: the bytes of the whole words that fit, a
-    // word's bytes being a power of two.
-    let bytes = declared.min(size_of::<zext_object_pool_counts_t>()) & !(WORD_BYTES - 1);
-    let mut read = zext_object_pool_counts_t::default();
-    // Copied as bytes, which need no alignment of the program's struct.
-    ptr::copy_nonoverlapping(
-        counts.cast::<u8>(),
-        ptr::addr_of_mut!(read).cast::<u8>(),
-        bytes,
-    );
     Ok(read)
 }
 
@@ -450,7 +440,8 @@ unsafe fn planned(counts: *const zext_object_pool_counts_t) -> Result<(Plan, usi
 /// the first object), and the bytes count them. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
 /// `_Z_ERR_CONFIG_INVALID_VALUE` for counts that make no pool (a count left at zero whose limit
 /// holds no bound, or no slot at all); `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for more than the address
-/// space holds; `Z_EINVAL` for a `struct_size` short of the counts up to `encodings`.
+/// space holds; `Z_EINVAL` for a `struct_size` short of the counts up to `encodings`;
+/// `ZEXT_ERR_UNSUPPORTED` for a longer struct with a byte set past this build's.
 #[no_mangle]
 pub unsafe extern "C" fn zext_object_pool_storage_size(
     counts: *const zext_object_pool_counts_t,
@@ -618,6 +609,9 @@ pub extern "C" fn zext_object_pool_release() -> ZResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bytes of the counts every program states, `struct_size` to `encodings`.
+    const COUNTS_BASE_BYTES: usize = crate::struct_bases::zext_object_pool_counts_t;
 
     /// Each count a program states is read into the count of the same object, and the counts of
     /// payloads, publishers, subscribers, queryables, liveliness tokens, liveliness subscribers,
@@ -851,8 +845,8 @@ mod tests {
         assert_eq!(read.gets, 0);
     }
 
-    /// A struct of this build's size, or of a later build's larger one, has every count this build
-    /// knows read, and nothing past this build's struct.
+    /// A struct of this build's size, or of a later build's larger one whose later counts are zero,
+    /// has every count this build knows read; one with a later count set is refused.
     #[test]
     fn a_struct_of_this_size_or_larger_has_every_count_read() {
         let full = size_of::<zext_object_pool_counts_t>();
@@ -865,15 +859,35 @@ mod tests {
             counts: zext_object_pool_counts_t,
             added: usize,
         }
-        let later = Later {
-            counts: every_count(full + size_of::<usize>()),
-            added: 99,
+        let later = |added| {
+            let later = Later {
+                counts: every_count(full + size_of::<usize>()),
+                added,
+            };
+            assert_eq!(later.added, added);
+            // SAFETY: `later` holds `struct_size` bytes from its first field on.
+            unsafe { stated(ptr::addr_of!(later).cast()) }
         };
-        assert_eq!(later.added, 99);
-        // SAFETY: `later` holds `struct_size` bytes from its first field on.
-        let read = unsafe { stated(ptr::addr_of!(later).cast()) }.expect("read");
+        let read = later(0).expect("read");
         assert_eq!(read, every_count(full + size_of::<usize>()));
         assert_eq!(read.counts(), every_count(full).counts());
+        assert_eq!(
+            later(99),
+            Err(ZEXT_ERR_UNSUPPORTED),
+            "a count this build does not have"
+        );
+    }
+
+    /// The counts are read by the one rule of a sized struct. Turned red by a door that passes over a
+    /// count this build does not have.
+    #[test]
+    fn the_counts_hold_the_size_rule() {
+        let full = every_count(size_of::<zext_object_pool_counts_t>());
+        crate::sized_in::the_size_rule_holds(&full, Z_OK, |at| {
+            let mut bytes = 0usize;
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            unsafe { zext_object_pool_storage_size(at, &mut bytes) }
+        });
     }
 
     /// A `struct_size` short of the base, zero among them, is refused by every door that reads
