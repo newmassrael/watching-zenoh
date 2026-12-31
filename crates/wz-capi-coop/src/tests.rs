@@ -647,7 +647,7 @@ enum Command {
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
-        feature = "query"
+        all(feature = "push", feature = "query")
     ))]
     SkipReliable,
     /// [`Command::SkipReliable`] of the best-effort channel. Sent only by the tests of what a get
@@ -3258,7 +3258,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
-                feature = "query"
+                all(feature = "push", feature = "query")
             ))]
             Command::SkipReliable => {
                 let _ = self.actions.next_outbound_frame_sn(
