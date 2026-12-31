@@ -3484,7 +3484,9 @@ const RX_PARTS: [&str; 2] = ["link receive buffers", "link receive heads"];
 /// same rows, with a set and a link for each of the ten faces it admits and a link for its one
 /// handshake, and its read a wait for each of those faces and for its port: every other row is the
 /// client's, item for item, which is the sum
-/// `docs/c-abi-no-heap-pools.md` (section 9.6) states. The peer listens, so a build without
+/// `docs/c-abi-no-heap-pools.md` (section 9.6) states. The links' buffers lie past the peer's pools and
+/// beside the client's one face's row (`LaidPlan::pools_meet_links`), and are read apart from the
+/// others. The peer listens, so a build without
 /// `listen` refuses its faces.
 #[cfg(all(feature = "listen", not(wz_link_pipeline)))]
 #[test]
@@ -3611,8 +3613,19 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     let rooms = usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent));
     assert_eq!(peer.rows().filter(beside).count(), rooms);
     assert_eq!(client.rows().filter(beside).count(), rooms);
-    assert_eq!(of_peer().count(), client.rows().count());
-    for (theirs, ours) in of_peer().zip(client.rows()) {
+    let buffers_last = |rows: Vec<crate::arena::ArenaRow>| {
+        let (buffers, mut others): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+            beside(row) || RX_PARTS.contains(&row.part()) || LINK_PARTS.contains(&row.part())
+        });
+        others.extend(buffers);
+        others
+    };
+    let (of_peer, of_client) = (
+        buffers_last(of_peer().collect()),
+        buffers_last(client.rows().collect()),
+    );
+    assert_eq!(of_peer.len(), of_client.len());
+    for (theirs, ours) in of_peer.into_iter().zip(of_client) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),

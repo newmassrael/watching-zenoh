@@ -4497,13 +4497,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
 
     /// Move the rows that a session's first link and its first declarations write to where each run of
     /// them lies in one page of the session's block, whose arena starts `arena_at` bytes into it,
-    /// once every row is laid out: the links' buffers and the peers' pools ahead of them, which meet
-    /// where a page holds the first record the link sends too (`TransportRows::meeting`), and the
-    /// engine's rows of `engine` bytes and the program's queues past them, which meet `engine_end`
-    /// into one. The ABI's places no open writes move so that the two of them that meet do on one page,
-    /// as `places` says. Each moves back by less than the page its room leaves
-    /// ([`ArenaPart::LinkBufferRoom`], [`ArenaPart::EngineRowRoom`], `ArenaPart::AbiPlaceRoom`), so a
-    /// row laid out before them that grows moves none over a page's end.
+    /// once every row is laid out: the links' buffers, to where the page holds the first record the
+    /// link sends too (`TransportRows::front_in`), and the peers' pools ahead of them where the two meet
+    /// ([`LaidPlan::pools_meet_links`]), and the engine's rows of `engine` bytes and the program's
+    /// queues past them, which meet `engine_end` into one. The ABI's places no open writes move so
+    /// that the two of them that meet do on one page, as `places` says. Each moves back by less than the
+    /// page its room leaves ([`ArenaPart::LinkBufferRoom`], [`ArenaPart::EngineRowRoom`],
+    /// `ArenaPart::AbiPlaceRoom`), so a row laid out before them that grows moves none over a page's
+    /// end.
     #[cfg(feature = "host-pages")]
     pub(crate) const fn place_on_pages(
         &mut self,
@@ -7674,6 +7675,12 @@ mod tests {
         assert_eq!(lent_from_plan(&plan, &rows, &kinds), [1]);
     }
 
+    /// How many pages of a block its bytes from `from` to `to` bytes into it lie on.
+    #[cfg(all(feature = "host-pages", feature = "advanced"))]
+    fn pages_over(from: usize, to: usize) -> usize {
+        to.div_ceil(BLOCK_PAGE) - from / BLOCK_PAGE
+    }
+
     /// The first of the advanced publishers' places, the links right past it and the start of the caches'
     /// memory lie on one page of the block, wherever in its page the arena starts and whatever the size
     /// and the count of the places: the kept places move back as one into the room laid ahead of them,
@@ -8566,7 +8573,13 @@ mod tests {
         let mut counts = [0_usize; 2];
         for arena_at in (0..BLOCK_PAGE).step_by(ARENA_ALIGN) {
             let mut plan = laid.clone();
-            plan.place_on_pages(arena_at, ENGINE_ROWS, ENGINE_END);
+            plan.place_on_pages(
+                arena_at,
+                ENGINE_ROWS,
+                ENGINE_END,
+                #[cfg(feature = "advanced")]
+                None,
+            );
             let body_at = arena_at + plan.head_bytes();
             let rows_end = body_at + links.rx_at.offset() - PAGE_ROOM;
             let start = body_at + plan.transport.rx_at.offset();
@@ -8593,7 +8606,8 @@ mod tests {
         );
         #[cfg(feature = "listen")]
         {
-            let shape = PlanShape::listening(0, 1, 8, 1024, &policy);
+            let pending = admitted_handshakes(&limits).expect("the build admits its own");
+            let shape = PlanShape::listening(0, 1, pending, 1024, &policy);
             let plan = ArenaPlan::planned(shape, &limits).expect("the build's limits");
             assert_eq!(plan.face_sets(), 1, "CONTROL: one face");
             if POOLS_MEET_LINKS && plan.transport.rx_buffers.get() > RX_KEPT {
